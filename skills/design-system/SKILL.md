@@ -39,11 +39,27 @@ Never write the `agreed` tag yourself.
 
 Do not import from `ui-draft` in a page or a composed component. Do not disable the lint rule that blocks it.
 
+## Adopt an existing component
+
+A component in `ui` that is listed in `storyCoverage.exclude` in `design-kit.json` has no approved story. To adopt it without moving it:
+
+1. Write a story with the `proposed` tag beside it in `ui`, or run `npx --no design-kit add <name> --json` to create a starter story. The command does not overwrite the component.
+2. Edit the story to show the component's real states.
+3. Ask the user to review it. After the user approves it, run `npx --no design-kit promote <name> --json`. The command marks the story `agreed` and removes the exclusion.
+
 ## Promote
 
 Run `npx --no design-kit promote <name> --json` only after the user says that the component is approved. Passing tests, a finished `ui-review` page, and silence are not approval.
 
 If the command refuses, fix the cause it names. Do not move files by hand. Do not pass `--skip-checks` unless the user asks for it.
+
+## Lint rules
+
+When a lint rule fails, change the code to use a theme token or a scale class. If neither fits, ask the user.
+
+- Do not edit `arbitraryValuesAllow`, `restyleAllow`, or `restyleContracts`.
+- Do not add an `eslint-disable` comment, turn a rule off, or lower its severity.
+- Do not wrap a fixed length in `calc()` or `clamp()`, or pair it with a percentage, to pass `shadcn/no-arbitrary-values`.
 
 ## Tokens and contrast
 

@@ -10,12 +10,17 @@ import type {
   ThemeScaleToken,
 } from "../theme/types";
 
+/** Without it, samples would inherit the font of Storybook's docs page. */
+const DEFAULT_FONT_FAMILY = "var(--font-sans, inherit)";
+
 export interface ContrastMatrixProps {
   /** Theme CSS text, from a `?raw` import. */
   css: string | string[];
   pairs: readonly ContrastPair[];
   disallowed?: readonly DisallowedPair[];
   scopes?: Record<string, string[]>;
+  /** CSS `font-family` of the samples. Default: `var(--font-sans, inherit)`. */
+  fontFamily?: string;
 }
 
 /** Renders the measured contrast of every pair, with one table per scope. */
@@ -24,6 +29,7 @@ export function ContrastMatrix({
   pairs,
   disallowed,
   scopes,
+  fontFamily = DEFAULT_FONT_FAMILY,
 }: ContrastMatrixProps): ReactElement {
   const report = measureContrast({ css, pairs, disallowed, scopes });
   const rowsByScope = new Map<string, ContrastRow[]>();
@@ -56,6 +62,7 @@ export function ContrastMatrix({
                 padding: "0.25rem 0.5rem",
                 color: foreground,
                 backgroundColor: background,
+                fontFamily,
               }}
             >
               Sample text
@@ -92,6 +99,8 @@ export interface ScaleSpecimensProps {
   /** Default: every scale that the CSS declares. */
   scales?: ScaleName[];
   sampleText?: string;
+  /** CSS `font-family` of the samples. Default: `var(--font-sans, inherit)`. */
+  fontFamily?: string;
 }
 
 const SCALE_LABELS: Record<ScaleName, string> = {
@@ -110,6 +119,7 @@ export function ScaleSpecimens({
   css,
   scales = Object.keys(SCALE_LABELS) as ScaleName[],
   sampleText = "Sample text",
+  fontFamily = DEFAULT_FONT_FAMILY,
 }: ScaleSpecimensProps): ReactElement {
   const theme = parseTheme(css);
   const declared = scales
@@ -144,6 +154,7 @@ export function ScaleSpecimens({
                     theme={theme}
                     token={token}
                     sampleText={sampleText}
+                    fontFamily={fontFamily}
                   />,
                 ]),
           ])}
@@ -157,10 +168,12 @@ function Specimen({
   theme,
   token,
   sampleText,
+  fontFamily,
 }: {
   theme: ParsedTheme;
   token: ThemeScaleToken;
   sampleText: string;
+  fontFamily: string;
 }): ReactElement {
   const value = resolveValue(theme, token.token, token.value);
   switch (token.scale) {
@@ -188,7 +201,9 @@ function Specimen({
         />
       );
     case "font-weight":
-      return <span style={{ fontWeight: value }}>{sampleText}</span>;
+      return (
+        <span style={{ fontWeight: value, fontFamily }}>{sampleText}</span>
+      );
     default: {
       const companion = (suffix: string) => {
         const raw = token.companions[suffix];
@@ -203,6 +218,7 @@ function Specimen({
             lineHeight: companion("line-height"),
             letterSpacing: companion("letter-spacing"),
             fontWeight: companion("font-weight"),
+            fontFamily,
           }}
         >
           {sampleText}

@@ -8,12 +8,13 @@ import {
 import { dirname, join, relative } from "node:path";
 import type * as EslintModule from "eslint";
 import type { Linter } from "eslint";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   DesignKitConfigError,
   type DesignKitPaths,
 } from "../../src/core/config";
 import designKit, {
+  DEFAULT_ARBITRARY_VALUES_ALLOW,
   type DesignKitEslintOptions,
   designKit as namedDesignKit,
 } from "../../src/eslint/index";
@@ -34,7 +35,18 @@ const DEFAULT_PATHS: DesignKitPaths = {
 
 const projects: string[] = [];
 
+// @shadcn/lint prints each configuration warning once per process, so this
+// records from before the first lint run.
+const warnings: string[] = [];
+
+beforeAll(() => {
+  vi.spyOn(console, "warn").mockImplementation((...args) => {
+    warnings.push(args.join(" "));
+  });
+});
+
 afterAll(() => {
+  vi.restoreAllMocks();
   for (const project of projects) {
     rmSync(project, { recursive: true, force: true });
   }
@@ -456,6 +468,171 @@ export const Spacing = () => <Button className="p-4" />;
       "src/components/ui/button.stories.tsx:1 error storybook/default-exports",
     ]);
     expect(await lint(root, { storybook: false })).toEqual([]);
+  });
+});
+
+/** Layout values that Tailwind CSS v4 can only express in brackets. */
+const ALLOWED_VALUES = [
+  // Tracks and aspect ratio
+  ...["grid-cols-[13rem_1fr]", "sm:grid-cols-[13rem_1fr]"],
+  "lg:grid-cols-[15.5rem_minmax(0,1fr)]",
+  "grid-cols-[repeat(auto-fit,minmax(16rem,1fr))]",
+  ...["grid-rows-[auto_1fr_auto]", "auto-cols-[minmax(0,2fr)]"],
+  ...["auto-rows-[minmax(6rem,auto)]", "aspect-[16/10]", "md:aspect-[4/3]"],
+  // Sizing, with every utility and then every value form
+  ...["w-[15%]", "min-w-[15%]", "max-w-[15%]", "h-[15%]", "min-h-[15%]"],
+  ...["max-h-[15%]", "size-[15%]", "basis-[15%]"],
+  ...["max-w-[60ch]", "w-[calc(100%-2rem)]", "w-[clamp(10rem,50%,30rem)]"],
+  ...["w-[min(100%,40rem)]", "w-[max(50%,20rem)]"],
+  ...["w-[90vw]", "h-[90vh]", "w-[90vi]", "h-[90vb]"],
+  ...["w-[90dvw]", "h-[90dvh]", "w-[90svw]", "h-[90svh]"],
+  ...["w-[90lvw]", "h-[90lvh]"],
+  ...["w-[50cqw]", "h-[50cqh]", "w-[50cqi]", "h-[50cqb]"],
+  ...["lg:min-h-[calc(100dvh-91px)]", "!w-[15%]", "w-[15%]!"],
+  // Position and translate
+  ...["inset-[5%]", "inset-x-[5%]", "inset-y-[5%]", "top-[5%]", "right-[5%]"],
+  ...["bottom-[5%]", "left-[5%]", "start-[5%]", "end-[5%]"],
+  ...["translate-x-[5%]", "translate-y-[5%]"],
+  ...["-inset-[5%]", "-inset-x-[5%]", "-inset-y-[5%]", "-top-[5%]"],
+  ...["-right-[5%]", "-bottom-[5%]", "-left-[5%]", "-start-[5%]"],
+  ...["-end-[5%]", "-translate-x-[5%]", "-translate-y-[200%]"],
+  ...["top-[calc(100%+4px)]", "left-[clamp(1rem,5vw,4rem)]"],
+  ...["lg:-translate-y-[200%]", "hover:focus:-top-[calc(100%+4px)]"],
+  // Fluid spacing
+  ...["p-[5%]", "px-[5%]", "py-[5%]", "pt-[5%]", "pr-[5%]", "pb-[5%]"],
+  ...["pl-[5%]", "ps-[5%]", "pe-[5%]"],
+  ...["m-[5%]", "mx-[5%]", "my-[5%]", "mt-[5%]", "mr-[5%]", "mb-[5%]"],
+  ...["ml-[5%]", "ms-[5%]", "me-[5%]"],
+  ...["-m-[5%]", "-mx-[5%]", "-my-[5%]", "-mt-[5%]", "-mr-[5%]", "-mb-[5%]"],
+  ...["-ml-[5%]", "-ms-[5%]", "-me-[5%]"],
+  ...["gap-[5%]", "gap-x-[5%]", "gap-y-[5%]"],
+  ...["py-[clamp(3rem,6vw,5.375rem)]", "md:px-[calc(50%-20rem)]"],
+];
+
+/** Values that belong on a Tailwind scale or in the theme. */
+const REJECTED_VALUES = [
+  // Fixed lengths
+  ...["w-[400px]", "h-[120px]", "p-[13px]", "gap-[18px]", "max-w-[640px]"],
+  ...["px-[1.5rem]", "m-[24px]", "size-[18px]", "basis-[200px]"],
+  ...["top-[10px]", "translate-x-[10px]", "-mt-[13px]", "-translate-y-[2rem]"],
+  ...["sm:w-[400px]", "hover:lg:p-[13px]", "!w-[400px]", "w-[400px]!"],
+  // Value forms that only the sizing utilities may use
+  ...["p-[5vw]", "top-[10vh]", "gap-[min(1rem,2vw)]", "mx-[2ch]"],
+  // Colors and gradients
+  ...["bg-[#123456]", "text-[#fff]", "border-[rgb(0,0,0)]"],
+  ...["bg-[hsl(0_0%_50%)]", "bg-[oklch(50%_0.2_240)]"],
+  "bg-[repeating-linear-gradient(125deg,red,blue)]",
+  // Typography
+  ...["text-[15px]", "text-[clamp(1rem,2vw,2rem)]", "text-[90%]"],
+  ...["font-[450]", "leading-[1.4]", "tracking-[0.02em]"],
+  "underline-offset-[6px]",
+  // Shape, effects, and motion
+  ...["rounded-[5px]", "rounded-[50%]", "rounded-[calc(1rem-2px)]"],
+  ...["opacity-[50%]", "shadow-[0_2px_4px_black]", "duration-[250ms]"],
+  // An arbitrary property
+  "[width:50%]",
+];
+
+const VALUES_FILE = "src/routes/values.tsx";
+
+/** One element per line, so that a report's line names its class. */
+function valuesProject(classes: string[]): string {
+  return createProject({
+    [VALUES_FILE]: classes
+      .map(
+        (name, i) => `export const V${i} = () => <i className="${name}" />;\n`,
+      )
+      .join(""),
+  });
+}
+
+/** The rules that report each class, for classes with at least one report. */
+async function reportedValues(
+  classes: string[],
+  options?: Partial<DesignKitEslintOptions>,
+  eslintPackage?: EslintPackage,
+): Promise<[className: string, rule: string][]> {
+  const reports = await lint(valuesProject(classes), options, eslintPackage);
+  return reports.map((r) => [classes[r.line - 1]!, r.rule]);
+}
+
+const rejected = (classes: string[]) =>
+  classes.map((name) => [name, "shadcn/no-arbitrary-values"]);
+
+describe.each<EslintPackage>(["eslint", "eslint-v9", "eslint-v9-minimum"])(
+  "arbitrary values on %s",
+  (eslintPackage) => {
+    it("accepts layout values and rejects the rest", async () => {
+      expect(
+        await reportedValues(
+          [...ALLOWED_VALUES, ...REJECTED_VALUES],
+          {},
+          eslintPackage,
+        ),
+      ).toEqual(rejected(REJECTED_VALUES));
+    }, 60_000);
+  },
+);
+
+describe("arbitraryValuesAllow", () => {
+  it("rejects every arbitrary value when the list is empty", async () => {
+    expect(
+      await reportedValues(ALLOWED_VALUES, { arbitraryValuesAllow: [] }),
+    ).toEqual(rejected(ALLOWED_VALUES));
+  });
+
+  it("replaces the default with a custom list", async () => {
+    expect(
+      await reportedValues(["tracking-[0.02em]", "w-[15%]", "p-[13px]"], {
+        arbitraryValuesAllow: ["tracking-[*em]"],
+      }),
+    ).toEqual(rejected(["w-[15%]", "p-[13px]"]));
+  });
+
+  // The example in README.md.
+  it("extends the default when the caller spreads it", async () => {
+    expect(
+      await reportedValues(
+        ["scroll-mt-[calc(4rem+1px)]", "scroll-mt-[13px]", "w-[15%]"],
+        {
+          arbitraryValuesAllow: [
+            ...DEFAULT_ARBITRARY_VALUES_ALLOW,
+            "scroll-mt-[calc(*)]",
+          ],
+        },
+      ),
+    ).toEqual(rejected(["scroll-mt-[13px]"]));
+  });
+
+  // An entry cannot inspect what `*` matched. README.md states this limit.
+  it("accepts a fixed length inside a function or beside a percentage", async () => {
+    expect(
+      await reportedValues([
+        ...["w-[calc(400px)]", "p-[13px_5%]", "m-[24px_5%]"],
+        ...["gap-[18px_5%]", "inset-[10px_5%]"],
+      ]),
+    ).toEqual([]);
+  });
+
+  it("has no duplicate entries in the default", () => {
+    expect(new Set(DEFAULT_ARBITRARY_VALUES_ALLOW).size).toBe(
+      DEFAULT_ARBITRARY_VALUES_ALLOW.length,
+    );
+  });
+
+  it("makes @shadcn/lint print no warning for the default", async () => {
+    await reportedValues(["w-[15%]"]);
+    expect(warnings).toEqual([]);
+
+    // Proves that the recorder sees a warning about a bad entry.
+    await reportedValues(["w-[15%]"], {
+      arbitraryValuesAllow: ["not-a-real-entry"],
+    });
+    expect(warnings.splice(0)).toEqual([
+      expect.stringContaining(
+        '[@shadcn/lint] Contract entry "not-a-real-entry"',
+      ),
+    ]);
   });
 });
 

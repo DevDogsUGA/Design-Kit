@@ -28,11 +28,56 @@ npx @devdogsuga/design-kit init
 
 `init` adds `design-kit update --on-prepare` to the `prepare` script in `package.json`. After an install, that script offers to update the generated files when the package is newer than they are. Pass `--no-prepare` to leave the script out.
 
+In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.
+
 Yarn 4 never runs `prepare` when you install a workspace. It runs only `preinstall`, `install`, and `postinstall`, whatever the value of `enableScripts`. In a Yarn 4 repository, the other `design-kit` commands, Storybook, and the Vitest tests still report an outdated version.
+
+## Adopt existing components
+
+A component that was in the `ui` folder before Design-Kit can stay there. While `storyCoverage.exclude` in `design-kit.json` lists it, its story may be missing or `proposed`.
+
+1. Run `npx --no design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
+2. Edit the story to show the component's real states, and have a person review it.
+3. Run `npx --no design-kit promote <name>`. It leaves the component in place, changes the story's tag to `agreed`, and removes the component from `storyCoverage.exclude`.
+
+## ESLint options
+
+Outside the `ui` and draft folders, the preset rejects arbitrary Tailwind values such as `w-[400px]`, `bg-[#123456]`, and `text-[15px]`. By default it accepts these layout values:
+
+| Utilities                                    | Accepted values                                                                | Example                     |
+| :------------------------------------------- | :----------------------------------------------------------------------------- | :-------------------------- |
+| Grid tracks and `aspect`                     | Any                                                                            | `grid-cols-[13rem_1fr]`     |
+| Width, height, `size`, and `basis`           | `%`, `ch`, viewport and container units, `calc()`, `clamp()`, `min()`, `max()` | `max-w-[60ch]`              |
+| Inset, translate, padding, margin, and `gap` | `%`, `calc()`, `clamp()`                                                       | `py-[clamp(3rem,6vw,5rem)]` |
+
+The rule matches text and does not parse CSS. It accepts a fixed length inside a function, such as `w-[calc(400px)]`, or before a percentage, such as `p-[13px_5%]`.
+
+`arbitraryValuesAllow` replaces this list. Pass `[]` to reject every arbitrary value. To add an entry, spread the default list:
+
+```js
+// eslint.config.js
+import designKit, {
+  DEFAULT_ARBITRARY_VALUES_ALLOW,
+} from "@devdogsuga/design-kit/eslint";
+
+export default [
+  ...designKit({
+    rootDir: import.meta.dirname,
+    arbitraryValuesAllow: [
+      ...DEFAULT_ARBITRARY_VALUES_ALLOW,
+      "scroll-mt-[calc(*)]",
+    ],
+  }),
+];
+```
+
+In an entry, `*` matches one or more characters. An entry also matches the class with a variant or a leading `-`.
 
 ## Storybook options
 
 `createStorybookMain()` accepts `disableTelemetry: true`, which stops Storybook from sending usage data.
+
+The `ScaleSpecimens` and `ContrastMatrix` blocks accept a `fontFamily` prop.
 
 In a vinext app, Storybook's dev server cannot load the real `next/link` and `next/navigation` modules. The package has a stub for each one: `@devdogsuga/design-kit/storybook/next-link` and `@devdogsuga/design-kit/storybook/next-navigation`. `createNextStorybookAliases()` returns the aliases for both:
 

@@ -7,6 +7,10 @@ import {
   type ReactPreview,
   type ReactTypes,
 } from "@storybook/react-vite";
+// In a browser, "storybook/theming" also loads Emotion and React. This entry
+// holds only the theme values, and it is the same file in Node.
+import { themes } from "storybook/theming/create";
+import type { ColorScheme } from "../theme/types";
 import { readKitDriftNotice } from "../core/version";
 import { createStorybookViteConfig, type FilterPluginsOptions } from "./vite";
 
@@ -35,6 +39,11 @@ export interface CreateStorybookMainOptions extends FilterPluginsOptions {
   addons?: string[];
   /** Folders to serve besides Vite's `publicDir`, which Storybook serves itself. */
   staticDirs?: string[];
+  /**
+   * Color schemes that the app supports. Only both together load the theme
+   * switcher. Takes precedence over `hasDarkMode`.
+   */
+  colorSchemes?: readonly ColorScheme[];
   /** Default: true. False leaves out the theme switcher. */
   hasDarkMode?: boolean;
   /** Default: false. True stops Storybook from sending usage data. */
@@ -51,6 +60,11 @@ export function createStorybookMain(
   const notice = readKitDriftNotice(process.cwd());
   if (notice) console.error(notice);
 
+  const { colorSchemes, hasDarkMode } = options;
+  const hasThemeSwitcher = colorSchemes
+    ? colorSchemes.includes("light") && colorSchemes.includes("dark")
+    : hasDarkMode !== false;
+
   return {
     framework: "@storybook/react-vite",
     stories: options.stories ?? [
@@ -61,7 +75,7 @@ export function createStorybookMain(
       ...new Set([
         "@storybook/addon-docs",
         "@storybook/addon-a11y",
-        ...(options.hasDarkMode === false ? [] : ["@storybook/addon-themes"]),
+        ...(hasThemeSwitcher ? ["@storybook/addon-themes"] : []),
         "@storybook/addon-vitest",
         "storybook-addon-tag-badges",
         ...(options.addons ?? []),
@@ -80,6 +94,11 @@ export interface CreateStorybookPreviewOptions {
   decorators?: unknown[];
   /** Extra Storybook parameters merged with `{ a11y: { test: "error" } }`. */
   parameters?: Record<string, unknown>;
+  /**
+   * Color schemes that the app supports. `["dark"]` gives the docs pages
+   * Storybook's dark theme, unless `parameters.docs.theme` sets another one.
+   */
+  colorSchemes?: readonly ColorScheme[];
   /** Default: ["autodocs"]. */
   tags?: string[];
 }
@@ -103,14 +122,24 @@ export function createStorybookPreview(
     addons = [],
     decorators,
     parameters = {},
+    colorSchemes,
     tags = ["autodocs"],
   } = options;
+  const isDarkOnly = colorSchemes?.length === 1 && colorSchemes[0] === "dark";
 
   const annotations = {
     ...(decorators && decorators.length > 0 ? { decorators } : {}),
     parameters: {
       a11y: { test: "error" as const },
       ...parameters,
+      ...(isDarkOnly
+        ? {
+            docs: {
+              theme: themes.dark,
+              ...(parameters.docs as Record<string, unknown> | undefined),
+            },
+          }
+        : {}),
     },
     tags,
   };

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { themes } from "storybook/theming/create";
 import {
   build,
   createServer,
@@ -523,7 +524,18 @@ describe("browser bundles", () => {
     );
     expect(imports).toEqual([]);
     expect(code).toContain("No decision yet");
-    expect(code).not.toMatch(/react|postcss|next\/|URLSearchParams|process/i);
+    expect(code).not.toMatch(
+      /react|postcss|next\/|URLSearchParams|process|theming/i,
+    );
+  });
+
+  it("loads the theme values without Emotion in a preview", async () => {
+    const { imports } = await bundle(
+      `export { createStorybookPreview } from "${source("index.ts")}";`,
+    );
+    expect(imports.filter((id) => id.startsWith("storybook/"))).toEqual([
+      "storybook/theming/create",
+    ]);
   });
 
   it("keeps React and the stubs out of the alias helper", async () => {
@@ -588,6 +600,24 @@ describe("createStorybookMain", () => {
     expect(addons).toHaveLength(4);
   });
 
+  it.each([
+    [["dark"], false],
+    [["light"], false],
+    [["light", "dark"], true],
+    [["dark", "light"], true],
+  ] as const)(
+    "reads the themes addon from colorSchemes: %j",
+    (colorSchemes, expected) => {
+      // `colorSchemes` wins over the older option.
+      for (const hasDarkMode of [undefined, !expected]) {
+        const { addons } = createStorybookMain({ colorSchemes, hasDarkMode });
+        expect((addons as string[]).includes("@storybook/addon-themes")).toBe(
+          expected,
+        );
+      }
+    },
+  );
+
   it("turns telemetry off only when asked", () => {
     expect(createStorybookMain({ disableTelemetry: true }).core).toEqual({
       disableTelemetry: true,
@@ -646,6 +676,46 @@ describe("createStorybookPreview", () => {
     expect(preview).not.toHaveProperty("decorators");
     expect(preview.composed.initialGlobals).not.toHaveProperty("theme");
   });
+
+  it("gives a dark-only app the dark docs theme", () => {
+    const preview = createStorybookPreview({
+      colorSchemes: ["dark"],
+      parameters: { docs: { toc: true }, layout: "centered" },
+    });
+    expect(preview.parameters).toEqual({
+      a11y: { test: "error" },
+      docs: { theme: themes.dark, toc: true },
+      layout: "centered",
+    });
+    // Storybook reads the composed parameters, which keep the docs renderer.
+    expect(preview.composed.parameters).toMatchObject({
+      docs: {
+        renderer: expect.any(Function),
+        theme: { base: "dark" },
+        toc: true,
+      },
+    });
+    expect(
+      createStorybookPreview({ colorSchemes: ["dark"] }).parameters,
+    ).toMatchObject({ docs: { theme: themes.dark } });
+  });
+
+  it("keeps a docs theme that the caller sets", () => {
+    const theme = { ...themes.dark, appBg: "#000" };
+    const preview = createStorybookPreview({
+      colorSchemes: ["dark"],
+      parameters: { docs: { theme } },
+    });
+    expect(preview.parameters).toMatchObject({ docs: { theme } });
+  });
+
+  it.each([undefined, ["light"], ["light", "dark"]] as const)(
+    "sets no docs theme for colorSchemes: %j",
+    (colorSchemes) => {
+      const { parameters } = createStorybookPreview({ colorSchemes });
+      expect(parameters).toEqual({ a11y: { test: "error" } });
+    },
+  );
 
   // Storybook uses only these annotations for a story from `preview.meta()`.
   it("gives factory stories the decorators, the a11y check, and the docs renderer", () => {
@@ -709,6 +779,21 @@ describe("ContrastMatrix", () => {
     expect(html).not.toContain("Do not use");
   });
 
+  it.each([
+    [undefined, "var(--font-sans, inherit)"],
+    ["Georgia, serif", "Georgia, serif"],
+  ])("renders samples with fontFamily: %s", (fontFamily, expected) => {
+    vi.mocked(measureContrast).mockReturnValue({
+      rows: [{ ...row, scope: "base", pair: text, ratio: 18.2, pass: true }],
+      disallowed: [],
+    });
+    const html = renderToStaticMarkup(
+      createElement(ContrastMatrix, { css: "", pairs: [text], fontFamily }),
+    );
+    expect(html).toContain(`;font-family:${expected}">Sample text<`);
+    expect(html.match(/font-family/g)).toHaveLength(1);
+  });
+
   it("lists disallowed pairs with their reason", () => {
     const pair = {
       foreground: "border",
@@ -761,10 +846,24 @@ describe("ScaleSpecimens", () => {
   it("renders every declared scale", () => {
     const html = render({ sampleText: "Hello" });
     expect(html.match(/<table/g)).toHaveLength(5);
-    expect(html).toContain('style="font-size:2rem;line-height:1.15">Hello<');
-    expect(html).toContain('style="font-weight:850">Hello<');
+    expect(html).toContain('style="font-size:2rem;line-height:1.15;');
+    expect(html).toContain('style="font-weight:850;');
+    expect(html.match(/>Hello</g)).toHaveLength(2);
     expect(html).toContain("width:0.25rem");
     expect(html).toContain("<code>text-section</code>");
+  });
+
+  it.each([
+    [undefined, "var(--font-sans, inherit)"],
+    ["Georgia, serif", "Georgia, serif"],
+  ])("renders text samples with fontFamily: %s", (fontFamily, expected) => {
+    const html = render({ sampleText: "Hello", fontFamily });
+    expect(html).toContain(
+      `style="font-size:2rem;line-height:1.15;font-family:${expected}">Hello<`,
+    );
+    expect(html).toContain(
+      `style="font-weight:850;font-family:${expected}">Hello<`,
+    );
   });
 
   it("shows the value as written and draws the resolved value", () => {

@@ -28,6 +28,7 @@ import {
   SHADCN_VERSION,
   storyRegistryUrl,
 } from "../../src/core/upstream";
+import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 import { readMetaTags } from "../../src/vitest/story-meta";
 
 const DRAFT = DEFAULT_PATHS.draft;
@@ -799,6 +800,120 @@ describe("stories", () => {
     expect(result.diagnostics[0]).toMatchObject({
       id: "add.install-failed",
       message: expect.stringContaining("registry is down"),
+    });
+    expect(readTree()).toEqual(before);
+  });
+});
+
+describe("a ui component in storyCoverage.exclude", () => {
+  const FILE = `${UI}/stat-card.tsx`;
+  const STORY = `${UI}/stat-card.stories.tsx`;
+
+  function exclude(...entries: string[]): void {
+    write("design-kit.json", {
+      ...(JSON.parse(read("design-kit.json")) as object),
+      storyCoverage: { exclude: entries },
+    });
+  }
+
+  beforeEach(() => {
+    write(FILE, component("stat-card"));
+    exclude(FILE);
+  });
+
+  it.each([FILE, `./${FILE}`])(
+    "gets only a fallback story for the entry %s",
+    async (entry) => {
+      exclude(entry);
+      const before = readTree();
+      const fetch = fakeFetch({ "stat-card": registryStory("stat-card") });
+      const result = await add(["stat-card", "@acme/stat-card"], {
+        runCommand: notCalled(),
+        fetch,
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        exitCode: 0,
+        created: [STORY],
+        updated: [],
+        deleted: [],
+        skipped: [],
+        diagnostics: [],
+      });
+      expect(result.nextSteps).toEqual([
+        expect.stringMatching(
+          /^src\/components\/ui\/stat-card\.tsx is in storyCoverage\.exclude.*Replace the fallback story.*design-kit promote stat-card"\.$/,
+        ),
+      ]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(readTree()).toEqual({
+        ...before,
+        [join(dir, STORY)]: read(STORY),
+      });
+      expect(read(STORY)).toContain('import { StatCard } from "./stat-card";');
+      expect([...readMetaTags(read(STORY), "x.tsx")]).toEqual([
+        "autodocs",
+        "proposed",
+      ]);
+      expect(checkStoryCoverage({ rootDir: dir })).toMatchObject({
+        excluded: [FILE],
+        failures: [],
+      });
+    },
+  );
+
+  it("plans the story without writing it", async () => {
+    const before = readTree();
+    const result = await add(
+      "stat-card",
+      { runCommand: notCalled() },
+      { dryRun: true },
+    );
+    expect(result).toMatchObject({ created: [STORY], updated: [] });
+    expect(readTree()).toEqual(before);
+  });
+
+  it("gets its story while shadcn adds another component", async () => {
+    const run = fakeCommands({
+      dialog: {
+        "dialog.tsx": component("dialog"),
+        "stat-card.tsx": "// theirs\n",
+        [FILE]: "// theirs\n",
+      },
+    });
+    const result = await add(["stat-card", "dialog"], { runCommand: run });
+    expect(commandLines(run)).toEqual([
+      expect.stringContaining("add dialog --path"),
+    ]);
+    expect(read(FILE)).toBe(component("stat-card"));
+    expect(result.created).toEqual([
+      `${DRAFT}/dialog.stories.tsx`,
+      `${DRAFT}/dialog.tsx`,
+      STORY,
+    ]);
+    expect(result.nextSteps).toEqual([
+      expect.stringContaining('promote dialog"'),
+      expect.stringContaining('promote stat-card"'),
+    ]);
+  });
+
+  it.each([
+    ["it has a story", () => write(STORY, "// local story\n"), true],
+    ["it is not in the list", () => exclude(`${UI}/card.tsx`), true],
+    ["--no-stories is set", () => {}, false],
+  ])("is skipped when %s", async (_, change, stories) => {
+    change();
+    const before = readTree();
+    const result = await add(
+      "stat-card",
+      { runCommand: notCalled() },
+      { stories },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      created: [],
+      skipped: [{ path: FILE, reason: "approved" }],
     });
     expect(readTree()).toEqual(before);
   });

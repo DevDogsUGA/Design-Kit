@@ -16,7 +16,11 @@ import {
   type RunAddFn,
   type SharedCliOptions,
 } from "../core/cli-types";
-import type { Framework } from "../core/config";
+import {
+  COLOR_SCHEMES,
+  type ColorScheme,
+  type Framework,
+} from "../core/config";
 import {
   checkLocalDrift,
   checkNpmLatest,
@@ -101,6 +105,11 @@ export function createCli(
       'Comma-separated starter components, or "none".',
       parseComponents,
     )
+    .option(
+      "--color-schemes <schemes>",
+      "Comma-separated color schemes: light, dark, or light,dark.",
+      parseColorSchemes,
+    )
     .addOption(
       new Option(
         "--framework <name>",
@@ -132,6 +141,7 @@ export function createCli(
       async (
         flags: SharedFlags & {
           components?: string[] | "none";
+          colorSchemes?: ColorScheme[];
           framework?: Framework;
           packageManager?: PackageManager;
           customTokens: "auto" | "on" | "off";
@@ -140,7 +150,7 @@ export function createCli(
           prepare: boolean;
         },
       ) => {
-        const { components, framework, packageManager } = flags;
+        const { components, colorSchemes, framework, packageManager } = flags;
         const { customTokens, install, skills, prepare } = flags;
         const shared = readShared(flags);
         await execute("init", shared, async () => {
@@ -148,6 +158,7 @@ export function createCli(
           return runInit({
             ...shared,
             components,
+            colorSchemes,
             framework,
             packageManager,
             customTokens,
@@ -397,6 +408,18 @@ function parseComponents(value: string): string[] | "none" {
     );
   }
   return names;
+}
+
+function parseColorSchemes(value: string): ColorScheme[] {
+  const names = value.split(",").map((name) => name.trim());
+  const schemes = COLOR_SCHEMES.filter((scheme) => names.includes(scheme));
+  // An empty, unknown, or repeated name leaves fewer schemes than names.
+  if (schemes.length !== names.length) {
+    throw new InvalidArgumentError(
+      'Pass "light", "dark", or "light,dark", and name each scheme once.',
+    );
+  }
+  return schemes;
 }
 
 function requireHandler<Handler>(

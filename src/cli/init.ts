@@ -25,6 +25,8 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import {
+  COLOR_SCHEMES,
+  type ColorScheme,
   CONFIG_FILE_NAME,
   DEFAULT_PATHS,
   DEFAULT_STARTER_COMPONENTS,
@@ -69,6 +71,7 @@ import {
   CN_MODULE,
   CN_TABLES,
   combinedOutput,
+  detectColorSchemes,
   downloadCommand,
   emptyResult,
   errorMessage,
@@ -76,6 +79,7 @@ import {
   findConfigFile,
   foldersOutsideSrc,
   hasHash,
+  hasThemeSwitcher,
   localCommand,
   type Manifest,
   normalizePath,
@@ -100,6 +104,11 @@ import {
 export interface InitOptions extends SharedCliOptions {
   /** Starter components. Without it, an interactive run shows a checklist. */
   components?: string[] | "none";
+  /**
+   * Without it, an interactive run asks. Any other run keeps the schemes in
+   * design-kit.json, or detects them from the theme CSS.
+   */
+  colorSchemes?: ColorScheme[];
   framework?: Framework;
   packageManager?: PackageManager;
   /** Default: "auto", which configures `cn` when the theme has custom names. */
@@ -126,6 +135,10 @@ export interface InitDeps {
     available: readonly string[],
     selected: readonly string[],
   ) => Promise<string[] | symbol>;
+  /** Returns a symbol when the user cancels. */
+  selectColorSchemes?: (
+    selected: readonly ColorScheme[],
+  ) => Promise<ColorScheme[] | symbol>;
 }
 
 /** Offered by the checklist, but not selected. */
@@ -141,8 +154,8 @@ const OPTIONAL_STARTER_COMPONENTS = [
 /**
  * Sets up Design-Kit in one app. A second run with the same flags changes
  * nothing, and no run overwrites a file that someone edited. Throws
- * `PromptCancelledError` when the user cancels the checklist, which happens
- * before the first write.
+ * `PromptCancelledError` when the user cancels a prompt, which happens before the
+ * first write.
  */
 export async function runInit(
   options: InitOptions,
@@ -201,9 +214,32 @@ async function initialize(
     });
   }
 
-  // 2. Run shadcn init.
   let components = readComponentsConfig(appDir);
-  if (!components.ok && components.reason === "missing" && options.install) {
+  const needsShadcn =
+    !components.ok && components.reason === "missing" && options.install;
+  const readThemePath = () =>
+    existingConfig?.paths.theme ??
+    themePath(components.ok ? components.config : undefined);
+  let chosenSchemes = options.colorSchemes;
+  if (
+    !chosenSchemes &&
+    !dryRun &&
+    (components.ok || needsShadcn) &&
+    isInteractive(options, deps.terminal)
+  ) {
+    // Ask before shadcn init runs, so that cancelling writes nothing. The theme
+    // file that shadcn init writes has a .dark rule.
+    chosenSchemes = await chooseColorSchemes(
+      existingConfig?.colorSchemes ??
+        (needsShadcn
+          ? COLOR_SCHEMES
+          : detectColorSchemes(appDir, readThemePath())),
+      deps,
+    );
+  }
+
+  // 2. Run shadcn init.
+  if (needsShadcn) {
     if (dryRun) {
       result.created.push("components.json");
       result.nextSteps.push(
@@ -248,31 +284,35 @@ async function initialize(
   }
 
   // 3. Write design-kit.json.
-  const config =
-    existingConfig ??
-    createConfig(
-      appDir,
-      framework,
-      components.ok ? components.config : undefined,
-    );
-  files.writeConfig(config);
-
   let theme: ThemeInfo;
   try {
-    theme = readThemeInfo(appDir, config.paths.theme);
+    theme = readThemeInfo(appDir, readThemePath());
   } catch (error) {
     return failedResult(result, 2, {
       id: "config.invalid",
       message: `The theme file cannot be parsed. ${errorMessage(error)}`,
-      file: config.paths.theme,
+      file: readThemePath(),
     });
   }
+  const colorSchemes = chosenSchemes
+    ? COLOR_SCHEMES.filter((scheme) => chosenSchemes.includes(scheme))
+    : (existingConfig?.colorSchemes ??
+      detectColorSchemes(appDir, readThemePath()));
+  const config = existingConfig
+    ? { ...existingConfig, colorSchemes }
+    : createConfig(
+        appDir,
+        framework,
+        components.ok ? components.config : undefined,
+        colorSchemes,
+      );
+  files.writeConfig(config);
 
   // 4. Install packages.
   const installed = await installPackages({
     appDir,
     packageManager,
-    hasDarkMode: theme.hasDarkMode,
+    hasThemeSwitcher: hasThemeSwitcher(colorSchemes),
     run: options.install && !dryRun ? run : null,
     result,
   });
@@ -443,10 +483,39 @@ async function promptForComponents(
   });
 }
 
+async function chooseColorSchemes(
+  selected: readonly ColorScheme[],
+  deps: InitDeps,
+): Promise<ColorScheme[]> {
+  const select = deps.selectColorSchemes ?? promptForColorSchemes;
+  const schemes = await select(selected);
+  if (typeof schemes === "symbol") throw new PromptCancelledError();
+  return schemes;
+}
+
+async function promptForColorSchemes(
+  selected: readonly ColorScheme[],
+): Promise<ColorScheme[] | symbol> {
+  const { multiselect } = await import("@clack/prompts");
+  return multiselect<ColorScheme>({
+    message: "Which color schemes does this app support?",
+    options: COLOR_SCHEMES.map((value) => ({ value })),
+    initialValues: [...selected],
+    required: true,
+    output: promptOutput(),
+  });
+}
+
+/** The theme file of a new config. */
+function themePath(components: ComponentsConfig | undefined): string {
+  return normalizePath(components?.theme ?? "src/index.css");
+}
+
 function createConfig(
   appDir: string,
   framework: Framework,
   components: ComponentsConfig | undefined,
+  colorSchemes: ColorScheme[],
 ): DesignKitConfig {
   const { ui, hooks } = components?.resolved ?? {};
   const paths = {
@@ -454,7 +523,7 @@ function createConfig(
     ui: normalizePath(ui ?? DEFAULT_PATHS.ui),
     routes: framework === "vinext" ? DEFAULT_VINEXT_ROUTES : "src/routes",
     hooks: normalizePath(hooks ?? DEFAULT_PATHS.hooks),
-    theme: normalizePath(components?.theme ?? "src/index.css"),
+    theme: themePath(components),
   };
   // Only a new config gets a baseline. A later run must not hide a new gap.
   const exclude = listComponentsWithoutStory(appDir, paths.ui);
@@ -463,6 +532,7 @@ function createConfig(
     schemaVersion: 1,
     kitVersion: KIT_VERSION,
     framework,
+    colorSchemes,
     paths,
     ...(exclude.length > 0 ? { storyCoverage: { exclude } } : {}),
     templateHashes: {},
@@ -599,12 +669,12 @@ interface WantedPackage {
 async function installPackages(context: {
   appDir: string;
   packageManager: PackageManager;
-  hasDarkMode: boolean;
+  hasThemeSwitcher: boolean;
   /** Null when this run must not install anything. */
   run: RunCommandFn | null;
   result: CommandResult;
 }): Promise<{ ok: true } | { ok: false; command: string; output: string }> {
-  const { appDir, packageManager, hasDarkMode, run, result } = context;
+  const { appDir, packageManager, run, result } = context;
   const manifest = readManifest(appDir);
   const missing = (
     packages: WantedPackage[],
@@ -627,7 +697,8 @@ async function installPackages(context: {
     [
       { name: "@devdogsuga/design-kit", version: KIT_VERSION },
       ...STORYBOOK_PACKAGES.filter(
-        (name) => hasDarkMode || name !== "@storybook/addon-themes",
+        (name) =>
+          context.hasThemeSwitcher || name !== "@storybook/addon-themes",
       ).map((name) => ({ name, version: STORYBOOK_VERSION })),
       { name: "storybook-addon-tag-badges", version: TAG_BADGES_VERSION },
       ...vitestPackages(appDir, manifest),

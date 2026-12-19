@@ -20,6 +20,8 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import {
+  COLOR_SCHEMES,
+  type ColorScheme,
   CONFIG_FILE_NAME,
   type DesignKitConfig,
   DesignKitConfigError,
@@ -374,7 +376,7 @@ function checkStories(
     diagnostics.push({
       id: "stories.baseline",
       severity: "warning",
-      message: `storyCoverage.exclude lists ${count} ${count === 1 ? "component" : "components"} without a story.`,
+      message: `storyCoverage.exclude lists ${count} ${count === 1 ? "component" : "components"} not yet agreed.`,
       file: CONFIG_FILE_NAME,
     });
   }
@@ -1115,23 +1117,20 @@ export interface RenderedTemplate {
 /**
  * Renders the generated files that `update` keeps in sync. Foundations.mdx and
  * contrast.ts are not in the list, because the project owns them after `init`.
+ * A config from 0.1.0 has no `colorSchemes`, and then the theme CSS decides.
  */
 export function renderManagedTemplates(
   appDir: string,
-  config: Pick<DesignKitConfig, "paths">,
+  config: Pick<DesignKitConfig, "paths" | "colorSchemes">,
 ): RenderedTemplate[] {
   const { paths } = config;
-  let hasDarkMode = false;
-  try {
-    ({ hasDarkMode } = readThemeInfo(appDir, paths.theme));
-  } catch {
-    // doctor reports a theme file that cannot be parsed.
-  }
+  const colorSchemes =
+    config.colorSchemes ?? detectColorSchemes(appDir, paths.theme);
   return [
-    { path: ".storybook/main.ts", content: renderMain(paths, hasDarkMode) },
+    { path: ".storybook/main.ts", content: renderMain(paths, colorSchemes) },
     {
       path: ".storybook/preview.ts",
-      content: renderPreview(paths, hasDarkMode),
+      content: renderPreview(paths, colorSchemes),
     },
     {
       path: ".storybook/manager.ts",
@@ -1153,13 +1152,41 @@ export function renderManagedTemplates(
   ];
 }
 
-function renderMain(paths: DesignKitPaths, hasDarkMode: boolean): string {
+export function detectColorSchemes(
+  appDir: string,
+  theme: string,
+): ColorScheme[] {
+  try {
+    if (readThemeInfo(appDir, theme).hasDarkMode) return [...COLOR_SCHEMES];
+  } catch {
+    // `init` and `doctor` report a theme file that cannot be parsed.
+  }
+  return ["light"];
+}
+
+/** Only an app with both schemes needs `@storybook/addon-themes`. */
+export function hasThemeSwitcher(
+  colorSchemes: readonly ColorScheme[],
+): boolean {
+  return colorSchemes.includes("light") && colorSchemes.includes("dark");
+}
+
+function isDarkOnly(colorSchemes: readonly ColorScheme[]): boolean {
+  return colorSchemes.length === 1 && colorSchemes[0] === "dark";
+}
+
+function renderMain(
+  paths: DesignKitPaths,
+  colorSchemes: readonly ColorScheme[],
+): string {
   const template = readTemplate("storybook/main.ts");
+  // The files for light alone and for both schemes are the same as in 0.1.0.
+  const option = isDarkOnly(colorSchemes)
+    ? 'colorSchemes: ["dark"]'
+    : `hasDarkMode: ${hasThemeSwitcher(colorSchemes)}`;
   const folders = foldersOutsideSrc(paths);
   if (folders.length === 0) {
-    return hasDarkMode
-      ? template
-      : replaceOnce(template, "hasDarkMode: true", "hasDarkMode: false");
+    return replaceOnce(template, "hasDarkMode: true", option);
   }
   const stories = ["src", ...folders].flatMap((folder) => [
     `../${folder}/**/*.mdx`,
@@ -1168,7 +1195,7 @@ function renderMain(paths: DesignKitPaths, hasDarkMode: boolean): string {
   return replaceOnce(
     template,
     "{ hasDarkMode: true }",
-    `{\n  hasDarkMode: ${hasDarkMode},\n  stories: [\n${stories.map((glob) => `    ${JSON.stringify(glob)},\n`).join("")}  ],\n}`,
+    `{\n  ${option},\n  stories: [\n${stories.map((glob) => `    ${JSON.stringify(glob)},\n`).join("")}  ],\n}`,
   );
 }
 
@@ -1187,9 +1214,12 @@ export function foldersOutsideSrc(paths: DesignKitPaths): string[] {
   );
 }
 
-function renderPreview(paths: DesignKitPaths, hasDarkMode: boolean): string {
+function renderPreview(
+  paths: DesignKitPaths,
+  colorSchemes: readonly ColorScheme[],
+): string {
   const theme = relativeImport(".storybook", paths.theme);
-  if (hasDarkMode) {
+  if (hasThemeSwitcher(colorSchemes)) {
     return replaceOnce(
       readTemplate("storybook/preview.ts"),
       STORYBOOK_THEME_IMPORT,
@@ -1197,12 +1227,12 @@ function renderPreview(paths: DesignKitPaths, hasDarkMode: boolean): string {
     );
   }
   // This file must not import @storybook/addon-themes, because init does not
-  // install it for a single theme.
+  // install it for a single scheme.
   return `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
 
 import ${JSON.stringify(theme)};
 
-export default createStorybookPreview();
+export default createStorybookPreview(${isDarkOnly(colorSchemes) ? '{ colorSchemes: ["dark"] }' : ""});
 `;
 }
 

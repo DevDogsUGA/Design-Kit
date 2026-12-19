@@ -1,3 +1,5 @@
+export type ColorScheme = "light" | "dark";
+
 export interface ContrastPair {
   /** Token name without the leading dashes, or a CSS color. */
   foreground: string;

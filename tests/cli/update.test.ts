@@ -281,6 +281,87 @@ describe("templates", () => {
     expect(result.nextSteps.join()).toContain("@storybook/addon-themes@11.0.7");
   });
 
+  describe("colorSchemes", () => {
+    const main = ".storybook/main.ts";
+    const preview = ".storybook/preview.ts";
+    const dark = ":root { --a: #111; }\n.dark { --a: #222; }\n";
+    const light = ":root { --a: #111; }\n";
+    const writeOld = (changes: Partial<DesignKitConfig>) => {
+      write(main, old);
+      write(preview, old);
+      writeConfig({
+        templateHashes: { [main]: sha256(old), [preview]: sha256(old) },
+        ...changes,
+      });
+    };
+
+    it.each<[DesignKitConfig["colorSchemes"], string, string, string, boolean]>(
+      [
+        [
+          ["dark"],
+          dark,
+          'createStorybookMain({ colorSchemes: ["dark"] })',
+          'createStorybookPreview({ colorSchemes: ["dark"] })',
+          false,
+        ],
+        [
+          ["light"],
+          dark,
+          "createStorybookMain({ hasDarkMode: false })",
+          "createStorybookPreview()",
+          false,
+        ],
+        [
+          ["light", "dark"],
+          light,
+          "createStorybookMain({ hasDarkMode: true })",
+          "withThemeByClassName({",
+          true,
+        ],
+        // A config from 0.1.0 has no key, so the theme CSS decides.
+        [
+          undefined,
+          dark,
+          "createStorybookMain({ hasDarkMode: true })",
+          "withThemeByClassName({",
+          true,
+        ],
+        [
+          undefined,
+          light,
+          "createStorybookMain({ hasDarkMode: false })",
+          "createStorybookPreview()",
+          false,
+        ],
+      ],
+    )(
+      "renders the Storybook files for %j with the theme %j",
+      async (colorSchemes, css, mainCall, previewCall, hasSwitcher) => {
+        write(paths.theme, css);
+        writeOld({ colorSchemes });
+        const result = await update();
+        expect(result.updated).toEqual([main, preview, "design-kit.json"]);
+        expect(read(main)).toContain(mainCall);
+        expect(read(preview)).toContain(previewCall);
+        expect(read(preview)).toContain('import "../src/app.css";');
+        expect(read(preview).includes("@storybook/addon-themes")).toBe(
+          hasSwitcher,
+        );
+        expect(
+          result.nextSteps.join().includes("@storybook/addon-themes@11.0.7"),
+        ).toBe(hasSwitcher);
+
+        const config = readDesignKitConfig(app);
+        expect(config.colorSchemes).toEqual(colorSchemes);
+        expect(config.templateHashes).toEqual({
+          [main]: sha256(read(main)),
+          [preview]: sha256(read(preview)),
+        });
+        expect((await update()).updated).toEqual([]);
+      },
+    );
+  });
+
   it("exits 2 without a valid config", async () => {
     expect(await update()).toMatchObject({ ok: false, exitCode: 2 });
     writeConfig({ schemaVersion: 9 } as never);

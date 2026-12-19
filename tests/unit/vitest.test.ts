@@ -454,7 +454,8 @@ describe("story coverage", () => {
       {
         file: `${UI}/card.tsx`,
         rule: "stale-exclude",
-        message: expect.stringContaining("has a story now"),
+        message:
+          "The component is agreed now. Remove the entry from the story coverage exclude list.",
       },
       {
         file: `${UI}/gone.tsx`,
@@ -463,6 +464,70 @@ describe("story coverage", () => {
       },
     ]);
     expect(rulesOf([])).toEqual([[`${UI}/button.tsx`, "missing-story"]]);
+  });
+
+  it.each(["proposed", "open"])(
+    "accepts an excluded ui component with the tag %s",
+    (tag) => {
+      writeComponent(UI, "button", tag);
+      writeComponent(UI, "card", tag);
+      const report = checkStoryCoverage({
+        rootDir: dir,
+        exclude: [`./${UI}/button.tsx`],
+      });
+      expect(report.excluded).toEqual([`${UI}/button.tsx`]);
+      // The entry covers only its own component.
+      expect(report.failures).toMatchObject([
+        { file: `${UI}/card.stories.tsx`, rule: "wrong-status" },
+      ]);
+    },
+  );
+
+  it.each([
+    ["no status tag", story(), "status-count"],
+    ["two status tags", story("proposed", "agreed"), "status-count"],
+    [
+      "unreadable tags",
+      "export default { tags: makeTags() };",
+      "unreadable-meta",
+    ],
+  ])(
+    "reports only the story of an excluded ui component with %s",
+    (_, content, rule) => {
+      write(`${UI}/button.tsx`);
+      write(`${UI}/button.stories.tsx`, content);
+      const report = checkStoryCoverage({
+        rootDir: dir,
+        exclude: [`${UI}/button.tsx`],
+      });
+      expect(report.excluded).toEqual([]);
+      expect(report.failures).toMatchObject([
+        { file: `${UI}/button.stories.tsx`, rule },
+      ]);
+    },
+  );
+
+  it("reports an excluded draft that has a story, and a story without its component", () => {
+    writeComponent(DRAFT, "tabs", "proposed");
+    write(`${UI}/gone.stories.tsx`, story("proposed"));
+    const report = checkStoryCoverage({
+      rootDir: dir,
+      exclude: [`${DRAFT}/tabs.tsx`, `${UI}/gone.tsx`],
+    });
+    expect(report.excluded).toEqual([]);
+    expect(report.failures).toMatchObject([
+      { file: `${UI}/gone.stories.tsx`, rule: "wrong-status" },
+      {
+        file: `${DRAFT}/tabs.tsx`,
+        rule: "stale-exclude",
+        message: expect.stringContaining("has a story now"),
+      },
+      {
+        file: `${UI}/gone.tsx`,
+        rule: "stale-exclude",
+        message: expect.stringContaining("No component"),
+      },
+    ]);
   });
 
   it("reports unreadable tags and a missing ui folder", () => {

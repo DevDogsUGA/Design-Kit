@@ -212,7 +212,10 @@ function syncTemplates(
   }
 }
 
-/** A theme that gained a `.dark` rule needs a package that init left out. */
+/**
+ * An app that gained a second color scheme, in design-kit.json or as a `.dark`
+ * rule in the theme, needs a package that init left out.
+ */
 function warnAboutThemesAddon(
   appDir: string,
   content: string,
@@ -223,7 +226,7 @@ function warnAboutThemesAddon(
   const { dependencies, devDependencies } = readManifest(appDir);
   if (dependencies?.[name] || devDependencies?.[name]) return;
   result.nextSteps.push(
-    `Install ${name}@${STORYBOOK_VERSION} as a dev dependency. The theme has a .dark rule now, and .storybook/preview.ts imports that package.`,
+    `Install ${name}@${STORYBOOK_VERSION} as a dev dependency. The app has a light and a dark color scheme now, and .storybook/preview.ts imports that package.`,
   );
 }
 

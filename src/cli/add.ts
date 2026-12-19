@@ -202,7 +202,8 @@ export class CommandFailure extends Error {
 /**
  * Runs `design-kit add`. It installs shadcn components as drafts, corrects what
  * `shadcn add --path` gets wrong, and writes a story for each new component. A
- * failure restores every file.
+ * `ui` component that is in `storyCoverage.exclude` and has no story gets only a
+ * fallback story. A failure restores every file.
  */
 export async function runAdd(
   options: AddOptions,
@@ -248,19 +249,29 @@ export async function runAdd(
     });
   }
   const install: RequestedComponent[] = [];
-  const handWritten: string[] = [];
+  /** Existing component files that only need a story. */
+  const withoutStory = new Set<string>();
   for (const spec of new Set(options.components)) {
     const component = parseComponent(spec)!;
     const { name } = component;
     const draftFile = name && join(paths.draft, `${name}.tsx`);
-    if (name && existsSync(join(paths.ui, `${name}.tsx`))) {
-      result.skipped.push({
-        path: displayPath(paths, join(paths.ui, `${name}.tsx`)),
-        reason: "approved",
-      });
+    const uiFile = name && join(paths.ui, `${name}.tsx`);
+    if (uiFile && existsSync(uiFile)) {
+      if (
+        options.stories &&
+        isExcluded(project, uiFile) &&
+        !existsSync(storyOf(uiFile))
+      ) {
+        withoutStory.add(uiFile);
+      } else {
+        result.skipped.push({
+          path: displayPath(paths, uiFile),
+          reason: "approved",
+        });
+      }
     } else if (draftFile && existsSync(draftFile)) {
-      if (options.stories && !existsSync(storyFile(paths, name))) {
-        if (!handWritten.includes(name)) handWritten.push(name);
+      if (options.stories && !existsSync(storyOf(draftFile))) {
+        withoutStory.add(draftFile);
       } else {
         result.skipped.push({
           path: displayPath(paths, draftFile),
@@ -271,10 +282,10 @@ export async function runAdd(
       install.push(component);
     }
   }
-  if (install.length === 0 && handWritten.length === 0) return result;
+  if (install.length === 0 && withoutStory.size === 0) return result;
 
   if (options.dryRun) {
-    planAdd(options, paths, install, handWritten, result);
+    planAdd(options, paths, install, withoutStory, result);
     return result;
   }
 
@@ -282,7 +293,7 @@ export async function runAdd(
   try {
     const run = new AddRun(options, deps, project, transaction, result);
     transaction.snapshot(...run.snapshotPaths());
-    await run.execute(install, handWritten);
+    await run.execute(install, withoutStory);
     transaction.commit();
     return result;
   } catch (error) {
@@ -300,7 +311,7 @@ function planAdd(
   options: AddOptions,
   paths: ResolvedProjectPaths,
   install: readonly RequestedComponent[],
-  handWritten: readonly string[],
+  withoutStory: Iterable<string>,
   result: CommandResult,
 ): void {
   for (const { name, spec } of install) {
@@ -315,8 +326,8 @@ function planAdd(
       ...(options.stories ? [displayPath(paths, storyFile(paths, name))] : []),
     );
   }
-  for (const name of handWritten) {
-    result.created.push(displayPath(paths, storyFile(paths, name)));
+  for (const file of withoutStory) {
+    result.created.push(displayPath(paths, storyOf(file)));
   }
   if (install.length > 0) {
     result.updated.push(displayPath(paths, paths.configFile));
@@ -384,7 +395,7 @@ class AddRun {
 
   async execute(
     install: readonly RequestedComponent[],
-    handWritten: readonly string[],
+    withoutStory: Iterable<string>,
   ): Promise<void> {
     const added: NewComponent[] = [];
     // Separate runs show which files came from shadcn's own registry.
@@ -394,7 +405,7 @@ class AddRun {
     }
 
     if (this.#options.stories) {
-      for (const name of handWritten) this.#writeFallbackStory(name);
+      for (const file of withoutStory) this.#writeFallbackStory(file);
       await this.#addStories(added);
     }
 
@@ -717,7 +728,9 @@ class AddRun {
     for (const [name, story] of registryStories) {
       this.#writeRegistryStory(name, story);
     }
-    for (const name of fallbacks) this.#writeFallbackStory(name);
+    for (const name of fallbacks) {
+      this.#writeFallbackStory(join(this.#paths.draft, `${name}.tsx`));
+    }
   }
 
   async #downloadStory({
@@ -806,7 +819,7 @@ class AddRun {
   }
 
   #replaceUnreadableStory(name: string, error: StoryMetaError): void {
-    this.#writeFallbackStory(name);
+    this.#writeFallbackStory(join(this.#paths.draft, `${name}.tsx`));
     this.#result.diagnostics.push({
       id: "add.story-unreadable",
       severity: "warning",
@@ -815,10 +828,10 @@ class AddRun {
     });
   }
 
-  #writeFallbackStory(name: string): void {
-    const file = join(this.#paths.draft, `${name}.tsx`);
+  /** Writes the fallback story beside a component file. */
+  #writeFallbackStory(file: string): void {
     this.#transaction.write(
-      storyFile(this.#paths, name),
+      storyOf(file),
       renderFallbackStory(file, readFileSync(file, "utf8")),
     );
   }
@@ -873,7 +886,7 @@ class AddRun {
   }
 
   #report(): void {
-    const { theme, draft } = this.#paths;
+    const { theme, draft, ui } = this.#paths;
     const result = this.#result;
     const changes = this.#transaction.changes();
     const display = (file: string) => displayPath(this.#paths, file);
@@ -893,12 +906,25 @@ class AddRun {
         `Review the tokens that shadcn added to ${display(theme)}.`,
       );
     }
-    const names = changes.created
-      .filter((file) => dirname(file) === draft && file.endsWith(STORY_SUFFIX))
-      .map((file) => basename(file, STORY_SUFFIX));
+    const storiesIn = (folder: string) =>
+      changes.created
+        .filter(
+          (file) => dirname(file) === folder && file.endsWith(STORY_SUFFIX),
+        )
+        .map((file) => basename(file, STORY_SUFFIX));
+    const names = storiesIn(draft);
     if (names.length > 0) {
       result.nextSteps.push(
         `Review the drafts in Storybook. After a person approves them, run "npx --no design-kit promote ${names.join(" ")}".`,
+      );
+    }
+    for (const name of storiesIn(ui)) {
+      const file = join(ui, `${name}.tsx`);
+      if (!isExcluded({ config: this.#config, paths: this.#paths }, file)) {
+        continue;
+      }
+      result.nextSteps.push(
+        `${display(file)} is in storyCoverage.exclude, so it got a fallback story with the "proposed" tag. The component file did not change. Replace the fallback story with stories that show the real states. After a person approves them, run "npx --no design-kit promote ${name}".`,
       );
     }
   }
@@ -1129,6 +1155,11 @@ function storyFile(paths: ResolvedProjectPaths, name: string): string {
   return join(paths.draft, `${name}${STORY_SUFFIX}`);
 }
 
+/** Path of the story beside a component file. */
+function storyOf(file: string): string {
+  return file.replace(/\.tsx$/, STORY_SUFFIX);
+}
+
 // Shared with promote.ts
 
 export interface Project {
@@ -1167,6 +1198,17 @@ export function loadProject(
     paths: resolveProjectPaths(appDir, config),
     components: components.config,
   };
+}
+
+/** Reports whether `storyCoverage.exclude` lists a component file. */
+export function isExcluded(
+  { config, paths }: Pick<Project, "config" | "paths">,
+  file: string,
+): boolean {
+  const path = displayPath(paths, file);
+  return (config.storyCoverage?.exclude ?? []).some(
+    (entry) => posix.normalize(toPosixPath(entry)) === path,
+  );
 }
 
 export function createResult(command: CommandName): CommandResult {

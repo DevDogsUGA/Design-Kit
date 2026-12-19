@@ -20,12 +20,16 @@ import { runCli } from "../../src/cli/index";
 import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
 import {
+  type ColorScheme,
   DEFAULT_STARTER_COMPONENTS,
   readDesignKitConfig,
   writeDesignKitConfig,
 } from "../../src/core/config";
 import { PromptCancelledError } from "../../src/core/notifier";
 import { KIT_VERSION } from "../../src/core/version";
+
+const prompts = vi.hoisted(() => ({ multiselect: vi.fn() }));
+vi.mock("@clack/prompts", () => prompts);
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -198,6 +202,7 @@ describe("generated files", () => {
       schemaVersion: 1,
       kitVersion: KIT_VERSION,
       framework: "vite",
+      colorSchemes: ["light", "dark"],
       paths: {
         draft: "src/components/ui-draft",
         ui: "src/components/ui",
@@ -227,6 +232,7 @@ describe("generated files", () => {
     writeProject({ css: ":root { --background: #111; }\n" });
     const run = createRun();
     await init({}, { run });
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light"]);
     expect(read(".storybook/main.ts")).toContain("{ hasDarkMode: false }");
     expect(read(".storybook/preview.ts")).toBe(
       `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
@@ -481,6 +487,156 @@ export default createStorybookMain({
     write("src/components/ui/new.tsx", "");
     await init();
     expect(readDesignKitConfig(app).storyCoverage).toEqual({ exclude });
+  });
+});
+
+describe("color schemes", () => {
+  const LIGHT_CSS = ":root { --background: #fff; }\n";
+  const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
+  const preview = (argument: string) =>
+    `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
+
+import "../src/styles/app.css";
+
+export default createStorybookPreview(${argument});
+`;
+
+  it.each<[ColorScheme[], string, string]>([
+    [["dark"], '{ colorSchemes: ["dark"] }', '{ colorSchemes: ["dark"] }'],
+    [["light"], "{ hasDarkMode: false }", ""],
+  ])(
+    "leaves @storybook/addon-themes out for %j, even with a .dark rule",
+    async (colorSchemes, mainArgument, previewArgument) => {
+      writeProject({ css: DARK_CSS });
+      const run = createRun();
+      await init({ colorSchemes }, { run });
+      expect(readDesignKitConfig(app).colorSchemes).toEqual(colorSchemes);
+      expect(read(".storybook/main.ts")).toContain(
+        `createStorybookMain(${mainArgument})`,
+      );
+      expect(read(".storybook/preview.ts")).toBe(preview(previewArgument));
+      expect(installedPackages(run)).toContain("storybook@11.0.7");
+      expect(installedPackages(run).join()).not.toContain("addon-themes");
+      for (const file of [".storybook/main.ts", ".storybook/preview.ts"]) {
+        expect(await check(read(file), { filepath: file })).toBe(true);
+      }
+    },
+  );
+
+  it("sets up the switcher for both, even without a .dark rule", async () => {
+    writeProject({ css: LIGHT_CSS });
+    const run = createRun();
+    await init({ colorSchemes: ["dark", "light"] }, { run });
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    expect(read(".storybook/main.ts")).toContain("{ hasDarkMode: true }");
+    expect(read(".storybook/preview.ts")).toBe(
+      readFileSync(join(root, "templates/storybook/preview.ts"), "utf8"),
+    );
+    expect(installedPackages(run)).toContain("@storybook/addon-themes@11.0.7");
+  });
+
+  it("keeps story folders outside src for a dark-only app", async () => {
+    writeProject({ ui: "@/ui" });
+    write(
+      "tsconfig.json",
+      '{ "compilerOptions": { "paths": { "~/*": ["./src/*"], "@/*": ["./lib/*"] } } }\n',
+    );
+    await init({ colorSchemes: ["dark"] });
+    const main = read(".storybook/main.ts");
+    expect(main).toContain('{\n  colorSchemes: ["dark"],\n  stories: [\n');
+    expect(main).toContain('"../lib/ui/**/*.mdx"');
+  });
+
+  it("keeps the recorded schemes in a second run", async () => {
+    writeProject({ css: DARK_CSS });
+    await init({ colorSchemes: ["dark"] });
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(snapshot()).toEqual(before);
+    expect(result).toMatchObject({ created: [], updated: [], skipped: [] });
+    expect(installedPackages(run)).toEqual([]);
+  });
+
+  it("adds the schemes to a config from 0.1.0 and keeps its files", async () => {
+    writeProject({ css: DARK_CSS });
+    await init();
+    const { colorSchemes, ...config } = readDesignKitConfig(app);
+    writeJson("design-kit.json", config);
+    const result = await init();
+    expect(result).toMatchObject({
+      created: [],
+      updated: ["design-kit.json"],
+      skipped: [],
+    });
+    expect(readDesignKitConfig(app)).toEqual({ ...config, colorSchemes });
+  });
+
+  it.each([
+    [DARK_CSS, ["light", "dark"]],
+    [LIGHT_CSS, ["light"]],
+  ])("asks on a terminal with the schemes of %j selected", async (css, all) => {
+    writeProject({ css });
+    const selectColorSchemes = vi.fn(async (): Promise<ColorScheme[]> => [
+      "dark",
+    ]);
+    await init({ yes: false }, { terminal, selectColorSchemes });
+    expect(selectColorSchemes).toHaveBeenCalledExactlyOnceWith(all);
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["dark"]);
+
+    // The next run starts from the recorded answer, not from the CSS.
+    await init({ yes: false }, { terminal, selectColorSchemes });
+    expect(selectColorSchemes).toHaveBeenLastCalledWith(["dark"]);
+  });
+
+  it.each<[string, Partial<InitOptions>, InitDeps["terminal"]]>([
+    ["--yes", { yes: true }, terminal],
+    ["--json", { json: true }, terminal],
+    ["--dry-run", { dryRun: true }, terminal],
+    ["--color-schemes", { colorSchemes: ["light", "dark"] }, terminal],
+    ["no terminal", {}, { ...terminal, stdinIsTTY: false }],
+    ["CI", {}, { ...terminal, env: { CI: "true" } }],
+  ])("does not ask with %s", async (_, options, state) => {
+    writeProject({ css: DARK_CSS });
+    const selectColorSchemes = vi.fn(async () => Symbol("cancel"));
+    const result = await init(
+      { yes: false, ...options },
+      { terminal: state, selectColorSchemes },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(selectColorSchemes).not.toHaveBeenCalled();
+    if (!options.dryRun) {
+      expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    }
+  });
+
+  it.each([true, false])(
+    "writes nothing after a cancelled prompt with components.json: %s",
+    async (hasComponents) => {
+      writeProject();
+      if (!hasComponents) rmSync(join(app, "components.json"));
+      const before = snapshot();
+      const run = createRun();
+      const selectColorSchemes = vi.fn(async () => Symbol("cancel"));
+      await expect(
+        init({ yes: false }, { run, terminal, selectColorSchemes }),
+      ).rejects.toThrow(PromptCancelledError);
+      expect(selectColorSchemes).toHaveBeenCalledWith(["light", "dark"]);
+      expect(run).not.toHaveBeenCalled();
+      expect(snapshot()).toEqual(before);
+    },
+  );
+
+  it("writes nothing when the theme file cannot be parsed", async () => {
+    writeProject({ css: ":root {" });
+    const before = snapshot();
+    const result = await init();
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]).toMatchObject({
+      id: "config.invalid",
+      file: "src/styles/app.css",
+    });
+    expect(snapshot()).toEqual(before);
   });
 });
 
@@ -1433,7 +1589,7 @@ describe("starter components", () => {
     const selectComponents = vi.fn(async () => ["tabs"]);
     await init(
       { components: undefined, yes: false, runAdd },
-      { terminal, selectComponents },
+      { terminal, selectComponents, selectColorSchemes: async () => ["light"] },
     );
     expect(selectComponents).toHaveBeenCalledWith(
       expect.arrayContaining([...DEFAULT_STARTER_COMPONENTS, "tabs"]),
@@ -1612,6 +1768,62 @@ describe("design-kit init", () => {
   });
 
   it.each([
+    ["dark", ["dark"]],
+    ["light", ["light"]],
+    ["light,dark", ["light", "dark"]],
+    [" dark , light ", ["light", "dark"]],
+  ])("accepts --color-schemes %j", async (value, expected) => {
+    writeProject();
+    write("node_modules/.bin/eslint", "");
+    const { exitCode } = await runInitCli(
+      "--components",
+      "none",
+      "--no-install",
+      "--no-skills",
+      "--color-schemes",
+      value,
+    );
+    expect(exitCode).toBe(0);
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(expected);
+  });
+
+  it("exits 130 and writes nothing when the user cancels the color schemes", async () => {
+    writeProject();
+    const before = snapshot();
+    vi.stubEnv("CI", undefined);
+    vi.stubEnv("DESIGN_KIT_NO_UPDATE_CHECK", "1");
+    const streams = [process.stdin, process.stdout];
+    const states = streams.map((stream) => stream.isTTY);
+    prompts.multiselect.mockResolvedValueOnce(Symbol("cancel"));
+    try {
+      for (const stream of streams) stream.isTTY = true;
+      expect(await runInitCli("--components", "none")).toMatchObject({
+        exitCode: 130,
+        stdout: "",
+      });
+    } finally {
+      streams.forEach((stream, index) => {
+        stream.isTTY = states[index]!;
+      });
+      vi.unstubAllEnvs();
+    }
+    expect(prompts.multiselect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: "Which color schemes does this app support?",
+        options: [{ value: "light" }, { value: "dark" }],
+        initialValues: ["light", "dark"],
+        required: true,
+      }),
+    );
+    expect(snapshot()).toEqual(before);
+  });
+
+  it.each([
+    ["--color-schemes", ""],
+    ["--color-schemes", "light,"],
+    ["--color-schemes", "sepia"],
+    ["--color-schemes", "dark,dark"],
+    ["--color-schemes", "light,dark,light"],
     ["--framework", "next"],
     ["--custom-tokens", "maybe"],
     ["--package-manager", "deno"],
@@ -1654,6 +1866,11 @@ describe("--json with arguments that Commander handles", () => {
     ["promote", ["--json", "promote"], "unknown option '--json'"],
     ["init", ["init", "--framework", "unknown", "--json"], "unknown"],
     ["init", ["init", "--json", "--components", ","], "separated by commas"],
+    [
+      "init",
+      ["init", "--json", "--color-schemes", "dark,dark"],
+      "name each scheme once",
+    ],
     ["skill", ["skill", "--json"], "unknown option '--json'"],
     ["doctor", ["nothing", "--json"], "unknown option '--json'"],
   ])("reports a wrong argument of %s: %j", async (command, argv, message) => {

@@ -26,11 +26,78 @@ export interface DesignKitEslintOptions {
     deny?: string[];
     message?: string;
   }[];
+  /**
+   * Arbitrary values that shadcn/no-arbitrary-values accepts. A custom list
+   * replaces the default, and [] rejects every arbitrary value.
+   * Default: DEFAULT_ARBITRARY_VALUES_ALLOW.
+   */
+  arbitraryValuesAllow?: string[];
   /** Set false when the project already registers eslint-plugin-storybook. Default: true. */
   storybook?: boolean;
 }
 
 const STORY_FILES = "**/*.stories.tsx";
+
+const TRACK_UTILITIES = [
+  "grid-cols",
+  "grid-rows",
+  "auto-cols",
+  "auto-rows",
+  "aspect",
+];
+const SIZE_UTILITIES = [
+  "w",
+  "min-w",
+  "max-w",
+  "h",
+  "min-h",
+  "max-h",
+  "size",
+  "basis",
+];
+const OFFSET_UTILITIES = [
+  ...["inset", "inset-x", "inset-y", "top", "right", "bottom", "left"],
+  ...["start", "end", "translate-x", "translate-y"],
+];
+const SPACING_UTILITIES = [
+  ...["p", "px", "py", "pt", "pr", "pb", "pl", "ps", "pe"],
+  ...["m", "mx", "my", "mt", "mr", "mb", "ml", "ms", "me"],
+  ...["gap", "gap-x", "gap-y"],
+];
+
+const FLUID_VALUES = ["*%", "calc(*)", "clamp(*)"];
+const SIZE_VALUES = [
+  ...FLUID_VALUES,
+  "min(*)",
+  "max(*)",
+  "*ch",
+  // "*vw" also matches the dynamic units in 100dvw, 100svw and 100lvw.
+  ...["*vw", "*vh", "*vi", "*vb"],
+  ...["*cqw", "*cqh", "*cqi", "*cqb"],
+];
+
+function allowValues(utilities: string[], values: string[]): string[] {
+  return utilities.flatMap((utility) =>
+    values.map((value) => `${utility}-[${value}]`),
+  );
+}
+
+/**
+ * Layout values that Tailwind CSS v4 can only express in brackets.
+ *
+ * In an entry, `*` matches one or more characters. @shadcn/lint removes
+ * variants, `!` and a leading `-` from a class before it compares them, so
+ * `translate-y-[*%]` also matches `lg:-translate-y-[200%]`.
+ *
+ * An entry cannot inspect what `*` matched, so the list also accepts
+ * `w-[calc(400px)]` and `p-[13px_5%]`.
+ */
+export const DEFAULT_ARBITRARY_VALUES_ALLOW: readonly string[] = [
+  ...allowValues(TRACK_UTILITIES, ["*"]),
+  ...allowValues(SIZE_UTILITIES, SIZE_VALUES),
+  ...allowValues(OFFSET_UTILITIES, FLUID_VALUES),
+  ...allowValues(SPACING_UTILITIES, FLUID_VALUES),
+];
 
 function buildSourceFiles(paths: DesignKitPaths): string[] {
   const dirs = new Set([
@@ -231,7 +298,12 @@ function shadcnConfig(
   options: DesignKitEslintOptions,
   sourceFiles: string[],
 ): Linter.Config {
-  const { rootDir, restyleAllow = ["layout"], restyleContracts } = options;
+  const {
+    rootDir,
+    restyleAllow = ["layout"],
+    restyleContracts,
+    arbitraryValuesAllow = [...DEFAULT_ARBITRARY_VALUES_ALLOW],
+  } = options;
   // @shadcn/lint stops reading the ui alias from components.json when the
   // folder is missing, so pass the alias as a setting too.
   const components = readComponentsConfig(rootDir);
@@ -252,7 +324,10 @@ function shadcnConfig(
         },
       ],
       "shadcn/no-raw-colors": "error",
-      "shadcn/no-arbitrary-values": "error",
+      "shadcn/no-arbitrary-values":
+        arbitraryValuesAllow.length > 0
+          ? ["error", { allow: arbitraryValuesAllow }]
+          : "error",
       "shadcn/no-unknown-classes": "error",
       "shadcn/no-inline-styles": "warn",
       "shadcn/require-static-classes": "warn",

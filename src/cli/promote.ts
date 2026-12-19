@@ -54,15 +54,19 @@ import {
   displayPath,
   errorDiagnostic,
   failed,
+  isExcluded,
   loadProject,
   refuse,
   rollBack,
 } from "./add";
 
 export interface PromoteOptions extends SharedCliOptions {
-  /** Names of drafts, without a folder or an extension. */
+  /**
+   * Names of drafts, or of `ui` components in `storyCoverage.exclude`. They have
+   * no folder and no extension.
+   */
   components: readonly string[];
-  /** Also promote the drafts that these drafts import. */
+  /** Also promote the drafts that these components import. */
   withDeps: boolean;
   /** Skip ESLint and the story tests. */
   skipChecks: boolean;
@@ -92,8 +96,10 @@ const SKIPPED_FOLDERS = new Set([
 
 /**
  * Runs `design-kit promote`. It moves reviewed drafts to the `ui` folder,
- * updates every import of them, and checks the result. A failure restores
- * every file.
+ * updates every import of them, and checks the result. A component that is
+ * already in the `ui` folder and in `storyCoverage.exclude` stays in its folder.
+ * The command sets the `agreed` tag in its story and removes its entry from the
+ * list. A failure restores every file.
  */
 export async function runPromote(
   options: PromoteOptions,
@@ -121,18 +127,30 @@ export async function runPromote(
   const { paths } = project;
   const imports = createProjectImports(paths, project.components);
   const names: string[] = [];
+  const inPlace = new Set<string>();
   for (const name of new Set(options.components)) {
     const approved = join(paths.ui, `${name}.tsx`);
-    if (existsSync(approved) && !existsSync(draftFile(paths, name))) {
+    if (!existsSync(approved) || existsSync(draftFile(paths, name))) {
+      names.push(name);
+    } else if (isExcluded(project, approved)) {
+      names.push(name);
+      inPlace.add(name);
+    } else {
       result.skipped.push({
         path: displayPath(paths, approved),
         reason: "already-approved",
       });
-    } else names.push(name);
+    }
   }
   if (names.length === 0) return result;
 
-  const selection = selectDrafts(names, options.withDeps, paths, imports);
+  const selection = selectComponents(
+    names,
+    inPlace,
+    options.withDeps,
+    paths,
+    imports,
+  );
   if (selection.collisions.length > 0) {
     return refuse(
       result,
@@ -147,17 +165,17 @@ export async function runPromote(
     );
   }
   if (selection.diagnostics.length > 0) {
-    const hasFallback = selection.diagnostics.some(
-      ({ id }) => id === "promote.fallback-story",
+    const isConflict = selection.diagnostics.some(({ id }) =>
+      CONFLICT_IDS.has(id),
     );
-    return refuse(result, hasFallback ? 4 : 1, ...selection.diagnostics);
+    return refuse(result, isConflict ? 4 : 1, ...selection.diagnostics);
   }
   const runsChecks = !options.skipChecks && !options.dryRun;
   if (runsChecks && !hasStoryTests(paths)) {
     return refuse(result, 1, {
       ...errorDiagnostic(
         "promote.tests-unavailable",
-        "@storybook/addon-vitest is not registered, so the story tests cannot run. Nothing was moved.",
+        "@storybook/addon-vitest is not registered, so the story tests cannot run. Nothing was promoted.",
       ),
       fix: 'Run "npx --no design-kit init".',
     });
@@ -193,7 +211,10 @@ export async function runPromote(
 
     if (runsChecks) {
       await runChecks(
-        plan.moves.map(({ to }) => to),
+        [
+          ...plan.moves.map(({ to }) => to),
+          ...[...selection.inPlace.values()].flat(),
+        ],
         paths,
         deps,
       );
@@ -206,7 +227,7 @@ export async function runPromote(
       });
     }
     result.nextSteps.push(
-      "Open a pull request with this change. The move and its review are the approval record.",
+      `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
     );
     transaction.commit();
     return result;
@@ -220,23 +241,34 @@ export async function runPromote(
 
 // Preconditions
 
+/** Problems that exit 4, because a file in the project needs a decision. */
+const CONFLICT_IDS = new Set([
+  "promote.fallback-story",
+  "promote.missing-story",
+  "promote.already-approved",
+]);
+
 interface Selection {
   /** Draft files of each selected component. */
   files: Map<string, string[]>;
+  /** Files of each excluded component that stays in the `ui` folder. */
+  inPlace: Map<string, string[]>;
   /** Files in `ui` that a move would overwrite. */
   collisions: string[];
   diagnostics: Diagnostic[];
 }
 
-/** Checks each draft, and with `withDeps` each draft that those import. */
-function selectDrafts(
+/** Checks each component, and with `withDeps` each draft that those import. */
+function selectComponents(
   names: readonly string[],
+  inPlace: ReadonlySet<string>,
   withDeps: boolean,
   paths: ResolvedProjectPaths,
   imports: ProjectImports,
 ): Selection {
   const selection: Selection = {
     files: new Map(),
+    inPlace: new Map(),
     collisions: [],
     diagnostics: [],
   };
@@ -245,8 +277,9 @@ function selectDrafts(
   const imported: { name: string; from: string; target: string }[] = [];
 
   for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
+    const staysInPlace = inPlace.has(name);
     const file = draftFile(paths, name);
-    if (!existsSync(file)) {
+    if (!staysInPlace && !existsSync(file)) {
       selection.diagnostics.push({
         ...errorDiagnostic(
           "promote.no-draft",
@@ -256,14 +289,17 @@ function selectDrafts(
       });
       continue;
     }
-    const files = siblingFiles(paths, name);
-    selection.files.set(name, files);
-    selection.collisions.push(
-      ...files
-        .map((from) => join(paths.ui, basename(from)))
-        .filter((to) => existsSync(to)),
-    );
-    selection.diagnostics.push(...checkStory(name, paths));
+    const files = siblingFiles(staysInPlace ? paths.ui : paths.draft, name);
+    if (staysInPlace) selection.inPlace.set(name, files);
+    else {
+      selection.files.set(name, files);
+      selection.collisions.push(
+        ...files
+          .map((from) => join(paths.ui, basename(from)))
+          .filter((to) => existsSync(to)),
+      );
+    }
+    selection.diagnostics.push(...checkStory(name, staysInPlace, paths));
 
     for (const { from, target } of draftImports(files, paths, imports)) {
       const dependency = componentOf(target, paths);
@@ -293,13 +329,23 @@ function selectDrafts(
   return selection;
 }
 
-function checkStory(name: string, paths: ResolvedProjectPaths): Diagnostic[] {
-  const story = join(paths.draft, `${name}${STORY_SUFFIX}`);
+function checkStory(
+  name: string,
+  staysInPlace: boolean,
+  paths: ResolvedProjectPaths,
+): Diagnostic[] {
+  const story = join(
+    staysInPlace ? paths.ui : paths.draft,
+    `${name}${STORY_SUFFIX}`,
+  );
   const file = displayPath(paths, story);
   if (!existsSync(story)) {
     return [
       {
-        ...errorDiagnostic("promote.no-story", `${name} has no story file.`),
+        ...errorDiagnostic(
+          staysInPlace ? "promote.missing-story" : "promote.no-story",
+          `${name} has no story file.`,
+        ),
         file,
         fix: `Run "npx --no design-kit add ${name}".`,
       },
@@ -325,7 +371,16 @@ function checkStory(name: string, paths: ResolvedProjectPaths): Diagnostic[] {
   try {
     const tags = readMetaTags(content, file);
     const found = STATUS_TAGS.filter((tag) => tags.has(tag));
-    if (found.length !== 1 || found[0] !== "proposed") {
+    if (staysInPlace && found.length === 1 && found[0] === "agreed") {
+      diagnostics.push({
+        ...errorDiagnostic(
+          "promote.already-approved",
+          `The story of ${name} already has the "agreed" tag, but storyCoverage.exclude still lists the component.`,
+        ),
+        file,
+        fix: `If a person approved ${name}, remove ${displayPath(paths, join(paths.ui, `${name}.tsx`))} from storyCoverage.exclude in design-kit.json. If not, set the tag to "proposed" and ask for a review.`,
+      });
+    } else if (found.length !== 1 || found[0] !== "proposed") {
       notProposed(
         `The story meta of ${name} must have "proposed" as its only status tag. It has ${found.length === 0 ? "none" : found.map((tag) => `"${tag}"`).join(", ")}.`,
       );
@@ -376,12 +431,12 @@ function componentOf(file: string, paths: ResolvedProjectPaths): string | null {
   return existsSync(draftFile(paths, name)) ? name : null;
 }
 
-function siblingFiles(paths: ResolvedProjectPaths, name: string): string[] {
-  return readdirSync(paths.draft, { withFileTypes: true })
+function siblingFiles(folder: string, name: string): string[] {
+  return readdirSync(folder, { withFileTypes: true })
     .filter(
       (entry) => !entry.isDirectory() && entry.name.startsWith(`${name}.`),
     )
-    .map((entry) => join(paths.draft, entry.name))
+    .map((entry) => join(folder, entry.name))
     .sort();
 }
 
@@ -680,6 +735,18 @@ function planPromotion(
     if (next !== content) updates.set(file, next);
   }
 
+  for (const name of selection.inPlace.keys()) {
+    // The story may also import a draft that moves.
+    const story = join(paths.ui, `${name}${STORY_SUFFIX}`);
+    updates.set(
+      story,
+      setStoryStatus(
+        updates.get(story) ?? readFileSync(story, "utf8"),
+        "agreed",
+      ),
+    );
+  }
+
   const index = join(paths.ui, "index.ts");
   if (existsSync(index)) {
     const content = readFileSync(index, "utf8");
@@ -692,7 +759,7 @@ function planPromotion(
   const config = readFileSync(paths.configFile, "utf8");
   const nextConfig = removeExcludes(
     config,
-    [...selection.files.keys()].flatMap((name) =>
+    [...selection.files.keys(), ...selection.inPlace.keys()].flatMap((name) =>
       [paths.ui, paths.draft].map((folder) =>
         displayPath(paths, join(folder, `${name}.tsx`)),
       ),
@@ -1105,16 +1172,16 @@ function sourceFiles(root: string): string[] {
 
 // Checks
 
-/** Runs ESLint and the story tests on the files at their new paths. */
+/** Runs ESLint and the story tests on the files in the `ui` folder. */
 async function runChecks(
-  moved: readonly string[],
+  promoted: readonly string[],
   paths: ResolvedProjectPaths,
   deps: PromoteDeps,
 ): Promise<void> {
   const run = deps.runCommand ?? runCommand;
   const log = deps.log ?? ((message: string) => console.error(message));
   const [command, ...prefix] = localRunner(detectPackageManager(paths.appDir));
-  const files = moved.map((file) => displayPath(paths, file));
+  const files = promoted.map((file) => displayPath(paths, file));
   for (const [label, args] of [
     ["ESLint", ["eslint", ...files.filter((file) => SCRIPT_FILE.test(file))]],
     [
@@ -1137,7 +1204,7 @@ async function runChecks(
         1,
         errorDiagnostic(
           "promote.checks-failed",
-          `${label} failed on the promoted files, so every file is back in its old place.\n${describeOutput(output)}`,
+          `${label} failed on the promoted files, so every file is back to its old state.\n${describeOutput(output)}`,
         ),
       );
     }

@@ -18,6 +18,14 @@
       "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
     },
     "framework": { "enum": ["vite", "vinext"] },
+    "colorSchemes": {
+      "description": "Color schemes that the app supports. Storybook gets a theme switcher for both, and a dark docs page for dark alone. Without this key, a .dark rule in the theme file means both.",
+      "type": "array",
+      "items": { "type": "string", "enum": ["light", "dark"] },
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
     "paths": {
       "type": "object",
       "additionalProperties": false,
@@ -66,7 +74,7 @@
       "additionalProperties": false,
       "properties": {
         "exclude": {
-          "description": "Component files that are allowed to have no story.",
+          "description": "Component files that are not yet agreed (may have no story or a proposed/open story in ui/).",
           "type": "array",
           "items": { "$ref": "#/definitions/projectPath" },
           "uniqueItems": true
