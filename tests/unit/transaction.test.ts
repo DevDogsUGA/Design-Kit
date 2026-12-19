@@ -1,0 +1,523 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  FileTransaction,
+  runCommand,
+  sha256,
+  withFileTransaction,
+} from "../../src/core/transaction";
+
+let dir: string;
+let signalHandlers: number;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "design-kit-transaction-"));
+  signalHandlers = countSignalHandlers();
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+  expect(countSignalHandlers()).toBe(signalHandlers);
+});
+
+function countSignalHandlers(): number {
+  return ["SIGINT", "SIGTERM", "SIGHUP"].reduce(
+    (count, signal) => count + process.listenerCount(signal),
+    0,
+  );
+}
+
+function write(path: string, content: string | Buffer = ""): string {
+  const file = join(dir, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
+  return file;
+}
+
+/** Every path below the temporary folder, with the bytes of each file. */
+function readTree(): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        return [
+          path.slice(dir.length + 1).replaceAll("\\", "/"),
+          entry.isDirectory()
+            ? "folder"
+            : readFileSync(path).toString("base64"),
+        ] as const;
+      })
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+}
+
+function project(): void {
+  write("package.json", '{ "name": "app" }\n');
+  write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+  write("bun.lockb", Buffer.from([0, 255, 128, 10]));
+  write("draft/button.tsx", "button\n");
+  write("draft/nested/part.tsx", "part\n");
+}
+
+/** Changes files the way an installer does, without using the transaction. */
+function changeEverything(): void {
+  write("package.json", "changed");
+  write("pnpm-lock.yaml", "changed");
+  write("bun.lockb", "changed");
+  write("draft/button.tsx", "changed");
+  write("draft/card.tsx", "new");
+  write("draft/new/deep/file.tsx", "new");
+  rmSync(join(dir, "draft", "nested"), { recursive: true });
+  write("src/hooks/use-mobile.ts", "new");
+}
+
+const snapshotPaths = () =>
+  [
+    "package.json",
+    "pnpm-lock.yaml",
+    "bun.lockb",
+    "yarn.lock",
+    "draft",
+    "src/hooks",
+  ].map((path) => join(dir, path));
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Starts a Node process that runs `installer` inside a transaction. `send`
+ * waits for the installer to change the lockfile, sends the signal to the
+ * process, and returns the changed text after the process ends.
+ */
+function startInstaller(installer: string, options = {}) {
+  const module = pathToFileURL(
+    resolve(import.meta.dirname, "../../src/core/transaction.ts"),
+  ).href;
+  const parent = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+        import { FileTransaction, runCommand } from ${JSON.stringify(module)};
+        const transaction = new FileTransaction(${JSON.stringify(options)});
+        transaction.snapshot("package.json", "pnpm-lock.yaml", "draft");
+        await runCommand(process.execPath, ["-e", ${JSON.stringify(installer)}]);
+        console.log("The process survived.");
+      `,
+    ],
+    { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let output = "";
+  parent.stdout.on("data", (chunk) => (output += chunk));
+  parent.stderr.on("data", (chunk) => (output += chunk));
+  const closed = new Promise<NodeJS.Signals | null>((done) =>
+    parent.on("close", (_code, endedBy) => done(endedBy)),
+  );
+  return async (signal: NodeJS.Signals): Promise<string> => {
+    const lockfile = join(dir, "pnpm-lock.yaml");
+    const original = readFileSync(lockfile, "utf8");
+    let changed = "";
+    await vi.waitFor(
+      () => {
+        changed = readFileSync(lockfile, "utf8");
+        expect(changed, output).not.toBe("");
+        expect(changed, output).not.toBe(original);
+      },
+      { timeout: 10_000 },
+    );
+    parent.kill(signal);
+    expect(await closed, output).toBe(signal);
+    expect(output).not.toContain("survived");
+    return changed;
+  };
+}
+
+describe("sha256", () => {
+  it("returns lowercase hex for text and bytes", () => {
+    const expected = createHash("sha256").update("é").digest("hex");
+    expect(sha256("é")).toBe(expected);
+    expect(sha256(Buffer.from("é"))).toBe(expected);
+    expect(expected).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("runCommand", () => {
+  it("captures output and the exit code", async () => {
+    const result = await runCommand(process.execPath, [
+      "-e",
+      "process.stdout.write('out'); process.stderr.write('err'); process.exitCode = 4",
+    ]);
+    expect(result).toEqual({
+      status: 4,
+      signal: null,
+      stdout: "out",
+      stderr: "err",
+    });
+  });
+
+  it("passes arguments without a shell", async () => {
+    const args = ["a b", "$HOME", "*", "; echo x", '"quoted"'];
+    const { stdout } = await runCommand(process.execPath, [
+      "-e",
+      "console.log(JSON.stringify(process.argv.slice(1)))",
+      ...args,
+    ]);
+    expect(JSON.parse(stdout)).toEqual(args);
+  });
+
+  it("closes stdin, or writes the input to it", async () => {
+    const echo = ["-e", "process.stdin.pipe(process.stdout)"];
+    expect((await runCommand(process.execPath, echo)).stdout).toBe("");
+    expect(
+      (await runCommand(process.execPath, echo, { input: "hello" })).stdout,
+    ).toBe("hello");
+  });
+
+  it("uses cwd and adds env to the current environment", async () => {
+    const { stdout } = await runCommand(
+      process.execPath,
+      [
+        "-e",
+        "console.log(JSON.stringify([process.env.KIT, !!process.env.PATH, require('fs').existsSync('here')]))",
+      ],
+      { cwd: dirname(write("here")), env: { KIT: "yes" } },
+    );
+    expect(JSON.parse(stdout)).toEqual(["yes", true, true]);
+  });
+
+  it("reports a missing command instead of rejecting", async () => {
+    const result = await runCommand("design-kit-no-such-command", []);
+    expect(result.status).toBeNull();
+    expect(result.error?.message).toContain("ENOENT");
+  });
+});
+
+describe("FileTransaction", () => {
+  it("restores changed files and the lockfile, and deletes new files", () => {
+    project();
+    const before = readTree();
+    const transaction = new FileTransaction();
+    transaction.snapshot(...snapshotPaths());
+    changeEverything();
+    transaction.rollback();
+    expect(readTree()).toEqual(before);
+  });
+
+  it("keeps every change after a commit", () => {
+    project();
+    const transaction = new FileTransaction();
+    transaction.snapshot(...snapshotPaths());
+    changeEverything();
+    const after = readTree();
+    transaction.commit();
+    transaction.rollback();
+    expect(readTree()).toEqual(after);
+  });
+
+  it("lists created, updated, and deleted files", () => {
+    project();
+    const transaction = new FileTransaction();
+    transaction.snapshot(...snapshotPaths());
+    changeEverything();
+    write("draft/same.tsx", "new");
+    rmSync(join(dir, "draft", "same.tsx"));
+    expect(transaction.changes()).toEqual({
+      created: [
+        "draft/card.tsx",
+        "draft/new/deep/file.tsx",
+        "src/hooks/use-mobile.ts",
+      ].map((path) => join(dir, path)),
+      updated: [
+        "bun.lockb",
+        "draft/button.tsx",
+        "package.json",
+        "pnpm-lock.yaml",
+      ].map((path) => join(dir, path)),
+      deleted: [join(dir, "draft", "nested", "part.tsx")],
+    });
+    transaction.rollback();
+    expect(transaction.changes()).toEqual({
+      created: [],
+      updated: [],
+      deleted: [],
+    });
+  });
+
+  it("takes its own snapshots for write, remove, and move", () => {
+    project();
+    const before = readTree();
+    const transaction = new FileTransaction();
+    transaction.write(join(dir, "a", "b", "new.ts"), "new");
+    transaction.write(join(dir, "package.json"), "changed");
+    transaction.move(
+      join(dir, "draft", "button.tsx"),
+      join(dir, "ui", "button.tsx"),
+    );
+    transaction.remove(join(dir, "pnpm-lock.yaml"));
+    expect(readFileSync(join(dir, "ui", "button.tsx"), "utf8")).toBe(
+      "button\n",
+    );
+    expect(existsSync(join(dir, "draft", "button.tsx"))).toBe(false);
+    transaction.rollback();
+    expect(readTree()).toEqual(before);
+  });
+
+  it("restores one file and keeps the other changes", () => {
+    project();
+    const transaction = new FileTransaction();
+    transaction.snapshot(join(dir, "draft"));
+    write("draft/button.tsx", "clobbered");
+    write("draft/card.tsx", "new");
+    expect(
+      transaction.original(join(dir, "draft", "button.tsx"))?.toString(),
+    ).toBe("button\n");
+    expect(transaction.original(join(dir, "draft", "card.tsx"))).toBeNull();
+    transaction.restore(join(dir, "draft", "button.tsx"));
+    transaction.commit();
+    expect(readFileSync(join(dir, "draft", "button.tsx"), "utf8")).toBe(
+      "button\n",
+    );
+    expect(existsSync(join(dir, "draft", "card.tsx"))).toBe(true);
+  });
+
+  it("keeps a folder that gained files outside the transaction", () => {
+    const transaction = new FileTransaction();
+    transaction.write(join(dir, "src", "hooks", "use-mobile.ts"), "new");
+    write("src/other.ts", "someone else");
+    transaction.rollback();
+    expect(Object.keys(readTree())).toEqual(["src", "src/other.ts"]);
+  });
+
+  it.each([1, 2, 3, 4])("rolls back when step %i fails", async (step) => {
+    project();
+    const before = readTree();
+    let count = 0;
+    await expect(
+      withFileTransaction(
+        snapshotPaths(),
+        (transaction) => {
+          transaction.write(join(dir, "draft", "card.tsx"), "new");
+          transaction.move(
+            join(dir, "draft", "button.tsx"),
+            join(dir, "ui", "button.tsx"),
+          );
+          transaction.write(join(dir, "package.json"), "changed");
+        },
+        {
+          beforeChange: () => {
+            count += 1;
+            if (count === step) throw new Error(`step ${step}`);
+          },
+        },
+      ),
+    ).rejects.toThrow(`step ${step}`);
+    expect(readTree()).toEqual(before);
+  });
+
+  it("commits and returns the value when the action succeeds", async () => {
+    await expect(
+      withFileTransaction([dir], (transaction) => {
+        transaction.write(join(dir, "kept.ts"), "kept");
+        return "done";
+      }),
+    ).resolves.toBe("done");
+    expect(Object.keys(readTree())).toEqual(["kept.ts"]);
+  });
+
+  it.each(["SIGINT", "SIGTERM"] as const)(
+    "restores files on %s before it ends the process",
+    (signal) => {
+      project();
+      const before = readTree();
+      let atRaise: unknown;
+      const raise = vi.fn(() => {
+        atRaise = [readTree(), countSignalHandlers()];
+      });
+      const transaction = new FileTransaction({ raise });
+      transaction.snapshot(...snapshotPaths());
+      changeEverything();
+      process.emit(signal, signal);
+
+      expect(raise).toHaveBeenCalledExactlyOnceWith(signal);
+      expect(atRaise).toEqual([before, signalHandlers]);
+      expect(() => transaction.write(join(dir, "late.ts"), "")).toThrow();
+      expect(() => transaction.commit()).toThrow("A signal stopped");
+      transaction.rollback();
+      expect(readTree()).toEqual(before);
+    },
+  );
+
+  // Node ends a process on Windows without running its signal handlers.
+  it.skipIf(process.platform === "win32").each(["SIGINT", "SIGTERM"] as const)(
+    "stops a running child on %s, then restores the files",
+    async (signal) => {
+      project();
+      const before = readTree();
+      // The installer ignores the first signal for a moment and writes again,
+      // so a restore that does not wait for it leaves a file behind.
+      const installer = `
+        const { writeFileSync } = require("node:fs");
+        const stop = () => setTimeout(() => {
+          writeFileSync("pnpm-lock.yaml", "late");
+          writeFileSync("draft/late.tsx", "late");
+          process.exit(1);
+        }, 200);
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+        writeFileSync("pnpm-lock.yaml", "changed");
+        setInterval(() => {}, 1000);
+      `;
+      await startInstaller(installer)(signal);
+      expect(readTree()).toEqual(before);
+    },
+    20_000,
+  );
+
+  // Writes its process ID first, so the test can check that it ended. Then it
+  // keeps writing, so a restore that does not wait for it leaves files behind.
+  const writer = (onSignal: string) => `
+    const { writeFileSync } = require("node:fs");
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      process.on(signal, () => { ${onSignal} });
+    }
+    writeFileSync("pnpm-lock.yaml", String(process.pid));
+    setInterval(() => {
+      writeFileSync("pnpm-lock.yaml", String(process.pid));
+      writeFileSync("draft/late.tsx", "late");
+    }, 5);
+    setTimeout(() => process.exit(), 15000);
+  `;
+  const ignoresSignals = writer("");
+  const endsLate = writer("setTimeout(() => process.exit(), 200);");
+  /** Its child holds none of its pipes, and it ends without waiting for it. */
+  const spawns = (code: string) => `
+    require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(code)}], { stdio: "ignore" });
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      process.on(signal, () => process.exit(1));
+    }
+  `;
+
+  it.skipIf(process.platform === "win32").each([
+    ["a descendant with its own output", "SIGINT", spawns(endsLate), 10_000],
+    ["a descendant with its own output", "SIGTERM", spawns(endsLate), 10_000],
+    ["a descendant with its own output", "SIGHUP", spawns(endsLate), 10_000],
+    ["a child that ignores signals", "SIGINT", ignoresSignals, 100],
+    ["a child that ignores signals", "SIGTERM", ignoresSignals, 100],
+    [
+      "a descendant that ignores signals",
+      "SIGINT",
+      spawns(ignoresSignals),
+      100,
+    ],
+  ] as const)(
+    "stops %s on %s before the restore",
+    async (_label, signal, installer, childExitTimeoutMs) => {
+      project();
+      const before = readTree();
+      const pid = Number(
+        await startInstaller(installer, { childExitTimeoutMs })(signal),
+      );
+      expect(pid).toBeGreaterThan(0);
+      expect(isAlive(pid)).toBe(false);
+      expect(readTree()).toEqual(before);
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "stops a descendant holding inherited pipes immediately when leader fails",
+    async () => {
+      project();
+      const before = readTree();
+      const tx = new FileTransaction({ childExitTimeoutMs: 500 });
+      tx.snapshot(join(dir, "pnpm-lock.yaml"), join(dir, "draft"));
+      const started = Date.now();
+      const output = await runCommand(
+        process.execPath,
+        [
+          "-e",
+          `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => require('node:fs').writeFileSync('pnpm-lock.yaml', 'late'), 1500)"], { stdio: "inherit" }); process.exit(1);`,
+        ],
+        { cwd: dir },
+      );
+      tx.rollback();
+      expect(output.status).toBe(1);
+      expect(Date.now() - started).toBeLessThan(1200);
+      expect(readTree()).toEqual(before);
+    },
+    10_000,
+  );
+
+  it("resolves a stopped command only after the files are back", async () => {
+    project();
+    const before = readTree();
+    let atRaise: unknown;
+    const transaction = new FileTransaction({
+      raise: () => (atRaise = readTree()),
+    });
+    transaction.snapshot(...snapshotPaths());
+    const command = runCommand(
+      process.execPath,
+      [
+        "-e",
+        'require("node:fs").writeFileSync("draft/card.tsx", "new"); setInterval(() => {}, 1000);',
+      ],
+      { cwd: dir },
+    );
+    await vi.waitFor(
+      () => expect(existsSync(join(dir, "draft", "card.tsx"))).toBe(true),
+      { timeout: 10_000 },
+    );
+    process.emit("SIGINT", "SIGINT");
+    expect(atRaise).toBeUndefined();
+    await command;
+    expect(atRaise).toEqual(before);
+    transaction.rollback();
+  }, 20_000);
+
+  // Windows has no such modes, and root can open every folder.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores files around folders that cannot be opened",
+    () => {
+      project();
+      const before = readTree();
+      const draft = join(dir, "draft");
+      const mode = statSync(draft).mode;
+      const transaction = new FileTransaction();
+      transaction.snapshot(...snapshotPaths());
+      changeEverything();
+      for (const folder of ["draft/new/deep", "draft/new", "draft"]) {
+        chmodSync(join(dir, folder), 0);
+      }
+      for (const folder of ["src/hooks", "src"])
+        chmodSync(join(dir, folder), 0);
+      chmodSync(join(dir, "package.json"), 0);
+
+      expect(() => transaction.changes()).toThrow("EACCES");
+      transaction.rollback();
+      expect(readTree()).toEqual(before);
+      expect(statSync(draft).mode).toBe(mode);
+    },
+  );
+});

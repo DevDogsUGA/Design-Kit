@@ -1,0 +1,817 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "cn/build";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type DoctorOptions,
+  hasHash,
+  localCommand,
+  readCnAlias,
+  renderManagedTemplates,
+  runCommand,
+  type RunCommandFn,
+  runDoctor,
+  sha256,
+} from "../../src/cli/doctor";
+import { runCli } from "../../src/cli/index";
+import { type DesignKitConfig } from "../../src/core/config";
+import { KIT_VERSION } from "../../src/core/version";
+import { designKit } from "../../src/eslint/index";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+
+let app: string;
+
+beforeEach(() => {
+  app = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-doctor-")));
+  vi.stubEnv("DESIGN_KIT_NO_UPDATE_CHECK", undefined);
+  writeProject();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  rmSync(app, { recursive: true, force: true });
+});
+
+const write = (path: string, text: string) => {
+  mkdirSync(dirname(join(app, path)), { recursive: true });
+  writeFileSync(join(app, path), text);
+};
+const writeJson = (path: string, value: unknown) =>
+  write(path, `${JSON.stringify(value, null, 2)}\n`);
+const remove = (path: string) =>
+  rmSync(join(app, path), { recursive: true, force: true });
+
+const paths: DesignKitConfig["paths"] = {
+  draft: "src/components/ui-draft",
+  ui: "src/components/ui",
+  components: "src/components",
+  routes: "src/routes",
+  hooks: "src/hooks",
+  theme: "src/styles/app.css",
+  foundations: "src/design",
+};
+
+const writeConfig = (changes: Partial<DesignKitConfig> = {}) =>
+  writeJson("design-kit.json", {
+    schemaVersion: 1,
+    kitVersion: KIT_VERSION,
+    framework: "vite",
+    paths,
+    ...changes,
+  });
+
+const writeComponents = (style = "new-york", ui = "~/components/ui") =>
+  writeJson("components.json", {
+    style,
+    tailwind: { css: paths.theme },
+    aliases: { ui, components: "~/components" },
+  });
+
+/** A project with no problems. It has no hooks or foundations folder. */
+function writeProject(): void {
+  writeJson("package.json", {
+    type: "module",
+    dependencies: { cn: "0.5.2" },
+    devDependencies: { vite: "8.4.4" },
+  });
+  writeJson("tsconfig.json", {
+    compilerOptions: { paths: { "~/*": ["./src/*"] } },
+  });
+  writeComponents();
+  writeConfig();
+  write(paths.theme, "@theme {\n  --text-sm: 0.8rem;\n}\n");
+  write("src/routes/index.tsx", "export {};\n");
+  write(`${paths.ui}/.gitkeep`, "");
+  for (const { path, content } of renderManagedTemplates(app, { paths })) {
+    if (!path.startsWith(paths.foundations)) write(path, content);
+  }
+}
+
+/** ESLint's answer, built from the real preset. */
+function eslintConfig(overrides: Partial<DesignKitConfig["paths"]> = {}) {
+  const preset = designKit({ rootDir: app, paths: overrides }).find(
+    ({ name }) => name === "design-kit/boundaries",
+  )!;
+  return { rules: { ...preset.rules }, settings: { ...preset.settings } };
+}
+
+const createRun = (
+  answers: { eslint?: unknown; storybook?: number } = {},
+): ReturnType<typeof vi.fn<RunCommandFn>> =>
+  vi.fn<RunCommandFn>(async (_command, args) =>
+    args.includes("--print-config")
+      ? {
+          exitCode: 0,
+          stdout: `Loading.\n${JSON.stringify(answers.eslint ?? eslintConfig(), null, 2)}\n`,
+          stderr: "",
+        }
+      : {
+          exitCode: answers.storybook ?? 0,
+          stdout: "Storybook output\n",
+          stderr: "",
+        },
+  );
+
+const doctor = (
+  options: Partial<DoctorOptions> = {},
+  run: RunCommandFn = createRun(),
+) =>
+  runDoctor(
+    {
+      cwd: app,
+      yes: false,
+      json: false,
+      dryRun: false,
+      strict: false,
+      skipStorybook: false,
+      ...options,
+    },
+    { run },
+  );
+
+/** Runs doctor and returns the only diagnostic. */
+async function onlyDiagnostic(run: RunCommandFn = createRun()) {
+  const result = await doctor({}, run);
+  expect(result.diagnostics.map(({ id }) => id)).toHaveLength(1);
+  return { ...result.diagnostics[0]!, exitCode: result.exitCode };
+}
+
+const error = (id: string) =>
+  expect.objectContaining({ id, severity: "error", exitCode: 1 }) as unknown;
+const warning = (id: string) =>
+  expect.objectContaining({ id, severity: "warning", exitCode: 0 }) as unknown;
+
+it("exits 0 for a valid project and writes nothing", async () => {
+  const list = () => readdirSync(app, { recursive: true }).sort();
+  const before = list();
+  const result = await doctor({ strict: true });
+  expect(result).toMatchObject({
+    command: "doctor",
+    ok: true,
+    exitCode: 0,
+    diagnostics: [],
+  });
+  expect(list()).toEqual(before);
+});
+
+describe("config.invalid", () => {
+  it("stops at a missing or invalid file", async () => {
+    remove("design-kit.json");
+    expect(await onlyDiagnostic()).toEqual(error("config.invalid"));
+    writeJson("design-kit.json", { schemaVersion: 2 });
+    expect(await onlyDiagnostic()).toEqual(error("config.invalid"));
+  });
+
+  it("needs the ui folder and the theme file on disk", async () => {
+    remove(paths.ui);
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "config.invalid",
+      message: expect.stringContaining("paths.ui"),
+    });
+    write(`${paths.ui}/.gitkeep`, "");
+    remove(paths.theme);
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "config.invalid",
+      message: expect.stringContaining("paths.theme"),
+    });
+  });
+});
+
+describe("kit.update-available", () => {
+  it("compares versions as versions, not as text", async () => {
+    writeConfig({ kitVersion: "0.0.10" });
+    expect(await onlyDiagnostic()).toEqual(warning("kit.update-available"));
+    writeConfig({ kitVersion: "99.0.0" });
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("reports an untouched template that differs, but not an edited one", async () => {
+    const file = ".storybook/manager.ts";
+    const old =
+      "// Old.\nimport { registerTagBadges } from 'x';\nregisterTagBadges();\n";
+    write(file, old);
+    writeConfig({ templateHashes: { [file]: sha256(old) } });
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "kit.update-available",
+      file,
+      fix: "npx --no design-kit update",
+    });
+    write(file, `${old}// Edited.\n`);
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("accepts a template that Git checked out with CRLF", async () => {
+    const file = ".storybook/manager.ts";
+    const text = readFileSync(join(app, file), "utf8");
+    writeConfig({ templateHashes: { [file]: sha256(text) } });
+    write(file, text.replaceAll("\n", "\r\n"));
+    expect((await doctor()).diagnostics).toEqual([]);
+    expect(hasHash("a\r\n", sha256("a\n"))).toBe(true);
+  });
+});
+
+describe("components.json", () => {
+  it("must exist", async () => {
+    remove("components.json");
+    expect(await onlyDiagnostic()).toEqual(error("components.invalid"));
+  });
+
+  it("must have a ui alias that resolves to paths.ui", async () => {
+    writeComponents("new-york", "~/ui");
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "components.invalid",
+      message: expect.stringContaining("src/ui"),
+    });
+    writeComponents("new-york", "@unknown/ui");
+    expect(await onlyDiagnostic()).toEqual(error("components.invalid"));
+  });
+
+  it("accepts a path with ./ and a trailing slash", async () => {
+    writeConfig({ paths: { ...paths, ui: "./src/components/ui/" } });
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("warns about a style without Radix", async () => {
+    writeComponents("base-nova");
+    expect(await onlyDiagnostic()).toEqual(warning("components.base"));
+  });
+});
+
+describe("Storybook", () => {
+  it("reports the output of a failed storybook doctor", async () => {
+    expect(await onlyDiagnostic(createRun({ storybook: 1 }))).toMatchObject({
+      id: "storybook.doctor",
+      severity: "error",
+      message: expect.stringContaining("Storybook output"),
+    });
+  });
+
+  it("does not run storybook doctor with --skip-storybook", async () => {
+    const run = createRun({ storybook: 1 });
+    expect((await doctor({ skipStorybook: true }, run)).exitCode).toBe(0);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("needs the plugin filter only in a vinext project", async () => {
+    write(".storybook/main.ts", "export default {};\n");
+    expect((await doctor()).diagnostics).toEqual([]);
+    writeConfig({ framework: "vinext" });
+    expect(await onlyDiagnostic()).toEqual(error("storybook.vinext-filter"));
+    write(
+      ".storybook/main.ts",
+      "export default { viteFinal: createStorybookViteConfig() };\n",
+    );
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("warns when the manager registers no badges", async () => {
+    remove(".storybook/manager.ts");
+    expect(await onlyDiagnostic()).toEqual(warning("storybook.badges"));
+    write(".storybook/manager.js", "addons.setConfig(tagBadgeConfig);\n");
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+});
+
+describe("eslint.preset-missing", () => {
+  it("asks for the config of a file in routes", async () => {
+    const run = createRun();
+    await doctor({}, run);
+    expect(run.mock.calls.map(([, args]) => args)).toContainEqual(
+      expect.arrayContaining(["--print-config", "src/routes/index.tsx"]),
+    );
+  });
+
+  it.each<[string, unknown]>([
+    ["is missing", { rules: {} }],
+    ["is off", { rules: { "boundaries/dependencies": [0] } }],
+    [
+      "has no elements",
+      { rules: { "boundaries/dependencies": [2] }, settings: {} },
+    ],
+  ])("reports a rule that %s", async (_, eslint) => {
+    expect(await onlyDiagnostic(createRun({ eslint }))).toEqual(
+      error("eslint.preset-missing"),
+    );
+  });
+
+  it("compares the five elements with design-kit.json", async () => {
+    const config = eslintConfig({ ui: "src/ui", routes: "src/app" });
+    expect(
+      (config.settings["boundaries/elements"] as { type: string }[]).map(
+        ({ type }) => type,
+      ),
+    ).toEqual(["ui-draft", "ui", "components", "routes", "app"]);
+    const { message } = await onlyDiagnostic(createRun({ eslint: config }));
+    expect(message).toContain('"ui" is src/ui');
+    expect(message).toContain('"routes" is src/app');
+    expect(message).not.toContain('"components"');
+  });
+
+  it("reports each element that the config lacks", async () => {
+    for (const type of ["ui-draft", "ui", "components", "routes", "app"]) {
+      const config = eslintConfig();
+      config.settings["boundaries/elements"] = (
+        config.settings["boundaries/elements"] as { type: string }[]
+      ).filter((element) => element.type !== type);
+      const { message } = await onlyDiagnostic(createRun({ eslint: config }));
+      expect(message).toContain(`"${type}" is missing`);
+    }
+  });
+
+  it.each([
+    ["a wrong entry before the right one", "src/old-ui"],
+    ["two equal entries", "src/components/ui"],
+  ])("reports a type with %s", async (_, pattern) => {
+    const config = eslintConfig();
+    const elements = config.settings["boundaries/elements"] as object[];
+    config.settings["boundaries/elements"] = [
+      { type: "ui", pattern },
+      ...elements,
+    ];
+    const diagnostic = await onlyDiagnostic(createRun({ eslint: config }));
+    expect(diagnostic).toEqual(error("eslint.preset-missing"));
+    expect(diagnostic.message).toContain('"ui" is registered 2 times');
+    expect(diagnostic.message).toContain(pattern);
+  });
+
+  it("reports an ESLint that fails", async () => {
+    const run = vi.fn<RunCommandFn>(async (_, args) =>
+      args.includes("--print-config")
+        ? { exitCode: 2, stdout: "", stderr: "Bad config" }
+        : { exitCode: 0, stdout: "", stderr: "" },
+    );
+    expect((await onlyDiagnostic(run)).message).toContain("Bad config");
+  });
+
+  it("reads the config that the real ESLint prints", async () => {
+    symlinkSync(join(root, "node_modules"), join(app, "node_modules"), "dir");
+    const run: RunCommandFn = (command, args, options) =>
+      args.includes("--print-config")
+        ? runCommand(command, args, options)
+        : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+
+    write(
+      "eslint.config.mjs",
+      `import boundaries from "eslint-plugin-boundaries";
+console.log("Loading the config.");
+export default [{ files: ["**/*.tsx"], plugins: { boundaries }, ...${JSON.stringify(eslintConfig())} }];
+`,
+    );
+    expect((await doctor({}, run)).diagnostics).toEqual([]);
+
+    write("eslint.config.mjs", "export default [{ files: ['**/*.tsx'] }];\n");
+    expect((await onlyDiagnostic(run)).id).toBe("eslint.preset-missing");
+  }, 30_000);
+});
+
+describe("stories", () => {
+  it("reports each story coverage failure", async () => {
+    write(`${paths.ui}/button.tsx`, "export const Button = () => null;\n");
+    write(`${paths.draft}/card.tsx`, "export const Card = () => null;\n");
+    const result = await doctor();
+    expect(result.exitCode).toBe(1);
+    expect(result.diagnostics.map(({ id, file }) => [id, file])).toEqual([
+      ["stories.coverage", `${paths.ui}/button.tsx`],
+      ["stories.coverage", `${paths.draft}/card.tsx`],
+    ]);
+  });
+
+  it("counts the baseline, and --strict fails on it", async () => {
+    const exclude = ["a", "b"].map((name) => `${paths.ui}/${name}.tsx`);
+    for (const file of exclude) write(file, "export const A = () => null;\n");
+    writeConfig({ storyCoverage: { exclude } });
+    expect((await onlyDiagnostic()).message).toContain("2 components");
+    expect(await onlyDiagnostic()).toEqual(warning("stories.baseline"));
+    expect(await doctor({ strict: true })).toMatchObject({
+      ok: false,
+      exitCode: 1,
+    });
+  });
+});
+
+describe("cn.missing", () => {
+  beforeEach(() => writeJson("package.json", { devDependencies: {} }));
+
+  it("reports every file that imports cn", async () => {
+    write("src/components/nav/nav.tsx", 'import { cn } from "cn";\n');
+    write(`${paths.ui}/utils.ts`, "export { cn } from 'cn';\n");
+    const result = await doctor();
+    expect(result.diagnostics.map(({ id, file }) => [id, file])).toEqual([
+      ["cn.missing", `${paths.ui}/utils.ts`],
+      ["cn.missing", "src/components/nav/nav.tsx"],
+    ]);
+    expect(result.exitCode).toBe(1);
+  });
+
+  it("ignores comments, strings, and other modules", async () => {
+    write(
+      "src/components/nav.ts",
+      '// import { cn } from "cn";\nimport { cn as x } from "~/lib/cn";\nexport const name = "cn";\n',
+    );
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+});
+
+describe("cn.custom-theme", () => {
+  const css =
+    "@theme {\n  --text-section: 2rem;\n  --text-section--line-height: 1;\n  --spacing-section: 4rem;\n}\n";
+  const viteConfig =
+    'import { resolve } from "node:path";\nexport default { resolve: { alias: [{ find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/cn.ts") }] } };\n';
+  const tablesModule =
+    'import { createCn } from "cn/engine";\nimport tables from "./cn-tables";\nexport const cn = createCn(tables);\n';
+  /** A module that keeps every class. */
+  const ownModule = "export const cn = (classes: string) => classes;\n";
+  const linkPackages = () =>
+    symlinkSync(join(root, "node_modules"), join(app, "node_modules"), "dir");
+  const writeCnProject = (module: string, config = viteConfig) => {
+    linkPackages();
+    write(paths.theme, css);
+    addPath();
+    write("vite.config.ts", config);
+    write("src/lib/cn.ts", module);
+  };
+  const addPath = () =>
+    writeJson("tsconfig.json", {
+      compilerOptions: {
+        paths: { "~/*": ["./src/*"], cn: ["./src/lib/cn.ts"] },
+      },
+    });
+
+  it("ignores stock names, companions, and shadows", async () => {
+    write(
+      paths.theme,
+      "@theme {\n  --text-9xl: 1rem;\n  --text-sm--line-height: 1;\n  --text-shadow-glow: 0 0 1px red;\n  --spacing: 4px;\n  --spacing-lg: 1rem;\n}\n",
+    );
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("needs the tsconfig path, the module, and the Vite alias", async () => {
+    write(paths.theme, css);
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      severity: "error",
+      file: "tsconfig.json",
+      message: expect.stringContaining("--text-section, --spacing-section"),
+    });
+    addPath();
+    expect((await onlyDiagnostic()).file).toBe("tsconfig.json");
+    write("src/lib/cn.ts", tablesModule);
+    expect((await onlyDiagnostic()).file).toBe("vite.config.ts");
+    write("vite.config.ts", viteConfig);
+    expect((await onlyDiagnostic()).file).toBe("src/lib/cn.ts");
+  });
+
+  it("names the cn:build script when the tables are missing", async () => {
+    write(paths.theme, css);
+    addPath();
+    write("vite.config.ts", viteConfig);
+    write("src/lib/cn.ts", tablesModule);
+    const diagnostic = await onlyDiagnostic();
+    expect(diagnostic).toEqual(error("cn.custom-theme"));
+    expect(diagnostic).toMatchObject({
+      file: "src/lib/cn.ts",
+      message: expect.stringContaining("./cn-tables"),
+      fix: "npm run cn:build",
+    });
+  });
+
+  it("reports another import that does not resolve", async () => {
+    writeCnProject(`import "./missing";\n${ownModule}`);
+    const diagnostic = await onlyDiagnostic();
+    expect(diagnostic).toEqual(error("cn.custom-theme"));
+    expect(diagnostic.file).toBe("src/lib/cn.ts");
+    expect(diagnostic.message).toContain("./missing");
+    expect(diagnostic.message).not.toContain("cn:build");
+  }, 30_000);
+
+  it.each([
+    ["throws", 'throw new Error("Broken module");\n', "Broken module"],
+    ["has no cn", "export const other = 1;\n", "named cn"],
+    ["ends the process", "process.exit(7);\n", "exit code 7"],
+  ])(
+    "reports a module that %s",
+    async (_, module, message) => {
+      writeCnProject(module);
+      const diagnostic = await onlyDiagnostic();
+      expect(diagnostic).toEqual(error("cn.custom-theme"));
+      expect(diagnostic.message).toContain(message);
+    },
+    30_000,
+  );
+
+  it("follows tsconfig paths, and accepts a module that prints", async () => {
+    writeCnProject(
+      `import { keep } from "~/lib/keep";\nconsole.log("from cn");\nexport const cn = (classes: string) => { console.log("from cn"); return keep(classes); };\nsetInterval(() => {}, 1000);\n`,
+    );
+    write("src/lib/keep.ts", "export const keep = (a: string) => a;\n");
+    expect((await doctor()).diagnostics).toEqual([]);
+  }, 30_000);
+
+  it("does not accept an alias in a comment or a string", async () => {
+    const entry = '{ find: /^cn$/, replacement: "/x" }';
+    for (const config of [
+      `// ${entry}\nexport default {};\n`,
+      `export default { resolve: { alias: [/* ${entry} */] } };\n`,
+      `export const text = '${entry}';\nexport default {};\n`,
+      'export default { resolve: { alias: { cn: "/x" } } };\n',
+      `const unused = { resolve: { alias: [{ find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/cn.ts") }] } };\nexport default { plugins: [] };\n`,
+    ]) {
+      write(paths.theme, css);
+      addPath();
+      write("src/lib/cn.ts", ownModule);
+      write("vite.config.ts", config);
+      expect(await onlyDiagnostic()).toMatchObject({
+        id: "cn.custom-theme",
+        file: "vite.config.ts",
+        message: expect.stringContaining("no /^cn$/ alias"),
+      });
+    }
+  });
+
+  it("rejects an earlier alias that shadows /^cn$/", async () => {
+    write(paths.theme, css);
+    addPath();
+    write("src/lib/cn.ts", ownModule);
+    write(
+      "vite.config.ts",
+      `import { resolve } from "node:path";
+export default {
+  resolve: {
+    alias: [
+      { find: "cn", replacement: "/missing" },
+      { find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/cn.ts") },
+    ],
+  },
+};
+`,
+    );
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: "vite.config.ts",
+      message: expect.stringContaining("shadows /^cn$/"),
+    });
+  });
+
+  it("evaluates a separate vitest.config cn alias target", async () => {
+    writeCnProject(ownModule);
+    write(
+      "src/lib/broken-cn.ts",
+      'import "./missing";\nexport const cn = (x: string) => x;\n',
+    );
+    write(
+      "vitest.config.ts",
+      `import { resolve } from "node:path";
+export default {
+  resolve: {
+    alias: [{ find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/broken-cn.ts") }],
+  },
+};
+`,
+    );
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: "src/lib/broken-cn.ts",
+    });
+  });
+
+  it("rejects object-form cn aliases in vitest.config", async () => {
+    writeCnProject(ownModule);
+    write(
+      "vitest.config.ts",
+      'export default { resolve: { alias: { cn: "/broken" } } };\n',
+    );
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: "vitest.config.ts",
+    });
+  });
+
+  it.each([
+    ["is missing", '"/missing"', "/missing, which does not exist"],
+    [
+      "is missing in the app",
+      'resolve(import.meta.dirname, "src/lib/nope.ts")',
+      `${join("src", "lib", "nope.ts")}, which does not exist`,
+    ],
+    ["is a relative path", '"./src/lib/cn.ts"', "needs an absolute path"],
+    ["comes from unknown code", "findCn()", "cannot read the path findCn()"],
+  ])("reports an alias whose target %s", async (_, replacement, message) => {
+    write(paths.theme, css);
+    addPath();
+    write("src/lib/cn.ts", ownModule);
+    const config = `export default { resolve: { alias: [{ find: /^cn$/, replacement: ${replacement} }] } };\n`;
+    write("vite.config.ts", config);
+    const diagnostic = await onlyDiagnostic();
+    expect(diagnostic).toEqual(error("cn.custom-theme"));
+    expect(diagnostic.file).toBe("vite.config.ts");
+    expect(diagnostic.message).toContain(message);
+
+    // Story tests read vitest.config.ts instead.
+    write("vitest.config.ts", config);
+    write("vite.config.ts", viteConfig);
+    expect((await onlyDiagnostic()).file).toBe("vitest.config.ts");
+  });
+
+  it.each([
+    'resolve(import.meta.dirname, "src/lib/cn.ts")',
+    'resolve(__dirname, "./src/lib/cn.ts")',
+    'path.resolve(__dirname, "src", "lib/cn")',
+    'path.join(import.meta.dirname, "src/lib/cn.ts")',
+    'resolve("src/lib/cn.ts")',
+    'fileURLToPath(new URL("./src/lib/cn.ts", import.meta.url))',
+    'new URL("./src/lib/cn.ts", import.meta.url).pathname',
+    "`${import.meta.dirname}/src/lib/cn.ts`",
+    "cnModule",
+    '"/src/lib/cn.ts"',
+  ])("reads the alias target %s", (replacement) => {
+    write("src/lib/cn.ts", ownModule);
+    const text = `const cnModule = resolve(import.meta.dirname, "src/lib/cn.ts");
+const shared = [{ find: /^cn$/, replacement: ${replacement} }];
+export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", replacement: "/src" }, ...shared] } }));
+`;
+    expect(readCnAlias(join(app, "vite.config.ts"), text)?.module).toBe(
+      join(app, "src/lib/cn.ts"),
+    );
+  });
+
+  it("evaluates the local cn", async () => {
+    linkPackages();
+    write(paths.theme, css);
+    write("vite.config.ts", viteConfig);
+    write("src/routes/index.tsx", 'export const c = "text-section p-section";');
+    addPath();
+
+    // The default tables drop text-section.
+    write("src/lib/cn.ts", 'export { cn } from "cn";\n');
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: "src/lib/cn.ts",
+      message: expect.stringContaining("--text-section"),
+    });
+
+    write("src/lib/cn.ts", tablesModule);
+    await build({
+      cwd: app,
+      full: true,
+      css: paths.theme,
+      out: "src/lib/cn-tables.ts",
+    });
+    expect((await doctor()).diagnostics).toEqual([]);
+  }, 30_000);
+
+  it("reports CSS that cannot be parsed", async () => {
+    write(paths.theme, "@theme {");
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: paths.theme,
+    });
+  });
+});
+
+describe("skill.outdated", () => {
+  const file = ".claude/skills/design-system/SKILL.md";
+
+  it("compares only the frontmatter", async () => {
+    const text = readFileSync(join(app, file), "utf8");
+    write(file, `${text}\nMore instructions.\n`);
+    expect((await doctor()).diagnostics).toEqual([]);
+    write(file, text.replace("description: Use", "description: Always use"));
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "skill.outdated",
+      severity: "warning",
+      file,
+      fix: "npx --no design-kit update",
+    });
+  });
+
+  it("ignores a project without the skill", async () => {
+    remove(".agents");
+    remove(".claude");
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+});
+
+describe("design-kit doctor", () => {
+  const runDoctorCli = async (...args: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const capture = (list: string[]) => (text: unknown) => {
+      list.push(String(text));
+      return true;
+    };
+    vi.spyOn(process.stdout, "write").mockImplementation(capture(out));
+    vi.spyOn(process.stderr, "write").mockImplementation(capture(err));
+    vi.spyOn(console, "error").mockImplementation((text) => capture(err)(text));
+    const exitCode = await runCli(["doctor", "--cwd", app, ...args]);
+    process.exitCode = undefined;
+    vi.restoreAllMocks();
+    return { exitCode, stdout: out.join(""), stderr: err.join("") };
+  };
+
+  it("prints only the JSON result to stdout", async () => {
+    // Keeps ESLint and Storybook from starting.
+    writeJson("design-kit.json", { kitVersion: "0.0.1" });
+    const { exitCode, stdout, stderr } = await runDoctorCli("--json");
+    expect(exitCode).toBe(1);
+    const result = JSON.parse(stdout) as unknown;
+    expect(stdout).toBe(`${JSON.stringify(result, null, 2)}\n`);
+    expect(result).toMatchObject({ command: "doctor", exitCode: 1 });
+    expect(stderr).toContain("npx --no design-kit update");
+  });
+
+  it("keeps the output of a local cn module out of stdout", async () => {
+    symlinkSync(join(root, "node_modules"), join(app, "node_modules"), "dir");
+    write(paths.theme, "@theme { --text-section: 2rem; }\n");
+    writeJson("tsconfig.json", {
+      compilerOptions: {
+        paths: { "~/*": ["./src/*"], cn: ["./src/lib/cn.ts"] },
+      },
+    });
+    write(
+      "vite.config.ts",
+      'export default { resolve: { alias: [{ find: /^cn$/, replacement: "/src/lib/cn.ts" }] } };\n',
+    );
+    // This proves that the module ran, because --text-section is reported.
+    write(
+      "src/lib/cn.ts",
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(join(app, "ran"))}, "");
+console.log("from cn");
+console.log('{"outputs":[]}');
+export const cn = () => { console.log("from cn"); return ""; };
+`,
+    );
+    const { stdout, stderr } = await runDoctorCli("--json", "--skip-storybook");
+    const result = JSON.parse(stdout) as { diagnostics: { id: string }[] };
+    expect(stdout).toBe(`${JSON.stringify(result, null, 2)}\n`);
+    expect(stdout + stderr).not.toContain("from cn");
+    expect(existsSync(join(app, "ran"))).toBe(true);
+    expect(result.diagnostics.map(({ id }) => id)).toContain("cn.custom-theme");
+  }, 30_000);
+
+  it("prints a report for a person", async () => {
+    remove("design-kit.json");
+    const { stdout } = await runDoctorCli();
+    expect(stdout).toMatch(/^Errors:\n {2}config\.invalid: /);
+  });
+
+  it("exits 2 on an unknown flag", async () => {
+    expect(await runDoctorCli("--unknown")).toMatchObject({
+      exitCode: 2,
+      stdout: "",
+    });
+  });
+
+  it("returns one JSON error object for doctor --cwd --json", async () => {
+    const out = await runDoctorCli("--cwd", "--json");
+    expect(out.exitCode).toBe(2);
+    const parsed = JSON.parse(out.stdout) as {
+      ok: boolean;
+      exitCode: number;
+      diagnostics: { id: string }[];
+    };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.exitCode).toBe(2);
+    expect(parsed.diagnostics[0]?.id).toBe("cli.invalid-arguments");
+  });
+});
+
+describe("localCommand", () => {
+  it("starts the installed file", () => {
+    write("node_modules/.bin/eslint", "");
+    expect(localCommand(app, "eslint", ["."])).toEqual({
+      command: join(app, "node_modules/.bin/eslint"),
+      args: ["."],
+    });
+  });
+
+  it("stops pnpm from installing packages when the file is missing", () => {
+    writeJson("package.json", { packageManager: "pnpm@12.21.0" });
+    expect(localCommand(app, "eslint", ["."])).toEqual({
+      command: "pnpm",
+      args: ["--config.verify-deps-before-run=false", "exec", "eslint", "."],
+    });
+  });
+});
+
+it("never mentions CODEOWNERS in the commands", () => {
+  for (const file of ["doctor.ts", "init.ts", "update.ts", "index.ts"]) {
+    expect(readFileSync(join(root, "src/cli", file), "utf8")).not.toContain(
+      "CODEOWNERS",
+    );
+  }
+});

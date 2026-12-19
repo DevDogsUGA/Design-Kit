@@ -1,0 +1,120 @@
+import addonA11y, { type A11yTypes } from "@storybook/addon-a11y";
+import type { DocsTypes } from "@storybook/addon-docs";
+// The package root reads `document` when it loads. This file does not.
+import * as docsAnnotations from "@storybook/addon-docs/preview";
+import {
+  definePreview,
+  type ReactPreview,
+  type ReactTypes,
+} from "@storybook/react-vite";
+import { readKitDriftNotice } from "../core/version";
+import { createStorybookViteConfig, type FilterPluginsOptions } from "./vite";
+
+/**
+ * Structural copy of `@storybook/addon-themes`'s `ThemesTypes`. Keeping it local
+ * keeps `@storybook/addon-themes` out of the emitted `.d.ts`, so single-theme
+ * apps that do not install `@storybook/addon-themes` still get strict story
+ * argument inference from `preview.meta()`.
+ */
+interface DesignKitThemesTypes {
+  parameters: {
+    themes?: {
+      disable?: boolean;
+      themeOverride?: string;
+    };
+  };
+  globals: {
+    theme?: string;
+  };
+}
+
+export interface CreateStorybookMainOptions extends FilterPluginsOptions {
+  /** Story globs, relative to .storybook. Default: MDX pages and stories in src. */
+  stories?: string[];
+  /** Addons to load after the ones that Design-Kit needs. */
+  addons?: string[];
+  /** Folders to serve besides Vite's `publicDir`, which Storybook serves itself. */
+  staticDirs?: string[];
+  /** Default: true. False leaves out the theme switcher. */
+  hasDarkMode?: boolean;
+}
+
+/**
+ * Returns the config for `.storybook/main.ts`. Prints a notice to stderr when
+ * design-kit.json was written by an older Design-Kit.
+ */
+export function createStorybookMain(
+  options: CreateStorybookMainOptions = {},
+): Record<string, unknown> {
+  const notice = readKitDriftNotice(process.cwd());
+  if (notice) console.error(notice);
+
+  return {
+    framework: "@storybook/react-vite",
+    stories: options.stories ?? [
+      "../src/**/*.mdx",
+      "../src/**/*.stories.@(ts|tsx)",
+    ],
+    addons: [
+      ...new Set([
+        "@storybook/addon-docs",
+        "@storybook/addon-a11y",
+        ...(options.hasDarkMode === false ? [] : ["@storybook/addon-themes"]),
+        "@storybook/addon-vitest",
+        "storybook-addon-tag-badges",
+        ...(options.addons ?? []),
+      ]),
+    ],
+    staticDirs: options.staticDirs ?? [],
+    viteFinal: createStorybookViteConfig(options),
+  };
+}
+
+export interface CreateStorybookPreviewOptions {
+  /** Extra Storybook preview addons, such as `addonThemes()` for dark-mode sites. */
+  addons?: unknown[];
+  /** Extra Storybook decorators, such as `withThemeByClassName(...)`. */
+  decorators?: unknown[];
+  /** Extra Storybook parameters merged with `{ a11y: { test: "error" } }`. */
+  parameters?: Record<string, unknown>;
+  /** Default: ["autodocs"]. */
+  tags?: string[];
+}
+
+/** A preview config that also has `meta()`, which stories call. */
+export type StorybookPreview = Record<string, unknown> &
+  ReactPreview<ReactTypes & A11yTypes & DocsTypes & DesignKitThemesTypes>;
+
+/**
+ * Returns the config for `.storybook/preview.ts`.
+ *
+ * `@storybook/addon-themes` is NOT statically imported here so single-theme
+ * sites that do not install it never fail with `ERR_MODULE_NOT_FOUND`. Dark-mode
+ * sites import `addonThemes` and `withThemeByClassName` in `.storybook/preview.ts`
+ * and pass them via `addons` and `decorators`.
+ */
+export function createStorybookPreview(
+  options: CreateStorybookPreviewOptions = {},
+): StorybookPreview {
+  const {
+    addons = [],
+    decorators,
+    parameters = {},
+    tags = ["autodocs"],
+  } = options;
+
+  const annotations = {
+    ...(decorators && decorators.length > 0 ? { decorators } : {}),
+    parameters: {
+      a11y: { test: "error" as const },
+      ...parameters,
+    },
+    tags,
+  };
+
+  const preview = definePreview({
+    ...annotations,
+    addons: [addonA11y(), docsAnnotations, ...addons],
+  } as unknown as Parameters<typeof definePreview>[0]);
+  return Object.assign(preview, annotations) as unknown as StorybookPreview;
+}

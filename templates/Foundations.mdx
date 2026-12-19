@@ -1,0 +1,20 @@
+import {
+  ContrastMatrix,
+  ScaleSpecimens,
+} from "@devdogsuga/design-kit/storybook";
+import { Meta } from "@storybook/addon-docs/blocks";
+
+import css from "../styles/app.css?raw";
+import { contrastPairs, disallowedPairs } from "./contrast";
+
+<Meta title="Foundations" tags={["proposed"]} />
+
+# Foundations
+
+## Color
+
+<ContrastMatrix css={css} pairs={contrastPairs} disallowed={disallowedPairs} />
+
+## Type, spacing, and radius
+
+<ScaleSpecimens css={css} scales={["text", "spacing", "radius"]} />

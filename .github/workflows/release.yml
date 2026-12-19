@@ -1,0 +1,126 @@
+name: Release
+
+# `prepare` packs the kit and records the tarball's hashes. `publish` waits for
+# approval of the `publishing` environment, then publishes that exact file with
+# npm Trusted Publishing. No npm token exists.
+#
+# npm matches the Trusted Publisher against this file name and the environment
+# name. Renaming either one breaks publishing.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      needed: ${{ steps.plan.outputs.needed }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Is this version on npm?
+        id: plan
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          status=$(curl --silent --show-error --retry 3 --output /dev/null \
+            --write-out '%{http_code}' \
+            "https://registry.npmjs.org/@devdogsuga%2fdesign-kit/$version")
+          case "$status" in
+            200) needed=false ;;
+            404) needed=true ;;
+            *) echo "npm answered $status for version $version." >&2; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+      - if: steps.plan.outputs.needed == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.plan.outputs.needed == 'true'
+        run: pnpm build && pnpm lint && pnpm typecheck && pnpm test
+      - name: Pack once and record the hashes
+        if: steps.plan.outputs.needed == 'true'
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          pnpm pack --pack-destination "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          mv -- *.tgz design-kit.tgz
+          sha256sum design-kit.tgz > SHA256SUMS
+          sha1sum design-kit.tgz > SHASUM
+          {
+            echo "### Version ${{ steps.plan.outputs.version }}"
+            echo '```'
+            cat SHA256SUMS SHASUM
+            tar --list --file design-kit.tgz
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.plan.outputs.needed == 'true'
+        run: pnpm fixture vite-tanstack build --tarball "$RUNNER_TEMP/release/design-kit.tgz"
+      - if: steps.plan.outputs.needed == 'true'
+        run: pnpm fixture vinext-cloudflare build --tarball "$RUNNER_TEMP/release/design-kit.tgz"
+      - if: steps.plan.outputs.needed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ github.sha }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: prepare
+    # GitHub creates a missing environment without reviewers. The repository
+    # variable keeps this job off until an owner has set up `publishing`.
+    if: needs.prepare.outputs.needed == 'true' && vars.DESIGN_KIT_PUBLISHES == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: publishing
+    permissions:
+      id-token: write
+    # This job can publish, so it runs no code from the repository.
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-${{ github.sha }}
+          path: ${{ runner.temp }}/release
+      - name: Verify the hashes
+        run: |
+          cd "$RUNNER_TEMP/release"
+          sha256sum --check SHA256SUMS
+          sha1sum --check SHASUM
+      - name: Install an npm that supports Trusted Publishing
+        run: npm install --global npm@^11.5.1
+      - name: Publish the approved tarball
+        run: npm publish "$RUNNER_TEMP/release/design-kit.tgz" --access public --provenance
+      - name: Compare the shasum on npm with the approved one
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          expected=$(cut -d ' ' -f 1 "$RUNNER_TEMP/release/SHASUM")
+          for attempt in $(seq 1 20); do
+            actual=$(npm view "@devdogsuga/design-kit@$VERSION" dist.shasum --prefer-online 2> /dev/null || true)
+            [ -n "$actual" ] && break
+            echo "npm does not list $VERSION yet (attempt $attempt)."
+            sleep 15
+          done
+          echo "expected $expected, npm has ${actual:-nothing}"
+          [ "$actual" = "$expected" ]
+      - name: Show npm OIDC diagnostics
+        if: failure()
+        run: grep -iE 'oidc|trusted|provenance' ~/.npm/_logs/*-debug-0.log || true

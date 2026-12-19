@@ -1,0 +1,578 @@
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  Command,
+  CommanderError,
+  InvalidArgumentError,
+  Option,
+  type OutputConfiguration,
+} from "commander";
+import {
+  CANCELLED_EXIT_CODE,
+  type CommandName,
+  type CommandResult,
+  type Diagnostic,
+  type RunAddFn,
+  type SharedCliOptions,
+} from "../core/cli-types";
+import type { Framework } from "../core/config";
+import {
+  checkLocalDrift,
+  checkNpmLatest,
+  isInteractive,
+  maybePromptUpgrade,
+  PromptCancelledError,
+} from "../core/notifier";
+import type { PackageManager } from "../core/paths";
+import { KIT_VERSION } from "../core/version";
+import { runSkill } from "./skill";
+
+export interface PromoteOptions extends SharedCliOptions {
+  components: readonly string[];
+  /** Also promote the drafts that these components import. */
+  withDeps: boolean;
+  skipChecks: boolean;
+}
+
+export type RunPromoteFn = (options: PromoteOptions) => Promise<CommandResult>;
+
+export interface CliHandlers {
+  runAdd?: RunAddFn;
+  runPromote?: RunPromoteFn;
+}
+
+const COMMAND_NAMES: readonly CommandName[] = [
+  "init",
+  "add",
+  "promote",
+  "update",
+  "doctor",
+  "skill",
+];
+
+const DEFAULT_HANDLERS: CliHandlers = {
+  runAdd: async (options) => (await import("./add")).runAdd(options),
+  runPromote: async (options) =>
+    (await import("./promote")).runPromote(options),
+};
+
+/**
+ * Builds the command line. Each action prints its result and sets
+ * `process.exitCode`. `output` replaces where Commander writes its own text.
+ */
+export function createCli(
+  handlers: CliHandlers = DEFAULT_HANDLERS,
+  output: OutputConfiguration = {},
+): Command {
+  const program = new Command("design-kit")
+    // Subcommands copy this too, so it must come before them.
+    .configureOutput(output)
+    .description("Draft, review, and promote shadcn/ui components.")
+    .version(KIT_VERSION)
+    // Subcommands inherit this. Without it, Commander ends the process itself.
+    .exitOverride()
+    .action(() => program.help());
+
+  const cwd = () =>
+    new Option(
+      "--cwd <dir>",
+      "App directory. Default: the current directory.",
+    ).argParser((value) => {
+      if (value.startsWith("-")) {
+        throw new InvalidArgumentError(
+          `option '--cwd <dir>' argument '${value}' is missing a directory path.`,
+        );
+      }
+      return value;
+    });
+  const yes = () =>
+    new Option("-y, --yes", "Accept defaults and never prompt.");
+  const json = () =>
+    new Option("--json", "Print one JSON object to stdout. Never prompt.");
+  const dryRun = () =>
+    new Option("--dry-run", "Print planned changes and write nothing.");
+
+  program
+    .command("init")
+    .description("Set up Design-Kit in a Vite or vinext app.")
+    .option(
+      "--components <list>",
+      'Comma-separated starter components, or "none".',
+      parseComponents,
+    )
+    .addOption(
+      new Option(
+        "--framework <name>",
+        "Framework. Default: detected from package.json.",
+      ).choices(["vite", "vinext"]),
+    )
+    .addOption(
+      new Option(
+        "--package-manager <name>",
+        "Package manager. Default: detected from package.json and the lockfile.",
+      ).choices(["npm", "pnpm", "yarn", "bun"]),
+    )
+    .addOption(
+      new Option(
+        "--custom-tokens <mode>",
+        "Build cn tables for custom text and spacing names.",
+      )
+        .choices(["auto", "on", "off"])
+        .default("auto"),
+    )
+    .option("--no-install", "Do not install packages.")
+    .option("--no-skills", "Do not install the agent skills.")
+    .addOption(cwd())
+    .addOption(yes())
+    .addOption(json())
+    .addOption(dryRun())
+    .action(
+      async (
+        flags: SharedFlags & {
+          components?: string[] | "none";
+          framework?: Framework;
+          packageManager?: PackageManager;
+          customTokens: "auto" | "on" | "off";
+          install: boolean;
+          skills: boolean;
+        },
+      ) => {
+        const { components, framework, packageManager } = flags;
+        const { customTokens, install, skills } = flags;
+        const shared = readShared(flags);
+        await execute("init", shared, async () => {
+          const { runInit } = await import("./init");
+          return runInit({
+            ...shared,
+            components,
+            framework,
+            packageManager,
+            customTokens,
+            install,
+            skills,
+            runAdd: handlers.runAdd,
+          });
+        });
+      },
+    );
+
+  program
+    .command("add")
+    .description("Add shadcn components and their stories as drafts.")
+    .argument("<component...>", "shadcn names, namespaced names, or URLs.")
+    .option(
+      "--with-story-deps",
+      "Also add the components that a story imports, as drafts.",
+    )
+    .option("--no-stories", "Do not write stories.")
+    .addOption(cwd())
+    .addOption(yes())
+    .addOption(json())
+    .addOption(dryRun())
+    .action(
+      async (
+        components: string[],
+        flags: SharedFlags & { withStoryDeps?: boolean; stories: boolean },
+      ) => {
+        const shared = readShared(flags);
+        await execute("add", shared, () =>
+          requireHandler(
+            "add",
+            handlers.runAdd,
+          )({
+            ...shared,
+            components,
+            withStoryDeps: flags.withStoryDeps ?? false,
+            stories: flags.stories,
+          }),
+        );
+      },
+    );
+
+  program
+    .command("promote")
+    .description("Move approved drafts into the folder that pages may import.")
+    .argument("<component...>", "Draft names.")
+    .option("--with-deps", "Also promote the drafts that these import.")
+    .option("--skip-checks", "Do not run ESLint or the story tests.")
+    .addOption(cwd())
+    .addOption(yes())
+    .addOption(json())
+    .addOption(dryRun())
+    .action(
+      async (
+        components: string[],
+        flags: SharedFlags & { withDeps?: boolean; skipChecks?: boolean },
+      ) => {
+        const shared = readShared(flags);
+        await execute("promote", shared, () =>
+          requireHandler(
+            "promote",
+            handlers.runPromote,
+          )({
+            ...shared,
+            components,
+            withDeps: flags.withDeps ?? false,
+            skipChecks: flags.skipChecks ?? false,
+          }),
+        );
+      },
+    );
+
+  program
+    .command("update")
+    .description("Bring generated files up to date with the installed package.")
+    .option(
+      "--on-prepare",
+      "Ask first, and only when the installed package is newer.",
+    )
+    .option(
+      "--check-components",
+      "Report upstream changes to installed shadcn components.",
+    )
+    .option(
+      "--apply-components",
+      "Also overwrite changed components that have no local edits.",
+    )
+    .addOption(cwd())
+    .addOption(yes())
+    .addOption(json())
+    .addOption(dryRun())
+    .action(
+      async (
+        flags: SharedFlags & {
+          onPrepare?: boolean;
+          checkComponents?: boolean;
+          applyComponents?: boolean;
+        },
+      ) => {
+        const shared = readShared(flags);
+        const { onPrepare = false } = flags;
+        // Every install runs this, so do not load the command without a reason.
+        if (onPrepare && !shared.json && !needsUpdate(shared.cwd)) return;
+        const update = () =>
+          startUpdate(shared, {
+            onPrepare,
+            checkComponents: flags.checkComponents ?? false,
+            applyComponents: flags.applyComponents ?? false,
+          });
+        if (!onPrepare) {
+          await execute("update", shared, update);
+          return;
+        }
+        const result = await runSafely("update", update);
+        if (typeof result === "number") process.exitCode = result;
+        // Say nothing after the user declines.
+        else if (shared.json || !isEmpty(result)) printResult(result, shared);
+      },
+    );
+
+  program
+    .command("doctor")
+    .description("Check the project setup. Writes nothing.")
+    .option("--strict", "Exit 1 on warnings too.")
+    .option("--skip-storybook", 'Do not run "storybook doctor".')
+    .addOption(cwd())
+    .addOption(json())
+    .action(
+      async (
+        flags: SharedFlags & { strict?: boolean; skipStorybook?: boolean },
+      ) => {
+        const shared = readShared(flags);
+        await execute("doctor", shared, async () => {
+          const { runDoctor } = await import("./doctor");
+          return runDoctor({
+            ...shared,
+            strict: flags.strict ?? false,
+            skipStorybook: flags.skipStorybook ?? false,
+          });
+        });
+      },
+    );
+
+  program
+    .command("skill")
+    .description("Print the bundled design-system agent skill.")
+    .action(() => {
+      const { notice } = checkLocalDrift(process.cwd());
+      if (notice) console.error(notice);
+      runSkill();
+    });
+
+  return program;
+}
+
+/**
+ * Parses the arguments, runs the command, and returns the exit code. A wrong
+ * flag returns 2, because 1 means that a check failed. With `--json`, stdout
+ * gets one JSON object in every case, also for help and for a wrong flag.
+ */
+export async function runCli(
+  argv: readonly string[],
+  handlers?: CliHandlers,
+): Promise<number> {
+  process.exitCode = undefined;
+  // Commander reports a wrong argument before it knows about --json.
+  const end = argv.indexOf("--");
+  const json = argv.slice(0, end === -1 ? undefined : end).includes("--json");
+  let text = "";
+  const program = createCli(
+    handlers,
+    json
+      ? {
+          writeOut: (chunk) => {
+            text += chunk;
+          },
+          getOutHasColors: () => false,
+        }
+      : {},
+  );
+  try {
+    await program.parseAsync([...argv], { from: "user" });
+  } catch (error) {
+    if (!(error instanceof CommanderError)) throw error;
+    const exitCode = error.exitCode === 0 ? 0 : 2;
+    if (json) printCommanderResult(argv, exitCode, error.message, text);
+    return exitCode;
+  }
+  return Number(process.exitCode ?? 0);
+}
+
+/** Prints the result for help, the version, or a wrong argument. */
+function printCommanderResult(
+  argv: readonly string[],
+  exitCode: 0 | 2,
+  message: string,
+  text: string,
+): void {
+  // Without a command name, the result names the command that changes nothing.
+  const command =
+    argv.find((arg): arg is CommandName =>
+      (COMMAND_NAMES as readonly string[]).includes(arg),
+    ) ?? "doctor";
+  const result = createResult(command);
+  result.exitCode = exitCode;
+  if (exitCode === 0) {
+    result.nextSteps.push(text.trimEnd());
+  } else {
+    result.ok = false;
+    result.diagnostics.push({
+      id: "cli.invalid-arguments",
+      severity: "error",
+      message: message.replace(/^error: /, ""),
+    });
+  }
+  printResult(result, { json: true });
+}
+
+interface SharedFlags {
+  cwd?: string;
+  yes?: boolean;
+  json?: boolean;
+  dryRun?: boolean;
+}
+
+function readShared(flags: SharedFlags): SharedCliOptions {
+  return {
+    cwd: resolve(flags.cwd ?? "."),
+    yes: flags.yes ?? false,
+    json: flags.json ?? false,
+    dryRun: flags.dryRun ?? false,
+  };
+}
+
+function parseComponents(value: string): string[] | "none" {
+  if (value.trim() === "none") return "none";
+  const names = value
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (names.length === 0) {
+    throw new InvalidArgumentError(
+      'Pass names separated by commas, or "none".',
+    );
+  }
+  return names;
+}
+
+function requireHandler<Handler>(
+  command: CommandName,
+  handler: Handler | undefined,
+): Handler {
+  if (handler) return handler;
+  throw new Error(`"design-kit ${command}" is not available in this build.`);
+}
+
+function needsUpdate(appDir: string): boolean {
+  return !process.env.CI && checkLocalDrift(appDir).drifted;
+}
+
+async function startUpdate(
+  shared: SharedCliOptions,
+  flags: {
+    onPrepare: boolean;
+    checkComponents: boolean;
+    applyComponents: boolean;
+  },
+): Promise<CommandResult> {
+  const { runUpdate } = await import("./update");
+  return runUpdate({ ...shared, ...flags });
+}
+
+/** Runs a command with the update notices around it, and prints its result. */
+async function execute(
+  command: CommandName,
+  shared: SharedCliOptions,
+  run: () => Promise<CommandResult>,
+): Promise<void> {
+  if (command !== "update") await offerUpdate(command, shared);
+  // The request runs beside the command, and its notice comes last.
+  const latest = isInteractive(shared)
+    ? checkNpmLatest({ appDir: shared.cwd })
+    : null;
+
+  const result = await runSafely(command, run);
+  if (typeof result === "number") process.exitCode = result;
+  else printResult(result, shared);
+
+  const notice = await latest;
+  if (notice) console.error(notice);
+}
+
+/** Reports version drift. Interactive runs of three commands can fix it. */
+async function offerUpdate(
+  command: CommandName,
+  shared: SharedCliOptions,
+): Promise<void> {
+  const { notice } = checkLocalDrift(shared.cwd);
+  if (!notice) return;
+  // A dry run must not write, so it only prints the notice.
+  const canPrompt =
+    !shared.dryRun && ["add", "promote", "doctor"].includes(command);
+  const accepted = await maybePromptUpgrade({
+    ...shared,
+    yes: shared.yes || !canPrompt,
+    notice,
+  });
+  if (!accepted) return;
+  const result = await runSafely("update", () =>
+    startUpdate(shared, {
+      onPrepare: false,
+      checkComponents: false,
+      applyComponents: false,
+    }),
+  );
+  if (typeof result !== "number") process.stderr.write(formatResult(result));
+}
+
+/** Turns an unexpected error into a result, so --json always prints one. */
+async function runSafely(
+  command: CommandName,
+  run: () => Promise<CommandResult>,
+): Promise<CommandResult | number> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof PromptCancelledError) return CANCELLED_EXIT_CODE;
+    const result = createResult(command);
+    result.ok = false;
+    result.exitCode = 1;
+    result.diagnostics.push({
+      id: `${command}.failed`,
+      severity: "error",
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return result;
+  }
+}
+
+/** Like `emptyResult`, which lives in a module that loads slowly. */
+function createResult(command: CommandName): CommandResult {
+  return {
+    command,
+    ok: true,
+    exitCode: 0,
+    created: [],
+    updated: [],
+    moved: [],
+    deleted: [],
+    skipped: [],
+    themeTokensAdded: [],
+    diagnostics: [],
+    nextSteps: [],
+  };
+}
+
+function printResult(result: CommandResult, { json }: { json: boolean }): void {
+  process.stdout.write(
+    json ? `${JSON.stringify(result, null, 2)}\n` : formatResult(result),
+  );
+  process.exitCode = result.exitCode;
+}
+
+function isEmpty(result: CommandResult): boolean {
+  return (
+    result.ok &&
+    result.created.length +
+      result.updated.length +
+      result.skipped.length +
+      result.diagnostics.length +
+      result.nextSteps.length ===
+      0
+  );
+}
+
+/** The report for a person. */
+export function formatResult(result: CommandResult): string {
+  const sections: [title: string, lines: string[]][] = [
+    ["Created", result.created],
+    ["Updated", result.updated],
+    ["Moved", result.moved.map(({ from, to }) => `${from} to ${to}`)],
+    ["Deleted", result.deleted],
+    [
+      "Skipped",
+      result.skipped.map(({ path, reason }) => `${path} (${reason})`),
+    ],
+    ["Theme tokens added", result.themeTokensAdded],
+    ["Errors", formatDiagnostics(result.diagnostics, "error")],
+    ["Warnings", formatDiagnostics(result.diagnostics, "warning")],
+    ["Next steps", result.nextSteps],
+  ];
+  const text = sections
+    .filter(([, lines]) => lines.length > 0)
+    .map(
+      ([title, lines]) =>
+        `${title}:\n${lines.map((line) => `  ${line.trimEnd().replaceAll("\n", "\n    ")}\n`).join("")}`,
+    )
+    .join("\n");
+  if (text) return text;
+  return result.command === "doctor" ? "No problems found.\n" : "No changes.\n";
+}
+
+function formatDiagnostics(
+  diagnostics: Diagnostic[],
+  severity: Diagnostic["severity"],
+): string[] {
+  return diagnostics
+    .filter((diagnostic) => diagnostic.severity === severity)
+    .map(
+      ({ id, message, file, fix }) =>
+        `${id}: ${file ? `${file}: ` : ""}${message}${fix ? `\nFix: ${fix}` : ""}`,
+    );
+}
+
+/** True when Node started this file, and false when a test imports it. */
+function isEntryPoint(): boolean {
+  const script = process.argv[1];
+  if (!script) return false;
+  try {
+    return (
+      realpathSync(script) === realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) process.exitCode = await runCli(process.argv.slice(2));

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+*.tsbuildinfo
+.DS_Store
+
+# Track these even when a contributor's global ignore file lists them.
+!AGENTS.md
+!CLAUDE.md

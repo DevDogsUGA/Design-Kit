@@ -1,0 +1,8 @@
+# This file also marks the fixture as its own project, so pnpm does not look for
+# a workspace in a parent folder.
+#
+# All three packages find a prebuilt binary without their install scripts.
+allowBuilds:
+  esbuild: false
+  sharp: false
+  workerd: false
