@@ -1,0 +1,1490 @@
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { basename, dirname, join, posix, resolve } from "node:path";
+import {
+  applyEdits,
+  findNodeAtLocation,
+  type JSONPath,
+  modify,
+  parse,
+  type ParseError,
+  parseTree,
+} from "jsonc-parser";
+import semver from "semver";
+import type * as TsMorph from "ts-morph";
+import { peerDependencies } from "../../package.json";
+import type {
+  CommandResult,
+  RunAddFn,
+  SharedCliOptions,
+} from "../core/cli-types";
+import {
+  CONFIG_FILE_NAME,
+  DEFAULT_PATHS,
+  DEFAULT_STARTER_COMPONENTS,
+  DEFAULT_VINEXT_ROUTES,
+  type DesignKitConfig,
+  DesignKitConfigError,
+  type Framework,
+  readDesignKitConfig,
+  validateDesignKitConfig,
+  writeDesignKitConfig,
+} from "../core/config";
+import {
+  isInteractive,
+  PromptCancelledError,
+  promptOutput,
+  type TerminalState,
+} from "../core/notifier";
+import {
+  type ComponentsConfig,
+  detectFramework,
+  detectPackageManager,
+  findGitRoot,
+  type PackageManager,
+  readComponentsConfig,
+  resolveTsconfigAlias,
+} from "../core/paths";
+import {
+  CN_VERSION,
+  SHADCN_VERSION,
+  STORYBOOK_PACKAGES,
+  STORYBOOK_VERSION,
+  TAG_BADGES_VERSION,
+} from "../core/upstream";
+import { KIT_VERSION } from "../core/version";
+import { hasToken, parseTheme } from "../theme/parse";
+import {
+  combinedOutput,
+  downloadCommand,
+  emptyResult,
+  errorMessage,
+  failedResult,
+  findConfigFile,
+  foldersOutsideSrc,
+  hasHash,
+  localCommand,
+  type Manifest,
+  normalizePath,
+  readManifest,
+  readTemplate,
+  readText,
+  readThemeInfo,
+  relativeImport,
+  renderManagedTemplates,
+  type RenderedTemplate,
+  replaceOnce,
+  runCommand,
+  type RunCommandFn,
+  runDoctor,
+  sha256,
+  SKILL_SHIM_FILES,
+  type ThemeInfo,
+  toAppPath,
+} from "./doctor";
+
+export interface InitOptions extends SharedCliOptions {
+  /** Starter components. Without it, an interactive run shows a checklist. */
+  components?: string[] | "none";
+  framework?: Framework;
+  packageManager?: PackageManager;
+  /** Default: "auto", which configures `cn` when the theme has custom names. */
+  customTokens?: "auto" | "on" | "off";
+  /** False when the user passed --no-install. */
+  install: boolean;
+  /** False when the user passed --no-skills. */
+  skills: boolean;
+  runAdd?: RunAddFn;
+}
+
+/** Side effects of `init`. Tests replace them. */
+export interface InitDeps {
+  run?: RunCommandFn;
+  terminal?: TerminalState;
+  /** Returns a symbol when the user cancels. */
+  selectComponents?: (
+    available: readonly string[],
+    selected: readonly string[],
+  ) => Promise<string[] | symbol>;
+}
+
+/** Offered by the checklist, but not selected. */
+const OPTIONAL_STARTER_COMPONENTS = [
+  "dropdown-menu",
+  "sheet",
+  "skeleton",
+  "table",
+  "tabs",
+  "tooltip",
+];
+
+const CN_MODULE = "src/lib/cn.ts";
+const CN_TABLES = "src/lib/cn-tables.ts";
+
+/**
+ * Sets up Design-Kit in one app. A second run with the same flags changes
+ * nothing, and no run overwrites a file that someone edited. Throws
+ * `PromptCancelledError` when the user cancels the checklist, which happens
+ * before the first write.
+ */
+export async function runInit(
+  options: InitOptions,
+  deps: InitDeps = {},
+): Promise<CommandResult> {
+  const result = emptyResult("init");
+  try {
+    return await initialize(options, deps, result);
+  } catch (error) {
+    if (!(error instanceof DesignKitConfigError)) throw error;
+    return failedResult(result, 2, {
+      id: "config.invalid",
+      message: error.message,
+      file: CONFIG_FILE_NAME,
+    });
+  }
+}
+
+async function initialize(
+  options: InitOptions,
+  deps: InitDeps,
+  result: CommandResult,
+): Promise<CommandResult> {
+  const appDir = resolve(options.cwd);
+  const { dryRun } = options;
+  const run = deps.run ?? runCommand;
+  const files = new ProjectFiles(appDir, dryRun, result);
+
+  // 1. Detect the project.
+  if (!existsSync(join(appDir, "package.json"))) {
+    return failedResult(result, 2, {
+      id: "init.unsupported-project",
+      message: `${appDir} has no package.json.`,
+    });
+  }
+  const framework = options.framework ?? detectFramework(appDir);
+  if (!framework) {
+    return failedResult(result, 2, {
+      id: "init.unsupported-project",
+      message:
+        "package.json lists neither vite nor vinext. Design-Kit supports only those two.",
+      file: "package.json",
+    });
+  }
+  const packageManager = options.packageManager ?? detectPackageManager(appDir);
+  // Check this before the first write, so an invalid file changes nothing.
+  const existingConfig = existsSync(join(appDir, CONFIG_FILE_NAME))
+    ? readDesignKitConfig(appDir)
+    : null;
+  const starters = await chooseComponents(options, deps);
+  if (starters === null) {
+    return failedResult(result, 2, {
+      id: "init.missing-flag",
+      message:
+        "This run cannot show the component checklist. Pass --components <list>, --components none, or --yes for the default set.",
+    });
+  }
+
+  // 2. Run shadcn init.
+  let components = readComponentsConfig(appDir);
+  if (!components.ok && components.reason === "missing" && options.install) {
+    if (dryRun) {
+      result.created.push("components.json");
+      result.nextSteps.push(
+        "This plan uses default paths, because components.json does not exist yet.",
+      );
+    } else {
+      const { command, args } = downloadCommand(
+        appDir,
+        packageManager,
+        `shadcn@${SHADCN_VERSION}`,
+        [
+          "init",
+          "--yes",
+          "--base",
+          "radix",
+          "--css-variables",
+          "--no-monorepo",
+        ],
+      );
+      const output = await run(command, args, { cwd: appDir, echo: true });
+      // shadcn can exit 0 without writing anything.
+      if (output.exitCode !== 0 || !files.exists("components.json")) {
+        return failedResult(result, 3, {
+          id: "init.shadcn-failed",
+          message: `"shadcn init" did not create components.json:\n${combinedOutput(output)}`,
+        });
+      }
+      result.created.push("components.json");
+      result.nextSteps.push(
+        "Review the theme file that shadcn init edited before you commit.",
+      );
+      components = readComponentsConfig(appDir);
+    }
+  }
+  const isPlanned = result.created.includes("components.json") && dryRun;
+  if (!components.ok && !isPlanned) {
+    return failedResult(result, 2, {
+      id: "components.invalid",
+      message: components.message,
+      file: "components.json",
+    });
+  }
+
+  // 3. Write design-kit.json.
+  const config =
+    existingConfig ??
+    createConfig(
+      appDir,
+      framework,
+      components.ok ? components.config : undefined,
+    );
+  files.writeConfig(config);
+
+  let theme: ThemeInfo;
+  try {
+    theme = readThemeInfo(appDir, config.paths.theme);
+  } catch (error) {
+    return failedResult(result, 2, {
+      id: "config.invalid",
+      message: `The theme file cannot be parsed. ${errorMessage(error)}`,
+      file: config.paths.theme,
+    });
+  }
+
+  // 4. Install packages.
+  const installed = await installPackages({
+    appDir,
+    packageManager,
+    hasDarkMode: theme.hasDarkMode,
+    run: options.install && !dryRun ? run : null,
+    result,
+  });
+  if (!installed.ok) {
+    return failedResult(result, 3, {
+      id: "init.install-failed",
+      message: `"${installed.command}" failed:\n${installed.output}`,
+    });
+  }
+
+  // 5 to 8. Configure the tools.
+  const { customTokens = "auto" } = options;
+  const { text, spacing } = theme.customNames;
+  const useCustomTokens =
+    customTokens === "on" ||
+    (customTokens === "auto" && text.length + spacing.length > 0);
+  const cnPlugin = useCustomTokens ? renderCnPlugin(config) : null;
+  const cnAlias =
+    cnPlugin !== null &&
+    (await configureCn(files, config, cnPlugin, packageManager, result));
+
+  const templates = renderManagedTemplates(appDir, config);
+  const writeTemplates = (filter: (template: RenderedTemplate) => boolean) =>
+    templates.filter(filter).forEach((template) => {
+      writeTemplate(files, config, template, result);
+    });
+  writeTemplates(({ path }) => path.startsWith(".storybook/"));
+  files.write(
+    ".gitignore",
+    addLines(files.read(".gitignore") ?? "", ["storybook-static"]),
+  );
+
+  const hasUnitProject = await configureVitest(
+    files,
+    readAliases(appDir, components.ok ? components.config : undefined),
+    cnAlias ? cnPlugin : null,
+    result,
+  );
+  configurePackageJson(files, hasUnitProject);
+  await configureEslint(files, cnAlias, result);
+
+  // 9. Write the design files.
+  writeDesignFiles(files, config, result);
+  writeTemplates(({ path }) =>
+    path.startsWith(`${normalizePath(config.paths.foundations)}/`),
+  );
+
+  // 10. Create both component folders. createConfig did step 11.
+  for (const folder of [config.paths.ui, config.paths.draft]) {
+    const directory = join(appDir, folder);
+    if (!existsSync(directory) || readdirSync(directory).length === 0) {
+      files.write(posix.join(folder, ".gitkeep"), "");
+    }
+  }
+  files.writeConfig(config);
+
+  // 12. Add the starter set.
+  let added: CommandResult | undefined;
+  if (starters.length > 0 && options.runAdd && !dryRun) {
+    added = await options.runAdd({
+      cwd: appDir,
+      yes: true,
+      json: options.json,
+      dryRun,
+      components: starters,
+      withStoryDeps: false,
+      stories: true,
+    });
+    mergeResult(result, added);
+    // `add` records upstream hashes in the same file.
+    Object.assign(config, readDesignKitConfig(appDir));
+  }
+
+  // 13. Install the skills.
+  if (options.skills) {
+    const changedByStorybook = await installStorybookSkills(
+      files,
+      options.install && !dryRun ? run : null,
+      result,
+    );
+    writeTemplates(({ path }) => SKILL_SHIM_FILES.includes(path));
+    for (const file of INSTRUCTION_FILES) {
+      const current = files.read(file);
+      if (
+        current !== null ||
+        file === "AGENTS.md" ||
+        changedByStorybook.includes(file)
+      ) {
+        files.write(file, addSkillPointer(current ?? ""));
+      }
+    }
+    files.writeConfig(config);
+  }
+
+  if (readManifest(appDir).devDependencies?.prettier && !dryRun) {
+    const edited = result.updated.filter((path) =>
+      /\.([cm]?[jt]s|json)$/.test(path),
+    );
+    if (edited.length > 0) {
+      result.nextSteps.push(`Run Prettier on ${edited.join(", ")}.`);
+    }
+  }
+
+  // 14. Run doctor. Its findings do not change the exit code.
+  if (!dryRun) {
+    const { diagnostics } = await runDoctor(
+      { ...options, strict: false, skipStorybook: !options.install },
+      { run },
+    );
+    result.diagnostics.push(...diagnostics);
+  }
+  if (added && !added.ok) {
+    return { ...result, ok: false, exitCode: added.exitCode };
+  }
+  return result;
+}
+
+/** Returns null when a run that cannot prompt lacks --components and --yes. */
+async function chooseComponents(
+  options: InitOptions,
+  deps: InitDeps,
+): Promise<string[] | null> {
+  if (options.components === "none") return [];
+  if (options.components) return options.components;
+  if (options.yes) return [...DEFAULT_STARTER_COMPONENTS];
+  if (!isInteractive(options, deps.terminal)) return null;
+
+  const select = deps.selectComponents ?? promptForComponents;
+  const selected = await select(
+    [...DEFAULT_STARTER_COMPONENTS, ...OPTIONAL_STARTER_COMPONENTS],
+    DEFAULT_STARTER_COMPONENTS,
+  );
+  if (typeof selected === "symbol") throw new PromptCancelledError();
+  return selected;
+}
+
+async function promptForComponents(
+  available: readonly string[],
+  selected: readonly string[],
+): Promise<string[] | symbol> {
+  const { multiselect } = await import("@clack/prompts");
+  return multiselect<string>({
+    message: "Which components should start as drafts?",
+    options: available.map((value) => ({ value })),
+    initialValues: [...selected],
+    required: false,
+    output: promptOutput(),
+  });
+}
+
+function createConfig(
+  appDir: string,
+  framework: Framework,
+  components: ComponentsConfig | undefined,
+): DesignKitConfig {
+  const { ui, hooks } = components?.resolved ?? {};
+  const paths = {
+    ...DEFAULT_PATHS,
+    ui: normalizePath(ui ?? DEFAULT_PATHS.ui),
+    routes: framework === "vinext" ? DEFAULT_VINEXT_ROUTES : "src/routes",
+    hooks: normalizePath(hooks ?? DEFAULT_PATHS.hooks),
+    theme: normalizePath(components?.theme ?? "src/index.css"),
+  };
+  // Only a new config gets a baseline. A later run must not hide a new gap.
+  const exclude = listComponentsWithoutStory(appDir, paths.ui);
+  const config: DesignKitConfig = {
+    $schema: "./node_modules/@devdogsuga/design-kit/schema.json",
+    schemaVersion: 1,
+    kitVersion: KIT_VERSION,
+    framework,
+    paths,
+    ...(exclude.length > 0 ? { storyCoverage: { exclude } } : {}),
+    templateHashes: {},
+  };
+  const validation = validateDesignKitConfig(config);
+  if (!validation.ok) {
+    throw new DesignKitConfigError(CONFIG_FILE_NAME, validation.errors);
+  }
+  return config;
+}
+
+function listComponentsWithoutStory(appDir: string, ui: string): string[] {
+  const folder = join(appDir, ui);
+  if (!existsSync(folder)) return [];
+  const names = readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => entry.name);
+  return names
+    .filter(
+      (name) =>
+        name.endsWith(".tsx") &&
+        !/\.(stories|test|spec)\.tsx$/.test(name) &&
+        !names.includes(name.replace(/\.tsx$/, ".stories.tsx")),
+    )
+    .sort()
+    .map((name) => posix.join(ui, name));
+}
+
+/**
+ * Reads and writes files of the app and lists each change in the result. In a
+ * dry run it keeps the new content in memory, so later steps see it.
+ */
+export class ProjectFiles {
+  private readonly planned = new Map<string, string>();
+
+  constructor(
+    readonly appDir: string,
+    readonly dryRun: boolean,
+    private readonly result: CommandResult,
+  ) {}
+
+  read(path: string): string | null {
+    return this.planned.get(path) ?? readText(join(this.appDir, path));
+  }
+
+  exists(path: string): boolean {
+    return this.read(path) !== null;
+  }
+
+  write(path: string, content: string): void {
+    const current = this.read(path);
+    if (current === content) return;
+    this.record(path, current === null);
+    if (this.dryRun) {
+      this.planned.set(path, content);
+      return;
+    }
+    const file = join(this.appDir, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+
+  /** Keeps the comments and formatting of an existing design-kit.json. */
+  writeConfig(config: DesignKitConfig): void {
+    const before = this.read(CONFIG_FILE_NAME);
+    if (
+      before !== null &&
+      JSON.stringify(sortKeys(parse(before))) ===
+        JSON.stringify(sortKeys(config))
+    ) {
+      return;
+    }
+    this.record(CONFIG_FILE_NAME, before === null);
+    if (this.dryRun) {
+      this.planned.set(CONFIG_FILE_NAME, JSON.stringify(config, null, 2));
+    } else {
+      writeDesignKitConfig(this.appDir, config);
+    }
+  }
+
+  private record(path: string, isNew: boolean): void {
+    const { created, updated } = this.result;
+    if (created.includes(path) || updated.includes(path)) return;
+    (isNew ? created : updated).push(path);
+  }
+}
+
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([key, entry]) => [key, sortKeys(entry)]),
+  );
+}
+
+/**
+ * Creates a generated file and records its hash. It never records the hash of
+ * a file with other content, because `update` would then overwrite that file.
+ */
+function writeTemplate(
+  files: ProjectFiles,
+  config: DesignKitConfig,
+  { path, content }: RenderedTemplate,
+  result: CommandResult,
+): void {
+  // .storybook/main.js and .storybook/main.ts must not both exist.
+  const stem = path.startsWith(".storybook/") ? path.replace(/\.ts$/, "") : "";
+  const other = stem ? findConfigFile(files.appDir, stem) : null;
+  const target = other ?? path;
+
+  const current = files.read(target);
+  const hash = sha256(content);
+  const recorded = config.templateHashes?.[path];
+  if (current !== null && !(target === path && hasHash(current, hash))) {
+    const untouched = recorded !== undefined && hasHash(current, recorded);
+    result.skipped.push({
+      path: target,
+      reason: untouched ? "outdated" : "modified",
+    });
+    return;
+  }
+  if (current === null) files.write(path, content);
+  config.templateHashes = { ...config.templateHashes, [path]: hash };
+}
+
+interface WantedPackage {
+  name: string;
+  /** Exact version or range. Without it, any installed version is enough. */
+  version?: string;
+}
+
+async function installPackages(context: {
+  appDir: string;
+  packageManager: PackageManager;
+  hasDarkMode: boolean;
+  /** Null when this run must not install anything. */
+  run: RunCommandFn | null;
+  result: CommandResult;
+}): Promise<{ ok: true } | { ok: false; command: string; output: string }> {
+  const { appDir, packageManager, hasDarkMode, run, result } = context;
+  const manifest = readManifest(appDir);
+  const missing = (
+    packages: WantedPackage[],
+    ...fields: ("dependencies" | "devDependencies")[]
+  ) =>
+    packages
+      .filter(
+        ({ name, version }) =>
+          !fields.some((field) =>
+            acceptsVersion(manifest[field]?.[name], version),
+          ),
+      )
+      .map(({ name, version }) => (version ? `${name}@${version}` : name));
+
+  const dependencies = missing(
+    [{ name: "cn", version: CN_VERSION }],
+    "dependencies",
+  );
+  const devDependencies = missing(
+    [
+      { name: "@devdogsuga/design-kit", version: KIT_VERSION },
+      ...STORYBOOK_PACKAGES.filter(
+        (name) => hasDarkMode || name !== "@storybook/addon-themes",
+      ).map((name) => ({ name, version: STORYBOOK_VERSION })),
+      { name: "storybook-addon-tag-badges", version: TAG_BADGES_VERSION },
+      ...vitestPackages(appDir, manifest),
+    ],
+    "dependencies",
+    "devDependencies",
+  );
+
+  // Exact versions keep every @storybook/* package on one release.
+  const { add, dev } = {
+    npm: { add: ["npm", "install", "--save-exact"], dev: "--save-dev" },
+    pnpm: {
+      add: ["pnpm", "add", "--ignore-workspace-root-check", "--save-exact"],
+      dev: "--save-dev",
+    },
+    yarn: { add: ["yarn", "add", "--exact"], dev: "--dev" },
+    bun: { add: ["bun", "add", "--exact"], dev: "--dev" },
+  }[packageManager];
+  const commands = [
+    ...(dependencies.length > 0 ? [[...add, ...dependencies]] : []),
+    ...(devDependencies.length > 0 ? [[...add, dev, ...devDependencies]] : []),
+  ];
+  if (commands.length === 0) return { ok: true };
+
+  if (!run) {
+    result.nextSteps.push(
+      ...commands.map(
+        (command) =>
+          `Install packages: ${command.map(quoteArgument).join(" ")}`,
+      ),
+    );
+    return { ok: true };
+  }
+  for (const [command, ...args] of commands) {
+    const output = await run(command!, args, { cwd: appDir, echo: true });
+    if (output.exitCode !== 0) {
+      return {
+        ok: false,
+        command: [command, ...args].join(" "),
+        output: combinedOutput(output),
+      };
+    }
+  }
+  if (!result.updated.includes("package.json")) {
+    result.updated.push("package.json");
+  }
+  if (devDependencies.includes("playwright")) {
+    result.nextSteps.push(
+      'Run "npx --no playwright install chromium" once. Story tests need that browser.',
+    );
+  }
+  return { ok: true };
+}
+
+/** Quotes a range such as ^5.0.0, which some shells expand. */
+function quoteArgument(argument: string): string {
+  return /[\^~*<>| ]/.test(argument) ? `"${argument}"` : argument;
+}
+
+/** `@vitest/browser-playwright` must have the same version as Vitest. */
+function vitestPackages(appDir: string, manifest: Manifest): WantedPackage[] {
+  const declared =
+    manifest.devDependencies?.vitest ?? manifest.dependencies?.vitest;
+  const version =
+    installedVersion(appDir, "vitest") ??
+    (semver.validRange(declared)
+      ? semver.minVersion(declared!)?.version
+      : undefined) ??
+    peerDependencies.vitest.split("||").at(-1)!.trim();
+  return [
+    ...(declared ? [] : [{ name: "vitest", version }]),
+    { name: "@vitest/browser-playwright", version },
+    // A peer of the package above. Yarn does not install peers.
+    { name: "playwright" },
+  ];
+}
+
+function installedVersion(appDir: string, name: string): string | undefined {
+  for (let folder = appDir; ; folder = dirname(folder)) {
+    const text = readText(join(folder, "node_modules", name, "package.json"));
+    if (text !== null) return (JSON.parse(text) as { version: string }).version;
+    if (dirname(folder) === folder) return undefined;
+  }
+}
+
+/** Reports whether package.json already asks for `version` or a newer one. */
+function acceptsVersion(declared: string | undefined, version?: string) {
+  if (!declared) return false;
+  // "workspace:*", "file:../kit.tgz", and "catalog:" are deliberate choices.
+  if (!version || !semver.validRange(declared)) return true;
+  const wanted = semver.minVersion(version)!;
+  return (
+    semver.satisfies(wanted, declared) ||
+    semver.gte(semver.minVersion(declared)!, wanted)
+  );
+}
+
+function renderCnPlugin(config: DesignKitConfig): string {
+  const content = ["src", ...foldersOutsideSrc(config.paths)].map(
+    (folder) => `${folder}/**/*.{ts,tsx,mdx}`,
+  );
+  return `cn({
+  content: ${JSON.stringify(content)},
+  css: ${JSON.stringify(config.paths.theme)},
+  out: ${JSON.stringify(CN_TABLES)},
+})`;
+}
+
+const CN_MODULE_SOURCE = `import { createCn } from "cn/engine";
+
+import tables from "./cn-tables";
+
+export const cn = createCn(tables);
+`;
+
+/**
+ * Points bare `cn` at a local module with tables for the theme. Returns false
+ * when the project has its own src/lib/cn.ts, because an alias to a module that
+ * imports "cn" would import itself.
+ */
+async function configureCn(
+  files: ProjectFiles,
+  config: DesignKitConfig,
+  plugin: string,
+  packageManager: PackageManager,
+  result: CommandResult,
+): Promise<boolean> {
+  const current = files.read(CN_MODULE);
+  if (current !== null && !/["']cn\/engine["']/.test(current)) {
+    manualStep(
+      result,
+      CN_MODULE,
+      "The file exists and does not use the generated tables, so init did not configure cn. Replace its content, then run init again.",
+      CN_MODULE_SOURCE,
+    );
+    return false;
+  }
+  if (current === null) files.write(CN_MODULE, CN_MODULE_SOURCE);
+
+  configureTsconfig(files, result);
+
+  const viteFile =
+    findConfigFile(files.appDir, "vite.config") ?? "vite.config.ts";
+  const edited = await editSource(viteFile, files.read(viteFile), (source) =>
+    addCnToViteConfig(source, plugin),
+  );
+  if (edited === null) {
+    manualStep(
+      result,
+      viteFile,
+      "Add the cn plugin and alias to the Vite config.",
+      `import { resolve } from "node:path";
+import { cn } from "cn/vite";
+
+plugins: [
+  ${indent(plugin, 2)},
+],
+resolve: {
+  alias: [
+    ${CN_ALIAS_ENTRY},
+  ],
+},`,
+    );
+  } else {
+    files.write(viteFile, edited);
+  }
+
+  files.write(
+    ".gitignore",
+    addLines(files.read(".gitignore") ?? "", [CN_TABLES]),
+  );
+
+  const manifest = files.read("package.json")!;
+  if (!(parse(manifest) as Manifest).scripts?.["cn:build"]) {
+    const content = ["src", ...foldersOutsideSrc(config.paths)]
+      .map((folder) => `--content "${folder}/**/*.{ts,tsx,mdx}"`)
+      .join(" ");
+    files.write(
+      "package.json",
+      editJson(manifest, [
+        [
+          ["scripts", "cn:build"],
+          `cn build ${content} --css ${config.paths.theme} -o ${CN_TABLES}`,
+        ],
+      ]),
+    );
+    result.nextSteps.push(
+      `Run "${packageManager} run cn:build" before TypeScript in your build script. ${CN_TABLES} is not in git.`,
+    );
+  }
+  return true;
+}
+
+const CN_ALIAS_ENTRY = `{ find: /^cn$/, replacement: resolve(import.meta.dirname, "${CN_MODULE}") }`;
+
+function configureTsconfig(files: ProjectFiles, result: CommandResult): void {
+  // Vite's template keeps compilerOptions in tsconfig.app.json, and shadcn
+  // needs the same paths in both files.
+  const candidates = ["tsconfig.json", "tsconfig.app.json"].flatMap((file) => {
+    const text = files.read(file);
+    if (text === null) return [];
+    const errors: ParseError[] = [];
+    const value = parse(text, errors, { allowTrailingComma: true }) as {
+      extends?: unknown;
+      references?: unknown;
+      compilerOptions?: { baseUrl?: string; paths?: Record<string, unknown> };
+    };
+    return errors.length > 0 ? [] : [{ file, text, value }];
+  });
+  const withPaths = candidates.filter(
+    ({ value }) => value.compilerOptions?.paths,
+  );
+  // A new "paths" key would replace the paths from an extended file.
+  const targets =
+    withPaths.length > 0
+      ? withPaths
+      : candidates.filter(({ value }) => !value.extends && !value.references);
+  if (targets.length === 0) {
+    manualStep(
+      result,
+      "tsconfig.json",
+      'Add the "cn" path to the tsconfig file that declares compilerOptions.paths.',
+      `"cn": ["./${CN_MODULE}"]`,
+    );
+    return;
+  }
+  for (const { file, text, value } of targets) {
+    if (value.compilerOptions?.paths?.cn) continue;
+    const base = normalizePath(value.compilerOptions?.baseUrl ?? ".");
+    const path = ["compilerOptions", "paths"];
+    const edited = editJson(text, [
+      [[...path, "cn"], [relativeImport(base, CN_MODULE)]],
+    ]);
+    // The formatter splits one-item arrays, which Prettier joins again.
+    const { offset, length } = findNodeAtLocation(parseTree(edited)!, path)!;
+    files.write(
+      file,
+      edited.slice(0, offset) +
+        edited
+          .slice(offset, offset + length)
+          .replace(/\[\s*("[^"]*")\s*\]/g, "[$1]") +
+        edited.slice(offset + length),
+    );
+  }
+}
+
+type Source = TsMorph.SourceFile;
+type ObjectLiteral = TsMorph.ObjectLiteralExpression;
+
+function loadTsMorph(): typeof TsMorph {
+  // Loaded on first use, because it is slow and --dry-run or a second run may
+  // not need it.
+  return createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
+}
+
+/**
+ * Edits a config file through its syntax tree. Returns null when the file is
+ * missing or when `edit` returns false for a shape that it does not know.
+ */
+async function editSource(
+  file: string,
+  text: string | null,
+  edit: (source: Source) => boolean,
+): Promise<string | null> {
+  if (text === null) return null;
+  const tm = loadTsMorph();
+  const project = new tm.Project({
+    useInMemoryFileSystem: true,
+    // Only syntax matters here, and the lib files take long to parse.
+    skipLoadingLibFiles: true,
+    compilerOptions: { allowJs: true, noLib: true },
+    manipulationSettings: {
+      indentationText: tm.IndentationText.TwoSpaces,
+      useTrailingCommas: true,
+      quoteKind: /^import .*'/m.test(text)
+        ? tm.QuoteKind.Single
+        : tm.QuoteKind.Double,
+    },
+  });
+  const source = project.createSourceFile(basename(file), text);
+  if (project.getProgram().getSyntacticDiagnostics(source).length > 0) {
+    return null;
+  }
+  if (!edit(source)) return null;
+  const edited = source.getFullText();
+  return text.includes("\r\n") ? edited.replace(/\r?\n/g, "\r\n") : edited;
+}
+
+/**
+ * Returns the literal that a config file exports by default, either directly
+ * or as the only argument of `defineConfig`.
+ */
+function findExportedLiteral(source: Source): TsMorph.Node | undefined {
+  const { Node } = loadTsMorph();
+  const node = unwrap(
+    source
+      .getExportAssignment((assignment) => !assignment.isExportEquals())
+      ?.getExpression(),
+  );
+  if (!Node.isCallExpression(node)) return node;
+  const args = node.getArguments();
+  return node.getExpression().getText() === "defineConfig" && args.length === 1
+    ? unwrap(args[0])
+    : undefined;
+}
+
+/** Removes parentheses, `as`, and `satisfies`. */
+function unwrap(node: TsMorph.Node | undefined): TsMorph.Node | undefined {
+  const { Node } = loadTsMorph();
+  while (
+    Node.isParenthesizedExpression(node) ||
+    Node.isAsExpression(node) ||
+    Node.isSatisfiesExpression(node)
+  ) {
+    node = node.getExpression();
+  }
+  return node;
+}
+
+/** "unknown" means that a spread or an accessor may hold the property. */
+function readProperty(
+  object: ObjectLiteral,
+  name: string,
+): TsMorph.Node | "absent" | "unknown" {
+  const { Node } = loadTsMorph();
+  let hasSpread = false;
+  for (const property of object.getProperties()) {
+    if (Node.isSpreadAssignment(property)) {
+      hasSpread = true;
+    } else if (property.getName().replace(/^["']|["']$/g, "") === name) {
+      return (
+        (Node.isPropertyAssignment(property)
+          ? unwrap(property.getInitializer())
+          : undefined) ?? "unknown"
+      );
+    }
+  }
+  return hasSpread ? "unknown" : "absent";
+}
+
+/** Follows property names from the exported literal. */
+function findValue(
+  source: Source,
+  path: readonly string[],
+): TsMorph.Node | "absent" | "unknown" {
+  const { Node } = loadTsMorph();
+  let value: TsMorph.Node | "absent" | "unknown" =
+    findExportedLiteral(source) ?? "unknown";
+  for (const name of path) {
+    if (typeof value === "string") return value;
+    if (!Node.isObjectLiteralExpression(value)) return "unknown";
+    value = readProperty(value, name);
+  }
+  return value;
+}
+
+/**
+ * Adds items to the array or object at `path`, each on its own line, and keeps
+ * every comment. It creates missing parents. Returns false when a value has
+ * another shape. The edit replaces text, because the ts-morph methods change
+ * the indentation, so nodes found before the call are no longer valid.
+ */
+function insertItems(
+  source: Source,
+  path: readonly string[],
+  position: "start" | "end",
+  items: string[],
+  brackets: "[]" | "{}" = "[]",
+): boolean {
+  const { Node } = loadTsMorph();
+  const value = findValue(source, path);
+  if (value === "absent") {
+    const property = `${path.at(-1)}: ${renderItems(items, "", brackets)}`;
+    return insertItems(source, path.slice(0, -1), "end", [property], "{}");
+  }
+  if (typeof value === "string") return false;
+  let current: TsMorph.Node[];
+  if (brackets === "[]" && Node.isArrayLiteralExpression(value)) {
+    current = value.getElements();
+  } else if (brackets === "{}" && Node.isObjectLiteralExpression(value)) {
+    current = value.getProperties();
+  } else {
+    return false;
+  }
+
+  const indentation = lineIndentation(value);
+  const text = value.getText();
+  const added = renderItems(items, indentation, brackets)
+    .slice(1, -1)
+    .trimEnd();
+  const last = current.at(-1);
+  let replacement: string;
+  // A glob such as "src/**/*" in a string is not a comment.
+  const hasComment = text
+    .replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "")
+    .includes("/*");
+  if (!text.includes("\n") && !hasComment) {
+    const existing = current.map((node) => node.getText());
+    replacement = renderItems(
+      position === "start" ? [...items, ...existing] : [...existing, ...items],
+      indentation,
+      brackets,
+    );
+  } else if (position === "start" || !last) {
+    replacement = `${text[0]}${added}${text.slice(1)}`;
+  } else {
+    const end = last.getEnd() - value.getStart();
+    const rest = text.slice(end, -1).trimEnd();
+    const hasComma = /^(\s|\/\*[^]*?\*\/|\/\/.*\n)*,/.test(rest);
+    replacement = `${text.slice(0, end)}${hasComma ? "" : ","}${rest}${added}\n${indentation}${brackets[1]}`;
+  }
+  source.replaceText([value.getStart(), value.getEnd()], replacement);
+  return true;
+}
+
+function renderItems(
+  items: string[],
+  indentation: string,
+  brackets: "[]" | "{}" = "[]",
+): string {
+  const lines = items.map(
+    (item) =>
+      `${indentation}  ${item.replaceAll("\n", `\n${indentation}  `)},\n`,
+  );
+  return `${brackets[0]}\n${lines.join("")}${indentation}${brackets[1]}`;
+}
+
+/** Leading whitespace of the line where a node starts. */
+function lineIndentation(node: TsMorph.Node): string {
+  const text = node.getSourceFile().getFullText();
+  const lineStart = text.lastIndexOf("\n", node.getStart() - 1) + 1;
+  return /^[ \t]*/.exec(text.slice(lineStart))![0];
+}
+
+/** Returns the local name of an import, or null when the name is taken. */
+function ensureNamedImport(
+  source: Source,
+  modules: readonly string[],
+  name: string,
+): string | null {
+  for (const declaration of source.getImportDeclarations()) {
+    if (
+      declaration.isTypeOnly() ||
+      !modules.includes(declaration.getModuleSpecifierValue())
+    ) {
+      continue;
+    }
+    for (const named of declaration.getNamedImports()) {
+      if (named.getName() === name && !named.isTypeOnly()) {
+        return named.getAliasNode()?.getText() ?? name;
+      }
+    }
+  }
+  if (source.getLocal(name)) return null;
+  source.addImportDeclaration({
+    moduleSpecifier: modules[0]!,
+    namedImports: [name],
+  });
+  return name;
+}
+
+const PATH_MODULES = ["node:path", "path"];
+
+function addCnToViteConfig(source: Source, plugin: string): boolean {
+  const { Node } = loadTsMorph();
+  const hasPlugin = source
+    .getImportDeclarations()
+    .some((item) => item.getModuleSpecifierValue() === "cn/vite");
+  if (
+    !hasPlugin &&
+    (ensureNamedImport(source, ["cn/vite"], "cn") !== "cn" ||
+      !insertItems(source, ["plugins"], "end", [plugin]))
+  ) {
+    return false;
+  }
+  if (source.getFullText().includes("/^cn$/")) return true;
+
+  if (ensureNamedImport(source, PATH_MODULES, "resolve") !== "resolve") {
+    return false;
+  }
+  const path = ["resolve", "alias"];
+  const alias = findValue(source, path);
+  if (typeof alias === "string" || !Node.isObjectLiteralExpression(alias)) {
+    return insertItems(source, path, "start", [CN_ALIAS_ENTRY]);
+  }
+
+  // Only the array form accepts a regular expression.
+  const entries: string[] = [];
+  for (const property of alias.getProperties()) {
+    if (!Node.isPropertyAssignment(property)) return false;
+    const name = property.getNameNode();
+    if (!Node.isStringLiteral(name) && !Node.isIdentifier(name)) return false;
+    const find = Node.isStringLiteral(name)
+      ? name.getText()
+      : JSON.stringify(name.getText());
+    entries.push(
+      `{ find: ${find}, replacement: ${property.getInitializerOrThrow().getText()} }`,
+    );
+  }
+  source.replaceText(
+    [alias.getStart(), alias.getEnd()],
+    renderItems([CN_ALIAS_ENTRY, ...entries], lineIndentation(alias)),
+  );
+  return true;
+}
+
+/** Import prefixes such as `~`, mapped to folders relative to the app. */
+function readAliases(
+  appDir: string,
+  components: ComponentsConfig | undefined,
+): Record<string, string> {
+  const aliases: Record<string, string> = {};
+  for (const specifier of Object.values(components?.aliases ?? {})) {
+    const prefix = specifier?.split("/")[0];
+    // Node resolves "#" imports through package.json.
+    if (!prefix || prefix.startsWith("#") || prefix in aliases) continue;
+    const probe = resolveTsconfigAlias(appDir, `${prefix}/design-kit-probe`);
+    if (!probe) continue;
+    const folder = toAppPath(appDir, dirname(probe));
+    if (basename(probe) === "design-kit-probe") aliases[prefix] = folder || ".";
+  }
+  return aliases;
+}
+
+function renderStorybookProject(
+  aliases: Record<string, string>,
+  cnPlugin: string | null,
+): string {
+  const entries = Object.entries({
+    ...aliases,
+    ...(cnPlugin ? { cn: CN_MODULE } : {}),
+  }).map(
+    ([name, path]) =>
+      `    ${/^\w+$/.test(name) ? name : JSON.stringify(name)}: resolve(import.meta.dirname, ${JSON.stringify(path)}),\n`,
+  );
+  return `createStorybookTestProject({
+  rootDir: import.meta.dirname,
+${entries.length > 0 ? `  alias: {\n${entries.join("")}  },\n` : ""}${cnPlugin ? `  plugins: [\n    ${indent(cnPlugin, 4)},\n  ],\n` : ""}})`;
+}
+
+const VITEST_ENTRY = "@devdogsuga/design-kit/vitest";
+const UNIT_PROJECT = `{
+  extends: true,
+  test: { name: "unit" },
+}`;
+
+/** Returns true when the config has a project named "unit". */
+async function configureVitest(
+  files: ProjectFiles,
+  aliases: Record<string, string>,
+  cnPlugin: string | null,
+  result: CommandResult,
+): Promise<boolean> {
+  const project = renderStorybookProject(aliases, cnPlugin);
+  const manual = (file: string) => {
+    manualStep(
+      result,
+      file,
+      "Add the Storybook test project to test.projects. Keep unit tests in a project named unit.",
+      `import { createStorybookTestProject } from "${VITEST_ENTRY}";
+
+test: {
+  projects: [
+    ${indent(UNIT_PROJECT, 4)},
+    ${indent(project, 4)},
+  ],
+},`,
+    );
+    return false;
+  };
+
+  const { appDir } = files;
+  let file = findConfigFile(appDir, "vitest.config");
+  if (file === null) {
+    const viteFile = findConfigFile(appDir, "vite.config");
+    if (viteFile && /\btest\s*:/.test(files.read(viteFile) ?? "")) {
+      return manual(viteFile);
+    }
+    file = "vitest.config.ts";
+  }
+
+  let hasUnitProject = false;
+  const edited = await editSource(
+    file,
+    files.read(file) ?? renderVitestConfig(aliases),
+    (source) => {
+      // Vitest does not read vite.config.ts when this file exists.
+      if (cnPlugin && !addCnToViteConfig(source, cnPlugin)) return false;
+
+      const path = ["test", "projects"];
+      const projects = findValue(source, path);
+      const current = typeof projects === "string" ? "" : projects.getText();
+      hasUnitProject =
+        projects === "absent" || /\bname:\s*["']unit["']/.test(current);
+      if (current.includes("createStorybookTestProject")) return true;
+
+      const name = "createStorybookTestProject";
+      if (
+        ensureNamedImport(source, [VITEST_ENTRY], name) !== name ||
+        (project.includes("resolve(") &&
+          ensureNamedImport(source, PATH_MODULES, "resolve") !== "resolve") ||
+        (cnPlugin && ensureNamedImport(source, ["cn/vite"], "cn") !== "cn")
+      ) {
+        return false;
+      }
+      return insertItems(source, path, "end", [
+        ...(projects === "absent" ? [UNIT_PROJECT] : []),
+        project,
+      ]);
+    },
+  );
+  if (edited === null) return manual(file);
+  files.write(file, edited);
+  if (!hasUnitProject) {
+    manualStep(
+      result,
+      file,
+      "Name the unit test project unit, then pass --project unit in the test script. Otherwise every unit run starts Chromium.",
+      UNIT_PROJECT,
+    );
+  }
+  return hasUnitProject;
+}
+
+function renderVitestConfig(aliases: Record<string, string>): string {
+  const entries = Object.entries(aliases).map(
+    ([find, folder]) =>
+      `{ find: ${JSON.stringify(find)}, replacement: resolve(import.meta.dirname, ${JSON.stringify(folder)}) }`,
+  );
+  const hasAlias = entries.length > 0;
+  return `${hasAlias ? 'import { resolve } from "node:path";\n' : ""}import { defineConfig } from "vitest/config";
+
+export default defineConfig({${hasAlias ? `\n  resolve: {\n    alias: ${renderItems(entries, "    ")},\n  },\n` : ""}});
+`;
+}
+
+function configurePackageJson(
+  files: ProjectFiles,
+  hasUnitProject: boolean,
+): void {
+  const text = files.read("package.json")!;
+  const { scripts = {}, imports = {} } = parse(text) as Manifest;
+  const edits: JsonEdit[] = [];
+  const setDefault = (path: string[], current: unknown, value: string) => {
+    if (current === undefined) edits.push([path, value]);
+  };
+
+  const preview =
+    findConfigFile(files.appDir, ".storybook/preview") ??
+    ".storybook/preview.ts";
+  const specifier = "#.storybook/preview";
+  setDefault(["imports", specifier], imports[specifier], `./${preview}`);
+  for (const [name, command] of [
+    ["storybook", "storybook dev -p 6006"],
+    ["build-storybook", "storybook build"],
+    ["test:stories", "vitest run --project storybook"],
+  ] as const) {
+    setDefault(["scripts", name], scripts[name], command);
+  }
+
+  const onPrepare = "design-kit update --on-prepare";
+  if (!scripts.prepare?.includes("design-kit update")) {
+    const prepare = scripts.prepare?.trim();
+    edits.push([
+      ["scripts", "prepare"],
+      prepare ? `${prepare} && ${onPrepare}` : onPrepare,
+    ]);
+  }
+  if (hasUnitProject && scripts.test && !scripts.test.includes("--project")) {
+    const scoped = scripts.test.replace(
+      /(^|[\s;&|])vitest(?=\s|$)(\s+(run|watch|dev)(?=\s|$))?/,
+      "$& --project unit",
+    );
+    if (scoped !== scripts.test) edits.push([["scripts", "test"], scoped]);
+  }
+  files.write("package.json", editJson(text, edits));
+}
+
+async function configureEslint(
+  files: ProjectFiles,
+  ignoreCnTables: boolean,
+  result: CommandResult,
+): Promise<void> {
+  const entry = "@devdogsuga/design-kit/eslint";
+  const file =
+    findConfigFile(files.appDir, "eslint.config") ?? "eslint.config.mjs";
+  const text = files.read(file);
+  // ESLint throws when two configs register one plugin as different objects.
+  const hasStorybook = text?.includes("eslint-plugin-storybook") ?? false;
+  const preset = `...designKit({ rootDir: import.meta.dirname${hasStorybook ? ", storybook: false" : ""} })`;
+  const ignores = `{ ignores: ["${CN_TABLES}"] }`;
+
+  const edited = await editSource(file, text, (source) => {
+    const isImported = source
+      .getImportDeclarations()
+      .some((item) => item.getModuleSpecifierValue() === entry);
+    if (isImported) return true;
+    if (source.getLocal("designKit")) return false;
+    source.addImportDeclaration({
+      moduleSpecifier: entry,
+      defaultImport: "designKit",
+    });
+    return insertItems(source, [], "end", [
+      ...(ignoreCnTables ? [ignores] : []),
+      preset,
+    ]);
+  });
+  if (edited !== null) {
+    files.write(file, edited);
+    return;
+  }
+  manualStep(
+    result,
+    file,
+    text === null
+      ? "The project has no ESLint flat config. Create one that contains the preset."
+      : "Add the preset to the exported config array.",
+    `import designKit from "${entry}";
+
+export default [
+${ignoreCnTables ? `  ${ignores},\n` : ""}  ${preset},
+];`,
+  );
+}
+
+function writeDesignFiles(
+  files: ProjectFiles,
+  config: DesignKitConfig,
+  result: CommandResult,
+): void {
+  const { foundations, theme } = config.paths;
+  const createOnce = (path: string, content: string) => {
+    const current = files.read(path);
+    if (current === null) files.write(path, content);
+    else if (current !== content) {
+      result.skipped.push({ path, reason: "modified" });
+    }
+  };
+
+  // A project may split Foundations.mdx into pages with separate statuses.
+  const folder = join(files.appDir, foundations);
+  const hasPages =
+    existsSync(folder) &&
+    readdirSync(folder).some((name) => /^Foundations\..+\.mdx$/.test(name));
+  if (!hasPages) {
+    createOnce(
+      posix.join(foundations, "Foundations.mdx"),
+      replaceOnce(
+        readTemplate("Foundations.mdx"),
+        "../styles/app.css?raw",
+        `${relativeImport(foundations, theme)}?raw`,
+      ),
+    );
+  }
+  createOnce(
+    posix.join(foundations, "contrast.ts"),
+    renderContrast(files.read(theme)),
+  );
+}
+
+/** Leaves out the pairs whose tokens the theme does not declare. */
+function renderContrast(css: string | null): string {
+  const template = readTemplate("contrast.ts");
+  if (css === null) return template;
+  const theme = parseTheme(css);
+  const isDeclared = (token: string) =>
+    Object.keys(theme.scopes).every((scope) => hasToken(theme, scope, token));
+  return template
+    .replace(/^ {2}\{(?: .*\}|\n[^]*?\n {2}\}),\n/gm, (entry) => {
+      const tokens = [
+        ...entry.matchAll(/\b(?:foreground|background): "([^"]+)"/g),
+      ];
+      return tokens.every(([, token]) => isDeclared(token!)) ? entry : "";
+    })
+    .replaceAll("[\n];", "[];");
+}
+
+const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+
+/**
+ * Installs Storybook's own skills when the project lacks them. Returns the
+ * instruction files that Storybook changed, after putting their content back.
+ */
+async function installStorybookSkills(
+  files: ProjectFiles,
+  run: RunCommandFn | null,
+  result: CommandResult,
+): Promise<string[]> {
+  const { appDir } = files;
+  const hasSkills = [appDir, findGitRoot(appDir) ?? appDir].some((folder) =>
+    [".agents", ".claude"].some((agent) =>
+      existsSync(join(folder, agent, "skills", "write-stories", "SKILL.md")),
+    ),
+  );
+  if (hasSkills || !run) return [];
+
+  // Storybook adds a section of about 14 lines to these files. The block from
+  // addSkillPointer replaces that section.
+  const before = INSTRUCTION_FILES.map((name) => files.read(name));
+  const { command, args } = localCommand(appDir, "storybook", [
+    "automigrate",
+    "skills",
+    "--yes",
+  ]);
+  const output = await run(command, args, { cwd: appDir, echo: true });
+  const changed = INSTRUCTION_FILES.filter((name, index) => {
+    const content = before[index]!;
+    if (files.read(name) === content) return false;
+    if (content === null) rmSync(join(appDir, name));
+    else writeFileSync(join(appDir, name), content);
+    return true;
+  });
+  if (output.exitCode !== 0) {
+    manualStep(
+      result,
+      undefined,
+      "Storybook could not install its agent skills.",
+      "npx --no storybook automigrate skills --yes",
+    );
+  }
+  return changed;
+}
+
+const SKILL_POINTER = `<!-- design-kit:start -->
+For every UI change, use the \`design-system\` skill first. It names the Storybook skills to use.
+<!-- design-kit:end -->`;
+
+function addSkillPointer(text: string): string {
+  const block = /<!-- design-kit:start -->[^]*?<!-- design-kit:end -->/;
+  if (block.test(text)) return text.replace(block, SKILL_POINTER);
+  const before = text.trimEnd();
+  return `${before}${before ? "\n\n" : ""}${SKILL_POINTER}\n`;
+}
+
+function addLines(text: string, lines: string[]): string {
+  const ignored = new Set(
+    text.split(/\r?\n/).map((line) => line.trim().replace(/^\/|\/$/g, "")),
+  );
+  const missing = lines.filter((line) => !ignored.has(line));
+  if (missing.length === 0) return text;
+  const separator = text === "" || text.endsWith("\n") ? "" : "\n";
+  return `${text}${separator}${missing.join("\n")}\n`;
+}
+
+type JsonEdit = [path: JSONPath, value: unknown];
+
+/** Sets values and keeps comments, key order, and indentation. */
+function editJson(text: string, edits: JsonEdit[]): string {
+  const indentation = /^([ \t]+)\S/m.exec(text)?.[1] ?? "  ";
+  const formattingOptions = {
+    insertSpaces: !indentation.startsWith("\t"),
+    tabSize: indentation.startsWith("\t") ? 1 : indentation.length,
+    eol: text.includes("\r\n") ? "\r\n" : "\n",
+  };
+  return edits.reduce(
+    (current, [path, value]) =>
+      applyEdits(current, modify(current, path, value, { formattingOptions })),
+    text,
+  );
+}
+
+function indent(text: string, spaces: number): string {
+  return text.replaceAll("\n", `\n${" ".repeat(spaces)}`);
+}
+
+function manualStep(
+  result: CommandResult,
+  file: string | undefined,
+  message: string,
+  snippet: string,
+): void {
+  result.diagnostics.push({
+    id: "init.manual-step",
+    severity: "warning",
+    message,
+    ...(file ? { file } : {}),
+    fix: snippet,
+  });
+}
+
+function mergeResult(target: CommandResult, source: CommandResult): void {
+  const known = new Set([...target.created, ...target.updated]);
+  target.created.push(...source.created.filter((path) => !known.has(path)));
+  target.updated.push(...source.updated.filter((path) => !known.has(path)));
+  target.moved.push(...source.moved);
+  target.deleted.push(...source.deleted);
+  target.skipped.push(...source.skipped);
+  target.themeTokensAdded.push(...source.themeTokensAdded);
+  target.diagnostics.push(...source.diagnostics);
+  target.nextSteps.push(...source.nextSteps);
+}

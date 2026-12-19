@@ -1,0 +1,826 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { createRequire, isBuiltin } from "node:module";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type * as TsMorph from "ts-morph";
+import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
+import {
+  type ComponentsConfig,
+  type ResolvedProjectPaths,
+  resolveTsconfigAlias,
+} from "./paths";
+import {
+  LUCIDE_REACT_VERSION,
+  STORY_REGISTRY,
+  storyRegistryUrl,
+} from "./upstream";
+
+type Ts = typeof TsMorph.ts;
+type Node = TsMorph.ts.Node;
+type Expression = TsMorph.ts.Expression;
+type SourceFile = TsMorph.ts.SourceFile;
+
+export const STATUS_TAGS = ["open", "proposed", "agreed"] as const;
+export type StatusTag = (typeof STATUS_TAGS)[number];
+
+const PREVIEW_IMPORT = "#.storybook/preview";
+const DOWNLOAD_TIMEOUT_MS = 15_000;
+
+/** Loads on first use, because ts-morph is slow to load. */
+function loadTs(): Ts {
+  return (createRequire(import.meta.url)("ts-morph") as typeof TsMorph).ts;
+}
+
+// Registry download
+
+export interface RegistryStory {
+  content: string;
+  dependencies: string[];
+  devDependencies: string[];
+  registryDependencies: string[];
+  sourceUrl: string;
+}
+
+export type RegistryStoryResult =
+  | { status: "found"; story: RegistryStory }
+  /** The registry has no story for this component. */
+  | { status: "missing" }
+  | { status: "failed"; reason: string };
+
+/**
+ * Downloads the story of a shadcn component from the pinned registry commit,
+ * and reports why there is none. It never throws.
+ */
+export async function loadRegistryStory(
+  component: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<RegistryStoryResult> {
+  const sourceUrl = storyRegistryUrl(component);
+  let item: unknown;
+  try {
+    const response = await fetchImpl(sourceUrl, {
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+    if (response.status === 404) return { status: "missing" };
+    if (!response.ok) {
+      return {
+        status: "failed",
+        reason: `${sourceUrl} returned HTTP ${response.status}.`,
+      };
+    }
+    item = await response.json();
+  } catch (error) {
+    return {
+      status: "failed",
+      reason: `${sourceUrl} did not load. ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+
+  const data = (item ?? {}) as Record<string, unknown>;
+  const files = Array.isArray(data.files)
+    ? (data.files as ({ target?: unknown; content?: unknown } | null)[])
+    : [];
+  const file = files.find(
+    (entry) =>
+      entry?.target === `@ui/${component}.stories.tsx` ||
+      entry?.target === `${component}.stories.tsx`,
+  );
+  if (typeof file?.content !== "string") {
+    return {
+      status: "failed",
+      reason: `${sourceUrl} has no file with the target @ui/${component}.stories.tsx.`,
+    };
+  }
+  return {
+    status: "found",
+    story: {
+      content: file.content,
+      dependencies: strings(data.dependencies),
+      devDependencies: strings(data.devDependencies),
+      registryDependencies: strings(data.registryDependencies),
+      sourceUrl,
+    },
+  };
+}
+
+/** Like `loadRegistryStory`, but returns null when there is no story to use. */
+export async function fetchRegistryStory(
+  component: string,
+  fetchImpl?: typeof fetch,
+): Promise<RegistryStory | null> {
+  const result = await loadRegistryStory(component, fetchImpl);
+  return result.status === "found" ? result.story : null;
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+}
+
+// Story dependencies
+
+/** Names of the base components that a registry story imports, sorted. */
+export function storyComponentImports(content: string): string[] {
+  const names = moduleSpecifiers(content, "story.tsx").flatMap(
+    ({ text }) => registryComponentName(text) ?? [],
+  );
+  return [...new Set(names)].sort();
+}
+
+/** Components that the story imports and that `available` lacks. */
+export function missingStoryDeps(
+  content: string,
+  available: Iterable<string>,
+): string[] {
+  const present = new Set(available);
+  return storyComponentImports(content).filter((name) => !present.has(name));
+}
+
+/** Matches `@/components/ui/<x>`, `~/components/ui/<x>`, and `./<x>`. */
+function registryComponentName(specifier: string): string | null {
+  return (
+    /^(?:[@~]\/components\/ui\/|\.\/)([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(
+      specifier,
+    )?.[1] ?? null
+  );
+}
+
+/** `init` installs these, so a story never adds them. */
+const KIT_PACKAGES = /^(react|react-dom|storybook|@storybook\/.+|cn)$/;
+const PACKAGE_SPEC =
+  /^((?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*)(?:@[\w.^~*+-]+)?$/i;
+
+/**
+ * Lists the npm packages that a story needs and package.json lacks, in the
+ * form that a package manager accepts. `lucide-react` gets the pinned version.
+ */
+export function missingStoryPackages(
+  story: Pick<RegistryStory, "content" | "dependencies" | "devDependencies">,
+  packageJson: unknown,
+): string[] {
+  const manifest = (packageJson ?? {}) as Record<string, unknown>;
+  const installed = new Set(
+    [
+      "dependencies",
+      "devDependencies",
+      "peerDependencies",
+      "optionalDependencies",
+    ].flatMap((key) => Object.keys((manifest[key] as object | null) ?? {})),
+  );
+
+  const needed = new Map<string, string>();
+  const add = (spec: string) => {
+    // The registry is a download, so nothing else reaches the command line.
+    const name = PACKAGE_SPEC.exec(spec)?.[1];
+    if (!name || name.startsWith("-") || needed.has(name)) return;
+    if (installed.has(name) || KIT_PACKAGES.test(name)) return;
+    needed.set(
+      name,
+      name === "lucide-react" ? `${name}@${LUCIDE_REACT_VERSION}` : spec,
+    );
+  };
+  for (const spec of [...story.dependencies, ...story.devDependencies]) {
+    add(spec);
+  }
+  for (const { text } of moduleSpecifiers(story.content, "story.tsx")) {
+    if (/^([.#~/]|@\/)/.test(text) || isBuiltin(text)) continue;
+    add(
+      text
+        .split("/")
+        .slice(0, text.startsWith("@") ? 2 : 1)
+        .join("/"),
+    );
+  }
+  return [...needed.values()].sort();
+}
+
+// Story edits
+
+export interface TransformStoryOptions {
+  /** Written to the first line. No comment is added when this is missing. */
+  sourceUrl?: string;
+  /** Returns the import path for a base component. */
+  resolveComponent: (name: string) => string;
+}
+
+/**
+ * Turns a registry story into a draft story. Throws `StoryMetaError` when the
+ * meta has no literal tags to edit.
+ */
+export function transformRegistryStory(
+  content: string,
+  options: TransformStoryOptions,
+): string {
+  const edits: TextEdit[] = [];
+  for (const { text, start, end } of moduleSpecifiers(content, "story.tsx")) {
+    const name = registryComponentName(text);
+    const next = /^[@~]\/\.storybook\/preview$/.test(text)
+      ? PREVIEW_IMPORT
+      : name
+        ? options.resolveComponent(name)
+        : text;
+    if (next !== text) edits.push({ start, end, text: next });
+  }
+  const story = setStoryStatus(applyTextEdits(content, edits), "proposed");
+  return options.sourceUrl
+    ? `// Source: ${options.sourceUrl} (${STORY_REGISTRY.license})\n${story}`
+    : story;
+}
+
+/**
+ * Sets the only status tag of the story meta. Other tags, comments, and
+ * formatting stay. Throws `StoryMetaError` when the tags are not literal.
+ */
+export function setStoryStatus(content: string, status: StatusTag): string {
+  const ts = loadTs();
+  const file = parseSource(ts, content, "story.tsx");
+  const meta = findMetaObject(ts, file);
+  if (!meta) throw new StoryMetaError("The file has no story meta.");
+
+  const property = meta.properties.findLast(
+    (entry) =>
+      entry.name !== undefined &&
+      (ts.isIdentifier(entry.name) || ts.isStringLiteral(entry.name)) &&
+      entry.name.text === "tags",
+  );
+  const value =
+    property && ts.isPropertyAssignment(property)
+      ? property.initializer
+      : property && ts.isShorthandPropertyAssignment(property)
+        ? property.name
+        : undefined;
+
+  const edits: TextEdit[] = [];
+  if (!property) {
+    const start = meta.getStart(file) + 1;
+    edits.push({ start, end: start, text: `\n  tags: ["${status}"],` });
+  } else {
+    const array = value && resolveValue(ts, file, value);
+    if (!array || !ts.isArrayLiteralExpression(array)) {
+      throw new StoryMetaError("The story meta tags are not an array literal.");
+    }
+    const found = statusLiterals(ts, file, array);
+    const [first, ...rest] = found;
+    if (first) {
+      edits.push({
+        start: first.getStart(file) + 1,
+        end: first.getEnd() - 1,
+        text: status,
+      });
+      edits.push(...rest.map((literal) => removeElement(file, literal)));
+    } else {
+      const last = array.elements.at(-1);
+      const start = last ? last.getEnd() : array.getStart(file) + 1;
+      edits.push({
+        start,
+        end: start,
+        text: `${last ? ", " : ""}"${status}"`,
+      });
+    }
+  }
+
+  const result = applyTextEdits(content, edits);
+  const tags = readMetaTags(result, "story.tsx");
+  if (STATUS_TAGS.some((tag) => tags.has(tag) !== (tag === status))) {
+    throw new StoryMetaError(
+      `The story meta tags cannot be set to "${status}" automatically.`,
+    );
+  }
+  return result;
+}
+
+/** Finds the status tags of an array, and of the literal arrays it spreads. */
+function statusLiterals(
+  ts: Ts,
+  file: SourceFile,
+  array: TsMorph.ts.ArrayLiteralExpression,
+  seen = new Set<Node>(),
+): TsMorph.ts.StringLiteralLike[] {
+  if (seen.has(array)) return [];
+  seen.add(array);
+  return array.elements.flatMap((element) => {
+    const value = resolveValue(
+      ts,
+      file,
+      ts.isSpreadElement(element) ? element.expression : element,
+    );
+    if (ts.isArrayLiteralExpression(value)) {
+      return statusLiterals(ts, file, value, seen);
+    }
+    return ts.isStringLiteralLike(value) && isStatusTag(value.text)
+      ? [value]
+      : [];
+  });
+}
+
+function isStatusTag(tag: string): tag is StatusTag {
+  return (STATUS_TAGS as readonly string[]).includes(tag);
+}
+
+/** Deletes an array element together with the comma before or after it. */
+function removeElement(file: SourceFile, element: Node): TextEdit {
+  const text = file.text;
+  const start = element.getFullStart();
+  if (text[start - 1] === ",") {
+    return { start: start - 1, end: element.getEnd(), text: "" };
+  }
+  const comma = /^\s*,\s*/.exec(text.slice(element.getEnd()))?.[0] ?? "";
+  return {
+    start: element.getStart(file),
+    end: element.getEnd() + comma.length,
+    text: "",
+  };
+}
+
+export interface OpenStory {
+  name: string;
+  /** False when the tags are not literal, so the story may be open. */
+  readable: boolean;
+}
+
+/**
+ * Lists exported stories that have the `open` tag, or whose tags cannot be
+ * read. Tags that come from another story through `.extend()` count.
+ */
+export function openStories(content: string): OpenStory[] {
+  const ts = loadTs();
+  const file = parseSource(ts, content, "story.tsx");
+  const variables = topLevelVariables(ts, file);
+
+  /** Null when the tags are not literal. */
+  const readTags = (
+    expression: Expression,
+    seen: Set<Node>,
+  ): string[] | null => {
+    const value = resolveValue(ts, file, expression);
+    if (seen.has(value)) return [];
+    seen.add(value);
+    if (ts.isCallExpression(value)) {
+      const callee = value.expression;
+      const inherited =
+        ts.isPropertyAccessExpression(callee) && callee.name.text === "extend"
+          ? readTags(callee.expression, seen)
+          : [];
+      const own = value.arguments.map((argument) => readTags(argument, seen));
+      return [inherited, ...own].reduce<string[] | null>(
+        (all, tags) => (all && tags ? [...all, ...tags] : null),
+        [],
+      );
+    }
+    if (!ts.isObjectLiteralExpression(value)) return [];
+    let tags: string[] | null = [];
+    for (const entry of value.properties) {
+      if (ts.isSpreadAssignment(entry)) {
+        const spread = readTags(entry.expression, seen);
+        if (spread === null || spread.length > 0) tags = spread;
+      } else if (
+        entry.name &&
+        (ts.isIdentifier(entry.name) || ts.isStringLiteral(entry.name)) &&
+        entry.name.text === "tags"
+      ) {
+        tags = ts.isPropertyAssignment(entry)
+          ? readStringArray(entry.initializer)
+          : ts.isShorthandPropertyAssignment(entry)
+            ? readStringArray(entry.name)
+            : null;
+      }
+    }
+    return tags;
+  };
+  const readStringArray = (expression: Expression): string[] | null => {
+    const value = resolveValue(ts, file, expression);
+    if (!ts.isArrayLiteralExpression(value)) return null;
+    const result: string[] = [];
+    for (const element of value.elements) {
+      if (ts.isSpreadElement(element)) {
+        const nested = readStringArray(element.expression);
+        if (!nested) return null;
+        result.push(...nested);
+        continue;
+      }
+      const item = resolveValue(ts, file, element);
+      if (!ts.isStringLiteralLike(item)) return null;
+      result.push(item.text);
+    }
+    return result;
+  };
+
+  return exportedNames(ts, file).flatMap<OpenStory>(({ local, name }) => {
+    const initializer = variables.get(local);
+    if (name === "default" || !initializer) return [];
+    const tags = readTags(initializer, new Set());
+    if (tags === null) return [{ name, readable: false }];
+    return tags.lastIndexOf("open") > tags.lastIndexOf("!open")
+      ? [{ name, readable: true }]
+      : [];
+  });
+}
+
+function findMetaObject(
+  ts: Ts,
+  file: SourceFile,
+): TsMorph.ts.ObjectLiteralExpression | undefined {
+  const variables = topLevelVariables(ts, file);
+  const exported = file.statements.find(
+    (statement) =>
+      ts.isExportAssignment(statement) && !statement.isExportEquals,
+  ) as TsMorph.ts.ExportAssignment | undefined;
+  const local = exportedNames(ts, file).find(
+    ({ name }) => name === "default",
+  )?.local;
+  let meta =
+    exported?.expression ??
+    (local === undefined ? undefined : variables.get(local)) ??
+    [...variables.values()].find((value) => isMetaCall(ts, value));
+  while (meta) {
+    meta = resolveValue(ts, file, meta);
+    if (ts.isObjectLiteralExpression(meta)) return meta;
+    meta = isMetaCall(ts, meta) ? meta.arguments[0] : undefined;
+  }
+  return undefined;
+}
+
+function isMetaCall(
+  ts: Ts,
+  expression: Expression,
+): expression is TsMorph.ts.CallExpression {
+  return (
+    ts.isCallExpression(expression) &&
+    ts.isPropertyAccessExpression(expression.expression) &&
+    expression.expression.name.text === "meta"
+  );
+}
+
+/** Follows type assertions and top-level variables to the value they hold. */
+function resolveValue(
+  ts: Ts,
+  file: SourceFile,
+  expression: Expression,
+): Expression {
+  const variables = topLevelVariables(ts, file);
+  const seen = new Set<Expression>();
+  let value = expression;
+  while (!seen.has(value)) {
+    seen.add(value);
+    if (
+      ts.isParenthesizedExpression(value) ||
+      ts.isAsExpression(value) ||
+      ts.isSatisfiesExpression(value) ||
+      ts.isNonNullExpression(value)
+    ) {
+      value = value.expression;
+    } else if (ts.isIdentifier(value)) {
+      value = variables.get(value.text) ?? value;
+    }
+  }
+  return value;
+}
+
+function topLevelVariables(ts: Ts, file: SourceFile): Map<string, Expression> {
+  const variables = new Map<string, Expression>();
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const { name, initializer } of statement.declarationList
+      .declarations) {
+      if (ts.isIdentifier(name) && initializer) {
+        variables.set(name.text, initializer);
+      }
+    }
+  }
+  return variables;
+}
+
+// Fallback story
+
+/**
+ * The nearest folder above this module that has a package.json. The walk works
+ * from src/core/ and from dist/, whose depths differ.
+ */
+function packageRoot(): string {
+  let folder = dirname(fileURLToPath(import.meta.url));
+  while (!existsSync(join(folder, "package.json"))) {
+    const parent = dirname(folder);
+    if (parent === folder) {
+      throw new Error("Cannot find the @devdogsuga/design-kit package root.");
+    }
+    folder = parent;
+  }
+  return folder;
+}
+
+/** Fills in the fallback template for a component file. */
+export function renderFallbackStory(
+  componentFilePath: string,
+  fileContent: string,
+): string {
+  const name = basename(componentFilePath).replace(/\.[cm]?[jt]sx?$/, "");
+  const component = findComponentExport(componentFilePath, fileContent);
+  return readFileSync(
+    join(packageRoot(), "templates", "fallback.stories.tsx"),
+    "utf8",
+  )
+    .replaceAll("__Component__", () => component)
+    .replaceAll("__file__", () => name);
+}
+
+/**
+ * Returns the export that matches the file name in PascalCase, then the first
+ * export that starts with a capital letter, then the PascalCase file name.
+ * Types do not count.
+ */
+export function findComponentExport(
+  componentFilePath: string,
+  fileContent: string,
+): string {
+  const ts = loadTs();
+  const pascalName = basename(componentFilePath)
+    .replace(/\.[cm]?[jt]sx?$/, "")
+    .split(/[^A-Za-z0-9]+/)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("");
+  const names = exportedNames(
+    ts,
+    parseSource(ts, fileContent, componentFilePath),
+  ).map(({ name }) => name);
+  return names.includes(pascalName)
+    ? pascalName
+    : (names.find((name) => /^[A-Z]/.test(name)) ?? pascalName);
+}
+
+/** Lists exported values in source order. `local` is the name in the file. */
+function exportedNames(
+  ts: Ts,
+  file: SourceFile,
+): { name: string; local: string }[] {
+  const types = new Set<string>();
+  for (const statement of file.statements) {
+    if (
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement)
+    ) {
+      types.add(statement.name.text);
+    }
+  }
+  for (const statement of file.statements) {
+    // A value and a type may share a name, and then the export has a value.
+    if (
+      ts.isFunctionDeclaration(statement) ||
+      ts.isClassDeclaration(statement)
+    ) {
+      if (statement.name) types.delete(statement.name.text);
+    }
+  }
+  for (const name of topLevelVariables(ts, file).keys()) types.delete(name);
+
+  return file.statements.flatMap((statement) => {
+    if (ts.isExportDeclaration(statement)) {
+      const clause = statement.exportClause;
+      if (statement.isTypeOnly || !clause || !ts.isNamedExports(clause)) {
+        return [];
+      }
+      return clause.elements.flatMap((element) => {
+        const local = (element.propertyName ?? element.name).text;
+        return element.isTypeOnly ||
+          (!statement.moduleSpecifier && types.has(local))
+          ? []
+          : [{ name: element.name.text, local }];
+      });
+    }
+    if (
+      !ts.canHaveModifiers(statement) ||
+      !ts
+        .getModifiers(statement)
+        ?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)
+    ) {
+      return [];
+    }
+    const isDefault = ts
+      .getModifiers(statement)
+      ?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword);
+    if (ts.isVariableStatement(statement)) {
+      return statement.declarationList.declarations.flatMap(({ name }) =>
+        ts.isIdentifier(name) ? [{ name: name.text, local: name.text }] : [],
+      );
+    }
+    if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement)) &&
+      statement.name &&
+      !isDefault
+    ) {
+      return [{ name: statement.name.text, local: statement.name.text }];
+    }
+    return [];
+  });
+}
+
+// Source files
+
+export interface TextEdit {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** Applies edits that do not overlap. Positions refer to the original text. */
+export function applyTextEdits(
+  content: string,
+  edits: readonly TextEdit[],
+): string {
+  let result = content;
+  for (const { start, end, text } of [...edits].sort(
+    (a, b) => b.start - a.start,
+  )) {
+    result = result.slice(0, start) + text + result.slice(end);
+  }
+  return result;
+}
+
+/** Text of a module specifier. The positions leave out its quotes. */
+export interface ModuleSpecifier {
+  text: string;
+  start: number;
+  end: number;
+}
+
+const MOCK_METHODS =
+  /^(mock|unmock|doMock|doUnmock|importActual|importMock|requireActual|requireMock)$/;
+
+/**
+ * Finds every literal module specifier: `import`, `export from`, `import()`,
+ * `import("x").Type`, `require()`, and mock calls such as `vi.mock()`. An
+ * `import()` with a computed path is left out.
+ */
+export function moduleSpecifiers(
+  content: string,
+  fileName: string,
+): ModuleSpecifier[] {
+  const ts = loadTs();
+  const file = parseSource(ts, content, fileName);
+  const found: ModuleSpecifier[] = [];
+  const add = (node: Node | undefined) => {
+    if (node && ts.isStringLiteralLike(node)) {
+      found.push({
+        text: node.text,
+        start: node.getStart(file) + 1,
+        end: node.getEnd() - 1,
+      });
+    }
+  };
+  const visit = (node: Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      add(node.moduleSpecifier);
+    } else if (ts.isExternalModuleReference(node)) {
+      add(node.expression);
+    } else if (ts.isImportTypeNode(node)) {
+      if (ts.isLiteralTypeNode(node.argument)) add(node.argument.literal);
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (
+        callee.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(callee) && callee.text === "require") ||
+        (ts.isPropertyAccessExpression(callee) &&
+          MOCK_METHODS.test(callee.name.text))
+      ) {
+        add(node.arguments[0]);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
+/** Returns the syntax errors of a TypeScript file. Types are not checked. */
+export function syntaxErrors(content: string, fileName: string): string[] {
+  const ts = loadTs();
+  const { diagnostics = [] } = ts.transpileModule(content, {
+    fileName,
+    reportDiagnostics: true,
+    compilerOptions: {
+      jsx: ts.JsxEmit.Preserve,
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ESNext,
+    },
+  });
+  return diagnostics.map(({ file, start, messageText }) => {
+    const message = ts.flattenDiagnosticMessageText(messageText, " ");
+    if (!file || start === undefined) return message;
+    return `line ${file.getLineAndCharacterOfPosition(start).line + 1}: ${message}`;
+  });
+}
+
+export function hasSyntaxErrors(content: string, fileName: string): boolean {
+  return syntaxErrors(content, fileName).length > 0;
+}
+
+function parseSource(ts: Ts, content: string, fileName: string): SourceFile {
+  return ts.createSourceFile(
+    fileName,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+    // A `.ts` file may hold `<T>value`, which does not parse as TSX.
+    /\.[cm]?ts$/.test(fileName) ? ts.ScriptKind.TS : ts.ScriptKind.TSX,
+  );
+}
+
+// Import paths
+
+const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
+
+export function withoutScriptExtension(path: string): string {
+  return path.replace(SCRIPT_EXTENSION, "");
+}
+
+export function toPosixPath(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+/** Relative import path, such as `./button` or `../ui/button`. */
+export function relativeSpecifier(fromFolder: string, target: string): string {
+  const path = toPosixPath(relative(fromFolder, target));
+  return path.startsWith("../") ? path : `./${path}`;
+}
+
+export interface ProjectImports {
+  /**
+   * Absolute path that a specifier in `fromFolder` points to, without adding
+   * an extension. Null for an npm package.
+   */
+  resolve(specifier: string, fromFolder: string): string | null;
+  /** Import path for a name in the `ui` or `hooks` folder. */
+  specifier(folder: "ui" | "hooks", name: string, fromFolder: string): string;
+}
+
+/** Resolves import paths through tsconfig.json and components.json. */
+export function createProjectImports(
+  paths: ResolvedProjectPaths,
+  components: ComponentsConfig,
+): ProjectImports {
+  const { aliases, resolved } = components;
+  const folders = (
+    [
+      [aliases.ui, paths.ui],
+      [aliases.hooks, paths.hooks],
+      [aliases.components, paths.components],
+    ] as const
+  ).filter((entry): entry is [string, string] => entry[0] !== undefined);
+  const cache = new Map<string, string | null>();
+
+  const resolveAlias = (specifier: string): string | null => {
+    const target = resolveTsconfigAlias(paths.appDir, specifier);
+    if (target) return target;
+    const match = folders.find(([alias]) => specifier.startsWith(`${alias}/`));
+    return match ? join(match[1], specifier.slice(match[0].length + 1)) : null;
+  };
+
+  return {
+    resolve(specifier, fromFolder) {
+      if (/^\.{1,2}(\/|$)/.test(specifier)) {
+        return resolve(fromFolder, specifier);
+      }
+      let target = cache.get(specifier);
+      if (target === undefined) {
+        target = resolveAlias(specifier);
+        cache.set(specifier, target);
+      }
+      return target;
+    },
+    specifier(folder, name, fromFolder) {
+      const alias = aliases[folder];
+      const target = resolved[folder];
+      // An alias that points to another folder would break the import.
+      return alias &&
+        (target === null || resolve(paths.appDir, target) === paths[folder])
+        ? `${alias}/${name}`
+        : relativeSpecifier(fromFolder, join(paths[folder], name));
+    },
+  };
+}
+
+const RESOLVED_SUFFIXES = [
+  "",
+  ".tsx",
+  ".ts",
+  ".jsx",
+  ".js",
+  "/index.tsx",
+  "/index.ts",
+];
+
+/**
+ * Finds the file behind a resolved import path. `./button.js` finds
+ * `button.tsx`, as TypeScript does. Returns null when no file exists.
+ */
+export function findImportedFile(path: string): string | null {
+  const candidates = [path, withoutScriptExtension(path)].flatMap((base) =>
+    RESOLVED_SUFFIXES.map((suffix) => base + suffix),
+  );
+  return (
+    candidates.find((candidate) =>
+      statSync(candidate, { throwIfNoEntry: false })?.isFile(),
+    ) ?? null
+  );
+}

@@ -1,0 +1,458 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PATHS } from "../../src/core/config";
+import {
+  readComponentsConfig,
+  resolveProjectPaths,
+} from "../../src/core/paths";
+import {
+  createProjectImports,
+  fetchRegistryStory,
+  findImportedFile,
+  hasSyntaxErrors,
+  loadRegistryStory,
+  missingStoryDeps,
+  missingStoryPackages,
+  moduleSpecifiers,
+  openStories,
+  renderFallbackStory,
+  setStoryStatus,
+  storyComponentImports,
+  syntaxErrors,
+  transformRegistryStory,
+} from "../../src/core/stories";
+import {
+  LUCIDE_REACT_VERSION,
+  storyRegistryUrl,
+} from "../../src/core/upstream";
+import { readMetaTags } from "../../src/vitest/story-meta";
+
+const REGISTRY_STORY = `import { Loader2 } from "lucide-react";
+import preview from "@/.storybook/preview";
+import { expect } from "storybook/test";
+
+import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
+
+/**
+ * Use a button for actions.
+ */
+const meta = preview.meta({
+  id: "ui-radix-button",
+  title: "ui/Button",
+  component: Button,
+  tags: ["autodocs"], // keep this comment
+});
+
+export default meta;
+
+export const Default = meta.story();
+
+export const Hidden = meta.story({
+  tags: ["!dev", "!autodocs", "!manifest"],
+  render: () => <Separator />,
+});
+`;
+
+const respond = (body: unknown, status = 200) =>
+  vi.fn<typeof fetch>(
+    async () =>
+      new Response(typeof body === "string" ? body : JSON.stringify(body), {
+        status,
+      }),
+  );
+
+const tagsOf = (story: string) => [...readMetaTags(story, "x.stories.tsx")];
+
+describe("loadRegistryStory", () => {
+  it("downloads the file for the component from the pinned commit", async () => {
+    const fetchImpl = respond({
+      dependencies: ["lucide-react"],
+      registryDependencies: ["button"],
+      files: [
+        { target: "@ui/other.stories.tsx", content: "wrong" },
+        { target: "@ui/button.stories.tsx", content: "story" },
+      ],
+    });
+    const story = {
+      content: "story",
+      dependencies: ["lucide-react"],
+      devDependencies: [],
+      registryDependencies: ["button"],
+      sourceUrl: storyRegistryUrl("button"),
+    };
+    expect(await loadRegistryStory("button", fetchImpl)).toEqual({
+      status: "found",
+      story,
+    });
+    expect(await fetchRegistryStory("button", fetchImpl)).toEqual(story);
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(storyRegistryUrl("button"));
+    expect(storyRegistryUrl("button")).toContain(
+      "6f021b67e3dcaa90290bbf5cc510c7d2d4d8f573",
+    );
+  });
+
+  it("separates a missing story from a failed download", async () => {
+    expect(await loadRegistryStory("button", respond("", 404))).toEqual({
+      status: "missing",
+    });
+    for (const [fetchImpl, reason] of [
+      [respond("", 500), "HTTP 500"],
+      [respond("not json"), "did not load"],
+      [respond({ files: [] }), "no file with the target"],
+      [respond("null"), "no file with the target"],
+      [
+        vi.fn<typeof fetch>(() => Promise.reject(new Error("offline"))),
+        "offline",
+      ],
+    ] as const) {
+      const result = await loadRegistryStory("button", fetchImpl);
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: expect.stringContaining(reason),
+      });
+      expect(await fetchRegistryStory("button", fetchImpl)).toBeNull();
+    }
+  });
+});
+
+describe("story dependencies", () => {
+  it("lists the base components that a story imports", () => {
+    const story = `
+      import { A } from "@/components/ui/radio-group";
+      import { B } from "~/components/ui/slider";
+      import { C } from "./switch";
+      import { D } from "@/components/ui/slider";
+      import { E } from "@/components/chart-demo";
+      import "react";
+    `;
+    expect(storyComponentImports(story)).toEqual([
+      "radio-group",
+      "slider",
+      "switch",
+    ]);
+    expect(missingStoryDeps(story, ["slider", "button"])).toEqual([
+      "radio-group",
+      "switch",
+    ]);
+  });
+
+  it("pins lucide-react and skips what the project has", () => {
+    const story = {
+      content: `${REGISTRY_STORY}import { format } from "date-fns/format";\nimport { x } from "~/lib/x";\nimport "node:path";\n`,
+      dependencies: ["lucide-react", "recharts@^3.2.0", "sonner"],
+      devDependencies: ["@faker-js/faker"],
+    };
+    expect(
+      missingStoryPackages(story, { devDependencies: { sonner: "1.0.0" } }),
+    ).toEqual([
+      "@faker-js/faker",
+      "date-fns",
+      `lucide-react@${LUCIDE_REACT_VERSION}`,
+      "recharts@^3.2.0",
+    ]);
+    expect(
+      missingStoryPackages(
+        { content: REGISTRY_STORY, dependencies: [], devDependencies: [] },
+        { dependencies: { "lucide-react": "0.1.0" } },
+      ),
+    ).toEqual([]);
+  });
+
+  it("finds lucide-react from the import alone", () => {
+    expect(
+      missingStoryPackages(
+        { content: REGISTRY_STORY, dependencies: [], devDependencies: [] },
+        {},
+      ),
+    ).toEqual([`lucide-react@${LUCIDE_REACT_VERSION}`]);
+  });
+
+  it("ignores registry values that are not package names", () => {
+    expect(
+      missingStoryPackages(
+        {
+          content: "",
+          dependencies: [
+            "--registry=https://evil.example",
+            "-g",
+            "file:../x",
+            "https://evil.example/x.tgz",
+            "a b",
+            "x@https://evil.example/x.tgz",
+          ],
+          devDependencies: [],
+        },
+        {},
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("transformRegistryStory", () => {
+  const transform = (content: string) =>
+    transformRegistryStory(content, {
+      sourceUrl: "https://example.com/button-story.json",
+      resolveComponent: (name) =>
+        name === "separator" ? `~/components/ui/${name}` : `./${name}`,
+    });
+
+  it("edits the imports and the tags, and leaves the rest alone", () => {
+    expect(transform(REGISTRY_STORY)).toBe(
+      `// Source: https://example.com/button-story.json (MIT)\n${REGISTRY_STORY}`
+        .replace("@/.storybook/preview", "#.storybook/preview")
+        .replace("@/components/ui/button", "./button")
+        .replace("@/components/ui/separator", "~/components/ui/separator")
+        .replace('tags: ["autodocs"]', 'tags: ["autodocs", "proposed"]'),
+    );
+  });
+
+  it("rewrites the preview path that shadcn writes", () => {
+    expect(
+      transform(REGISTRY_STORY.replace("@/.storybook", "~/.storybook")),
+    ).toContain('import preview from "#.storybook/preview";');
+  });
+
+  it.each([
+    ['tags: ["proposed"]', ["proposed"]],
+    ['tags: ["autodocs", "proposed"]', ["autodocs", "proposed"]],
+    ['tags: ["autodocs", "agreed"]', ["autodocs", "proposed"]],
+    [
+      'tags: ["open", "autodocs", "agreed", "x"]',
+      ["proposed", "autodocs", "x"],
+    ],
+    ["tags: []", ["proposed"]],
+    ['tags: [\n    "autodocs",\n  ]', ["autodocs", "proposed"]],
+    ['tags: ["autodocs"] as const', ["autodocs", "proposed"]],
+    ['parameters: { tags: ["agreed"] }', ["proposed"]],
+    ["", ["proposed"]],
+  ])("sets the status of %j", (tags, expected) => {
+    const story = `const meta = preview.meta({ ${tags} });\nexport default meta;\n`;
+    const result = setStoryStatus(story, "proposed");
+    expect(tagsOf(result)).toEqual(expected);
+    expect(hasSyntaxErrors(result, "x.stories.tsx")).toBe(false);
+  });
+
+  it.each([
+    'const meta = { tags: ["autodocs"] } satisfies Meta<typeof Button>;\nexport default meta;',
+    'const meta: Meta = { tags: ["autodocs"] };\nexport { meta as default };',
+    'export default { tags: ["autodocs"] };',
+    'const tags = ["autodocs"];\nexport default preview.meta({ tags });',
+    'const base = ["autodocs"];\nexport default preview.meta({ tags: [...base] });',
+  ])("supports the meta form %j", (story) => {
+    expect(tagsOf(setStoryStatus(story, "proposed"))).toEqual([
+      "autodocs",
+      "proposed",
+    ]);
+  });
+
+  it("rejects tags that it cannot read", () => {
+    expect(() =>
+      setStoryStatus("export default { tags: getTags() };", "proposed"),
+    ).toThrow("not an array literal");
+    expect(() => setStoryStatus("export const a = 1;", "proposed")).toThrow(
+      "no story meta",
+    );
+  });
+
+  it("flips only the meta tag, and not a negated or story tag", () => {
+    const story = `export default preview.meta({ tags: ["autodocs", "proposed"] });
+export const A = meta.story({ tags: ["!proposed"], args: { label: "proposed" } });
+`;
+    expect(setStoryStatus(story, "agreed")).toBe(
+      story.replace('"autodocs", "proposed"', '"autodocs", "agreed"'),
+    );
+  });
+});
+
+describe("openStories", () => {
+  it("finds exported stories with the open tag", () => {
+    const story = `
+      const meta = preview.meta({ tags: ["proposed"] });
+      export default meta;
+      const base = meta.story({ tags: ["open"] });
+      export const Plain = meta.story();
+      export const Direct = meta.story({ tags: ["!proposed", "open"] });
+      export const Object = { tags: ["open"] } satisfies Story;
+      export const Extended = base.extend({ args: {} });
+      export const Closed = base.extend({ tags: ["!open"] });
+      export const Args = meta.story({ args: { tags: ["open"] } });
+      export const Computed = meta.story({ tags: getTags() });
+      const hidden = meta.story({ tags: ["open"] });
+      export { hidden as Renamed };
+    `;
+    expect(openStories(story)).toEqual([
+      { name: "Direct", readable: true },
+      { name: "Object", readable: true },
+      { name: "Extended", readable: true },
+      { name: "Computed", readable: false },
+      { name: "Renamed", readable: true },
+    ]);
+  });
+});
+
+describe("renderFallbackStory", () => {
+  it("uses the export that matches the file name in PascalCase", () => {
+    const story = renderFallbackStory(
+      "src/components/ui-draft/date-range-picker.tsx",
+      "export function Other() {}\nfunction DateRangePicker() {}\nexport { DateRangePicker };\n",
+    );
+    expect(story).toBe(`import preview from "#.storybook/preview";
+
+import { DateRangePicker } from "./date-range-picker";
+
+const meta = preview.meta({
+  title: "ui/DateRangePicker",
+  component: DateRangePicker,
+  tags: ["autodocs", "proposed"],
+});
+
+export default meta;
+
+export const Default = meta.story();
+`);
+    expect(hasSyntaxErrors(story, "x.stories.tsx")).toBe(false);
+  });
+
+  it.each([
+    [
+      "export interface Props {}\nexport type Size = 1;\nexport const sizes = 1;\nexport const Picker = () => null;\nexport class Last {}",
+      "Picker",
+    ],
+    [
+      "type Root = 1;\nfunction Field() {}\nexport { type Root, Field };",
+      "Field",
+    ],
+    ["interface Props {}\nfunction A() {}\nexport { Props, A };", "A"],
+    ["export default function Hidden() {}", "DatePicker"],
+    ["export const lower = 1;", "DatePicker"],
+    ["", "DatePicker"],
+  ])("picks a component from %j", (source, expected) => {
+    expect(renderFallbackStory("date-picker.tsx", source)).toContain(
+      `import { ${expected} } from "./date-picker";`,
+    );
+  });
+});
+
+describe("source files", () => {
+  it("finds every literal module specifier", () => {
+    const source = `
+      import a from "static";
+      import type { B } from "type-only";
+      import "side-effect";
+      export * from "re-export";
+      export { c } from 're-export-named';
+      const d = import("dynamic");
+      const e = import(computed);
+      const f = import(\`./\${name}\`);
+      type G = import("import-type").G;
+      vi.mock("mocked", () => ({}));
+      const text = 'from "not-an-import"';
+      // import "comment";
+    `;
+    const found = moduleSpecifiers(source, "file.tsx");
+    expect(found.map(({ text }) => text)).toEqual([
+      "static",
+      "type-only",
+      "side-effect",
+      "re-export",
+      "re-export-named",
+      "dynamic",
+      "import-type",
+      "mocked",
+    ]);
+    for (const { text, start, end } of found) {
+      expect(source.slice(start, end)).toBe(text);
+    }
+  });
+
+  it("reports syntax errors and ignores types and missing modules", () => {
+    expect(
+      syntaxErrors(
+        'import { X } from "nope";\nconst a: X = <b>1</b>;',
+        "a.tsx",
+      ),
+    ).toEqual([]);
+    expect(hasSyntaxErrors("const a = <T,>(x: T) => x;", "a.ts")).toBe(false);
+    expect(syntaxErrors("ok;\nconst = ;", "a.tsx")[0]).toMatch(/^line 2: /);
+    expect(hasSyntaxErrors("<div>", "a.tsx")).toBe(true);
+  });
+});
+
+describe("createProjectImports", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "design-kit-stories-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const write = (path: string, content: unknown) => {
+    const file = join(dir, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      typeof content === "string" ? content : JSON.stringify(content),
+    );
+  };
+  const load = (aliases: Record<string, string>, withTsconfig = true) => {
+    write("components.json", { tailwind: { css: "src/app.css" }, aliases });
+    if (withTsconfig) {
+      write("tsconfig.json", {
+        compilerOptions: { paths: { "~/*": ["./src/*"] } },
+      });
+    }
+    const result = readComponentsConfig(dir);
+    if (!result.ok) throw new Error(result.message);
+    return createProjectImports(
+      resolveProjectPaths(dir, {
+        paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/app.css" },
+      }),
+      result.config,
+    );
+  };
+
+  it("resolves aliases and relative paths", () => {
+    const imports = load({ ui: "~/ui", hooks: "~/hooks" });
+    const draft = join(dir, "src", "components", "ui-draft");
+    expect(imports.resolve("~/ui/button", draft)).toBe(
+      join(dir, "src", "ui", "button"),
+    );
+    expect(imports.resolve("./card", draft)).toBe(join(draft, "card"));
+    expect(imports.resolve("react", draft)).toBeNull();
+    expect(imports.specifier("ui", "button", draft)).toBe("~/ui/button");
+    expect(imports.specifier("hooks", "use-x", draft)).toBe("~/hooks/use-x");
+  });
+
+  it("uses components.json when tsconfig.json has no paths", () => {
+    const imports = load({ ui: "@/ui", components: "@/components" }, false);
+    expect(imports.resolve("@/ui/button", dir)).toBe(
+      join(dir, "src", "ui", "button"),
+    );
+    expect(imports.resolve("@/components/ui-draft/card", dir)).toBe(
+      join(dir, "src", "components", "ui-draft", "card"),
+    );
+  });
+
+  it("writes a relative path when the alias is missing or points elsewhere", () => {
+    const imports = load({ ui: "~/other/ui" });
+    const draft = join(dir, "src", "components", "ui-draft");
+    expect(imports.specifier("ui", "button", draft)).toBe("../../ui/button");
+    expect(imports.specifier("hooks", "use-x", draft)).toBe(
+      "../../hooks/use-x",
+    );
+  });
+
+  it("finds a .tsx file behind a .js import", () => {
+    write("src/ui/button.tsx", "");
+    write("src/ui/index.ts", "");
+    expect(findImportedFile(join(dir, "src", "ui", "button.js"))).toBe(
+      join(dir, "src", "ui", "button.tsx"),
+    );
+    expect(findImportedFile(join(dir, "src", "ui"))).toBe(
+      join(dir, "src", "ui", "index.ts"),
+    );
+    expect(findImportedFile(join(dir, "src", "ui", "card"))).toBeNull();
+  });
+});

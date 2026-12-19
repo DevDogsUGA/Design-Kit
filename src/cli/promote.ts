@@ -1,0 +1,633 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, sep } from "node:path";
+import { parse as parseJsonc } from "jsonc-parser";
+import type {
+  CommandResult,
+  Diagnostic,
+  SharedCliOptions,
+} from "../core/cli-types";
+import {
+  detectPackageManager,
+  type PackageManager,
+  type ResolvedProjectPaths,
+} from "../core/paths";
+import {
+  applyTextEdits,
+  createProjectImports,
+  findImportedFile,
+  moduleSpecifiers,
+  openStories,
+  type ProjectImports,
+  relativeSpecifier,
+  setStoryStatus,
+  STATUS_TAGS,
+  type TextEdit,
+  withoutScriptExtension,
+} from "../core/stories";
+import {
+  FileTransaction,
+  type FileTransactionOptions,
+  type RunCommand,
+  runCommand,
+} from "../core/transaction";
+import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
+import {
+  CommandFailure,
+  createResult,
+  describeOutput,
+  displayPath,
+  errorDiagnostic,
+  failed,
+  loadProject,
+  refuse,
+  rollBack,
+} from "./add";
+
+export interface PromoteOptions extends SharedCliOptions {
+  /** Names of drafts, without a folder or an extension. */
+  components: readonly string[];
+  /** Also promote the drafts that these drafts import. */
+  withDeps: boolean;
+  /** Skip ESLint and the story tests. */
+  skipChecks: boolean;
+}
+
+/** Replacements for child processes in tests. */
+export interface PromoteDeps {
+  runCommand?: RunCommand;
+  /** Progress messages. Default: stderr. */
+  log?: (message: string) => void;
+  transaction?: FileTransactionOptions;
+}
+
+const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
+const STORY_SUFFIX = ".stories.tsx";
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
+const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css)$/;
+/** Folders that hold no source files. Other dot folders are skipped too. */
+const SKIPPED_FOLDERS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "coverage",
+  "storybook-static",
+]);
+
+/**
+ * Runs `design-kit promote`. It moves reviewed drafts to the `ui` folder,
+ * updates every import of them, and checks the result. A failure restores
+ * every file.
+ */
+export async function runPromote(
+  options: PromoteOptions,
+  deps: PromoteDeps = {},
+): Promise<CommandResult> {
+  const result = createResult("promote");
+  const invalid = options.components.filter(
+    (name) => !COMPONENT_NAME.test(name),
+  );
+  if (invalid.length > 0) {
+    return refuse(
+      result,
+      2,
+      ...invalid.map((name) =>
+        errorDiagnostic(
+          "promote.invalid-name",
+          `"${name}" is not a component name. Use the file name of the draft without its extension, such as "button".`,
+        ),
+      ),
+    );
+  }
+  const project = loadProject(options.cwd);
+  if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
+
+  const { paths } = project;
+  const imports = createProjectImports(paths, project.components);
+  const names: string[] = [];
+  for (const name of new Set(options.components)) {
+    const approved = join(paths.ui, `${name}.tsx`);
+    if (existsSync(approved) && !existsSync(draftFile(paths, name))) {
+      result.skipped.push({
+        path: displayPath(paths, approved),
+        reason: "already-approved",
+      });
+    } else names.push(name);
+  }
+  if (names.length === 0) return result;
+
+  const selection = selectDrafts(names, options.withDeps, paths, imports);
+  if (selection.collisions.length > 0) {
+    return refuse(
+      result,
+      4,
+      ...selection.collisions.map((file) => ({
+        ...errorDiagnostic(
+          "promote.target-exists",
+          `${displayPath(paths, file)} already exists. Compare it with the draft, then delete one of them.`,
+        ),
+        file: displayPath(paths, file),
+      })),
+    );
+  }
+  if (selection.diagnostics.length > 0) {
+    return refuse(result, 1, ...selection.diagnostics);
+  }
+  const runsChecks = !options.skipChecks && !options.dryRun;
+  if (runsChecks && !hasStoryTests(paths)) {
+    return refuse(result, 1, {
+      ...errorDiagnostic(
+        "promote.tests-unavailable",
+        "@storybook/addon-vitest is not registered, so the story tests cannot run. Nothing was moved.",
+      ),
+      fix: 'Run "npx --no design-kit init".',
+    });
+  }
+
+  const transaction = new FileTransaction(deps.transaction);
+  try {
+    const plan = planPromotion(selection, paths, imports);
+    result.moved = plan.moves.map(({ from, to }) => ({
+      from: displayPath(paths, from),
+      to: displayPath(paths, to),
+    }));
+    result.updated = [...plan.updates.keys()]
+      .map((file) => displayPath(paths, file))
+      .sort();
+    if (options.dryRun) {
+      transaction.commit();
+      return result;
+    }
+
+    transaction.snapshot(
+      paths.draft,
+      paths.ui,
+      paths.configFile,
+      ...plan.updates.keys(),
+    );
+    for (const { from, to, content } of plan.moves) {
+      transaction.move(from, to, content);
+    }
+    for (const [file, content] of plan.updates) {
+      transaction.write(file, content);
+    }
+
+    if (runsChecks) {
+      await runChecks(
+        plan.moves.map(({ to }) => to),
+        paths,
+        deps,
+      );
+    } else {
+      result.diagnostics.push({
+        id: "promote.checks-skipped",
+        severity: "warning",
+        message:
+          "--skip-checks was set, so ESLint and the story tests did not run on the promoted files.",
+      });
+    }
+    result.nextSteps.push(
+      "Open a pull request with this change. The move and its review are the approval record.",
+    );
+    transaction.commit();
+    return result;
+  } catch (error) {
+    return rollBack(result, transaction, paths, error, {
+      exitCode: 1,
+      id: "promote.failed",
+    });
+  }
+}
+
+// Preconditions
+
+interface Selection {
+  /** Draft files of each selected component. */
+  files: Map<string, string[]>;
+  /** Files in `ui` that a move would overwrite. */
+  collisions: string[];
+  diagnostics: Diagnostic[];
+}
+
+/** Checks each draft, and with `withDeps` each draft that those import. */
+function selectDrafts(
+  names: readonly string[],
+  withDeps: boolean,
+  paths: ResolvedProjectPaths,
+  imports: ProjectImports,
+): Selection {
+  const selection: Selection = {
+    files: new Map(),
+    collisions: [],
+    diagnostics: [],
+  };
+  const queue = [...names];
+  const queued = new Set(names);
+  const imported: { name: string; from: string; target: string }[] = [];
+
+  for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
+    const file = draftFile(paths, name);
+    if (!existsSync(file)) {
+      selection.diagnostics.push({
+        ...errorDiagnostic(
+          "promote.no-draft",
+          `${displayPath(paths, file)} does not exist.`,
+        ),
+        fix: `Run "npx --no design-kit add ${name}".`,
+      });
+      continue;
+    }
+    const files = siblingFiles(paths, name);
+    selection.files.set(name, files);
+    selection.collisions.push(
+      ...files
+        .map((from) => join(paths.ui, basename(from)))
+        .filter((to) => existsSync(to)),
+    );
+    selection.diagnostics.push(...checkStory(name, paths));
+
+    for (const { from, target } of draftImports(files, paths, imports)) {
+      const dependency = componentOf(target, paths);
+      if (dependency === name) continue;
+      if (withDeps && dependency) {
+        if (!queued.has(dependency)) queue.push(dependency);
+        queued.add(dependency);
+      } else imported.push({ name, from, target });
+    }
+  }
+
+  for (const { name, from, target } of imported) {
+    const dependency = componentOf(target, paths);
+    if (dependency && selection.files.has(dependency)) continue;
+    const shown = displayPath(paths, target);
+    selection.diagnostics.push({
+      ...errorDiagnostic(
+        "promote.draft-dependency",
+        `${basename(from)} imports ${shown}, which is still in the draft folder.`,
+      ),
+      file: displayPath(paths, from),
+      fix: dependency
+        ? `Ask for a review of ${dependency}, then run "npx --no design-kit promote ${name} --with-deps".`
+        : `Move ${shown} out of the draft folder. It is not a component, so this command cannot promote it.`,
+    });
+  }
+  return selection;
+}
+
+function checkStory(name: string, paths: ResolvedProjectPaths): Diagnostic[] {
+  const story = join(paths.draft, `${name}${STORY_SUFFIX}`);
+  const file = displayPath(paths, story);
+  if (!existsSync(story)) {
+    return [
+      {
+        ...errorDiagnostic("promote.no-story", `${name} has no story file.`),
+        file,
+        fix: `Run "npx --no design-kit add ${name}".`,
+      },
+    ];
+  }
+  const content = readFileSync(story, "utf8");
+  const diagnostics: Diagnostic[] = [];
+  const notProposed = (message: string) =>
+    diagnostics.push({
+      ...errorDiagnostic("promote.not-proposed", message),
+      file,
+    });
+  try {
+    const tags = readMetaTags(content, file);
+    const found = STATUS_TAGS.filter((tag) => tags.has(tag));
+    if (found.length !== 1 || found[0] !== "proposed") {
+      notProposed(
+        `The story meta of ${name} must have "proposed" as its only status tag. It has ${found.length === 0 ? "none" : found.map((tag) => `"${tag}"`).join(", ")}.`,
+      );
+    }
+  } catch (error) {
+    if (!(error instanceof StoryMetaError)) throw error;
+    notProposed(
+      `The status of ${name} cannot be read from its story. ${error.message}`,
+    );
+  }
+  for (const { name: exported, readable } of openStories(content)) {
+    diagnostics.push({
+      ...errorDiagnostic(
+        "promote.open-question",
+        readable
+          ? `The story ${exported} of ${name} has the "open" tag, so a question about it has no answer yet.`
+          : `The tags of the story ${exported} of ${name} cannot be read. Write them as an array of string literals.`,
+      ),
+      file,
+    });
+  }
+  return diagnostics;
+}
+
+/** Files in the draft folder that the given files import, without repeats. */
+function draftImports(
+  files: readonly string[],
+  paths: ResolvedProjectPaths,
+  imports: ProjectImports,
+): { from: string; target: string }[] {
+  const found = new Map<string, { from: string; target: string }>();
+  for (const from of files) {
+    if (!SCRIPT_FILE.test(from)) continue;
+    for (const { text } of moduleSpecifiers(readFileSync(from, "utf8"), from)) {
+      const path = imports.resolve(withoutQuery(text), dirname(from));
+      if (!path || !isInside(path, paths.draft)) continue;
+      const target = findImportedFile(path);
+      if (target && !found.has(target)) found.set(target, { from, target });
+    }
+  }
+  return [...found.values()];
+}
+
+/** The draft component that a file belongs to, or null for a shared file. */
+function componentOf(file: string, paths: ResolvedProjectPaths): string | null {
+  if (dirname(file) !== paths.draft) return null;
+  const name = basename(file).split(".", 1)[0]!;
+  return existsSync(draftFile(paths, name)) ? name : null;
+}
+
+function siblingFiles(paths: ResolvedProjectPaths, name: string): string[] {
+  return readdirSync(paths.draft, { withFileTypes: true })
+    .filter(
+      (entry) => !entry.isDirectory() && entry.name.startsWith(`${name}.`),
+    )
+    .map((entry) => join(paths.draft, entry.name))
+    .sort();
+}
+
+function draftFile(paths: ResolvedProjectPaths, name: string): string {
+  return join(paths.draft, `${name}.tsx`);
+}
+
+/** Looks in package.json and in the Storybook and Vitest config files. */
+function hasStoryTests(paths: ResolvedProjectPaths): boolean {
+  const addon = "@storybook/addon-vitest";
+  if (existsSync(paths.packageFile)) {
+    const manifest = parseJsonc(readFileSync(paths.packageFile, "utf8")) as
+      { dependencies?: object; devDependencies?: object } | undefined;
+    if (addon in { ...manifest?.dependencies, ...manifest?.devDependencies }) {
+      return true;
+    }
+  }
+  return [
+    [join(paths.appDir, ".storybook"), /^main\.[cm]?[jt]sx?$/] as const,
+    [paths.appDir, /^(vitest|vite)\.config\.[cm]?[jt]s$/] as const,
+  ].some(
+    ([folder, pattern]) =>
+      existsSync(folder) &&
+      readdirSync(folder).some(
+        (name) =>
+          pattern.test(name) &&
+          readFileSync(join(folder, name), "utf8").includes(addon),
+      ),
+  );
+}
+
+// Plan
+
+interface PromotionPlan {
+  moves: { from: string; to: string; content: string | Buffer }[];
+  /** New text of files that stay where they are. */
+  updates: Map<string, string>;
+}
+
+function planPromotion(
+  selection: Selection,
+  paths: ResolvedProjectPaths,
+  imports: ProjectImports,
+): PromotionPlan {
+  const targets = new Map(
+    [...selection.files.values()]
+      .flat()
+      .map((from) => [from, join(paths.ui, basename(from))] as const),
+  );
+  const rewrite = createImportRewriter(targets, paths, imports);
+
+  const moves = [...targets].map(([from, to]) => {
+    if (!REWRITTEN_FILE.test(from)) {
+      return { from, to, content: readFileSync(from) };
+    }
+    const content = rewrite(readFileSync(from, "utf8"), from, to);
+    return {
+      from,
+      to,
+      content: from.endsWith(STORY_SUFFIX)
+        ? setStoryStatus(content, "agreed")
+        : content,
+    };
+  });
+
+  const updates = new Map<string, string>();
+  const files = new Set([
+    ...sourceFiles(paths.appDir),
+    ...sourceFiles(paths.draft),
+    ...sourceFiles(paths.ui),
+  ]);
+  for (const file of files) {
+    if (targets.has(file)) continue;
+    const content = readFileSync(file, "utf8");
+    const next = rewrite(content, file, file);
+    if (next !== content) updates.set(file, next);
+  }
+
+  const index = join(paths.ui, "index.ts");
+  if (existsSync(index)) {
+    const content = readFileSync(index, "utf8");
+    const next = addIndexExports(updates.get(index) ?? content, [
+      ...selection.files.keys(),
+    ]);
+    if (next !== content) updates.set(index, next);
+  }
+  return { moves, updates };
+}
+
+type ImportRewriter = (content: string, from: string, to: string) => string;
+
+/**
+ * Returns a function that updates the import paths of one file that moves from
+ * `from` to `to`. A file that stays has the same path twice. Alias imports
+ * stay aliases, and relative imports stay relative.
+ */
+function createImportRewriter(
+  targets: ReadonlyMap<string, string>,
+  paths: ResolvedProjectPaths,
+  imports: ProjectImports,
+): ImportRewriter {
+  // Imports leave out script extensions, so the lookup does too.
+  const moved = new Map(
+    [...targets].flatMap(([from, to]) => [
+      [from, to] as const,
+      [withoutScriptExtension(from), withoutScriptExtension(to)] as const,
+    ]),
+  );
+  const names = [...targets.keys()].map(
+    (file) => basename(file).split(".", 1)[0]!,
+  );
+
+  const nextSpecifier = (text: string, from: string, to: string): string => {
+    const path = withoutQuery(text);
+    const query = text.slice(path.length);
+    const target = imports.resolve(path, dirname(from));
+    if (!target) return text;
+    const base = withoutScriptExtension(target);
+    const extension = target.slice(base.length);
+    const exact = moved.get(target);
+    const next = exact ?? moved.get(base);
+    if (path.startsWith(".")) {
+      const destination = next ? next + (exact ? "" : extension) : target;
+      // Two files that move together keep the import between them.
+      if (imports.resolve(path, dirname(to)) === destination) return text;
+      return relativeSpecifier(dirname(to), destination) + query;
+    }
+    if (!next) return text;
+    const file = basename(next) + (exact ? "" : extension);
+    return imports.specifier("ui", file, dirname(to)) + query;
+  };
+
+  return (content, from, to) => {
+    // Parsing is slow, and most files do not import a promoted component.
+    if (from === to && !names.some((name) => content.includes(name))) {
+      return content;
+    }
+    const edits: TextEdit[] = specifiersOf(content, from).flatMap(
+      ({ text, start, end }) => {
+        const next = nextSpecifier(text, from, to);
+        return next === text ? [] : [{ start, end, text: next }];
+      },
+    );
+    return applyTextEdits(content, edits);
+  };
+}
+
+/** Finds import paths. MDX and CSS have no TypeScript syntax tree. */
+function specifiersOf(
+  content: string,
+  file: string,
+): { text: string; start: number; end: number }[] {
+  if (SCRIPT_FILE.test(file)) return moduleSpecifiers(content, file);
+  const pattern = file.endsWith(".mdx")
+    ? /((?:\bfrom|\bimport)\s*\(?\s*)(["'])([^"'\n]+)\2/g
+    : /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(["'])(\.{1,2}\/[^"'\n]+)\2/g;
+  return [...content.matchAll(pattern)].map((match) => {
+    const start = match.index + match[1]!.length + 1;
+    return { text: match[3]!, start, end: start + match[3]!.length };
+  });
+}
+
+/** Adds `export * from` lines in alphabetical order. */
+function addIndexExports(content: string, names: readonly string[]): string {
+  const newline = content.includes("\r\n") ? "\r\n" : "\n";
+  let result = content;
+  for (const name of names) {
+    const exported = [
+      ...result.matchAll(
+        /^export\s+(\*|[^"';]*?)\s*from\s*["']\.\/([^"']+)["'];?[^\S\r\n]*(?:\r?\n|$)/gm,
+      ),
+    ].map((match) => ({
+      name: withoutScriptExtension(match[2]!),
+      star: match[1] === "*",
+      typeOnly: /^type\b/.test(match[1]!),
+      start: match.index,
+      end: match.index + match[0].length,
+    }));
+    // A line such as `export { Button } from "./button"` is a choice someone made.
+    if (exported.some((entry) => entry.name === name && !entry.typeOnly)) {
+      continue;
+    }
+
+    const line = `export * from "./${name}";${newline}`;
+    const stars = exported.filter((entry) => entry.star);
+    const after = stars.find((entry) => entry.name > name);
+    const position = after?.start ?? stars.at(-1)?.end ?? result.length;
+    const before = result.slice(0, position);
+    const separator = before === "" || before.endsWith("\n") ? "" : newline;
+    result = before + separator + line + result.slice(position);
+  }
+  return result;
+}
+
+/** Lists source, MDX, and CSS files. Generated folders are left out. */
+function sourceFiles(root: string): string[] {
+  const files: string[] = [];
+  const visit = (folder: string) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (
+          !SKIPPED_FOLDERS.has(entry.name) &&
+          (!entry.name.startsWith(".") || entry.name === ".storybook")
+        ) {
+          visit(path);
+        }
+      } else if (entry.isFile() && REWRITTEN_FILE.test(entry.name)) {
+        files.push(path);
+      }
+    }
+  };
+  if (existsSync(root)) visit(root);
+  return files;
+}
+
+// Checks
+
+/** Runs ESLint and the story tests on the files at their new paths. */
+async function runChecks(
+  moved: readonly string[],
+  paths: ResolvedProjectPaths,
+  deps: PromoteDeps,
+): Promise<void> {
+  const run = deps.runCommand ?? runCommand;
+  const log = deps.log ?? ((message: string) => console.error(message));
+  const [command, ...prefix] = localRunner(detectPackageManager(paths.appDir));
+  const files = moved.map((file) => displayPath(paths, file));
+  for (const [label, args] of [
+    ["ESLint", ["eslint", ...files.filter((file) => SCRIPT_FILE.test(file))]],
+    [
+      "The story tests",
+      [
+        "storybook",
+        "tools",
+        "test",
+        "run",
+        ...files.filter((file) => file.endsWith(STORY_SUFFIX)),
+      ],
+    ],
+  ] as const) {
+    log(`Running ${[command, ...prefix, ...args].join(" ")}`);
+    const output = await run(command!, [...prefix, ...args], {
+      cwd: paths.appDir,
+    });
+    if (failed(output)) {
+      throw new CommandFailure(
+        1,
+        errorDiagnostic(
+          "promote.checks-failed",
+          `${label} failed on the promoted files, so every file is back in its old place.\n${describeOutput(output)}`,
+        ),
+      );
+    }
+  }
+}
+
+/** Command that runs a package that the project has installed. */
+function localRunner(manager: PackageManager): string[] {
+  switch (manager) {
+    case "pnpm":
+      return ["pnpm", "--config.verify-deps-before-run=false", "exec"];
+    case "yarn":
+      return ["yarn", "exec"];
+    case "bun":
+      return ["bunx", "--no-install"];
+    case "npm":
+      return ["npx", "--no"];
+  }
+}
+
+/** Removes a Vite query such as `?raw`. */
+function withoutQuery(specifier: string): string {
+  return specifier.replace(/\?.*$/, "");
+}
+
+function isInside(path: string, folder: string): boolean {
+  return path === folder || path.startsWith(folder + sep);
+}

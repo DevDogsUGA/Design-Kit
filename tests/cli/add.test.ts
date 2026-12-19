@@ -1,0 +1,806 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type AddDeps, runAdd } from "../../src/cli/add";
+import type {
+  AddOptions,
+  CommandResult,
+  RunAddFn,
+} from "../../src/core/cli-types";
+import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
+import {
+  type CommandOutput,
+  type RunCommand,
+  sha256,
+} from "../../src/core/transaction";
+import {
+  LUCIDE_REACT_VERSION,
+  SHADCN_VERSION,
+  storyRegistryUrl,
+} from "../../src/core/upstream";
+import { readMetaTags } from "../../src/vitest/story-meta";
+
+const DRAFT = DEFAULT_PATHS.draft;
+const UI = DEFAULT_PATHS.ui;
+const THEME = "src/app.css";
+const THEME_CSS =
+  "@theme {\n  --text-section: 2rem;\n}\n:root {\n  --card: #fff;\n}\n";
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "design-kit-add-"));
+  write(".git/HEAD", "ref: refs/heads/main\n");
+  write("package.json", {
+    name: "app",
+    packageManager: "pnpm@12.21.0",
+    dependencies: { react: "19.3.1" },
+  });
+  write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+  write("tsconfig.json", {
+    compilerOptions: { paths: { "~/*": ["./src/*"] } },
+  });
+  writeComponentsJson("radix-nova");
+  write("design-kit.json", {
+    schemaVersion: 1,
+    kitVersion: "0.1.0",
+    framework: "vite",
+    paths: { ...DEFAULT_PATHS, theme: THEME },
+  });
+  write(THEME, THEME_CSS);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function writeComponentsJson(style: string): void {
+  write("components.json", {
+    style,
+    tailwind: { css: THEME },
+    aliases: {
+      components: "~/components",
+      ui: "~/components/ui",
+      utils: "~/lib/cn",
+      hooks: "~/hooks",
+    },
+  });
+}
+
+function write(path: string, content: unknown): void {
+  const file = join(dir, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(
+    file,
+    typeof content === "string"
+      ? content
+      : `${JSON.stringify(content, null, 2)}\n`,
+  );
+}
+
+const read = (path: string) => readFileSync(join(dir, path), "utf8");
+const exists = (path: string) => existsSync(join(dir, path));
+
+function readTree(): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      return [path, entry.isDirectory() ? "" : readFileSync(path, "utf8")];
+    }),
+  );
+}
+
+const OK: CommandOutput = { status: 0, signal: null, stdout: "", stderr: "" };
+
+const component = (name: string, imports = "") =>
+  `import { cn } from "cn";\n${imports}\nfunction ${pascal(name)}() {\n  return <div className={cn("p-1")} />;\n}\n\nexport { ${pascal(name)} };\n`;
+const pascal = (name: string) =>
+  name.replace(/(^|-)(\w)/g, (_match, _dash, letter: string) =>
+    letter.toUpperCase(),
+  );
+
+/**
+ * Stands in for the package manager. Each shadcn name maps to the files that
+ * shadcn writes for it. Any other command is recorded and succeeds.
+ */
+function fakeCommands(
+  items: Record<string, Record<string, string>>,
+  onShadcn?: (names: string[]) => CommandOutput | void,
+) {
+  return vi.fn<RunCommand>((_command, args) => {
+    const start = args.indexOf(`shadcn@${SHADCN_VERSION}`);
+    if (start === -1) return OK;
+    const names = args.slice(start + 2, args.indexOf("--path"));
+    const output = onShadcn?.(names);
+    if (output) return output;
+    for (const name of names) {
+      for (const [path, content] of Object.entries(items[name] ?? {})) {
+        write(path.includes("/") ? path : `${DRAFT}/${path}`, content);
+      }
+    }
+    return OK;
+  });
+}
+
+const commandLines = (run: ReturnType<typeof fakeCommands>) =>
+  run.mock.calls.map(([command, args]) => [command, ...args].join(" "));
+
+const registryStory = (name: string, imports: readonly string[] = []) => ({
+  registryDependencies: [name, ...imports],
+  files: [
+    {
+      path: `registry/ui/${name}-story/${name}-radix.stories.tsx`,
+      target: `@ui/${name}.stories.tsx`,
+      content: `import preview from "@/.storybook/preview";
+import { ${pascal(name)} } from "@/components/ui/${name}";
+${imports.map((other) => `import { ${pascal(other)} } from "@/components/ui/${other}";`).join("\n")}
+
+const meta = preview.meta({
+  id: "ui-radix-${name}",
+  component: ${pascal(name)},
+  tags: ["autodocs"],
+});
+export default meta;
+export const Default = meta.story();
+`,
+    },
+  ],
+});
+
+/** Serves registry stories. Every other URL is a 404. */
+function fakeFetch(stories: Record<string, unknown> = {}) {
+  return vi.fn<typeof fetch>(async (url) => {
+    const name = Object.keys(stories).find(
+      (key) => storyRegistryUrl(key) === String(url),
+    );
+    return name
+      ? new Response(JSON.stringify(stories[name]))
+      : new Response("", { status: 404 });
+  });
+}
+
+function add(
+  components: string | readonly string[],
+  deps: AddDeps = {},
+  options: Partial<AddOptions> = {},
+): Promise<CommandResult> {
+  return runAdd(
+    {
+      cwd: dir,
+      components: [components].flat(),
+      yes: true,
+      json: true,
+      dryRun: false,
+      withStoryDeps: false,
+      stories: true,
+      ...options,
+    },
+    { log: () => {}, fetch: fakeFetch(), ...deps },
+  );
+}
+
+const notCalled = () =>
+  vi.fn<RunCommand>(() => {
+    throw new Error("No command may run.");
+  });
+
+it("matches the RunAddFn contract", () => {
+  const contract: RunAddFn = runAdd;
+  expect(contract).toBe(runAdd);
+});
+
+describe("input", () => {
+  it.each([
+    "Button",
+    "--overwrite",
+    "../x",
+    "a b",
+    "button_x",
+    "file:///x",
+    "@",
+  ])("refuses the name %j", async (name) => {
+    const result = await add(["button", name], { runCommand: notCalled() });
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics.map(({ id }) => id)).toEqual([
+      "add.invalid-name",
+    ]);
+  });
+
+  it("exits 2 when a config file is missing or invalid", async () => {
+    write("components.json", "{");
+    expect((await add("button")).diagnostics[0]?.id).toBe("components.invalid");
+    rmSync(join(dir, "design-kit.json"));
+    const result = await add("button");
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]?.id).toBe("config.invalid");
+  });
+
+  it("skips approved components and drafts that have a story", async () => {
+    write(`${UI}/button.tsx`, "");
+    write(`${DRAFT}/card.tsx`, "");
+    write(`${DRAFT}/card.stories.tsx`, "");
+    const before = readTree();
+    const result = await add(["button", "card", "@acme/card"], {
+      runCommand: notCalled(),
+    });
+    expect(result).toMatchObject({ ok: true, exitCode: 0, created: [] });
+    expect(result.skipped).toEqual([
+      { path: `${UI}/button.tsx`, reason: "approved" },
+      { path: `${DRAFT}/card.tsx`, reason: "draft-exists" },
+      { path: `${DRAFT}/card.tsx`, reason: "draft-exists" },
+    ]);
+    expect(readTree()).toEqual(before);
+  });
+});
+
+describe("shadcn command", () => {
+  it.each([
+    [{ packageManager: "npm@11.0.0" }, undefined, "npx --yes"],
+    [{ packageManager: "pnpm@12.21.0" }, undefined, "pnpm dlx"],
+    [{ packageManager: "yarn@4.18.0" }, "__metadata:\n", "yarn dlx"],
+    [{}, "# yarn lockfile v1\n", "npx --yes"],
+    [{ packageManager: "bun@1.3.0" }, undefined, "bunx"],
+  ])("uses the runner of %j", async (manifest, yarnLock, runner) => {
+    write("package.json", manifest);
+    rmSync(join(dir, "pnpm-lock.yaml"));
+    if (yarnLock) write("yarn.lock", yarnLock);
+    const run = fakeCommands({ button: { "button.tsx": component("button") } });
+    expect((await add("button", { runCommand: run })).exitCode).toBe(0);
+    expect(commandLines(run)).toEqual([
+      `${runner} shadcn@${SHADCN_VERSION} add button --path ${DRAFT} --yes --overwrite`,
+    ]);
+    // Without `input` or `stdio`, runCommand closes stdin.
+    expect(run.mock.calls[0]?.[2]).toEqual({ cwd: dir });
+  });
+
+  it("exits 3 and restores everything when a requested file is missing", async () => {
+    const before = readTree();
+    const run = fakeCommands({}, () => {
+      write("package.json", "changed");
+      write("pnpm-lock.yaml", "changed");
+      write(`${DRAFT}/label.tsx`, component("label"));
+      return { ...OK, stdout: "\u001b[31mitem not found\u001b[39m" };
+    });
+    const result = await add("button", { runCommand: run });
+    expect(result).toMatchObject({ ok: false, exitCode: 3, created: [] });
+    expect(result.diagnostics).toEqual([
+      {
+        id: "add.shadcn-failed",
+        severity: "error",
+        message:
+          "shadcn did not add button.\nThe command exited with code 0.\nitem not found",
+      },
+    ]);
+    expect(result.nextSteps).toEqual([
+      expect.stringContaining('Run "pnpm install"'),
+    ]);
+    expect(readTree()).toEqual(before);
+  });
+
+  it.each([
+    ["a failed exit", { ...OK, status: 1, stderr: "no network" }],
+    ["a signal", { ...OK, status: null, signal: "SIGINT" as const }],
+    ["a missing command", { ...OK, status: null, error: new Error("ENOENT") }],
+  ])("exits 3 after %s, even when the file exists", async (_label, output) => {
+    const before = readTree();
+    const run = fakeCommands({}, () => {
+      write(`${DRAFT}/button.tsx`, component("button"));
+      return output;
+    });
+    const result = await add("button", { runCommand: run });
+    expect(result.exitCode).toBe(3);
+    expect(result.nextSteps).toEqual([]);
+    expect(readTree()).toEqual(before);
+  });
+
+  it("accepts any new component for a URL, and gives it a fallback story", async () => {
+    const url = "https://example.com/r/fancy.json";
+    const fetch = fakeFetch();
+    const run = fakeCommands({
+      [url]: { "fancy-card.tsx": component("fancy-card") },
+    });
+    const result = await add(url, { runCommand: run, fetch });
+    expect(result.created).toEqual([
+      `${DRAFT}/fancy-card.stories.tsx`,
+      `${DRAFT}/fancy-card.tsx`,
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+    // The hash is for shadcn's own registry, so `update` can check it by name.
+    expect(readDesignKitConfig(dir).upstreamComponents).toBeUndefined();
+
+    const empty = await add("https://example.com/none.json", {
+      runCommand: fakeCommands({}),
+    });
+    expect(empty.exitCode).toBe(3);
+  });
+
+  it("runs shadcn's own registry apart from other sources", async () => {
+    const run = fakeCommands({
+      button: { "button.tsx": component("button") },
+      "@acme/hero": { "hero.tsx": component("hero") },
+    });
+    const result = await add(["@acme/hero", "button"], { runCommand: run });
+    expect(result.exitCode).toBe(0);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(Object.keys(readDesignKitConfig(dir).upstreamComponents!)).toEqual([
+      "button",
+    ]);
+  });
+});
+
+describe("corrections", () => {
+  it("restores a draft that shadcn overwrote", async () => {
+    const edited = `${component("button")}// local edit\n`;
+    write(`${DRAFT}/button.tsx`, edited);
+    write(`${DRAFT}/button.stories.tsx`, "// local story\n");
+    const run = fakeCommands({
+      dialog: {
+        "button.tsx": component("button"),
+        "dialog.tsx": component(
+          "dialog",
+          'import { Button } from "~/components/ui/button";',
+        ),
+      },
+    });
+    const result = await add("dialog", { runCommand: run });
+    expect(read(`${DRAFT}/button.tsx`)).toBe(edited);
+    expect(read(`${DRAFT}/button.stories.tsx`)).toBe("// local story\n");
+    expect(result.created).toEqual([
+      `${DRAFT}/dialog.stories.tsx`,
+      `${DRAFT}/dialog.tsx`,
+    ]);
+    // shadcn writes the ui alias, but this button is still a draft.
+    expect(read(`${DRAFT}/dialog.tsx`)).toContain('from "./button"');
+  });
+
+  it.each([
+    "./button",
+    "~/components/ui-draft/button",
+    "~/components/ui/button",
+  ])(
+    "removes a draft copy of an approved component imported as %s",
+    async (specifier) => {
+      write(`${UI}/button.tsx`, "// approved\n");
+      const run = fakeCommands({
+        "alert-dialog": {
+          "button.tsx": component("button"),
+          "alert-dialog.tsx": component(
+            "alert-dialog",
+            `import { Button } from "${specifier}";`,
+          ),
+        },
+      });
+      const result = await add("alert-dialog", { runCommand: run });
+      expect(exists(`${DRAFT}/button.tsx`)).toBe(false);
+      expect(exists(`${DRAFT}/button.stories.tsx`)).toBe(false);
+      expect(read(`${UI}/button.tsx`)).toBe("// approved\n");
+      expect(read(`${DRAFT}/alert-dialog.tsx`)).toContain(
+        'import { Button } from "~/components/ui/button";',
+      );
+      expect(result.created).not.toContain(`${DRAFT}/button.tsx`);
+      expect(Object.keys(readDesignKitConfig(dir).upstreamComponents!)).toEqual(
+        ["alert-dialog"],
+      );
+    },
+  );
+
+  it.each(["./use-mobile", "~/components/ui-draft/use-mobile"])(
+    "moves a hook imported as %s to the hooks folder",
+    async (specifier) => {
+      const run = fakeCommands({
+        sidebar: {
+          "use-mobile.ts": "export const useIsMobile = () => false;\n",
+          "sidebar.tsx": component(
+            "sidebar",
+            `import { useIsMobile } from "${specifier}";`,
+          ),
+        },
+      });
+      const result = await add("sidebar", { runCommand: run });
+      expect(exists(`${DRAFT}/use-mobile.ts`)).toBe(false);
+      expect(read("src/hooks/use-mobile.ts")).toContain("useIsMobile");
+      expect(read(`${DRAFT}/sidebar.tsx`)).toContain(
+        'import { useIsMobile } from "~/hooks/use-mobile";',
+      );
+      expect(result.created).toEqual([
+        `${DRAFT}/sidebar.stories.tsx`,
+        `${DRAFT}/sidebar.tsx`,
+        "src/hooks/use-mobile.ts",
+      ]);
+    },
+  );
+
+  it("keeps a hook that the project already has", async () => {
+    write("src/hooks/use-mobile.tsx", "// local hook\n");
+    const run = fakeCommands({
+      sidebar: {
+        "use-mobile.ts": "export const useIsMobile = () => false;\n",
+        "sidebar.tsx": component(
+          "sidebar",
+          'import { useIsMobile } from "./use-mobile";',
+        ),
+      },
+    });
+    await add("sidebar", { runCommand: run });
+    expect(read("src/hooks/use-mobile.tsx")).toBe("// local hook\n");
+    expect(exists("src/hooks/use-mobile.ts")).toBe(false);
+    expect(exists(`${DRAFT}/use-mobile.ts`)).toBe(false);
+    expect(read(`${DRAFT}/sidebar.tsx`)).toContain('"~/hooks/use-mobile"');
+  });
+
+  it("writes the registry story under its own name with the right imports", async () => {
+    const run = fakeCommands({ button: { "button.tsx": component("button") } });
+    const result = await add("button", {
+      runCommand: run,
+      fetch: fakeFetch({ button: registryStory("button") }),
+    });
+    expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+    expect(result.created).toEqual([
+      `${DRAFT}/button.stories.tsx`,
+      `${DRAFT}/button.tsx`,
+    ]);
+    const story = read(`${DRAFT}/button.stories.tsx`);
+    expect(story.split("\n").slice(0, 3)).toEqual([
+      `// Source: ${storyRegistryUrl("button")} (MIT)`,
+      'import preview from "#.storybook/preview";',
+      'import { Button } from "./button";',
+    ]);
+    expect(story).toContain('id: "ui-radix-button"');
+    expect([...readMetaTags(story, "x.tsx")]).toEqual(["autodocs", "proposed"]);
+  });
+
+  it("corrects a story that a registry item brings along", async () => {
+    const run = fakeCommands({
+      "@acme/hero": {
+        "hero.tsx": component("hero"),
+        "hero-radix.stories.tsx":
+          'import preview from "~/.storybook/preview";\nconst meta = preview.meta({ tags: ["autodocs"] });\nexport default meta;\nexport const Theirs = meta.story();\n',
+      },
+    });
+    const result = await add("@acme/hero", { runCommand: run });
+    expect(result.created).toEqual([
+      `${DRAFT}/hero.stories.tsx`,
+      `${DRAFT}/hero.tsx`,
+    ]);
+    const story = read(`${DRAFT}/hero.stories.tsx`);
+    expect(story).toContain('from "#.storybook/preview"');
+    expect(story).toContain("Theirs");
+    expect([...readMetaTags(story, "x.tsx")]).toEqual(["autodocs", "proposed"]);
+  });
+
+  it("keeps and reports the tokens that shadcn adds to the theme", async () => {
+    const run = fakeCommands({
+      sidebar: {
+        "sidebar.tsx": component("sidebar"),
+        [THEME]: `${THEME_CSS.replace("#fff", "#eee")}:root {\n  --sidebar: #fff;\n  --sidebar-ring: #000;\n}\n.dark {\n  --sidebar: #000;\n}\n`,
+      },
+    });
+    const result = await add("sidebar", { runCommand: run });
+    expect(result.themeTokensAdded).toEqual(["--sidebar", "--sidebar-ring"]);
+    expect(result.updated).toEqual(["design-kit.json", THEME]);
+    expect(read(THEME)).toContain("--sidebar-ring");
+  });
+
+  it("rolls back when a written file has a syntax error", async () => {
+    const before = readTree();
+    const run = fakeCommands({
+      button: { "button.tsx": "export const = ;\n" },
+    });
+    const result = await add("button", { runCommand: run });
+    expect(result).toMatchObject({ ok: false, exitCode: 3, created: [] });
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        id: "add.syntax-error",
+        file: `${DRAFT}/button.tsx`,
+      }),
+    ]);
+    expect(readTree()).toEqual(before);
+  });
+});
+
+describe("stories", () => {
+  it("writes a fallback story for a hand-written draft without shadcn", async () => {
+    const draft = "export const helper = 1;\nexport function StatCard() {}\n";
+    write(`${DRAFT}/stat-card.tsx`, draft);
+    const fetch = fakeFetch();
+    const result = await add("stat-card", { runCommand: notCalled(), fetch });
+    expect(result).toMatchObject({
+      exitCode: 0,
+      created: [`${DRAFT}/stat-card.stories.tsx`],
+      updated: [],
+      skipped: [],
+    });
+    expect(result.nextSteps[0]).toContain(
+      "npx --no design-kit promote stat-card",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(read(`${DRAFT}/stat-card.tsx`)).toBe(draft);
+    expect(read(`${DRAFT}/stat-card.stories.tsx`)).toContain(
+      'import { StatCard } from "./stat-card";',
+    );
+  });
+
+  it("writes no story with --no-stories", async () => {
+    write(`${DRAFT}/card.tsx`, component("card"));
+    const fetch = fakeFetch();
+    const result = await add(
+      ["button", "card"],
+      {
+        fetch,
+        runCommand: fakeCommands({
+          button: { "button.tsx": component("button") },
+        }),
+      },
+      { stories: false },
+    );
+    expect(result.created).toEqual([`${DRAFT}/button.tsx`]);
+    expect(result.skipped).toEqual([
+      { path: `${DRAFT}/card.tsx`, reason: "draft-exists" },
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("uses the fallback when the registry has no story", async () => {
+    const result = await add("button", {
+      runCommand: fakeCommands({
+        button: { "button.tsx": component("button") },
+      }),
+    });
+    expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+    expect(read(`${DRAFT}/button.stories.tsx`)).toContain('"ui/Button"');
+  });
+
+  it("does not download stories for a project without Radix", async () => {
+    writeComponentsJson("base-nova");
+    const fetch = fakeFetch({ button: registryStory("button") });
+    await add("button", {
+      fetch,
+      runCommand: fakeCommands({
+        button: { "button.tsx": component("button") },
+      }),
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(read(`${DRAFT}/button.stories.tsx`)).toContain('"ui/Button"');
+  });
+
+  it("warns and uses the fallback when a download fails", async () => {
+    const result = await add("button", {
+      fetch: vi.fn<typeof fetch>(() => Promise.reject(new Error("offline"))),
+      runCommand: fakeCommands({
+        button: { "button.tsx": component("button") },
+      }),
+    });
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        id: "add.story-download-failed",
+        severity: "warning",
+      }),
+    ]);
+    expect(exists(`${DRAFT}/button.stories.tsx`)).toBe(true);
+  });
+
+  it("names missing story dependencies and uses the fallback", async () => {
+    write(`${UI}/input.tsx`, component("input"));
+    const result = await add("field", {
+      fetch: fakeFetch({
+        field: registryStory("field", ["input", "slider", "switch"]),
+      }),
+      runCommand: fakeCommands({ field: { "field.tsx": component("field") } }),
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        id: "add.missing-story-deps",
+        severity: "warning",
+        message: expect.stringContaining("slider, switch"),
+        fix: expect.stringContaining("npx --no design-kit add field"),
+      }),
+    ]);
+    expect(read(`${DRAFT}/field.stories.tsx`)).toContain('"ui/Field"');
+  });
+
+  it("installs story dependencies and theirs with --with-story-deps", async () => {
+    write(`${UI}/input.tsx`, component("input"));
+    const run = fakeCommands({
+      field: { "field.tsx": component("field") },
+      slider: { "slider.tsx": component("slider") },
+      tooltip: { "tooltip.tsx": component("tooltip") },
+    });
+    const result = await add(
+      "field",
+      {
+        runCommand: run,
+        fetch: fakeFetch({
+          field: registryStory("field", ["input", "slider"]),
+          slider: registryStory("slider", ["tooltip"]),
+        }),
+      },
+      { withStoryDeps: true },
+    );
+    expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(result.created).toEqual(
+      ["field", "slider", "tooltip"].flatMap((name) => [
+        `${DRAFT}/${name}.stories.tsx`,
+        `${DRAFT}/${name}.tsx`,
+      ]),
+    );
+    const story = read(`${DRAFT}/field.stories.tsx`);
+    expect(story).toContain('import { Input } from "~/components/ui/input";');
+    expect(story).toContain('import { Slider } from "./slider";');
+    expect(Object.keys(readDesignKitConfig(dir).upstreamComponents!)).toEqual([
+      "field",
+      "slider",
+      "tooltip",
+    ]);
+  });
+
+  it("installs packages that only the story needs", async () => {
+    const run = fakeCommands({ button: { "button.tsx": component("button") } });
+    const stories = {
+      button: { ...registryStory("button"), dependencies: ["lucide-react"] },
+    };
+    await add("button", { runCommand: run, fetch: fakeFetch(stories) });
+    expect(commandLines(run)[1]).toBe(
+      `pnpm add --save-dev --save-exact lucide-react@${LUCIDE_REACT_VERSION}`,
+    );
+  });
+
+  it("rolls back when a story package does not install", async () => {
+    const before = readTree();
+    const shadcn = fakeCommands({
+      button: { "button.tsx": component("button") },
+    });
+    const result = await add("button", {
+      runCommand: (command, args, options) => {
+        if (args.includes("--save-dev")) {
+          write("package.json", "half written");
+          return { ...OK, status: 1, stderr: "registry is down" };
+        }
+        return shadcn(command, args, options);
+      },
+      fetch: fakeFetch({
+        button: { ...registryStory("button"), dependencies: ["lucide-react"] },
+      }),
+    });
+    expect(result.exitCode).toBe(3);
+    expect(result.diagnostics[0]).toMatchObject({
+      id: "add.install-failed",
+      message: expect.stringContaining("registry is down"),
+    });
+    expect(readTree()).toEqual(before);
+  });
+});
+
+describe("result", () => {
+  it("records the hash of the file as shadcn wrote it", async () => {
+    write(`${UI}/button.tsx`, "");
+    const dialog = component("dialog", 'import { Button } from "./button";');
+    const run = fakeCommands({
+      dialog: { "button.tsx": component("button"), "dialog.tsx": dialog },
+    });
+    await add("dialog", { runCommand: run });
+    expect(readDesignKitConfig(dir).upstreamComponents).toEqual({
+      dialog: { hash: sha256(dialog), shadcnVersion: SHADCN_VERSION },
+    });
+    expect(read(`${DRAFT}/dialog.tsx`)).not.toBe(dialog);
+  });
+
+  it("plans without writing, downloading, or running a command", async () => {
+    write(`${DRAFT}/stat-card.tsx`, component("stat-card"));
+    const before = readTree();
+    const fetch = fakeFetch();
+    const result = await add(
+      ["button", "stat-card", "https://example.com/x.json"],
+      { runCommand: notCalled(), fetch },
+      { dryRun: true },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      created: [
+        `${DRAFT}/button.tsx`,
+        `${DRAFT}/button.stories.tsx`,
+        `${DRAFT}/stat-card.stories.tsx`,
+      ],
+      updated: ["design-kit.json"],
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(readTree()).toEqual(before);
+  });
+
+  it("writes nothing to stdout", async () => {
+    const stdout = vi.spyOn(process.stdout, "write");
+    const log = vi.spyOn(console, "log");
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    await add("button", {
+      log: undefined,
+      runCommand: fakeCommands({
+        button: { "button.tsx": component("button") },
+      }),
+    });
+    expect(stdout).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(`shadcn@${SHADCN_VERSION} add button`),
+    );
+  });
+
+  it("restores every file when any write fails", async () => {
+    write(`${UI}/button.tsx`, "// approved\n");
+    write(`${DRAFT}/label.tsx`, "// edited\n");
+    write(`${DRAFT}/label.stories.tsx`, "// edited\n");
+    const before = readTree();
+    const items = {
+      sidebar: {
+        "button.tsx": component("button"),
+        "label.tsx": component("label"),
+        "use-mobile.ts": "export const useIsMobile = () => false;\n",
+        "sidebar.tsx": component(
+          "sidebar",
+          'import { useIsMobile } from "./use-mobile";\nimport { Button } from "./button";',
+        ),
+        "package.json": "never at this path",
+      },
+    };
+    let steps = 0;
+    const attempt = (failAt: number) => {
+      steps = 0;
+      return add("sidebar", {
+        runCommand: fakeCommands(items),
+        fetch: fakeFetch({ sidebar: registryStory("sidebar") }),
+        transaction: {
+          beforeChange: () => {
+            steps += 1;
+            if (steps === failAt) throw new Error("disk full");
+          },
+        },
+      });
+    };
+    for (let failAt = 1; ; failAt += 1) {
+      const result = await attempt(failAt);
+      if (result.ok) {
+        expect(failAt).toBeGreaterThan(5);
+        break;
+      }
+      expect(result).toMatchObject({ exitCode: 3 });
+      expect(result.diagnostics[0]).toMatchObject({
+        id: "add.failed",
+        message: "disk full",
+      });
+      expect(readTree()).toEqual(before);
+    }
+  });
+
+  it("restores a lockfile above the app folder", async () => {
+    const app = join(dir, "apps", "web");
+    for (const file of [
+      "package.json",
+      "tsconfig.json",
+      "components.json",
+      "design-kit.json",
+      THEME,
+    ]) {
+      write(`apps/web/${file}`, read(file));
+    }
+    const before = readTree();
+    const run = vi.fn<RunCommand>(() => {
+      write("pnpm-lock.yaml", "changed");
+      write("apps/web/package.json", "changed");
+      return { ...OK, status: 1 };
+    });
+    const result = await add("button", { runCommand: run }, { cwd: app });
+    expect(result.exitCode).toBe(3);
+    expect(readTree()).toEqual(before);
+  });
+});

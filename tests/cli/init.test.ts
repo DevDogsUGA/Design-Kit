@@ -1,0 +1,1038 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse } from "jsonc-parser";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { emptyResult, type RunCommandFn, sha256 } from "../../src/cli/doctor";
+import { runCli } from "../../src/cli/index";
+import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
+import type { AddOptions } from "../../src/core/cli-types";
+import {
+  DEFAULT_STARTER_COMPONENTS,
+  readDesignKitConfig,
+  writeDesignKitConfig,
+} from "../../src/core/config";
+import { PromptCancelledError } from "../../src/core/notifier";
+import { KIT_VERSION } from "../../src/core/version";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+
+let app: string;
+
+beforeEach(() => {
+  app = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-init-")));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  rmSync(app, { recursive: true, force: true });
+});
+
+const read = (path: string) => readFileSync(join(app, path), "utf8");
+const exists = (path: string) => existsSync(join(app, path));
+const write = (path: string, text: string) => {
+  mkdirSync(dirname(join(app, path)), { recursive: true });
+  writeFileSync(join(app, path), text);
+};
+const writeJson = (path: string, value: unknown) =>
+  write(path, `${JSON.stringify(value, null, 2)}\n`);
+
+interface PackageJson {
+  scripts: Record<string, string>;
+  imports: Record<string, string>;
+  dependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
+}
+const readPackage = () => JSON.parse(read("package.json")) as PackageJson;
+
+/** Every file below the app, with its content. */
+const snapshot = () =>
+  Object.fromEntries(
+    readdirSync(app, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name))
+      .sort()
+      .map((file) => [
+        file.slice(app.length + 1).replaceAll("\\", "/"),
+        readFileSync(file, "utf8"),
+      ]),
+  );
+
+const DARK_CSS =
+  ":root { --background: #fff; --foreground: #111; --border: #ddd; }\n.dark { --background: #111; --foreground: #fff; --border: #333; }\n";
+const CUSTOM_CSS =
+  "@theme {\n  --text-sm: 0.8rem;\n  --text-section: 2rem;\n  --text-section--line-height: 1.1;\n}\n:root { --background: #111; --foreground: #fff; }\n";
+
+/** A project like the ones that the specification names. */
+function writeProject(
+  changes: {
+    css?: string;
+    theme?: string;
+    ui?: string;
+    packageJson?: Record<string, unknown>;
+  } = {},
+): void {
+  const { css = DARK_CSS, theme = "src/styles/app.css", ui } = changes;
+  writeJson("package.json", {
+    name: "site",
+    packageManager: "pnpm@12.21.0",
+    scripts: { test: "vitest run" },
+    devDependencies: { vite: "8.4.4", vitest: "5.1.2" },
+    ...changes.packageJson,
+  });
+  writeJson("components.json", {
+    style: "new-york",
+    tailwind: { css: theme },
+    aliases: {
+      components: "~/components",
+      ui: ui ?? "~/components/ui",
+      utils: "~/lib/cn",
+      hooks: "~/hooks",
+    },
+  });
+  write(
+    "tsconfig.json",
+    '{\n  "compilerOptions": {\n    // Keep this comment.\n    "paths": { "~/*": ["./src/*"] }\n  }\n}\n',
+  );
+  write(
+    "vite.config.ts",
+    `import { resolve } from "node:path";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [
+    react(), // Keep this comment.
+  ],
+  resolve: {
+    alias: { "~": resolve(import.meta.dirname, "src") },
+  },
+});
+`,
+  );
+  write(
+    "vitest.config.ts",
+    `import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: { include: ["src/**/*.test.ts"] },
+});
+`,
+  );
+  write(
+    "eslint.config.mjs",
+    `import { defineConfig, globalIgnores } from "eslint/config";
+
+export default defineConfig([
+  globalIgnores(["dist"]),
+  // Keep this comment.
+]);
+`,
+  );
+  write(".gitignore", "node_modules");
+  write(resolve(app, theme).slice(app.length + 1), css);
+}
+
+/** Changes package.json the way a package manager does. */
+const createRun = () =>
+  vi.fn<RunCommandFn>(async (_command, args) => {
+    if (args[0] === "add" || args[0] === "install") {
+      const manifest = readPackage();
+      const field = args.some((arg) => /^--(save-)?dev$/.test(arg))
+        ? "devDependencies"
+        : "dependencies";
+      for (const spec of args.slice(1).filter((arg) => !arg.startsWith("--"))) {
+        const at = spec.indexOf("@", 1);
+        manifest[field] ??= {};
+        manifest[field][at === -1 ? spec : spec.slice(0, at)] =
+          at === -1 ? "1.0.0" : spec.slice(at + 1);
+      }
+      writeJson("package.json", manifest);
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  });
+
+const init = (
+  options: Partial<InitOptions> = {},
+  deps: InitDeps = {},
+): ReturnType<typeof runInit> =>
+  runInit(
+    {
+      cwd: app,
+      yes: true,
+      json: false,
+      dryRun: false,
+      components: "none",
+      install: true,
+      skills: true,
+      ...options,
+    },
+    { run: createRun(), ...deps },
+  );
+
+const installedPackages = (run: ReturnType<typeof createRun>) =>
+  run.mock.calls.flatMap(([, args]) =>
+    args[0] === "add" ? args.filter((arg) => !arg.startsWith("--")) : [],
+  );
+
+describe("generated files", () => {
+  it("sets up a theme with dark mode", async () => {
+    writeProject();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({ ok: true, exitCode: 0, command: "init" });
+
+    expect(readDesignKitConfig(app)).toMatchObject({
+      schemaVersion: 1,
+      kitVersion: KIT_VERSION,
+      framework: "vite",
+      paths: {
+        draft: "src/components/ui-draft",
+        ui: "src/components/ui",
+        components: "src/components",
+        routes: "src/routes",
+        hooks: "src/hooks",
+        theme: "src/styles/app.css",
+        foundations: "src/design",
+      },
+    });
+    expect(read(".storybook/main.ts")).toContain("{ hasDarkMode: true }");
+    expect(read(".storybook/preview.ts")).toBe(
+      readFileSync(join(root, "templates/storybook/preview.ts"), "utf8"),
+    );
+    expect(read(".storybook/manager.ts")).toContain("registerTagBadges()");
+    expect(read("src/design/Foundations.mdx")).toContain(
+      'import css from "../styles/app.css?raw";',
+    );
+    expect(read("src/design/design-kit.test.ts")).toContain(
+      'cssFiles: ["src/styles/app.css"]',
+    );
+    expect(read(".gitignore")).toBe("node_modules\nstorybook-static\n");
+    expect(installedPackages(run)).toContain("@storybook/addon-themes@11.0.7");
+  });
+
+  it("leaves @storybook/addon-themes out of a single theme", async () => {
+    writeProject({ css: ":root { --background: #111; }\n" });
+    const run = createRun();
+    await init({}, { run });
+    expect(read(".storybook/main.ts")).toContain("{ hasDarkMode: false }");
+    expect(read(".storybook/preview.ts")).toBe(
+      `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
+
+import "../src/styles/app.css";
+
+export default createStorybookPreview();
+`,
+    );
+    const packages = installedPackages(run);
+    expect(packages).toContain("storybook@11.0.7");
+    expect(packages.join()).not.toContain("addon-themes");
+  });
+
+  it("writes theme paths relative to each file", async () => {
+    // The theme sits outside the app, as in a monorepo.
+    const repository = app;
+    app = join(repository, "apps", "site");
+    writeProject({ theme: "src/theme.css" });
+    const components = parse(read("components.json")) as {
+      tailwind: { css: string };
+    };
+    components.tailwind.css = "../../packages/theme/theme.css";
+    writeJson("components.json", components);
+    mkdirSync(join(repository, "packages", "theme"), { recursive: true });
+    writeFileSync(join(repository, "packages/theme/theme.css"), DARK_CSS);
+
+    await init();
+    expect(read(".storybook/preview.ts")).toContain(
+      'import "../../../packages/theme/theme.css";',
+    );
+    expect(read("src/design/Foundations.mdx")).toContain(
+      '"../../../../packages/theme/theme.css?raw"',
+    );
+    expect(read("src/design/design-kit.test.ts")).toContain(
+      '["../../packages/theme/theme.css"]',
+    );
+    app = repository;
+  });
+
+  it("uses src/ui and src/app in a vinext project", async () => {
+    writeProject({
+      ui: "~/ui",
+      packageJson: { dependencies: { vinext: "1.4.9" } },
+    });
+    await init();
+    expect(readDesignKitConfig(app)).toMatchObject({
+      framework: "vinext",
+      paths: {
+        ui: "src/ui",
+        draft: "src/components/ui-draft",
+        routes: "src/app",
+      },
+    });
+    expect(exists("src/ui/.gitkeep")).toBe(true);
+  });
+
+  it("lists story folders outside src", async () => {
+    writeProject({ ui: "@/ui" });
+    write(
+      "tsconfig.json",
+      '{ "compilerOptions": { "paths": { "~/*": ["./src/*"], "@/*": ["./lib/*"] } } }\n',
+    );
+    await init();
+    expect(read(".storybook/main.ts")).toBe(
+      `import { createStorybookMain } from "@devdogsuga/design-kit/storybook";
+
+export default createStorybookMain({
+  hasDarkMode: true,
+  stories: [
+    "../src/**/*.mdx",
+    "../src/**/*.stories.@(ts|tsx)",
+    "../lib/ui/**/*.mdx",
+    "../lib/ui/**/*.stories.@(ts|tsx)",
+  ],
+});
+`,
+    );
+  });
+
+  it("lists only contrast pairs whose tokens exist", async () => {
+    writeProject();
+    await init();
+    const contrast = read("src/design/contrast.ts");
+    expect(contrast.match(/foreground: "/g)).toHaveLength(2);
+    expect(contrast).toContain('use: "Page text"');
+    expect(contrast).toContain("disallowedPairs: DisallowedPair[] = [\n");
+  });
+
+  it("keeps a split Foundations page", async () => {
+    writeProject();
+    write("src/design/Foundations.color.mdx", "# Color\n");
+    await init();
+    expect(exists("src/design/Foundations.mdx")).toBe(false);
+  });
+
+  it("writes .gitkeep only in an empty component folder", async () => {
+    writeProject();
+    write("src/components/ui/button.tsx", "");
+    await init();
+    expect(exists("src/components/ui/.gitkeep")).toBe(false);
+    expect(read("src/components/ui-draft/.gitkeep")).toBe("");
+  });
+
+  it("records components without a story, and only once", async () => {
+    writeProject();
+    for (const file of [
+      "tabs.tsx",
+      "button.tsx",
+      "card.tsx",
+      "card.stories.tsx",
+      "card.test.tsx",
+      "index.ts",
+    ]) {
+      write(`src/components/ui/${file}`, "");
+    }
+    await init();
+    const exclude = [
+      "src/components/ui/button.tsx",
+      "src/components/ui/tabs.tsx",
+    ];
+    expect(readDesignKitConfig(app).storyCoverage).toEqual({ exclude });
+
+    write("src/components/ui/new.tsx", "");
+    await init();
+    expect(readDesignKitConfig(app).storyCoverage).toEqual({ exclude });
+  });
+});
+
+describe("package.json", () => {
+  it("gets the scripts and the preview import", async () => {
+    writeProject();
+    await init();
+    const { scripts, imports, dependencies, devDependencies } = readPackage();
+    expect(scripts).toEqual({
+      test: "vitest run --project unit",
+      storybook: "storybook dev -p 6006",
+      "build-storybook": "storybook build",
+      "test:stories": "vitest run --project storybook",
+      prepare: "design-kit update --on-prepare",
+    });
+    expect(imports).toEqual({
+      "#.storybook/preview": "./.storybook/preview.ts",
+    });
+    expect(dependencies).toEqual({ cn: "0.5.2" });
+    expect(devDependencies).toMatchObject({
+      "@devdogsuga/design-kit": KIT_VERSION,
+      "storybook-addon-tag-badges": "4.1.2",
+      "@vitest/browser-playwright": "5.1.2",
+    });
+  });
+
+  it("keeps existing scripts and appends to prepare", async () => {
+    writeProject({
+      packageJson: {
+        scripts: {
+          prepare: "husky",
+          storybook: "storybook dev -p 9000",
+          test: "tsc && vitest --coverage",
+        },
+      },
+    });
+    await init();
+    expect(readPackage().scripts).toMatchObject({
+      prepare: "husky && design-kit update --on-prepare",
+      storybook: "storybook dev -p 9000",
+      test: "tsc && vitest --project unit --coverage",
+    });
+  });
+
+  it("leaves a test script that picks a project or another runner", async () => {
+    for (const test of ["vitest run --project api", "jest", "node --test"]) {
+      writeProject({ packageJson: { scripts: { test } } });
+      await init();
+      expect(readPackage().scripts.test).toBe(test);
+      rmSync(join(app, "design-kit.json"));
+    }
+  });
+
+  it("installs the Vitest browser package at the installed version", async () => {
+    writeProject();
+    writeJson("node_modules/vitest/package.json", { version: "4.1.12" });
+    const run = createRun();
+    await init({}, { run });
+    expect(installedPackages(run)).toContain(
+      "@vitest/browser-playwright@4.1.12",
+    );
+  });
+
+  it("does not install what package.json already accepts", async () => {
+    writeProject({
+      packageJson: {
+        dependencies: { cn: "^0.5.0" },
+        devDependencies: {
+          vite: "8.4.4",
+          "@devdogsuga/design-kit": "file:../kit.tgz",
+          storybook: "^12.0.0",
+          "@storybook/addon-docs": "10.0.0",
+        },
+      },
+    });
+    const run = createRun();
+    await init({}, { run });
+    const packages = installedPackages(run).join(" ");
+    expect(packages).not.toMatch(/(^| )(cn|storybook|@devdogsuga\/[^ ]+)@/);
+    expect(packages).toContain("@storybook/addon-docs@11.0.7");
+    expect(packages).toMatch(/(^| )vitest@/);
+  });
+
+  it("exits 3 when the install fails", async () => {
+    writeProject();
+    const run: RunCommandFn = async () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "No network",
+    });
+    const result = await init({}, { run });
+    expect(result).toMatchObject({ ok: false, exitCode: 3 });
+    expect(result.diagnostics[0]).toMatchObject({
+      id: "init.install-failed",
+      message: expect.stringContaining("No network"),
+    });
+  });
+
+  it("prints the install commands with --no-install", async () => {
+    writeProject();
+    const run = createRun();
+    const result = await init({ install: false }, { run });
+    expect(installedPackages(run)).toEqual([]);
+    expect(run.mock.calls.flatMap(([, args]) => args)).not.toContain(
+      "automigrate",
+    );
+    expect(result.nextSteps.join("\n")).toMatch(/pnpm add .*cn@0\.5\.2/);
+  });
+});
+
+describe("cn", () => {
+  it("builds tables for custom names", async () => {
+    writeProject({ css: CUSTOM_CSS });
+    await init();
+    expect(read("src/lib/cn.ts")).toContain("createCn(tables)");
+    expect(read("tsconfig.json")).toBe(
+      '{\n  "compilerOptions": {\n    // Keep this comment.\n    "paths": {\n      "~/*": ["./src/*"],\n      "cn": ["./src/lib/cn.ts"]\n    }\n  }\n}\n',
+    );
+    expect(read("vite.config.ts")).toBe(`import { resolve } from "node:path";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+import { cn } from "cn/vite";
+
+export default defineConfig({
+  plugins: [
+    react(), // Keep this comment.
+    cn({
+      content: ["src/**/*.{ts,tsx,mdx}"],
+      css: "src/styles/app.css",
+      out: "src/lib/cn-tables.ts",
+    }),
+  ],
+  resolve: {
+    alias: [
+      { find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/cn.ts") },
+      { find: "~", replacement: resolve(import.meta.dirname, "src") },
+    ],
+  },
+});
+`);
+    const vitest = read("vitest.config.ts");
+    expect(vitest).toContain("find: /^cn$/");
+    expect(vitest).toContain(
+      'cn: resolve(import.meta.dirname, "src/lib/cn.ts")',
+    );
+    expect(read(".gitignore")).toContain("src/lib/cn-tables.ts\n");
+    expect(read("eslint.config.mjs")).toContain(
+      '{ ignores: ["src/lib/cn-tables.ts"] }',
+    );
+    expect(readPackage().scripts["cn:build"]).toBe(
+      'cn build --content "src/**/*.{ts,tsx,mdx}" --css src/styles/app.css -o src/lib/cn-tables.ts',
+    );
+  });
+
+  it.each([
+    ["auto", DARK_CSS, false],
+    ["auto", "@theme { --text-sm: 1rem; --text-9xl: 9rem; }\n", false],
+    ["auto", "@theme { --spacing-gutter: 1rem; }\n", true],
+    ["off", CUSTOM_CSS, false],
+    ["on", DARK_CSS, true],
+  ] as const)("--custom-tokens %s with %j", async (customTokens, css, used) => {
+    writeProject({ css });
+    await init({ customTokens });
+    expect(exists("src/lib/cn.ts")).toBe(used);
+    expect(read("vite.config.ts").includes("cn/vite")).toBe(used);
+    expect(read("tsconfig.json").includes('"cn"')).toBe(used);
+  });
+
+  it("does not alias cn to a module of the project", async () => {
+    writeProject({ css: CUSTOM_CSS });
+    const own = 'export { cn } from "cn";\n';
+    write("src/lib/cn.ts", own);
+    const result = await init();
+    expect(read("src/lib/cn.ts")).toBe(own);
+    expect(read("vite.config.ts")).not.toContain("cn/vite");
+    expect(read("tsconfig.json")).not.toContain('"cn"');
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "init.manual-step",
+        file: "src/lib/cn.ts",
+      }),
+    );
+  });
+
+  it("edits the tsconfig file that declares the paths", async () => {
+    writeProject({ css: CUSTOM_CSS });
+    write(
+      "tsconfig.json",
+      '{ "references": [{ "path": "./tsconfig.app.json" }] }',
+    );
+    writeJson("tsconfig.app.json", {
+      compilerOptions: { baseUrl: "./src", paths: { "~/*": ["./*"] } },
+    });
+    await init();
+    expect(read("tsconfig.json")).not.toContain("cn");
+    expect(read("tsconfig.app.json")).toContain('"cn": ["./lib/cn.ts"]');
+  });
+});
+
+describe("config files", () => {
+  it("registers the test projects and the ESLint preset", async () => {
+    writeProject();
+    await init();
+    expect(read("vitest.config.ts"))
+      .toBe(`import { defineConfig } from "vitest/config";
+import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";
+import { resolve } from "node:path";
+
+export default defineConfig({
+  test: {
+    include: ["src/**/*.test.ts"],
+    projects: [
+      {
+        extends: true,
+        test: { name: "unit" },
+      },
+      createStorybookTestProject({
+        rootDir: import.meta.dirname,
+        alias: {
+          "~": resolve(import.meta.dirname, "src"),
+        },
+      }),
+    ],
+  },
+});
+`);
+    expect(read("eslint.config.mjs"))
+      .toBe(`import { defineConfig, globalIgnores } from "eslint/config";
+import designKit from "@devdogsuga/design-kit/eslint";
+
+export default defineConfig([
+  globalIgnores(["dist"]),
+  // Keep this comment.
+  ...designKit({ rootDir: import.meta.dirname }),
+]);
+`);
+    expect(exists("vitest.storybook.config.ts")).toBe(false);
+  });
+
+  it("creates a missing vitest.config.ts", async () => {
+    writeProject();
+    rmSync(join(app, "vitest.config.ts"));
+    const result = await init();
+    expect(result.created).toContain("vitest.config.ts");
+    const text = read("vitest.config.ts");
+    expect(text).toContain('{ find: "~", replacement: resolve(');
+    expect(text).toContain("createStorybookTestProject({");
+  });
+
+  it("appends to existing projects", async () => {
+    writeProject();
+    write(
+      "vitest.config.ts",
+      'export default { test: { projects: [{ test: { name: "unit" } }] } };\n',
+    );
+    await init();
+    const text = read("vitest.config.ts");
+    expect(text.match(/name: "unit"/g)).toHaveLength(1);
+    expect(text).toContain("createStorybookTestProject({");
+    expect(readPackage().scripts.test).toContain("--project unit");
+  });
+
+  it.each([
+    [
+      "vitest.config.ts",
+      "export default mergeConfig(a, defineConfig({ test: {} }));\n",
+    ],
+    ["vitest.config.ts", "const shared = {};\nexport default { ...shared };\n"],
+    ["eslint.config.mjs", "const config = [];\nexport default config;\n"],
+    ["eslint.config.mjs", "export default tseslint.config(a, b);\n"],
+    ["vite.config.ts", "export default defineConfig(() => ({}));\n"],
+    ["vite.config.ts", "export default {"],
+  ])("prints a snippet for another shape of %s: %s", async (file, text) => {
+    writeProject({ css: CUSTOM_CSS });
+    write(file, text);
+    const result = await init();
+    expect(read(file)).toBe(text);
+    expect(result.exitCode).toBe(0);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "init.manual-step",
+        severity: "warning",
+        file,
+        fix: expect.stringMatching(/designKit|createStorybookTestProject|cn\(/),
+      }),
+    );
+    if (file === "vitest.config.ts") {
+      expect(readPackage().scripts.test).toBe("vitest run");
+    }
+  });
+
+  it("does not register eslint-plugin-storybook twice", async () => {
+    writeProject();
+    write(
+      "eslint.config.js",
+      "import storybook from 'eslint-plugin-storybook';\n\nexport default [...storybook.configs['flat/recommended']];\n",
+    );
+    rmSync(join(app, "eslint.config.mjs"));
+    await init();
+    expect(read("eslint.config.js")).toContain("storybook: false");
+  });
+
+  it("keeps CRLF line endings", async () => {
+    writeProject();
+    write(
+      "eslint.config.mjs",
+      read("eslint.config.mjs").replaceAll("\n", "\r\n"),
+    );
+    await init();
+    expect(read("eslint.config.mjs")).toContain("designKit(");
+    expect(read("eslint.config.mjs")).not.toMatch(/[^\r]\n/);
+  });
+});
+
+describe("idempotency", () => {
+  it.each([
+    ["a theme with dark mode", DARK_CSS],
+    ["a theme with custom names", CUSTOM_CSS],
+  ])("changes nothing in a second run with %s", async (_, css) => {
+    writeProject({ css });
+    await init();
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(snapshot()).toEqual(before);
+    expect(result).toMatchObject({
+      exitCode: 0,
+      created: [],
+      updated: [],
+      skipped: [],
+      nextSteps: [],
+    });
+    expect(installedPackages(run)).toEqual([]);
+  });
+
+  it("never overwrites an edited template or records its hash", async () => {
+    writeProject();
+    const own = "export default { stories: [] };\n";
+    write(".storybook/main.ts", own);
+    const first = await init();
+    expect(first.skipped).toEqual([
+      { path: ".storybook/main.ts", reason: "modified" },
+    ]);
+    expect(read(".storybook/main.ts")).toBe(own);
+    const { templateHashes } = readDesignKitConfig(app);
+    expect(templateHashes).not.toHaveProperty([".storybook/main.ts"]);
+    expect(templateHashes).toMatchObject({
+      ".storybook/preview.ts": sha256(read(".storybook/preview.ts")),
+      "src/design/design-kit.test.ts": sha256(
+        read("src/design/design-kit.test.ts"),
+      ),
+      ".claude/skills/design-system/SKILL.md": sha256(
+        read(".claude/skills/design-system/SKILL.md"),
+      ),
+    });
+
+    write(".storybook/preview.ts", "// Mine.\n");
+    write("src/design/contrast.ts", "// Mine.\n");
+    const second = await init();
+    expect(second.skipped).toEqual([
+      { path: ".storybook/main.ts", reason: "modified" },
+      { path: ".storybook/preview.ts", reason: "modified" },
+      { path: "src/design/contrast.ts", reason: "modified" },
+    ]);
+    expect(read(".storybook/preview.ts")).toBe("// Mine.\n");
+    expect(readDesignKitConfig(app).templateHashes).toEqual(templateHashes);
+  });
+
+  it("does not write main.ts beside main.js", async () => {
+    writeProject();
+    write(".storybook/main.js", "export default {};\n");
+    const { skipped } = await init();
+    expect(skipped).toEqual([
+      { path: ".storybook/main.js", reason: "modified" },
+    ]);
+    expect(exists(".storybook/main.ts")).toBe(false);
+  });
+
+  it("keeps paths, kitVersion, and comments of an existing config", async () => {
+    writeProject();
+    await init();
+    const text = read("design-kit.json")
+      .replace('"src/routes"', '"src/pages"')
+      .replace(`"${KIT_VERSION}"`, '"0.0.1"')
+      .replace("{", "{\n  // Keep this comment.");
+    write("design-kit.json", text);
+    await init();
+    expect(read("design-kit.json")).toBe(text);
+  });
+});
+
+describe("agent instructions", () => {
+  const block =
+    "<!-- design-kit:start -->\nFor every UI change, use the `design-system` skill first. It names the Storybook skills to use.\n<!-- design-kit:end -->";
+
+  it("writes the skill shims and one block", async () => {
+    writeProject();
+    await init();
+    const shim = readFileSync(join(root, "templates/skill-shim.md"), "utf8");
+    expect(read(".agents/skills/design-system/SKILL.md")).toBe(shim);
+    expect(read(".claude/skills/design-system/SKILL.md")).toBe(shim);
+    expect(read("AGENTS.md")).toBe(`${block}\n`);
+    expect(exists("CLAUDE.md")).toBe(false);
+  });
+
+  it("replaces only its own block", async () => {
+    writeProject();
+    write(
+      "AGENTS.md",
+      "# Rules\n\n<!-- design-kit:start -->\nOld.\n<!-- design-kit:end -->\n\nMore.\n",
+    );
+    write("CLAUDE.md", "# Claude\n");
+    await init();
+    expect(read("AGENTS.md")).toBe(`# Rules\n\n${block}\n\nMore.\n`);
+    expect(read("CLAUDE.md")).toBe(`# Claude\n\n${block}\n`);
+  });
+
+  it("replaces the section that Storybook adds", async () => {
+    writeProject();
+    write("AGENTS.md", "# Rules\n");
+    const run = createRun();
+    const base = run.getMockImplementation()!;
+    run.mockImplementation(async (command, args, options) => {
+      if (args.includes("automigrate")) {
+        write("AGENTS.md", `${read("AGENTS.md")}\n## Storybook\n\nLong.\n`);
+        write("CLAUDE.md", "## Storybook\n");
+        write(".agents/skills/write-stories/SKILL.md", "");
+      }
+      return base(command, args, options);
+    });
+    await init({}, { run });
+    expect(read("AGENTS.md")).toBe(`# Rules\n\n${block}\n`);
+    expect(read("CLAUDE.md")).toBe(`${block}\n`);
+
+    run.mockClear();
+    await init({}, { run });
+    expect(run.mock.calls.flatMap(([, args]) => args)).not.toContain(
+      "automigrate",
+    );
+  });
+
+  it("skips all of it with --no-skills", async () => {
+    writeProject();
+    await init({ skills: false });
+    expect(exists("AGENTS.md")).toBe(false);
+    expect(exists(".agents")).toBe(false);
+    expect(exists(".claude")).toBe(false);
+  });
+
+  it("never writes CODEOWNERS", async () => {
+    writeProject();
+    write(".github/CODEOWNERS", "* @example\n");
+    await init();
+    expect(read(".github/CODEOWNERS")).toBe("* @example\n");
+    expect(Object.values(snapshot()).join("")).not.toMatch(/CODEOWNERS/);
+  });
+});
+
+describe("starter components", () => {
+  const createAdd = (exitCode: 0 | 3 = 0) =>
+    vi.fn(async (options: AddOptions) => {
+      const config = readDesignKitConfig(app);
+      // `add` sees the hashes that init recorded, and adds its own entry.
+      expect(config.templateHashes).toHaveProperty([".storybook/main.ts"]);
+      writeDesignKitConfig(app, {
+        ...config,
+        upstreamComponents: {
+          button: { hash: sha256("button"), shadcnVersion: "4.24.1" },
+        },
+      });
+      return {
+        ...emptyResult("add"),
+        ok: exitCode === 0,
+        exitCode,
+        created: options.components.map((name) => `${name}.tsx`),
+        updated: ["package.json", "design-kit.json"],
+        themeTokensAdded: ["--sidebar"],
+      };
+    });
+
+  it("installs the default set with --yes", async () => {
+    writeProject();
+    const runAdd = createAdd();
+    const result = await init({ components: undefined, runAdd });
+    expect(runAdd.mock.calls[0]![0]).toMatchObject({
+      cwd: app,
+      yes: true,
+      components: DEFAULT_STARTER_COMPONENTS,
+      stories: true,
+    });
+    expect(result.created).toContain("button.tsx");
+    expect(result.themeTokensAdded).toEqual(["--sidebar"]);
+    expect(result.updated.filter((path) => path === "package.json")).toEqual([
+      "package.json",
+    ]);
+    expect(readDesignKitConfig(app)).toMatchObject({
+      upstreamComponents: { button: { hash: sha256("button") } },
+      templateHashes: {
+        ".agents/skills/design-system/SKILL.md": expect.any(String),
+      },
+    });
+  });
+
+  it("returns the exit code of add and still writes the skills", async () => {
+    writeProject();
+    const result = await init({ components: ["tabs"], runAdd: createAdd(3) });
+    expect(result).toMatchObject({ ok: false, exitCode: 3 });
+    expect(exists(".agents/skills/design-system/SKILL.md")).toBe(true);
+  });
+
+  it("does not call add with none or in a dry run", async () => {
+    writeProject();
+    const runAdd = createAdd();
+    await init({ components: "none", runAdd });
+    await init({ components: ["tabs"], dryRun: true, runAdd });
+    expect(runAdd).not.toHaveBeenCalled();
+  });
+
+  const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
+
+  it("shows a checklist on a terminal", async () => {
+    writeProject();
+    const runAdd = createAdd();
+    const selectComponents = vi.fn(async () => ["tabs"]);
+    await init(
+      { components: undefined, yes: false, runAdd },
+      { terminal, selectComponents },
+    );
+    expect(selectComponents).toHaveBeenCalledWith(
+      expect.arrayContaining([...DEFAULT_STARTER_COMPONENTS, "tabs"]),
+      DEFAULT_STARTER_COMPONENTS,
+    );
+    expect(runAdd.mock.calls[0]![0].components).toEqual(["tabs"]);
+  });
+
+  it("writes nothing when the user cancels the checklist", async () => {
+    writeProject();
+    const before = snapshot();
+    await expect(
+      init(
+        { components: undefined, yes: false },
+        { terminal, selectComponents: async () => Symbol("cancel") },
+      ),
+    ).rejects.toThrow(PromptCancelledError);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it.each([
+    ["CI", { ...terminal, env: { CI: "true" } }, false],
+    ["no terminal", { ...terminal, stdinIsTTY: false }, false],
+    ["--json", terminal, true],
+  ])("names the missing flag with %s", async (_, state, json) => {
+    writeProject();
+    const before = snapshot();
+    const result = await init(
+      { components: undefined, yes: false, json },
+      { terminal: state },
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.diagnostics[0]!.message).toContain("--components");
+    expect(snapshot()).toEqual(before);
+  });
+});
+
+describe("project detection", () => {
+  it("exits 2 for an unsupported project", async () => {
+    expect(await init()).toMatchObject({ exitCode: 2, ok: false });
+    writeJson("package.json", { dependencies: { next: "16.0.0" } });
+    expect((await init()).diagnostics[0]!.id).toBe("init.unsupported-project");
+    expect(Object.keys(snapshot())).toEqual(["package.json"]);
+  });
+
+  it("exits 2 for an invalid design-kit.json and changes nothing", async () => {
+    writeProject();
+    write("design-kit.json", "{}\n");
+    const before = snapshot();
+    expect((await init()).exitCode).toBe(2);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("runs the pinned shadcn init when components.json is missing", async () => {
+    writeProject();
+    const components = read("components.json");
+    rmSync(join(app, "components.json"));
+    const run = createRun();
+    const base = run.getMockImplementation()!;
+    run.mockImplementation(async (command, args, options) => {
+      if (args.includes("shadcn@4.24.1")) write("components.json", components);
+      return base(command, args, options);
+    });
+    const result = await init({}, { run });
+    expect(run.mock.calls[0]).toEqual([
+      "pnpm",
+      [
+        "dlx",
+        "shadcn@4.24.1",
+        "init",
+        "--yes",
+        "--base",
+        "radix",
+        "--css-variables",
+        "--no-monorepo",
+      ],
+      { cwd: app, echo: true },
+    ]);
+    expect(result.created).toContain("components.json");
+  });
+
+  it("checks the disk after shadcn init", async () => {
+    writeProject();
+    rmSync(join(app, "components.json"));
+    expect(await init()).toMatchObject({ exitCode: 3 });
+    expect(await init({ install: false })).toMatchObject({ exitCode: 2 });
+    expect(exists("design-kit.json")).toBe(false);
+  });
+});
+
+describe("--dry-run", () => {
+  it("lists the changes of a real run and writes nothing", async () => {
+    writeProject({ css: CUSTOM_CSS });
+    const before = snapshot();
+    const run = createRun();
+    const plan = await init({ dryRun: true }, { run });
+    expect(snapshot()).toEqual(before);
+    expect(run).not.toHaveBeenCalled();
+
+    const result = await init();
+    expect(plan.created).toEqual(result.created);
+    expect([...plan.updated].sort()).toEqual([...result.updated].sort());
+  });
+
+  it("works before shadcn init", async () => {
+    writeProject();
+    rmSync(join(app, "components.json"));
+    const before = snapshot();
+    const plan = await init({ dryRun: true });
+    expect(plan.exitCode).toBe(0);
+    expect(plan.created).toContain("components.json");
+    expect(snapshot()).toEqual(before);
+  });
+});
+
+describe("design-kit init", () => {
+  const runInitCli = async (...args: string[]) => {
+    const out: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((text) => {
+      out.push(String(text));
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const runAdd = vi.fn(async () => emptyResult("add"));
+    const exitCode = await runCli(["init", "--cwd", app, ...args], { runAdd });
+    process.exitCode = undefined;
+    vi.restoreAllMocks();
+    return { exitCode, stdout: out.join("") };
+  };
+
+  it("prints only the JSON result to stdout", async () => {
+    writeProject();
+    const { exitCode, stdout } = await runInitCli(
+      "--json",
+      "--dry-run",
+      "--components",
+      "button, card",
+    );
+    expect(exitCode).toBe(0);
+    const result = JSON.parse(stdout) as unknown;
+    expect(stdout).toBe(`${JSON.stringify(result, null, 2)}\n`);
+    expect(result).toMatchObject({ command: "init", ok: true });
+  });
+
+  it.each([
+    ["--framework", "next"],
+    ["--custom-tokens", "maybe"],
+    ["--package-manager", "deno"],
+    ["--components", ","],
+    ["--unknown"],
+  ])("exits 2 for %s %s", async (...args) => {
+    writeProject();
+    expect(await runInitCli("--yes", ...args)).toEqual({
+      exitCode: 2,
+      stdout: "",
+    });
+  });
+});

@@ -50,7 +50,7 @@ jobs:
       - if: steps.plan.outputs.needed == 'true'
         run: pnpm install --frozen-lockfile
       - if: steps.plan.outputs.needed == 'true'
-        run: pnpm lint && pnpm typecheck && pnpm test
+        run: pnpm build && pnpm lint && pnpm typecheck && pnpm test
       - name: Pack once and record the hashes
         if: steps.plan.outputs.needed == 'true'
         run: |

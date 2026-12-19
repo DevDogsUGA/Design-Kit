@@ -1,0 +1,915 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import { parse as parseJsonc } from "jsonc-parser";
+import postcss from "postcss";
+import type {
+  AddOptions,
+  CommandName,
+  CommandResult,
+  Diagnostic,
+  ExitCode,
+} from "../core/cli-types";
+import {
+  type DesignKitConfig,
+  DesignKitConfigError,
+  readDesignKitConfig,
+  writeDesignKitConfig,
+} from "../core/config";
+import {
+  type ComponentsConfig,
+  detectPackageManager,
+  findGitRoot,
+  type PackageManager,
+  readComponentsConfig,
+  type ResolvedProjectPaths,
+  resolveProjectPaths,
+} from "../core/paths";
+import {
+  applyTextEdits,
+  createProjectImports,
+  findImportedFile,
+  loadRegistryStory,
+  missingStoryDeps,
+  missingStoryPackages,
+  moduleSpecifiers,
+  type ProjectImports,
+  type RegistryStory,
+  relativeSpecifier,
+  renderFallbackStory,
+  syntaxErrors,
+  toPosixPath,
+  transformRegistryStory,
+  withoutScriptExtension,
+} from "../core/stories";
+import {
+  type CommandOutput,
+  FileTransaction,
+  type FileTransactionOptions,
+  type RunCommand,
+  runCommand,
+  sha256,
+} from "../core/transaction";
+import { SHADCN_VERSION } from "../core/upstream";
+import { StoryMetaError } from "../vitest/story-meta";
+
+/** Replacements for the network and for child processes in tests. */
+export interface AddDeps {
+  runCommand?: RunCommand;
+  fetch?: typeof fetch;
+  /** Progress messages. Default: stderr. */
+  log?: (message: string) => void;
+  transaction?: FileTransactionOptions;
+}
+
+interface RequestedComponent {
+  /** What the user typed, and what shadcn receives. */
+  spec: string;
+  /** File name without its extension. Null for a URL. */
+  name: string | null;
+  /** True for a name from shadcn's own registry. */
+  plain: boolean;
+}
+
+interface NewComponent {
+  name: string;
+  /** True when a shadcn name, not a URL or a namespaced item, installed it. */
+  plain: boolean;
+}
+
+const PLAIN_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const NAMESPACED_NAME = /^@[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)+$/i;
+const HOOK_FILE = /^use-.*\.tsx?$/;
+const STORY_SUFFIX = ".stories.tsx";
+const LOCKFILE_NAMES = [
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+];
+/** An install may also change these. */
+const INSTALL_FILE_NAMES = [
+  "package.json",
+  "pnpm-workspace.yaml",
+  ".pnp.cjs",
+  ".pnp.loader.mjs",
+  ...LOCKFILE_NAMES,
+];
+const MAX_OUTPUT_LINES = 60;
+
+/** Stops a command. The caller rolls back and reports the diagnostic. */
+export class CommandFailure extends Error {
+  readonly exitCode: ExitCode;
+  readonly diagnostics: Diagnostic[];
+
+  constructor(exitCode: ExitCode, ...diagnostics: Diagnostic[]) {
+    super(diagnostics.map(({ message }) => message).join("\n"));
+    this.exitCode = exitCode;
+    this.diagnostics = diagnostics;
+  }
+}
+
+/**
+ * Runs `design-kit add`. It installs shadcn components as drafts, corrects what
+ * `shadcn add --path` gets wrong, and writes a story for each new component. A
+ * failure restores every file.
+ */
+export async function runAdd(
+  options: AddOptions,
+  deps: AddDeps = {},
+): Promise<CommandResult> {
+  const result = createResult("add");
+  const invalid = options.components.filter((spec) => !parseComponent(spec));
+  if (invalid.length > 0) {
+    return refuse(
+      result,
+      2,
+      ...invalid.map((spec) =>
+        errorDiagnostic(
+          "add.invalid-name",
+          `"${spec}" is not a component name. Use a shadcn name such as "button", a namespaced name such as "@acme/button", or a URL.`,
+        ),
+      ),
+    );
+  }
+  const project = loadProject(options.cwd);
+  if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
+
+  const { paths } = project;
+  const install: RequestedComponent[] = [];
+  const handWritten: string[] = [];
+  for (const spec of new Set(options.components)) {
+    const component = parseComponent(spec)!;
+    const { name } = component;
+    const draftFile = name && join(paths.draft, `${name}.tsx`);
+    if (name && existsSync(join(paths.ui, `${name}.tsx`))) {
+      result.skipped.push({
+        path: displayPath(paths, join(paths.ui, `${name}.tsx`)),
+        reason: "approved",
+      });
+    } else if (draftFile && existsSync(draftFile)) {
+      if (options.stories && !existsSync(storyFile(paths, name))) {
+        if (!handWritten.includes(name)) handWritten.push(name);
+      } else {
+        result.skipped.push({
+          path: displayPath(paths, draftFile),
+          reason: "draft-exists",
+        });
+      }
+    } else if (!install.some((other) => name && other.name === name)) {
+      install.push(component);
+    }
+  }
+  if (install.length === 0 && handWritten.length === 0) return result;
+
+  if (options.dryRun) {
+    planAdd(options, paths, install, handWritten, result);
+    return result;
+  }
+
+  const transaction = new FileTransaction(deps.transaction);
+  const run = new AddRun(options, deps, project, transaction, result);
+  try {
+    transaction.snapshot(...run.snapshotPaths());
+    await run.execute(install, handWritten);
+    transaction.commit();
+    return result;
+  } catch (error) {
+    return rollBack(result, transaction, paths, error, {
+      exitCode: 3,
+      id: "add.failed",
+    });
+  }
+}
+
+function planAdd(
+  options: AddOptions,
+  paths: ResolvedProjectPaths,
+  install: readonly RequestedComponent[],
+  handWritten: readonly string[],
+  result: CommandResult,
+): void {
+  for (const { name, spec } of install) {
+    if (!name) {
+      result.nextSteps.push(
+        `Run the command without --dry-run to see which files ${spec} adds.`,
+      );
+      continue;
+    }
+    result.created.push(
+      displayPath(paths, join(paths.draft, `${name}.tsx`)),
+      ...(options.stories ? [displayPath(paths, storyFile(paths, name))] : []),
+    );
+  }
+  for (const name of handWritten) {
+    result.created.push(displayPath(paths, storyFile(paths, name)));
+  }
+  if (install.length > 0) {
+    result.updated.push(displayPath(paths, paths.configFile));
+    result.nextSteps.push(
+      "shadcn may also add dependencies, hooks, packages, and theme tokens. A dry run does not download them.",
+    );
+  }
+}
+
+/** One run of `add` inside a transaction. */
+class AddRun {
+  readonly #options: AddOptions;
+  readonly #paths: ResolvedProjectPaths;
+  readonly #config: DesignKitConfig;
+  readonly #components: ComponentsConfig;
+  readonly #imports: ProjectImports;
+  readonly #transaction: FileTransaction;
+  readonly #result: CommandResult;
+  readonly #packageManager: PackageManager;
+  readonly #run: RunCommand;
+  readonly #fetch: typeof fetch;
+  readonly #log: (message: string) => void;
+  /** Hashes of the files as shadcn wrote them, by component name. */
+  readonly #hashes = new Map<string, string>();
+
+  constructor(
+    options: AddOptions,
+    deps: AddDeps,
+    project: Project,
+    transaction: FileTransaction,
+    result: CommandResult,
+  ) {
+    this.#options = options;
+    this.#paths = project.paths;
+    this.#config = project.config;
+    this.#components = project.components;
+    this.#imports = createProjectImports(project.paths, project.components);
+    this.#transaction = transaction;
+    this.#result = result;
+    this.#packageManager = detectPackageManager(project.paths.appDir);
+    this.#run = deps.runCommand ?? runCommand;
+    this.#fetch = deps.fetch ?? fetch;
+    this.#log = deps.log ?? ((message) => console.error(message));
+  }
+
+  snapshotPaths(): string[] {
+    const { draft, ui, hooks, theme, configFile, componentsFile, appDir } =
+      this.#paths;
+    return [
+      draft,
+      ui,
+      hooks,
+      theme,
+      configFile,
+      componentsFile,
+      ...this.#utilsFiles(),
+      ...foldersUpToGitRoot(appDir).flatMap((folder) =>
+        INSTALL_FILE_NAMES.map((name) => join(folder, name)),
+      ),
+    ];
+  }
+
+  async execute(
+    install: readonly RequestedComponent[],
+    handWritten: readonly string[],
+  ): Promise<void> {
+    const added: NewComponent[] = [];
+    // Separate runs show which files came from shadcn's own registry.
+    for (const plain of [true, false]) {
+      const batch = install.filter((component) => component.plain === plain);
+      if (batch.length > 0) added.push(...(await this.#install(batch, plain)));
+    }
+
+    if (this.#options.stories) {
+      for (const name of handWritten) this.#writeFallbackStory(name);
+      await this.#addStories(added);
+    }
+
+    this.#recordHashes();
+    this.#checkSyntax();
+    this.#report();
+  }
+
+  // Installation
+
+  /** Runs `shadcn add` and applies the corrections from the specification. */
+  async #install(
+    components: readonly RequestedComponent[],
+    plain: boolean,
+  ): Promise<NewComponent[]> {
+    const { appDir, draft, ui, hooks } = this.#paths;
+    const protectedFiles = [
+      ...[draft, ui, hooks].flatMap(listFiles),
+      ...this.#utilsFiles().filter((file) => existsSync(file)),
+    ].map((file) => [file, readFileSync(file)] as const);
+
+    const [command, ...runnerArgs] = oneOffRunner(this.#packageManager, appDir);
+    const args = [
+      ...runnerArgs,
+      `shadcn@${SHADCN_VERSION}`,
+      "add",
+      ...components.map(({ spec }) => spec),
+      "--path",
+      this.#config.paths.draft,
+      "--yes",
+      "--overwrite",
+    ];
+    this.#log(`Running ${command} ${args.join(" ")}`);
+    const output = await this.#run(command!, args, { cwd: appDir });
+
+    // shadcn also exits 0 when it wrote nothing, so check the disk too.
+    const existing = new Set(protectedFiles.map(([file]) => file));
+    const written = listFiles(draft).filter((file) => !existing.has(file));
+    const missing = components.filter(({ name, plain: isPlain }) =>
+      isPlain
+        ? !written.includes(join(draft, `${name}.tsx`))
+        : !written.some((file) => file.endsWith(".tsx")),
+    );
+    if (failed(output) || missing.length > 0) {
+      const names = (missing.length > 0 ? missing : components)
+        .map(({ spec }) => spec)
+        .join(", ");
+      throw new CommandFailure(
+        3,
+        errorDiagnostic(
+          "add.shadcn-failed",
+          `shadcn did not add ${names}.\n${describeOutput(output)}`,
+        ),
+      );
+    }
+
+    if (plain) {
+      for (const file of written.filter((path) => this.#isComponent(path))) {
+        this.#hashes.set(componentName(file), sha256(readFileSync(file)));
+      }
+    }
+    for (const [file, bytes] of protectedFiles) {
+      if (!existsSync(file) || !readFileSync(file).equals(bytes)) {
+        this.#transaction.write(file, bytes);
+      }
+    }
+
+    const kept: { from: string; to: string }[] = [];
+    for (const file of written) {
+      const name = basename(file);
+      const hook = HOOK_FILE.test(name);
+      if (existsSync(join(ui, name)) || (hook && this.#hasHook(name))) {
+        this.#transaction.remove(file);
+        this.#hashes.delete(componentName(file));
+        continue;
+      }
+      const to = hook
+        ? join(hooks, name)
+        : file.endsWith(`-radix${STORY_SUFFIX}`)
+          ? file.replace(/-radix\.stories\.tsx$/, STORY_SUFFIX)
+          : file;
+      if (to !== file) this.#transaction.move(file, to);
+      kept.push({ from: file, to });
+    }
+    // Every file has its final place now, so the imports can be checked.
+    for (const { from, to } of kept) this.#repairImports(from, to);
+
+    return kept
+      .filter(({ to }) => this.#isComponent(to))
+      .map(({ to }) => ({ name: componentName(to), plain }));
+  }
+
+  /** Points imports of base components and hooks at the folder they are in. */
+  #repairImports(from: string, to: string): void {
+    if (!/\.[cm]?[jt]sx?$/.test(to)) return;
+    const { ui, draft, hooks } = this.#paths;
+    const content = readFileSync(to, "utf8");
+    const folder = dirname(to);
+    const edits = moduleSpecifiers(content, to).flatMap(
+      ({ text, start, end }) => {
+        const target = this.#imports.resolve(text, dirname(from));
+        if (!target) return [];
+        let next = text;
+        if (findImportedFile(target)) {
+          if (text.startsWith(".") && from !== to) {
+            next = relativeSpecifier(folder, target);
+          }
+        } else if ([ui, draft, hooks].includes(dirname(target))) {
+          const name = basename(withoutScriptExtension(target));
+          if (findImportedFile(join(ui, name))) {
+            next = this.#imports.specifier("ui", name, folder);
+          } else if (findImportedFile(join(hooks, name))) {
+            next = this.#imports.specifier("hooks", name, folder);
+          } else if (findImportedFile(join(draft, name))) {
+            next = relativeSpecifier(folder, join(draft, name));
+          }
+        }
+        return next === text ? [] : [{ start, end, text: next }];
+      },
+    );
+    if (edits.length > 0) {
+      this.#transaction.write(to, applyTextEdits(content, edits));
+    }
+  }
+
+  #hasHook(fileName: string): boolean {
+    return (
+      findImportedFile(
+        join(this.#paths.hooks, withoutScriptExtension(fileName)),
+      ) !== null
+    );
+  }
+
+  /** The `cn` helper, which a registry item may replace. */
+  #utilsFiles(): string[] {
+    const { utils } = this.#components.resolved;
+    if (!utils) return [];
+    const base = withoutScriptExtension(join(this.#paths.appDir, utils));
+    return [`${base}.ts`, `${base}.tsx`];
+  }
+
+  #isComponent(file: string): boolean {
+    return (
+      dirname(file) === this.#paths.draft && isComponentFile(basename(file))
+    );
+  }
+
+  // Stories
+
+  async #addStories(added: readonly NewComponent[]): Promise<void> {
+    const registryStories = new Map<string, RegistryStory>();
+    const fallbacks = new Set<string>();
+    let round = [...added];
+    while (round.length > 0) {
+      const missing = new Set<string>();
+      await Promise.all(
+        round.map(async (component) => {
+          const { name } = component;
+          if (existsSync(storyFile(this.#paths, name))) {
+            this.#keepIncludedStory(name);
+            return;
+          }
+          const story = await this.#downloadStory(component);
+          if (story) registryStories.set(name, story);
+          else fallbacks.add(name);
+        }),
+      );
+      const available = this.#availableComponents();
+      for (const [name, story] of registryStories) {
+        const needs = missingStoryDeps(story.content, available);
+        if (needs.length === 0) continue;
+        if (this.#options.withStoryDeps) {
+          for (const need of needs) missing.add(need);
+          continue;
+        }
+        registryStories.delete(name);
+        fallbacks.add(name);
+        this.#result.diagnostics.push({
+          id: "add.missing-story-deps",
+          severity: "warning",
+          message: `The registry story of ${name} imports components that this project lacks: ${needs.join(", ")}. ${name} got the fallback story.`,
+          file: displayPath(this.#paths, storyFile(this.#paths, name)),
+          fix: `To use the registry story, delete ${name}.tsx and ${name}${STORY_SUFFIX}, then run "npx --no design-kit add ${name} --with-story-deps".`,
+        });
+      }
+      round =
+        missing.size === 0
+          ? []
+          : await this.#install(
+              [...missing]
+                .sort()
+                .map((name) => ({ spec: name, name, plain: true })),
+              true,
+            );
+    }
+
+    await this.#installStoryPackages([...registryStories.values()]);
+    for (const [name, story] of registryStories) {
+      this.#writeRegistryStory(name, story);
+    }
+    for (const name of fallbacks) this.#writeFallbackStory(name);
+  }
+
+  async #downloadStory({
+    name,
+    plain,
+  }: NewComponent): Promise<RegistryStory | null> {
+    if (!plain || !this.#components.isRadixBase) return null;
+    const download = await loadRegistryStory(name, this.#fetch);
+    if (download.status === "found") return download.story;
+    if (download.status === "failed") {
+      this.#result.diagnostics.push({
+        id: "add.story-download-failed",
+        severity: "warning",
+        message: `The registry story of ${name} did not download, so ${name} got the fallback story. ${download.reason}`,
+        file: displayPath(this.#paths, storyFile(this.#paths, name)),
+      });
+    }
+    return null;
+  }
+
+  async #installStoryPackages(
+    stories: readonly RegistryStory[],
+  ): Promise<void> {
+    const { appDir, packageFile } = this.#paths;
+    const manifest: unknown = existsSync(packageFile)
+      ? parseJsonc(readFileSync(packageFile, "utf8"))
+      : {};
+    const packages = [
+      ...new Set(
+        stories.flatMap((story) => missingStoryPackages(story, manifest)),
+      ),
+    ].sort();
+    if (packages.length === 0) return;
+
+    const [command, ...installArgs] = devInstallCommand(
+      this.#packageManager,
+      appDir,
+    );
+    const args = [...installArgs, ...packages];
+    this.#log(`Running ${command} ${args.join(" ")}`);
+    const output = await this.#run(command!, args, { cwd: appDir });
+    if (failed(output)) {
+      throw new CommandFailure(
+        3,
+        errorDiagnostic(
+          "add.install-failed",
+          `${command} did not install ${packages.join(", ")}, which the stories import.\n${describeOutput(output)}`,
+        ),
+      );
+    }
+  }
+
+  #writeRegistryStory(name: string, story: RegistryStory): void {
+    try {
+      this.#transaction.write(
+        storyFile(this.#paths, name),
+        transformRegistryStory(story.content, {
+          sourceUrl: story.sourceUrl,
+          resolveComponent: this.#componentSpecifier,
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof StoryMetaError)) throw error;
+      this.#replaceUnreadableStory(name, error);
+    }
+  }
+
+  /** A registry item may bring its own story. It still needs the status tag. */
+  #keepIncludedStory(name: string): void {
+    const file = storyFile(this.#paths, name);
+    try {
+      this.#transaction.write(
+        file,
+        transformRegistryStory(readFileSync(file, "utf8"), {
+          resolveComponent: this.#componentSpecifier,
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof StoryMetaError)) throw error;
+      this.#replaceUnreadableStory(name, error);
+    }
+  }
+
+  #replaceUnreadableStory(name: string, error: StoryMetaError): void {
+    this.#writeFallbackStory(name);
+    this.#result.diagnostics.push({
+      id: "add.story-unreadable",
+      severity: "warning",
+      message: `The downloaded story of ${name} cannot get the proposed tag, so ${name} got the fallback story. ${error.message}`,
+      file: displayPath(this.#paths, storyFile(this.#paths, name)),
+    });
+  }
+
+  #writeFallbackStory(name: string): void {
+    const file = join(this.#paths.draft, `${name}.tsx`);
+    this.#transaction.write(
+      storyFile(this.#paths, name),
+      renderFallbackStory(file, readFileSync(file, "utf8")),
+    );
+  }
+
+  readonly #componentSpecifier = (name: string): string =>
+    existsSync(join(this.#paths.ui, `${name}.tsx`))
+      ? this.#imports.specifier("ui", name, this.#paths.draft)
+      : `./${name}`;
+
+  #availableComponents(): string[] {
+    const { ui, draft } = this.#paths;
+    return [ui, draft].flatMap((folder) =>
+      existsSync(folder)
+        ? readdirSync(folder).filter(isComponentFile).map(componentName)
+        : [],
+    );
+  }
+
+  // Results
+
+  #recordHashes(): void {
+    if (this.#hashes.size === 0) return;
+    const upstreamComponents = { ...this.#config.upstreamComponents };
+    for (const [name, hash] of this.#hashes) {
+      upstreamComponents[name] = { hash, shadcnVersion: SHADCN_VERSION };
+    }
+    writeDesignKitConfig(this.#paths.appDir, {
+      ...this.#config,
+      upstreamComponents,
+    });
+  }
+
+  #checkSyntax(): void {
+    const { created, updated } = this.#transaction.changes();
+    const diagnostics = [...created, ...updated]
+      .filter((file) => /\.[cm]?tsx?$/.test(file))
+      .flatMap((file) => {
+        const [problem] = syntaxErrors(readFileSync(file, "utf8"), file);
+        return problem
+          ? [
+              {
+                ...errorDiagnostic(
+                  "add.syntax-error",
+                  `${basename(file)} has a syntax error on ${problem}`,
+                ),
+                file: displayPath(this.#paths, file),
+              },
+            ]
+          : [];
+      });
+    if (diagnostics.length > 0) throw new CommandFailure(3, ...diagnostics);
+  }
+
+  #report(): void {
+    const { theme, draft } = this.#paths;
+    const result = this.#result;
+    const changes = this.#transaction.changes();
+    const display = (file: string) => displayPath(this.#paths, file);
+    result.created = changes.created.map(display);
+    result.updated = changes.updated.map(display);
+    result.deleted = changes.deleted.map(display);
+
+    const tokens = new Set(
+      themeTokens(this.#transaction.original(theme)?.toString("utf8") ?? ""),
+    );
+    result.themeTokensAdded = themeTokens(
+      existsSync(theme) ? readFileSync(theme, "utf8") : "",
+    ).filter((token) => !tokens.has(token));
+
+    if (result.themeTokensAdded.length > 0) {
+      result.nextSteps.push(
+        `Review the tokens that shadcn added to ${display(theme)}.`,
+      );
+    }
+    const names = changes.created
+      .filter((file) => dirname(file) === draft && file.endsWith(STORY_SUFFIX))
+      .map((file) => basename(file, STORY_SUFFIX));
+    if (names.length > 0) {
+      result.nextSteps.push(
+        `Review the drafts in Storybook. After a person approves them, run "npx --no design-kit promote ${names.join(" ")}".`,
+      );
+    }
+  }
+}
+
+/** Custom properties that a stylesheet declares, in source order. */
+function themeTokens(css: string): string[] {
+  const tokens = new Set<string>();
+  postcss.parse(css).walkDecls(/^--/, ({ prop }) => {
+    tokens.add(prop);
+  });
+  return [...tokens];
+}
+
+function parseComponent(spec: string): RequestedComponent | null {
+  if (PLAIN_NAME.test(spec)) return { spec, name: spec, plain: true };
+  if (NAMESPACED_NAME.test(spec)) {
+    return { spec, name: basename(spec), plain: false };
+  }
+  if (/^https?:\/\/\S+$/.test(spec) && URL.canParse(spec)) {
+    return { spec, name: null, plain: false };
+  }
+  return null;
+}
+
+// Package managers
+
+/** Command that runs a package once without installing it. */
+function oneOffRunner(manager: PackageManager, appDir: string): string[] {
+  switch (manager) {
+    case "pnpm":
+      return ["pnpm", "dlx"];
+    case "yarn":
+      // Yarn 1 has no dlx command.
+      return isYarnClassic(appDir) ? ["npx", "--yes"] : ["yarn", "dlx"];
+    case "bun":
+      return ["bunx"];
+    case "npm":
+      return ["npx", "--yes"];
+  }
+}
+
+function devInstallCommand(manager: PackageManager, appDir: string): string[] {
+  switch (manager) {
+    case "pnpm":
+      // pnpm refuses to add a package to a workspace root without this flag.
+      return existsSync(join(appDir, "pnpm-workspace.yaml"))
+        ? ["pnpm", "add", "--save-dev", "--save-exact", "--workspace-root"]
+        : ["pnpm", "add", "--save-dev", "--save-exact"];
+    case "yarn":
+      return ["yarn", "add", "--dev", "--exact"];
+    case "bun":
+      return ["bun", "add", "--dev", "--exact"];
+    case "npm":
+      return ["npm", "install", "--save-dev", "--save-exact"];
+  }
+}
+
+function isYarnClassic(appDir: string): boolean {
+  return foldersUpToGitRoot(appDir).some((folder) => {
+    const lockfile = join(folder, "yarn.lock");
+    return (
+      existsSync(lockfile) &&
+      readFileSync(lockfile, "utf8").includes("# yarn lockfile v1")
+    );
+  });
+}
+
+function foldersUpToGitRoot(appDir: string): string[] {
+  const root = findGitRoot(appDir) ?? appDir;
+  const folders = [appDir];
+  while (folders.at(-1) !== root) folders.push(dirname(folders.at(-1)!));
+  return folders;
+}
+
+// Files
+
+function listFiles(folder: string): string[] {
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort();
+}
+
+function isComponentFile(name: string): boolean {
+  return name.endsWith(".tsx") && !/\.(stories|test|spec)\.tsx$/.test(name);
+}
+
+function componentName(file: string): string {
+  return basename(file, ".tsx");
+}
+
+function storyFile(paths: ResolvedProjectPaths, name: string): string {
+  return join(paths.draft, `${name}${STORY_SUFFIX}`);
+}
+
+// Shared with promote.ts
+
+export interface Project {
+  config: DesignKitConfig;
+  paths: ResolvedProjectPaths;
+  components: ComponentsConfig;
+}
+
+/** Reads design-kit.json and components.json, or explains what is wrong. */
+export function loadProject(
+  appDir: string,
+): Project | { diagnostic: Diagnostic } {
+  let config: DesignKitConfig;
+  try {
+    config = readDesignKitConfig(appDir);
+  } catch (error) {
+    if (!(error instanceof DesignKitConfigError)) throw error;
+    return {
+      diagnostic: {
+        ...errorDiagnostic("config.invalid", error.message),
+        file: "design-kit.json",
+      },
+    };
+  }
+  const components = readComponentsConfig(appDir);
+  if (!components.ok) {
+    return {
+      diagnostic: {
+        ...errorDiagnostic("components.invalid", components.message),
+        file: "components.json",
+      },
+    };
+  }
+  return {
+    config,
+    paths: resolveProjectPaths(appDir, config),
+    components: components.config,
+  };
+}
+
+export function createResult(command: CommandName): CommandResult {
+  return {
+    command,
+    ok: true,
+    exitCode: 0,
+    created: [],
+    updated: [],
+    moved: [],
+    deleted: [],
+    skipped: [],
+    themeTokensAdded: [],
+    diagnostics: [],
+    nextSteps: [],
+  };
+}
+
+export function errorDiagnostic(id: string, message: string): Diagnostic {
+  return { id, severity: "error", message };
+}
+
+/** Marks a result as failed. The project has no changes from the command. */
+export function refuse(
+  result: CommandResult,
+  exitCode: ExitCode,
+  ...diagnostics: Diagnostic[]
+): CommandResult {
+  return {
+    ...result,
+    ok: false,
+    exitCode,
+    created: [],
+    updated: [],
+    moved: [],
+    deleted: [],
+    themeTokensAdded: [],
+    diagnostics: [...result.diagnostics, ...diagnostics],
+    nextSteps: [],
+  };
+}
+
+/**
+ * Restores the files and turns the error into a result. `unexpected` describes
+ * an error that is not a `CommandFailure`.
+ */
+export function rollBack(
+  result: CommandResult,
+  transaction: FileTransaction,
+  paths: ResolvedProjectPaths,
+  error: unknown,
+  unexpected: { exitCode: ExitCode; id: string },
+): CommandResult {
+  const { updated, created } = transaction.changes();
+  const packagesChanged = [...updated, ...created].some((file) =>
+    INSTALL_FILE_NAMES.includes(basename(file)),
+  );
+  const failure =
+    error instanceof CommandFailure
+      ? error
+      : new CommandFailure(
+          unexpected.exitCode,
+          errorDiagnostic(unexpected.id, errorMessage(error)),
+        );
+  const diagnostics = [...failure.diagnostics];
+  try {
+    transaction.rollback();
+  } catch (problem) {
+    diagnostics.push(
+      errorDiagnostic(
+        `${result.command}.rollback-failed`,
+        errorMessage(problem),
+      ),
+    );
+  }
+  const refused = refuse(result, failure.exitCode, ...diagnostics);
+  if (packagesChanged) {
+    const manager = detectPackageManager(paths.appDir);
+    refused.nextSteps.push(
+      `Run "${manager} install". The restored package.json and lockfile do not list the packages that this command installed, and those packages are still in node_modules.`,
+    );
+  }
+  return refused;
+}
+
+export function failed(output: CommandOutput): boolean {
+  return (
+    output.error !== undefined || output.signal !== null || output.status !== 0
+  );
+}
+
+/** Last lines of a command's output, without terminal colors. */
+export function describeOutput(output: CommandOutput): string {
+  const text = stripVTControlCharacters(
+    [output.stdout, output.stderr].join("\n"),
+  )
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter(Boolean)
+    .slice(-MAX_OUTPUT_LINES)
+    .join("\n");
+  const status = output.error
+    ? `The command did not start. ${output.error.message}`
+    : output.signal
+      ? `The command stopped on ${output.signal}.`
+      : `The command exited with code ${output.status}.`;
+  return text ? `${status}\n${text}` : status;
+}
+
+/** Path relative to the app directory, with forward slashes. */
+export function displayPath(
+  paths: Pick<ResolvedProjectPaths, "appDir">,
+  file: string,
+): string {
+  return toPosixPath(relative(paths.appDir, file));
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -1,0 +1,609 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type PromoteDeps,
+  type PromoteOptions,
+  runPromote,
+} from "../../src/cli/promote";
+import type { CommandResult } from "../../src/core/cli-types";
+import { DEFAULT_PATHS } from "../../src/core/config";
+import type { CommandOutput, RunCommand } from "../../src/core/transaction";
+import { readMetaTags } from "../../src/vitest/story-meta";
+
+const DRAFT = DEFAULT_PATHS.draft;
+const UI = DEFAULT_PATHS.ui;
+const OK: CommandOutput = { status: 0, signal: null, stdout: "", stderr: "" };
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "design-kit-promote-"));
+  write("package.json", {
+    name: "app",
+    packageManager: "pnpm@12.21.0",
+    devDependencies: { "@storybook/addon-vitest": "11.0.7" },
+  });
+  configure();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function configure(ui = UI, alias = "~/components/ui"): void {
+  write("tsconfig.json", {
+    compilerOptions: { paths: { "~/*": ["./src/*"] } },
+  });
+  write("components.json", {
+    style: "radix-nova",
+    tailwind: { css: "src/app.css" },
+    aliases: { components: "~/components", ui: alias, hooks: "~/hooks" },
+  });
+  write("design-kit.json", {
+    schemaVersion: 1,
+    kitVersion: "0.1.0",
+    framework: "vite",
+    paths: { ...DEFAULT_PATHS, ui, theme: "src/app.css" },
+  });
+}
+
+function write(path: string, content: unknown): void {
+  const file = join(dir, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(
+    file,
+    typeof content === "string"
+      ? content
+      : `${JSON.stringify(content, null, 2)}\n`,
+  );
+}
+
+const read = (path: string) => readFileSync(join(dir, path), "utf8");
+const exists = (path: string) => existsSync(join(dir, path));
+
+function readTree(): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      return [path, entry.isDirectory() ? "" : readFileSync(path, "utf8")];
+    }),
+  );
+}
+
+const story = (name: string, tags = '"autodocs", "proposed"', rest = "") =>
+  `import preview from "#.storybook/preview";\nimport { X } from "./${name}";\n\nconst meta = preview.meta({\n  component: X,\n  tags: [${tags}], // status\n});\nexport default meta;\nexport const Default = meta.story();\n${rest}`;
+
+function draft(name: string, code = "export const X = () => null;\n"): void {
+  write(`${DRAFT}/${name}.tsx`, code);
+  write(`${DRAFT}/${name}.stories.tsx`, story(name));
+}
+
+function promote(
+  components: string | readonly string[],
+  options: Partial<PromoteOptions> = {},
+  deps: PromoteDeps = {},
+): Promise<CommandResult> {
+  return runPromote(
+    {
+      cwd: dir,
+      components: [components].flat(),
+      yes: true,
+      json: true,
+      dryRun: false,
+      withDeps: false,
+      skipChecks: false,
+      ...options,
+    },
+    { log: () => {}, runCommand: () => OK, ...deps },
+  );
+}
+
+const ids = (result: CommandResult) => result.diagnostics.map(({ id }) => id);
+
+/** Runs a command that must refuse, and checks that no file changed. */
+async function expectRefusal(
+  action: () => Promise<CommandResult>,
+  exitCode: number,
+  expectedIds: string[],
+): Promise<CommandResult> {
+  const before = readTree();
+  const result = await action();
+  expect(result).toMatchObject({
+    command: "promote",
+    ok: false,
+    exitCode,
+    moved: [],
+    updated: [],
+    created: [],
+  });
+  expect(ids(result)).toEqual(expectedIds);
+  expect(readTree()).toEqual(before);
+  return result;
+}
+
+describe("preconditions", () => {
+  it("exits 2 for a bad name or a bad config", async () => {
+    await expectRefusal(() => promote(["../button", "a.b"]), 2, [
+      "promote.invalid-name",
+      "promote.invalid-name",
+    ]);
+    rmSync(join(dir, "components.json"));
+    await expectRefusal(() => promote("button"), 2, ["components.invalid"]);
+    write("design-kit.json", "{}");
+    await expectRefusal(() => promote("button"), 2, ["config.invalid"]);
+  });
+
+  it("skips a component that is already approved", async () => {
+    write(`${UI}/button.tsx`, "");
+    const before = readTree();
+    expect(await promote("button")).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      moved: [],
+      skipped: [{ path: `${UI}/button.tsx`, reason: "already-approved" }],
+    });
+    expect(readTree()).toEqual(before);
+  });
+
+  it("exits 4 when a target file exists", async () => {
+    draft("button");
+    write(`${UI}/button.tsx`, "");
+    await expectRefusal(() => promote("button"), 4, ["promote.target-exists"]);
+    rmSync(join(dir, UI, "button.tsx"));
+    write(`${UI}/button.stories.tsx`, "");
+    const result = await expectRefusal(() => promote("button"), 4, [
+      "promote.target-exists",
+    ]);
+    expect(result.diagnostics[0]?.file).toBe(`${UI}/button.stories.tsx`);
+  });
+
+  it("promote.no-draft", async () => {
+    await expectRefusal(() => promote("button"), 1, ["promote.no-draft"]);
+  });
+
+  it("promote.no-story", async () => {
+    write(`${DRAFT}/button.tsx`, "export const X = 1;\n");
+    const result = await expectRefusal(() => promote("button"), 1, [
+      "promote.no-story",
+    ]);
+    expect(result.diagnostics[0]?.fix).toContain(
+      "npx --no design-kit add button",
+    );
+  });
+
+  it.each([
+    ['"autodocs"', "It has none"],
+    ['"agreed"', 'It has "agreed"'],
+    ['"open"', 'It has "open"'],
+    ['"proposed", "agreed"', 'It has "proposed", "agreed"'],
+    ["...getTags()", "cannot be read"],
+  ])("promote.not-proposed for the tags %s", async (tags, message) => {
+    draft("button");
+    write(`${DRAFT}/button.stories.tsx`, story("button", tags));
+    const result = await expectRefusal(() => promote("button"), 1, [
+      "promote.not-proposed",
+    ]);
+    expect(result.diagnostics[0]?.message).toContain(message);
+  });
+
+  it("promote.open-question", async () => {
+    draft("button");
+    write(
+      `${DRAFT}/button.stories.tsx`,
+      story(
+        "button",
+        undefined,
+        'export const OnMobile = meta.story({ tags: ["!proposed", "open"] });\n',
+      ),
+    );
+    const result = await expectRefusal(() => promote("button"), 1, [
+      "promote.open-question",
+    ]);
+    expect(result.diagnostics[0]?.message).toContain("OnMobile");
+  });
+
+  it.each([
+    'import { X as Y } from "./button";',
+    'import { X as Y } from "~/components/ui-draft/button";',
+    'export * from "./button";',
+    'const load = () => import("./button");',
+    'import type { Props } from "./button";',
+  ])("promote.draft-dependency for %s", async (line) => {
+    draft("button");
+    draft("dialog", `${line}\nexport const X = 1;\n`);
+    const result = await expectRefusal(() => promote("dialog"), 1, [
+      "promote.draft-dependency",
+    ]);
+    expect(result.diagnostics[0]).toMatchObject({
+      file: `${DRAFT}/dialog.tsx`,
+      fix: expect.stringContaining("--with-deps"),
+    });
+  });
+
+  it("finds draft imports in a sibling file", async () => {
+    draft("button");
+    draft("dialog");
+    write(`${DRAFT}/dialog.test.tsx`, 'import "./button";\n');
+    await expectRefusal(() => promote("dialog"), 1, [
+      "promote.draft-dependency",
+    ]);
+  });
+
+  it("refuses a shared draft file even with --with-deps", async () => {
+    write(`${DRAFT}/shared.ts`, "export const a = 1;\n");
+    draft("dialog", 'import { a } from "./shared";\nexport const X = a;\n');
+    const result = await expectRefusal(
+      () => promote("dialog", { withDeps: true }),
+      1,
+      ["promote.draft-dependency"],
+    );
+    expect(result.diagnostics[0]?.fix).toContain("not a component");
+  });
+
+  it("promote.tests-unavailable", async () => {
+    draft("button");
+    write("package.json", { name: "app" });
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    await expectRefusal(() => promote("button", {}, { runCommand }), 1, [
+      "promote.tests-unavailable",
+    ]);
+    expect(runCommand).not.toHaveBeenCalled();
+    write(
+      ".storybook/main.ts",
+      'export default { addons: ["@storybook/addon-vitest"] };\n',
+    );
+    expect((await promote("button")).exitCode).toBe(0);
+  });
+
+  it("reports every problem at once", async () => {
+    write(`${DRAFT}/button.tsx`, 'import "./card";\n');
+    draft("card");
+    await expectRefusal(() => promote(["button", "missing"]), 1, [
+      "promote.no-story",
+      "promote.no-draft",
+      "promote.draft-dependency",
+    ]);
+  });
+});
+
+describe("--with-deps", () => {
+  it("promotes imported drafts, and the drafts that those import", async () => {
+    draft("label");
+    draft("button", 'import "./label";\nexport const X = 1;\n');
+    draft("dialog", 'import "./button";\nexport const X = 1;\n');
+    draft("card");
+    const result = await promote("dialog", { withDeps: true });
+    expect(result.exitCode).toBe(0);
+    expect(result.moved.map(({ to }) => to)).toEqual(
+      ["dialog", "button", "label"].flatMap((name) => [
+        `${UI}/${name}.stories.tsx`,
+        `${UI}/${name}.tsx`,
+      ]),
+    );
+    expect(read(`${UI}/dialog.tsx`)).toContain('import "./button";');
+    expect(exists(`${DRAFT}/card.tsx`)).toBe(true);
+  });
+
+  it("checks the drafts that it adds", async () => {
+    write(`${DRAFT}/button.tsx`, "export const X = 1;\n");
+    draft("dialog", 'import "./button";\nexport const X = 1;\n');
+    await expectRefusal(() => promote("dialog", { withDeps: true }), 1, [
+      "promote.no-story",
+    ]);
+  });
+
+  it("accepts drafts that import each other", async () => {
+    draft("a", 'import "./b";\nexport const X = 1;\n');
+    draft("b", 'import "./a";\nexport const X = 1;\n');
+    expect((await promote(["a", "b"])).exitCode).toBe(0);
+    expect(read(`${UI}/a.tsx`)).toContain('"./b"');
+  });
+});
+
+describe("moving", () => {
+  it("moves every sibling file and sets the agreed tag", async () => {
+    draft("button");
+    write(`${DRAFT}/button.css`, ".a {}\n");
+    write(`${DRAFT}/button.test.tsx`, 'import { X } from "./button";\n');
+    draft("button-group");
+    const before = read(`${DRAFT}/button.stories.tsx`);
+    const result = await promote("button");
+    expect(result).toMatchObject({ ok: true, exitCode: 0, diagnostics: [] });
+    expect(result.moved).toEqual(
+      ["css", "stories.tsx", "test.tsx", "tsx"].map((extension) => ({
+        from: `${DRAFT}/button.${extension}`,
+        to: `${UI}/button.${extension}`,
+      })),
+    );
+    expect(result.updated).toEqual([]);
+    expect(readdirSync(join(dir, DRAFT)).sort()).toEqual([
+      "button-group.stories.tsx",
+      "button-group.tsx",
+    ]);
+    const after = read(`${UI}/button.stories.tsx`);
+    expect(after).toBe(before.replace('"proposed"', '"agreed"'));
+    expect([...readMetaTags(after, "x.tsx")]).toEqual(["autodocs", "agreed"]);
+  });
+
+  it("rewrites imports in drafts, stories, tests, MDX, and pages", async () => {
+    draft("button");
+    write(`${DRAFT}/button.css`, ".a {}\n");
+    draft(
+      "dialog",
+      `import { X as A } from "./button";
+import type { Props } from "~/components/ui-draft/button";
+import { X as B } from "./button.js";
+import styles from "./button.css?inline";
+export { X as C } from "./button";
+const load = () => import("./button");
+const computed = (name: string) => import(\`./\${name}\`);
+import { cn } from "cn";
+// "./button" in a comment stays
+export const X = [A, B, styles, load, computed, cn];
+`,
+    );
+    write(
+      "src/components/hero.stories.tsx",
+      'import { X } from "./ui-draft/button";\nimport { Y } from "~/components/ui-draft/dialog";\n',
+    );
+    write(
+      "src/components/hero.test.tsx",
+      'vi.mock("~/components/ui-draft/button");\nexport * from "~/components/ui-draft/button";\n',
+    );
+    write(
+      "src/design/guide.mdx",
+      'import { X } from "../components/ui-draft/button";\nimport * as Stories from "~/components/ui-draft/button.stories";\n\n<Meta of={Stories} />\n\nUse a button.\n',
+    );
+    write(
+      "src/routes/index.tsx",
+      'import { X } from "~/components/ui-draft/button";\n',
+    );
+    write(
+      "node_modules/x/index.js",
+      'import "../../src/components/ui-draft/button";\n',
+    );
+
+    const result = await promote("button");
+    expect(result.updated).toEqual([
+      "src/components/hero.stories.tsx",
+      "src/components/hero.test.tsx",
+      `${DRAFT}/dialog.tsx`,
+      "src/design/guide.mdx",
+      "src/routes/index.tsx",
+    ]);
+    expect(read(`${DRAFT}/dialog.tsx`))
+      .toBe(`import { X as A } from "../ui/button";
+import type { Props } from "~/components/ui/button";
+import { X as B } from "../ui/button.js";
+import styles from "../ui/button.css?inline";
+export { X as C } from "../ui/button";
+const load = () => import("../ui/button");
+const computed = (name: string) => import(\`./\${name}\`);
+import { cn } from "cn";
+// "./button" in a comment stays
+export const X = [A, B, styles, load, computed, cn];
+`);
+    expect(read("src/components/hero.stories.tsx")).toBe(
+      'import { X } from "./ui/button";\nimport { Y } from "~/components/ui-draft/dialog";\n',
+    );
+    expect(read("src/components/hero.test.tsx")).toBe(
+      'vi.mock("~/components/ui/button");\nexport * from "~/components/ui/button";\n',
+    );
+    expect(read("src/design/guide.mdx")).toBe(
+      'import { X } from "../components/ui/button";\nimport * as Stories from "~/components/ui/button.stories";\n\n<Meta of={Stories} />\n\nUse a button.\n',
+    );
+    expect(read("src/routes/index.tsx")).toBe(
+      'import { X } from "~/components/ui/button";\n',
+    );
+    expect(read("node_modules/x/index.js")).toContain("ui-draft");
+  });
+
+  it("updates relative imports when the folder depth changes", async () => {
+    configure("src/ui", "~/ui");
+    write(`src/ui/label.tsx`, "export const X = 1;\n");
+    draft("card");
+    draft(
+      "dialog",
+      'import { a } from "../../lib/a";\nimport { X as L } from "../../ui/label";\nimport { X as C } from "./card";\nimport { X as D } from "~/components/ui-draft/card";\nexport const X = [a, L, C, D];\n',
+    );
+    write(
+      `${DRAFT}/dialog.css`,
+      '@reference "../../app.css";\n@import "tailwindcss";\n.a { background: url("../../a.png"); }\n',
+    );
+    await promote(["dialog", "card"]);
+    expect(read("src/ui/dialog.tsx")).toBe(
+      'import { a } from "../lib/a";\nimport { X as L } from "./label";\nimport { X as C } from "./card";\nimport { X as D } from "~/ui/card";\nexport const X = [a, L, C, D];\n',
+    );
+    expect(read("src/ui/dialog.css")).toBe(
+      '@reference "../app.css";\n@import "tailwindcss";\n.a { background: url("../a.png"); }\n',
+    );
+  });
+
+  it("never creates ui/index.ts", async () => {
+    draft("button");
+    await promote("button");
+    expect(exists(`${UI}/index.ts`)).toBe(false);
+  });
+
+  it.each([
+    [
+      'export * from "./alert";\nexport * from "./dialog";\n',
+      'export * from "./alert";\nexport * from "./button";\nexport * from "./card";\nexport * from "./dialog";\n',
+    ],
+    ["", 'export * from "./button";\nexport * from "./card";\n'],
+    [
+      '// Approved components\nexport * from "./alert"',
+      '// Approved components\nexport * from "./alert"\nexport * from "./button";\nexport * from "./card";\n',
+    ],
+    [
+      'export * from "./button";\r\nexport * from "./dialog";\r\n',
+      'export * from "./button";\r\nexport * from "./card";\r\nexport * from "./dialog";\r\n',
+    ],
+    [
+      'export * from "../ui-draft/button";\nexport { X } from "./card";\n',
+      'export * from "./button";\nexport { X } from "./card";\n',
+    ],
+  ])("adds sorted exports to ui/index.ts: %j", async (before, after) => {
+    write(`${UI}/index.ts`, before);
+    draft("button");
+    draft("card");
+    const result = await promote(["card", "button"]);
+    expect(read(`${UI}/index.ts`)).toBe(after);
+    expect(result.updated).toEqual([`${UI}/index.ts`]);
+  });
+
+  it("plans without writing or running a command", async () => {
+    draft("button");
+    draft("dialog", 'import "./button";\nexport const X = 1;\n');
+    write(`${UI}/index.ts`, "");
+    const before = readTree();
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote("button", { dryRun: true }, { runCommand });
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      moved: [
+        {
+          from: `${DRAFT}/button.stories.tsx`,
+          to: `${UI}/button.stories.tsx`,
+        },
+        { from: `${DRAFT}/button.tsx`, to: `${UI}/button.tsx` },
+      ],
+      updated: [`${DRAFT}/dialog.tsx`, `${UI}/index.ts`],
+      diagnostics: [],
+    });
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(readTree()).toEqual(before);
+  });
+});
+
+describe("checks", () => {
+  it.each([
+    ["npm@11.0.0", "npx --no"],
+    ["pnpm@12.21.0", "pnpm --config.verify-deps-before-run=false exec"],
+    ["yarn@4.18.0", "yarn exec"],
+    ["bun@1.3.0", "bunx --no-install"],
+  ])(
+    "runs ESLint and the story tests with %s",
+    async (packageManager, runner) => {
+      write("package.json", {
+        packageManager,
+        devDependencies: { "@storybook/addon-vitest": "11.0.7" },
+      });
+      draft("button");
+      write(`${DRAFT}/button.css`, "");
+      const runCommand = vi.fn<RunCommand>(() => {
+        expect(exists(`${UI}/button.tsx`)).toBe(true);
+        return OK;
+      });
+      await promote("button", {}, { runCommand });
+      expect(
+        runCommand.mock.calls.map(([command, args]) =>
+          [command, ...args].join(" "),
+        ),
+      ).toEqual([
+        `${runner} eslint ${UI}/button.stories.tsx ${UI}/button.tsx`,
+        `${runner} storybook tools test run ${UI}/button.stories.tsx`,
+      ]);
+      expect(runCommand.mock.calls[0]?.[2]).toEqual({ cwd: dir });
+    },
+  );
+
+  it.each([
+    ["eslint", { ...OK, status: 1, stdout: "no-raw-colors" }],
+    ["storybook", { ...OK, status: 1, stderr: "1 story failed" }],
+    ["storybook", { ...OK, status: null, error: new Error("ENOENT") }],
+    ["eslint", { ...OK, status: null, signal: "SIGTERM" as const }],
+  ])("restores every file when %s fails with %j", async (tool, output) => {
+    draft("button");
+    draft("dialog", 'import "./button";\nexport const X = 1;\n');
+    write("src/routes/index.tsx", 'import "~/components/ui-draft/button";\n');
+    write(`${UI}/index.ts`, "");
+    const result = await expectRefusal(
+      () =>
+        promote(
+          "button",
+          {},
+          {
+            runCommand: (_command, args) => (args.includes(tool) ? output : OK),
+          },
+        ),
+      1,
+      ["promote.checks-failed"],
+    );
+    expect(result.diagnostics[0]?.message).toContain(
+      output.stdout || output.stderr || (output.error?.message ?? "SIGTERM"),
+    );
+  });
+
+  it("skips the checks and warns with --skip-checks", async () => {
+    write("package.json", { name: "app" });
+    draft("button");
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote(
+      "button",
+      { skipChecks: true },
+      { runCommand },
+    );
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        id: "promote.checks-skipped",
+        severity: "warning",
+      }),
+    ]);
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(exists(`${UI}/button.tsx`)).toBe(true);
+  });
+
+  it("restores every file when any write fails", async () => {
+    draft("button");
+    draft("dialog", 'import "./button";\nexport const X = 1;\n');
+    write(`src/routes/index.tsx`, 'import "~/components/ui-draft/button";\n');
+    const before = readTree();
+    for (let failAt = 1; ; failAt += 1) {
+      let steps = 0;
+      const result = await promote(
+        "button",
+        {},
+        {
+          transaction: {
+            beforeChange: () => {
+              steps += 1;
+              if (steps === failAt) throw new Error("disk full");
+            },
+          },
+        },
+      );
+      if (result.ok) {
+        // Two writes, two deletions, and two updated files.
+        expect(failAt).toBe(7);
+        break;
+      }
+      expect(result).toMatchObject({ exitCode: 1, moved: [], updated: [] });
+      expect(ids(result)).toEqual(["promote.failed"]);
+      expect(readTree()).toEqual(before);
+    }
+  });
+
+  it("writes nothing to stdout", async () => {
+    draft("button");
+    const stdout = vi.spyOn(process.stdout, "write");
+    const log = vi.spyOn(console, "log");
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    await promote("button", {}, { log: undefined });
+    expect(stdout).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledTimes(2);
+  });
+});
