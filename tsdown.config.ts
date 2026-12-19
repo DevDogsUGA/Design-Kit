@@ -42,10 +42,15 @@ export default defineConfig([
   {
     // Storybook loads this entry in the browser. Building it apart from the
     // Node entries keeps their shared chunks out of it, and the browser
-    // platform makes `onlyImport` reject `node:` modules.
+    // platform makes `onlyImport` reject `node:` modules. Splitting blocks and
+    // config into separate chunks keeps a `tagBadgeConfig`-only import tiny.
     ...shared,
     name: "storybook",
     platform: "browser",
-    entry: { storybook: "src/storybook/index.ts" },
+    entry: {
+      storybook: "src/storybook/index.ts",
+      "storybook-blocks": "src/storybook/blocks.tsx",
+      "storybook-config": "src/storybook/config.ts",
+    },
   },
 ]);

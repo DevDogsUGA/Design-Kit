@@ -1,0 +1,79 @@
+import type { InlineConfig, Plugin, PluginOption } from "vite";
+
+export interface FilterPluginsOptions {
+  /** More plugin names to remove. A string must match the whole name. */
+  remove?: (string | RegExp)[];
+  /**
+   * Module aliases applied only in Storybook and story tests (for example, cloudflare:* or next/* stubs).
+   * A key is a module name, and a value is a package import or an absolute path.
+   * A key whose value is a file matches only that exact module name.
+   */
+  alias?: Record<string, string>;
+}
+
+/**
+ * vinext needs the Cloudflare plugin, and its RSC plugin needs vinext. Storybook
+ * builds only when all three are gone.
+ */
+const SERVER_PLUGIN = /^((vite-plugin-)?cloudflare|vinext|rsc|vite-rsc)(:|-|$)/;
+
+/**
+ * Flattens a Vite plugin list and removes the Cloudflare, vinext, and RSC
+ * plugins. It removes nothing from a plain Vite project.
+ */
+export async function filterCloudflarePlugins(
+  plugins: PluginOption[] | undefined,
+  options: FilterPluginsOptions = {},
+): Promise<Plugin[]> {
+  const remove = [SERVER_PLUGIN, ...(options.remove ?? [])];
+  const flat = await flattenPlugins(plugins);
+  return flat.filter(
+    ({ name }) =>
+      !remove.some((rule) =>
+        // `search` ignores `lastIndex`, so a pattern with the g flag works.
+        typeof rule === "string" ? rule === name : name.search(rule) !== -1,
+      ),
+  );
+}
+
+/**
+ * Returns a `viteFinal` function that filters the plugins, applies
+ * `options.alias`, and keeps every other key.
+ */
+export function createStorybookViteConfig(
+  options: FilterPluginsOptions = {},
+): (config: InlineConfig) => Promise<InlineConfig> {
+  return async (config) => {
+    const plugins = await filterCloudflarePlugins(config.plugins, options);
+    if (options.alias) plugins.push(aliasPlugin(options.alias));
+    return { ...config, plugins };
+  };
+}
+
+async function flattenPlugins(option: PluginOption): Promise<Plugin[]> {
+  const value = await option;
+  if (!value) return [];
+  if (!Array.isArray(value)) return [value];
+  return (await Promise.all(value.map(flattenPlugins))).flat();
+}
+
+/** Vite merges these aliases in front of the ones in `resolve.alias`. */
+function aliasPlugin(alias: Record<string, string>): Plugin {
+  return {
+    name: "design-kit:storybook-alias",
+    config: () => ({
+      resolve: { alias: Object.entries(alias).map(toViteAlias) },
+    }),
+  };
+}
+
+/**
+ * A string key in Vite also matches longer paths, so `next` would redirect
+ * `next/link` into `next.ts/link`. `createStorybookTestProject` in src/vitest
+ * applies the same rule, so one map works in Storybook and in story tests.
+ */
+function toViteAlias([find, replacement]: [string, string]) {
+  if (!/\.[cm]?[jt]sx?$/.test(replacement)) return { find, replacement };
+  const literal = find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return { find: new RegExp(`^${literal}$`), replacement };
+}

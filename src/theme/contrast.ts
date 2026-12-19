@@ -1,4 +1,26 @@
-import type { ContrastPair, ContrastReport, DisallowedPair } from "./types";
+import {
+  blend,
+  clampRgb,
+  converter,
+  formatHex,
+  modeHsl,
+  modeLrgb,
+  modeOklch,
+  modeRgb,
+  parse,
+  type Rgb,
+  useMode,
+  wcagContrast,
+} from "culori/fn";
+import { hasToken, isNamedColor, parseTheme, resolveToken } from "./parse";
+import type {
+  ContrastPair,
+  ContrastReport,
+  DisallowedPair,
+  ParsedTheme,
+} from "./types";
+
+const DEFAULT_MINIMUM = 4.5;
 
 /** The part of `ContrastOptions` that needs no file system. */
 export interface ThemeContrastInput {
@@ -14,11 +36,157 @@ export interface ThemeContrastInput {
  * false. A missing token, an unsupported color, or a translucent background
  * without a backdrop throws.
  */
-export function measureContrast(_input: ThemeContrastInput): ContrastReport {
-  throw new Error("measureContrast is not implemented yet.");
+export function measureContrast(input: ThemeContrastInput): ContrastReport {
+  const { report, problems } = inspectContrast(input);
+  if (problems.length > 0) {
+    throw new Error(
+      `The theme has contrast pairs that cannot be measured:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`,
+    );
+  }
+  return report;
+}
+
+/**
+ * Does the work of `measureContrast`, but lists the pairs that cannot be
+ * measured instead of throwing. `assertContrast` adds them to its own failures.
+ */
+export function inspectContrast(input: ThemeContrastInput): {
+  report: ContrastReport;
+  problems: string[];
+} {
+  const theme = parseTheme(input.css, input.scopes);
+  const scopes = Object.keys(theme.scopes);
+  const report: ContrastReport = { rows: [], disallowed: [] };
+  const problems: string[] = [];
+  const attempt = (label: string, measure: () => void) => {
+    try {
+      measure();
+    } catch (error) {
+      problems.push(`${label}: ${(error as Error).message}`);
+    }
+  };
+
+  for (const pair of input.pairs) {
+    for (const scope of pair.scopes ?? []) {
+      if (!scopes.includes(scope)) {
+        problems.push(
+          `"${pair.use}": The theme has no scope "${scope}". Its scopes are: ${scopes.join(", ")}.`,
+        );
+      }
+    }
+  }
+
+  for (const scope of scopes) {
+    for (const pair of input.pairs) {
+      if (pair.scopes && !pair.scopes.includes(scope)) continue;
+      attempt(`"${pair.use}"`, () => {
+        const minimum = pair.minimum ?? DEFAULT_MINIMUM;
+        const measured = measurePair(theme, scope, pair);
+        const pass = measured.ratio >= minimum;
+        report.rows.push({ scope, pair, ...measured, minimum, pass });
+      });
+    }
+    for (const pair of input.disallowed ?? []) {
+      // A disallowed pair cannot list scopes, so a token that only another
+      // scope declares is not an error here.
+      const names = [pair.foreground, pair.background];
+      const isElsewhere = names.some(
+        (name) =>
+          !hasToken(theme, scope, name) &&
+          scopes.some((other) => hasToken(theme, other, name)),
+      );
+      if (isElsewhere) continue;
+      attempt(`Disallowed pair "${names.join('" on "')}"`, () => {
+        const { ratio } = measurePair(theme, scope, pair);
+        report.disallowed.push({ scope, pair, ratio });
+      });
+    }
+  }
+  return { report, problems };
 }
 
 /** Rounds a ratio down to two decimals, so 4.499 prints as "4.49". */
-export function formatRatio(_ratio: number): string {
-  throw new Error("formatRatio is not implemented yet.");
+export function formatRatio(ratio: number): string {
+  // Cutting the decimal text avoids `ratio * 100`, which turns 4.35 into
+  // 434.99999999999994.
+  const [whole, fraction = ""] = String(ratio).split(".");
+  return `${whole}.${fraction.slice(0, 2).padEnd(2, "0")}`;
+}
+
+function measurePair(
+  theme: ParsedTheme,
+  scope: string,
+  pair: ContrastPair | DisallowedPair,
+): { foreground: string; background: string; ratio: number } {
+  const foreground = readColor(theme, scope, pair.foreground);
+  let background = readColor(theme, scope, pair.background);
+  const backdropName = "backdrop" in pair ? pair.backdrop : undefined;
+  const backdrop =
+    backdropName === undefined
+      ? undefined
+      : readColor(theme, scope, backdropName);
+
+  if (isTranslucent(background)) {
+    if (!backdrop) {
+      throw new Error(
+        `Background "${pair.background}" has alpha in scope "${scope}". ${
+          "reason" in pair
+            ? "A disallowed pair needs an opaque background."
+            : 'Set "backdrop" to the opaque color behind it.'
+        }`,
+      );
+    }
+    if (isTranslucent(backdrop)) {
+      throw new Error(
+        `Backdrop "${backdropName}" has alpha in scope "${scope}". A backdrop must be opaque.`,
+      );
+    }
+    background = blend([backdrop, background]);
+  }
+  // wcagContrast ignores alpha, so the text must be opaque before it runs.
+  const text = blend([background, foreground]);
+  return {
+    foreground: formatHex(text),
+    background: formatHex(background),
+    // Measured before the colors are rounded to hex, which could lift a pair
+    // just below its minimum above it.
+    ratio: wcagContrast(text, background),
+  };
+}
+
+function isTranslucent(color: Rgb): boolean {
+  return (color.alpha ?? 1) < 1;
+}
+
+function readColor(theme: ParsedTheme, scope: string, name: string): Rgb {
+  const value = resolveToken(theme, scope, name);
+  const color = parseColor(value);
+  if (!color) {
+    throw new Error(
+      `"${name}" is "${value}" in scope "${scope}", which Design-Kit cannot measure. Use a hex, rgb(), hsl(), or oklch() color.`,
+    );
+  }
+  return color;
+}
+
+/** Returns the color in sRGB, with channels outside the gamut clamped. */
+function parseColor(value: string): Rgb | undefined {
+  registerModes();
+  const text = value.replace(/\s+/g, " ").trim().toLowerCase();
+  // culori also accepts hex digits without "#", which is not a CSS color.
+  if (!/^#|\(/.test(text) && !isNamedColor(text)) return undefined;
+  const color = parse(text);
+  return color && clampRgb(converter("rgb")(color));
+}
+
+let hasModes = false;
+
+/**
+ * `culori/fn` knows no color format until it is registered. This runs on first
+ * use, not at module load, so a bundler can drop culori when nothing calls it.
+ */
+function registerModes(): void {
+  if (hasModes) return;
+  for (const mode of [modeRgb, modeLrgb, modeHsl, modeOklch]) useMode(mode);
+  hasModes = true;
 }

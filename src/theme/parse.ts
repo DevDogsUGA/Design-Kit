@@ -1,4 +1,6 @@
-import type { ParsedTheme } from "./types";
+import { colorsNamed } from "culori/fn";
+import postcss, { type Container } from "postcss";
+import type { ParsedTheme, ScaleName, ThemeScaleToken } from "./types";
 
 /**
  * Reads the custom properties of a theme from CSS text. Several sources behave
@@ -6,13 +8,53 @@ import type { ParsedTheme } from "./types";
  *
  * `scopes` maps a scope name to selectors, lowest precedence first. The default
  * is `base` with `:root`, plus `dark` with `:root` and `.dark` when the CSS has
- * a `.dark` rule.
+ * a `.dark` rule. A selector such as `@utility surface-brand` names a utility.
+ * Throws when no rule has a listed selector, except for `:root`, because a
+ * theme may declare everything in `@theme`.
  */
 export function parseTheme(
-  _css: string | readonly string[],
-  _scopes?: Record<string, string[]>,
+  css: string | readonly string[],
+  scopes?: Record<string, string[]>,
 ): ParsedTheme {
-  throw new Error("parseTheme is not implemented yet.");
+  const blocks: Block[] = [];
+  for (const source of typeof css === "string" ? [css] : css) {
+    collectBlocks(postcss.parse(source), blocks);
+  }
+
+  const themeTokens = new Map<string, string>();
+  for (const block of blocks) {
+    if (block.isTheme) applyDeclarations(themeTokens, block);
+  }
+
+  const hasSelector = (selector: string) =>
+    blocks.some((block) => block.selectors.includes(selector));
+  const selectorsByScope = scopes ?? {
+    base: [":root"],
+    ...(hasSelector(".dark") ? { dark: [":root", ".dark"] } : {}),
+  };
+
+  const parsedScopes: [string, Record<string, string>][] = [];
+  for (const [scope, selectors] of Object.entries(selectorsByScope)) {
+    const tokens = new Map(themeTokens);
+    for (const selector of selectors.map(normalizeSpace)) {
+      if (selector !== ":root" && !hasSelector(selector)) {
+        throw new Error(
+          `Scope "${scope}" lists the selector "${selector}", but no rule outside @media, @supports, and @container has it.`,
+        );
+      }
+      for (const block of blocks) {
+        if (block.selectors.includes(selector)) {
+          applyDeclarations(tokens, block);
+        }
+      }
+    }
+    parsedScopes.push([scope, Object.fromEntries(tokens)]);
+  }
+
+  return {
+    scopes: Object.fromEntries(parsedScopes),
+    scales: readScales(themeTokens),
+  };
 }
 
 /**
@@ -22,9 +64,231 @@ export function parseTheme(
  * when its references form a cycle.
  */
 export function resolveToken(
-  _theme: ParsedTheme,
-  _scope: string,
-  _tokenOrColor: string,
+  theme: ParsedTheme,
+  scope: string,
+  tokenOrColor: string,
 ): string {
-  throw new Error("resolveToken is not implemented yet.");
+  const tokens = tokensOf(theme, scope);
+  const property = findProperty(tokens, tokenOrColor);
+  if (property === undefined && !isColorText(tokenOrColor)) {
+    const name = tokenOrColor.trim().replace(/^--/, "");
+    throw new Error(
+      `Token "${tokenOrColor}" does not exist in scope "${scope}". The theme declares neither --${name} nor --color-${name}.`,
+    );
+  }
+  try {
+    return property === undefined
+      ? substitute(tokens, tokenOrColor.trim(), [])
+      : follow(tokens, property, []);
+  } catch (error) {
+    if (!(error instanceof ReferenceProblem)) throw error;
+    throw new Error(
+      `Token "${tokenOrColor}" cannot be resolved in scope "${scope}". ${error.message}`,
+      { cause: error },
+    );
+  }
+}
+
+/** Reports whether `resolveToken` would find the name, or it is a CSS color. */
+export function hasToken(
+  theme: ParsedTheme,
+  scope: string,
+  tokenOrColor: string,
+): boolean {
+  return (
+    isColorText(tokenOrColor) ||
+    findProperty(tokensOf(theme, scope), tokenOrColor) !== undefined
+  );
+}
+
+export function isNamedColor(text: string): boolean {
+  const name = text.trim().toLowerCase();
+  return name === "transparent" || Object.hasOwn(colorsNamed, name);
+}
+
+/** The custom properties that one rule or `@theme` block declares directly. */
+interface Block {
+  isTheme: boolean;
+  selectors: string[];
+  declarations: { name: string; value: string }[];
+}
+
+/**
+ * Visits the top level and `@layer`. Every other nested block, such as
+ * `@media` or a nested rule, applies only under a condition, so it is skipped.
+ */
+function collectBlocks(container: Container, blocks: Block[]): void {
+  for (const node of container.nodes ?? []) {
+    if (node.type === "rule") {
+      blocks.push(
+        readBlock(node, { selectors: node.selectors.map(normalizeSpace) }),
+      );
+    } else if (node.type === "atrule" && node.nodes) {
+      if (node.name === "layer") {
+        collectBlocks(node, blocks);
+      } else if (node.name === "theme") {
+        blocks.push(readBlock(node, { isTheme: true }));
+      } else if (node.name === "utility") {
+        const selector = normalizeSpace(`@utility ${node.params}`);
+        blocks.push(readBlock(node, { selectors: [selector] }));
+      }
+    }
+  }
+}
+
+function readBlock(
+  container: Container,
+  { isTheme = false, selectors = [] as string[] },
+): Block {
+  const declarations: Block["declarations"] = [];
+  for (const node of container.nodes ?? []) {
+    if (node.type !== "decl" || !node.prop.startsWith("--")) continue;
+    declarations.push({
+      name: node.prop.slice(2),
+      value: node.value.replace(/\/\*[^]*?\*\//g, " ").trim(),
+    });
+  }
+  return { isTheme, selectors, declarations };
+}
+
+/**
+ * `initial` removes a custom property. In `@theme`, `--color-*: initial`
+ * removes the whole namespace and `--*: initial` removes everything.
+ */
+function applyDeclarations(tokens: Map<string, string>, block: Block): void {
+  for (const { name, value } of block.declarations) {
+    if (value.toLowerCase() !== "initial") {
+      tokens.set(name, value);
+    } else if (block.isTheme && name.endsWith("*")) {
+      const prefix = name.slice(0, -1);
+      for (const key of [...tokens.keys()]) {
+        if (key.startsWith(prefix)) tokens.delete(key);
+      }
+    } else {
+      tokens.delete(name);
+    }
+  }
+}
+
+const SCALES: readonly ScaleName[] = [
+  "text",
+  "spacing",
+  "radius",
+  "font-weight",
+  "breakpoint",
+];
+
+/** Tailwind namespaces that start with `--text-` but hold no font sizes. */
+const OTHER_TEXT_NAMESPACES =
+  /^text-(color|decoration-color|decoration-thickness|indent|shadow|underline-offset)(-|$)/;
+
+function readScales(themeTokens: Map<string, string>): ThemeScaleToken[] {
+  const scales = new Map<string, ThemeScaleToken>();
+  const companions: { token: string; suffix: string; value: string }[] = [];
+  for (const [token, value] of themeTokens) {
+    const scale = SCALES.find(
+      (name) => token === name || token.startsWith(`${name}-`),
+    );
+    if (!scale || OTHER_TEXT_NAMESPACES.test(token)) continue;
+    const split = token.indexOf("--");
+    if (split === -1) {
+      const name = token.slice(scale.length + 1);
+      scales.set(token, { scale, name, token, value, companions: {} });
+    } else {
+      companions.push({
+        token: token.slice(0, split),
+        suffix: token.slice(split + 2),
+        value,
+      });
+    }
+  }
+  for (const { token, suffix, value } of companions) {
+    const owner = scales.get(token);
+    if (owner) owner.companions[suffix] = value;
+  }
+  return [...scales.values()];
+}
+
+type Tokens = Record<string, string>;
+
+/** A `var()` reference that has no value. Callers add the token and scope. */
+class ReferenceProblem extends Error {}
+
+/** CSS uses the fallback of a `var()` when the property has no valid value. */
+class MissingReference extends ReferenceProblem {}
+
+function tokensOf(theme: ParsedTheme, scope: string): Tokens {
+  if (!Object.hasOwn(theme.scopes, scope)) {
+    throw new Error(
+      `The theme has no scope "${scope}". Its scopes are: ${Object.keys(theme.scopes).join(", ")}.`,
+    );
+  }
+  return theme.scopes[scope]!;
+}
+
+function findProperty(tokens: Tokens, text: string): string | undefined {
+  const name = text.trim().replace(/^--/, "");
+  return [name, `color-${name}`].find((key) => Object.hasOwn(tokens, key));
+}
+
+function isColorText(text: string): boolean {
+  return /^\s*#|\(/.test(text) || isNamedColor(text);
+}
+
+/** `trail` lists the properties that are being resolved, outermost first. */
+function follow(tokens: Tokens, property: string, trail: string[]): string {
+  const path = [...trail, property];
+  if (trail.includes(property)) {
+    const cycle = path.slice(trail.indexOf(property));
+    throw new ReferenceProblem(
+      `Its var() references form a cycle: ${cycle.map((name) => `--${name}`).join(", ")}.`,
+    );
+  }
+  if (!Object.hasOwn(tokens, property)) {
+    throw new MissingReference(
+      trail.length > 0
+        ? `--${trail.at(-1)} refers to --${property}, which does not exist.`
+        : `It refers to --${property}, which does not exist.`,
+    );
+  }
+  return substitute(tokens, tokens[property]!, path);
+}
+
+/** Replaces every `var()` in `value`, including ones inside other functions. */
+function substitute(tokens: Tokens, value: string, trail: string[]): string {
+  const start = /(?<![\w-])var\(/i.exec(value);
+  if (!start) return value;
+
+  const open = start.index + start[0].length;
+  let depth = 1;
+  let comma = -1;
+  let close = open;
+  for (; close < value.length; close++) {
+    const character = value[close];
+    if (character === "(") depth++;
+    else if (character === ")" && --depth === 0) break;
+    else if (character === "," && depth === 1 && comma === -1) comma = close;
+  }
+  const name = value.slice(open, comma === -1 ? close : comma).trim();
+  if (depth > 0 || !name.startsWith("--")) {
+    throw new ReferenceProblem(`"${value}" has an invalid var() reference.`);
+  }
+
+  let replacement: string;
+  try {
+    replacement = follow(tokens, name.slice(2), trail);
+  } catch (error) {
+    if (!(error instanceof MissingReference) || comma === -1) throw error;
+    const fallback = value.slice(comma + 1, close).trim();
+    replacement = substitute(tokens, fallback, trail);
+  }
+  return (
+    value.slice(0, start.index) +
+    replacement +
+    substitute(tokens, value.slice(close + 1), trail)
+  );
+}
+
+function normalizeSpace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
