@@ -394,6 +394,18 @@ describe("isFallbackStory", () => {
     ],
     ["another title", (story) => story.replace("ui/StatCard", "ui/Stat card")],
     [
+      "a space in the title",
+      (story) => story.replace("ui/StatCard", "ui/Stat Card"),
+    ],
+    [
+      "a semicolon in the title",
+      (story) => story.replace("ui/StatCard", "ui/StatCard;"),
+    ],
+    [
+      "a title in single quotes with a space",
+      (story) => story.replace('"ui/StatCard"', "'ui/Stat Card'"),
+    ],
+    [
       "meta arguments",
       (story) => story.replace("  tags:", '  args: { label: "A" },\n  tags:'),
     ],
@@ -442,6 +454,33 @@ const local = 1;
         "contrast.ts",
       ),
     ).toEqual({ names: ["a", "b", "renamed", "d", "e"], stars: ["./f"] });
+  });
+
+  it("lists the names that a destructured export binds", () => {
+    expect(
+      moduleExports(
+        `export const { a, b: renamed, c: { d }, e = 1, ...rest } = source;
+export const [f, , [g], ...others] = list;
+const { h } = source;
+export { h };
+`,
+        "contrast.ts",
+      ).names,
+    ).toEqual(["a", "renamed", "d", "e", "rest", "f", "g", "others", "h"]);
+  });
+
+  it("leaves out types that a type-only import brings in", () => {
+    expect(
+      moduleExports(
+        `import type { A } from "./types";
+import type B from "./types";
+import type * as C from "./types";
+import { type D, value, type E as F } from "./types";
+export { A, B, C, D, F, value };
+`,
+        "contrast.ts",
+      ).names,
+    ).toEqual(["value"]);
   });
 });
 

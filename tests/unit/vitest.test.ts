@@ -237,6 +237,55 @@ describe("contrast", () => {
     });
   });
 
+  describe("custom property case", () => {
+    const check = (foreground: string, disallowed: string) =>
+      assertContrast({
+        css: ":root { --Ink: #222; --ink: #000; --page: #fff; }",
+        pairs: [{ foreground, background: "page", use: "Body" }],
+        disallowed: [
+          { foreground: disallowed, background: "page", reason: "Too dark" },
+        ],
+      });
+
+    it.each([
+      ["var(--Ink)", "var(--ink)"],
+      ["var(--ink)", "var(--Ink)"],
+      ["--Ink", "--ink"],
+      ["Ink", "ink"],
+      ["var(--Gone, var(--Ink))", "var(--Gone, var(--ink))"],
+    ])("keeps %s apart from %s", (foreground, disallowed) => {
+      expect(() => check(foreground, disallowed)).not.toThrow();
+    });
+
+    it.each([
+      ["var(--Ink)", "var(--Ink)"],
+      ["VAR( --Ink )", "var( --Ink )"],
+      ["#ABCDEF", "#abcdef"],
+      ["Black", "BLACK"],
+    ])("treats %s and %s as one name", (foreground, disallowed) => {
+      expect(() => check(foreground, disallowed)).toThrow(
+        `${foreground} on page is also a disallowed pair. Reason: Too dark`,
+      );
+    });
+
+    it("keeps missing names apart", () => {
+      expect(() => check("Gone", "gone")).toThrow(/has 2 failures:/);
+      expect(() => check("Gone", "Gone")).toThrow(/has 3 failures:/);
+    });
+
+    it("keeps --color-ink: var(--Ink) apart from --ink", () => {
+      expect(() =>
+        assertContrast({
+          css: ":root { --Ink: #222; --ink: #000; --page: #fff; --color-ink: var(--Ink); }",
+          pairs: [{ foreground: "color-ink", background: "page", use: "Body" }],
+          disallowed: [
+            { foreground: "ink", background: "page", reason: "Too dark" },
+          ],
+        }),
+      ).not.toThrow();
+    });
+  });
+
   describe("disallowed scopes", () => {
     const css = `
       :root { --kind: #ffffff; --selected: #454454; }

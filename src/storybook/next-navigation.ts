@@ -5,7 +5,8 @@
  *
  * Import nothing here. The preview page loads this file on its own. Each hook
  * returns the same object on every render, as Next.js does, so a component can
- * list the result as an effect dependency.
+ * list the result as an effect dependency. Every story shares those objects, so
+ * they are frozen.
  */
 
 /** Search params that throw on every method that would change them. */
@@ -34,17 +35,20 @@ export interface AppRouterInstance {
 }
 
 const noop = () => {};
-const router: AppRouterInstance = {
+const router: AppRouterInstance = /* @__PURE__ */ Object.freeze({
   push: noop,
   replace: noop,
   refresh: noop,
   back: noop,
   forward: noop,
   prefetch: noop,
-};
-const searchParams = /* @__PURE__ */ new ReadonlyURLSearchParams();
-const params = {};
-const segments: string[] = [];
+});
+const searchParams = /* @__PURE__ */ Object.freeze(
+  /* @__PURE__ */ new ReadonlyURLSearchParams(),
+);
+const params = /* @__PURE__ */ Object.freeze({});
+// Next.js types the result as a mutable array, so the stub does too.
+const segments = /* @__PURE__ */ Object.freeze<string[]>([]) as string[];
 
 export function usePathname(): string {
   return "/";

@@ -334,6 +334,10 @@ export default createStorybookMain({
         'export * from "./pairs";\nexport const contrastPairs = [];\n',
         ["disallowedPairs"],
       ],
+      [
+        "export const { contrastPairs: pairs, disallowedPairs } = all;\n",
+        ["contrastPairs"],
+      ],
     ])("names what %j lacks", async (text, missing) => {
       writeProject();
       write(file, text);
@@ -359,6 +363,8 @@ export default createStorybookMain({
     it.each([
       "export const contrastPairs = [], disallowedPairs = [];\n",
       "const a = [];\nexport { a as contrastPairs, a as disallowedPairs };\n",
+      'import { all } from "./pairs";\nexport const { contrastPairs, disallowedPairs } = all;\n',
+      "export const { a: contrastPairs, b: [disallowedPairs] = [] } = all;\n",
       'export { contrastPairs, disallowedPairs } from "./pairs";\n',
       'export * from "./pairs";\n',
       'export * from "~/design/pairs";\n',
@@ -382,6 +388,54 @@ export default createStorybookMain({
         'import { pairs } from "./contrast";\n',
       );
       expect(find(await init())).toEqual([]);
+    });
+
+    it.each([
+      'import type { contrastPairs } from "./pairs";\nexport { contrastPairs };\n',
+      'import { type contrastPairs } from "./pairs";\nexport { contrastPairs };\n',
+    ])("rejects the type in %j", async (text) => {
+      writeProject();
+      write(file, `${text}export const disallowedPairs = [];\n`);
+      expect(find(await init())[0]!.message).toContain(
+        "does not export contrastPairs.",
+      );
+    });
+
+    it.each<[string, string, string[]]>([
+      [
+        "an alias with the required name",
+        'import { pairs as contrastPairs } from "./contrast";\n',
+        [],
+      ],
+      [
+        "a local variable with the required name",
+        'import { pairs } from "./contrast";\nconst contrastPairs = pairs;\n',
+        [],
+      ],
+      [
+        "the same name from another module",
+        'import { pairs } from "./contrast";\nimport { contrastPairs } from "./other";\n',
+        [],
+      ],
+      [
+        "a required name with an alias",
+        'import { contrastPairs as pairs } from "~/design/contrast.ts";\n',
+        ["contrastPairs"],
+      ],
+      [
+        "a namespace",
+        'import * as contrast from "./contrast";\nconst pairs = contrast.contrastPairs;\n',
+        ["contrastPairs"],
+      ],
+    ])("reads %s in the test file", async (_, test, missing) => {
+      writeProject();
+      write(file, "export const pairs = [];\n");
+      write("src/design/design-kit.test.ts", test);
+      const found = find(await init());
+      expect(found).toHaveLength(missing.length);
+      for (const name of missing) {
+        expect(found[0]!.message).toContain(`does not export ${name}.`);
+      }
     });
 
     it("does not check the file that init creates", async () => {
@@ -835,6 +889,88 @@ export default defineConfig([
     expect(readPackage().scripts.test).toContain("--project unit");
   });
 
+  describe("a project named unit", () => {
+    const storybook = 'createStorybookTestProject({ rootDir: "." })';
+
+    it.each([
+      `export default { plugins: [{ name: "unit" }], test: { projects: [${storybook}] } };\n`,
+      `export default { test: { projects: [{ plugins: [{ name: "unit" }], test: { name: "node" } }, ${storybook}] } };\n`,
+      `export default { test: { projects: [/* { test: { name: "unit" } }, */ ${storybook}] } };\n`,
+      `export default { test: { name: "unit", projects: [${storybook}] } };\n`,
+      `export default { test: { projects: [{ name: "unit" }, ${storybook}] } };\n`,
+      `export default defineConfig(() => ({ plugins: [{ name: "unit" }], test: { projects: [${storybook}] } }));\n`,
+      `export default mergeConfig({ test: { projects: [${storybook}] } }, { plugins: [{ name: "unit" }] });\n`,
+      `const unused = { test: { projects: [{ test: { name: "unit" } }, ${storybook}] } };\nexport default mergeConfig(a, b);\n`,
+      `export default defineConfig(({ mode }) => mode === "ci" ? { test: { projects: [{ test: { name: "unit" } }, ${storybook}] } } : { test: { projects: [${storybook}] } });\n`,
+      `export default defineConfig(() => { if (ci) return {}; return { test: { projects: [{ test: { name: "unit" } }, ${storybook}] } }; });\n`,
+      `let name = "unit";\nif (ci) name = "node";\nexport default { test: { projects: [{ test: { name } }, ${storybook}] } };\n`,
+      `const name = "unit";\nexport default defineConfig(({ name }) => ({ test: { projects: [{ test: { name } }, ${storybook}] } }));\n`,
+      `export default mergeConfig({ test: { projects: [{ test: { name: "unit", ...shared } }, ${storybook}] } }, {});\n`,
+    ])("is not in %j", async (config) => {
+      for (const file of ["vitest.config.ts", "vite.config.ts"]) {
+        writeProject();
+        rmSync(join(app, "vitest.config.ts"), { force: true });
+        write(file, config);
+        const result = await init();
+        expect(read(file)).toBe(config);
+        expect(readPackage().scripts.test).toBe("vitest run");
+        expect(result.diagnostics).toContainEqual(
+          expect.objectContaining({ id: "init.manual-step", file }),
+        );
+        expect(result.nextSteps).toContainEqual(
+          expect.stringContaining('to "vitest run --project unit"'),
+        );
+      }
+    });
+
+    it.each([
+      `export default { "test": { "projects": [{ "test": { "name": "unit" } }, ${storybook}] } };\n`,
+      `export default { ["test"]: { projects: [{ test: { name: \`unit\` } }, ${storybook}] } };\n`,
+      `export default defineConfig({ test: { projects: [{ test: { name: { label: "unit", color: "green" } } }, ${storybook}] } });\n`,
+      `export default defineConfig(() => ({ test: { projects: [{ test: { name: "unit" } }, ${storybook}] } }));\n`,
+      `export default defineConfig(async () => { const projects = [{ test: { name: "unit" } }, ${storybook}]; return { test: { projects } }; });\n`,
+      `export default mergeConfig(base, defineConfig({ test: { projects: [defineProject({ test: { name: "unit" } }), ${storybook}] } }));\n`,
+      `const unit = { test: { name: "unit" } };\nconst shared = [unit];\nconst config = { test: { projects: [...shared, ${storybook}] } } satisfies UserConfig;\nexport default config;\n`,
+      `module.exports = { ...base, test: { projects: [{ test: { name: "unit" } }, ${storybook}] } };\n`,
+      `import { createStorybookTestProject as stories } from "@devdogsuga/design-kit/vitest";\nexport default defineConfig(() => ({ test: { projects: [{ test: { name: "unit" } }, stories({ rootDir: "." })] } }));\n`,
+    ])("is in %j", async (config) => {
+      for (const file of ["vitest.config.ts", "vite.config.ts"]) {
+        writeProject();
+        rmSync(join(app, "vitest.config.ts"), { force: true });
+        write(file, config);
+        const result = await init();
+        expect(read(file)).toBe(config);
+        expect(exists("vitest.config.ts")).toBe(file === "vitest.config.ts");
+        expect(readPackage().scripts.test).toBe("vitest run --project unit");
+        expect(result.diagnostics).not.toContainEqual(
+          expect.objectContaining({ id: "init.manual-step", file }),
+        );
+      }
+    });
+
+    it("adds the Storybook project when only a comment names it", async () => {
+      writeProject();
+      write(
+        "vitest.config.ts",
+        'export default {\n  test: {\n    projects: [\n      // createStorybookTestProject()\n      { test: { "name": "unit" } },\n    ],\n  },\n};\n',
+      );
+      await init();
+      expect(read("vitest.config.ts")).toContain(
+        "createStorybookTestProject({\n",
+      );
+      expect(readPackage().scripts.test).toBe("vitest run --project unit");
+    });
+
+    it("does not add a second Storybook project beside a conditional one", async () => {
+      writeProject();
+      const config = `export default { test: { projects: [{ test: { name: "unit" } }, ...(ci ? [] : [${storybook}])] } };\n`;
+      write("vitest.config.ts", config);
+      await init();
+      expect(read("vitest.config.ts")).toBe(config);
+      expect(readPackage().scripts.test).toBe("vitest run --project unit");
+    });
+  });
+
   it.each([
     [
       "vitest.config.ts",
@@ -879,6 +1015,13 @@ export default defineConfig([
       "export default defineConfig(() => ({ plugins: [], test: { globals: true } }));\n",
       "const test = { globals: true };\nexport default { test };\n",
       "export default mergeConfig(base, defineConfig({ 'test': shared }));\n",
+      "export default { get test() { return { globals: true }; } };\n",
+      'export default { get ["test"]() { return { globals: true }; } };\n',
+      'export default { ["test"]: { globals: true } };\n',
+      'export default { "test": { globals: true } };\n',
+      'export default defineConfig(() => ({ ["test"]: { globals: true } }));\n',
+      "export default defineConfig(() => ({ get test() { return {}; } }));\n",
+      'const key = "test";\nexport default { [key]: { globals: true } };\n',
     ])("asks for the projects and the script in %j", async (config) => {
       writeInline(config);
       const result = await init();
@@ -906,6 +1049,7 @@ export default defineConfig([
       "export default { plugins: [] }; // test: {}\n",
       "export default { build: { rolldownOptions: { output: { codeSplitting: { groups: [{ test: /react/ }] } } } } };\n",
       "export default defineConfig(() => ({ groups: [{ test: /react/ }] }));\n",
+      'export default defineConfig(() => ({ groups: [{ ["test"]: /react/ }] }));\n',
     ])("creates vitest.config.ts for %j", async (config) => {
       writeInline(config);
       const result = await init();
@@ -973,8 +1117,18 @@ export default defineConfig([
       '["error", { patterns: [{ group: ["cn"] }] }]',
       '["error", { patterns: [{ regex: "^cn$" }] }]',
       '["error", ...restricted]',
+      '["error", { patterns: [{ regex: "^cn(/|$)" }] }]',
+      '["error", { patterns: [{ regex: "^(cn|clsx)$", message: "No." }] }]',
+      '["error", { "patterns": [{ "regex": pattern }] }]',
+      '["error", { patterns: ["cn"] }]',
+      "rule",
+      "[...rule]",
+      '[ci ? "error" : "off", "cn"]',
     ])("warns about the rule %s", async (value) => {
-      writeRule(value, 'const restricted = [{ name: "cn" }];\n');
+      writeRule(
+        value,
+        'const restricted = [{ name: "cn" }];\nconst pattern = "^cn(/|$)";\nconst rule = ["error", "cn"];\n',
+      );
       const { diagnostics, exitCode } = await init();
       expect(exitCode).toBe(0);
       expect(diagnostics).toContainEqual(notice);
@@ -987,8 +1141,20 @@ export default defineConfig([
       '["error", { name: "lodash", message: "cn" }]',
       '["error", { name: "~/lib/utils", importNames: ["cn"] }]',
       '["error", "cn-extra"] /* "cn" */',
+      '"off"',
+      '[0, "cn"]',
+      "rule",
+      "[...rule]",
+      '[level, "cn"]',
+      '[("off" as const), "cn"]',
+      '["off", { patterns: [{ regex: "^cn(/|$)" }] }]',
+      '["error", { patterns: [{ regex: "^cn/" }] }]',
+      '["error", { patterns: [{ regex: "^(?!cn$)" }] }]',
+      '["error", { patterns: [{ regex: "^CN$", caseSensitive: true }] }]',
+      '["error", { patterns: [{ regex: "(" }] }]',
+      '["error", { patterns: [{ group: ["lodash"], message: "^cn(/|$)" }] }]',
     ])("accepts the rule %s", async (value) => {
-      writeRule(value);
+      writeRule(value, 'const rule = ["off", "cn"];\nconst level = "off";\n');
       expect((await init()).diagnostics).not.toContainEqual(notice);
     });
   });

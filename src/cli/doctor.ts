@@ -420,7 +420,39 @@ function importsCn(source: string): boolean {
  * Utilities that take a spacing name. The cn:build script leaves out the ones
  * that no source file uses, and then `cn` merges no classes of that utility.
  */
-const SPACING_UTILITIES = ["p", "px", "py", "gap", "m", "mt", "w", "h"];
+const SPACING_UTILITIES = [
+  ...["p", "px", "py", "pt", "pr", "pb", "pl", "ps", "pe", "pbs", "pbe"],
+  ...["m", "mx", "my", "mt", "mr", "mb", "ml", "ms", "me", "mbs", "mbe"],
+  ...["gap", "gap-x", "gap-y", "space-x", "space-y"],
+  ...["w", "h", "size", "min-w", "min-h", "max-w", "max-h"],
+  ...["inline", "block"],
+  ...["inset", "inset-x", "inset-y", "inset-s", "inset-e", "start", "end"],
+  ...["top", "right", "bottom", "left"],
+  ...["translate", "translate-x", "translate-y", "translate-z"],
+  ...["scroll-m", "scroll-mx", "scroll-my", "scroll-mt", "scroll-mr"],
+  ...["scroll-mb", "scroll-ml", "scroll-ms", "scroll-me"],
+  ...["scroll-p", "scroll-px", "scroll-py", "scroll-pt", "scroll-pr"],
+  ...["scroll-pb", "scroll-pl", "scroll-ps", "scroll-pe"],
+  ...["basis", "indent"],
+  ...["border-spacing", "border-spacing-x", "border-spacing-y"],
+];
+
+/** Classes that look like a spacing utility with a name, but set no spacing. */
+const OTHER_CLASSES = new Set([
+  "inset-ring",
+  "space-x-reverse",
+  "space-y-reverse",
+]);
+
+/** Two classes of one utility for each name. The second is `rival`. */
+interface ClassPairs {
+  utilities: readonly string[];
+  names: readonly string[];
+  rival: string;
+}
+
+const classPair = (utility: string, name: string, rival: string) =>
+  `${utility}-${name} ${utility}-${rival}`;
 
 async function checkCnTheme(
   appDir: string,
@@ -497,14 +529,14 @@ async function checkCnTheme(
 
   // Evaluate every distinct alias target across Vite and Vitest configs.
   const buildTables = `${detectPackageManager(appDir)} run cn:build`;
-  const spacingClasses = (utility: string, name: string) =>
-    `${utility}-${name.replaceAll("\\", "")} ${utility}-4`;
-  const classes = [
-    ...text.map((name) => `text-${name} text-white`),
-    // "2" is a stock name, so its result shows whether the tables know the utility.
-    ...(spacing.length > 0 ? ["2", ...spacing] : []).flatMap((name) =>
-      SPACING_UTILITIES.map((utility) => spacingClasses(utility, name)),
-    ),
+  const pairs: ClassPairs[] = [
+    { utilities: ["text"], names: text, rival: "white" },
+    {
+      utilities: SPACING_UTILITIES,
+      // "2" is a stock name, so its result shows whether the tables know the utility.
+      names: spacing.length > 0 ? ["2", ...spacing] : [],
+      rival: "4",
+    },
   ];
   const seenModules = new Set<string>();
   for (const { alias } of aliases) {
@@ -522,12 +554,7 @@ async function checkCnTheme(
       );
       continue;
     }
-    const evaluated = await evaluateCn(
-      appDir,
-      module,
-      imports.aliases,
-      classes,
-    );
+    const evaluated = await evaluateCn(appDir, module, imports.aliases, pairs);
     if ("error" in evaluated) {
       report(
         `The local cn module does not run. ${evaluated.error}`,
@@ -536,25 +563,24 @@ async function checkCnTheme(
       );
       continue;
     }
-    const merged = new Map(
-      classes.map((input, index) => [
-        input,
-        evaluated.outputs[index]!.trim().split(/\s+/),
-      ]),
-    );
+    const merge = (input: string) =>
+      evaluated.outputs[input]!.trim().split(/\s+/);
     const dropped = text.filter((name) => {
-      const kept = merged.get(`text-${name} text-white`)!;
+      const kept = merge(classPair("text", name, "white"));
       return !kept.includes(`text-${name}`) || !kept.includes("text-white");
     });
     const overrides = (utility: string, name: string) =>
-      merged.get(spacingClasses(utility, name))!.join(" ") === `${utility}-4`;
+      merge(classPair(utility, name, "4")).join(" ") === `${utility}-4`;
     const known =
       spacing.length > 0
         ? SPACING_UTILITIES.filter((utility) => overrides(utility, "2"))
         : [];
     const unmerged = spacing.flatMap((name) => {
-      const utility = known.find((entry) => !overrides(entry, name));
-      return utility ? [{ name, classes: spacingClasses(utility, name) }] : [];
+      const utility = known.find(
+        (entry) =>
+          !OTHER_CLASSES.has(`${entry}-${name}`) && !overrides(entry, name),
+      );
+      return utility ? [{ name, classes: classPair(utility, name, "4") }] : [];
     });
     if (dropped.length + unmerged.length > 0) {
       const problems = [
@@ -618,16 +644,17 @@ function scanCnImports(
 const EVALUATE_TIMEOUT_MS = 60_000;
 
 /**
- * Calls `cn` from a local module once for each class list. The module runs in a
- * child process, because its code may print to stdout, which holds only the
- * JSON result under `--json`.
+ * Calls `cn` from a local module once for each pair of classes, and returns each
+ * result under its input. The module runs in a child process, because its code
+ * may print to stdout, which holds only the JSON result under `--json`. The
+ * child builds the pairs, because Windows limits the length of a command.
  */
 async function evaluateCn(
   appDir: string,
   module: string,
   aliases: Record<string, string>,
-  classes: readonly string[],
-): Promise<{ outputs: string[] } | { error: string }> {
+  pairs: readonly ClassPairs[],
+): Promise<{ outputs: Record<string, string> } | { error: string }> {
   let vite: string;
   try {
     vite = createRequire(join(appDir, "package.json")).resolve("vite");
@@ -641,7 +668,7 @@ async function evaluateCn(
     appDir,
     module,
     aliases: Object.entries(aliases),
-    classes,
+    pairs,
     marker,
   };
   const output = await runCommand(
@@ -663,7 +690,7 @@ async function evaluateCn(
     };
   }
   return JSON.parse(answer.slice(marker.length)) as
-    { outputs: string[] } | { error: string };
+    { outputs: Record<string, string> } | { error: string };
 }
 
 // configFile is false because Vite would otherwise run the plugins of the app,
@@ -689,7 +716,17 @@ try {
     throw new Error("It does not export a function named cn.");
   }
   cn("text-white");
-  answer = { outputs: request.classes.map((classes) => String(cn(classes))) };
+  const outputs = {};
+  for (const { utilities, names, rival } of request.pairs) {
+    for (const name of names) {
+      for (const utility of utilities) {
+        // The same text as classPair().
+        const input = utility + "-" + name + " " + utility + "-" + rival;
+        outputs[input] = String(cn(input));
+      }
+    }
+  }
+  answer = { outputs };
 } catch (error) {
   answer = { error: String(error?.message ?? error) };
 }
@@ -1219,7 +1256,12 @@ export interface ThemeInfo {
   customNames: { text: string[]; spacing: string[] };
 }
 
-const STOCK_SIZE = /^(xs|sm|base|lg|xl|[2-9]xl)$/;
+const STOCK_TEXT = /^(xs|sm|base|lg|xl|[2-9]xl)$/;
+/**
+ * Tailwind computes `p-18` from `--spacing`, so the default `cn` tables accept
+ * every number and "px". The scale has no names such as "lg".
+ */
+const STOCK_SPACING = /^(px|\d+(\.\d+)?)$/;
 
 /** Returns an empty theme for a missing file. Throws when the CSS is invalid. */
 export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
@@ -1228,18 +1270,18 @@ export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
     return { hasDarkMode: false, customNames: { text: [], spacing: [] } };
   }
   const { scopes, scales } = parseTheme(css);
-  const customNames = (scale: "text" | "spacing") =>
+  const customNames = (scale: "text" | "spacing", stock: RegExp) =>
     scales
-      .filter(
-        (token) =>
-          token.scale === scale &&
-          token.name !== "" &&
-          !STOCK_SIZE.test(token.name),
-      )
-      .map(({ name }) => name);
+      .filter((token) => token.scale === scale && token.name !== "")
+      // CSS writes the dot of `--spacing-1\.5` with a backslash.
+      .map(({ name }) => name.replaceAll("\\", ""))
+      .filter((name) => !stock.test(name));
   return {
     hasDarkMode: "dark" in scopes,
-    customNames: { text: customNames("text"), spacing: customNames("spacing") },
+    customNames: {
+      text: customNames("text", STOCK_TEXT),
+      spacing: customNames("spacing", STOCK_SPACING),
+    },
   };
 }
 

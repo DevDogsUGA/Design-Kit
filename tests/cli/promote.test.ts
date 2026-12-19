@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type * as JsoncParser from "jsonc-parser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type PromoteDeps,
@@ -21,6 +22,17 @@ import { renderFallbackStory } from "../../src/core/stories";
 import type { CommandOutput, RunCommand } from "../../src/core/transaction";
 import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 import { readMetaTags } from "../../src/vitest/story-meta";
+
+/** When set, every edit of a JSON file returns this text. */
+const fault = vi.hoisted(() => ({ editedJson: null as string | null }));
+vi.mock("jsonc-parser", async (importOriginal) => {
+  const actual = await importOriginal<typeof JsoncParser>();
+  return {
+    ...actual,
+    applyEdits: (...args: Parameters<typeof actual.applyEdits>) =>
+      fault.editedJson ?? actual.applyEdits(...args),
+  };
+});
 
 const DRAFT = DEFAULT_PATHS.draft;
 const UI = DEFAULT_PATHS.ui;
@@ -41,6 +53,7 @@ beforeEach(() => {
   configure();
 });
 afterEach(() => {
+  fault.editedJson = null;
   vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -812,6 +825,72 @@ describe("storyCoverage.exclude", () => {
       `["${a}", "./${b}", "${entry("card", DRAFT)}"]`,
       `["${a}"]`,
     ],
+    [
+      "an entry with a block comment before its comma",
+      "button",
+      `["${a}" /* note */, "${c}"]`,
+      `["${c}"]`,
+    ],
+    [
+      "an entry whose comma is on the next line",
+      "button",
+      `["${a}"\n, "${c}"]`,
+      `[\n"${c}"]`,
+    ],
+    [
+      "the last entry below a line comment",
+      "button",
+      `["${c}", // tabs\n "${a}"]`,
+      `["${c}" // tabs\n]`,
+    ],
+    [
+      "an entry with a line comment before its comma",
+      "button",
+      `["${a}" // note\n, "${c}"]`,
+      `[\n"${c}"]`,
+    ],
+    [
+      "an entry with a line comment after its comma",
+      "button",
+      `["${a}", // note\n "${c}"]`,
+      `[\n "${c}"]`,
+    ],
+    [
+      "the last entry with a block comment",
+      "button",
+      `["${c}", "${a}" /* note */]`,
+      `["${c}"]`,
+    ],
+    [
+      "an entry before the comment of the next entry",
+      "button",
+      `["${a}", /* tabs */ "${c}"]`,
+      `[/* tabs */ "${c}"]`,
+    ],
+    [
+      "an entry, and keeps a comment on the line before its comma",
+      "button",
+      `["${a}"\n// tabs\n, "${c}"]`,
+      `[\n// tabs\n"${c}"]`,
+    ],
+    [
+      "the last entry after a line comment and a comma",
+      "button",
+      `["${c}" // tabs\n, "${a}"]`,
+      `["${c}" // tabs\n]`,
+    ],
+    [
+      "the middle of a list with leading commas",
+      "button",
+      `[\n  "${c}"\n  , "${a}"\n  , "${b}"\n]`,
+      `[\n  "${c}"\n  , "${b}"\n]`,
+    ],
+    [
+      "the end of a list with leading commas",
+      "button",
+      `[\n  "${c}"\n  , "${a}"\n]`,
+      `[\n  "${c}"\n]`,
+    ],
   ])("removes %s", async (_, name, list, expected) => {
     for (const eol of ["\n", "\r\n"]) {
       draft(name);
@@ -824,6 +903,49 @@ describe("storyCoverage.exclude", () => {
       expect(() => readDesignKitConfig(dir)).not.toThrow();
       rmSync(join(dir, UI), { recursive: true });
     }
+  });
+
+  it("removes a key that has a comment before its comma", async () => {
+    draft("button");
+    const before = writeCoverage(`{ "exclude": ["${a}"] } /* baseline */`);
+    expect((await promote("button")).exitCode).toBe(0);
+    expect(read("design-kit.json")).toBe(
+      before.replace(/ {2}"storyCoverage".*\n/, ""),
+    );
+  });
+
+  it("keeps the line break of a comment before the last key", async () => {
+    draft("button");
+    const base = read("design-kit.json").trimEnd().slice(0, -2);
+    write(
+      "design-kit.json",
+      `${base}, // Folders.\n  "storyCoverage": { "exclude": ["${a}"] }}\n`,
+    );
+    expect((await promote("button")).exitCode).toBe(0);
+    expect(read("design-kit.json")).toBe(`${base} // Folders.\n}\n`);
+    expect(readDesignKitConfig(dir).storyCoverage).toBeUndefined();
+  });
+
+  it.each([
+    ["does not parse", '{ "schemaVersion": 1, ', "CloseBraceExpected"],
+    ["breaks the schema", '{ "schemaVersion": 1 }', "paths is missing."],
+  ])("changes nothing when the new config %s", async (_, text, reason) => {
+    draft("button");
+    writeCoverage(`{ "exclude": ["${a}", "${c}"] }`);
+    fault.editedJson = text;
+    const run = vi.fn<RunCommand>(() => OK);
+    for (const dryRun of [false, true]) {
+      const result = await expectRefusal(
+        () => promote("button", { dryRun }, { runCommand: run }),
+        1,
+        ["promote.failed"],
+      );
+      expect(result.diagnostics[0]).toMatchObject({
+        file: "design-kit.json",
+        message: expect.stringContaining(reason),
+      });
+    }
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("leaves the file alone when no entry is promoted", async () => {

@@ -7,7 +7,10 @@ import {
   type Edit,
   findNodeAtLocation,
   type Node as JsonNode,
+  parse,
+  type ParseError,
   parseTree,
+  printParseErrorCode,
 } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
 import type {
@@ -15,6 +18,7 @@ import type {
   Diagnostic,
   SharedCliOptions,
 } from "../core/cli-types";
+import { validateDesignKitConfig } from "../core/config";
 import {
   detectPackageManager,
   type PackageManager,
@@ -694,7 +698,10 @@ function planPromotion(
       ),
     ),
   );
-  if (nextConfig !== config) updates.set(paths.configFile, nextConfig);
+  if (nextConfig !== config) {
+    assertValidConfig(nextConfig, displayPath(paths, paths.configFile));
+    updates.set(paths.configFile, nextConfig);
+  }
   return { moves, updates };
 }
 
@@ -728,42 +735,143 @@ function removeExcludes(text: string, files: readonly string[]): string {
   }
 }
 
+/** Throws when an edit of design-kit.json broke its syntax or its schema. */
+function assertValidConfig(text: string, file: string): void {
+  const problems: ParseError[] = [];
+  const value: unknown = parse(text, problems, { allowTrailingComma: true });
+  const validation = validateDesignKitConfig(value);
+  const errors =
+    problems.length > 0
+      ? problems.map(
+          ({ error, offset }) =>
+            `${printParseErrorCode(error)} at offset ${offset}`,
+        )
+      : validation.ok
+        ? []
+        : validation.errors;
+  if (errors.length === 0) return;
+  throw new CommandFailure(1, {
+    ...errorDiagnostic(
+      "promote.failed",
+      `Design-Kit could not remove the promoted components from storyCoverage.exclude, because the new ${file} would not be valid: ${errors.join(" ")}`,
+    ),
+    file,
+    fix: "Remove the components from storyCoverage.exclude by hand, then run promote again.",
+  });
+}
+
 /**
  * Deletes one item of an array or one property of an object, with its comma and
- * the comment at the end of its line. `modify` from jsonc-parser also deletes
- * the comments before the item, and it breaks a one-line array when it removes
- * the last item.
+ * the comments after it on its line. It keeps every other comment, and the line
+ * break that ends a `//` comment. `modify` from jsonc-parser also deletes the
+ * comments before the item, and it breaks a one-line array when it removes the
+ * last item.
  */
 function removeChild(
   text: string,
   children: readonly JsonNode[],
   index: number,
 ): string {
-  const { offset, length } = children[index]!;
-  const end = offset + length;
-  const [after, comma] = /^[^\S\r\n]*(,?)[^\S\r\n]*/.exec(text.slice(end))!;
-  const comment = /^\/\/[^\r\n]*/.exec(text.slice(end + after.length))?.[0];
-  const before = /(\r?\n)?[^\S\r\n]*$/.exec(text.slice(0, offset))!;
-  const rest = text.slice(end + after.length + (comment?.length ?? 0));
-  const ownsLine = before[1] !== undefined && /^\r?\n/.test(rest);
+  const { offset, length, parent } = children[index]!;
+  const previous = children[index - 1];
+  const gapStart = previous
+    ? previous.offset + previous.length
+    : parent!.offset + 1;
+  const gap = readGap(text, gapStart, offset);
+  const after = readGap(text, offset + length);
 
   const edits: Edit[] = [];
   const remove = (from: number, to: number) =>
     edits.push({ offset: from, length: to - from, content: "" });
-  if (ownsLine) remove(before.index, text.length - rest.length);
-  else if (comma) remove(offset, end + after.length);
-  else remove(before.index, end);
 
-  const previous = children[index - 1];
-  if (!comma && previous) {
-    // The previous child is the last one now.
-    const scanner = createScanner(text, true);
-    scanner.setPosition(previous.offset + previous.length);
-    scanner.scan();
-    const position = scanner.getTokenOffset();
-    if (text[position] === ",") remove(position, position + 1);
+  let start = offset;
+  if (!after.comma || after.comma.line > 0) {
+    // The comma before the item goes when no comma follows, or when the list
+    // starts its lines with commas.
+    const isAdjacent =
+      gap.comma !== undefined &&
+      text.slice(gap.comma.offset + 1, offset).trim() === "";
+    if (isAdjacent) start = gap.comma!.offset;
+    else if (!after.comma && gap.comma) {
+      remove(gap.comma.offset, gap.comma.offset + 1);
+    }
+    if (after.comma && !isAdjacent) {
+      const { offset: comma } = after.comma;
+      remove(
+        comma,
+        comma + 1 + /^[ \t]*/.exec(text.slice(comma + 1))![0].length,
+      );
+    }
+  }
+
+  const before = /(\r?\n)?[ \t]*$/.exec(text.slice(0, start))!;
+  const lineBreak = before[1] ?? "";
+  if (lineBreak && after.endsLine) {
+    // The item has its own line. The line break after it stays.
+    remove(before.index, after.end);
+  } else if (after.comma?.line === 0) {
+    remove(start, after.end);
+  } else {
+    const endsComment = gap.commentBreaks.has(before.index);
+    remove(before.index + (endsComment ? lineBreak.length : 0), after.end);
   }
   return applyEdits(text, edits);
+}
+
+interface Gap {
+  /** The first comma, and the number of line breaks before it. */
+  comma?: { offset: number; line: number };
+  /**
+   * End of what belongs to the item before the gap: spaces, comments, and its
+   * comma, all on the line of that item. A comment between the comma and
+   * another item on the same line belongs to the other item.
+   */
+  end: number;
+  /** True when a line break is at `end`. */
+  endsLine: boolean;
+  /** Offsets of the line breaks that end a `//` comment. */
+  commentBreaks: Set<number>;
+}
+
+/** Reads the text between two items, up to `limit` or the next value. */
+function readGap(text: string, start: number, limit = text.length): Gap {
+  const scanner = createScanner(text, false);
+  scanner.setPosition(start);
+  const gap: Gap = {
+    end: start,
+    endsLine: false,
+    commentBreaks: new Set(),
+  };
+  let line = 0;
+  let afterLineComment = false;
+  for (;;) {
+    scanner.scan();
+    const offset = scanner.getTokenOffset();
+    const end = offset + scanner.getTokenLength();
+    // getTokenValue() is empty for a comma or a bracket.
+    const token = text.slice(offset, end);
+    // The token at the end of the text is empty.
+    if (token === "" || offset >= limit) return gap;
+
+    const isLineComment = token.startsWith("//");
+    if (/^[\r\n]/.test(token)) {
+      if (line === 0) Object.assign(gap, { end: offset, endsLine: true });
+      if (afterLineComment) gap.commentBreaks.add(offset);
+      line += 1;
+    } else if (token === ",") {
+      gap.comma = { offset, line };
+      if (line === 0) gap.end = end;
+    } else if (isLineComment || token.startsWith("/*")) {
+      if (line === 0 && !gap.comma) gap.end = end;
+      line += token.split("\n").length - 1;
+    } else if (/^[ \t]/.test(token)) {
+      // Spaces before a bracket stay, and spaces after the comma go.
+      if (line === 0 && gap.comma && gap.end === offset) gap.end = end;
+    } else {
+      return gap;
+    }
+    afterLineComment = isLineComment;
+  }
 }
 
 type ImportRewriter = (content: string, from: string, to: string) => string;

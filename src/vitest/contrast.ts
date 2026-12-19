@@ -7,7 +7,7 @@ import {
   measurePair,
   type ThemeContrastInput,
 } from "../theme/contrast";
-import { parseTheme, resolvePropertyName } from "../theme/parse";
+import { isNamedColor, parseTheme, resolvePropertyName } from "../theme/parse";
 import type {
   ApcaRow,
   ContrastOptions,
@@ -155,6 +155,16 @@ function resolvedKey(theme: ParsedTheme, scope: string, name: string): string {
   return property !== null ? `prop:${property}` : `raw:${rawKey(name)}`;
 }
 
+/**
+ * CSS ignores the case of colors and functions, but not of custom properties:
+ * `--Ink` and `--ink` are two properties.
+ */
 function rawKey(name: string): string {
-  return name.replace(/\s+/g, " ").trim().toLowerCase();
+  const text = name.replace(/\s+/g, " ").trim();
+  const isColor = /^#|\(/.test(text) || isNamedColor(text);
+  if (!isColor) return text;
+  return text
+    .split(/(--[^\s(),]+)/)
+    .map((part) => (part.startsWith("--") ? part : part.toLowerCase()))
+    .join("");
 }

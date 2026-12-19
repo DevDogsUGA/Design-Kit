@@ -251,7 +251,7 @@ export function resolvePropertyName(
     if (
       Object.hasOwn(tokens, base) &&
       raw !== undefined &&
-      new RegExp(`^var\\(\\s*--${escapeRegex(base)}\\s*\\)$`, "i").test(raw)
+      new RegExp(`^[vV][aA][rR]\\(\\s*--${escapeRegex(base)}\\s*\\)$`).test(raw)
     ) {
       return base;
     }

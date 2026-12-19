@@ -454,7 +454,7 @@ describe("cn.custom-theme", () => {
   it("ignores stock names, companions, and shadows", async () => {
     write(
       paths.theme,
-      "@theme {\n  --text-9xl: 1rem;\n  --text-sm--line-height: 1;\n  --text-shadow-glow: 0 0 1px red;\n  --spacing: 4px;\n  --spacing-lg: 1rem;\n}\n",
+      "@theme {\n  --text-9xl: 1rem;\n  --text-sm--line-height: 1;\n  --text-shadow-glow: 0 0 1px red;\n  --spacing: 4px;\n  --spacing-px: 1px;\n  --spacing-18: 72px;\n  --spacing-1\\.5: 6px;\n}\n",
     );
     expect((await doctor()).diagnostics).toEqual([]);
   });
@@ -743,6 +743,71 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
       },
       30_000,
     );
+
+    // The tables know only the utilities that the source file uses.
+    it.each([
+      "pt",
+      "mb",
+      "gap-x",
+      "mx",
+      "space-y",
+      "size",
+      "min-h",
+      "max-w",
+      "inset-x",
+      "top",
+      "translate-x",
+      "scroll-m",
+      "scroll-pt",
+    ])(
+      "finds stale tables in a project that uses only %s",
+      async (utility) => {
+        writeSpacingProject(tablesModule, `${utility}-section`);
+        write(paths.theme, "@theme { --spacing-section: 4rem; }\n");
+        await buildTables();
+        expect((await doctor()).diagnostics).toEqual([]);
+
+        write(
+          paths.theme,
+          "@theme { --spacing-section: 4rem; --spacing-hero: 8rem; }\n",
+        );
+        const { message } = await onlyDiagnostic();
+        expect(message).toContain(
+          `cn("${utility}-hero ${utility}-4") keeps both classes.`,
+        );
+        expect(message).toContain("Affected names: --spacing-hero.");
+      },
+      30_000,
+    );
+
+    // Tailwind has text and radius names such as "lg", but no spacing names.
+    it.each(["xs", "sm", "base", "lg", "xl", "2xl"])(
+      "reports --spacing-%s, which the default tables do not merge",
+      async (name) => {
+        writeCnProject('export { cn } from "cn";\n');
+        write(paths.theme, `@theme { --spacing-${name}: 1rem; }\n`);
+        const { message } = await onlyDiagnostic();
+        expect(message).toContain(`cn("p-${name} p-4") keeps both classes.`);
+        expect(message).toContain(`Affected names: --spacing-${name}.`);
+
+        write("src/lib/cn.ts", tablesModule);
+        await buildTables(true);
+        expect((await doctor()).diagnostics).toEqual([]);
+      },
+      30_000,
+    );
+
+    // New tables cannot merge inset-ring with inset-4, because inset-ring
+    // draws a ring.
+    it("accepts names that another Tailwind class uses", async () => {
+      writeSpacingProject(tablesModule, "flex");
+      write(
+        paths.theme,
+        "@theme { --spacing-ring: 1rem; --spacing-reverse: 1rem; }\n",
+      );
+      await buildTables(true);
+      expect((await doctor()).diagnostics).toEqual([]);
+    }, 30_000);
 
     it("accepts numbers, which the default tables merge", async () => {
       writeCnProject('export { cn } from "cn";\n');

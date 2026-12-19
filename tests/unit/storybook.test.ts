@@ -312,8 +312,59 @@ describe("next/link stub", () => {
     [{ query: { q: null } }, "?q="],
     [{ pathname: null, query: {}, hash: null }, ""],
     [{}, ""],
+    [{ pathname: "/a#b", query: { q: "x" } }, "/a%23b?q=x"],
+    [{ pathname: "/a?b#c?d" }, "/a%3Fb%23c%3Fd"],
+    [{ pathname: "/a", search: "?q=z" }, "/a?q=z"],
+    [{ pathname: "/a", search: "q=z", hash: "top" }, "/a?q=z#top"],
+    [{ pathname: "/a", search: "?q=a#b" }, "/a?q=a%23b"],
+    [{ pathname: "/a", search: "?q=z", query: { q: "x" } }, "/a?q=z"],
+    [
+      { protocol: "https:", host: "example.org", pathname: "/docs" },
+      "https://example.org/docs",
+    ],
+    [
+      { protocol: "https", hostname: "example.org", port: 8080, pathname: "a" },
+      "https://example.org:8080/a",
+    ],
+    [
+      { protocol: "http:", host: "example.org:81", hostname: "no", port: 1 },
+      "http://example.org:81",
+    ],
+    [{ protocol: "http:", hostname: "::1", port: "3000" }, "http://[::1]:3000"],
+    [
+      { protocol: "https:", auth: "me:p@ss", host: "example.org" },
+      "https://me:p%40ss@example.org",
+    ],
+    [{ host: "example.org", pathname: "/docs" }, "//example.org/docs"],
+    [{ protocol: "", host: "", search: "", pathname: "/docs" }, "/docs"],
+    [
+      { protocol: "app:", slashes: true, host: "example.org", pathname: "a" },
+      "app://example.org/a",
+    ],
+    [
+      { protocol: "mailto:", pathname: "a@example.org" },
+      "mailto:a@example.org",
+    ],
+    [
+      new URL("https://example.org/docs?q=z#top"),
+      "https://example.org/docs?q=z#top",
+    ],
   ])("formats %j", (href, expected) => {
     expect(render({ href })).toBe(`<a href="${expected}">Home</a>`);
+  });
+
+  it("leaves a string href as written", () => {
+    expect(render({ href: "/a#b?q=x" })).toBe('<a href="/a#b?q=x">Home</a>');
+  });
+
+  it.each<[LinkProps["as"], string]>([
+    ["/users/7", "/users/7"],
+    [{ pathname: "/users/7", query: { tab: "x" } }, "/users/7?tab=x"],
+    [undefined, "/users/[id]?q=x"],
+    ["", "/users/[id]?q=x"],
+  ])("renders as=%j in place of href", (as, expected) => {
+    const href = { pathname: "/users/[id]", query: { q: "x" } };
+    expect(render({ href, as })).toBe(`<a href="${expected}">Home</a>`);
   });
 
   it("drops the Next.js props without a React warning", () => {
@@ -330,6 +381,16 @@ describe("next/link stub", () => {
           legacyBehavior: false,
           locale: "en",
           onNavigate: () => {},
+          as: "/home",
+          unstable_dynamicOnHover: true,
+          transitionTypes: ["slide"],
+        }),
+      ).toBe('<a href="/home">Home</a>');
+      expect(
+        render({
+          href: "/",
+          unstable_dynamicOnHover: false,
+          transitionTypes: "slide",
         }),
       ).toBe('<a href="/">Home</a>');
       expect(error).not.toHaveBeenCalled();
@@ -371,6 +432,32 @@ describe("next/navigation stub", () => {
     expect(navigation.useSelectedLayoutSegments()).toBe(
       navigation.useSelectedLayoutSegments(),
     );
+  });
+
+  // Every story shares these objects, so one story must not change them.
+  it("refuses to change the objects that stories share", () => {
+    const router = navigation.useRouter();
+    const { push } = router;
+    expect(() => {
+      router.push = () => {};
+    }).toThrow(TypeError);
+    expect(navigation.useRouter().push).toBe(push);
+
+    const params = navigation.useParams();
+    expect(() => {
+      params.id = "7";
+    }).toThrow(TypeError);
+    expect(navigation.useParams()).toEqual({});
+
+    const segments = navigation.useSelectedLayoutSegments();
+    expect(() => segments.push("events")).toThrow(TypeError);
+    expect(navigation.useSelectedLayoutSegments()).toEqual([]);
+
+    const searchParams = navigation.useSearchParams();
+    expect(() => {
+      searchParams.get = () => "7";
+    }).toThrow(TypeError);
+    expect(navigation.useSearchParams().get("id")).toBeNull();
   });
 
   it("copies search params and refuses to change them", () => {

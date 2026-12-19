@@ -552,12 +552,15 @@ export function isFallbackStory(content: string): boolean {
   return new RegExp(`^${pattern}$`).test(withoutFormatting(content));
 }
 
-/** Removes what a formatter may change: spaces, quotes, and end punctuation. */
+/**
+ * Removes what a formatter may change: spaces, quotes, and end punctuation. The
+ * text inside a string stays as it is.
+ */
 function withoutFormatting(content: string): string {
-  return content
-    .replace(/[\s;]+/g, "")
-    .replaceAll("'", '"')
-    .replace(/,(?=[}\])])/g, "");
+  return content.replace(
+    /(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1|[\s;]+|,(?=\s*[}\])])/g,
+    (_, quote?: string, text?: string) => (quote ? `"${text}"` : ""),
+  );
 }
 
 /**
@@ -624,6 +627,8 @@ function exportedNames(
       ts.isTypeAliasDeclaration(statement)
     ) {
       types.add(statement.name.text);
+    } else if (ts.isImportDeclaration(statement)) {
+      for (const name of typeImports(ts, statement)) types.add(name);
     }
   }
   for (const statement of file.statements) {
@@ -635,7 +640,12 @@ function exportedNames(
       if (statement.name) types.delete(statement.name.text);
     }
   }
-  for (const name of topLevelVariables(ts, file).keys()) types.delete(name);
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const { name } of statement.declarationList.declarations) {
+      for (const bound of boundNames(ts, name)) types.delete(bound);
+    }
+  }
 
   return file.statements.flatMap((statement) => {
     if (ts.isExportDeclaration(statement)) {
@@ -664,7 +674,7 @@ function exportedNames(
       ?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword);
     if (ts.isVariableStatement(statement)) {
       return statement.declarationList.declarations.flatMap(({ name }) =>
-        ts.isIdentifier(name) ? [{ name: name.text, local: name.text }] : [],
+        boundNames(ts, name).map((bound) => ({ name: bound, local: bound })),
       );
     }
     if (
@@ -677,6 +687,34 @@ function exportedNames(
     }
     return [];
   });
+}
+
+/** Names that a declaration binds, such as `a` and `c` in `{ a, b: [c] }`. */
+function boundNames(ts: Ts, name: TsMorph.ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((element) =>
+    ts.isOmittedExpression(element) ? [] : boundNames(ts, element.name),
+  );
+}
+
+/** Local names that an import declaration brings in as types only. */
+function typeImports(
+  ts: Ts,
+  { importClause }: TsMorph.ts.ImportDeclaration,
+): string[] {
+  if (!importClause) return [];
+  const { isTypeOnly, name, namedBindings } = importClause;
+  const names = isTypeOnly && name ? [name.text] : [];
+  if (!namedBindings) return names;
+  if (ts.isNamespaceImport(namedBindings)) {
+    return isTypeOnly ? [...names, namedBindings.name.text] : names;
+  }
+  return [
+    ...names,
+    ...namedBindings.elements
+      .filter((element) => isTypeOnly || element.isTypeOnly)
+      .map((element) => element.name.text),
+  ];
 }
 
 // Source files

@@ -51,7 +51,11 @@ import {
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
-import { findImportedFile, moduleExports } from "../core/stories";
+import {
+  findImportedFile,
+  moduleExports,
+  withoutScriptExtension,
+} from "../core/stories";
 import {
   CN_VERSION,
   SHADCN_VERSION,
@@ -315,7 +319,7 @@ async function initialize(
   writeTemplates(({ path }) =>
     path.startsWith(`${normalizePath(config.paths.foundations)}/`),
   );
-  checkContrastExports(files, config, result);
+  await checkContrastExports(files, config, result);
 
   // 10. Create both component folders. createConfig did step 11.
   for (const folder of [config.paths.ui, config.paths.draft]) {
@@ -964,17 +968,94 @@ function unwrap(node: TsMorph.Node | undefined): TsMorph.Node | undefined {
   return node;
 }
 
-/** "unknown" means that a spread or an accessor may hold the property. */
+/**
+ * Follows parentheses, type assertions, and variables to the value they hold.
+ * It stops at a name whose value only running the file would show, such as a
+ * parameter, an import, or a variable that the file assigns again.
+ */
+function resolveStatic(
+  node: TsMorph.Node | undefined,
+): TsMorph.Node | undefined {
+  const { Node } = loadTsMorph();
+  const seen = new Set<TsMorph.Node>();
+  let value = unwrap(node);
+  while (Node.isIdentifier(value) && !seen.has(value)) {
+    seen.add(value);
+    const initializer = findInitializer(value);
+    if (!initializer) break;
+    value = unwrap(initializer);
+  }
+  return value;
+}
+
+/** Initial value of a variable, from the nearest scope that declares it. */
+function findInitializer(
+  identifier: TsMorph.Identifier,
+): TsMorph.Node | undefined {
+  const { Node, SyntaxKind } = loadTsMorph();
+  const name = identifier.getText();
+  const isName = (node: TsMorph.Node) =>
+    Node.isIdentifier(node) && node.getText() === name;
+  for (const scope of identifier.getAncestors()) {
+    if (
+      Node.isParametered(scope) &&
+      scope
+        .getParameters()
+        .some((parameter) =>
+          [
+            parameter.getNameNode(),
+            ...parameter.getNameNode().getDescendants(),
+          ].some(isName),
+        )
+    ) {
+      return undefined;
+    }
+    if (!Node.isBlock(scope) && !Node.isSourceFile(scope)) continue;
+    const declaration = scope.getVariableDeclaration(name);
+    if (!declaration) continue;
+    const isAssigned = scope
+      .getDescendantsOfKind(SyntaxKind.BinaryExpression)
+      .some(
+        (node) =>
+          node.getOperatorToken().getKind() === SyntaxKind.EqualsToken &&
+          isName(node.getLeft()),
+      );
+    return isAssigned ? undefined : declaration.getInitializer();
+  }
+  return undefined;
+}
+
+/** Key of a property. Null for a spread or a key that is not a literal. */
+function propertyKey(
+  property: TsMorph.ObjectLiteralElementLike,
+): string | null {
+  const { Node } = loadTsMorph();
+  if (Node.isSpreadAssignment(property)) return null;
+  const name = property.getNameNode();
+  if (Node.isIdentifier(name)) return name.getText();
+  const key = Node.isComputedPropertyName(name)
+    ? resolveStatic(name.getExpression())
+    : name;
+  return Node.isStringLiteral(key) || Node.isNoSubstitutionTemplateLiteral(key)
+    ? key.getLiteralText()
+    : null;
+}
+
+/**
+ * "unknown" means that a spread, a computed key, or an accessor may hold the
+ * property.
+ */
 function readProperty(
   object: ObjectLiteral,
   name: string,
 ): TsMorph.Node | "absent" | "unknown" {
   const { Node } = loadTsMorph();
-  let hasSpread = false;
+  let hasUnknownKey = false;
   for (const property of object.getProperties()) {
-    if (Node.isSpreadAssignment(property)) {
-      hasSpread = true;
-    } else if (property.getName().replace(/^["']|["']$/g, "") === name) {
+    const key = propertyKey(property);
+    if (key === null) {
+      hasUnknownKey = true;
+    } else if (key === name) {
       return (
         (Node.isPropertyAssignment(property)
           ? unwrap(property.getInitializer())
@@ -982,7 +1063,7 @@ function readProperty(
       );
     }
   }
-  return hasSpread ? "unknown" : "absent";
+  return hasUnknownKey ? "unknown" : "absent";
 }
 
 /** Follows property names from the exported literal. */
@@ -1204,6 +1285,225 @@ const UNIT_PROJECT = `{
   test: { name: "unit" },
 }`;
 
+/** Projects that `test.projects` has whichever way the config file runs. */
+interface TestProjects {
+  /** A project whose `test.name` is "unit", which `--project unit` needs. */
+  hasUnit: boolean;
+  /** A call of `createStorybookTestProject`. */
+  hasStorybook: boolean;
+}
+
+const NO_PROJECTS: TestProjects = { hasUnit: false, hasStorybook: false };
+
+/** The projects of every list together, as `mergeConfig` joins them. */
+const joinProjects = (parts: TestProjects[]): TestProjects => ({
+  hasUnit: parts.some((part) => part.hasUnit),
+  hasStorybook: parts.some((part) => part.hasStorybook),
+});
+
+/** The projects that every alternative has. */
+const commonProjects = (parts: TestProjects[]): TestProjects =>
+  parts.length === 0
+    ? NO_PROJECTS
+    : {
+        hasUnit: parts.every((part) => part.hasUnit),
+        hasStorybook: parts.every((part) => part.hasStorybook),
+      };
+
+const STORYBOOK_FACTORY = "createStorybookTestProject";
+
+function isStorybookProject(node: TsMorph.Node | undefined): boolean {
+  const { Node } = loadTsMorph();
+  if (!Node.isCallExpression(node)) return false;
+  const callee = node.getExpression().getText();
+  return (
+    callee === STORYBOOK_FACTORY ||
+    node
+      .getSourceFile()
+      .getImportDeclarations()
+      .some(
+        (item) =>
+          item.getModuleSpecifierValue() === VITEST_ENTRY &&
+          item
+            .getNamedImports()
+            .some(
+              (named) =>
+                named.getName() === STORYBOOK_FACTORY &&
+                named.getAliasNode()?.getText() === callee,
+            ),
+      )
+  );
+}
+
+/**
+ * Reads `test.projects` from the exported config, through `defineConfig`,
+ * `mergeConfig`, functions, variables, and spreads. It only reads, so it accepts
+ * more shapes than `findValue`, whose result `init` edits. A project counts only
+ * when the syntax tree proves it.
+ */
+function readTestProjects(source: Source): TestProjects {
+  const { Node } = loadTsMorph();
+  type Path = readonly TsMorph.Node[];
+
+  /** The last property with this key wins, as at run time. */
+  const readKey = (
+    node: TsMorph.Node | undefined,
+    key: string,
+    path: Path = [],
+  ): TsMorph.Node | "absent" | "unknown" => {
+    const object = resolveStatic(node);
+    if (!Node.isObjectLiteralExpression(object) || path.includes(object)) {
+      return "unknown";
+    }
+    for (const property of object.getProperties().reverse()) {
+      if (Node.isSpreadAssignment(property)) {
+        const value = readKey(property.getExpression(), key, [...path, object]);
+        if (value !== "absent") return value;
+        continue;
+      }
+      const name = propertyKey(property);
+      if (name === null) return "unknown";
+      if (name !== key) continue;
+      if (Node.isPropertyAssignment(property)) {
+        return property.getInitializer() ?? "unknown";
+      }
+      return Node.isShorthandPropertyAssignment(property)
+        ? property.getNameNode()
+        : "unknown";
+    }
+    return "absent";
+  };
+  const readPath = (
+    node: TsMorph.Node | undefined,
+    ...keys: string[]
+  ): TsMorph.Node | undefined => {
+    let value = node;
+    for (const key of keys) {
+      const next = readKey(value, key);
+      if (typeof next === "string") return undefined;
+      value = next;
+    }
+    return resolveStatic(value);
+  };
+
+  const isUnit = (node: TsMorph.Node | undefined): boolean => {
+    const project = resolveStatic(node);
+    const config =
+      Node.isCallExpression(project) &&
+      project.getExpression().getText() === "defineProject"
+        ? project.getArguments()[0]
+        : project;
+    const name = readPath(config, "test", "name");
+    // Vitest also accepts { label: "unit", color: "green" }.
+    const label = Node.isObjectLiteralExpression(name)
+      ? readPath(name, "label")
+      : name;
+    return (
+      (Node.isStringLiteral(label) ||
+        Node.isNoSubstitutionTemplateLiteral(label)) &&
+      label.getLiteralText() === "unit"
+    );
+  };
+
+  const readList = (
+    node: TsMorph.Node | undefined,
+    path: Path = [],
+  ): TestProjects => {
+    const list = resolveStatic(node);
+    if (!list || path.includes(list)) return NO_PROJECTS;
+    const next = [...path, list];
+    if (Node.isConditionalExpression(list)) {
+      return commonProjects([
+        readList(list.getWhenTrue(), next),
+        readList(list.getWhenFalse(), next),
+      ]);
+    }
+    if (!Node.isArrayLiteralExpression(list)) return NO_PROJECTS;
+    return joinProjects(
+      list.getElements().map((element) =>
+        Node.isSpreadElement(element)
+          ? readList(element.getExpression(), next)
+          : {
+              hasUnit: isUnit(element),
+              hasStorybook: isStorybookProject(resolveStatic(element)),
+            },
+      ),
+    );
+  };
+
+  const readConfig = (
+    node: TsMorph.Node | undefined,
+    path: Path = [],
+  ): TestProjects => {
+    const config = resolveStatic(node);
+    if (!config || path.includes(config)) return NO_PROJECTS;
+    const next = [...path, config];
+    if (Node.isObjectLiteralExpression(config)) {
+      return readList(readPath(config, "test", "projects"));
+    }
+    if (Node.isConditionalExpression(config)) {
+      return commonProjects([
+        readConfig(config.getWhenTrue(), next),
+        readConfig(config.getWhenFalse(), next),
+      ]);
+    }
+    if (Node.isCallExpression(config)) {
+      const callee = config.getExpression().getText();
+      const args = config.getArguments();
+      if (callee === "defineConfig") return readConfig(args[0], next);
+      return callee === "mergeConfig"
+        ? joinProjects(args.map((argument) => readConfig(argument, next)))
+        : NO_PROJECTS;
+    }
+    if (Node.isArrowFunction(config) || Node.isFunctionExpression(config)) {
+      const body = config.getBody();
+      return Node.isBlock(body)
+        ? commonProjects(
+            returnedValues(body).map((value) => readConfig(value, next)),
+          )
+        : readConfig(body, next);
+    }
+    return NO_PROJECTS;
+  };
+
+  return readConfig(findExportedExpression(source));
+}
+
+/** Values that a function body returns, without those of nested functions. */
+function returnedValues(body: TsMorph.Node): (TsMorph.Node | undefined)[] {
+  const { Node } = loadTsMorph();
+  return body.forEachChildAsArray().flatMap((child) => {
+    if (Node.isReturnStatement(child)) return [child.getExpression()];
+    return Node.isFunctionLikeDeclaration(child) ||
+      Node.isFunctionExpression(child) ||
+      Node.isArrowFunction(child) ||
+      Node.isClassExpression(child)
+      ? []
+      : returnedValues(child);
+  });
+}
+
+/** The value of `export default` or `module.exports`. */
+function findExportedExpression(source: Source): TsMorph.Node | undefined {
+  const { Node } = loadTsMorph();
+  const exported = source
+    .getExportAssignment((assignment) => !assignment.isExportEquals())
+    ?.getExpression();
+  if (exported) return exported;
+  for (const statement of source.getStatements()) {
+    if (!Node.isExpressionStatement(statement)) continue;
+    const expression = statement.getExpression();
+    if (
+      Node.isBinaryExpression(expression) &&
+      expression.getOperatorToken().getText() === "=" &&
+      expression.getLeft().getText() === "module.exports"
+    ) {
+      return expression.getRight();
+    }
+  }
+  return undefined;
+}
+
 /**
  * Looks for Vitest options in a Vite or Vitest config, and for the two projects
  * that `init` asks for.
@@ -1213,32 +1513,31 @@ async function readTestOptions(
   text: string,
 ): Promise<{ hasTest: boolean; hasProjects: boolean }> {
   // For a file with a syntax error, only the text can tell.
-  const options = { hasTest: /\btest\s*:/.test(text), hasProjects: false };
+  const options = {
+    hasTest: /\btest["'`]?\]?\s*:|\bget\s+\[?["'`]?test\b/.test(text),
+    hasProjects: false,
+  };
   await editSource(file, text, (source) => {
     const { Node } = loadTsMorph();
-    const nodes = source.getDescendants();
     const test = findValue(source, ["test"]);
     // Vitest ignores the Vite config when vitest.config.ts exists. If the shape
     // is unknown, assume that any option named "test" belongs to Vitest. Only a
     // pattern, as in a list of chunk groups, cannot.
     options.hasTest =
       test === "unknown"
-        ? nodes.some(
-            (node) =>
-              (Node.isShorthandPropertyAssignment(node) &&
-                node.getName() === "test") ||
-              (Node.isPropertyAssignment(node) &&
-                node.getName().replace(/^["']|["']$/g, "") === "test" &&
-                !Node.isRegularExpressionLiteral(node.getInitializer())),
-          )
+        ? source
+            .getDescendants()
+            .some(
+              (node) =>
+                (Node.isShorthandPropertyAssignment(node) ||
+                  Node.isGetAccessorDeclaration(node) ||
+                  (Node.isPropertyAssignment(node) &&
+                    !Node.isRegularExpressionLiteral(node.getInitializer()))) &&
+                propertyKey(node) === "test",
+            )
         : test !== "absent";
-    options.hasProjects =
-      /\bname:\s*["']unit["']/.test(text) &&
-      nodes.some(
-        (node) =>
-          Node.isCallExpression(node) &&
-          node.getExpression().getText() === "createStorybookTestProject",
-      );
+    const { hasUnit, hasStorybook } = readTestProjects(source);
+    options.hasProjects = hasUnit && hasStorybook;
     return true;
   });
   return options;
@@ -1329,14 +1628,21 @@ test: {
 
       const path = ["test", "projects"];
       const projects = findValue(source, path);
-      const current = typeof projects === "string" ? "" : projects.getText();
-      hasUnitProject =
-        projects === "absent" || /\bname:\s*["']unit["']/.test(current);
-      if (current.includes("createStorybookTestProject")) return true;
-
-      const name = "createStorybookTestProject";
+      const { hasUnit, hasStorybook } = readTestProjects(source);
+      hasUnitProject = projects === "absent" || hasUnit;
+      // A call under a condition does not count as a project that always runs,
+      // but a second call would give two projects one name.
       if (
-        ensureNamedImport(source, [VITEST_ENTRY], name) !== name ||
+        hasStorybook ||
+        (typeof projects !== "string" &&
+          projects.getDescendants().some(isStorybookProject))
+      ) {
+        return true;
+      }
+
+      if (
+        ensureNamedImport(source, [VITEST_ENTRY], STORYBOOK_FACTORY) !==
+          STORYBOOK_FACTORY ||
         (project.includes("resolve(") &&
           ensureNamedImport(source, PATH_MODULES, "resolve") !== "resolve") ||
         (cnPlugin && ensureNamedImport(source, ["cn/vite"], "cn") !== "cn")
@@ -1413,57 +1719,112 @@ function configurePackageJson(
   files.write("package.json", editJson(text, edits));
 }
 
-/** Reports whether an active `no-restricted-imports` rule names "cn". */
+/** Reports whether an active `no-restricted-imports` rule rejects "cn". */
 async function restrictsCn(file: string, text: string): Promise<boolean> {
   if (!text.includes("no-restricted-imports")) return false;
   let found = false;
   await editSource(file, text, (source) => {
     const { Node } = loadTsMorph();
-    const seen = new Set<TsMorph.Node>();
-    const namesCn = (node: TsMorph.Node | undefined): boolean => {
-      if (!node || seen.has(node)) return false;
-      seen.add(node);
-      if (
-        Node.isStringLiteral(node) ||
-        Node.isNoSubstitutionTemplateLiteral(node)
-      ) {
-        return /^(cn|\^cn\$)$/.test(node.getLiteralText());
+    const literalText = (node: TsMorph.Node | undefined) =>
+      Node.isStringLiteral(node) ||
+      Node.isNoSubstitutionTemplateLiteral(node) ||
+      Node.isNumericLiteral(node)
+        ? String(node.getLiteralValue())
+        : undefined;
+
+    /** `key` is the name of the option that holds the value. */
+    const namesCn = (
+      node: TsMorph.Node | undefined,
+      key: string,
+      path: readonly TsMorph.Node[] = [],
+    ): boolean => {
+      const value = resolveStatic(node);
+      if (!value || path.includes(value)) return false;
+      const next = [...path, value];
+      const name = literalText(value);
+      if (name !== undefined) {
+        return key === "regex" ? matchesCn(name, "iu") : name === "cn";
       }
-      if (Node.isPropertyAssignment(node)) {
+      if (!Node.isObjectLiteralExpression(value)) {
+        return value
+          .forEachChildAsArray()
+          .some((child) => namesCn(child, key, next));
+      }
+      return value.getProperties().some((property) => {
+        if (Node.isSpreadAssignment(property)) {
+          return namesCn(property.getExpression(), key, next);
+        }
+        const option = propertyKey(property);
         // { name: "~/lib/utils", importNames: ["cn"] } allows the cn package.
-        return (
-          /^["']?(name|paths|patterns|group|regex)["']?$/.test(
-            node.getName(),
-          ) && namesCn(node.getInitializer())
+        if (
+          option === null ||
+          !/^(name|paths|patterns|group|regex)$/.test(option)
+        ) {
+          return false;
+        }
+        const content = Node.isPropertyAssignment(property)
+          ? property.getInitializer()
+          : Node.isShorthandPropertyAssignment(property)
+            ? property.getNameNode()
+            : undefined;
+        const pattern = literalText(resolveStatic(content));
+        if (option !== "regex" || pattern === undefined) {
+          return namesCn(content, option, next);
+        }
+        const caseSensitive = readProperty(value, "caseSensitive");
+        return matchesCn(
+          pattern,
+          typeof caseSensitive !== "string" &&
+            resolveStatic(caseSensitive)?.getText() === "true"
+            ? "u"
+            : "iu",
         );
-      }
-      if (Node.isIdentifier(node)) {
-        return namesCn(
-          source.getVariableDeclaration(node.getText())?.getInitializer(),
-        );
-      }
-      return node.forEachChildAsArray().some(namesCn);
+      });
     };
+
+    /** The first item of the rule, through spreads of other arrays. */
+    const readSeverity = (
+      node: TsMorph.Node | undefined,
+      path: readonly TsMorph.Node[] = [],
+    ): string | undefined => {
+      const value = resolveStatic(node);
+      if (!value || path.includes(value)) return undefined;
+      if (!Node.isArrayLiteralExpression(value)) return literalText(value);
+      const [first] = value.getElements();
+      return readSeverity(
+        Node.isSpreadElement(first) ? first.getExpression() : first,
+        [...path, value],
+      );
+    };
+
     found = source.getDescendants().some((node) => {
       if (
         !Node.isPropertyAssignment(node) ||
-        !/^["'](@typescript-eslint\/)?no-restricted-imports["']$/.test(
-          node.getName(),
+        !/^(@typescript-eslint\/)?no-restricted-imports$/.test(
+          propertyKey(node) ?? "",
         )
       ) {
         return false;
       }
-      const value = unwrap(node.getInitializer());
-      const level = Node.isArrayLiteralExpression(value)
-        ? value.getElements()[0]
-        : value;
+      const severity = readSeverity(node.getInitializer());
       return (
-        !/^(["']off["']|0)$/.test(level?.getText() ?? "") && namesCn(value)
+        severity !== "off" &&
+        severity !== "0" &&
+        namesCn(node.getInitializer(), "paths")
       );
     });
     return true;
   });
   return found;
+}
+
+/** ESLint compiles the `regex` option with the same flags. */
+function matchesCn(pattern: string, flags: string): boolean {
+  try {
+    return new RegExp(pattern, flags).test("cn");
+  } catch {
+    return false;
+  }
 }
 
 async function configureEslint(
@@ -1562,14 +1923,13 @@ function writeDesignFiles(
  * `init` keeps an existing contrast.ts. Warns when that file lacks a name that
  * design-kit.test.ts imports, because the type check and the test then fail.
  */
-function checkContrastExports(
+async function checkContrastExports(
   files: ProjectFiles,
   config: DesignKitConfig,
   result: CommandResult,
-): void {
+): Promise<void> {
   const { foundations } = config.paths;
   const file = posix.join(foundations, "contrast.ts");
-  const test = files.read(posix.join(foundations, "design-kit.test.ts")) ?? "";
   const exported = readExports(
     files.appDir,
     join(files.appDir, file),
@@ -1577,8 +1937,13 @@ function checkContrastExports(
   );
   if (exported === null) return;
   // Someone may have edited the test to import other names.
+  const used = await readContrastImports(
+    files,
+    posix.join(foundations, "design-kit.test.ts"),
+    file,
+  );
   const missing = ["contrastPairs", "disallowedPairs"].filter(
-    (name) => new RegExp(`\\b${name}\\b`).test(test) && !exported.has(name),
+    (name) => used.has(name) && !exported.has(name),
   );
   if (missing.length === 0) return;
 
@@ -1601,6 +1966,53 @@ ${missing
   result.nextSteps.push(
     `Export ${names} from ${file}. design-kit.test.ts imports contrastPairs and disallowedPairs from it.`,
   );
+}
+
+/**
+ * Names that the test file takes from contrast.ts. For
+ * `import { pairs as contrastPairs }` that is `pairs`, because only the name
+ * before `as` must exist in contrast.ts.
+ */
+async function readContrastImports(
+  files: ProjectFiles,
+  testFile: string,
+  contrastFile: string,
+): Promise<Set<string>> {
+  const { appDir } = files;
+  const target = withoutScriptExtension(join(appDir, contrastFile));
+  const isContrast = (specifier: string) => {
+    const path = specifier.startsWith(".")
+      ? resolve(appDir, dirname(testFile), specifier)
+      : resolveTsconfigAlias(appDir, specifier);
+    return path !== null && withoutScriptExtension(path) === target;
+  };
+  const names = new Set<string>();
+  await editSource(testFile, files.read(testFile), (source) => {
+    const { Node } = loadTsMorph();
+    for (const declaration of source.getImportDeclarations()) {
+      if (
+        declaration.isTypeOnly() ||
+        !isContrast(declaration.getModuleSpecifierValue())
+      ) {
+        continue;
+      }
+      for (const named of declaration.getNamedImports()) {
+        if (!named.isTypeOnly()) names.add(named.getName());
+      }
+      const namespace = declaration.getNamespaceImport()?.getText();
+      if (namespace === undefined) continue;
+      for (const node of source.getDescendants()) {
+        if (
+          Node.isPropertyAccessExpression(node) &&
+          node.getExpression().getText() === namespace
+        ) {
+          names.add(node.getName());
+        }
+      }
+    }
+    return true;
+  });
+  return names;
 }
 
 /**
