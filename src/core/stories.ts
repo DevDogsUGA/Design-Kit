@@ -516,12 +516,48 @@ export function renderFallbackStory(
 ): string {
   const name = basename(componentFilePath).replace(/\.[cm]?[jt]sx?$/, "");
   const component = findComponentExport(componentFilePath, fileContent);
+  return readFallbackTemplate()
+    .replaceAll("__Component__", () => component)
+    .replaceAll("__file__", () => name);
+}
+
+function readFallbackTemplate(): string {
   return readFileSync(
     join(packageRoot(), "templates", "fallback.stories.tsx"),
     "utf8",
+  );
+}
+
+/** The first line of the fallback template, as a line or block comment. */
+const FALLBACK_COMMENT =
+  /^[ \t]*(?:\/\/|\/?\*).*(?:@design-kit-fallback-story\b|Replace this fallback story\b)/m;
+
+/**
+ * Reports whether a story file is still the fallback that `add` wrote. The
+ * comment of the template decides. Design-Kit 0.1.0 wrote no comment, so a file
+ * that equals the rest of the template also counts. Formatting and the tags may
+ * differ, but any other edit, such as a title, an argument, or a comment, makes
+ * it a real story.
+ */
+export function isFallbackStory(content: string): boolean {
+  if (FALLBACK_COMMENT.test(content)) return true;
+  const pattern = withoutFormatting(
+    readFallbackTemplate().replace(/^\/\/.*$/gm, ""),
   )
-    .replaceAll("__Component__", () => component)
-    .replaceAll("__file__", () => name);
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/tags:\\\[.*?\\\]/, () => "tags:\\[[^\\]]*\\]")
+    .replace("__Component__", () => "(?<component>[\\w$]+)")
+    .replaceAll("__Component__", () => "\\k<component>")
+    .replaceAll("__file__", () => '[^"]+');
+  return new RegExp(`^${pattern}$`).test(withoutFormatting(content));
+}
+
+/** Removes what a formatter may change: spaces, quotes, and end punctuation. */
+function withoutFormatting(content: string): string {
+  return content
+    .replace(/[\s;]+/g, "")
+    .replaceAll("'", '"')
+    .replace(/,(?=[}\])])/g, "");
 }
 
 /**
@@ -546,6 +582,34 @@ export function findComponentExport(
   return names.includes(pascalName)
     ? pascalName
     : (names.find((name) => /^[A-Z]/.test(name)) ?? pascalName);
+}
+
+/**
+ * Lists the names of the values that a module exports, and the specifiers of
+ * the modules that it exports with `export * from`.
+ */
+export function moduleExports(
+  content: string,
+  fileName: string,
+): { names: string[]; stars: string[] } {
+  const ts = loadTs();
+  const file = parseSource(ts, content, fileName);
+  const names = exportedNames(ts, file).map(({ name }) => name);
+  const stars: string[] = [];
+  for (const statement of file.statements) {
+    if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) continue;
+    const { exportClause, moduleSpecifier } = statement;
+    if (exportClause && ts.isNamespaceExport(exportClause)) {
+      names.push(exportClause.name.text);
+    } else if (
+      !exportClause &&
+      moduleSpecifier &&
+      ts.isStringLiteralLike(moduleSpecifier)
+    ) {
+      stars.push(moduleSpecifier.text);
+    }
+  }
+  return { names, stars };
 }
 
 /** Lists exported values in source order. `local` is the name in the file. */

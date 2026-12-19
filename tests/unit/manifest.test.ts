@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { satisfies } from "semver";
@@ -33,9 +33,24 @@ describe("package.json", () => {
       "./eslint",
       "./vitest",
       "./storybook",
+      "./storybook/next-link",
+      "./storybook/next-navigation",
       "./schema.json",
       "./package.json",
     ]);
+  });
+
+  it("builds a file and types for every entry", () => {
+    const source = readFileSync(
+      join(import.meta.dirname, "../../tsdown.config.ts"),
+      "utf8",
+    );
+    for (const entry of Object.values(pkg.exports)) {
+      if (typeof entry === "string") continue;
+      const name = entry.default.replace(/^\.\/dist\/(.+)\.js$/, "$1");
+      expect(entry.types).toBe(`./dist/${name}.d.ts`);
+      expect(source).toMatch(new RegExp(`^ +"?${name}"?: "src/`, "m"));
+    }
   });
 
   it.each([

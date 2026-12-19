@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { format } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import {
@@ -12,9 +13,11 @@ import {
   fetchRegistryStory,
   findImportedFile,
   hasSyntaxErrors,
+  isFallbackStory,
   loadRegistryStory,
   missingStoryDeps,
   missingStoryPackages,
+  moduleExports,
   moduleSpecifiers,
   openStories,
   renderFallbackStory,
@@ -299,7 +302,9 @@ describe("renderFallbackStory", () => {
       "src/components/ui-draft/date-range-picker.tsx",
       "export function Other() {}\nfunction DateRangePicker() {}\nexport { DateRangePicker };\n",
     );
-    expect(story).toBe(`import preview from "#.storybook/preview";
+    expect(story)
+      .toBe(`// @design-kit-fallback-story Replace this fallback story with real component states, then delete this comment.
+import preview from "#.storybook/preview";
 
 import { DateRangePicker } from "./date-range-picker";
 
@@ -333,6 +338,110 @@ export const Default = meta.story();
     expect(renderFallbackStory("date-picker.tsx", source)).toContain(
       `import { ${expected} } from "./date-picker";`,
     );
+  });
+});
+
+describe("isFallbackStory", () => {
+  const fallback = renderFallbackStory(
+    "src/components/ui-draft/stat-card.tsx",
+    "export function StatCard() {}",
+  );
+  /** What Design-Kit 0.1.0 wrote. */
+  const withoutComment = fallback.replace(/^\/\/.*\n/, "");
+
+  it("finds the comment of the template", () => {
+    expect(isFallbackStory(fallback)).toBe(true);
+    expect(isFallbackStory(fallback.replaceAll("\n", "\r\n"))).toBe(true);
+    // Real stories do not count until someone deletes the comment.
+    expect(
+      isFallbackStory(
+        `${fallback}export const Wide = meta.story({ args: { wide: true } });\n`,
+      ),
+    ).toBe(true);
+    expect(
+      isFallbackStory(
+        `/*\n * Replace this fallback story with real component states.\n */\n${withoutComment}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("finds an unedited story from before the comment existed", async () => {
+    expect(withoutComment).not.toContain("design-kit-fallback-story");
+    expect(isFallbackStory(withoutComment)).toBe(true);
+    for (const options of [
+      { singleQuote: true, semi: false, trailingComma: "none" },
+      { useTabs: true, printWidth: 40 },
+      { bracketSpacing: false, endOfLine: "crlf" },
+    ] as const) {
+      const formatted = await format(withoutComment, {
+        parser: "typescript",
+        ...options,
+      });
+      expect(formatted).not.toBe(withoutComment);
+      expect(isFallbackStory(formatted)).toBe(true);
+    }
+  });
+
+  it.each<[string, (story: string) => string]>([
+    [
+      "arguments",
+      (story) =>
+        story.replace("meta.story()", 'meta.story({ args: { label: "A" } })'),
+    ],
+    [
+      "a second story",
+      (story) => `${story}export const Empty = meta.story({ args: {} });\n`,
+    ],
+    ["another title", (story) => story.replace("ui/StatCard", "ui/Stat card")],
+    [
+      "meta arguments",
+      (story) => story.replace("  tags:", '  args: { label: "A" },\n  tags:'),
+    ],
+    [
+      "a comment about its only state",
+      (story) =>
+        story.replace(
+          "export const Default",
+          "/** The card takes no props. */\nexport const Default",
+        ),
+    ],
+    ["no title", (story) => story.replace(/ {2}title: .*\n/, "")],
+  ])("accepts a short story with %s", (_, change) => {
+    const story = change(withoutComment);
+    expect(story).not.toBe(withoutComment);
+    expect(isFallbackStory(story)).toBe(false);
+  });
+
+  it("accepts registry stories and the marker inside a string", () => {
+    expect(isFallbackStory(REGISTRY_STORY)).toBe(false);
+    expect(
+      isFallbackStory(
+        `${REGISTRY_STORY}export const A = meta.story({ args: { label: "@design-kit-fallback-story" } });\n`,
+      ),
+    ).toBe(false);
+    expect(isFallbackStory("")).toBe(false);
+  });
+});
+
+describe("moduleExports", () => {
+  it("lists exported values and the targets of export *", () => {
+    expect(
+      moduleExports(
+        `export const a = 1, b = 2;
+const c = 3;
+export { c as renamed };
+export { d } from "./d";
+export * as e from "./e";
+export * from "./f";
+export type * from "./types";
+export type { G } from "./g";
+export interface H {}
+// export const commented = 1;
+const local = 1;
+`,
+        "contrast.ts",
+      ),
+    ).toEqual({ names: ["a", "b", "renamed", "d", "e"], stars: ["./f"] });
   });
 });
 

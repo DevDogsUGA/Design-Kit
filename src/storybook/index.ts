@@ -20,6 +20,7 @@ export {
   type StorybookPreview,
 } from "./config";
 export {
+  createNextStorybookAliases,
   createStorybookViteConfig,
   filterCloudflarePlugins,
   type FilterPluginsOptions,

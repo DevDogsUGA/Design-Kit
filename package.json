@@ -25,6 +25,14 @@
       "types": "./dist/storybook.d.ts",
       "default": "./dist/storybook.js"
     },
+    "./storybook/next-link": {
+      "types": "./dist/storybook-next-link.d.ts",
+      "default": "./dist/storybook-next-link.js"
+    },
+    "./storybook/next-navigation": {
+      "types": "./dist/storybook-next-navigation.d.ts",
+      "default": "./dist/storybook-next-navigation.js"
+    },
     "./schema.json": "./schema.json",
     "./package.json": "./package.json"
   },

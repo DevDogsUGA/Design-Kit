@@ -416,6 +416,12 @@ function importsCn(source: string): boolean {
     .importedFiles.some(({ fileName }) => fileName === "cn");
 }
 
+/**
+ * Utilities that take a spacing name. The cn:build script leaves out the ones
+ * that no source file uses, and then `cn` merges no classes of that utility.
+ */
+const SPACING_UTILITIES = ["p", "px", "py", "gap", "m", "mt", "w", "h"];
+
 async function checkCnTheme(
   appDir: string,
   config: DesignKitConfig,
@@ -491,7 +497,15 @@ async function checkCnTheme(
 
   // Evaluate every distinct alias target across Vite and Vitest configs.
   const buildTables = `${detectPackageManager(appDir)} run cn:build`;
-  const classes = text.map((name) => `text-${name} text-white`);
+  const spacingClasses = (utility: string, name: string) =>
+    `${utility}-${name.replaceAll("\\", "")} ${utility}-4`;
+  const classes = [
+    ...text.map((name) => `text-${name} text-white`),
+    // "2" is a stock name, so its result shows whether the tables know the utility.
+    ...(spacing.length > 0 ? ["2", ...spacing] : []).flatMap((name) =>
+      SPACING_UTILITIES.map((utility) => spacingClasses(utility, name)),
+    ),
+  ];
   const seenModules = new Set<string>();
   for (const { alias } of aliases) {
     const module = alias.module!;
@@ -522,13 +536,41 @@ async function checkCnTheme(
       );
       continue;
     }
-    const dropped = text.filter((name, index) => {
-      const kept = new Set(evaluated.outputs[index]!.split(/\s+/));
-      return !kept.has(`text-${name}`) || !kept.has("text-white");
+    const merged = new Map(
+      classes.map((input, index) => [
+        input,
+        evaluated.outputs[index]!.trim().split(/\s+/),
+      ]),
+    );
+    const dropped = text.filter((name) => {
+      const kept = merged.get(`text-${name} text-white`)!;
+      return !kept.includes(`text-${name}`) || !kept.includes("text-white");
     });
-    if (dropped.length > 0) {
+    const overrides = (utility: string, name: string) =>
+      merged.get(spacingClasses(utility, name))!.join(" ") === `${utility}-4`;
+    const known =
+      spacing.length > 0
+        ? SPACING_UTILITIES.filter((utility) => overrides(utility, "2"))
+        : [];
+    const unmerged = spacing.flatMap((name) => {
+      const utility = known.find((entry) => !overrides(entry, name));
+      return utility ? [{ name, classes: spacingClasses(utility, name) }] : [];
+    });
+    if (dropped.length + unmerged.length > 0) {
+      const problems = [
+        ...(dropped.length > 0
+          ? [`cn("text-${dropped[0]} text-white") drops a class.`]
+          : []),
+        ...(unmerged.length > 0
+          ? [`cn("${unmerged[0]!.classes}") keeps both classes.`]
+          : []),
+      ];
+      const affected = [
+        ...dropped.map((name) => `--text-${name}`),
+        ...unmerged.map(({ name }) => `--spacing-${name}`),
+      ];
       report(
-        `cn("text-${dropped[0]} text-white") drops a class. Run the cn:build script. Affected names: ${dropped.map((name) => `--text-${name}`).join(", ")}.`,
+        `${problems.join(" ")} Run the cn:build script. Affected names: ${affected.join(", ")}.`,
         file,
         buildTables,
       );

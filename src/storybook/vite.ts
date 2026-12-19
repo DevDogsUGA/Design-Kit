@@ -50,6 +50,18 @@ export function createStorybookViteConfig(
   };
 }
 
+/**
+ * Returns `alias` entries that replace `next/link` and `next/navigation` with
+ * browser-safe stubs. Pass the same entries to `createStorybookMain` and to
+ * `createStorybookTestProject`.
+ */
+export function createNextStorybookAliases() {
+  return {
+    "next/link": "@devdogsuga/design-kit/storybook/next-link",
+    "next/navigation": "@devdogsuga/design-kit/storybook/next-navigation",
+  };
+}
+
 async function flattenPlugins(option: PluginOption): Promise<Plugin[]> {
   const value = await option;
   if (!value) return [];

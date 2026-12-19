@@ -123,6 +123,7 @@ export function createCli(
     )
     .option("--no-install", "Do not install packages.")
     .option("--no-skills", "Do not install the agent skills.")
+    .option("--no-prepare", "Do not add the prepare update script.")
     .addOption(cwd())
     .addOption(yes())
     .addOption(json())
@@ -136,10 +137,11 @@ export function createCli(
           customTokens: "auto" | "on" | "off";
           install: boolean;
           skills: boolean;
+          prepare: boolean;
         },
       ) => {
         const { components, framework, packageManager } = flags;
-        const { customTokens, install, skills } = flags;
+        const { customTokens, install, skills, prepare } = flags;
         const shared = readShared(flags);
         await execute("init", shared, async () => {
           const { runInit } = await import("./init");
@@ -151,6 +153,7 @@ export function createCli(
             customTokens,
             install,
             skills,
+            prepare,
             runAdd: handlers.runAdd,
           });
         });

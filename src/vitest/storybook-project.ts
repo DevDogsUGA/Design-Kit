@@ -9,13 +9,20 @@ export interface StorybookTestProjectOptions {
   configDir?: string;
   alias?: Record<string, string>;
   plugins?: unknown[];
+  /** Chromium command-line flags, such as `--force-device-scale-factor=1.25`. */
+  launchArgs?: string[];
 }
 
 /** Returns a ready-to-use Vitest test.projects entry for Storybook 11 browser tests (detects @tailwindcss/vite vs PostCSS automatically). */
 export function createStorybookTestProject(
   options: StorybookTestProjectOptions,
 ): Record<string, unknown> {
-  const { configDir = ".storybook", alias = {}, plugins = [] } = options;
+  const {
+    configDir = ".storybook",
+    alias = {},
+    plugins = [],
+    launchArgs = [],
+  } = options;
   const root = resolve(options.rootDir);
 
   // Packages load from the app, not from Design-Kit. Under pnpm, Design-Kit
@@ -62,7 +69,11 @@ export function createStorybookTestProject(
       browser: {
         enabled: true,
         headless: true,
-        provider: playwright(),
+        // A copy, because the provider adds its own flags to the array.
+        provider:
+          launchArgs.length > 0
+            ? playwright({ launchOptions: { args: [...launchArgs] } })
+            : playwright(),
         instances: [{ browser: "chromium" }],
       },
     },

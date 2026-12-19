@@ -33,7 +33,7 @@ Never write the `agreed` tag yourself.
 
 1. Run `npx --no design-kit add <name> --json`. Do not run `shadcn add`.
 2. Read `themeTokensAdded` in the result. If it is not empty, tell the user which tokens were added to the theme file.
-3. Edit the files in `ui-draft`. For a component that shadcn does not have, create `ui-draft/<name>.tsx`, then run the same command to add its story.
+3. Edit the files in `ui-draft`. If `add` created a fallback story, replace it with real component states before promoting. For a component that shadcn does not have, create `ui-draft/<name>.tsx`, then run the same command to add its story.
 4. Use the `test-stories` skill on the new stories.
 5. Tell the user that the component is a draft and that pages cannot import it yet.
 

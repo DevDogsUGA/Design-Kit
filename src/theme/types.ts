@@ -16,6 +16,11 @@ export interface DisallowedPair {
   foreground: string;
   background: string;
   reason: string;
+  /**
+   * Scope names to check. Default: every scope that declares both tokens. A
+   * listed scope must declare them.
+   */
+  scopes?: string[];
 }
 
 export interface ContrastOptions {

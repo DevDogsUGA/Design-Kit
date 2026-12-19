@@ -16,8 +16,10 @@ import {
   runPromote,
 } from "../../src/cli/promote";
 import type { CommandResult } from "../../src/core/cli-types";
-import { DEFAULT_PATHS } from "../../src/core/config";
+import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
+import { renderFallbackStory } from "../../src/core/stories";
 import type { CommandOutput, RunCommand } from "../../src/core/transaction";
+import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 import { readMetaTags } from "../../src/vitest/story-meta";
 
 const DRAFT = DEFAULT_PATHS.draft;
@@ -201,6 +203,63 @@ describe("preconditions", () => {
       "promote.not-proposed",
     ]);
     expect(result.diagnostics[0]?.message).toContain(message);
+  });
+
+  describe("promote.fallback-story", () => {
+    const fallback = (name: string) =>
+      renderFallbackStory(`${name}.tsx`, "export const X = () => null;\n");
+
+    it.each([
+      ["with its comment", (text: string) => text],
+      ["from 0.1.0", (text: string) => text.replace(/^\/\/.*\n/, "")],
+    ])("refuses the fallback story %s", async (_, change) => {
+      draft("button");
+      write(`${DRAFT}/button.stories.tsx`, change(fallback("button")));
+      for (const options of [{}, { dryRun: true }, { skipChecks: true }]) {
+        const result = await expectRefusal(
+          () => promote("button", options),
+          4,
+          ["promote.fallback-story"],
+        );
+        expect(result.diagnostics[0]).toMatchObject({
+          severity: "error",
+          file: `${DRAFT}/button.stories.tsx`,
+          fix: expect.stringContaining("@design-kit-fallback-story"),
+        });
+      }
+    });
+
+    it("checks the drafts that --with-deps adds", async () => {
+      draft("button");
+      write(`${DRAFT}/button.stories.tsx`, fallback("button"));
+      draft("dialog", 'import "./button";\nexport const X = 1;\n');
+      const result = await expectRefusal(
+        () => promote("dialog", { withDeps: true }),
+        4,
+        ["promote.fallback-story"],
+      );
+      expect(result.diagnostics[0]?.message).toContain("button");
+    });
+
+    it("exits 4 when there are other problems too", async () => {
+      draft("button");
+      write(`${DRAFT}/button.stories.tsx`, fallback("button"));
+      await expectRefusal(() => promote(["missing", "button"]), 4, [
+        "promote.no-draft",
+        "promote.fallback-story",
+      ]);
+    });
+
+    it("promotes the component after someone writes real stories", async () => {
+      draft("button");
+      write(
+        `${DRAFT}/button.stories.tsx`,
+        fallback("button")
+          .replace(/^\/\/.*\n/, "")
+          .replace("meta.story()", 'meta.story({ args: { label: "Save" } })'),
+      );
+      expect((await promote("button")).exitCode).toBe(0);
+    });
   });
 
   it("promote.open-question", async () => {
@@ -649,6 +708,152 @@ import "${specifier}";
     });
     expect(runCommand).not.toHaveBeenCalled();
     expect(readTree()).toEqual(before);
+  });
+});
+
+describe("storyCoverage.exclude", () => {
+  const entry = (name: string, folder = UI) => `${folder}/${name}.tsx`;
+  /** A config whose text has a `storyCoverage` key with the given value. */
+  const writeCoverage = (coverage: string) => {
+    const base = JSON.stringify(
+      {
+        schemaVersion: 1,
+        kitVersion: "0.1.0",
+        framework: "vite",
+        paths: { ...DEFAULT_PATHS, theme: "src/app.css" },
+      },
+      null,
+      2,
+    );
+    const text = base.replace(
+      '  "framework"',
+      `  // Keep this comment.\n  "storyCoverage": ${coverage},\n  "framework"`,
+    );
+    write("design-kit.json", text);
+    return text;
+  };
+
+  it("removes each promoted component, and reports the file", async () => {
+    draft("label");
+    draft("button", 'import "./label";\nexport const X = 1;\n');
+    write(entry("tabs"), "export const X = 1;\n");
+    const before = writeCoverage(
+      `{\n    "exclude": [\n      "${entry("button")}",\n      "${entry("tabs")}",\n      "${entry("label")}"\n    ]\n  }`,
+    );
+    const plan = await promote("button", { withDeps: true, dryRun: true });
+    expect(plan.updated).toEqual(["design-kit.json"]);
+    expect(read("design-kit.json")).toBe(before);
+
+    const result = await promote("button", { withDeps: true });
+    expect(result).toMatchObject({ ok: true, updated: ["design-kit.json"] });
+    expect(read("design-kit.json")).toBe(
+      before
+        .replace(`      "${entry("button")}",\n`, "")
+        .replace(`,\n      "${entry("label")}"`, ""),
+    );
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
+  });
+
+  it("removes the key with the last entry", async () => {
+    draft("button");
+    const before = writeCoverage(`{ "exclude": ["${entry("button")}"] }`);
+    await promote("button");
+    expect(read("design-kit.json")).toBe(
+      before.replace(/ {2}"storyCoverage".*\n/, ""),
+    );
+    expect(readDesignKitConfig(dir).storyCoverage).toBeUndefined();
+  });
+
+  it("removes a key at the end of the file, and keeps the other comments", async () => {
+    draft("button");
+    // "paths" is the last key, so its closing brace gets the comment.
+    const base = read("design-kit.json").replace(
+      /\n {2}\}\n\}\n$/,
+      "\n  } // Folders.\n}\n",
+    );
+    expect(base).toContain("// Folders.");
+    const text = base.replace(
+      "  } // Folders.\n",
+      `  }, // Folders.\n  // Baseline.\n  "storyCoverage": {\n    "exclude": [\n      "${entry("button")}"\n    ]\n  }\n`,
+    );
+    write("design-kit.json", text);
+    expect((await promote("button")).exitCode).toBe(0);
+    expect(read("design-kit.json")).toBe(
+      base.replace("// Folders.\n", "// Folders.\n  // Baseline.\n"),
+    );
+  });
+
+  const [a, b, c] = ["button", "card", "tabs"].map((name) => entry(name));
+  it.each([
+    ["the first of one line", "button", `["${a}", "${b}"]`, `["${b}"]`],
+    ["the last of one line", "card", `["${a}", "${b}"]`, `["${a}"]`],
+    [
+      "the middle of one line",
+      "card",
+      `["${a}", "${b}", "${c}"]`,
+      `["${a}", "${c}"]`,
+    ],
+    ["an entry before a comma", "card", `["${a}", "${b}",]`, `["${a}", ]`],
+    [
+      "an entry between comments",
+      "card",
+      `[\n  // First.\n  "${a}", // A.\n  "${b}", // B.\n  "${c}" // C.\n]`,
+      `[\n  // First.\n  "${a}", // A.\n  "${c}" // C.\n]`,
+    ],
+    [
+      "the last entry after a comment",
+      "card",
+      `[\n  "${a}", // A, the first.\n  "${b}" // B.\n]`,
+      `[\n  "${a}" // A, the first.\n]`,
+    ],
+    [
+      "a path in another spelling",
+      "card",
+      `["${a}", "./${b}", "${entry("card", DRAFT)}"]`,
+      `["${a}"]`,
+    ],
+  ])("removes %s", async (_, name, list, expected) => {
+    for (const eol of ["\n", "\r\n"]) {
+      draft(name);
+      const before = writeCoverage(`{ "exclude": ${list} }`);
+      write("design-kit.json", before.replaceAll("\n", eol));
+      expect((await promote(name)).exitCode).toBe(0);
+      expect(read("design-kit.json")).toBe(
+        before.replace(list, () => expected).replaceAll("\n", eol),
+      );
+      expect(() => readDesignKitConfig(dir)).not.toThrow();
+      rmSync(join(dir, UI), { recursive: true });
+    }
+  });
+
+  it("leaves the file alone when no entry is promoted", async () => {
+    draft("button");
+    writeCoverage(
+      `{ "exclude": ["${entry("button-group")}", "src/x/button.tsx"] }`,
+    );
+    const before = read("design-kit.json");
+    expect((await promote("button")).updated).toEqual([]);
+    expect(read("design-kit.json")).toBe(before);
+  });
+
+  it("restores the entry when a check fails", async () => {
+    draft("button");
+    writeCoverage(`{ "exclude": ["${entry("button")}"] }`);
+    await expectRefusal(
+      () =>
+        promote(
+          "button",
+          {},
+          {
+            runCommand: () => {
+              expect(read("design-kit.json")).not.toContain("storyCoverage");
+              return { ...OK, status: 1 };
+            },
+          },
+        ),
+      1,
+      ["promote.checks-failed"],
+    );
   });
 });
 

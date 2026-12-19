@@ -37,6 +37,8 @@ export interface CreateStorybookMainOptions extends FilterPluginsOptions {
   staticDirs?: string[];
   /** Default: true. False leaves out the theme switcher. */
   hasDarkMode?: boolean;
+  /** Default: false. True stops Storybook from sending usage data. */
+  disableTelemetry?: boolean;
 }
 
 /**
@@ -66,6 +68,7 @@ export function createStorybookMain(
       ]),
     ],
     staticDirs: options.staticDirs ?? [],
+    ...(options.disableTelemetry ? { core: { disableTelemetry: true } } : {}),
     viteFinal: createStorybookViteConfig(options),
   };
 }

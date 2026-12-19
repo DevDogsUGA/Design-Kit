@@ -51,6 +51,7 @@ import {
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
+import { findImportedFile, moduleExports } from "../core/stories";
 import {
   CN_VERSION,
   SHADCN_VERSION,
@@ -103,6 +104,12 @@ export interface InitOptions extends SharedCliOptions {
   install: boolean;
   /** False when the user passed --no-skills. */
   skills: boolean;
+  /**
+   * False when the user passed --no-prepare. Default: true. npm, pnpm, Bun, and
+   * Yarn 1 run the `prepare` script after an install. Yarn 4 runs only
+   * `preinstall`, `install`, and `postinstall` for a workspace.
+   */
+  prepare?: boolean;
   runAdd?: RunAddFn;
 }
 
@@ -300,7 +307,7 @@ async function initialize(
     cnAlias ? cnPlugin : null,
     result,
   );
-  configurePackageJson(files, hasUnitProject);
+  configurePackageJson(files, hasUnitProject, options.prepare ?? true);
   await configureEslint(files, cnAlias, result);
 
   // 9. Write the design files.
@@ -308,6 +315,7 @@ async function initialize(
   writeTemplates(({ path }) =>
     path.startsWith(`${normalizePath(config.paths.foundations)}/`),
   );
+  checkContrastExports(files, config, result);
 
   // 10. Create both component folders. createConfig did step 11.
   for (const folder of [config.paths.ui, config.paths.draft]) {
@@ -1196,7 +1204,61 @@ const UNIT_PROJECT = `{
   test: { name: "unit" },
 }`;
 
-/** Returns true when the config has a project named "unit". */
+/**
+ * Looks for Vitest options in a Vite or Vitest config, and for the two projects
+ * that `init` asks for.
+ */
+async function readTestOptions(
+  file: string,
+  text: string,
+): Promise<{ hasTest: boolean; hasProjects: boolean }> {
+  // For a file with a syntax error, only the text can tell.
+  const options = { hasTest: /\btest\s*:/.test(text), hasProjects: false };
+  await editSource(file, text, (source) => {
+    const { Node } = loadTsMorph();
+    const nodes = source.getDescendants();
+    const test = findValue(source, ["test"]);
+    // Vitest ignores the Vite config when vitest.config.ts exists. If the shape
+    // is unknown, assume that any option named "test" belongs to Vitest. Only a
+    // pattern, as in a list of chunk groups, cannot.
+    options.hasTest =
+      test === "unknown"
+        ? nodes.some(
+            (node) =>
+              (Node.isShorthandPropertyAssignment(node) &&
+                node.getName() === "test") ||
+              (Node.isPropertyAssignment(node) &&
+                node.getName().replace(/^["']|["']$/g, "") === "test" &&
+                !Node.isRegularExpressionLiteral(node.getInitializer())),
+          )
+        : test !== "absent";
+    options.hasProjects =
+      /\bname:\s*["']unit["']/.test(text) &&
+      nodes.some(
+        (node) =>
+          Node.isCallExpression(node) &&
+          node.getExpression().getText() === "createStorybookTestProject",
+      );
+    return true;
+  });
+  return options;
+}
+
+/** Adds `--project unit` to a Vitest script. Null when there is nothing to add. */
+function scopeTestScript(script: string | undefined): string | null {
+  if (!script || script.includes("--project")) return null;
+  const scoped = script.replace(
+    /(^|[\s;&|])vitest(?=\s|$)(\s+(run|watch|dev)(?=\s|$))?/,
+    "$& --project unit",
+  );
+  return scoped === script ? null : scoped;
+}
+
+/**
+ * Returns true when the config has a project named "unit". Otherwise a person
+ * must edit the file, and the `test` script stays as it is, because
+ * `--project unit` fails until that project exists.
+ */
 async function configureVitest(
   files: ProjectFiles,
   aliases: Record<string, string>,
@@ -1204,11 +1266,34 @@ async function configureVitest(
   result: CommandResult,
 ): Promise<boolean> {
   const project = renderStorybookProject(aliases, cnPlugin);
-  const manual = (file: string) => {
+  const { test } =
+    (parse(files.read("package.json")!) as Manifest).scripts ?? {};
+  const askFor = (edit: string) => {
+    result.nextSteps.push(edit);
+    const scoped = scopeTestScript(test);
+    if (scoped === null) return;
+    result.nextSteps.push(
+      `After that edit, change the "test" script in package.json from "${test}" to "${scoped}". Without --project unit, the script also starts the story tests, which fail in CI without Chromium.`,
+    );
+  };
+  const isDone = async (file: string) => {
+    const text = files.read(file);
+    return (
+      text !== null &&
+      (cnPlugin === null || text.includes("cn/vite")) &&
+      (await readTestOptions(file, text)).hasProjects
+    );
+  };
+  const manual = (file: string, hasInlineTest = false) => {
+    askFor(
+      `Add the unit and storybook projects to test.projects in ${file}${hasInlineTest ? ", or move its test block to vitest.config.ts and run init again" : ""}.`,
+    );
     manualStep(
       result,
       file,
-      "Add the Storybook test project to test.projects. Keep unit tests in a project named unit.",
+      hasInlineTest
+        ? "The Vitest options are in the test block of this Vite config, which init does not edit. Add the unit and storybook projects to test.projects, or move the block to vitest.config.ts."
+        : "Add the Storybook test project to test.projects. Keep unit tests in a project named unit.",
       `import { createStorybookTestProject } from "${VITEST_ENTRY}";
 
 test: {
@@ -1225,8 +1310,9 @@ test: {
   let file = findConfigFile(appDir, "vitest.config");
   if (file === null) {
     const viteFile = findConfigFile(appDir, "vite.config");
-    if (viteFile && /\btest\s*:/.test(files.read(viteFile) ?? "")) {
-      return manual(viteFile);
+    const text = viteFile && files.read(viteFile);
+    if (viteFile && text && (await readTestOptions(viteFile, text)).hasTest) {
+      return (await isDone(viteFile)) || manual(viteFile, true);
     }
     file = "vitest.config.ts";
   }
@@ -1263,9 +1349,10 @@ test: {
       ]);
     },
   );
-  if (edited === null) return manual(file);
+  if (edited === null) return (await isDone(file)) || manual(file);
   files.write(file, edited);
   if (!hasUnitProject) {
+    askFor(`Name the unit test project "unit" in ${file}.`);
     manualStep(
       result,
       file,
@@ -1291,6 +1378,7 @@ export default defineConfig({${hasAlias ? `\n  resolve: {\n    alias: ${renderIt
 function configurePackageJson(
   files: ProjectFiles,
   hasUnitProject: boolean,
+  addPrepare: boolean,
 ): void {
   const text = files.read("package.json")!;
   const { scripts = {}, imports = {} } = parse(text) as Manifest;
@@ -1313,21 +1401,69 @@ function configurePackageJson(
   }
 
   const onPrepare = "design-kit update --on-prepare";
-  if (!scripts.prepare?.includes("design-kit update")) {
+  if (addPrepare && !scripts.prepare?.includes("design-kit update")) {
     const prepare = scripts.prepare?.trim();
     edits.push([
       ["scripts", "prepare"],
       prepare ? `${prepare} && ${onPrepare}` : onPrepare,
     ]);
   }
-  if (hasUnitProject && scripts.test && !scripts.test.includes("--project")) {
-    const scoped = scripts.test.replace(
-      /(^|[\s;&|])vitest(?=\s|$)(\s+(run|watch|dev)(?=\s|$))?/,
-      "$& --project unit",
-    );
-    if (scoped !== scripts.test) edits.push([["scripts", "test"], scoped]);
-  }
+  const scoped = hasUnitProject ? scopeTestScript(scripts.test) : null;
+  if (scoped !== null) edits.push([["scripts", "test"], scoped]);
   files.write("package.json", editJson(text, edits));
+}
+
+/** Reports whether an active `no-restricted-imports` rule names "cn". */
+async function restrictsCn(file: string, text: string): Promise<boolean> {
+  if (!text.includes("no-restricted-imports")) return false;
+  let found = false;
+  await editSource(file, text, (source) => {
+    const { Node } = loadTsMorph();
+    const seen = new Set<TsMorph.Node>();
+    const namesCn = (node: TsMorph.Node | undefined): boolean => {
+      if (!node || seen.has(node)) return false;
+      seen.add(node);
+      if (
+        Node.isStringLiteral(node) ||
+        Node.isNoSubstitutionTemplateLiteral(node)
+      ) {
+        return /^(cn|\^cn\$)$/.test(node.getLiteralText());
+      }
+      if (Node.isPropertyAssignment(node)) {
+        // { name: "~/lib/utils", importNames: ["cn"] } allows the cn package.
+        return (
+          /^["']?(name|paths|patterns|group|regex)["']?$/.test(
+            node.getName(),
+          ) && namesCn(node.getInitializer())
+        );
+      }
+      if (Node.isIdentifier(node)) {
+        return namesCn(
+          source.getVariableDeclaration(node.getText())?.getInitializer(),
+        );
+      }
+      return node.forEachChildAsArray().some(namesCn);
+    };
+    found = source.getDescendants().some((node) => {
+      if (
+        !Node.isPropertyAssignment(node) ||
+        !/^["'](@typescript-eslint\/)?no-restricted-imports["']$/.test(
+          node.getName(),
+        )
+      ) {
+        return false;
+      }
+      const value = unwrap(node.getInitializer());
+      const level = Node.isArrayLiteralExpression(value)
+        ? value.getElements()[0]
+        : value;
+      return (
+        !/^(["']off["']|0)$/.test(level?.getText() ?? "") && namesCn(value)
+      );
+    });
+    return true;
+  });
+  return found;
 }
 
 async function configureEslint(
@@ -1339,6 +1475,16 @@ async function configureEslint(
   const file =
     findConfigFile(files.appDir, "eslint.config") ?? "eslint.config.mjs";
   const text = files.read(file);
+  if (text !== null && (await restrictsCn(file, text))) {
+    result.diagnostics.push({
+      id: "init.cn-import-restricted",
+      severity: "warning",
+      message:
+        'The no-restricted-imports rule rejects an import of "cn". shadcn components have that import, so new drafts fail lint.',
+      file,
+      fix: 'Remove "cn" from the rule once the project uses the cn setup of Design-Kit.',
+    });
+  }
   // ESLint throws when two configs register one plugin as different objects.
   const hasStorybook = text?.includes("eslint-plugin-storybook") ?? false;
   const preset = `...designKit({ rootDir: import.meta.dirname${hasStorybook ? ", storybook: false" : ""} })`;
@@ -1412,6 +1558,78 @@ function writeDesignFiles(
   );
 }
 
+/**
+ * `init` keeps an existing contrast.ts. Warns when that file lacks a name that
+ * design-kit.test.ts imports, because the type check and the test then fail.
+ */
+function checkContrastExports(
+  files: ProjectFiles,
+  config: DesignKitConfig,
+  result: CommandResult,
+): void {
+  const { foundations } = config.paths;
+  const file = posix.join(foundations, "contrast.ts");
+  const test = files.read(posix.join(foundations, "design-kit.test.ts")) ?? "";
+  const exported = readExports(
+    files.appDir,
+    join(files.appDir, file),
+    files.read(file) ?? "",
+  );
+  if (exported === null) return;
+  // Someone may have edited the test to import other names.
+  const missing = ["contrastPairs", "disallowedPairs"].filter(
+    (name) => new RegExp(`\\b${name}\\b`).test(test) && !exported.has(name),
+  );
+  if (missing.length === 0) return;
+
+  const names = missing.join(" and ");
+  result.diagnostics.push({
+    id: "init.contrast-exports-missing",
+    severity: "warning",
+    message: `The file existed before init, so init did not change it. It does not export ${names}. design-kit.test.ts expects contrastPairs and disallowedPairs, so the type check and that test fail.`,
+    file,
+    fix: `import type { ContrastPair, DisallowedPair } from "${VITEST_ENTRY}";
+
+${missing
+  .map((name) =>
+    name === "contrastPairs"
+      ? 'export const contrastPairs: ContrastPair[] = [\n  { foreground: "foreground", background: "background", use: "Page text" },\n];'
+      : "export const disallowedPairs: DisallowedPair[] = [];",
+  )
+  .join("\n")}`,
+  });
+  result.nextSteps.push(
+    `Export ${names} from ${file}. design-kit.test.ts imports contrastPairs and disallowedPairs from it.`,
+  );
+}
+
+/**
+ * Names that a module exports, including through `export * from`. Null when one
+ * of those modules is a package or a missing file, because it may export more.
+ */
+function readExports(
+  appDir: string,
+  file: string,
+  text: string,
+  seen = new Set<string>(),
+): Set<string> | null {
+  seen.add(file);
+  const { names, stars } = moduleExports(text, file);
+  const exported = new Set(names);
+  for (const specifier of stars) {
+    const path = specifier.startsWith(".")
+      ? resolve(dirname(file), specifier)
+      : resolveTsconfigAlias(appDir, specifier);
+    const target = path && findImportedFile(path);
+    if (!target) return null;
+    if (seen.has(target)) continue;
+    const nested = readExports(appDir, target, readText(target) ?? "", seen);
+    if (nested === null) return null;
+    for (const name of nested) exported.add(name);
+  }
+  return exported;
+}
+
 /** Leaves out the pairs whose tokens the theme does not declare. */
 function renderContrast(css: string | null): string {
   const template = readTemplate("contrast.ts");
@@ -1475,8 +1693,11 @@ async function installStorybookSkills(
   return changed;
 }
 
+// Prettier puts a blank line between a comment and a paragraph.
 const SKILL_POINTER = `<!-- design-kit:start -->
+
 For every UI change, use the \`design-system\` skill first. It names the Storybook skills to use.
+
 <!-- design-kit:end -->`;
 
 function addSkillPointer(text: string): string {

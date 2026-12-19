@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "jsonc-parser";
+import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyResult, type RunCommandFn, sha256 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
@@ -315,6 +316,80 @@ export default createStorybookMain({
     expect(contrast).toContain("disallowedPairs: DisallowedPair[] = [\n");
   });
 
+  describe("init.contrast-exports-missing", () => {
+    const find = (result: CommandResult) =>
+      result.diagnostics.filter(
+        ({ id }) => id === "init.contrast-exports-missing",
+      );
+    const file = "src/design/contrast.ts";
+
+    it.each([
+      ["export const pairs = [];\n", ["contrastPairs", "disallowedPairs"]],
+      ["export const contrastPairs = [];\n", ["disallowedPairs"]],
+      [
+        "const contrastPairs = [];\nexport const disallowedPairs = [];\n// export { contrastPairs };\n",
+        ["contrastPairs"],
+      ],
+      [
+        'export * from "./pairs";\nexport const contrastPairs = [];\n',
+        ["disallowedPairs"],
+      ],
+    ])("names what %j lacks", async (text, missing) => {
+      writeProject();
+      write(file, text);
+      write("src/design/pairs.ts", "export const other = [];\n");
+      const result = await init();
+      expect(read(file)).toBe(text);
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      const [diagnostic, ...rest] = find(result);
+      expect(rest).toEqual([]);
+      expect(diagnostic).toMatchObject({ severity: "warning", file });
+      expect(diagnostic!.message).toContain(
+        `does not export ${missing.join(" and ")}.`,
+      );
+      expect(result.nextSteps).toContainEqual(
+        expect.stringContaining(`Export ${missing.join(" and ")} from ${file}`),
+      );
+
+      // The suggested code must satisfy the check.
+      write(file, `${text}${diagnostic!.fix}\n`);
+      expect(find(await init())).toEqual([]);
+    });
+
+    it.each([
+      "export const contrastPairs = [], disallowedPairs = [];\n",
+      "const a = [];\nexport { a as contrastPairs, a as disallowedPairs };\n",
+      'export { contrastPairs, disallowedPairs } from "./pairs";\n',
+      'export * from "./pairs";\n',
+      'export * from "~/design/pairs";\n',
+      // A package may export the names, and init does not read packages.
+      'export * from "@acme/contrast";\n',
+    ])("accepts %j", async (text) => {
+      writeProject();
+      write(file, text);
+      write(
+        "src/design/pairs.ts",
+        'export * from "./contrast";\nexport const contrastPairs = [];\nexport const disallowedPairs = [];\n',
+      );
+      expect(find(await init())).toEqual([]);
+    });
+
+    it("accepts other names when someone edited the test", async () => {
+      writeProject();
+      write(file, "export const pairs = [];\n");
+      write(
+        "src/design/design-kit.test.ts",
+        'import { pairs } from "./contrast";\n',
+      );
+      expect(find(await init())).toEqual([]);
+    });
+
+    it("does not check the file that init creates", async () => {
+      writeProject();
+      expect(find(await init())).toEqual([]);
+    });
+  });
+
   it("keeps a split Foundations page", async () => {
     writeProject();
     write("src/design/Foundations.color.mdx", "# Color\n");
@@ -394,6 +469,21 @@ describe("package.json", () => {
       storybook: "storybook dev -p 9000",
       test: "tsc && vitest --project unit --coverage",
     });
+  });
+
+  it.each([
+    ["no prepare script", undefined],
+    ["a prepare script", "husky"],
+  ])("leaves prepare alone with prepare: false and %s", async (_, prepare) => {
+    writeProject({
+      packageJson: {
+        scripts: { test: "vitest run", ...(prepare && { prepare }) },
+      },
+    });
+    await init({ prepare: false });
+    const { scripts } = readPackage();
+    expect(scripts.prepare).toBe(prepare);
+    expect(scripts.storybook).toBe("storybook dev -p 6006");
   });
 
   it("leaves a test script that picks a project or another runner", async () => {
@@ -774,6 +864,135 @@ export default defineConfig([
     }
   });
 
+  describe("Vitest options in vite.config.ts", () => {
+    const writeInline = (config: string, test = "vitest run") => {
+      writeProject({ packageJson: { scripts: { test } } });
+      rmSync(join(app, "vitest.config.ts"));
+      write("vite.config.ts", config);
+    };
+    const scopeStep = expect.stringMatching(
+      /"test" script .* from "vitest run" to "vitest run --project unit"/,
+    ) as unknown;
+
+    it.each([
+      'import { defineConfig } from "vitest/config";\nexport default defineConfig({ test: { include: ["src/**/*.test.ts"] } });\n',
+      "export default defineConfig(() => ({ plugins: [], test: { globals: true } }));\n",
+      "const test = { globals: true };\nexport default { test };\n",
+      "export default mergeConfig(base, defineConfig({ 'test': shared }));\n",
+    ])("asks for the projects and the script in %j", async (config) => {
+      writeInline(config);
+      const result = await init();
+      expect(read("vite.config.ts")).toBe(config);
+      expect(exists("vitest.config.ts")).toBe(false);
+      expect(readPackage().scripts.test).toBe("vitest run");
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "init.manual-step",
+          severity: "warning",
+          file: "vite.config.ts",
+          message: expect.stringContaining("test block"),
+          fix: expect.stringContaining("createStorybookTestProject"),
+        }),
+      );
+      expect(result.nextSteps).toEqual(
+        expect.arrayContaining([
+          "Add the unit and storybook projects to test.projects in vite.config.ts, or move its test block to vitest.config.ts and run init again.",
+          scopeStep,
+        ]),
+      );
+    });
+
+    it.each([
+      "export default { plugins: [] }; // test: {}\n",
+      "export default { build: { rolldownOptions: { output: { codeSplitting: { groups: [{ test: /react/ }] } } } } };\n",
+      "export default defineConfig(() => ({ groups: [{ test: /react/ }] }));\n",
+    ])("creates vitest.config.ts for %j", async (config) => {
+      writeInline(config);
+      const result = await init();
+      expect(result.created).toContain("vitest.config.ts");
+      expect(result.nextSteps.join("\n")).not.toContain("--project unit");
+      expect(readPackage().scripts.test).toBe("vitest run --project unit");
+    });
+
+    it("does not mention a script that needs no change", async () => {
+      writeInline("export default { test: {} };\n", "vitest --project api");
+      const { nextSteps } = await init();
+      expect(nextSteps.join("\n")).toContain("test.projects in vite.config.ts");
+      expect(nextSteps.join("\n")).not.toContain('"test" script');
+    });
+
+    it("scopes the script after someone adds the projects", async () => {
+      const config =
+        'export default { test: { projects: [{ extends: true, test: { name: "unit" } }, createStorybookTestProject({ rootDir: "." })] } };\n';
+      writeInline(config);
+      const result = await init();
+      expect(read("vite.config.ts")).toBe(config);
+      expect(result.diagnostics).not.toContainEqual(
+        expect.objectContaining({ id: "init.manual-step" }),
+      );
+      expect(result.nextSteps.join("\n")).not.toContain("test.projects");
+      expect(readPackage().scripts.test).toBe("vitest run --project unit");
+    });
+
+    it("also names the script for a vitest.config.ts it cannot edit", async () => {
+      writeProject();
+      write("vitest.config.ts", "export default mergeConfig(a, b);\n");
+      expect((await init()).nextSteps).toContainEqual(scopeStep);
+
+      write(
+        "vitest.config.ts",
+        'export default { test: { projects: [{ test: { name: "node" } }] } };\n',
+      );
+      const { nextSteps } = await init();
+      expect(nextSteps).toContain(
+        'Name the unit test project "unit" in vitest.config.ts.',
+      );
+      expect(nextSteps).toContainEqual(scopeStep);
+      expect(readPackage().scripts.test).toBe("vitest run");
+    });
+  });
+
+  describe("init.cn-import-restricted", () => {
+    const notice = expect.objectContaining({
+      id: "init.cn-import-restricted",
+      severity: "warning",
+      file: "eslint.config.mjs",
+    }) as unknown;
+    const writeRule = (value: string, before = "") => {
+      writeProject();
+      write(
+        "eslint.config.mjs",
+        `${before}export default [{ rules: { "no-restricted-imports": ${value} } }];\n`,
+      );
+    };
+
+    it.each([
+      '["error", { name: "cn", message: "Use ~/lib/cn." }]',
+      '["error", "lodash", "cn"]',
+      '["warn", { paths: [{ name: "cn" }] }]',
+      '["error", { patterns: [{ group: ["cn"] }] }]',
+      '["error", { patterns: [{ regex: "^cn$" }] }]',
+      '["error", ...restricted]',
+    ])("warns about the rule %s", async (value) => {
+      writeRule(value, 'const restricted = [{ name: "cn" }];\n');
+      const { diagnostics, exitCode } = await init();
+      expect(exitCode).toBe(0);
+      expect(diagnostics).toContainEqual(notice);
+      expect(read("eslint.config.mjs")).toContain(value);
+    });
+
+    it.each([
+      '["off", { name: "cn" }]',
+      "0",
+      '["error", { name: "lodash", message: "cn" }]',
+      '["error", { name: "~/lib/utils", importNames: ["cn"] }]',
+      '["error", "cn-extra"] /* "cn" */',
+    ])("accepts the rule %s", async (value) => {
+      writeRule(value);
+      expect((await init()).diagnostics).not.toContainEqual(notice);
+    });
+  });
+
   it("does not register eslint-plugin-storybook twice", async () => {
     writeProject();
     write(
@@ -876,7 +1095,7 @@ describe("idempotency", () => {
 
 describe("agent instructions", () => {
   const block =
-    "<!-- design-kit:start -->\nFor every UI change, use the `design-system` skill first. It names the Storybook skills to use.\n<!-- design-kit:end -->";
+    "<!-- design-kit:start -->\n\nFor every UI change, use the `design-system` skill first. It names the Storybook skills to use.\n\n<!-- design-kit:end -->";
 
   it("writes the skill shims and one block", async () => {
     writeProject();
@@ -886,6 +1105,22 @@ describe("agent instructions", () => {
     expect(read(".claude/skills/design-system/SKILL.md")).toBe(shim);
     expect(read("AGENTS.md")).toBe(`${block}\n`);
     expect(exists("CLAUDE.md")).toBe(false);
+  });
+
+  it.each([
+    ["a new file", null],
+    ["an existing file", "# Rules\n\n- One rule.\n"],
+    [
+      "the block from 0.1.0",
+      "# Rules\n\n<!-- design-kit:start -->\nOld.\n<!-- design-kit:end -->\n\nMore.\n",
+    ],
+  ])("passes Prettier with %s", async (_, text) => {
+    writeProject();
+    if (text !== null) write("AGENTS.md", text);
+    await init();
+    const written = read("AGENTS.md");
+    expect(written).toContain(block);
+    expect(await check(written, { filepath: "AGENTS.md" })).toBe(true);
   });
 
   it("replaces only its own block", async () => {
@@ -1175,6 +1410,23 @@ describe("design-kit init", () => {
     const result = JSON.parse(stdout) as unknown;
     expect(stdout).toBe(`${JSON.stringify(result, null, 2)}\n`);
     expect(result).toMatchObject({ command: "init", ok: true });
+  });
+
+  it.each([
+    [[], "design-kit update --on-prepare"],
+    [["--no-prepare"], undefined],
+  ])("adds the prepare script with %j", async (flags, prepare) => {
+    writeProject();
+    // Without this file, the doctor step starts pnpm to find ESLint.
+    write("node_modules/.bin/eslint", "");
+    await runInitCli(
+      "--components",
+      "none",
+      "--no-install",
+      "--no-skills",
+      ...flags,
+    );
+    expect(readPackage().scripts.prepare).toBe(prepare);
   });
 
   it("defers add with --no-install --json", async () => {

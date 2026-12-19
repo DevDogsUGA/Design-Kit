@@ -66,14 +66,18 @@ export function inspectContrast(input: ThemeContrastInput): {
     }
   };
 
-  for (const pair of input.pairs) {
-    for (const scope of pair.scopes ?? []) {
+  const checkScopes = (label: string, listed: string[] = []) => {
+    for (const scope of listed) {
       if (!scopes.includes(scope)) {
         problems.push(
-          `"${pair.use}": The theme has no scope "${scope}". Its scopes are: ${scopes.join(", ")}.`,
+          `${label}: The theme has no scope "${scope}". Its scopes are: ${scopes.join(", ")}.`,
         );
       }
     }
+  };
+  for (const pair of input.pairs) checkScopes(`"${pair.use}"`, pair.scopes);
+  for (const pair of input.disallowed ?? []) {
+    checkScopes(labelDisallowed(pair), pair.scopes);
   }
 
   for (const scope of scopes) {
@@ -87,16 +91,18 @@ export function inspectContrast(input: ThemeContrastInput): {
       });
     }
     for (const pair of input.disallowed ?? []) {
-      // A disallowed pair cannot list scopes, so a token that only another
-      // scope declares is not an error here.
-      const names = [pair.foreground, pair.background];
-      const isElsewhere = names.some(
-        (name) =>
-          !hasToken(theme, scope, name) &&
-          scopes.some((other) => hasToken(theme, other, name)),
-      );
+      if (pair.scopes && !pair.scopes.includes(scope)) continue;
+      // Without a scope list, a token that only another scope declares is not
+      // an error here. In a listed scope, measurePair reports it as missing.
+      const isElsewhere =
+        !pair.scopes &&
+        [pair.foreground, pair.background].some(
+          (name) =>
+            !hasToken(theme, scope, name) &&
+            scopes.some((other) => hasToken(theme, other, name)),
+        );
       if (isElsewhere) continue;
-      attempt(`Disallowed pair "${names.join('" on "')}"`, () => {
+      attempt(labelDisallowed(pair), () => {
         const { ratio } = measurePair(theme, scope, pair);
         report.disallowed.push({ scope, pair, ratio });
       });
@@ -113,7 +119,15 @@ export function formatRatio(ratio: number): string {
   return `${whole}.${fraction.slice(0, 2).padEnd(2, "0")}`;
 }
 
-function measurePair(
+function labelDisallowed({ foreground, background }: DisallowedPair): string {
+  return `Disallowed pair "${foreground}" on "${background}"`;
+}
+
+/**
+ * Returns the colors of a pair in one scope as sRGB hex, after alpha is
+ * composited, and their unrounded ratio. Throws when it cannot measure them.
+ */
+export function measurePair(
   theme: ParsedTheme,
   scope: string,
   pair: ContrastPair | DisallowedPair,

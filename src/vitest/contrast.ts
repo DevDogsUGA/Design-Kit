@@ -4,12 +4,14 @@ import {
   formatRatio,
   inspectContrast,
   measureContrast,
+  measurePair,
   type ThemeContrastInput,
 } from "../theme/contrast";
 import { parseTheme, resolvePropertyName } from "../theme/parse";
 import type {
   ApcaRow,
   ContrastOptions,
+  ContrastPair,
   ContrastReport,
   ContrastRow,
   DisallowedPair,
@@ -24,21 +26,21 @@ export function checkContrast(options: ContrastOptions): ContrastReport {
   return measureContrast(readTheme(options));
 }
 
-/** Throws one error that lists every low ratio and every invalid pair. */
+/**
+ * Throws one error that lists every low ratio, every invalid pair, and every
+ * pair that has the tokens or the measured colors of a disallowed pair.
+ */
 export function assertContrast(options: ContrastOptions): ContrastReport {
   const input = readTheme(options);
   const { report, problems } = inspectContrast(input);
-  let theme: ParsedTheme | undefined;
-  try {
-    theme = parseTheme(input.css, input.scopes);
-  } catch {
-    theme = undefined;
-  }
+  const theme = parseTheme(input.css, input.scopes);
   const failures = [
     ...report.rows.filter((row) => !row.pass).map(describeRow),
     ...problems,
-    ...(options.disallowed ?? []).flatMap((pair) =>
-      describeCollision(pair, options, theme),
+    ...(options.disallowed ?? []).flatMap((disallowed) =>
+      options.pairs.flatMap((pair) =>
+        describeCollisions(theme, pair, disallowed),
+      ),
     ),
   ];
   if (failures.length > 0) {
@@ -92,34 +94,60 @@ function describeRow(row: ContrastRow): string {
   return `"${pair.use}" in scope "${scope}": ${pair.foreground} (${foreground}) on ${pair.background} (${background}) measures ${formatRatio(ratio)}:1. The minimum is ${minimum}:1.`;
 }
 
-function describeCollision(
+/** Scopes where the pair collides in the same way share one failure. */
+function describeCollisions(
+  theme: ParsedTheme,
+  pair: ContrastPair,
   disallowed: DisallowedPair,
-  { pairs }: ContrastOptions,
-  theme?: ParsedTheme,
 ): string[] {
-  const scopes = theme ? Object.keys(theme.scopes) : [];
-  return pairs
-    .filter((pair) => {
-      if (!theme || scopes.length === 0) {
-        return (
-          rawKey(pair.foreground) === rawKey(disallowed.foreground) &&
-          rawKey(pair.background) === rawKey(disallowed.background)
-        );
-      }
-      const pairScopes = pair.scopes ?? scopes;
-      return pairScopes.some(
-        (scope) =>
-          Object.hasOwn(theme.scopes, scope) &&
-          resolvedKey(theme, scope, pair.foreground) ===
-            resolvedKey(theme, scope, disallowed.foreground) &&
-          resolvedKey(theme, scope, pair.background) ===
-            resolvedKey(theme, scope, disallowed.background),
-      );
-    })
-    .map(
-      (pair) =>
-        `"${pair.use}": ${pair.foreground} on ${pair.background} is also a disallowed pair. Reason: ${disallowed.reason}`,
-    );
+  const scopesByCollision = new Map<string, string[]>();
+  for (const scope of Object.keys(theme.scopes)) {
+    if (pair.scopes && !pair.scopes.includes(scope)) continue;
+    if (disallowed.scopes && !disallowed.scopes.includes(scope)) continue;
+    const collision = findCollision(theme, scope, pair, disallowed);
+    if (!collision) continue;
+    const scopes = scopesByCollision.get(collision) ?? [];
+    scopesByCollision.set(collision, [...scopes, scope]);
+  }
+  return [...scopesByCollision].map(
+    ([collision, scopes]) =>
+      `"${pair.use}" in ${scopes.length === 1 ? "scope" : "scopes"} ${scopes.map((scope) => `"${scope}"`).join(", ")}: ${collision} Reason: ${disallowed.reason}`,
+  );
+}
+
+function findCollision(
+  theme: ParsedTheme,
+  scope: string,
+  pair: ContrastPair,
+  disallowed: DisallowedPair,
+): string | undefined {
+  const hasSameName = (["foreground", "background"] as const).every(
+    (side) =>
+      resolvedKey(theme, scope, pair[side]) ===
+      resolvedKey(theme, scope, disallowed[side]),
+  );
+  if (hasSameName) {
+    return `${pair.foreground} on ${pair.background} is also a disallowed pair.`;
+  }
+  const colors = readColors(theme, scope, pair);
+  if (!colors || colors !== readColors(theme, scope, disallowed)) {
+    return undefined;
+  }
+  return `${pair.foreground} on ${pair.background} has the same colors (${colors}) as the disallowed pair ${disallowed.foreground} on ${disallowed.background}.`;
+}
+
+/** Returns undefined for a pair that `inspectContrast` lists as a problem. */
+function readColors(
+  theme: ParsedTheme,
+  scope: string,
+  pair: ContrastPair | DisallowedPair,
+): string | undefined {
+  try {
+    const { foreground, background } = measurePair(theme, scope, pair);
+    return `${foreground} on ${background}`;
+  } catch {
+    return undefined;
+  }
 }
 
 function resolvedKey(theme: ParsedTheme, scope: string, name: string): string {

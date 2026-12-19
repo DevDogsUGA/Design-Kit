@@ -1,6 +1,14 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, posix, sep } from "node:path";
+import {
+  applyEdits,
+  createScanner,
+  type Edit,
+  findNodeAtLocation,
+  type Node as JsonNode,
+  parseTree,
+} from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
 import type {
   CommandResult,
@@ -17,6 +25,7 @@ import {
   createProjectImports,
   findImportedFile,
   hasSyntaxErrors,
+  isFallbackStory,
   type ModuleSpecifier,
   moduleSpecifiers,
   openStories,
@@ -134,7 +143,10 @@ export async function runPromote(
     );
   }
   if (selection.diagnostics.length > 0) {
-    return refuse(result, 1, ...selection.diagnostics);
+    const hasFallback = selection.diagnostics.some(
+      ({ id }) => id === "promote.fallback-story",
+    );
+    return refuse(result, hasFallback ? 4 : 1, ...selection.diagnostics);
   }
   const runsChecks = !options.skipChecks && !options.dryRun;
   if (runsChecks && !hasStoryTests(paths)) {
@@ -291,6 +303,16 @@ function checkStory(name: string, paths: ResolvedProjectPaths): Diagnostic[] {
   }
   const content = readFileSync(story, "utf8");
   const diagnostics: Diagnostic[] = [];
+  if (isFallbackStory(content)) {
+    diagnostics.push({
+      ...errorDiagnostic(
+        "promote.fallback-story",
+        `The story of ${name} is still the fallback that "design-kit add" wrote, so nobody has reviewed the real states of the component.`,
+      ),
+      file,
+      fix: "Write stories that show the real states, and delete the @design-kit-fallback-story comment. If the component has only its default state, say so in a comment above that story.",
+    });
+  }
   const notProposed = (message: string) =>
     diagnostics.push({
       ...errorDiagnostic("promote.not-proposed", message),
@@ -662,7 +684,86 @@ function planPromotion(
     ]);
     if (next !== content) updates.set(index, next);
   }
+
+  const config = readFileSync(paths.configFile, "utf8");
+  const nextConfig = removeExcludes(
+    config,
+    [...selection.files.keys()].flatMap((name) =>
+      [paths.ui, paths.draft].map((folder) =>
+        displayPath(paths, join(folder, `${name}.tsx`)),
+      ),
+    ),
+  );
+  if (nextConfig !== config) updates.set(paths.configFile, nextConfig);
   return { moves, updates };
+}
+
+/**
+ * Removes components from `storyCoverage.exclude` in the text of
+ * design-kit.json, because the story coverage check fails for an entry that has
+ * a story. An empty list goes away together with its key.
+ */
+function removeExcludes(text: string, files: readonly string[]): string {
+  const isPromoted = ({ value }: JsonNode) =>
+    files.includes(posix.normalize(String(value).replaceAll("\\", "/")));
+  let result = text;
+  for (;;) {
+    const root = parseTree(result, [], { allowTrailingComma: true });
+    const list = root && findNodeAtLocation(root, ["storyCoverage", "exclude"]);
+    const items = list?.children ?? [];
+    const index = items.findIndex(isPromoted);
+    if (index === -1) return result;
+    if (items.every(isPromoted)) {
+      // `exclude` is the only key that the schema allows in `storyCoverage`.
+      const properties = root!.children!;
+      return removeChild(
+        result,
+        properties,
+        properties.findIndex(
+          ({ children }) => children?.[0]?.value === "storyCoverage",
+        ),
+      );
+    }
+    result = removeChild(result, items, index);
+  }
+}
+
+/**
+ * Deletes one item of an array or one property of an object, with its comma and
+ * the comment at the end of its line. `modify` from jsonc-parser also deletes
+ * the comments before the item, and it breaks a one-line array when it removes
+ * the last item.
+ */
+function removeChild(
+  text: string,
+  children: readonly JsonNode[],
+  index: number,
+): string {
+  const { offset, length } = children[index]!;
+  const end = offset + length;
+  const [after, comma] = /^[^\S\r\n]*(,?)[^\S\r\n]*/.exec(text.slice(end))!;
+  const comment = /^\/\/[^\r\n]*/.exec(text.slice(end + after.length))?.[0];
+  const before = /(\r?\n)?[^\S\r\n]*$/.exec(text.slice(0, offset))!;
+  const rest = text.slice(end + after.length + (comment?.length ?? 0));
+  const ownsLine = before[1] !== undefined && /^\r?\n/.test(rest);
+
+  const edits: Edit[] = [];
+  const remove = (from: number, to: number) =>
+    edits.push({ offset: from, length: to - from, content: "" });
+  if (ownsLine) remove(before.index, text.length - rest.length);
+  else if (comma) remove(offset, end + after.length);
+  else remove(before.index, end);
+
+  const previous = children[index - 1];
+  if (!comma && previous) {
+    // The previous child is the last one now.
+    const scanner = createScanner(text, true);
+    scanner.setPosition(previous.offset + previous.length);
+    scanner.scan();
+    const position = scanner.getTokenOffset();
+    if (text[position] === ",") remove(position, position + 1);
+  }
+  return applyEdits(text, edits);
 }
 
 type ImportRewriter = (content: string, from: string, to: string) => string;

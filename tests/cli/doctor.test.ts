@@ -673,6 +673,99 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
     expect((await doctor()).diagnostics).toEqual([]);
   }, 30_000);
 
+  describe("spacing names", () => {
+    const spacingCss =
+      "@theme {\n  --spacing: 4px;\n  --spacing-section: 4rem;\n  --spacing-gutter: 1rem;\n  --spacing-1\\.5: 6px;\n}\n";
+    const writeSpacingProject = (module: string, source: string) => {
+      writeCnProject(module);
+      write(paths.theme, spacingCss);
+      write("src/routes/index.tsx", `export const c = "${source}";\n`);
+    };
+    const buildTables = (full = false) =>
+      build({
+        cwd: app,
+        full,
+        content: ["src/routes/*.tsx"],
+        css: paths.theme,
+        out: "src/lib/cn-tables.ts",
+      });
+
+    it("reports names that the default tables do not merge", async () => {
+      writeSpacingProject('export { cn } from "cn";\n', "p-section");
+      const diagnostic = await onlyDiagnostic();
+      expect(diagnostic).toMatchObject({
+        id: "cn.custom-theme",
+        severity: "error",
+        file: "src/lib/cn.ts",
+        fix: "npm run cn:build",
+        message: expect.stringContaining(
+          'cn("p-section p-4") keeps both classes.',
+        ),
+      });
+      expect(diagnostic.message).toContain(
+        "Affected names: --spacing-section, --spacing-gutter.",
+      );
+    }, 30_000);
+
+    it("reports text and spacing names in one diagnostic", async () => {
+      writeCnProject('export { cn } from "cn";\n');
+      expect((await onlyDiagnostic()).message).toContain(
+        "Affected names: --text-section, --spacing-section.",
+      );
+    }, 30_000);
+
+    it("reports only the names added after the last cn:build", async () => {
+      writeSpacingProject(tablesModule, "p-section p-4");
+      write(paths.theme, "@theme { --spacing-section: 4rem; }\n");
+      await buildTables();
+      write(
+        paths.theme,
+        "@theme { --spacing-section: 4rem; --spacing-hero: 8rem; }\n",
+      );
+      const { message } = await onlyDiagnostic();
+      expect(message).toContain('cn("p-hero p-4")');
+      expect(message).toContain("Affected names: --spacing-hero.");
+    }, 30_000);
+
+    // Without "full", the tables leave out each utility that no file uses, so
+    // `cn` does not merge even its stock classes.
+    it.each([
+      ["every utility", "flex", true],
+      ["padding only", "p-section", false],
+      ["gap only", "gap-4", false],
+      ["no spacing utility", "flex", false],
+    ])(
+      "accepts tables with %s",
+      async (_, source, full) => {
+        writeSpacingProject(tablesModule, source);
+        await buildTables(full);
+        expect((await doctor()).diagnostics).toEqual([]);
+      },
+      30_000,
+    );
+
+    it("accepts numbers, which the default tables merge", async () => {
+      writeCnProject('export { cn } from "cn";\n');
+      write(
+        paths.theme,
+        "@theme { --spacing-2: 8px; --spacing-4: 1rem; --spacing-18: 72px; }\n",
+      );
+      expect((await doctor()).diagnostics).toEqual([]);
+    }, 30_000);
+
+    it("does not check a theme with only --spacing", async () => {
+      writeCnProject('export { cn } from "cn";\n');
+      write(paths.theme, "@theme { --spacing: 4px; }\n");
+      expect((await doctor()).diagnostics).toEqual([]);
+
+      // A text name runs the module, and the spacing scale still adds nothing.
+      write(paths.theme, "@theme { --spacing: 4px; --text-section: 2rem; }\n");
+      const { message } = await onlyDiagnostic();
+      expect(message).toContain("--text-section");
+      expect(message).not.toContain("spacing");
+    }, 30_000);
+  });
+
   it("reports CSS that cannot be parsed", async () => {
     write(paths.theme, "@theme {");
     expect(await onlyDiagnostic()).toMatchObject({

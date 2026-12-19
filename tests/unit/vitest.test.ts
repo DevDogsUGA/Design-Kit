@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { PlaywrightProviderOptions } from "@vitest/browser-playwright";
 import {
   afterAll,
   afterEach,
@@ -36,6 +37,9 @@ import { readMetaTags } from "../../src/vitest/story-meta";
 const REPOSITORY = resolve(import.meta.dirname, "../..");
 const UI = DEFAULT_PATHS.ui;
 const DRAFT = DEFAULT_PATHS.draft;
+
+/** #ff6467 in another notation. */
+const OKLCH_BAD = "oklch(0.702184 0.189226 22.2279)";
 
 let dir: string;
 
@@ -163,6 +167,144 @@ describe("contrast", () => {
     const disallowed = [{ foreground, background, reason: "Too dim" }];
     const report = assertContrast({ css, pairs: [text], disallowed });
     expect(report.disallowed[0]!.ratio).toBeCloseTo(4.3451, 4);
+  });
+
+  describe("disallowed colors", () => {
+    const theme = `:root {
+      --bad: #ff6467; --raised: #333241; --error: var(--bad);
+      --panel: var(--raised); --other: #ff6468; --page: #101010;
+      --faint: #ffffff70; --veil: #33324180;
+    }`;
+    const bad = { foreground: "bad", background: "raised", reason: "Too dim" };
+    const check = (
+      foreground: string,
+      background = "raised",
+      disallowed = bad,
+      backdrop?: string,
+    ) =>
+      assertContrast({
+        css: theme,
+        pairs: [{ foreground, background, backdrop, use: "Error", minimum: 1 }],
+        disallowed: [disallowed],
+      });
+
+    it.each([
+      ["#FF6467", "raised"],
+      ["error", "raised"],
+      ["var(--bad)", "raised"],
+      ["var(--nope, #ff6467)", "panel"],
+      ["rgb(255 100 103)", "#333241"],
+      ["hsl(358.83871 100% 69.60784%)", "raised"],
+      [OKLCH_BAD, "raised"],
+    ])("rejects %s on %s", (foreground, background) => {
+      expect(() => check(foreground, background)).toThrow(
+        `Color contrast has 1 failure:
+  - "Error" in scope "base": ${foreground} on ${background} has the same colors (#ff6467 on #333241) as the disallowed pair bad on raised. Reason: Too dim`,
+      );
+    });
+
+    it("matches a named color", () => {
+      const white = { ...bad, foreground: "#ffffff" };
+      expect(() => check("White", "raised", white)).toThrow(/same colors/);
+    });
+
+    it("compares translucent colors after compositing", () => {
+      const gray = { ...bad, foreground: "#797979", background: "page" };
+      expect(() => check("faint", "page", gray)).toThrow(
+        "(#797979 on #101010)",
+      );
+      expect(() =>
+        check("#797979", "page", { ...gray, foreground: "faint" }),
+      ).toThrow("(#797979 on #101010)");
+      // The same foreground has another color on another background.
+      expect(() => check("faint", "raised", gray)).not.toThrow();
+      expect(() => check("bad", "veil", bad, "raised")).toThrow(
+        "(#ff6467 on #333241)",
+      );
+    });
+
+    it("accepts a different foreground or background", () => {
+      expect(() => check("other")).not.toThrow();
+      expect(() => check("bad", "page")).not.toThrow();
+      expect(() => check("raised", "bad")).not.toThrow();
+    });
+
+    it("reports a pair it cannot measure once", () => {
+      expect(() => check("nope")).toThrow(/has 1 failure:[^]*Token "nope"/);
+      expect(() =>
+        check("bad", "raised", { ...bad, background: "veil" }),
+      ).toThrow(/has 1 failure:[^]*needs an opaque background/);
+    });
+  });
+
+  describe("disallowed scopes", () => {
+    const css = `
+      :root { --kind: #ffffff; --selected: #454454; }
+      .build { --kind: #38bdf8; }
+      .cosmic { --kind: #ff9ecb; }`;
+    const scopes = {
+      build: [":root", ".build"],
+      cosmic: [":root", ".cosmic"],
+    };
+    const check = (
+      foreground: string,
+      pairScopes?: string[],
+      disallowedScopes: string[] | undefined = ["build"],
+    ) =>
+      assertContrast({
+        css,
+        scopes,
+        pairs: [
+          {
+            foreground,
+            background: "selected",
+            use: "Kind",
+            minimum: 1,
+            scopes: pairScopes,
+          },
+        ],
+        disallowed: [
+          {
+            foreground: "kind",
+            background: "selected",
+            reason: "Too dim",
+            scopes: disallowedScopes,
+          },
+        ],
+      });
+
+    it("ignores a pair that shares no scope", () => {
+      expect(() => check("kind", ["cosmic"])).not.toThrow();
+      expect(() => check("#38bdf8", ["cosmic"])).not.toThrow();
+    });
+
+    it("rejects a pair in the scope that both cover", () => {
+      const named =
+        '"Kind" in scope "build": kind on selected is also a disallowed pair. Reason: Too dim';
+      expect(() => check("kind")).toThrow(named);
+      expect(() => check("kind", ["build", "cosmic"])).toThrow(named);
+      expect(() => check("#38bdf8")).toThrow(
+        '"Kind" in scope "build": #38bdf8 on selected has the same colors (#38bdf8 on #454454) as the disallowed pair kind on selected.',
+      );
+    });
+
+    it("compares colors within one scope", () => {
+      // The disallowed token is pink in "cosmic", where the pair is not listed.
+      expect(() => check("#ff9ecb")).not.toThrow();
+      expect(() => check("#ff9ecb", ["build"], ["cosmic"])).not.toThrow();
+    });
+
+    it("lists every scope of one collision in one failure", () => {
+      expect(() => check("kind", undefined, ["build", "cosmic"])).toThrow(
+        /has 1 failure:\n {2}- "Kind" in scopes "build", "cosmic": kind on/,
+      );
+    });
+
+    it("reports an unknown disallowed scope", () => {
+      expect(() => check("kind", undefined, ["biuld"])).toThrow(
+        /has 1 failure:[^]*Disallowed pair "kind" on "selected": The theme has no scope "biuld"/,
+      );
+    });
   });
 });
 
@@ -464,6 +606,14 @@ describe("createStorybookTestProject", () => {
   const pluginsOf = (project: Record<string, unknown>) =>
     Promise.all(project.plugins as unknown[]);
 
+  const providerOptions = (options: { launchArgs?: string[] }) => {
+    const project = createStorybookTestProject({ rootDir: dir, ...options });
+    const { browser } = project.test as {
+      browser: { provider: { options: PlaywrightProviderOptions } };
+    };
+    return browser.provider.options;
+  };
+
   it("returns a standalone Chromium project without Tailwind's Vite plugin", async () => {
     const project = createStorybookTestProject({ rootDir: dir });
     expect(project).toMatchObject({
@@ -527,6 +677,20 @@ describe("createStorybookTestProject", () => {
     // Node reports an unhandled rejection by now if nothing catches it.
     await new Promise((done) => setTimeout(done, 50));
     await expect(pluginsOf(project)).rejects.toThrow("no main.ts");
+  });
+
+  it("passes launchArgs to Chromium and leaves the list unchanged", () => {
+    const launchArgs = ["--force-device-scale-factor=1.25"];
+    const args = providerOptions({ launchArgs }).launchOptions!.args!;
+    expect(args).toEqual(["--force-device-scale-factor=1.25"]);
+    // The provider does this when a debugger is attached.
+    args.push("--remote-debugging-port=9229");
+    expect(launchArgs).toEqual(["--force-device-scale-factor=1.25"]);
+  });
+
+  it("sets no launch options without launchArgs", () => {
+    expect(providerOptions({})).toEqual({});
+    expect(providerOptions({ launchArgs: [] })).toEqual({});
   });
 
   it("names a required package that is missing", () => {

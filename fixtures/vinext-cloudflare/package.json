@@ -8,7 +8,8 @@
     "dev": "vinext dev",
     "build": "tsc --noEmit && vinext build",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "storybook:smoke": "node scripts/storybook-smoke.mjs"
   },
   "dependencies": {
     "react": "19.3.1",
@@ -18,6 +19,10 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.57.1",
+    "@storybook/addon-a11y": "11.0.7",
+    "@storybook/addon-docs": "11.0.7",
+    "@storybook/addon-vitest": "11.0.7",
+    "@storybook/react-vite": "11.0.7",
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "24.19.5",
     "@types/react": "19.3.4",
@@ -25,7 +30,10 @@
     "@vitejs/plugin-react": "6.3.1",
     "@vitejs/plugin-rsc": "0.5.41",
     "eslint": "9.39.5",
+    "playwright": "1.65.0",
     "postcss": "8.5.35",
+    "storybook": "11.0.7",
+    "storybook-addon-tag-badges": "4.1.2",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0",
