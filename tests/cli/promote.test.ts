@@ -773,11 +773,25 @@ describe("checks", () => {
     draft("button");
     write(
       ".storybook/main.ts",
-      'const unused = "@storybook/addon-vitest";\nexport default { addons: [], env: { NOTE: "@storybook/addon-vitest" } };\nexport { unused };\n',
+      'const unused = "@storybook/addon-vitest";\nexport default { addons: [{ name: "other", options: { note: "@storybook/addon-vitest" } }], env: { NOTE: "@storybook/addon-vitest" } };\nexport { unused };\n',
     );
     const result = await promote("button");
     expect(result.exitCode).toBe(1);
     expect(ids(result)).toEqual(["promote.tests-unavailable"]);
+  });
+
+  it("accepts shorthand and spread addons registrations in .storybook/main.ts", async () => {
+    for (const main of [
+      'const addons = ["@storybook/addon-vitest"];\nexport default { addons };\n',
+      'const base = { addons: ["@storybook/addon-vitest"] };\nexport default { ...base };\n',
+    ]) {
+      draft("button");
+      write(".storybook/main.ts", main);
+      const result = await promote("button");
+      expect(result.ok).toBe(true);
+      rmSync(join(dir, `${UI}/button.tsx`));
+      rmSync(join(dir, `${UI}/button.stories.tsx`));
+    }
   });
 
   it("ignores imports inside multiline MDX comments and handles blockquote fences", async () => {
@@ -789,7 +803,8 @@ describe("checks", () => {
       [
         "{/*",
         'import { Commented } from "./commented";',
-        "*/ }",
+        "*/",
+        "}",
         "",
         "> ```tsx",
         '> import { Ignored } from "./commented";',

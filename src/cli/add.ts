@@ -411,15 +411,18 @@ class AddRun {
     plain: boolean,
   ): Promise<NewComponent[]> {
     const { appDir, draft, ui, hooks } = this.#paths;
-    const protectedFiles = [
-      ...[draft, ui, hooks].flatMap(listFiles),
-      ...this.#utilsFiles().filter((file) => existsSync(file)),
-    ].map((file) => [file, readFileSync(file)] as const);
     const preExistingStories = new Set(
       [draft, ui, hooks, ...this.#aliasFolders()]
         .flatMap(listFiles)
         .filter((file) => STORY_FILE.test(file)),
     );
+    const protectedFiles = [
+      ...new Set([
+        ...[draft, ui, hooks].flatMap(listFiles),
+        ...preExistingStories,
+        ...this.#utilsFiles().filter((file) => existsSync(file)),
+      ]),
+    ].map((file) => [file, readFileSync(file)] as const);
 
     const [command, ...runnerArgs] = oneOffRunner(this.#packageManager, appDir);
     const args = [

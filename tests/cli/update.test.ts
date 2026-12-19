@@ -513,6 +513,28 @@ describe("components", () => {
     }
   });
 
+  it("preserves nested subpaths when comparing upstream hashes", async () => {
+    const flat =
+      'import { Card } from "~/components/ui-draft/card";\nexport const Dialog = () => Card;\n';
+    const nested =
+      'import { Card } from "~/components/ui-draft/sub/card";\nexport const Dialog = () => Card;\n';
+    recordDialog(flat);
+    write(
+      uiDialog,
+      'import { Card } from "~/components/ui/card";\nexport const Dialog = () => Card;\n',
+    );
+    write(`${paths.ui}/card.tsx`, "export const Card = () => null;\n");
+    const result = await update({ applyComponents: true }, fetches(nested));
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(1);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "update.component-unresolved-dependency",
+        file: uiDialog,
+      }),
+    );
+  });
+
   it.each([
     [false, false],
     [true, true],

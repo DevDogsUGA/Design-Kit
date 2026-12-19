@@ -1175,18 +1175,18 @@ describe("result", () => {
   });
 
   it("removes incoming stories written into ui/ when --no-stories is set", async () => {
-    write("src/components/layout/Header.stories.tsx", "export default {};\n");
+    const headerStory = "export default { title: 'Header' };\n";
+    write("src/components/layout/Header.stories.tsx", headerStory);
     const run = vi.fn<RunCommand>(() => {
       write(`${DRAFT}/button.tsx`, "export const Button = () => null;\n");
       write(`${UI}/button.stories.tsx`, "export default {};\n");
+      write("src/components/layout/Header.stories.tsx", "// clobbered\n");
       return OK;
     });
     const result = await add("button", { runCommand: run }, { stories: false });
     expect(result.ok).toBe(true);
     expect(existsSync(join(dir, `${UI}/button.stories.tsx`))).toBe(false);
-    expect(
-      existsSync(join(dir, "src/components/layout/Header.stories.tsx")),
-    ).toBe(true);
+    expect(read("src/components/layout/Header.stories.tsx")).toBe(headerStory);
   });
 
   it("rejects aliases.utils resolving to app root or parent directory", async () => {

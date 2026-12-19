@@ -460,35 +460,77 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
       }
     };
 
-    const readProp = (obj: TsNode, key: string): TsNode | undefined => {
-      if (!ts.isObjectLiteralExpression(obj)) return undefined;
-      for (const prop of obj.properties) {
+    const readProp = (
+      obj: TsNode,
+      key: string,
+      seen = new Set<TsNode>(),
+    ): TsNode | undefined => {
+      const target = unwrap(obj, new Set(seen));
+      if (!ts.isObjectLiteralExpression(target) || seen.has(target)) {
+        return undefined;
+      }
+      seen.add(target);
+      let found: TsNode | undefined;
+      for (const prop of target.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          const fromSpread = readProp(prop.expression, key, seen);
+          if (fromSpread !== undefined) found = fromSpread;
+          continue;
+        }
+        if (ts.isShorthandPropertyAssignment(prop)) {
+          if (prop.name.text === key) found = prop.name;
+          continue;
+        }
         if (!ts.isPropertyAssignment(prop)) continue;
         const name = prop.name;
         const text =
           ts.isIdentifier(name) || ts.isStringLiteralLike(name)
             ? name.text
             : null;
-        if (text === key) return prop.initializer;
+        if (text === key) found = prop.initializer;
       }
-      return undefined;
+      return found;
+    };
+
+    const isVitestAddonString = (node: TsNode): boolean => {
+      const current = unwrap(node);
+      return (
+        ts.isStringLiteralLike(current) &&
+        (current.text === "@storybook/addon-vitest" ||
+          current.text.startsWith("@storybook/addon-vitest/"))
+      );
+    };
+
+    const visitAddonEntry = (
+      node: TsNode,
+      seen = new Set<TsNode>(),
+    ): boolean => {
+      const current = unwrap(node, new Set(seen));
+      if (seen.has(current)) return false;
+      seen.add(current);
+      if (isVitestAddonString(current)) return true;
+      if (ts.isObjectLiteralExpression(current)) {
+        const nameProp = readProp(current, "name");
+        return nameProp !== undefined && visitAddonEntry(nameProp, seen);
+      }
+      if (ts.isCallExpression(current)) {
+        return current.arguments.some((arg) => isVitestAddonString(arg));
+      }
+      return false;
     };
 
     const visitAddons = (node: TsNode, seen = new Set<TsNode>()): boolean => {
       const current = unwrap(node, new Set(seen));
       if (seen.has(current)) return false;
       seen.add(current);
-      if (ts.isStringLiteralLike(current)) {
-        return (
-          current.text === "@storybook/addon-vitest" ||
-          current.text.startsWith("@storybook/addon-vitest/")
+      if (ts.isArrayLiteralExpression(current)) {
+        return current.elements.some((element) =>
+          ts.isSpreadElement(element)
+            ? visitAddons(element.expression, seen)
+            : visitAddonEntry(element, seen),
         );
       }
-      let found = false;
-      ts.forEachChild(current, (child) => {
-        if (!found && visitAddons(child, seen)) found = true;
-      });
-      return found;
+      return false;
     };
 
     const visit = (node: TsNode, seen = new Set<TsNode>()): boolean => {
@@ -721,15 +763,24 @@ function mdxModuleBlocks(content: string): { text: string; start: number }[] {
   const lines = content.match(/[^\n]*(?:\n|$)/g) ?? [];
   const blocks: { text: string; start: number }[] = [];
   let fence: { marker: string; quoteDepth: number } | null = null;
-  let inComment = false;
+  let commentState: "none" | "comment" | "closing" = "none";
   let start = 0;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
     const lineStart = start;
     start += line.length;
 
-    if (inComment) {
-      if (/\*\/\s*\}/.test(line)) inComment = false;
+    if (commentState === "comment") {
+      const endIdx = line.indexOf("*/");
+      if (endIdx !== -1) {
+        commentState = line.slice(endIdx + 2).includes("}")
+          ? "none"
+          : "closing";
+      }
+      continue;
+    }
+    if (commentState === "closing") {
+      if (line.includes("}")) commentState = "none";
       continue;
     }
 
@@ -752,8 +803,15 @@ function mdxModuleBlocks(content: string): { text: string; start: number }[] {
       continue;
     }
 
-    if (/^\s*\{\s*\/\*/.test(line)) {
-      if (!/\*\/\s*\}/.test(line)) inComment = true;
+    const commentOpen = /^\s*\{\s*\/\*/.exec(line);
+    if (commentOpen) {
+      const afterOpen = line.slice(commentOpen[0].length);
+      const endIdx = afterOpen.indexOf("*/");
+      if (endIdx === -1) {
+        commentState = "comment";
+      } else if (!afterOpen.slice(endIdx + 2).includes("}")) {
+        commentState = "closing";
+      }
       continue;
     }
 

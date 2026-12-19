@@ -454,17 +454,31 @@ function createComponentImports(
   const nameOf = (target: string) => basename(withoutScriptExtension(target));
   const relIn = (target: string, folder: string) =>
     relative(folder, withoutScriptExtension(target)).replaceAll("\\", "/");
+  const subpathOf = (target: string) =>
+    isInside(target, draft)
+      ? relIn(target, draft)
+      : isInside(target, ui)
+        ? relIn(target, ui)
+        : isInside(target, hooks)
+          ? relIn(target, hooks)
+          : nameOf(target);
   const approved = (target: string, to: string) => {
-    const name = nameOf(target);
-    const isHook = isInside(target, hooks) || name.startsWith("use-");
-    return imports.specifier(isHook ? "hooks" : "ui", name, to);
+    const sub = subpathOf(target);
+    const isHook = isInside(target, hooks) || nameOf(target).startsWith("use-");
+    return imports.specifier(isHook ? "hooks" : "ui", sub, to);
   };
 
   const shadcnForms = (source: string, folder: string): string[] => {
     const from = resolve(appDir, folder);
     return [
       ...(draftAlias
-        ? [rewrite(source, from, (target) => `${draftAlias}/${nameOf(target)}`)]
+        ? [
+            rewrite(
+              source,
+              from,
+              (target) => `${draftAlias}/${subpathOf(target)}`,
+            ),
+          ]
         : []),
       rewrite(source, from, (target) => approved(target, draft)),
     ];
