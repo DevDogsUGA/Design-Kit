@@ -473,7 +473,7 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
       let found: TsNode | undefined;
       for (const prop of target.properties) {
         if (ts.isSpreadAssignment(prop)) {
-          const fromSpread = readProp(prop.expression, key, seen);
+          const fromSpread = readProp(prop.expression, key, new Set(seen));
           if (fromSpread !== undefined) found = fromSpread;
           continue;
         }
@@ -496,8 +496,7 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
       const current = unwrap(node);
       return (
         ts.isStringLiteralLike(current) &&
-        (current.text === "@storybook/addon-vitest" ||
-          current.text.startsWith("@storybook/addon-vitest/"))
+        current.text === "@storybook/addon-vitest"
       );
     };
 
@@ -511,7 +510,9 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
       if (isVitestAddonString(current)) return true;
       if (ts.isObjectLiteralExpression(current)) {
         const nameProp = readProp(current, "name");
-        return nameProp !== undefined && visitAddonEntry(nameProp, seen);
+        return (
+          nameProp !== undefined && visitAddonEntry(nameProp, new Set(seen))
+        );
       }
       if (ts.isCallExpression(current)) {
         return current.arguments.some((arg) => isVitestAddonString(arg));

@@ -496,7 +496,7 @@ function createComponentImports(
       const isNested = ![ui, draft, hooks].includes(dirname(target));
       const isHook = isInside(target, hooks) || name.startsWith("use-");
       if (isHook) {
-        const hookRel = isInside(target, hooks) ? relIn(target, hooks) : name;
+        const hookRel = subpathOf(target);
         if (findImportedFile(join(hooks, hookRel))) {
           return imports.specifier("hooks", hookRel, to);
         }

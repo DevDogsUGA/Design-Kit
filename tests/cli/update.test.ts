@@ -535,6 +535,25 @@ describe("components", () => {
     );
   });
 
+  it("refuses nested draft hook imports even when a flat hook exists", async () => {
+    const flat = 'export const Dialog = () => "v1";\n';
+    const nestedHook =
+      'import { useMobile } from "~/components/ui-draft/sub/use-mobile";\nexport const Dialog = () => useMobile;\n';
+    recordDialog(flat);
+    write(uiDialog, flat);
+    write("src/hooks/use-mobile.ts", "export const useMobile = () => true;\n");
+    const result = await update({ applyComponents: true }, fetches(nestedHook));
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(1);
+    expect(read(uiDialog)).toBe(flat);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "update.component-unresolved-dependency",
+        file: uiDialog,
+      }),
+    );
+  });
+
   it.each([
     [false, false],
     [true, true],

@@ -780,6 +780,19 @@ describe("checks", () => {
     expect(ids(result)).toEqual(["promote.tests-unavailable"]);
   });
 
+  it("rejects addon subpath exports and repeated spreads that clear addons", async () => {
+    for (const main of [
+      'export default { addons: ["@storybook/addon-vitest/constants"] };\n',
+      'const base = { addons: [] };\nexport default { ...base, addons: ["@storybook/addon-vitest"], ...base };\n',
+    ]) {
+      draft("button");
+      write(".storybook/main.ts", main);
+      const result = await promote("button");
+      expect(result.exitCode).toBe(1);
+      expect(ids(result)).toEqual(["promote.tests-unavailable"]);
+    }
+  });
+
   it("accepts shorthand and spread addons registrations in .storybook/main.ts", async () => {
     for (const main of [
       'const addons = ["@storybook/addon-vitest"];\nexport default { addons };\n',
