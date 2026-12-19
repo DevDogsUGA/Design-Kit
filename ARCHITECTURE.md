@@ -2,23 +2,23 @@
 
 Design-Kit is one npm package with a CLI and three importable entries. `tsdown` builds each entry to one ESM file in `dist/`.
 
-| Path             | Contents                                                                                |
-| :--------------- | :-------------------------------------------------------------------------------------- |
-| `src/core/`      | Config file, project paths, upstream versions, command types. Commands share this code. |
-| `src/cli/`       | One file per command. `index.ts` parses flags, prints results, and sets the exit code.  |
-| `src/theme/`     | CSS parser and contrast math                                                            |
-| `src/eslint/`    | `/eslint` entry                                                                         |
-| `src/vitest/`    | `/vitest` entry                                                                         |
-| `src/storybook/` | `/storybook` entry                                                                      |
-| `templates/`     | Files that `init` copies into a project                                                 |
-| `skills/`        | Agent skill that `design-kit skill` prints                                              |
-| `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                     |
-| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture                    |
+| Path             | Contents                                                                                                                                               |
+| :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/core/`      | Config file, project paths, upstream versions, command types, file transactions, story transforms, and update notifications. Commands share this code. |
+| `src/cli/`       | One file per command. `index.ts` parses flags, prints results, and sets the exit code.                                                                 |
+| `src/theme/`     | CSS parser and contrast math                                                                                                                           |
+| `src/eslint/`    | `/eslint` entry                                                                                                                                        |
+| `src/vitest/`    | `/vitest` entry                                                                                                                                        |
+| `src/storybook/` | `/storybook` entry                                                                                                                                     |
+| `templates/`     | Files that `init` copies into a project                                                                                                                |
+| `skills/`        | Agent skill that `design-kit skill` prints                                                                                                             |
+| `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                                                                                    |
+| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture                                                                                   |
 
 ## Rules
 
 1. **Storybook loads `/storybook` in Node, in the manager page, and in the preview page.** `src/storybook` and `src/theme` must not import a `node:` module, or import anything but types from `src/core/config.ts` and `src/core/paths.ts`. ESLint checks this, and the browser build fails on a `node:` import. `src/core/version.ts` is safe to import and reads `kitVersion` for the update notice.
-2. **`src/theme` takes CSS text.** `/vitest` reads the files. Both `/vitest` and `/storybook` call `measureContrast`, so they report the same ratios.
+2. **`src/theme` takes CSS text.** `/vitest` reads the files. Both `/vitest` and `/storybook` call `measureContrast`, so they report the same ratios. `src/core/stories.ts` and `src/cli/` share `src/vitest/story-meta.ts` to inspect story status tags.
 3. **`src/core/upstream.ts` is the only source file that names upstream versions used at run time.**
 4. **`schema.json` and `validateDesignKitConfig` state the same rules.** `tests/unit/config.test.ts` runs one set of cases through both.
 5. **Commands return a `CommandResult`.** They do not print it or exit. With `--json`, stdout holds only that object and logs go to stderr.

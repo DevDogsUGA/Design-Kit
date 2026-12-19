@@ -2,7 +2,7 @@
 
 Design-Kit is a component workflow for sites that use shadcn/ui, Tailwind CSS v4, and Storybook 11. Base components start as drafts. A person reviews them in Storybook, and a command moves the approved ones into the folder that pages may import.
 
-The npm package is `@devdogsuga/design-kit`. Version 0.1.0 is not published yet. This repository has the config format, the types, and the test fixtures. The commands and the three entries below are stubs that throw an error.
+The npm package is `@devdogsuga/design-kit`. Version 0.1.0 is prepared on a release branch and is not published to npm yet.
 
 ## What the package contains
 
@@ -24,8 +24,7 @@ You need Node, pnpm, and git. No account or token is required.
 
 ```sh
 pnpm install
-pnpm lint && pnpm typecheck && pnpm test
-pnpm build
+pnpm build && pnpm lint && pnpm typecheck && pnpm test
 ```
 
 `pnpm fixture <name> <script>` tests the packed tarball in a real app. It copies `fixtures/<name>` to a temporary folder, installs the tarball with that app's package manager, and runs one of its scripts:
