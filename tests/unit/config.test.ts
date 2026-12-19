@@ -225,3 +225,19 @@ describe("design-kit.json on disk", () => {
 it("starts with the 12 components in the specification", () => {
   expect(DEFAULT_STARTER_COMPONENTS).toHaveLength(12);
 });
+
+describe("path normalization and drift notice edge cases", () => {
+  it("rejects draft and ui paths that normalize or fold to the same folder", () => {
+    for (const draft of [
+      "src/./components/ui",
+      "src//components/ui",
+      "src/components/UI",
+    ]) {
+      const result = validateDesignKitConfig({
+        ...createConfig(),
+        paths: { ...createConfig().paths, draft },
+      });
+      expect(result.ok).toBe(false);
+    }
+  });
+});

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import {
   applyEdits,
   modify,
@@ -228,7 +228,8 @@ function checkPaths(paths: unknown, errors: string[]): void {
   if (
     typeof paths.draft === "string" &&
     typeof paths.ui === "string" &&
-    normalizePath(paths.draft) === normalizePath(paths.ui)
+    normalizePath(paths.draft).toLowerCase() ===
+      normalizePath(paths.ui).toLowerCase()
   ) {
     errors.push("paths.draft and paths.ui must be different folders.");
   }
@@ -350,6 +351,9 @@ function matches(value: unknown, pattern: RegExp): value is string {
   return typeof value === "string" && pattern.test(value);
 }
 
-function normalizePath(path: string): string {
-  return path.replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+function normalizePath(value: string): string {
+  return posix
+    .normalize(value)
+    .replace(/^(\.\/)+/, "")
+    .replace(/\/+$/, "");
 }

@@ -7,9 +7,11 @@ import {
   detectFramework,
   detectPackageManager,
   findGitRoot,
+  readComponentsConfig,
   resolveProjectPaths,
   resolveTsconfigAlias,
 } from "../../src/core/paths";
+import { kitDriftNotice, readKitDriftNotice } from "../../src/core/version";
 
 let dir: string;
 
@@ -183,5 +185,67 @@ describe("resolveTsconfigAlias", () => {
 
   it("returns null without a tsconfig.json", () => {
     expect(resolveTsconfigAlias(dir, "~/ui")).toBeNull();
+  });
+});
+
+describe("readComponentsConfig", () => {
+  it("reports missing, invalid, missing-theme, and missing-ui-alias cleanly", () => {
+    expect(readComponentsConfig(dir)).toMatchObject({
+      ok: false,
+      reason: "missing",
+    });
+
+    writeFileSync(join(dir, "components.json"), "{ invalid");
+    expect(readComponentsConfig(dir)).toMatchObject({
+      ok: false,
+      reason: "invalid-json",
+    });
+
+    write("components.json", { aliases: { ui: "~/ui" } });
+    expect(readComponentsConfig(dir)).toMatchObject({
+      ok: false,
+      reason: "missing-theme",
+    });
+
+    write("components.json", { tailwind: { css: "src/app.css" }, aliases: {} });
+    expect(readComponentsConfig(dir)).toMatchObject({
+      ok: false,
+      reason: "missing-ui-alias",
+    });
+  });
+
+  it("resolves aliases and records unresolved ones explicitly", () => {
+    write("tsconfig.json", {
+      compilerOptions: { paths: { "~/*": ["./src/*"] } },
+    });
+    write("components.json", {
+      style: "new-york",
+      tailwind: { css: "src/styles/app.css" },
+      aliases: { ui: "~/ui", hooks: "@/hooks" },
+    });
+    const result = readComponentsConfig(dir);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.config.theme).toBe("src/styles/app.css");
+      expect(result.config.isRadixBase).toBe(true);
+      expect(result.config.resolved.ui).toBe("src/ui");
+      expect(result.config.resolved.hooks).toBeNull();
+      expect(result.config.unresolvedAliases).toEqual(["hooks"]);
+    }
+  });
+});
+
+describe("version drift notices", () => {
+  it("orders semver prereleases correctly (0.1.0-1 < 0.1.0-0a)", () => {
+    expect(kitDriftNotice("0.1.0-1", "0.1.0-0a")).toContain("0.1.0-1");
+    expect(kitDriftNotice("0.1.0-0a", "0.1.0-1")).toBeNull();
+  });
+
+  it("ignores kitVersion strings inside JSONC comments", () => {
+    writeFileSync(
+      join(dir, "design-kit.json"),
+      `{\n  // "kitVersion": "0.0.1"\n  "kitVersion": "9.9.9"\n}\n`,
+    );
+    expect(readKitDriftNotice(dir)).toBeNull();
   });
 });

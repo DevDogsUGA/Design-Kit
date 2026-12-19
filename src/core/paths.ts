@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
-import { parse } from "jsonc-parser";
+import { dirname, join, relative, resolve } from "node:path";
+import { parse, type ParseError } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
 import {
   CONFIG_FILE_NAME,
@@ -204,6 +204,151 @@ function matchPathPattern(
     }
   }
   return best?.targets.map((target) => target.replace("*", () => best.matched));
+}
+
+export interface ComponentsJsonAliases {
+  components?: string;
+  ui?: string;
+  lib?: string;
+  utils?: string;
+  hooks?: string;
+}
+
+export interface ComponentsConfig {
+  file: string;
+  style: string;
+  isRadixBase: boolean;
+  /** Relative path to the theme CSS file from appDir, with forward slashes. */
+  theme: string;
+  aliases: ComponentsJsonAliases;
+  /** Resolved relative paths (forward slashes) from appDir when tsconfig resolves them. */
+  resolved: {
+    ui: string | null;
+    components: string | null;
+    hooks: string | null;
+    utils: string | null;
+  };
+  /** Alias keys present in components.json that tsconfig.json did not resolve. */
+  unresolvedAliases: (keyof ComponentsJsonAliases)[];
+}
+
+export type ComponentsConfigResult =
+  | { ok: true; config: ComponentsConfig }
+  | {
+      ok: false;
+      file: string;
+      reason: "missing" | "invalid-json" | "missing-theme" | "missing-ui-alias";
+      message: string;
+    };
+
+/**
+ * Shared reader for shadcn's `components.json` so ESLint, init, add, and doctor
+ * agree on missing files, missing `tailwind.css`, missing `aliases.ui`, and
+ * unresolved tsconfig aliases.
+ */
+export function readComponentsConfig(appDir: string): ComponentsConfigResult {
+  const root = resolve(appDir);
+  const file = join(root, "components.json");
+  if (!existsSync(file)) {
+    return {
+      ok: false,
+      file,
+      reason: "missing",
+      message: `${file} does not exist. Run "npx --no design-kit init" or "npx shadcn init".`,
+    };
+  }
+
+  const parseErrors: ParseError[] = [];
+  const raw: unknown = parse(readFileSync(file, "utf8"), parseErrors, {
+    allowTrailingComma: true,
+  });
+  if (
+    parseErrors.length > 0 ||
+    typeof raw !== "object" ||
+    raw === null ||
+    Array.isArray(raw)
+  ) {
+    return {
+      ok: false,
+      file,
+      reason: "invalid-json",
+      message: `${file} is not a valid JSON object.`,
+    };
+  }
+
+  const data = raw as Record<string, unknown>;
+  const tailwind =
+    typeof data.tailwind === "object" && data.tailwind !== null
+      ? (data.tailwind as Record<string, unknown>)
+      : undefined;
+  const theme =
+    typeof tailwind?.css === "string" && tailwind.css.trim().length > 0
+      ? tailwind.css.trim().replaceAll("\\", "/")
+      : null;
+  if (!theme) {
+    return {
+      ok: false,
+      file,
+      reason: "missing-theme",
+      message: `${file} is missing tailwind.css.`,
+    };
+  }
+
+  const rawAliases =
+    typeof data.aliases === "object" && data.aliases !== null
+      ? (data.aliases as Record<string, unknown>)
+      : undefined;
+  const aliases: ComponentsJsonAliases = {
+    components:
+      typeof rawAliases?.components === "string"
+        ? rawAliases.components
+        : undefined,
+    ui: typeof rawAliases?.ui === "string" ? rawAliases.ui : undefined,
+    lib: typeof rawAliases?.lib === "string" ? rawAliases.lib : undefined,
+    utils: typeof rawAliases?.utils === "string" ? rawAliases.utils : undefined,
+    hooks: typeof rawAliases?.hooks === "string" ? rawAliases.hooks : undefined,
+  };
+  if (!aliases.ui) {
+    return {
+      ok: false,
+      file,
+      reason: "missing-ui-alias",
+      message: `${file} is missing aliases.ui.`,
+    };
+  }
+
+  const unresolvedAliases: (keyof ComponentsJsonAliases)[] = [];
+  const resolveAliasRel = (key: keyof ComponentsJsonAliases): string | null => {
+    const specifier = aliases[key];
+    if (!specifier) return null;
+    const absolute = resolveTsconfigAlias(root, specifier);
+    if (!absolute) {
+      unresolvedAliases.push(key);
+      return null;
+    }
+    return relative(root, absolute).replaceAll("\\", "/");
+  };
+
+  const style = typeof data.style === "string" ? data.style : "default";
+  const isRadixBase = !style.toLowerCase().startsWith("base-");
+
+  return {
+    ok: true,
+    config: {
+      file,
+      style,
+      isRadixBase,
+      theme,
+      aliases,
+      resolved: {
+        ui: resolveAliasRel("ui"),
+        components: resolveAliasRel("components"),
+        hooks: resolveAliasRel("hooks"),
+        utils: resolveAliasRel("utils"),
+      },
+      unresolvedAliases,
+    },
+  };
 }
 
 function foldersUpToGitRoot(startDir: string): string[] {

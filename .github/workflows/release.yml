@@ -51,11 +51,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.plan.outputs.needed == 'true'
         run: pnpm lint && pnpm typecheck && pnpm test
-      - if: steps.plan.outputs.needed == 'true'
-        run: pnpm fixture vite-tanstack build
-      - if: steps.plan.outputs.needed == 'true'
-        run: pnpm fixture vinext-cloudflare build
-      - name: Pack and record the hashes
+      - name: Pack once and record the hashes
         if: steps.plan.outputs.needed == 'true'
         run: |
           mkdir "$RUNNER_TEMP/release"
@@ -71,6 +67,10 @@ jobs:
             tar --list --file design-kit.tgz
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.plan.outputs.needed == 'true'
+        run: pnpm fixture vite-tanstack build --tarball "$RUNNER_TEMP/release/design-kit.tgz"
+      - if: steps.plan.outputs.needed == 'true'
+        run: pnpm fixture vinext-cloudflare build --tarball "$RUNNER_TEMP/release/design-kit.tgz"
       - if: steps.plan.outputs.needed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

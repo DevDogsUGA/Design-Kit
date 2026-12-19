@@ -6,6 +6,7 @@ export default defineConfig({
     alias: [{ find: "~", replacement: resolve(import.meta.dirname, "src") }],
   },
   test: {
+    css: true,
     include: ["src/**/*.test.{ts,tsx}", "tests/**/*.test.{ts,tsx}"],
   },
 });

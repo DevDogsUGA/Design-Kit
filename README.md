@@ -43,7 +43,7 @@ If a step fails, the command prints the folder and leaves it in place. Run one f
 
 A push to `main` with a version that npm does not have starts `.github/workflows/release.yml`. It packs the tarball, records its hashes, and waits for approval of the `publishing` environment. The publish job stays off until the repository variable `DESIGN_KIT_PUBLISHES` is `true`.
 
-Before the first release, an npm owner publishes `0.0.0` by hand with `npm publish --provenance=false`, then adds a Trusted Publisher for this repository, `release.yml`, and the `publishing` environment.
+Before the first release, an npm owner publishes `0.0.0` by hand with `npm publish --provenance=false`, then adds a Trusted Publisher for this repository, `release.yml`, and the `publishing` environment allowing direct `npm publish`. Configure required reviewers on the GitHub `publishing` environment before setting `DESIGN_KIT_PUBLISHES` to `true`.
 
 ## License
 
