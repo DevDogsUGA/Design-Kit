@@ -818,9 +818,8 @@ export function findImportedFile(path: string): string | null {
   const candidates = [path, withoutScriptExtension(path)].flatMap((base) =>
     RESOLVED_SUFFIXES.map((suffix) => base + suffix),
   );
-  return (
-    candidates.find((candidate) =>
-      statSync(candidate, { throwIfNoEntry: false })?.isFile(),
-    ) ?? null
+  const found = candidates.find((candidate) =>
+    statSync(candidate, { throwIfNoEntry: false })?.isFile(),
   );
+  return found ? resolve(found) : null;
 }

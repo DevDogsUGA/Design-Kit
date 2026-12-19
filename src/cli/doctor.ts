@@ -663,12 +663,11 @@ function resolveSourceFile(path: string | null): string | null {
       (suffix) => path + suffix,
     ),
   ];
-  return (
-    candidates.find(
-      (candidate) =>
-        /\.[cm]?[jt]sx?$/.test(candidate) && readText(candidate) !== null,
-    ) ?? null
+  const found = candidates.find(
+    (candidate) =>
+      /\.[cm]?[jt]sx?$/.test(candidate) && readText(candidate) !== null,
   );
+  return found ? resolve(found) : null;
 }
 
 function checkSkillShims(appDir: string, diagnostics: Diagnostic[]): void {

@@ -605,7 +605,7 @@ export default {
     [
       "is missing in the app",
       'resolve(import.meta.dirname, "src/lib/nope.ts")',
-      "src/lib/nope.ts, which does not exist",
+      `${join("src", "lib", "nope.ts")}, which does not exist`,
     ],
     ["is a relative path", '"./src/lib/cn.ts"', "needs an absolute path"],
     ["comes from unknown code", "findCn()", "cannot read the path findCn()"],

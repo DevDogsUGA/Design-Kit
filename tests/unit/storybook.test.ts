@@ -200,9 +200,15 @@ describe("createStorybookViteConfig", () => {
       try {
         const resolveId = async (id: string) =>
           (await server.environments.client.pluginContainer.resolveId(id))?.id;
-        expect(await resolveId("cloudflare:workers")).toBe(stub);
-        expect(await resolveId("~own")).toBe(own);
-        expect(await resolveId("next")).toBe(stub);
+        expect(
+          (await resolveId("cloudflare:workers"))?.replaceAll("\\", "/"),
+        ).toBe(stub.replaceAll("\\", "/"));
+        expect((await resolveId("~own"))?.replaceAll("\\", "/")).toBe(
+          own.replaceAll("\\", "/"),
+        );
+        expect((await resolveId("next"))?.replaceAll("\\", "/")).toBe(
+          stub.replaceAll("\\", "/"),
+        );
         // The `next` file does not capture `next/link`, and a package
         // replacement goes through the other resolvers.
         expect(await resolveId("next/link")).toBe("\0react");
