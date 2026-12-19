@@ -2,7 +2,7 @@
 
 ## shadcn-storybook-registry
 
-`design-kit add` downloads example stories from [lloydrichards/shadcn-storybook-registry](https://github.com/lloydrichards/shadcn-storybook-registry) at commit `6f021b67e3dcaa90290bbf5cc510c7d2d4d8f573` (tag `v0.16.0`), edits their imports and tags, and writes them into your project. Each story keeps a comment with its source URL. The registry has this license:
+`design-kit add` downloads example stories from [lloydrichards/shadcn-storybook-registry](https://github.com/lloydrichards/shadcn-storybook-registry) at commit `6f021b67e3dcaa90290bbf5cc510c7d2d4d8f573`, which is tag `v0.16.0`. It then edits their imports and tags, and writes them into your project. Each story keeps a comment with its source URL. The registry has this license:
 
 ```text
 MIT License

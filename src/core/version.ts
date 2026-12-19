@@ -19,6 +19,26 @@ export function kitDriftNotice(
   return `design-kit.json was written by Design-Kit ${recordedVersion}, but ${installedVersion} is installed. Run "npx --no design-kit update".`;
 }
 
+/**
+ * Reads `kitVersion` from design-kit.json in `appDir` and returns the drift
+ * notice. Returns null in a browser, when the file cannot be read, and when
+ * DESIGN_KIT_NO_UPDATE_CHECK is "1". It never throws, because a missing notice
+ * must not stop Storybook or a test run.
+ */
+export function readKitDriftNotice(appDir: string): string | null {
+  if (typeof process === "undefined" || !process.getBuiltinModule) return null;
+  if (process.env.DESIGN_KIT_NO_UPDATE_CHECK === "1") return null;
+  try {
+    const text = process
+      .getBuiltinModule("node:fs")
+      .readFileSync(`${appDir}/design-kit.json`, "utf8");
+    const recorded = /"kitVersion"\s*:\s*"([^"]+)"/.exec(text)?.[1];
+    return recorded ? kitDriftNotice(recorded) : null;
+  } catch {
+    return null;
+  }
+}
+
 const byNumber = new Intl.Collator("en", { numeric: true });
 
 /** Semver order for versions that differ in number or in prerelease tag. */

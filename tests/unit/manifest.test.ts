@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { satisfies } from "semver";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pkg from "../../package.json";
 import {
   CN_VERSION,
@@ -8,7 +11,11 @@ import {
   storyRegistryUrl,
   TAG_BADGES_VERSION,
 } from "../../src/core/upstream";
-import { KIT_VERSION, kitDriftNotice } from "../../src/core/version";
+import {
+  KIT_VERSION,
+  kitDriftNotice,
+  readKitDriftNotice,
+} from "../../src/core/version";
 
 const peers: Record<string, string> = pkg.peerDependencies;
 
@@ -64,5 +71,47 @@ describe("kitDriftNotice", () => {
 
   it("says nothing for the installed version", () => {
     expect(kitDriftNotice(KIT_VERSION)).toBeNull();
+  });
+});
+
+describe("readKitDriftNotice", () => {
+  let dir: string;
+  const record = (version: string) =>
+    writeFileSync(
+      join(dir, "design-kit.json"),
+      `{ /* note */ "kitVersion": "${version}" }`,
+    );
+
+  beforeEach(() => {
+    vi.stubEnv("DESIGN_KIT_NO_UPDATE_CHECK", undefined);
+    dir = mkdtempSync(join(tmpdir(), "design-kit-version-"));
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads the recorded version", () => {
+    record("0.0.1");
+    expect(readKitDriftNotice(dir)).toBe(kitDriftNotice("0.0.1"));
+    record(KIT_VERSION);
+    expect(readKitDriftNotice(dir)).toBeNull();
+  });
+
+  it("returns null when the file is missing", () => {
+    expect(readKitDriftNotice(dir)).toBeNull();
+  });
+
+  it("returns null when the check is turned off", () => {
+    record("0.0.1");
+    vi.stubEnv("DESIGN_KIT_NO_UPDATE_CHECK", "1");
+    expect(readKitDriftNotice(dir)).toBeNull();
+  });
+
+  it("returns null in a browser", () => {
+    record("0.0.1");
+    vi.stubGlobal("process", undefined);
+    expect(readKitDriftNotice(dir)).toBeNull();
   });
 });

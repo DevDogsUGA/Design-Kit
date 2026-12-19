@@ -1,6 +1,6 @@
 # Architecture
 
-One npm package with a CLI and three importable entries. `tsdown` builds each entry to one ESM file in `dist/`.
+Design-Kit is one npm package with a CLI and three importable entries. `tsdown` builds each entry to one ESM file in `dist/`.
 
 | Path             | Contents                                                                                |
 | :--------------- | :-------------------------------------------------------------------------------------- |
@@ -17,7 +17,7 @@ One npm package with a CLI and three importable entries. `tsdown` builds each en
 
 ## Rules
 
-1. **Storybook loads `/storybook` in Node, in the manager page, and in the preview page.** `src/storybook` and `src/theme` must not import a `node:` module, or import anything but types from `src/core/config.ts` and `src/core/paths.ts`. ESLint checks this, and the browser build fails on a `node:` import.
+1. **Storybook loads `/storybook` in Node, in the manager page, and in the preview page.** `src/storybook` and `src/theme` must not import a `node:` module, or import anything but types from `src/core/config.ts` and `src/core/paths.ts`. ESLint checks this, and the browser build fails on a `node:` import. `src/core/version.ts` is safe to import and reads `kitVersion` for the update notice.
 2. **`src/theme` takes CSS text.** `/vitest` reads the files. Both `/vitest` and `/storybook` call `measureContrast`, so they report the same ratios.
 3. **`src/core/upstream.ts` is the only source file that names upstream versions used at run time.**
 4. **`schema.json` and `validateDesignKitConfig` state the same rules.** `tests/unit/config.test.ts` runs one set of cases through both.
