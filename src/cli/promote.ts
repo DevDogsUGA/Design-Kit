@@ -460,6 +460,37 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
       }
     };
 
+    const readProp = (obj: TsNode, key: string): TsNode | undefined => {
+      if (!ts.isObjectLiteralExpression(obj)) return undefined;
+      for (const prop of obj.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const name = prop.name;
+        const text =
+          ts.isIdentifier(name) || ts.isStringLiteralLike(name)
+            ? name.text
+            : null;
+        if (text === key) return prop.initializer;
+      }
+      return undefined;
+    };
+
+    const visitAddons = (node: TsNode, seen = new Set<TsNode>()): boolean => {
+      const current = unwrap(node, new Set(seen));
+      if (seen.has(current)) return false;
+      seen.add(current);
+      if (ts.isStringLiteralLike(current)) {
+        return (
+          current.text === "@storybook/addon-vitest" ||
+          current.text.startsWith("@storybook/addon-vitest/")
+        );
+      }
+      let found = false;
+      ts.forEachChild(current, (child) => {
+        if (!found && visitAddons(child, seen)) found = true;
+      });
+      return found;
+    };
+
     const visit = (node: TsNode, seen = new Set<TsNode>()): boolean => {
       const current = unwrap(node, new Set(seen));
       if (seen.has(current)) return false;
@@ -477,11 +508,9 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
           return true;
         }
       }
-      if (kind === "storybook" && ts.isStringLiteralLike(current)) {
-        return (
-          current.text === "@storybook/addon-vitest" ||
-          current.text.startsWith("@storybook/addon-vitest/")
-        );
+      if (kind === "storybook" && ts.isObjectLiteralExpression(current)) {
+        const addonsProp = readProp(current, "addons");
+        return addonsProp !== undefined && visitAddons(addonsProp, seen);
       }
       let found = false;
       ts.forEachChild(current, (child) => {
@@ -700,7 +729,7 @@ function mdxModuleBlocks(content: string): { text: string; start: number }[] {
     start += line.length;
 
     if (inComment) {
-      if (line.includes("*/}")) inComment = false;
+      if (/\*\/\s*\}/.test(line)) inComment = false;
       continue;
     }
 
@@ -724,7 +753,7 @@ function mdxModuleBlocks(content: string): { text: string; start: number }[] {
     }
 
     if (/^\s*\{\s*\/\*/.test(line)) {
-      if (!line.includes("*/}")) inComment = true;
+      if (!/\*\/\s*\}/.test(line)) inComment = true;
       continue;
     }
 

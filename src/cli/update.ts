@@ -19,6 +19,7 @@ import {
   posix,
   relative,
   resolve,
+  sep,
 } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { parse as parseJsonc } from "jsonc-parser";
@@ -424,6 +425,9 @@ function createComponentImports(
   const imports = createProjectImports(paths, components);
   const draftAlias = readDraftAlias(components, config);
 
+  const isInside = (path: string, folder: string): boolean =>
+    path === folder || path.startsWith(folder + sep);
+
   /** Changes only import paths, and only those of components and hooks. */
   const rewrite = (
     source: string,
@@ -435,7 +439,12 @@ function createComponentImports(
       moduleSpecifiers(source, "component.tsx").flatMap(
         ({ text, start, end }) => {
           const target = imports.resolve(text, from);
-          if (!target || ![ui, draft, hooks].includes(dirname(target))) {
+          if (
+            !target ||
+            (!isInside(target, ui) &&
+              !isInside(target, draft) &&
+              !isInside(target, hooks))
+          ) {
             return [];
           }
           return [{ start, end, text: change(target, text) }];
@@ -443,9 +452,11 @@ function createComponentImports(
       ),
     );
   const nameOf = (target: string) => basename(withoutScriptExtension(target));
+  const relIn = (target: string, folder: string) =>
+    relative(folder, withoutScriptExtension(target)).replaceAll("\\", "/");
   const approved = (target: string, to: string) => {
     const name = nameOf(target);
-    const isHook = dirname(target) === hooks || name.startsWith("use-");
+    const isHook = isInside(target, hooks) || name.startsWith("use-");
     return imports.specifier(isHook ? "hooks" : "ui", name, to);
   };
 
@@ -468,22 +479,33 @@ function createComponentImports(
     // shadcn wrote the file for the draft folder.
     const text = rewrite(source, draft, (target, specifier) => {
       const name = nameOf(target);
-      const isHook = dirname(target) === hooks || name.startsWith("use-");
+      const isNested = ![ui, draft, hooks].includes(dirname(target));
+      const isHook = isInside(target, hooks) || name.startsWith("use-");
       if (isHook) {
-        if (findImportedFile(join(hooks, name))) {
-          return imports.specifier("hooks", name, to);
+        const hookRel = isInside(target, hooks) ? relIn(target, hooks) : name;
+        if (findImportedFile(join(hooks, hookRel))) {
+          return imports.specifier("hooks", hookRel, to);
         }
+        if (isApprovedTarget) unresolved.add(hookRel);
         return specifier;
       }
-      if (findImportedFile(join(ui, name))) {
+      const subRel = isInside(target, draft)
+        ? relIn(target, draft)
+        : isInside(target, ui)
+          ? relIn(target, ui)
+          : name;
+      if (!isNested && findImportedFile(join(ui, name))) {
         return imports.specifier("ui", name, to);
       }
+      if (isNested && findImportedFile(join(ui, subRel))) {
+        return imports.specifier("ui", subRel, to);
+      }
       if (isApprovedTarget) {
-        unresolved.add(name);
+        unresolved.add(subRel);
         return specifier;
       }
-      if (findImportedFile(join(draft, name))) {
-        return relativeSpecifier(to, join(draft, name));
+      if (findImportedFile(join(draft, subRel))) {
+        return relativeSpecifier(to, join(draft, subRel));
       }
       return specifier;
     });

@@ -491,6 +491,28 @@ describe("components", () => {
     );
   });
 
+  it("refuses missing hooks and nested draft imports in approved updates", async () => {
+    const base = 'export const Dialog = () => "v1";\n';
+    for (const upstream of [
+      'import { useMobile } from "~/components/ui-draft/use-mobile";\nexport const Dialog = () => useMobile;\n',
+      'import { useMobile } from "~/hooks/use-mobile";\nexport const Dialog = () => useMobile;\n',
+      'import { Card } from "~/components/ui-draft/sub/card";\nexport const Dialog = () => Card;\n',
+    ]) {
+      recordDialog(base);
+      write(uiDialog, base);
+      const result = await update({ applyComponents: true }, fetches(upstream));
+      expect(result.ok).toBe(false);
+      expect(result.exitCode).toBe(1);
+      expect(read(uiDialog)).toBe(base);
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "update.component-unresolved-dependency",
+          file: uiDialog,
+        }),
+      );
+    }
+  });
+
   it.each([
     [false, false],
     [true, true],

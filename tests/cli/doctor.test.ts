@@ -588,6 +588,18 @@ export default {
     });
   });
 
+  it("rejects object-form cn aliases in vitest.config", async () => {
+    writeCnProject(ownModule);
+    write(
+      "vitest.config.ts",
+      'export default { resolve: { alias: { cn: "/broken" } } };\n',
+    );
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: "vitest.config.ts",
+    });
+  });
+
   it.each([
     ["is missing", '"/missing"', "/missing, which does not exist"],
     [

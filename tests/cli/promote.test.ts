@@ -773,7 +773,7 @@ describe("checks", () => {
     draft("button");
     write(
       ".storybook/main.ts",
-      'const unused = "@storybook/addon-vitest";\nexport default { addons: [] };\nexport { unused };\n',
+      'const unused = "@storybook/addon-vitest";\nexport default { addons: [], env: { NOTE: "@storybook/addon-vitest" } };\nexport { unused };\n',
     );
     const result = await promote("button");
     expect(result.exitCode).toBe(1);
@@ -789,7 +789,7 @@ describe("checks", () => {
       [
         "{/*",
         'import { Commented } from "./commented";',
-        "*/}",
+        "*/ }",
         "",
         "> ```tsx",
         '> import { Ignored } from "./commented";',

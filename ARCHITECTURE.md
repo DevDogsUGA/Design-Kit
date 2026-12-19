@@ -1,6 +1,6 @@
 # Architecture
 
-Design-Kit is one npm package with a CLI and three importable entries. `tsdown` builds each entry to one ESM file in `dist/`.
+Design-Kit is one npm package with a CLI and three importable entries. `tsdown` builds ESM entry files and shared chunks in `dist/`.
 
 | Path             | Contents                                                                                                                                               |
 | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |

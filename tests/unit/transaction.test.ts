@@ -445,6 +445,30 @@ describe("FileTransaction", () => {
     20_000,
   );
 
+  it.skipIf(process.platform === "win32")(
+    "stops a descendant holding inherited pipes immediately when leader fails",
+    async () => {
+      project();
+      const before = readTree();
+      const tx = new FileTransaction({ childExitTimeoutMs: 500 });
+      tx.snapshot(join(dir, "pnpm-lock.yaml"), join(dir, "draft"));
+      const started = Date.now();
+      const output = await runCommand(
+        process.execPath,
+        [
+          "-e",
+          `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => require('node:fs').writeFileSync('pnpm-lock.yaml', 'late'), 1500)"], { stdio: "inherit" }); process.exit(1);`,
+        ],
+        { cwd: dir },
+      );
+      tx.rollback();
+      expect(output.status).toBe(1);
+      expect(Date.now() - started).toBeLessThan(1200);
+      expect(readTree()).toEqual(before);
+    },
+    10_000,
+  );
+
   it("resolves a stopped command only after the files are back", async () => {
     project();
     const before = readTree();

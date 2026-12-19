@@ -476,11 +476,13 @@ async function checkCnTheme(
   const broken = aliases.filter(({ alias }) => alias.module === null);
   for (const { file, alias } of broken) {
     report(
-      alias.shadowed
-        ? `An earlier alias (${alias.replacement}) shadows /^cn$/ in ${file}. Put { find: /^cn$/, replacement: resolve(import.meta.dirname, "${CN_MODULE}") } first.`
-        : alias.path === null
-          ? `Design-Kit cannot read the path ${alias.replacement} of the /^cn$/ alias.`
-          : `The /^cn$/ alias points at ${alias.path}, ${isAbsolute(alias.path) ? "which does not exist" : "but Vite needs an absolute path"}.`,
+      alias.objectAlias
+        ? `${file} has no /^cn$/ alias; the object alias for "cn" (${alias.replacement}) also matches "cn/engine".`
+        : alias.shadowed
+          ? `An earlier alias (${alias.replacement}) shadows /^cn$/ in ${file}. Put { find: /^cn$/, replacement: resolve(import.meta.dirname, "${CN_MODULE}") } first.`
+          : alias.path === null
+            ? `Design-Kit cannot read the path ${alias.replacement} of the /^cn$/ alias.`
+            : `The /^cn$/ alias points at ${alias.path}, ${isAbsolute(alias.path) ? "which does not exist" : "but Vite needs an absolute path"}.`,
       file,
       `Set the replacement to resolve(import.meta.dirname, "${CN_MODULE}").`,
     );
@@ -713,6 +715,8 @@ export interface CnAlias {
   module: string | null;
   /** True when an earlier alias entry matches "cn" and shadows /^cn$/. */
   shadowed?: boolean;
+  /** True when `resolve.alias` is an object literal with a `"cn"` key. */
+  objectAlias?: boolean;
 }
 
 /**
@@ -772,12 +776,16 @@ export function readCnAlias(file: string, text: string): CnAlias | null {
   const findEntry = (
     list: Node,
     seen = new Set<Node>(),
-  ): { entry: Node; shadowed: boolean } | undefined => {
+  ): { entry: Node; shadowed: boolean; objectAlias?: boolean } | undefined => {
     const resolved = valueOf(list);
     if (seen.has(resolved)) return undefined;
     seen.add(resolved);
 
     if (ts.isObjectLiteralExpression(resolved)) {
+      const cnProp = readProperty(resolved, "cn");
+      if (cnProp) {
+        return { entry: cnProp, shadowed: true, objectAlias: true };
+      }
       return undefined;
     }
 
@@ -849,7 +857,8 @@ export function readCnAlias(file: string, text: string): CnAlias | null {
   };
 
   const configs = extractConfigs(exported);
-  let found: { entry: Node; shadowed: boolean } | undefined;
+  let found:
+    { entry: Node; shadowed: boolean; objectAlias?: boolean } | undefined;
   for (const configNode of configs) {
     const resolveOption = readProperty(configNode, "resolve");
     const alias =
@@ -865,6 +874,7 @@ export function readCnAlias(file: string, text: string): CnAlias | null {
       path: null,
       module: null,
       shadowed: true,
+      ...(found.objectAlias ? { objectAlias: true } : {}),
     };
   }
 

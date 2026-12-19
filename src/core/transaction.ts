@@ -59,6 +59,8 @@ interface RunningChild {
   ownsGroup: boolean;
   /** Set on a signal. Resolves after the files are back. */
   interrupted?: Promise<void>;
+  /** Set when leader exit triggers descendant cleanup before close. */
+  stopping?: Promise<void>;
 }
 
 /** Children that a transaction stops before it restores files on a signal. */
@@ -102,8 +104,10 @@ export function runCommand(
     ) => {
       // The caller may restore files next, so descendants must be gone by then.
       await running.interrupted;
+      await running.stopping;
       if (
         !running.interrupted &&
+        !running.stopping &&
         ownsGroup &&
         (status !== 0 || Boolean(error)) &&
         isRunning(running)
@@ -127,6 +131,19 @@ export function runCommand(
       error = cause;
       // A command that never started may not emit "close".
       if (child.pid === undefined) void finish(null, null);
+    });
+    // A descendant that inherits stdio pipes delays "close" until it exits.
+    // Start stopping the process group immediately on leader failure.
+    child.on("exit", (status, signal) => {
+      if (
+        !running.interrupted &&
+        !running.stopping &&
+        ownsGroup &&
+        (status !== 0 || signal !== null || Boolean(error)) &&
+        isRunning(running)
+      ) {
+        running.stopping = stopChildren([running], CHILD_EXIT_TIMEOUT_MS);
+      }
     });
     child.on("close", (status, signal) => void finish(status, signal));
     if (input !== undefined) {

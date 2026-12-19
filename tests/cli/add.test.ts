@@ -1175,6 +1175,7 @@ describe("result", () => {
   });
 
   it("removes incoming stories written into ui/ when --no-stories is set", async () => {
+    write("src/components/layout/Header.stories.tsx", "export default {};\n");
     const run = vi.fn<RunCommand>(() => {
       write(`${DRAFT}/button.tsx`, "export const Button = () => null;\n");
       write(`${UI}/button.stories.tsx`, "export default {};\n");
@@ -1183,5 +1184,37 @@ describe("result", () => {
     const result = await add("button", { runCommand: run }, { stories: false });
     expect(result.ok).toBe(true);
     expect(existsSync(join(dir, `${UI}/button.stories.tsx`))).toBe(false);
+    expect(
+      existsSync(join(dir, "src/components/layout/Header.stories.tsx")),
+    ).toBe(true);
+  });
+
+  it("rejects aliases.utils resolving to app root or parent directory", async () => {
+    write(
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          paths: { "~/*": ["./src/*"], "@bad-utils": ["../utils"] },
+        },
+      }),
+    );
+    write(
+      "components.json",
+      JSON.stringify({
+        style: "new-york",
+        tailwind: { css: THEME },
+        aliases: {
+          ui: "~/components/ui",
+          components: "~/components",
+          hooks: "~/hooks",
+          utils: "@bad-utils",
+        },
+      }),
+    );
+    const run = vi.fn<RunCommand>(() => OK);
+    const result = await add("button", { runCommand: run }, { stories: false });
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(2);
+    expect(run).not.toHaveBeenCalled();
   });
 });

@@ -415,6 +415,11 @@ class AddRun {
       ...[draft, ui, hooks].flatMap(listFiles),
       ...this.#utilsFiles().filter((file) => existsSync(file)),
     ].map((file) => [file, readFileSync(file)] as const);
+    const preExistingStories = new Set(
+      [draft, ui, hooks, ...this.#aliasFolders()]
+        .flatMap(listFiles)
+        .filter((file) => STORY_FILE.test(file)),
+    );
 
     const [command, ...runnerArgs] = oneOffRunner(this.#packageManager, appDir);
     const args = [
@@ -475,7 +480,9 @@ class AddRun {
         ...written.filter((path) => STORY_FILE.test(path)),
         ...[ui, hooks, ...this.#aliasFolders()]
           .flatMap(listFiles)
-          .filter((path) => STORY_FILE.test(path) && !existing.has(path)),
+          .filter(
+            (path) => STORY_FILE.test(path) && !preExistingStories.has(path),
+          ),
       ]);
       for (const file of incomingStories) {
         this.#transaction.remove(file);
@@ -959,11 +966,19 @@ function findUnsafeAlias(
         ? resolveTsconfigAlias(appDir, components.aliases.lib)
         : null,
     ],
+    ["utils", components.resolved.utils],
   ];
   for (const [key, path] of entries) {
     if (path === null) continue;
     const folder = resolve(appDir, path);
-    if (`${appDir}${sep}`.startsWith(`${folder}${sep}`)) {
+    const rel = relative(appDir, folder);
+    if (
+      `${appDir}${sep}`.startsWith(`${folder}${sep}`) ||
+      rel === "" ||
+      rel.startsWith("..") ||
+      rel.startsWith(`..${sep}`) ||
+      (key === "utils" && dirname(folder) === appDir)
+    ) {
       return { key, folder };
     }
   }
