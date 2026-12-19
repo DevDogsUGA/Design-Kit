@@ -507,4 +507,42 @@ describe("designKit()", () => {
 
     expect(() => designKit({ rootDir })).toThrow(DesignKitConfigError);
   });
+
+  it("blocks production files from importing drafts through a story re-export", async () => {
+    const root = createProject({
+      "src/components/ui-draft/chip.tsx": "export const Chip = () => null;\n",
+      "src/components/ui-draft/chip.stories.tsx":
+        'export default {};\nexport { Chip } from "./chip";\n',
+      "src/components/ui/button.tsx": "export const Button = () => null;\n",
+      "src/components/ui/button.stories.tsx":
+        'export default {};\nexport { Button } from "./button";\n',
+      "src/routes/page.tsx":
+        'import { Chip } from "@/components/ui-draft/chip.stories";\nimport { Button } from "@/components/ui/button.stories";\nexport const Page = () => [Chip, Button];\n',
+    });
+
+    expect(summarize(await lint(root))).toEqual([
+      "src/routes/page.tsx:1 error boundaries/dependencies",
+      "src/routes/page.tsx:2 error boundaries/dependencies",
+    ]);
+  });
+
+  it("supports configured paths outside src/ without throwing", async () => {
+    const paths = {
+      ...DEFAULT_PATHS,
+      draft: "components/ui-draft",
+      ui: "components/ui",
+    };
+    const root = createProject(
+      {
+        "components/ui-draft/chip.tsx":
+          'export const Chip = () => <div className="p-[13px]" />;\n',
+        "src/routes/page.tsx": 'import "../../components/ui-draft/chip";\n',
+      },
+      { paths },
+    );
+
+    expect(summarize(await lint(root))).toEqual([
+      "src/routes/page.tsx:1 error boundaries/dependencies",
+    ]);
+  });
 });

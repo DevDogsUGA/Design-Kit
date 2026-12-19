@@ -11,14 +11,16 @@ export interface DefineDesignKitTestsOptions {
   disallowed?: readonly DisallowedPair[];
   scopes?: Record<string, string[]>;
   exclude?: string[];
+  /** Optional public `test` function from `vitest` (avoids private `__vitest_index__` lookup). */
+  test?: (name: string, fn: () => void) => void;
 }
 
 /** Registers standard contrast and story-coverage Vitest tests and emits a non-mutating update alert if kitVersion is stale. */
 export function defineDesignKitTests(
   options: DefineDesignKitTestsOptions,
 ): void {
-  const { rootDir, exclude, ...contrast } = options;
-  const { test } = getVitest();
+  const { rootDir, exclude, test: registerTest, ...contrast } = options;
+  const test = registerTest ?? getVitest().test;
 
   const notice = readKitDriftNotice(rootDir);
   // Some Vitest reporters hide console output from tests that pass.

@@ -69,11 +69,13 @@ function aliasPlugin(alias: Record<string, string>): Plugin {
 
 /**
  * A string key in Vite also matches longer paths, so `next` would redirect
- * `next/link` into `next.ts/link`. `createStorybookTestProject` in src/vitest
- * applies the same rule, so one map works in Storybook and in story tests.
+ * `next/link` into `next.ts/link`. Any replacement ending in a file extension
+ * (such as `.ts`, `.js`, `.css`, `.json`) matches only that exact module name.
  */
-function toViteAlias([find, replacement]: [string, string]) {
-  if (!/\.[cm]?[jt]sx?$/.test(replacement)) return { find, replacement };
+export function toViteAlias([find, replacement]: [string, string]) {
+  if (!/\/[^/]+\.[a-z0-9]+$/i.test(replacement.replaceAll("\\", "/"))) {
+    return { find, replacement };
+  }
   const literal = find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return { find: new RegExp(`^${literal}$`), replacement };
 }

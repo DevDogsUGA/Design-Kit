@@ -485,4 +485,10 @@ describe("formatRatio", () => {
   it("prints black on white as 21.00", () => {
     expect(formatRatio(measure("#000000", "#ffffff").ratio)).toBe("21.00");
   });
+
+  it("lets a property outside a var() cycle use its fallback while rejecting the cycle itself", () => {
+    const theme = parseTheme(":root { --a: var(--a); --b: var(--a, white); }");
+    expect(resolveToken(theme, "base", "b")).toBe("white");
+    expect(() => resolveToken(theme, "base", "a")).toThrow(/cycle/);
+  });
 });

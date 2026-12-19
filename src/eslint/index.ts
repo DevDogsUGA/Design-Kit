@@ -30,8 +30,19 @@ export interface DesignKitEslintOptions {
   storybook?: boolean;
 }
 
-const SOURCE_FILES = ["src/**/*.{ts,tsx}"];
 const STORY_FILES = "**/*.stories.tsx";
+
+function buildSourceFiles(paths: DesignKitPaths): string[] {
+  const dirs = new Set([
+    "src",
+    paths.draft,
+    paths.ui,
+    paths.components,
+    paths.routes,
+    paths.hooks,
+  ]);
+  return [...dirs].map((dir) => `${dir}/**/*.{ts,tsx}`);
+}
 
 export function designKit(options: DesignKitEslintOptions): Linter.Config[] {
   const { rootDir } = options;
@@ -41,12 +52,13 @@ export function designKit(options: DesignKitEslintOptions): Linter.Config[] {
     );
   }
   const paths = readPaths(options);
+  const sourceFiles = buildSourceFiles(paths);
 
   return [
-    parserConfig(rootDir),
-    boundariesConfig(rootDir, paths),
-    tailwindConfig(rootDir, paths),
-    shadcnConfig(options),
+    parserConfig(rootDir, sourceFiles),
+    boundariesConfig(rootDir, paths, sourceFiles),
+    tailwindConfig(rootDir, paths, sourceFiles),
+    shadcnConfig(options, sourceFiles),
     ...folderOverrides(paths),
     ...(options.storybook === false
       ? []
@@ -71,7 +83,7 @@ function readPaths(options: DesignKitEslintOptions): DesignKitPaths {
   return paths;
 }
 
-function parserConfig(rootDir: string): Linter.Config {
+function parserConfig(rootDir: string, sourceFiles: string[]): Linter.Config {
   // pnpm does not expose a transitive package by name, so pass its file path.
   const resolver = createRequire(import.meta.url).resolve(
     "eslint-import-resolver-typescript",
@@ -82,7 +94,7 @@ function parserConfig(rootDir: string): Linter.Config {
 
   return {
     name: "design-kit/parser",
-    files: SOURCE_FILES,
+    files: sourceFiles,
     languageOptions: {
       parser: tsParser as Linter.Parser,
       parserOptions: { ecmaFeatures: { jsx: true } },
@@ -99,6 +111,7 @@ function parserConfig(rootDir: string): Linter.Config {
 function boundariesConfig(
   rootDir: string,
   paths: DesignKitPaths,
+  sourceFiles: string[],
 ): Linter.Config {
   // With one type per element, the first matching pattern wins.
   const elements = [
@@ -115,7 +128,7 @@ function boundariesConfig(
 
   return createConfig({
     name: "design-kit/boundaries",
-    files: SOURCE_FILES,
+    files: sourceFiles,
     settings: {
       "boundaries/root-path": rootDir,
       "boundaries/elements": elements,
@@ -137,6 +150,16 @@ function boundariesConfig(
           default: "allow",
           // The last matching policy wins.
           policies: [
+            {
+              from: {
+                element: {
+                  types: ["ui-draft", "ui", "components", "routes", "app"],
+                },
+              },
+              disallow: { to: { file: { categories: "story" } } },
+              message:
+                "Production files may not import story file {{ to.file.path }}.",
+            },
             {
               from: {
                 element: { types: ["ui", "components", "routes", "app"] },
@@ -169,6 +192,10 @@ function boundariesConfig(
                 },
               },
             },
+            {
+              from: { file: { categories: "story" } },
+              allow: { to: { file: { categories: "story" } } },
+            },
           ],
         },
       ],
@@ -176,10 +203,14 @@ function boundariesConfig(
   }) as Linter.Config;
 }
 
-function tailwindConfig(rootDir: string, paths: DesignKitPaths): Linter.Config {
+function tailwindConfig(
+  rootDir: string,
+  paths: DesignKitPaths,
+  sourceFiles: string[],
+): Linter.Config {
   return {
     name: "design-kit/tailwindcss",
-    files: SOURCE_FILES,
+    files: sourceFiles,
     plugins: { "better-tailwindcss": betterTailwind as ESLint.Plugin },
     settings: {
       "better-tailwindcss": {
@@ -196,7 +227,10 @@ function tailwindConfig(rootDir: string, paths: DesignKitPaths): Linter.Config {
 }
 
 /** The rules for routes, components, and the rest of src. */
-function shadcnConfig(options: DesignKitEslintOptions): Linter.Config {
+function shadcnConfig(
+  options: DesignKitEslintOptions,
+  sourceFiles: string[],
+): Linter.Config {
   const { rootDir, restyleAllow = ["layout"], restyleContracts } = options;
   // @shadcn/lint stops reading the ui alias from components.json when the
   // folder is missing, so pass the alias as a setting too.
@@ -204,7 +238,7 @@ function shadcnConfig(options: DesignKitEslintOptions): Linter.Config {
 
   return {
     name: "design-kit/shadcn",
-    files: SOURCE_FILES,
+    files: sourceFiles,
     plugins: { shadcn: shadcn as unknown as ESLint.Plugin },
     ...(components.ok
       ? { settings: { shadcn: { ui: components.config.aliases.ui } } }

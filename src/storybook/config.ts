@@ -2,10 +2,7 @@ import addonA11y, { type A11yTypes } from "@storybook/addon-a11y";
 import type { DocsTypes } from "@storybook/addon-docs";
 // The package root reads `document` when it loads. This file does not.
 import * as docsAnnotations from "@storybook/addon-docs/preview";
-import addonThemes, {
-  type ThemesTypes,
-  withThemeByClassName,
-} from "@storybook/addon-themes";
+import type { ThemesTypes } from "@storybook/addon-themes";
 import {
   definePreview,
   type ReactPreview,
@@ -57,10 +54,14 @@ export function createStorybookMain(
 }
 
 export interface CreateStorybookPreviewOptions {
-  /** Default: true. False leaves out the theme switcher and the `dark` class. */
-  hasDarkMode?: boolean;
-  /** Default: "light". */
-  defaultTheme?: "light" | "dark";
+  /** Extra Storybook preview addons, such as `addonThemes()` for dark-mode sites. */
+  addons?: unknown[];
+  /** Extra Storybook decorators, such as `withThemeByClassName(...)`. */
+  decorators?: unknown[];
+  /** Extra Storybook parameters merged with `{ a11y: { test: "error" } }`. */
+  parameters?: Record<string, unknown>;
+  /** Default: ["autodocs"]. */
+  tags?: string[];
 }
 
 /** A preview config that also has `meta()`, which stories call. */
@@ -70,36 +71,33 @@ export type StorybookPreview = Record<string, unknown> &
 /**
  * Returns the config for `.storybook/preview.ts`.
  *
- * Storybook reads it in two ways. A story made with `preview.meta()` uses only
- * the annotations passed to `definePreview`, so the addons are listed there.
- * MDX pages and other stories use the keys on the object itself, and Storybook
- * adds the addons from `main.ts` to those.
+ * `@storybook/addon-themes` is NOT statically imported here so single-theme
+ * sites that do not install it never fail with `ERR_MODULE_NOT_FOUND`. Dark-mode
+ * sites import `addonThemes` and `withThemeByClassName` in `.storybook/preview.ts`
+ * and pass them via `addons` and `decorators`.
  */
 export function createStorybookPreview(
   options: CreateStorybookPreviewOptions = {},
 ): StorybookPreview {
-  const { hasDarkMode = true, defaultTheme = "light" } = options;
+  const {
+    addons = [],
+    decorators,
+    parameters = {},
+    tags = ["autodocs"],
+  } = options;
 
   const annotations = {
-    ...(hasDarkMode && {
-      decorators: [
-        withThemeByClassName({
-          themes: { light: "", dark: "dark" },
-          defaultTheme,
-        }),
-      ],
-    }),
-    parameters: { a11y: { test: "error" as const } },
-    tags: ["autodocs"],
+    ...(decorators && decorators.length > 0 ? { decorators } : {}),
+    parameters: {
+      a11y: { test: "error" as const },
+      ...parameters,
+    },
+    tags,
   };
 
   const preview = definePreview({
     ...annotations,
-    addons: [
-      addonA11y(),
-      docsAnnotations,
-      ...(hasDarkMode ? [addonThemes()] : []),
-    ],
-  });
+    addons: [addonA11y(), docsAnnotations, ...addons],
+  } as unknown as Parameters<typeof definePreview>[0]);
   return Object.assign(preview, annotations) as unknown as StorybookPreview;
 }

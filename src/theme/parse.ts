@@ -217,6 +217,16 @@ class ReferenceProblem extends Error {}
 /** CSS uses the fallback of a `var()` when the property has no valid value. */
 class MissingReference extends ReferenceProblem {}
 
+/** Properties participating in a `var()` cycle are guaranteed-invalid; outside consumers may use fallbacks. */
+class CycleReference extends ReferenceProblem {
+  constructor(
+    readonly members: ReadonlySet<string>,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 function tokensOf(theme: ParsedTheme, scope: string): Tokens {
   if (!Object.hasOwn(theme.scopes, scope)) {
     throw new Error(
@@ -224,6 +234,33 @@ function tokensOf(theme: ParsedTheme, scope: string): Tokens {
     );
   }
   return theme.scopes[scope]!;
+}
+
+/** Returns the custom property name (without `--`) that `text` resolves to in `scope`, or null for raw colors / missing names. */
+export function resolvePropertyName(
+  theme: ParsedTheme,
+  scope: string,
+  text: string,
+): string | null {
+  const tokens = tokensOf(theme, scope);
+  const property = findProperty(tokens, text);
+  if (!property) return null;
+  if (property.startsWith("color-")) {
+    const base = property.slice("color-".length);
+    const raw = tokens[property]?.trim();
+    if (
+      Object.hasOwn(tokens, base) &&
+      raw !== undefined &&
+      new RegExp(`^var\\(\\s*--${escapeRegex(base)}\\s*\\)$`, "i").test(raw)
+    ) {
+      return base;
+    }
+  }
+  return property;
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function findProperty(tokens: Tokens, text: string): string | undefined {
@@ -240,7 +277,8 @@ function follow(tokens: Tokens, property: string, trail: string[]): string {
   const path = [...trail, property];
   if (trail.includes(property)) {
     const cycle = path.slice(trail.indexOf(property));
-    throw new ReferenceProblem(
+    throw new CycleReference(
+      new Set(cycle),
       `Its var() references form a cycle: ${cycle.map((name) => `--${name}`).join(", ")}.`,
     );
   }
@@ -278,7 +316,14 @@ function substitute(tokens: Tokens, value: string, trail: string[]): string {
   try {
     replacement = follow(tokens, name.slice(2), trail);
   } catch (error) {
-    if (!(error instanceof MissingReference) || comma === -1) throw error;
+    const currentProperty = trail.at(-1);
+    const canFallback =
+      comma !== -1 &&
+      (error instanceof MissingReference ||
+        (error instanceof CycleReference &&
+          (currentProperty === undefined ||
+            !error.members.has(currentProperty))));
+    if (!canFallback) throw error;
     const fallback = value.slice(comma + 1, close).trim();
     replacement = substitute(tokens, fallback, trail);
   }

@@ -33,24 +33,59 @@ export function readMetaTags(source: string, fileName: string): Set<string> {
     throw new StoryMetaError("The story meta is not an object literal.");
   }
 
-  const property = object.properties.findLast(
-    (entry) =>
-      entry.name !== undefined &&
-      (ts.isIdentifier(entry.name) || ts.isStringLiteral(entry.name)) &&
-      entry.name.text === "tags",
-  );
+  const tagsExpr = resolveTagsProperty(ts, file, object);
   const tags = new Set<string>();
-  if (!property) return tags;
-  const value = ts.isPropertyAssignment(property)
-    ? property.initializer
-    : ts.isShorthandPropertyAssignment(property)
-      ? property.name
-      : undefined;
-  for (const tag of value ? readStrings(ts, file, value) : unreadable()) {
+  if (tagsExpr === undefined) return tags;
+  if (tagsExpr === "unreadable") unreadable();
+  for (const tag of readStrings(ts, file, tagsExpr)) {
     if (tag.startsWith("!")) tags.delete(tag.slice(1));
     else tags.add(tag);
   }
   return tags;
+}
+
+type TagsResolution = Expression | "unreadable" | undefined;
+
+/**
+ * Walks object properties in source order, resolving literal object spreads and
+ * rejecting spreads whose values cannot be determined statically unless a later
+ * literal `tags` property overrides them.
+ */
+function resolveTagsProperty(
+  ts: Ts,
+  file: SourceFile,
+  object: TsMorph.ts.ObjectLiteralExpression,
+  seenObjects = new Set<Expression>(),
+): TagsResolution {
+  if (seenObjects.has(object)) return "unreadable";
+  const nextSeen = new Set(seenObjects);
+  nextSeen.add(object);
+
+  let resolved: TagsResolution = undefined;
+  for (const entry of object.properties) {
+    if (ts.isSpreadAssignment(entry)) {
+      const target = unwrap(ts, file, entry.expression);
+      if (!ts.isObjectLiteralExpression(target)) {
+        resolved = "unreadable";
+        continue;
+      }
+      const nested = resolveTagsProperty(ts, file, target, nextSeen);
+      if (nested !== undefined) resolved = nested;
+      continue;
+    }
+    if (
+      entry.name !== undefined &&
+      (ts.isIdentifier(entry.name) || ts.isStringLiteral(entry.name)) &&
+      entry.name.text === "tags"
+    ) {
+      resolved = ts.isPropertyAssignment(entry)
+        ? entry.initializer
+        : ts.isShorthandPropertyAssignment(entry)
+          ? entry.name
+          : "unreadable";
+    }
+  }
+  return resolved;
 }
 
 function findMeta(ts: Ts, file: SourceFile): Expression | undefined {
@@ -107,12 +142,17 @@ function readStrings(
   ts: Ts,
   file: SourceFile,
   expression: Expression,
+  seen = new Set<Expression>(),
 ): string[] {
   const value = unwrap(ts, file, expression);
-  if (!ts.isArrayLiteralExpression(value)) return unreadable();
+  if (seen.has(value) || !ts.isArrayLiteralExpression(value)) {
+    return unreadable();
+  }
+  const nextSeen = new Set(seen);
+  nextSeen.add(value);
   return value.elements.flatMap((element) => {
     if (ts.isSpreadElement(element)) {
-      return readStrings(ts, file, element.expression);
+      return readStrings(ts, file, element.expression, nextSeen);
     }
     const item = unwrap(ts, file, element);
     return ts.isStringLiteralLike(item) ? [item.text] : unreadable();

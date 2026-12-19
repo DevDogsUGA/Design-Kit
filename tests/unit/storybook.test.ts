@@ -285,34 +285,30 @@ describe("createStorybookMain", () => {
 });
 
 describe("createStorybookPreview", () => {
-  it("toggles the dark class and fails stories on accessibility errors", () => {
-    const preview = createStorybookPreview({ defaultTheme: "dark" });
-    expect(mocks.withThemeByClassName).toHaveBeenCalledExactlyOnceWith({
-      themes: { light: "", dark: "dark" },
-      defaultTheme: "dark",
+  it("passes caller-provided theme addons and decorators through without importing addon-themes itself", () => {
+    const fakeAddon = { name: "themes" };
+    const preview = createStorybookPreview({
+      addons: [fakeAddon],
+      decorators: [mocks.themeDecorator],
     });
+    expect(mocks.withThemeByClassName).not.toHaveBeenCalled();
     expect(preview.decorators).toEqual([mocks.themeDecorator]);
     expect(preview.parameters).toEqual({ a11y: { test: "error" } });
     expect(preview.tags).toEqual(["autodocs"]);
   });
 
-  it("starts with the light theme", () => {
-    createStorybookPreview();
-    expect(mocks.withThemeByClassName).toHaveBeenCalledWith(
-      expect.objectContaining({ defaultTheme: "light" }),
-    );
-  });
-
-  it("omits the theme decorator without a dark mode", () => {
-    const preview = createStorybookPreview({ hasDarkMode: false });
+  it("omits decorators when none are passed", () => {
+    const preview = createStorybookPreview();
     expect(mocks.withThemeByClassName).not.toHaveBeenCalled();
     expect(preview).not.toHaveProperty("decorators");
     expect(preview.composed.initialGlobals).not.toHaveProperty("theme");
   });
 
   // Storybook uses only these annotations for a story from `preview.meta()`.
-  it("gives factory stories the decorator, the a11y check, and the docs renderer", () => {
-    const preview = createStorybookPreview();
+  it("gives factory stories the decorators, the a11y check, and the docs renderer", () => {
+    const preview = createStorybookPreview({
+      decorators: [mocks.themeDecorator],
+    });
     const story = preview.meta({ component: () => null }).story();
     expect(story.meta.preview.composed).toBe(preview.composed);
     expect(preview.composed.decorators).toContain(mocks.themeDecorator);

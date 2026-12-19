@@ -535,4 +535,69 @@ describe("createStorybookTestProject", () => {
       /needs "@storybook\/addon-vitest\/vitest-plugin".*design-kit init/,
     );
   });
+
+  it("matches non-JS file aliases such as .css exactly", async () => {
+    const project = createStorybookTestProject({
+      rootDir: dir,
+      alias: { style: "/tmp/style.css" },
+    });
+    expect(project.resolve).toEqual({
+      alias: [{ find: /^style$/, replacement: "/tmp/style.css" }],
+    });
+  });
+});
+
+describe("Gate 1 regression checks (spreads and token collisions)", () => {
+  it("resolves object spreads in source order and rejects self-referential tag arrays", () => {
+    write(
+      "design-kit.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        kitVersion: "0.1.0",
+        framework: "vite",
+        paths: {
+          draft: "src/components/ui-draft",
+          ui: "src/components/ui",
+          components: "src/components",
+          routes: "src/routes",
+          hooks: "src/hooks",
+          theme: "src/styles/app.css",
+          foundations: "src/design",
+        },
+      }),
+    );
+    write("src/components/ui/a.tsx", "export const A = () => null;");
+    write(
+      "src/components/ui/a.stories.tsx",
+      'const override = { tags: ["open"] }; export default { tags: ["agreed"], ...override };',
+    );
+    write("src/components/ui/b.tsx", "export const B = () => null;");
+    write(
+      "src/components/ui/b.stories.tsx",
+      "const tags = [...tags]; export default { tags };",
+    );
+    const report = checkStoryCoverage({ rootDir: dir });
+    expect(report.failures.map((f) => `${f.file}:${f.rule}`)).toEqual([
+      "src/components/ui/a.stories.tsx:wrong-status",
+      "src/components/ui/b.stories.tsx:unreadable-meta",
+    ]);
+  });
+
+  it("does not report a collision between --link and --color-link when both exist", () => {
+    const css =
+      ":root { --bg: #000000; --link: #ffffff; --color-link: #111111; }";
+    expect(() =>
+      assertContrast({
+        css,
+        pairs: [{ foreground: "--link", background: "bg", use: "Link" }],
+        disallowed: [
+          {
+            foreground: "--color-link",
+            background: "bg",
+            reason: "Too dark on black",
+          },
+        ],
+      }),
+    ).not.toThrow();
+  });
 });

@@ -117,4 +117,14 @@ describe("runSkill", () => {
     runSkill();
     expect(write.mock.calls).toEqual([[skill]]);
   });
+
+  it("prints the bundled skill byte-for-byte from the built CLI", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const output = execFileSync(
+      process.execPath,
+      [join(root, "dist/cli.js"), "skill"],
+      { encoding: "utf8" },
+    );
+    expect(output).toBe(skill);
+  });
 });

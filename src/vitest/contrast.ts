@@ -6,12 +6,14 @@ import {
   measureContrast,
   type ThemeContrastInput,
 } from "../theme/contrast";
+import { parseTheme, resolvePropertyName } from "../theme/parse";
 import type {
   ApcaRow,
   ContrastOptions,
   ContrastReport,
   ContrastRow,
   DisallowedPair,
+  ParsedTheme,
 } from "../theme/types";
 
 /**
@@ -24,12 +26,19 @@ export function checkContrast(options: ContrastOptions): ContrastReport {
 
 /** Throws one error that lists every low ratio and every invalid pair. */
 export function assertContrast(options: ContrastOptions): ContrastReport {
-  const { report, problems } = inspectContrast(readTheme(options));
+  const input = readTheme(options);
+  const { report, problems } = inspectContrast(input);
+  let theme: ParsedTheme | undefined;
+  try {
+    theme = parseTheme(input.css, input.scopes);
+  } catch {
+    theme = undefined;
+  }
   const failures = [
     ...report.rows.filter((row) => !row.pass).map(describeRow),
     ...problems,
     ...(options.disallowed ?? []).flatMap((pair) =>
-      describeCollision(pair, options),
+      describeCollision(pair, options, theme),
     ),
   ];
   if (failures.length > 0) {
@@ -86,25 +95,38 @@ function describeRow(row: ContrastRow): string {
 function describeCollision(
   disallowed: DisallowedPair,
   { pairs }: ContrastOptions,
+  theme?: ParsedTheme,
 ): string[] {
+  const scopes = theme ? Object.keys(theme.scopes) : [];
   return pairs
-    .filter(
-      (pair) =>
-        colorKey(pair.foreground) === colorKey(disallowed.foreground) &&
-        colorKey(pair.background) === colorKey(disallowed.background),
-    )
+    .filter((pair) => {
+      if (!theme || scopes.length === 0) {
+        return (
+          rawKey(pair.foreground) === rawKey(disallowed.foreground) &&
+          rawKey(pair.background) === rawKey(disallowed.background)
+        );
+      }
+      const pairScopes = pair.scopes ?? scopes;
+      return pairScopes.some(
+        (scope) =>
+          Object.hasOwn(theme.scopes, scope) &&
+          resolvedKey(theme, scope, pair.foreground) ===
+            resolvedKey(theme, scope, disallowed.foreground) &&
+          resolvedKey(theme, scope, pair.background) ===
+            resolvedKey(theme, scope, disallowed.background),
+      );
+    })
     .map(
       (pair) =>
         `"${pair.use}": ${pair.foreground} on ${pair.background} is also a disallowed pair. Reason: ${disallowed.reason}`,
     );
 }
 
-/** `card`, `--card`, and `color-card` all name the same token. */
-function colorKey(name: string): string {
-  return name
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase()
-    .replace(/^--/, "")
-    .replace(/^color-/, "");
+function resolvedKey(theme: ParsedTheme, scope: string, name: string): string {
+  const property = resolvePropertyName(theme, scope, name);
+  return property !== null ? `prop:${property}` : `raw:${rawKey(name)}`;
+}
+
+function rawKey(name: string): string {
+  return name.replace(/\s+/g, " ").trim().toLowerCase();
 }

@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
-import { extname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as BrowserPlaywright from "@vitest/browser-playwright";
+import { toViteAlias } from "../storybook/vite";
 
 export interface StorybookTestProjectOptions {
   rootDir: string;
@@ -78,16 +79,4 @@ function loadPlugin(file: string, options?: unknown): Promise<unknown> {
   // Node would stop a run of only the unit project, which never awaits it.
   plugin.catch(() => {});
   return plugin;
-}
-
-/**
- * A string key in Vite also matches longer paths, so `cn` would redirect
- * `cn/engine` into `cn.ts/engine`. A key that points at a file matches exactly.
- */
-function toViteAlias([find, replacement]: [string, string]) {
-  if (!/^\.[cm]?[jt]sx?$/.test(extname(replacement))) {
-    return { find, replacement };
-  }
-  const literal = find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return { find: new RegExp(`^${literal}$`), replacement };
 }
