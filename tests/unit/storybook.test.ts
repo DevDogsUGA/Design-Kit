@@ -461,3 +461,15 @@ describe("ScaleSpecimens", () => {
     expect(render({ scales: ["radius"] })).not.toContain("<table");
   });
 });
+
+describe("single-theme type safety", () => {
+  it("does not import @storybook/addon-themes in src/storybook/config.ts", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const source = readFileSync(
+      resolve(import.meta.dirname, "../../src/storybook/config.ts"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/from\s+["']@storybook\/addon-themes["']/);
+  });
+});

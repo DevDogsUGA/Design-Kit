@@ -505,6 +505,21 @@ export default defineConfig({
     );
   });
 
+  it("prepends cn:build before tsc in an existing build script", async () => {
+    writeProject({
+      css: CUSTOM_CSS,
+      packageJson: { scripts: { build: "tsc --noEmit && vite build" } },
+    });
+    await init();
+    expect(readPackage().scripts.build).toBe(
+      "pnpm run cn:build && tsc --noEmit && vite build",
+    );
+    await init();
+    expect(readPackage().scripts.build).toBe(
+      "pnpm run cn:build && tsc --noEmit && vite build",
+    );
+  });
+
   it.each([
     ["auto", DARK_CSS, false],
     ["auto", "@theme { --text-sm: 1rem; --text-9xl: 9rem; }\n", false],

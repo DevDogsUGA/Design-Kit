@@ -367,9 +367,75 @@ class AddRun {
     // Every file has its final place now, so the imports can be checked.
     for (const { from, to } of kept) this.#repairImports(from, to);
 
+    // Some shadcn styles (for example radix-nova or new-york when components.json
+    // already existed) emit imports such as class-variance-authority or radix-ui
+    // without installing those packages into package.json.
+    await this.#installComponentPackages(kept.map(({ to }) => to));
+
     return kept
       .filter(({ to }) => this.#isComponent(to))
       .map(({ to }) => ({ name: componentName(to), plain }));
+  }
+
+  async #installComponentPackages(files: readonly string[]): Promise<void> {
+    const { appDir, packageFile } = this.#paths;
+    const manifest = (
+      existsSync(packageFile)
+        ? parseJsonc(readFileSync(packageFile, "utf8"))
+        : {}
+    ) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+    };
+    const installed = new Set([
+      "react",
+      "react-dom",
+      "cn",
+      ...Object.keys(manifest.dependencies ?? {}),
+      ...Object.keys(manifest.devDependencies ?? {}),
+      ...Object.keys(manifest.peerDependencies ?? {}),
+    ]);
+    const missing = new Set<string>();
+    for (const file of files) {
+      if (!/\.[cm]?[jt]sx?$/.test(file) || !existsSync(file)) continue;
+      const content = readFileSync(file, "utf8");
+      const folder = dirname(file);
+      for (const { text } of moduleSpecifiers(content, file)) {
+        if (
+          text.startsWith(".") ||
+          text.startsWith("/") ||
+          text.startsWith("#") ||
+          text.startsWith("~") ||
+          text.startsWith("@/") ||
+          text.startsWith("node:") ||
+          this.#imports.resolve(text, folder) !== null
+        ) {
+          continue;
+        }
+        const pkg = barePackageName(text);
+        if (pkg && !installed.has(pkg)) missing.add(pkg);
+      }
+    }
+    const packages = [...missing].sort();
+    if (packages.length === 0) return;
+
+    const [command, ...installArgs] = runtimeInstallCommand(
+      this.#packageManager,
+      appDir,
+    );
+    const args = [...installArgs, ...packages];
+    this.#log(`Running ${command} ${args.join(" ")}`);
+    const output = await this.#run(command!, args, { cwd: appDir });
+    if (failed(output)) {
+      throw new CommandFailure(
+        3,
+        errorDiagnostic(
+          "add.install-failed",
+          `${command} did not install ${packages.join(", ")}, which the added components import.\n${describeOutput(output)}`,
+        ),
+      );
+    }
   }
 
   /** Points imports of base components and hooks at the folder they are in. */
@@ -697,6 +763,36 @@ function oneOffRunner(manager: PackageManager, appDir: string): string[] {
       return ["bunx"];
     case "npm":
       return ["npx", "--yes"];
+  }
+}
+
+function barePackageName(specifier: string): string | null {
+  const clean = specifier.split("?", 1)[0]!;
+  if (clean.startsWith("@")) {
+    const parts = clean.split("/");
+    return parts.length >= 2 && parts[0] && parts[1]
+      ? `${parts[0]}/${parts[1]}`
+      : null;
+  }
+  const [name] = clean.split("/");
+  return name && /^[a-z0-9][a-z0-9._-]*$/i.test(name) ? name : null;
+}
+
+function runtimeInstallCommand(
+  manager: PackageManager,
+  appDir: string,
+): string[] {
+  switch (manager) {
+    case "pnpm":
+      return existsSync(join(appDir, "pnpm-workspace.yaml"))
+        ? ["pnpm", "add", "--workspace-root"]
+        : ["pnpm", "add"];
+    case "yarn":
+      return ["yarn", "add"];
+    case "bun":
+      return ["bun", "add"];
+    case "npm":
+      return ["npm", "install"];
   }
 }
 

@@ -2,7 +2,6 @@ import addonA11y, { type A11yTypes } from "@storybook/addon-a11y";
 import type { DocsTypes } from "@storybook/addon-docs";
 // The package root reads `document` when it loads. This file does not.
 import * as docsAnnotations from "@storybook/addon-docs/preview";
-import type { ThemesTypes } from "@storybook/addon-themes";
 import {
   definePreview,
   type ReactPreview,
@@ -10,6 +9,24 @@ import {
 } from "@storybook/react-vite";
 import { readKitDriftNotice } from "../core/version";
 import { createStorybookViteConfig, type FilterPluginsOptions } from "./vite";
+
+/**
+ * Structural copy of `@storybook/addon-themes`'s `ThemesTypes`. Keeping it local
+ * keeps `@storybook/addon-themes` out of the emitted `.d.ts`, so single-theme
+ * apps that do not install `@storybook/addon-themes` still get strict story
+ * argument inference from `preview.meta()`.
+ */
+interface DesignKitThemesTypes {
+  parameters: {
+    themes?: {
+      disable?: boolean;
+      themeOverride?: string;
+    };
+  };
+  globals: {
+    theme?: string;
+  };
+}
 
 export interface CreateStorybookMainOptions extends FilterPluginsOptions {
   /** Story globs, relative to .storybook. Default: MDX pages and stories in src. */
@@ -66,7 +83,7 @@ export interface CreateStorybookPreviewOptions {
 
 /** A preview config that also has `meta()`, which stories call. */
 export type StorybookPreview = Record<string, unknown> &
-  ReactPreview<ReactTypes & A11yTypes & DocsTypes & ThemesTypes>;
+  ReactPreview<ReactTypes & A11yTypes & DocsTypes & DesignKitThemesTypes>;
 
 /**
  * Returns the config for `.storybook/preview.ts`.

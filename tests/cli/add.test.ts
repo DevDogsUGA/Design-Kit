@@ -803,4 +803,21 @@ describe("result", () => {
     expect(result.exitCode).toBe(3);
     expect(readTree()).toEqual(before);
   });
+
+  it("installs missing runtime packages imported by added components", async () => {
+    const calls: string[] = [];
+    const run = vi.fn<RunCommand>((command, args) => {
+      calls.push([command, ...args].join(" "));
+      if (args.includes("add") && args.includes("button")) {
+        write(
+          `${DRAFT}/button.tsx`,
+          'import { cva } from "class-variance-authority";\nimport { Slot } from "radix-ui";\nexport const Button = () => ({ cva, Slot });\n',
+        );
+      }
+      return OK;
+    });
+    const result = await add("button", { runCommand: run }, { stories: false });
+    expect(result.ok).toBe(true);
+    expect(calls).toContain("pnpm add class-variance-authority radix-ui");
+  });
 });

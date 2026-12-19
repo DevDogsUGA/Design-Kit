@@ -770,22 +770,35 @@ resolve: {
   );
 
   const manifest = files.read("package.json")!;
-  if (!(parse(manifest) as Manifest).scripts?.["cn:build"]) {
+  const parsedManifest = parse(manifest) as Manifest;
+  const scriptEdits: [string[], unknown][] = [];
+  if (!parsedManifest.scripts?.["cn:build"]) {
     const content = ["src", ...foldersOutsideSrc(config.paths)]
       .map((folder) => `--content "${folder}/**/*.{ts,tsx,mdx}"`)
       .join(" ");
-    files.write(
-      "package.json",
-      editJson(manifest, [
-        [
-          ["scripts", "cn:build"],
-          `cn build ${content} --css ${config.paths.theme} -o ${CN_TABLES}`,
-        ],
-      ]),
-    );
-    result.nextSteps.push(
-      `Run "${packageManager} run cn:build" before TypeScript in your build script. ${CN_TABLES} is not in git.`,
-    );
+    scriptEdits.push([
+      ["scripts", "cn:build"],
+      `cn build ${content} --css ${config.paths.theme} -o ${CN_TABLES}`,
+    ]);
+  }
+  const buildScript = parsedManifest.scripts?.build;
+  if (
+    typeof buildScript === "string" &&
+    /\btsc\b/.test(buildScript) &&
+    !/\bcn(?::build|\s+build)\b/.test(buildScript)
+  ) {
+    scriptEdits.push([
+      ["scripts", "build"],
+      `${packageManager} run cn:build && ${buildScript}`,
+    ]);
+  }
+  if (scriptEdits.length > 0) {
+    files.write("package.json", editJson(manifest, scriptEdits));
+    if (!parsedManifest.scripts?.build) {
+      result.nextSteps.push(
+        `Run "${packageManager} run cn:build" before TypeScript in your build script. ${CN_TABLES} is not in git.`,
+      );
+    }
   }
   return true;
 }
