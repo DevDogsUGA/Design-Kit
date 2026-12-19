@@ -61,6 +61,8 @@ import {
 import { KIT_VERSION } from "../core/version";
 import { hasToken, parseTheme } from "../theme/parse";
 import {
+  CN_MODULE,
+  CN_TABLES,
   combinedOutput,
   downloadCommand,
   emptyResult,
@@ -72,6 +74,7 @@ import {
   localCommand,
   type Manifest,
   normalizePath,
+  readCnAlias,
   readManifest,
   readTemplate,
   readText,
@@ -123,9 +126,6 @@ const OPTIONAL_STARTER_COMPONENTS = [
   "tabs",
   "tooltip",
 ];
-
-const CN_MODULE = "src/lib/cn.ts";
-const CN_TABLES = "src/lib/cn-tables.ts";
 
 /**
  * Sets up Design-Kit in one app. A second run with the same flags changes
@@ -320,7 +320,12 @@ async function initialize(
 
   // 12. Add the starter set.
   let added: CommandResult | undefined;
-  if (starters.length > 0 && options.runAdd && !dryRun) {
+  if (starters.length > 0 && !options.install) {
+    // `add` downloads shadcn and installs packages.
+    result.nextSteps.push(
+      `Install starter components: npx --no design-kit add ${starters.map(quoteArgument).join(" ")}`,
+    );
+  } else if (starters.length > 0 && options.runAdd && !dryRun) {
     added = await options.runAdd({
       cwd: appDir,
       yes: true,
@@ -365,7 +370,21 @@ async function initialize(
     }
   }
 
-  // 14. Run doctor. Its findings do not change the exit code.
+  // 14. Write the cn tables, which git ignores. The local cn module needs them.
+  if (cnAlias && !dryRun && !files.exists(CN_TABLES)) {
+    const args = ["run", "cn:build"];
+    const built =
+      options.install &&
+      (await run(packageManager, args, { cwd: appDir, echo: true }))
+        .exitCode === 0;
+    if (!built) {
+      result.nextSteps.push(
+        `Write the cn tables: ${packageManager} ${args.join(" ")}`,
+      );
+    }
+  }
+
+  // 15. Run doctor. Its findings do not change the exit code.
   if (!dryRun) {
     const { diagnostics } = await runDoctor(
       { ...options, strict: false, skipStorybook: !options.install },
@@ -651,9 +670,14 @@ async function installPackages(context: {
   return { ok: true };
 }
 
-/** Quotes a range such as ^5.0.0, which some shells expand. */
+/** Quotes a range such as ^5.0.0 or a URL, which some shells expand. */
 function quoteArgument(argument: string): string {
-  return /[\^~*<>| ]/.test(argument) ? `"${argument}"` : argument;
+  return /[\^~*<>|&?;() ]/.test(argument) ? `"${argument}"` : argument;
+}
+
+/** Double quotes work in every shell that runs package scripts. */
+function quoteScriptPath(path: string): string {
+  return `"${path.replace(/["\\$`]/g, "\\$&")}"`;
 }
 
 /** `@vitest/browser-playwright` must have the same version as Vitest. */
@@ -741,7 +765,7 @@ async function configureCn(
   const viteFile =
     findConfigFile(files.appDir, "vite.config") ?? "vite.config.ts";
   const edited = await editSource(viteFile, files.read(viteFile), (source) =>
-    addCnToViteConfig(source, plugin),
+    addCnToViteConfig(files, viteFile, source, plugin),
   );
   if (edited === null) {
     manualStep(
@@ -774,11 +798,14 @@ resolve: {
   const scriptEdits: [string[], unknown][] = [];
   if (!parsedManifest.scripts?.["cn:build"]) {
     const content = ["src", ...foldersOutsideSrc(config.paths)]
-      .map((folder) => `--content "${folder}/**/*.{ts,tsx,mdx}"`)
+      .map(
+        (folder) =>
+          `--content ${quoteScriptPath(`${folder}/**/*.{ts,tsx,mdx}`)}`,
+      )
       .join(" ");
     scriptEdits.push([
       ["scripts", "cn:build"],
-      `cn build ${content} --css ${config.paths.theme} -o ${CN_TABLES}`,
+      `cn build ${content} --css ${quoteScriptPath(config.paths.theme)} -o ${quoteScriptPath(CN_TABLES)}`,
     ]);
   }
   const buildScript = parsedManifest.scripts?.build;
@@ -1073,8 +1100,20 @@ function ensureNamedImport(
 
 const PATH_MODULES = ["node:path", "path"];
 
-function addCnToViteConfig(source: Source, plugin: string): boolean {
+/** Returns false when a person must edit the file. */
+function addCnToViteConfig(
+  files: ProjectFiles,
+  file: string,
+  source: Source,
+  plugin: string,
+): boolean {
   const { Node } = loadTsMorph();
+  const existing = readCnAlias(join(files.appDir, file), source.getFullText());
+  if (existing?.path && !existing.module) {
+    // A dry run only plans the module, so it is not on disk.
+    const target = normalizePath(toAppPath(files.appDir, existing.path));
+    if (!files.exists(target)) return false;
+  }
   const hasPlugin = source
     .getImportDeclarations()
     .some((item) => item.getModuleSpecifierValue() === "cn/vite");
@@ -1085,7 +1124,7 @@ function addCnToViteConfig(source: Source, plugin: string): boolean {
   ) {
     return false;
   }
-  if (source.getFullText().includes("/^cn$/")) return true;
+  if (existing) return true;
 
   if (ensureNamedImport(source, PATH_MODULES, "resolve") !== "resolve") {
     return false;
@@ -1197,7 +1236,9 @@ test: {
     files.read(file) ?? renderVitestConfig(aliases),
     (source) => {
       // Vitest does not read vite.config.ts when this file exists.
-      if (cnPlugin && !addCnToViteConfig(source, cnPlugin)) return false;
+      if (cnPlugin && !addCnToViteConfig(files, file, source, cnPlugin)) {
+        return false;
+      }
 
       const path = ["test", "projects"];
       const projects = findValue(source, path);

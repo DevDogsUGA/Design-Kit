@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runAdd } from "../../src/cli/add";
 import {
   renderManagedTemplates,
   type RunCommandFn,
@@ -383,61 +384,319 @@ describe("components", () => {
     expect(result.skipped).toEqual([{ path: "gone", reason: "missing" }]);
   });
 
-  it("does not treat a moved dependency as an edit", async () => {
-    const dialog = (specifier: string, value = 1) =>
-      `import { Button } from "${specifier}";\nexport const Dialog = ${value};\n`;
-    const upstream = "~/components/ui/button";
-    writeConfig({
-      upstreamComponents: { dialog: entry(dialog(upstream)) },
-    });
-    write(`${paths.draft}/button.tsx`, "");
-    // `add` points the import at the draft beside it.
-    write(`${paths.draft}/dialog.tsx`, dialog("./button"));
+  // shadcn imports a component from the draft folder, unless src/components/ui
+  // already has it.
+  const draftButton = "~/components/ui-draft/button";
+  const approvedButton = "~/components/ui/button";
+  const dialog = (specifier: string, value = 1) =>
+    `import { Button } from "${specifier}";\nconst link = "./profile";\nconst path = "${draftButton}";\nexport const Dialog = [Button, link, path, ${value}];\n`;
+  const uiDialog = `${paths.ui}/dialog.tsx`;
+  const draftDialog = `${paths.draft}/dialog.tsx`;
+  const recordDialog = (source: string) =>
+    writeConfig({ upstreamComponents: { dialog: entry(source) } });
+  const dialogHash = () =>
+    readDesignKitConfig(app).upstreamComponents!.dialog!.hash;
+
+  it("rewrites imports of a promoted component, and no other string", async () => {
+    recordDialog(dialog(draftButton));
+    write(`${paths.ui}/button.tsx`, "");
+    // `promote` changed the import.
+    write(
+      uiDialog,
+      dialog(approvedButton).replace(
+        `path = "${approvedButton}"`,
+        `path = "${draftButton}"`,
+      ),
+    );
 
     const same = await update(
       { applyComponents: true },
-      fetches(dialog(upstream)),
+      fetches(dialog(draftButton)),
     );
     expect(same.updated).toEqual([]);
+    expect(updateDiagnostics(same)).toEqual([]);
 
-    await update({ applyComponents: true }, fetches(dialog(upstream, 2)));
-    expect(read(`${paths.draft}/dialog.tsx`)).toBe(
-      dialog("~/components/ui-draft/button", 2),
+    const raw = dialog(draftButton, 2);
+    const result = await update({ applyComponents: true }, fetches(raw));
+    expect(result.updated).toEqual([uiDialog, "design-kit.json"]);
+    expect(read(uiDialog)).toBe(
+      `import { Button } from "${approvedButton}";\nconst link = "./profile";\nconst path = "${draftButton}";\nexport const Dialog = [Button, link, path, 2];\n`,
     );
-    // The next check compares with the hash of the rewritten file.
-    const next = await update(
-      { applyComponents: true },
-      fetches(dialog(upstream, 2)),
-    );
-    expect(next.updated).toEqual([]);
-    expect(updateDiagnostics(next)).toEqual([]);
+    // The hash covers the text that shadcn wrote, not the file on disk.
+    expect(dialogHash()).toBe(sha256(raw));
+    expect(
+      (await update({ applyComponents: true }, fetches(raw))).updated,
+    ).toEqual([]);
+    expect(stderr).toEqual([]);
   });
 
-  it("reads the source from the box that shadcn prints", async () => {
-    write(file, recorded);
-    run.mockImplementation(async (_, args) => ({
-      exitCode: 0,
-      stdout: args.includes("--view")
-        ? `- Resolving items.\n┌ shadcn add button (dry run)\n│\n├ src/components/ui/button.tsx (create) 4 lines\n│ ┌──────\n│ │ const a = "│ │ ";\n│ │ \n│ │ export { a };\n│ │ \n│ └──────\n│\n└ Run without --dry-run to apply.\n`
-        : "",
-      stderr: "",
-    }));
-    await update({ applyComponents: true });
-    expect(read(file)).toBe('const a = "│ │ ";\n\nexport { a };\n');
-    expect(run.mock.calls.find(([, args]) => args.includes("--view"))).toEqual([
+  it("rewrites export and dynamic import paths", async () => {
+    const source = (specifier: string, value: number) =>
+      `export { Button } from "${specifier}";\nexport const load = () => import("${specifier}");\nexport const a = ${value};\n`;
+    recordDialog(source(draftButton, 1));
+    write(`${paths.ui}/button.tsx`, "");
+    write(uiDialog, source(approvedButton, 1));
+    await update({ applyComponents: true }, fetches(source(draftButton, 2)));
+    expect(read(uiDialog)).toBe(source(approvedButton, 2));
+  });
+
+  it("keeps a string literal that looks like a sibling import", async () => {
+    const source = (value: number) =>
+      `const link = "./profile";\nexport const Card = [link, ${value}];\n`;
+    writeConfig({ upstreamComponents: { button: entry(source(1)) } });
+    write(`${paths.ui}/profile.tsx`, "");
+    write(file, source(1));
+    await update({ applyComponents: true }, fetches(source(2)));
+    expect(read(file)).toBe(source(2));
+  });
+
+  it("accepts the sibling import of two drafts that were promoted together", async () => {
+    // `dialog` does not install `button`, so shadcn names the approved folder,
+    // and `add` changes that to the draft beside it.
+    const source = (specifier: string, value: number) =>
+      `import { Button } from "${specifier}";\nexport const a = [Button, ${value}];\n`;
+    recordDialog(source(approvedButton, 1));
+    write(`${paths.ui}/button.tsx`, "");
+    write(uiDialog, source("./button", 1));
+    await update({ applyComponents: true }, fetches(source(approvedButton, 2)));
+    expect(read(uiDialog)).toBe(source(approvedButton, 2));
+    expect(stderr).toEqual([]);
+  });
+
+  it.each([
+    [false, false],
+    [true, true],
+  ])(
+    'with "rsc": %s, "use client" counts as a change: %s',
+    async (rsc, isChange) => {
+      writeJson("components.json", {
+        ...(JSON.parse(read("components.json")) as object),
+        rsc,
+      });
+      write(file, `${recorded}// Mine.\n`);
+      const directive = `"use client"\n\n${recorded}`;
+      const added = await update({ checkComponents: true }, fetches(directive));
+      expect(updateDiagnostics(added)).toHaveLength(isChange ? 1 : 0);
+
+      writeConfig({ upstreamComponents: { button: entry(directive) } });
+      const removed = await update(
+        { checkComponents: true },
+        fetches(recorded),
+      );
+      expect(updateDiagnostics(removed)).toHaveLength(isChange ? 1 : 0);
+    },
+  );
+
+  it("accepts a component that was added after its dependency was approved", async () => {
+    const source = (specifier: string) =>
+      `import { Button } from "${specifier}";\nexport { Button };\n`;
+    recordDialog(source(approvedButton));
+    write(`${paths.ui}/button.tsx`, "");
+    write(draftDialog, `${source(approvedButton)}// Mine.\n`);
+    const result = await update(
+      { applyComponents: true },
+      fetches(source(draftButton)),
+    );
+    expect(result.updated).toEqual([]);
+    expect(result.skipped).toEqual([]);
+    expect(updateDiagnostics(result)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "an edited string that looks like an import",
+      (text: string) =>
+        text.replace('link = "./profile"', `link = "${approvedButton}"`),
+    ],
+    [
+      "an import that Design-Kit would not write",
+      (text: string) =>
+        text.replace(`from "${approvedButton}"`, 'from "./button.tsx"'),
+    ],
+    [
+      "an import of another component",
+      (text: string) =>
+        text.replace(`from "${approvedButton}"`, 'from "~/components/ui/card"'),
+    ],
+    ["a comment", (text: string) => `${text}// Mine.\n`],
+  ])("never overwrites %s", async (_, change) => {
+    recordDialog(dialog(draftButton));
+    write(`${paths.ui}/button.tsx`, "");
+    write(`${paths.ui}/card.tsx`, "");
+    const untouched = dialog(draftButton).replace(
+      `from "${draftButton}"`,
+      `from "${approvedButton}"`,
+    );
+    const local = change(untouched);
+    expect(local).not.toBe(untouched);
+    write(uiDialog, local);
+    const result = await update(
+      { applyComponents: true },
+      fetches(dialog(draftButton, 2)),
+    );
+    expect(read(uiDialog)).toBe(local);
+    expect(updateDiagnostics(result)).toEqual([
+      expect.objectContaining({
+        id: "update.component-upstream-changed",
+        file: uiDialog,
+      }),
+    ]);
+    expect(stderr.join("")).toContain("\n@@ ");
+    expect(dialogHash()).toBe(sha256(dialog(draftButton)));
+  });
+
+  /** Writes into the folder that --cwd and --path name, like shadcn. */
+  const writeAsShadcn = (
+    args: readonly string[],
+    cwd: string,
+    text: string,
+  ) => {
+    const option = (name: string) => args[args.indexOf(name) + 1]!;
+    const folder = join(
+      args.includes("--cwd") ? option("--cwd") : cwd,
+      option("--path"),
+    );
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${args[args.indexOf("add") + 1]}.tsx`), text);
+  };
+
+  it.each([
+    ["a draft", paths.draft],
+    ["an approved component", paths.ui],
+  ])("runs the shadcn command of add in a copy for %s", async (_, folder) => {
+    write(`${folder}/button.tsx`, recorded);
+    write(".env", "SECRET=1\n");
+    let staged = "";
+    run.mockImplementation(async (_command, args) => {
+      if (args.includes("shadcn@4.24.1")) {
+        staged = args.at(-1)!;
+        expect(existsSync(join(staged, "components.json"))).toBe(true);
+        expect(existsSync(join(staged, "tsconfig.json"))).toBe(true);
+        expect(existsSync(join(staged, paths.theme))).toBe(true);
+        expect(existsSync(join(staged, ".env"))).toBe(false);
+        writeAsShadcn(args, app, changed);
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    const result = await update({ applyComponents: true });
+    expect(run.mock.calls[0]).toEqual([
       "npx",
       [
         "--yes",
         "shadcn@4.24.1",
         "add",
         "button",
+        "--path",
+        paths.draft,
         "--yes",
-        "--dry-run",
-        "--view",
-        "button.tsx",
+        "--overwrite",
+        "--cwd",
+        staged,
       ],
       { cwd: app },
     ]);
+    expect(staged.startsWith(app)).toBe(false);
+    expect(existsSync(staged)).toBe(false);
+    expect(result.updated).toEqual([`${folder}/button.tsx`, "design-kit.json"]);
+    expect(read(`${folder}/button.tsx`)).toBe(changed);
+    expect(read("package.json")).not.toContain("peerDependencies");
+  });
+
+  it("keeps a theme outside the app inside the copy", async () => {
+    const repository = app;
+    app = join(repository, "apps", "site");
+    const theme = "../../packages/theme/theme.css";
+    mkdirSync(join(repository, "packages/theme"), { recursive: true });
+    write("package.json", "{}");
+    write(theme, "@theme {}\n");
+    writeJson("components.json", {
+      tailwind: { css: theme },
+      aliases: { ui: "~/components/ui" },
+    });
+    // The copy cannot read the extended file, so it gets the paths.
+    writeFileSync(
+      join(repository, "tsconfig.base.json"),
+      '{ "compilerOptions": { "paths": { "~/*": ["./apps/site/src/*"] } } }',
+    );
+    writeJson("tsconfig.json", { extends: "../../tsconfig.base.json" });
+    writeConfig({
+      paths: { ...paths, theme },
+      upstreamComponents: { button: entry(recorded) },
+    });
+    write(file, recorded);
+    run.mockImplementation(async (_command, args) => {
+      if (args.includes("shadcn@4.24.1")) {
+        const staged = args.at(-1)!;
+        expect(existsSync(join(staged, theme))).toBe(true);
+        expect(
+          JSON.parse(readFileSync(join(staged, "tsconfig.json"), "utf8")),
+        ).toEqual({
+          compilerOptions: {
+            baseUrl: "../..",
+            paths: { "~/*": ["./apps/site/src/*"] },
+          },
+        });
+        writeAsShadcn(args, app, recorded);
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    const result = await update({ checkComponents: true });
+    app = repository;
+    expect(updateDiagnostics(result)).toEqual([]);
+    expect(run.mock.calls[0]![1]).toContain("--path");
+  });
+
+  it("records the same hash as add", async () => {
+    writeConfig();
+    const raw = dialog(approvedButton);
+    write(`${paths.draft}/button.tsx`, "export const Button = 1;\n");
+    const added = await runAdd(
+      {
+        cwd: app,
+        yes: true,
+        json: true,
+        dryRun: false,
+        components: ["dialog"],
+        withStoryDeps: false,
+        stories: false,
+      },
+      {
+        log: () => {},
+        runCommand: (_command, args, options) => {
+          writeAsShadcn(args, options!.cwd!, raw);
+          return { status: 0, signal: null, stdout: "", stderr: "" };
+        },
+      },
+    );
+    expect(added.ok).toBe(true);
+    const { upstreamComponents } = readDesignKitConfig(app);
+    expect(dialogHash()).toBe(sha256(raw));
+    // `add` points the import at the draft, so the file differs from the hash.
+    expect(read(draftDialog)).toContain('from "./button"');
+
+    run.mockImplementation(async (_command, args) => {
+      if (args.includes("shadcn@4.24.1")) writeAsShadcn(args, app, raw);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    expect((await update({ applyComponents: true })).updated).toEqual([]);
+
+    // An update from an older hash records what `add` recorded.
+    write(draftDialog, "// Old.\n");
+    recordDialog("// Old.\n");
+    await update({ applyComponents: true });
+    expect(read(draftDialog)).toContain('from "./button"');
+    expect(readDesignKitConfig(app).upstreamComponents).toEqual(
+      upstreamComponents,
+    );
+  });
+
+  it("exits 3 when shadcn exits 0 without a file", async () => {
+    write(file, recorded);
+    const result = await update({ checkComponents: true });
+    expect(result).toMatchObject({ ok: false, exitCode: 3 });
+    expect(updateDiagnostics(result)[0]!.id).toBe(
+      "update.component-check-failed",
+    );
   });
 
   it("exits 3 when shadcn fails, after checking the rest", async () => {

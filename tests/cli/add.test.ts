@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -107,6 +108,10 @@ const pascal = (name: string) =>
   name.replace(/(^|-)(\w)/g, (_match, _dash, letter: string) =>
     letter.toUpperCase(),
   );
+
+/** A story as a registry item brings it along. */
+const includedStory =
+  'import preview from "~/.storybook/preview";\nconst meta = preview.meta({ tags: ["autodocs"] });\nexport default meta;\nexport const Theirs = meta.story();\n';
 
 /**
  * Stands in for the package manager. Each shadcn name maps to the files that
@@ -222,6 +227,40 @@ describe("input", () => {
     const result = await add("button");
     expect(result).toMatchObject({ ok: false, exitCode: 2 });
     expect(result.diagnostics[0]?.id).toBe("config.invalid");
+  });
+
+  it.each([false, true])(
+    "exits 2 when the theme paths differ, with dryRun %s",
+    async (dryRun) => {
+      write("components.json", {
+        ...(JSON.parse(read("components.json")) as object),
+        tailwind: { css: "src/other.css" },
+      });
+      write("src/other.css", THEME_CSS);
+      const before = readTree();
+      const result = await add(
+        "button",
+        { runCommand: notCalled() },
+        { dryRun },
+      );
+      expect(result).toMatchObject({ ok: false, exitCode: 2 });
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({
+          id: "config.invalid",
+          message: expect.stringMatching(/src\/app\.css.*src\/other\.css/),
+        }),
+      ]);
+      expect(readTree()).toEqual(before);
+    },
+  );
+
+  it("accepts the same theme path in another form", async () => {
+    write("components.json", {
+      ...(JSON.parse(read("components.json")) as object),
+      tailwind: { css: `./${THEME}` },
+    });
+    const run = fakeCommands({ button: { "button.tsx": component("button") } });
+    expect((await add("button", { runCommand: run })).exitCode).toBe(0);
   });
 
   it("skips approved components and drafts that have a story", async () => {
@@ -462,8 +501,7 @@ describe("corrections", () => {
     const run = fakeCommands({
       "@acme/hero": {
         "hero.tsx": component("hero"),
-        "hero-radix.stories.tsx":
-          'import preview from "~/.storybook/preview";\nconst meta = preview.meta({ tags: ["autodocs"] });\nexport default meta;\nexport const Theirs = meta.story();\n',
+        "hero-radix.stories.tsx": includedStory,
       },
     });
     const result = await add("@acme/hero", { runCommand: run });
@@ -476,6 +514,90 @@ describe("corrections", () => {
     expect(story).toContain("Theirs");
     expect([...readMetaTags(story, "x.tsx")]).toEqual(["autodocs", "proposed"]);
   });
+
+  it.each([true, false])(
+    "keeps a story from before the run, with stories %s",
+    async (stories) => {
+      const edited = "// edited story\n";
+      write(`${DRAFT}/button.stories.tsx`, edited);
+      const run = fakeCommands({
+        button: {
+          "button.tsx": component("button"),
+          "button-radix.stories.tsx": includedStory,
+        },
+      });
+      const result = await add("button", { runCommand: run }, { stories });
+      expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+      expect(result.created).toEqual([`${DRAFT}/button.tsx`]);
+      expect(result.updated).toEqual(["design-kit.json"]);
+      expect(read(`${DRAFT}/button.stories.tsx`)).toBe(edited);
+      expect(exists(`${DRAFT}/button-radix.stories.tsx`)).toBe(false);
+    },
+  );
+
+  it("keeps an included story of the same name as an older one", async () => {
+    const valid = includedStory.replace("Theirs", "Ours");
+    write(`${DRAFT}/button.stories.tsx`, valid);
+    const run = fakeCommands({
+      button: {
+        "button.tsx": component("button"),
+        "button.stories.tsx": includedStory,
+      },
+    });
+    await add("button", { runCommand: run });
+    expect(read(`${DRAFT}/button.stories.tsx`)).toBe(valid);
+  });
+
+  it("removes the stories that a registry item brings with --no-stories", async () => {
+    const run = fakeCommands({
+      "@acme/hero": {
+        "hero.tsx": component("hero"),
+        "hero-radix.stories.tsx": includedStory,
+      },
+    });
+    const result = await add(
+      "@acme/hero",
+      { runCommand: run },
+      { stories: false },
+    );
+    expect(result.created).toEqual([`${DRAFT}/hero.tsx`]);
+  });
+
+  it("removes the story of an approved component", async () => {
+    write(`${UI}/button.tsx`, "// approved\n");
+    write(`${UI}/button.stories.tsx`, "// approved\n");
+    const run = fakeCommands({
+      dialog: {
+        "button.tsx": component("button"),
+        "button-radix.stories.tsx": includedStory,
+        "dialog.tsx": component("dialog"),
+      },
+    });
+    const result = await add("dialog", { runCommand: run });
+    expect(result.created).toEqual([
+      `${DRAFT}/dialog.stories.tsx`,
+      `${DRAFT}/dialog.tsx`,
+    ]);
+  });
+
+  it.each(["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"])(
+    "keeps an existing src/lib/cn.%s",
+    async (extension) => {
+      const file = `src/lib/cn.${extension}`;
+      write(file, "// edited\n");
+      const run = fakeCommands({
+        button: {
+          "button.tsx": component("button"),
+          "src/lib/cn.ts": "// theirs\n",
+          [file]: "// theirs\n",
+        },
+      });
+      const result = await add("button", { runCommand: run });
+      expect(read(file)).toBe("// edited\n");
+      expect(readdirSync(join(dir, "src/lib"))).toEqual([`cn.${extension}`]);
+      expect(result.updated).toEqual(["design-kit.json"]);
+    },
+  );
 
   it("keeps and reports the tokens that shadcn adds to the theme", async () => {
     const run = fakeCommands({
@@ -782,6 +904,72 @@ describe("result", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores every file around a folder that cannot be opened",
+    async () => {
+      const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+      const listeners = signals.map((signal) => process.listenerCount(signal));
+      const before = readTree();
+      const run = fakeCommands({}, () => {
+        write("pnpm-lock.yaml", "changed");
+        write(`${DRAFT}/button.tsx`, component("button"));
+        write("src/hooks/use-mobile.ts", "");
+        chmodSync(join(dir, "src/hooks"), 0);
+        return { ...OK, status: 1, stderr: "install failed" };
+      });
+      const result = await add("button", { runCommand: run });
+      expect(result).toMatchObject({ ok: false, exitCode: 3 });
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({
+          id: "add.shadcn-failed",
+          message: expect.stringContaining("install failed"),
+        }),
+      ]);
+      expect(result.nextSteps).toEqual([
+        expect.stringContaining('Run "pnpm install"'),
+      ]);
+      expect(readTree()).toEqual(before);
+      expect(signals.map((signal) => process.listenerCount(signal))).toEqual(
+        listeners,
+      );
+    },
+  );
+
+  it("removes the signal listeners when the run cannot start", async () => {
+    const listeners = process.listenerCount("SIGINT");
+    // Reading a folder as package.json fails before shadcn runs.
+    rmSync(join(dir, "package.json"));
+    mkdirSync(join(dir, "package.json"));
+    const result = await add("button", { runCommand: notCalled() }).catch(
+      (error: unknown) => error,
+    );
+    expect(result).not.toMatchObject({ ok: true });
+    expect(process.listenerCount("SIGINT")).toBe(listeners);
+  });
+
+  it("restores files in every folder that components.json names", async () => {
+    write("components.json", {
+      ...(JSON.parse(read("components.json")) as object),
+      aliases: {
+        components: "~/blocks",
+        ui: "~/elements",
+        utils: "~/lib/cn",
+        lib: "~/shared",
+        hooks: "~/behavior",
+      },
+    });
+    write("src/blocks/hero.tsx", "// edited\n");
+    const before = readTree();
+    const run = fakeCommands({}, () => {
+      for (const folder of ["blocks", "elements", "shared", "behavior"]) {
+        write(`src/${folder}/hero.tsx`, "// theirs\n");
+      }
+      return { ...OK, status: 1 };
+    });
+    expect((await add("button", { runCommand: run })).exitCode).toBe(3);
+    expect(readTree()).toEqual(before);
+  });
+
   it("restores a lockfile above the app folder", async () => {
     const app = join(dir, "apps", "web");
     for (const file of [
@@ -819,5 +1007,117 @@ describe("result", () => {
     const result = await add("button", { runCommand: run }, { stories: false });
     expect(result.ok).toBe(true);
     expect(calls).toContain("pnpm add class-variance-authority radix-ui");
+  });
+
+  const importing = (...specifiers: string[]) =>
+    fakeCommands({
+      button: {
+        "button.tsx": component(
+          "button",
+          specifiers.map((specifier) => `import "${specifier}";`).join("\n"),
+        ),
+      },
+    });
+
+  it("ignores imports that need no package", async () => {
+    write("package.json", {
+      name: "app",
+      packageManager: "npm@11.0.0",
+      dependencies: { "in-dependencies": "1" },
+      devDependencies: { "in-dev": "1" },
+      peerDependencies: { "in-peer": "1" },
+      optionalDependencies: { "in-optional": "1", sonner: "1" },
+    });
+    const run = importing(
+      "fs",
+      "fs/promises",
+      "node:fs/promises",
+      "vite/client",
+      "virtual:routes",
+      "cloudflare:workers",
+      "next/link",
+      "react/jsx-runtime",
+      "react-dom/client",
+      "in-dependencies/sub",
+      "in-dev",
+      "in-peer",
+      "in-optional",
+      "sonner",
+      "app/button",
+    );
+    const result = await add("button", { runCommand: run });
+    expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      "pnpm-workspace.yaml",
+      "catalog:\n  react: 19\npackages:\n  # apps\n  - 'apps/*'\n\n  - packages/**  # libraries\n  - \"!packages/old\"\nonlyBuiltDependencies:\n  - esbuild\n",
+    ],
+    ["pnpm-workspace.yaml", 'packages: ["apps/*", packages/ui]\n'],
+    ["package.json", { workspaces: ["apps/*", "./packages/ui/"] }],
+    ["package.json", { workspaces: { packages: ["apps/*", "packages/*"] } }],
+  ])(
+    "ignores workspace packages and root packages from %s: %j",
+    async (file, content) => {
+      const app = join(dir, "apps", "web");
+      for (const name of [
+        "tsconfig.json",
+        "components.json",
+        "design-kit.json",
+        THEME,
+      ]) {
+        write(`apps/web/${name}`, read(name));
+      }
+      write("apps/web/package.json", { name: "web" });
+      write("packages/ui/package.json", { name: "@company/ui" });
+      write("package.json", {
+        dependencies: { "root-package": "1" },
+        ...(typeof content === "object" ? content : {}),
+      });
+      if (typeof content === "string") write(file, content);
+      const run = vi.fn<RunCommand>(() => {
+        write(
+          `apps/web/${DRAFT}/button.tsx`,
+          component(
+            "button",
+            'import "@company/ui/card";\nimport "root-package";',
+          ),
+        );
+        return OK;
+      });
+      const result = await add("button", { runCommand: run }, { cwd: app });
+      expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+      expect(run).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("warns about a package that it does not know, and installs the rest", async () => {
+    const run = importing(
+      "unknown-package/sub",
+      "unknown-package",
+      "@acme/kit/button",
+      "@radix-ui/react-slot",
+      "lucide-react@1.2.3",
+      "--global",
+      "Upper",
+    );
+    const result = await add("button", { runCommand: run });
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(commandLines(run).slice(1)).toEqual([
+      "pnpm add @radix-ui/react-slot",
+    ]);
+    expect(result.diagnostics.map(({ id }) => id)).toEqual(
+      Array(5).fill("add.unresolved-package"),
+    );
+    expect(result.diagnostics[0]).toEqual({
+      id: "add.unresolved-package",
+      severity: "warning",
+      message: expect.stringContaining("button.tsx imports unknown-package,"),
+      file: `${DRAFT}/button.tsx`,
+      fix: expect.stringContaining('"pnpm add unknown-package"'),
+    });
+    expect(result.diagnostics[2]?.message).toContain('"lucide-react@1.2.3"');
   });
 });

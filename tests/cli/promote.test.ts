@@ -24,6 +24,9 @@ const DRAFT = DEFAULT_PATHS.draft;
 const UI = DEFAULT_PATHS.ui;
 const OK: CommandOutput = { status: 0, signal: null, stdout: "", stderr: "" };
 
+const REGISTERED_MAIN =
+  'export default { addons: ["@storybook/addon-vitest"] };\n';
+
 let dir: string;
 
 beforeEach(() => {
@@ -31,8 +34,8 @@ beforeEach(() => {
   write("package.json", {
     name: "app",
     packageManager: "pnpm@12.21.0",
-    devDependencies: { "@storybook/addon-vitest": "11.0.7" },
   });
+  write(".storybook/main.ts", REGISTERED_MAIN);
   configure();
 });
 afterEach(() => {
@@ -40,9 +43,13 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function configure(ui = UI, alias = "~/components/ui"): void {
+function configure(
+  ui = UI,
+  alias = "~/components/ui",
+  aliases: Record<string, string[]> = {},
+): void {
   write("tsconfig.json", {
-    compilerOptions: { paths: { "~/*": ["./src/*"] } },
+    compilerOptions: { paths: { "~/*": ["./src/*"], ...aliases } },
   });
   write("components.json", {
     style: "radix-nova",
@@ -239,6 +246,31 @@ describe("preconditions", () => {
     ]);
   });
 
+  it("finds draft imports in an MDX sibling, but not in its examples", async () => {
+    draft("button");
+    draft("card");
+    draft("dialog");
+    write(
+      `${DRAFT}/dialog.docs.mdx`,
+      'import { X } from "./button";\n\n# Dialog\n\n```tsx\nimport { X } from "./card";\n```\n',
+    );
+    const result = await expectRefusal(() => promote("dialog"), 1, [
+      "promote.draft-dependency",
+    ]);
+    expect(result.diagnostics[0]).toMatchObject({
+      file: `${DRAFT}/dialog.docs.mdx`,
+      message: expect.stringContaining(`${DRAFT}/button.tsx`),
+    });
+
+    const promoted = await promote("dialog", { withDeps: true });
+    expect(promoted.exitCode).toBe(0);
+    expect(exists(`${UI}/button.tsx`)).toBe(true);
+    expect(exists(`${DRAFT}/card.tsx`)).toBe(true);
+    expect(read(`${UI}/dialog.docs.mdx`)).toContain(
+      'import { X } from "./button";',
+    );
+  });
+
   it("refuses a shared draft file even with --with-deps", async () => {
     write(`${DRAFT}/shared.ts`, "export const a = 1;\n");
     draft("dialog", 'import { a } from "./shared";\nexport const X = a;\n');
@@ -250,18 +282,72 @@ describe("preconditions", () => {
     expect(result.diagnostics[0]?.fix).toContain("not a component");
   });
 
-  it("promote.tests-unavailable", async () => {
+  it.each([
+    ["no config", {}],
+    [
+      "an empty addons list",
+      { ".storybook/main.ts": "export default { addons: [] };\n" },
+    ],
+    [
+      "a commented addon",
+      {
+        ".storybook/main.ts":
+          'export default {\n  stories: ["../src/**/*.mdx"],\n  // addons: ["@storybook/addon-vitest"],\n  /* "@storybook/addon-vitest" */\n};\n',
+      },
+    ],
+    [
+      "factories that are imported but not called",
+      {
+        ".storybook/main.ts":
+          'import { createStorybookMain } from "@devdogsuga/design-kit/storybook";\nexport default { addons: [] };\n',
+        "vitest.config.ts":
+          'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default {};\n',
+      },
+    ],
+    [
+      "a Vite config that only names the addon",
+      {
+        "vite.config.ts":
+          'export default { optimizeDeps: { exclude: ["@storybook/addon-vitest"] } };\n',
+      },
+    ],
+  ])("promote.tests-unavailable for %s", async (_label, files) => {
     draft("button");
-    write("package.json", { name: "app" });
+    rmSync(join(dir, ".storybook"), { recursive: true });
+    // An installed addon is not a registered one.
+    write("package.json", {
+      name: "app",
+      devDependencies: { "@storybook/addon-vitest": "11.0.7" },
+    });
+    for (const [path, content] of Object.entries(files)) write(path, content);
     const runCommand = vi.fn<RunCommand>(() => OK);
     await expectRefusal(() => promote("button", {}, { runCommand }), 1, [
       "promote.tests-unavailable",
     ]);
     expect(runCommand).not.toHaveBeenCalled();
-    write(
+  });
+
+  it.each([
+    [
       ".storybook/main.ts",
-      'export default { addons: ["@storybook/addon-vitest"] };\n',
-    );
+      'export default { stories: ["../src/**/*.mdx"], addons: [{ name: "@storybook/addon-vitest" }] };\n',
+    ],
+    [
+      ".storybook/main.ts",
+      'import { createStorybookMain } from "@devdogsuga/design-kit/storybook";\nexport default createStorybookMain({ hasDarkMode: true });\n',
+    ],
+    [
+      "vitest.config.ts",
+      'import { storybookTest } from "@storybook/addon-vitest/vitest-plugin";\nexport default { plugins: [storybookTest()] };\n',
+    ],
+    [
+      "vite.config.ts",
+      'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [createStorybookTestProject({ rootDir: "." })] } };\n',
+    ],
+  ])("accepts story tests that %s registers: %s", async (path, content) => {
+    draft("button");
+    rmSync(join(dir, ".storybook"), { recursive: true });
+    write(path, content);
     expect((await promote("button")).exitCode).toBe(0);
   });
 
@@ -408,6 +494,85 @@ export const X = [A, B, styles, load, computed, cn];
     expect(read("node_modules/x/index.js")).toContain("ui-draft");
   });
 
+  it("rewrites tsconfig aliases that do not contain the file name", async () => {
+    configure(UI, undefined, {
+      Widget: [`./${DRAFT}/button.tsx`],
+      WidgetStyles: [`./${DRAFT}/button.css`],
+      "drafts/*": [`./${DRAFT}/*`],
+    });
+    draft("button");
+    draft("card", 'import "Widget";\nexport const X = 1;\n');
+    write(`${DRAFT}/button.css`, "");
+    write(
+      "src/index.ts",
+      'export { X } from "Widget";\nimport "WidgetStyles";\nimport "drafts/button";\nimport "drafts/card";\n',
+    );
+    const result = await promote("button");
+    expect(result.updated).toEqual([`${DRAFT}/card.tsx`, "src/index.ts"]);
+    expect(read("src/index.ts")).toBe(
+      'export { X } from "~/components/ui/button";\nimport "~/components/ui/button.css";\nimport "~/components/ui/button";\nimport "drafts/card";\n',
+    );
+    expect(read(`${DRAFT}/card.tsx`)).toContain(
+      'import "~/components/ui/button";',
+    );
+  });
+
+  it("rewrites module code in MDX, and leaves examples and text alone", async () => {
+    draft("button");
+    const page = (specifier: string) => `---
+title: Guide
+---
+import { X } from "${specifier}";
+import {
+  X as Y,
+
+  type Props,
+} from '${specifier}';
+export { X as Z } from "${specifier}";
+
+# Button
+
+Write \`import { X } from "~/components/ui-draft/button"\` in a page.
+
+\`\`\`tsx
+import { X } from "~/components/ui-draft/button";
+
+export * from "~/components/ui-draft/button";
+\`\`\`
+
+~~~~md
+\`\`\`
+~~~
+import { X } from "~/components/ui-draft/button";
+~~~~
+
+- A list item
+
+  \`\`\`tsx
+import { X } from "~/components/ui-draft/button";
+  \`\`\`
+
+important: the import from "~/components/ui-draft/button" is text.
+
+export const load = () => import("${specifier}");
+\`\`\`tsx
+import { X } from "~/components/ui-draft/button";
+\`\`\`
+import "${specifier}";
+`;
+    write("src/guide.mdx", page("~/components/ui-draft/button"));
+    write(
+      "src/crlf.mdx",
+      page("~/components/ui-draft/button").replaceAll("\n", "\r\n"),
+    );
+    const result = await promote("button");
+    expect(result.updated).toEqual(["src/crlf.mdx", "src/guide.mdx"]);
+    expect(read("src/guide.mdx")).toBe(page("~/components/ui/button"));
+    expect(read("src/crlf.mdx")).toBe(
+      page("~/components/ui/button").replaceAll("\n", "\r\n"),
+    );
+  });
+
   it("updates relative imports when the folder depth changes", async () => {
     configure("src/ui", "~/ui");
     write(`src/ui/label.tsx`, "export const X = 1;\n");
@@ -496,10 +661,7 @@ describe("checks", () => {
   ])(
     "runs ESLint and the story tests with %s",
     async (packageManager, runner) => {
-      write("package.json", {
-        packageManager,
-        devDependencies: { "@storybook/addon-vitest": "11.0.7" },
-      });
+      write("package.json", { packageManager });
       draft("button");
       write(`${DRAFT}/button.css`, "");
       const runCommand = vi.fn<RunCommand>(() => {
@@ -547,7 +709,7 @@ describe("checks", () => {
   });
 
   it("skips the checks and warns with --skip-checks", async () => {
-    write("package.json", { name: "app" });
+    rmSync(join(dir, ".storybook"), { recursive: true });
     draft("button");
     const runCommand = vi.fn<RunCommand>(() => OK);
     const result = await promote(

@@ -1,11 +1,18 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+} from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import spawn from "cross-spawn";
 import type * as TsMorph from "ts-morph";
-import type * as Vite from "vite";
 import type {
   CommandName,
   CommandResult,
@@ -25,6 +32,11 @@ import {
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
+import {
+  findImportedFile,
+  moduleSpecifiers,
+  withoutScriptExtension,
+} from "../core/stories";
 import { kitDriftNotice } from "../core/version";
 import { parseTheme } from "../theme/parse";
 import { checkStoryCoverage } from "../vitest/story-coverage";
@@ -270,24 +282,28 @@ async function checkEslint(
     return;
   }
 
-  const elements = computed.settings?.["boundaries/elements"];
-  const patterns = new Map(
-    (Array.isArray(elements) ? (elements as unknown[]) : []).flatMap(
-      (element) => {
-        const { type, pattern } = (element ?? {}) as Record<string, unknown>;
-        return typeof type === "string" && typeof pattern === "string"
-          ? [[type, normalizePath(pattern)] as const]
-          : [];
-      },
-    ),
+  const settings = computed.settings?.["boundaries/elements"];
+  const elements = (Array.isArray(settings) ? (settings as unknown[]) : []).map(
+    (element) => (element ?? {}) as { type?: unknown; pattern?: unknown },
   );
   const mismatches = boundaryElements(config.paths).flatMap(
     ([type, expected]) => {
-      const found = patterns.get(type);
-      return found === normalizePath(expected)
+      const patterns = elements
+        .filter((element) => element.type === type)
+        .map(({ pattern }) =>
+          typeof pattern === "string"
+            ? normalizePath(pattern)
+            : JSON.stringify(pattern),
+        );
+      if (patterns.length > 1) {
+        return [
+          `"${type}" is registered ${patterns.length} times (${patterns.join(", ")}), but only ${expected} may have that type`,
+        ];
+      }
+      return patterns[0] === normalizePath(expected)
         ? []
         : [
-            `"${type}" is ${found ?? "missing"}, but design-kit.json has ${expected}`,
+            `"${type}" is ${patterns[0] ?? "missing"}, but design-kit.json has ${expected}`,
           ];
     },
   );
@@ -395,8 +411,7 @@ function checkCnInstalled(
 function importsCn(source: string): boolean {
   // Loading ts-morph is slow, and most files fail this test.
   if (!/["']cn["']/.test(source)) return false;
-  const { ts } = createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
-  return ts
+  return loadTs()
     .preProcessFile(source, true, true)
     .importedFiles.some(({ fileName }) => fileName === "cn");
 }
@@ -406,13 +421,17 @@ async function checkCnTheme(
   config: DesignKitConfig,
   diagnostics: Diagnostic[],
 ): Promise<void> {
-  const report = (message: string, file: string) =>
+  const report = (
+    message: string,
+    file: string,
+    fix = "npx --no design-kit init --custom-tokens on",
+  ) =>
     diagnostics.push({
       id: "cn.custom-theme",
       severity: "error",
       message,
       file,
-      fix: "npx --no design-kit init --custom-tokens on",
+      fix,
     });
 
   let theme: ThemeInfo;
@@ -432,66 +451,194 @@ async function checkCnTheme(
     ...spacing.map((name) => `--spacing-${name}`),
   ].join(", ");
 
-  const module = resolveSourceFile(resolveTsconfigAlias(appDir, "cn"));
-  if (!module) {
+  if (!resolveSourceFile(resolveTsconfigAlias(appDir, "cn"))) {
     report(
       `The theme declares ${names}. tsconfig.json has no "cn" path that points at a local module, so "cn" drops classes that use those names.`,
       "tsconfig.json",
     );
     return;
   }
-  const viteConfig = findConfigFile(appDir, "vite.config");
-  const viteText =
-    viteConfig === null ? null : readText(join(appDir, viteConfig));
-  if (!viteText?.includes("/^cn$/")) {
+
+  const aliases = ["vite.config", "vitest.config"].flatMap((stem) => {
+    const file = findConfigFile(appDir, stem);
+    const text = file === null ? null : readText(join(appDir, file));
+    const alias = text === null ? null : readCnAlias(join(appDir, file!), text);
+    return alias ? [{ file: file!, stem, alias }] : [];
+  });
+  // Vitest may get the alias from the Vite config, so only Vite must have one.
+  if (!aliases.some(({ stem }) => stem === "vite.config")) {
     report(
       `The theme declares ${names}. The Vite config has no /^cn$/ alias, so "cn" drops classes that use those names.`,
-      viteConfig ?? "vite.config.ts",
+      findConfigFile(appDir, "vite.config") ?? "vite.config.ts",
     );
     return;
   }
+  const broken = aliases.filter(({ alias }) => alias.module === null);
+  for (const { file, alias } of broken) {
+    report(
+      alias.path === null
+        ? `Design-Kit cannot read the path ${alias.replacement} of the /^cn$/ alias.`
+        : `The /^cn$/ alias points at ${alias.path}, ${isAbsolute(alias.path) ? "which does not exist" : "but Vite needs an absolute path"}.`,
+      file,
+      `Set the replacement to resolve(import.meta.dirname, "${CN_MODULE}").`,
+    );
+  }
+  if (broken.length > 0) return;
 
-  const cn = await loadCn(appDir, module);
-  if (!cn) return;
-  const dropped = text.filter((name) => {
-    const classes = new Set(cn(`text-${name} text-white`).split(/\s+/));
-    return !classes.has(`text-${name}`) || !classes.has("text-white");
+  // Vite comes first in the list, and this is the module that the app gets.
+  const module = aliases[0]!.alias.module!;
+  const file = toAppPath(appDir, module);
+  const buildTables = `${detectPackageManager(appDir)} run cn:build`;
+  const imports = scanCnImports(appDir, module);
+  if (imports.missingTables !== null) {
+    report(
+      `The module imports the cn tables from ${imports.missingTables}, and that file does not exist. The cn:build script writes it.`,
+      file,
+      buildTables,
+    );
+    return;
+  }
+  const classes = text.map((name) => `text-${name} text-white`);
+  const evaluated = await evaluateCn(appDir, module, imports.aliases, classes);
+  if ("error" in evaluated) {
+    report(
+      `The local cn module does not run. ${evaluated.error}`,
+      file,
+      "Fix the error in the module, then run doctor again.",
+    );
+    return;
+  }
+  const dropped = text.filter((name, index) => {
+    const kept = new Set(evaluated.outputs[index]!.split(/\s+/));
+    return !kept.has(`text-${name}`) || !kept.has("text-white");
   });
   if (dropped.length > 0) {
     report(
       `cn("text-${dropped[0]} text-white") drops a class. Run the cn:build script. Affected names: ${dropped.map((name) => `--text-${name}`).join(", ")}.`,
-      toAppPath(appDir, module),
+      file,
+      buildTables,
     );
   }
 }
 
-type Cn = (classes: string) => string;
+/**
+ * Follows the local imports of the `cn` module. `missingTables` is the import
+ * path of a `cn-tables` file that does not exist yet. `aliases` maps the other
+ * tsconfig import paths to files, because the child process does not load the
+ * Vite config of the app.
+ */
+function scanCnImports(
+  appDir: string,
+  module: string,
+): { missingTables: string | null; aliases: Record<string, string> } {
+  const aliases: Record<string, string> = {};
+  const files = new Set([module]);
+  // A Set also visits the files that the loop adds.
+  for (const file of files) {
+    for (const { text } of moduleSpecifiers(readText(file) ?? "", file)) {
+      // Inside these modules, "cn" means the package.
+      if (text === "cn") continue;
+      const isRelative = text.startsWith(".");
+      const path = isRelative
+        ? resolve(dirname(file), text)
+        : resolveTsconfigAlias(appDir, text);
+      if (path === null) continue;
+      const target = findImportedFile(path);
+      const isTables =
+        basename(withoutScriptExtension(path)) === basename(CN_TABLES, ".ts");
+      if (target === null) {
+        if (isTables) return { missingTables: text, aliases };
+        continue;
+      }
+      if (!isRelative) aliases[text] = target;
+      // The tables are generated, long, and import nothing.
+      if (!isTables && /\.[cm]?[jt]sx?$/.test(target)) files.add(target);
+    }
+  }
+  return { missingTables: null, aliases };
+}
+
+const EVALUATE_TIMEOUT_MS = 60_000;
 
 /**
- * Loads `cn` from a local module with the app's Vite. Returns null when that
- * fails, for example before the first `cn build` writes the tables.
+ * Calls `cn` from a local module once for each class list. The module runs in a
+ * child process, because its code may print to stdout, which holds only the
+ * JSON result under `--json`.
  */
-async function loadCn(appDir: string, module: string): Promise<Cn | null> {
+async function evaluateCn(
+  appDir: string,
+  module: string,
+  aliases: Record<string, string>,
+  classes: readonly string[],
+): Promise<{ outputs: string[] } | { error: string }> {
+  let vite: string;
   try {
-    const entry = createRequire(join(appDir, "package.json")).resolve("vite");
-    const { runnerImport } = (await import(
-      pathToFileURL(entry).href
-    )) as typeof Vite;
-    // Without configFile: false, Vite would run the app's plugins, and some of
-    // them write files.
-    const loaded = await runnerImport<{ cn?: unknown }>(module, {
-      root: appDir,
-      configFile: false,
-      logLevel: "silent",
-    });
-    const { cn } = loaded.module;
-    if (typeof cn !== "function") return null;
-    cn("text-white");
-    return cn as Cn;
+    vite = createRequire(join(appDir, "package.json")).resolve("vite");
   } catch {
-    return null;
+    return { error: "Vite is not installed in the project." };
   }
+  // The module shares stdout with the answer, so the answer has a marker.
+  const marker = `design-kit-${randomUUID()}:`;
+  const request = {
+    vite: pathToFileURL(vite).href,
+    appDir,
+    module,
+    aliases: Object.entries(aliases),
+    classes,
+    marker,
+  };
+  const output = await runCommand(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `const request = ${JSON.stringify(request)};\n${EVALUATE_CN_SCRIPT}`,
+    ],
+    { cwd: appDir, timeout: EVALUATE_TIMEOUT_MS },
+  );
+  const answer = output.stdout
+    .slice(output.stdout.lastIndexOf(marker))
+    .split("\n", 1)[0]!;
+  if (!answer.startsWith(marker)) {
+    return {
+      error:
+        `Its process ended with exit code ${output.exitCode} and no result. ${combinedOutput(output)}`.trim(),
+    };
+  }
+  return JSON.parse(answer.slice(marker.length)) as
+    { outputs: string[] } | { error: string };
 }
+
+// configFile is false because Vite would otherwise run the plugins of the app,
+// and some of them write files. The script ends the process itself, because the
+// module may leave a timer or a server open.
+const EVALUATE_CN_SCRIPT = `
+import { writeSync } from "node:fs";
+let answer;
+try {
+  const { runnerImport } = await import(request.vite);
+  const alias = request.aliases.map(([name, replacement]) => ({
+    find: new RegExp("^" + name.replace(/[^\\w/]/g, "\\\\$&") + "$"),
+    replacement,
+  }));
+  const loaded = await runnerImport(request.module, {
+    root: request.appDir,
+    configFile: false,
+    logLevel: "silent",
+    resolve: { alias },
+  });
+  const { cn } = loaded.module;
+  if (typeof cn !== "function") {
+    throw new Error("It does not export a function named cn.");
+  }
+  cn("text-white");
+  answer = { outputs: request.classes.map((classes) => String(cn(classes))) };
+} catch (error) {
+  answer = { error: String(error?.message ?? error) };
+}
+writeSync(1, "\\n" + request.marker + JSON.stringify(answer) + "\\n");
+process.exit(0);
+`;
 
 function resolveSourceFile(path: string | null): string | null {
   if (path === null) return null;
@@ -532,6 +679,209 @@ function frontmatter(text: string): string | null {
 }
 
 // The rest of this file is shared with init.ts and update.ts.
+
+export const CN_MODULE = "src/lib/cn.ts";
+export const CN_TABLES = "src/lib/cn-tables.ts";
+
+type Ts = typeof TsMorph.ts;
+type Node = TsMorph.ts.Node;
+
+/** Loads on first use, because ts-morph is slow to load. */
+function loadTs(): Ts {
+  return (createRequire(import.meta.url)("ts-morph") as typeof TsMorph).ts;
+}
+
+export interface CnAlias {
+  /** Source text of the `replacement` expression. */
+  replacement: string;
+  /** Value of the expression. Null when only running the config would show it. */
+  path: string | null;
+  /** Absolute path of the module. Null when no such file exists. */
+  module: string | null;
+}
+
+/**
+ * Finds the entry of `resolve.alias` in a Vite or Vitest config whose `find` is
+ * `/^cn$/`. It reads the syntax tree, so a comment or a string does not count.
+ * Vite uses the first entry that matches, and so does this function.
+ */
+export function readCnAlias(file: string, text: string): CnAlias | null {
+  const ts = loadTs();
+  const source = ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    /\.[cm]?ts$/.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.TSX,
+  );
+  const variables = new Map<string, Node>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const { name, initializer } of statement.declarationList
+      .declarations) {
+      if (ts.isIdentifier(name) && initializer) {
+        variables.set(name.text, initializer);
+      }
+    }
+  }
+
+  const isWrapper = (node: Node) =>
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node);
+  /** Follows type assertions and top-level variables to the value they hold. */
+  const valueOf = (start: Node): Node => {
+    const seen = new Set<Node>();
+    let node = start;
+    while (!seen.has(node)) {
+      seen.add(node);
+      if (isWrapper(node)) {
+        node = (node as TsMorph.ts.ParenthesizedExpression).expression;
+      } else if (ts.isIdentifier(node)) {
+        node = variables.get(node.text) ?? node;
+      }
+    }
+    return node;
+  };
+  const readProperty = (object: Node, key: string): Node | undefined => {
+    if (!ts.isObjectLiteralExpression(object)) return undefined;
+    for (const property of object.properties) {
+      const { name } = property;
+      if (!name || !("text" in name) || name.text !== key) continue;
+      if (ts.isPropertyAssignment(property)) return property.initializer;
+      if (ts.isShorthandPropertyAssignment(property)) return name;
+    }
+    return undefined;
+  };
+  const findEntry = (list: Node, seen = new Set<Node>()): Node | undefined => {
+    const array = valueOf(list);
+    if (!ts.isArrayLiteralExpression(array) || seen.has(array)) return;
+    seen.add(array);
+    for (const element of array.elements) {
+      if (ts.isSpreadElement(element)) {
+        const nested = findEntry(element.expression, seen);
+        if (nested) return nested;
+        continue;
+      }
+      const entry = valueOf(element);
+      const find = readProperty(entry, "find");
+      const pattern = find && valueOf(find);
+      if (
+        pattern &&
+        ts.isRegularExpressionLiteral(pattern) &&
+        pattern.text === "/^cn$/"
+      ) {
+        return entry;
+      }
+    }
+    return undefined;
+  };
+
+  const search = (node: Node): Node | undefined => {
+    const resolveOption = readProperty(node, "resolve");
+    const alias =
+      resolveOption && readProperty(valueOf(resolveOption), "alias");
+    return (alias && findEntry(alias)) ?? ts.forEachChild(node, search);
+  };
+  const entry = search(source);
+  if (!entry) return null;
+
+  const replacement = readProperty(entry, "replacement");
+  const path = replacement
+    ? evaluatePath(ts, file, valueOf, replacement)
+    : null;
+  // Vite also reads "/src/lib/cn.ts" as a path from the project root.
+  const candidates =
+    path === null || !isAbsolute(path)
+      ? []
+      : [path, ...(path.startsWith("/") ? [join(dirname(file), path)] : [])];
+  return {
+    replacement: replacement?.getText(source) ?? "undefined",
+    path,
+    module:
+      candidates
+        .map(resolveSourceFile)
+        .find((candidate) => candidate !== null) ?? null,
+  };
+}
+
+/**
+ * Computes the path expressions that Vite configs use, without running the
+ * config. Returns null for any other expression.
+ */
+function evaluatePath(
+  ts: Ts,
+  file: string,
+  valueOf: (node: Node) => Node,
+  start: Node,
+): string | null {
+  const evaluate = (expression: Node, depth: number): string | null => {
+    if (depth > 20) return null;
+    const evaluateAll = (nodes: readonly Node[] = []): string[] | null => {
+      const values = nodes.map((node) => evaluate(node, depth + 1));
+      return values.includes(null) ? null : (values as string[]);
+    };
+    const node = valueOf(expression);
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isTemplateExpression(node)) {
+      const values = evaluateAll(
+        node.templateSpans.map((span) => span.expression),
+      );
+      return (
+        values &&
+        node.head.text +
+          values
+            .map((value, i) => value + node.templateSpans[i]!.literal.text)
+            .join("")
+      );
+    }
+    if (ts.isIdentifier(node)) {
+      if (node.text === "__dirname") return dirname(file);
+      return node.text === "__filename" ? file : null;
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      const name = node.name.text;
+      if (ts.isMetaProperty(node.expression)) {
+        if (name === "dirname") return dirname(file);
+        if (name === "filename") return file;
+        return name === "url" ? pathToFileURL(file).href : null;
+      }
+      const target = valueOf(node.expression);
+      const url = ts.isNewExpression(target)
+        ? evaluate(target, depth + 1)
+        : null;
+      return url && name === "pathname" ? fileURLToPath(url) : null;
+    }
+    if (ts.isNewExpression(node)) {
+      const values = evaluateAll(node.arguments);
+      if (node.expression.getText() !== "URL" || !values?.[0]) return null;
+      return URL.canParse(values[0], values[1])
+        ? new URL(values[0], values[1]).href
+        : null;
+    }
+    if (!ts.isCallExpression(node)) return null;
+    const callee = node.expression.getText();
+    if (callee === "process.cwd") return dirname(file);
+    const values = evaluateAll(node.arguments);
+    if (!values) return null;
+    switch (callee.replace(/^(path|url)(\.posix)?\./, "")) {
+      case "resolve":
+        return resolve(dirname(file), ...values);
+      case "join":
+        return join(...values);
+      case "normalizePath":
+        return values[0] ?? null;
+      case "dirname":
+        return values[0] === undefined ? null : dirname(values[0]);
+      case "fileURLToPath":
+        return values[0]?.startsWith("file:") ? fileURLToPath(values[0]) : null;
+      default:
+        return null;
+    }
+  };
+  return evaluate(start, 0);
+}
 
 export function emptyResult(command: CommandName): CommandResult {
   return {
@@ -827,6 +1177,8 @@ export type RunCommandFn = (
     cwd: string;
     /** Also copy the child's output to stderr while it runs. */
     echo?: boolean;
+    /** Stops the child after this many milliseconds. */
+    timeout?: number;
   },
 ) => Promise<CommandOutput>;
 
@@ -834,10 +1186,15 @@ export type RunCommandFn = (
  * Runs a command with stdin closed. The child never writes to this process's
  * stdout, which holds only the command result.
  */
-export const runCommand: RunCommandFn = (command, args, { cwd, echo }) =>
+export const runCommand: RunCommandFn = (
+  command,
+  args,
+  { cwd, echo, timeout },
+) =>
   new Promise((done) => {
     const child = spawn(command, [...args], {
       cwd,
+      timeout,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

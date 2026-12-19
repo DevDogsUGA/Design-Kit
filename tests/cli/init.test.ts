@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -16,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyResult, type RunCommandFn, sha256 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
 import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
-import type { AddOptions } from "../../src/core/cli-types";
+import type { AddOptions, CommandResult } from "../../src/core/cli-types";
 import {
   DEFAULT_STARTER_COMPONENTS,
   readDesignKitConfig,
@@ -501,7 +502,123 @@ export default defineConfig({
       '{ ignores: ["src/lib/cn-tables.ts"] }',
     );
     expect(readPackage().scripts["cn:build"]).toBe(
-      'cn build --content "src/**/*.{ts,tsx,mdx}" --css src/styles/app.css -o src/lib/cn-tables.ts',
+      'cn build --content "src/**/*.{ts,tsx,mdx}" --css "src/styles/app.css" -o "src/lib/cn-tables.ts"',
+    );
+  });
+
+  it("writes the missing tables after the starter components", async () => {
+    writeProject({ css: CUSTOM_CSS });
+    const run = createRun();
+    const base = run.getMockImplementation()!;
+    const order: string[] = [];
+    run.mockImplementation(async (command, args, options) => {
+      if (args.includes("cn:build")) {
+        order.push([command, ...args].join(" "));
+        write("src/lib/cn-tables.ts", "export default {};\n");
+      }
+      return base(command, args, options);
+    });
+    const runAdd = vi.fn(async () => {
+      order.push("add");
+      return emptyResult("add");
+    });
+    const result = await init({ components: ["tabs"], runAdd }, { run });
+    expect(order).toEqual(["add", "pnpm run cn:build"]);
+    expect(result.nextSteps.join("\n")).not.toContain("Write the cn tables");
+    expect(JSON.stringify(result.diagnostics)).not.toContain("does not exist");
+
+    await init({}, { run });
+    expect(order).toHaveLength(2);
+  });
+
+  it.each([
+    ["--no-install", false],
+    ["a failed cn:build", true],
+  ])("names cn:build as a next step after %s", async (_, install) => {
+    writeProject({ css: CUSTOM_CSS });
+    const run = createRun();
+    const base = run.getMockImplementation()!;
+    run.mockImplementation(async (command, args, options) =>
+      args.includes("cn:build")
+        ? { exitCode: 1, stdout: "", stderr: "" }
+        : base(command, args, options),
+    );
+    const result = await init({ install }, { run });
+    expect(
+      run.mock.calls.filter(([, args]) => args.includes("cn:build")),
+    ).toHaveLength(install ? 1 : 0);
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(result.nextSteps).toContain(
+      "Write the cn tables: pnpm run cn:build",
+    );
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "cn.custom-theme",
+        fix: "pnpm run cn:build",
+      }),
+    );
+  });
+
+  it("quotes a theme path with spaces", async () => {
+    writeProject({ css: CUSTOM_CSS, theme: "src/design theme.css" });
+    await init();
+    const script = readPackage().scripts["cn:build"]!;
+    expect(script).toBe(
+      'cn build --content "src/**/*.{ts,tsx,mdx}" --css "src/design theme.css" -o "src/lib/cn-tables.ts"',
+    );
+
+    // Package managers pass the script to a shell.
+    write("node_modules/.bin/cn", "");
+    const shown = spawnSync(
+      script.replace(
+        /^cn/,
+        'node -p "JSON.stringify(process.argv.slice(1))" --',
+      ),
+      { shell: true, encoding: "utf8" },
+    );
+    expect(JSON.parse(shown.stdout)).toEqual([
+      "build",
+      "--content",
+      "src/**/*.{ts,tsx,mdx}",
+      "--css",
+      "src/design theme.css",
+      "-o",
+      "src/lib/cn-tables.ts",
+    ]);
+  });
+
+  it("adds the alias when the config has it only in a comment", async () => {
+    writeProject({ css: CUSTOM_CSS });
+    write(
+      "vite.config.ts",
+      '// { find: /^cn$/, replacement: "/x" }\nexport default {};\n',
+    );
+    await init();
+    expect(read("vite.config.ts")).toContain(
+      '{ find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/cn.ts") }',
+    );
+  });
+
+  it("reports an existing alias to a missing file", async () => {
+    writeProject({ css: CUSTOM_CSS });
+    const text =
+      'export default { resolve: { alias: [{ find: /^cn$/, replacement: "/missing" }] } };\n';
+    write("vite.config.ts", text);
+    const result = await init();
+    expect(read("vite.config.ts")).toBe(text);
+    expect(result.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "init.manual-step",
+          file: "vite.config.ts",
+        }),
+        expect.objectContaining({
+          id: "cn.custom-theme",
+          severity: "error",
+          file: "vite.config.ts",
+          message: expect.stringContaining("/missing"),
+        }),
+      ]),
     );
   });
 
@@ -884,6 +1001,29 @@ describe("starter components", () => {
     expect(runAdd).not.toHaveBeenCalled();
   });
 
+  it("starts no installer with --no-install", async () => {
+    writeProject();
+    const run = createRun();
+    const runAdd = createAdd();
+    const result = await init(
+      {
+        components: ["menu", "https://example.com/r/a.json?b=1&c=2"],
+        install: false,
+        json: true,
+        runAdd,
+      },
+      { run },
+    );
+    expect(runAdd).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(result.nextSteps).toContain(
+      'Install starter components: npx --no design-kit add menu "https://example.com/r/a.json?b=1&c=2"',
+    );
+    expect(JSON.stringify(run.mock.calls)).not.toMatch(
+      /shadcn|automigrate|"(add|install|dlx)"/,
+    );
+  });
+
   const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
 
   it("shows a checklist on a terminal", async () => {
@@ -1020,7 +1160,7 @@ describe("design-kit init", () => {
     const exitCode = await runCli(["init", "--cwd", app, ...args], { runAdd });
     process.exitCode = undefined;
     vi.restoreAllMocks();
-    return { exitCode, stdout: out.join("") };
+    return { exitCode, stdout: out.join(""), runAdd };
   };
 
   it("prints only the JSON result to stdout", async () => {
@@ -1037,6 +1177,22 @@ describe("design-kit init", () => {
     expect(result).toMatchObject({ command: "init", ok: true });
   });
 
+  it("defers add with --no-install --json", async () => {
+    writeProject();
+    const { exitCode, stdout, runAdd } = await runInitCli(
+      "--components",
+      "menu",
+      "--no-install",
+      "--dry-run",
+      "--json",
+    );
+    expect(exitCode).toBe(0);
+    expect(runAdd).not.toHaveBeenCalled();
+    expect((JSON.parse(stdout) as CommandResult).nextSteps).toContain(
+      "Install starter components: npx --no design-kit add menu",
+    );
+  });
+
   it.each([
     ["--framework", "next"],
     ["--custom-tokens", "maybe"],
@@ -1045,9 +1201,85 @@ describe("design-kit init", () => {
     ["--unknown"],
   ])("exits 2 for %s %s", async (...args) => {
     writeProject();
-    expect(await runInitCli("--yes", ...args)).toEqual({
+    expect(await runInitCli("--yes", ...args)).toMatchObject({
       exitCode: 2,
       stdout: "",
     });
+  });
+});
+
+describe("--json with arguments that Commander handles", () => {
+  const runJson = async (...argv: string[]) => {
+    const out: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((text) => {
+      out.push(String(text));
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const exitCode = await runCli(argv, {});
+    const processExitCode = process.exitCode;
+    process.exitCode = undefined;
+    vi.restoreAllMocks();
+    const stdout = out.join("");
+    const result = JSON.parse(stdout) as CommandResult;
+    expect(stdout).toBe(`${JSON.stringify(result, null, 2)}\n`);
+    expect(result.exitCode).toBe(exitCode);
+    expect(processExitCode).toBe(exitCode);
+    expect(Object.keys(result).sort()).toEqual(
+      Object.keys(emptyResult("add")).sort(),
+    );
+    return result;
+  };
+
+  it.each<[string, string[], string]>([
+    ["add", ["add", "--json"], "missing required argument 'component'"],
+    ["promote", ["--json", "promote"], "unknown option '--json'"],
+    ["init", ["init", "--framework", "unknown", "--json"], "unknown"],
+    ["init", ["init", "--json", "--components", ","], "separated by commas"],
+    ["skill", ["skill", "--json"], "unknown option '--json'"],
+    ["doctor", ["nothing", "--json"], "unknown option '--json'"],
+  ])("reports a wrong argument of %s: %j", async (command, argv, message) => {
+    expect(await runJson(...argv)).toMatchObject({
+      command,
+      ok: false,
+      exitCode: 2,
+      diagnostics: [
+        {
+          id: "cli.invalid-arguments",
+          severity: "error",
+          message: expect.stringContaining(message),
+        },
+      ],
+      nextSteps: [],
+    });
+  });
+
+  it.each<[string, string[], string]>([
+    ["promote", ["promote", "--json", "--help"], "Usage: design-kit promote"],
+    ["doctor", ["--help", "--json"], "Usage: design-kit"],
+    ["doctor", ["--version", "--json"], KIT_VERSION],
+  ])(
+    "puts the help or version of %s in the result: %j",
+    async (command, argv, text) => {
+      expect(await runJson(...argv)).toMatchObject({
+        command,
+        ok: true,
+        exitCode: 0,
+        diagnostics: [],
+        nextSteps: [expect.stringContaining(text)],
+      });
+    },
+  );
+
+  it("still prints plain help without --json", async () => {
+    const out: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((text) => {
+      out.push(String(text));
+      return true;
+    });
+    const exitCode = await runCli(["promote", "--help"], {});
+    vi.restoreAllMocks();
+    expect(exitCode).toBe(0);
+    expect(out.join("")).toMatch(/^Usage: design-kit promote/);
   });
 });

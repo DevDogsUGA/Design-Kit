@@ -6,6 +6,7 @@ import {
   CommanderError,
   InvalidArgumentError,
   Option,
+  type OutputConfiguration,
 } from "commander";
 import {
   CANCELLED_EXIT_CODE,
@@ -41,6 +42,15 @@ export interface CliHandlers {
   runPromote?: RunPromoteFn;
 }
 
+const COMMAND_NAMES: readonly CommandName[] = [
+  "init",
+  "add",
+  "promote",
+  "update",
+  "doctor",
+  "skill",
+];
+
 const DEFAULT_HANDLERS: CliHandlers = {
   runAdd: async (options) => (await import("./add")).runAdd(options),
   runPromote: async (options) =>
@@ -49,10 +59,15 @@ const DEFAULT_HANDLERS: CliHandlers = {
 
 /**
  * Builds the command line. Each action prints its result and sets
- * `process.exitCode`.
+ * `process.exitCode`. `output` replaces where Commander writes its own text.
  */
-export function createCli(handlers: CliHandlers = DEFAULT_HANDLERS): Command {
+export function createCli(
+  handlers: CliHandlers = DEFAULT_HANDLERS,
+  output: OutputConfiguration = {},
+): Command {
   const program = new Command("design-kit")
+    // Subcommands copy this too, so it must come before them.
+    .configureOutput(output)
     .description("Draft, review, and promote shadcn/ui components.")
     .version(KIT_VERSION)
     // Subcommands inherit this. Without it, Commander ends the process itself.
@@ -280,20 +295,65 @@ export function createCli(handlers: CliHandlers = DEFAULT_HANDLERS): Command {
 
 /**
  * Parses the arguments, runs the command, and returns the exit code. A wrong
- * flag returns 2, because 1 means that a check failed.
+ * flag returns 2, because 1 means that a check failed. With `--json`, stdout
+ * gets one JSON object in every case, also for help and for a wrong flag.
  */
 export async function runCli(
   argv: readonly string[],
   handlers?: CliHandlers,
 ): Promise<number> {
   process.exitCode = undefined;
+  // Commander reports a wrong argument before it knows about --json.
+  const end = argv.indexOf("--");
+  const json = argv.slice(0, end === -1 ? undefined : end).includes("--json");
+  let text = "";
+  const program = createCli(
+    handlers,
+    json
+      ? {
+          writeOut: (chunk) => {
+            text += chunk;
+          },
+          getOutHasColors: () => false,
+        }
+      : {},
+  );
   try {
-    await createCli(handlers).parseAsync([...argv], { from: "user" });
+    await program.parseAsync([...argv], { from: "user" });
   } catch (error) {
     if (!(error instanceof CommanderError)) throw error;
-    return error.exitCode === 0 ? 0 : 2;
+    const exitCode = error.exitCode === 0 ? 0 : 2;
+    if (json) printCommanderResult(argv, exitCode, error.message, text);
+    return exitCode;
   }
   return Number(process.exitCode ?? 0);
+}
+
+/** Prints the result for help, the version, or a wrong argument. */
+function printCommanderResult(
+  argv: readonly string[],
+  exitCode: 0 | 2,
+  message: string,
+  text: string,
+): void {
+  // Without a command name, the result names the command that changes nothing.
+  const command =
+    argv.find((arg): arg is CommandName =>
+      (COMMAND_NAMES as readonly string[]).includes(arg),
+    ) ?? "doctor";
+  const result = createResult(command);
+  result.exitCode = exitCode;
+  if (exitCode === 0) {
+    result.nextSteps.push(text.trimEnd());
+  } else {
+    result.ok = false;
+    result.diagnostics.push({
+      id: "cli.invalid-arguments",
+      severity: "error",
+      message: message.replace(/^error: /, ""),
+    });
+  }
+  printResult(result, { json: true });
 }
 
 interface SharedFlags {
@@ -405,26 +465,33 @@ async function runSafely(
     return await run();
   } catch (error) {
     if (error instanceof PromptCancelledError) return CANCELLED_EXIT_CODE;
-    return {
-      command,
-      ok: false,
-      exitCode: 1,
-      created: [],
-      updated: [],
-      moved: [],
-      deleted: [],
-      skipped: [],
-      themeTokensAdded: [],
-      diagnostics: [
-        {
-          id: `${command}.failed`,
-          severity: "error",
-          message: error instanceof Error ? error.message : String(error),
-        },
-      ],
-      nextSteps: [],
-    };
+    const result = createResult(command);
+    result.ok = false;
+    result.exitCode = 1;
+    result.diagnostics.push({
+      id: `${command}.failed`,
+      severity: "error",
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return result;
   }
+}
+
+/** Like `emptyResult`, which lives in a module that loads slowly. */
+function createResult(command: CommandName): CommandResult {
+  return {
+    command,
+    ok: true,
+    exitCode: 0,
+    created: [],
+    updated: [],
+    moved: [],
+    deleted: [],
+    skipped: [],
+    themeTokensAdded: [],
+    diagnostics: [],
+    nextSteps: [],
+  };
 }
 
 function printResult(result: CommandResult, { json }: { json: boolean }): void {

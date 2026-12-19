@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -17,6 +18,7 @@ import {
   type DoctorOptions,
   hasHash,
   localCommand,
+  readCnAlias,
   renderManagedTemplates,
   runCommand,
   type RunCommandFn,
@@ -330,6 +332,22 @@ describe("eslint.preset-missing", () => {
     }
   });
 
+  it.each([
+    ["a wrong entry before the right one", "src/old-ui"],
+    ["two equal entries", "src/components/ui"],
+  ])("reports a type with %s", async (_, pattern) => {
+    const config = eslintConfig();
+    const elements = config.settings["boundaries/elements"] as object[];
+    config.settings["boundaries/elements"] = [
+      { type: "ui", pattern },
+      ...elements,
+    ];
+    const diagnostic = await onlyDiagnostic(createRun({ eslint: config }));
+    expect(diagnostic).toEqual(error("eslint.preset-missing"));
+    expect(diagnostic.message).toContain('"ui" is registered 2 times');
+    expect(diagnostic.message).toContain(pattern);
+  });
+
   it("reports an ESLint that fails", async () => {
     const run = vi.fn<RunCommandFn>(async (_, args) =>
       args.includes("--print-config")
@@ -412,7 +430,20 @@ describe("cn.custom-theme", () => {
   const css =
     "@theme {\n  --text-section: 2rem;\n  --text-section--line-height: 1;\n  --spacing-section: 4rem;\n}\n";
   const viteConfig =
-    'export default { resolve: { alias: [{ find: /^cn$/, replacement: "x" }] } };\n';
+    'import { resolve } from "node:path";\nexport default { resolve: { alias: [{ find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/cn.ts") }] } };\n';
+  const tablesModule =
+    'import { createCn } from "cn/engine";\nimport tables from "./cn-tables";\nexport const cn = createCn(tables);\n';
+  /** A module that keeps every class. */
+  const ownModule = "export const cn = (classes: string) => classes;\n";
+  const linkPackages = () =>
+    symlinkSync(join(root, "node_modules"), join(app, "node_modules"), "dir");
+  const writeCnProject = (module: string, config = viteConfig) => {
+    linkPackages();
+    write(paths.theme, css);
+    addPath();
+    write("vite.config.ts", config);
+    write("src/lib/cn.ts", module);
+  };
   const addPath = () =>
     writeJson("tsconfig.json", {
       compilerOptions: {
@@ -438,15 +469,128 @@ describe("cn.custom-theme", () => {
     });
     addPath();
     expect((await onlyDiagnostic()).file).toBe("tsconfig.json");
-    write("src/lib/cn.ts", 'export { cn } from "./missing";\n');
+    write("src/lib/cn.ts", tablesModule);
     expect((await onlyDiagnostic()).file).toBe("vite.config.ts");
     write("vite.config.ts", viteConfig);
-    // The tables do not exist before the first build, so nothing can run.
+    expect((await onlyDiagnostic()).file).toBe("src/lib/cn.ts");
+  });
+
+  it("names the cn:build script when the tables are missing", async () => {
+    write(paths.theme, css);
+    addPath();
+    write("vite.config.ts", viteConfig);
+    write("src/lib/cn.ts", tablesModule);
+    const diagnostic = await onlyDiagnostic();
+    expect(diagnostic).toEqual(error("cn.custom-theme"));
+    expect(diagnostic).toMatchObject({
+      file: "src/lib/cn.ts",
+      message: expect.stringContaining("./cn-tables"),
+      fix: "npm run cn:build",
+    });
+  });
+
+  it("reports another import that does not resolve", async () => {
+    writeCnProject(`import "./missing";\n${ownModule}`);
+    const diagnostic = await onlyDiagnostic();
+    expect(diagnostic).toEqual(error("cn.custom-theme"));
+    expect(diagnostic.file).toBe("src/lib/cn.ts");
+    expect(diagnostic.message).toContain("./missing");
+    expect(diagnostic.message).not.toContain("cn:build");
+  }, 30_000);
+
+  it.each([
+    ["throws", 'throw new Error("Broken module");\n', "Broken module"],
+    ["has no cn", "export const other = 1;\n", "named cn"],
+    ["ends the process", "process.exit(7);\n", "exit code 7"],
+  ])(
+    "reports a module that %s",
+    async (_, module, message) => {
+      writeCnProject(module);
+      const diagnostic = await onlyDiagnostic();
+      expect(diagnostic).toEqual(error("cn.custom-theme"));
+      expect(diagnostic.message).toContain(message);
+    },
+    30_000,
+  );
+
+  it("follows tsconfig paths, and accepts a module that prints", async () => {
+    writeCnProject(
+      `import { keep } from "~/lib/keep";\nconsole.log("from cn");\nexport const cn = (classes: string) => { console.log("from cn"); return keep(classes); };\nsetInterval(() => {}, 1000);\n`,
+    );
+    write("src/lib/keep.ts", "export const keep = (a: string) => a;\n");
     expect((await doctor()).diagnostics).toEqual([]);
+  }, 30_000);
+
+  it("does not accept an alias in a comment or a string", async () => {
+    const entry = '{ find: /^cn$/, replacement: "/x" }';
+    for (const config of [
+      `// ${entry}\nexport default {};\n`,
+      `export default { resolve: { alias: [/* ${entry} */] } };\n`,
+      `export const text = '${entry}';\nexport default {};\n`,
+      'export default { resolve: { alias: { cn: "/x" } } };\n',
+    ]) {
+      write(paths.theme, css);
+      addPath();
+      write("src/lib/cn.ts", ownModule);
+      write("vite.config.ts", config);
+      expect(await onlyDiagnostic()).toMatchObject({
+        id: "cn.custom-theme",
+        file: "vite.config.ts",
+        message: expect.stringContaining("no /^cn$/ alias"),
+      });
+    }
+  });
+
+  it.each([
+    ["is missing", '"/missing"', "/missing, which does not exist"],
+    [
+      "is missing in the app",
+      'resolve(import.meta.dirname, "src/lib/nope.ts")',
+      "src/lib/nope.ts, which does not exist",
+    ],
+    ["is a relative path", '"./src/lib/cn.ts"', "needs an absolute path"],
+    ["comes from unknown code", "findCn()", "cannot read the path findCn()"],
+  ])("reports an alias whose target %s", async (_, replacement, message) => {
+    write(paths.theme, css);
+    addPath();
+    write("src/lib/cn.ts", ownModule);
+    const config = `export default { resolve: { alias: [{ find: /^cn$/, replacement: ${replacement} }] } };\n`;
+    write("vite.config.ts", config);
+    const diagnostic = await onlyDiagnostic();
+    expect(diagnostic).toEqual(error("cn.custom-theme"));
+    expect(diagnostic.file).toBe("vite.config.ts");
+    expect(diagnostic.message).toContain(message);
+
+    // Story tests read vitest.config.ts instead.
+    write("vitest.config.ts", config);
+    write("vite.config.ts", viteConfig);
+    expect((await onlyDiagnostic()).file).toBe("vitest.config.ts");
+  });
+
+  it.each([
+    'resolve(import.meta.dirname, "src/lib/cn.ts")',
+    'resolve(__dirname, "./src/lib/cn.ts")',
+    'path.resolve(__dirname, "src", "lib/cn")',
+    'path.join(import.meta.dirname, "src/lib/cn.ts")',
+    'resolve("src/lib/cn.ts")',
+    'fileURLToPath(new URL("./src/lib/cn.ts", import.meta.url))',
+    'new URL("./src/lib/cn.ts", import.meta.url).pathname',
+    "`${import.meta.dirname}/src/lib/cn.ts`",
+    "cnModule",
+    '"/src/lib/cn.ts"',
+  ])("reads the alias target %s", (replacement) => {
+    write("src/lib/cn.ts", ownModule);
+    const text = `const cnModule = resolve(import.meta.dirname, "src/lib/cn.ts");
+const shared = [{ find: /^cn$/, replacement: ${replacement} }];
+export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", replacement: "/src" }, ...shared] } }));
+`;
+    expect(readCnAlias(join(app, "vite.config.ts"), text)?.module).toBe(
+      join(app, "src/lib/cn.ts"),
+    );
   });
 
   it("evaluates the local cn", async () => {
-    symlinkSync(join(root, "node_modules"), join(app, "node_modules"), "dir");
+    linkPackages();
     write(paths.theme, css);
     write("vite.config.ts", viteConfig);
     write("src/routes/index.tsx", 'export const c = "text-section p-section";');
@@ -460,10 +604,7 @@ describe("cn.custom-theme", () => {
       message: expect.stringContaining("--text-section"),
     });
 
-    write(
-      "src/lib/cn.ts",
-      'import { createCn } from "cn/engine";\nimport tables from "./cn-tables";\nexport const cn = createCn(tables);\n',
-    );
+    write("src/lib/cn.ts", tablesModule);
     await build({
       cwd: app,
       full: true,
@@ -532,6 +673,36 @@ describe("design-kit doctor", () => {
     expect(result).toMatchObject({ command: "doctor", exitCode: 1 });
     expect(stderr).toContain("npx --no design-kit update");
   });
+
+  it("keeps the output of a local cn module out of stdout", async () => {
+    symlinkSync(join(root, "node_modules"), join(app, "node_modules"), "dir");
+    write(paths.theme, "@theme { --text-section: 2rem; }\n");
+    writeJson("tsconfig.json", {
+      compilerOptions: {
+        paths: { "~/*": ["./src/*"], cn: ["./src/lib/cn.ts"] },
+      },
+    });
+    write(
+      "vite.config.ts",
+      'export default { resolve: { alias: [{ find: /^cn$/, replacement: "/src/lib/cn.ts" }] } };\n',
+    );
+    // This proves that the module ran, because --text-section is reported.
+    write(
+      "src/lib/cn.ts",
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(join(app, "ran"))}, "");
+console.log("from cn");
+console.log('{"outputs":[]}');
+export const cn = () => { console.log("from cn"); return ""; };
+`,
+    );
+    const { stdout, stderr } = await runDoctorCli("--json", "--skip-storybook");
+    const result = JSON.parse(stdout) as { diagnostics: { id: string }[] };
+    expect(stdout).toBe(`${JSON.stringify(result, null, 2)}\n`);
+    expect(stdout + stderr).not.toContain("from cn");
+    expect(existsSync(join(app, "ran"))).toBe(true);
+    expect(result.diagnostics.map(({ id }) => id)).toContain("cn.custom-theme");
+  }, 30_000);
 
   it("prints a report for a person", async () => {
     remove("design-kit.json");

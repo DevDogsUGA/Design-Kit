@@ -1,5 +1,14 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
+import {
+  basename,
+  dirname,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { parse as parseJsonc } from "jsonc-parser";
 import postcss from "postcss";
@@ -24,6 +33,7 @@ import {
   readComponentsConfig,
   type ResolvedProjectPaths,
   resolveProjectPaths,
+  resolveTsconfigAlias,
 } from "../core/paths";
 import {
   applyTextEdits,
@@ -81,6 +91,17 @@ const PLAIN_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const NAMESPACED_NAME = /^@[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)+$/i;
 const HOOK_FILE = /^use-.*\.tsx?$/;
 const STORY_SUFFIX = ".stories.tsx";
+const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
+const SCRIPT_EXTENSIONS = [
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+];
 const LOCKFILE_NAMES = [
   "pnpm-lock.yaml",
   "yarn.lock",
@@ -97,6 +118,45 @@ const INSTALL_FILE_NAMES = [
   ".pnp.loader.mjs",
   ...LOCKFILE_NAMES,
 ];
+const MANIFEST_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+];
+/** A lowercase npm name without a version. */
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+/** The framework or `init` provides these, and the paths below them. */
+const PROVIDED_PACKAGES = new Set(["cn", "next", "react", "react-dom", "vite"]);
+/**
+ * Packages that shadcn components import at run time. `add` installs only
+ * these, because a registry item can name any package.
+ */
+const RUNTIME_PACKAGES = new Set([
+  "@hookform/resolvers",
+  "@phosphor-icons/react",
+  "@tabler/icons-react",
+  "@tanstack/react-table",
+  "class-variance-authority",
+  "clsx",
+  "cmdk",
+  "date-fns",
+  "embla-carousel-react",
+  "input-otp",
+  "lucide-react",
+  "next-themes",
+  "radix-ui",
+  "react-day-picker",
+  "react-hook-form",
+  "react-resizable-panels",
+  "recharts",
+  "sonner",
+  "tailwind-merge",
+  "tw-animate-css",
+  "vaul",
+  "zod",
+]);
+const RUNTIME_SCOPES = ["@base-ui/", "@radix-ui/"];
 const MAX_OUTPUT_LINES = 60;
 
 /** Stops a command. The caller rolls back and reports the diagnostic. */
@@ -138,6 +198,16 @@ export async function runAdd(
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
 
   const { paths } = project;
+  if (resolve(paths.appDir, project.components.theme) !== paths.theme) {
+    return refuse(result, 2, {
+      ...errorDiagnostic(
+        "config.invalid",
+        `paths.theme in design-kit.json is "${project.config.paths.theme}", but tailwind.css in components.json is "${project.components.theme}". shadcn adds theme tokens to the second file.`,
+      ),
+      file: "design-kit.json",
+      fix: "Write the same path in both files.",
+    });
+  }
   const install: RequestedComponent[] = [];
   const handWritten: string[] = [];
   for (const spec of new Set(options.components)) {
@@ -170,8 +240,8 @@ export async function runAdd(
   }
 
   const transaction = new FileTransaction(deps.transaction);
-  const run = new AddRun(options, deps, project, transaction, result);
   try {
+    const run = new AddRun(options, deps, project, transaction, result);
     transaction.snapshot(...run.snapshotPaths());
     await run.execute(install, handWritten);
     transaction.commit();
@@ -181,6 +251,9 @@ export async function runAdd(
       exitCode: 3,
       id: "add.failed",
     });
+  } finally {
+    // Does nothing after a commit or a rollback.
+    transaction.rollback();
   }
 }
 
@@ -229,6 +302,8 @@ class AddRun {
   readonly #log: (message: string) => void;
   /** Hashes of the files as shadcn wrote them, by component name. */
   readonly #hashes = new Map<string, string>();
+  /** Imports that already have an `add.unresolved-package` warning. */
+  readonly #unresolved = new Set<string>();
 
   constructor(
     options: AddOptions,
@@ -261,6 +336,7 @@ class AddRun {
       configFile,
       componentsFile,
       ...this.#utilsFiles(),
+      ...this.#aliasFolders(),
       ...foldersUpToGitRoot(appDir).flatMap((folder) =>
         INSTALL_FILE_NAMES.map((name) => join(folder, name)),
       ),
@@ -317,7 +393,7 @@ class AddRun {
 
     // shadcn also exits 0 when it wrote nothing, so check the disk too.
     const existing = new Set(protectedFiles.map(([file]) => file));
-    const written = listFiles(draft).filter((file) => !existing.has(file));
+    let written = listFiles(draft).filter((file) => !existing.has(file));
     const missing = components.filter(({ name, plain: isPlain }) =>
       isPlain
         ? !written.includes(join(draft, `${name}.tsx`))
@@ -346,21 +422,38 @@ class AddRun {
         this.#transaction.write(file, bytes);
       }
     }
+    const utilsFiles = this.#utilsFiles();
+    if (utilsFiles.some((file) => existing.has(file))) {
+      // A new cn.ts would hide the project's own cn.js from imports.
+      for (const file of utilsFiles) {
+        if (!existing.has(file) && existsSync(file)) {
+          this.#transaction.remove(file);
+        }
+      }
+    }
+    if (!this.#options.stories) {
+      for (const file of written.filter((path) => STORY_FILE.test(path))) {
+        this.#transaction.remove(file);
+      }
+      written = written.filter((file) => !STORY_FILE.test(file));
+    }
 
     const kept: { from: string; to: string }[] = [];
     for (const file of written) {
       const name = basename(file);
       const hook = HOOK_FILE.test(name);
-      if (existsSync(join(ui, name)) || (hook && this.#hasHook(name))) {
+      const to = hook
+        ? join(hooks, name)
+        : file.replace(/-radix\.stories\.tsx$/, STORY_SUFFIX);
+      if (
+        existing.has(to) ||
+        existsSync(join(ui, basename(to))) ||
+        (hook && this.#hasHook(name))
+      ) {
         this.#transaction.remove(file);
         this.#hashes.delete(componentName(file));
         continue;
       }
-      const to = hook
-        ? join(hooks, name)
-        : file.endsWith(`-radix${STORY_SUFFIX}`)
-          ? file.replace(/-radix\.stories\.tsx$/, STORY_SUFFIX)
-          : file;
       if (to !== file) this.#transaction.move(file, to);
       kept.push({ from: file, to });
     }
@@ -377,44 +470,33 @@ class AddRun {
       .map(({ to }) => ({ name: componentName(to), plain }));
   }
 
+  /**
+   * Installs known shadcn packages that the files import and that no
+   * package.json lists. Any other missing package gets a warning.
+   */
   async #installComponentPackages(files: readonly string[]): Promise<void> {
-    const { appDir, packageFile } = this.#paths;
-    const manifest = (
-      existsSync(packageFile)
-        ? parseJsonc(readFileSync(packageFile, "utf8"))
-        : {}
-    ) as {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-      peerDependencies?: Record<string, string>;
-    };
-    const installed = new Set([
-      "react",
-      "react-dom",
-      "cn",
-      ...Object.keys(manifest.dependencies ?? {}),
-      ...Object.keys(manifest.devDependencies ?? {}),
-      ...Object.keys(manifest.peerDependencies ?? {}),
-    ]);
+    const { appDir } = this.#paths;
     const missing = new Set<string>();
+    let available: Set<string> | undefined;
     for (const file of files) {
       if (!/\.[cm]?[jt]sx?$/.test(file) || !existsSync(file)) continue;
       const content = readFileSync(file, "utf8");
       const folder = dirname(file);
       for (const { text } of moduleSpecifiers(content, file)) {
         if (
-          text.startsWith(".") ||
-          text.startsWith("/") ||
-          text.startsWith("#") ||
-          text.startsWith("~") ||
-          text.startsWith("@/") ||
-          text.startsWith("node:") ||
+          /^([.#~/]|@\/)/.test(text) ||
+          // A URL, or a virtual module such as "cloudflare:workers".
+          /^[a-z][a-z\d+.-]*:/i.test(text) ||
+          isBuiltin(text) ||
           this.#imports.resolve(text, folder) !== null
         ) {
           continue;
         }
-        const pkg = barePackageName(text);
-        if (pkg && !installed.has(pkg)) missing.add(pkg);
+        const name = barePackageName(text);
+        available ??= availablePackages(appDir);
+        if (name && available.has(name)) continue;
+        if (name && isRuntimePackage(name)) missing.add(name);
+        else this.#warnUnresolved(name, text, file);
       }
     }
     const packages = [...missing].sort();
@@ -436,6 +518,23 @@ class AddRun {
         ),
       );
     }
+  }
+
+  #warnUnresolved(name: string | null, specifier: string, file: string): void {
+    const key = name ?? specifier;
+    if (this.#unresolved.has(key)) return;
+    this.#unresolved.add(key);
+    this.#result.diagnostics.push({
+      id: "add.unresolved-package",
+      severity: "warning",
+      message: name
+        ? `${basename(file)} imports ${name}, which no package.json lists. The command did not install it, because it is not a package that shadcn components are known to use.`
+        : `${basename(file)} imports "${specifier}", which is not a valid package name.`,
+      file: displayPath(this.#paths, file),
+      fix: name
+        ? `Check that you trust ${name}, then run "${[...runtimeInstallCommand(this.#packageManager, this.#paths.appDir), name].join(" ")}".`
+        : "Correct the import.",
+    });
   }
 
   /** Points imports of base components and hooks at the folder they are in. */
@@ -484,7 +583,24 @@ class AddRun {
     const { utils } = this.#components.resolved;
     if (!utils) return [];
     const base = withoutScriptExtension(join(this.#paths.appDir, utils));
-    return [`${base}.ts`, `${base}.tsx`];
+    return SCRIPT_EXTENSIONS.map((extension) => base + extension);
+  }
+
+  /** Folders that shadcn finds through the aliases in components.json. */
+  #aliasFolders(): string[] {
+    const { appDir } = this.#paths;
+    const { aliases, resolved } = this.#components;
+    return [
+      resolved.ui,
+      resolved.components,
+      resolved.hooks,
+      aliases.lib ? resolveTsconfigAlias(appDir, aliases.lib) : null,
+    ].flatMap((path) => {
+      if (path === null) return [];
+      const folder = resolve(appDir, path);
+      // A snapshot of the whole app would include its build output.
+      return `${appDir}${sep}`.startsWith(`${folder}${sep}`) ? [] : [folder];
+    });
   }
 
   #isComponent(file: string): boolean {
@@ -614,9 +730,13 @@ class AddRun {
     }
   }
 
-  /** A registry item may bring its own story. It still needs the status tag. */
+  /**
+   * A registry item may bring its own story. It still needs the status tag. A
+   * story from before this run stays as it is.
+   */
   #keepIncludedStory(name: string): void {
     const file = storyFile(this.#paths, name);
+    if (this.#transaction.original(file) !== null) return;
     try {
       this.#transaction.write(
         file,
@@ -766,16 +886,89 @@ function oneOffRunner(manager: PackageManager, appDir: string): string[] {
   }
 }
 
+/** Package that an import path belongs to. Null when no package can have it. */
 function barePackageName(specifier: string): string | null {
-  const clean = specifier.split("?", 1)[0]!;
-  if (clean.startsWith("@")) {
-    const parts = clean.split("/");
-    return parts.length >= 2 && parts[0] && parts[1]
-      ? `${parts[0]}/${parts[1]}`
-      : null;
+  const name = specifier
+    .split("?", 1)[0]!
+    .split("/")
+    .slice(0, specifier.startsWith("@") ? 2 : 1)
+    .join("/");
+  return PACKAGE_NAME.test(name) && name.length <= 214 ? name : null;
+}
+
+function isRuntimePackage(name: string): boolean {
+  return (
+    RUNTIME_PACKAGES.has(name) ||
+    RUNTIME_SCOPES.some((scope) => name.startsWith(scope))
+  );
+}
+
+/**
+ * Packages that the app can import: those that a package.json up to the git
+ * root lists, and the packages of the workspaces there.
+ */
+function availablePackages(appDir: string): Set<string> {
+  const names = new Set(PROVIDED_PACKAGES);
+  for (const folder of foldersUpToGitRoot(appDir)) {
+    const manifest = readManifest(join(folder, "package.json"));
+    for (const field of MANIFEST_FIELDS) {
+      for (const name of Object.keys(manifest[field] ?? {})) names.add(name);
+    }
+    if (typeof manifest.name === "string") names.add(manifest.name);
+    for (const pattern of workspacePatterns(folder, manifest.workspaces)) {
+      for (const file of globSync(posix.join(pattern, "package.json"), {
+        cwd: folder,
+        exclude: (path) => basename(path) === "node_modules",
+      })) {
+        const { name } = readManifest(join(folder, file));
+        if (typeof name === "string") names.add(name);
+      }
+    }
   }
-  const [name] = clean.split("/");
-  return name && /^[a-z0-9][a-z0-9._-]*$/i.test(name) ? name : null;
+  return names;
+}
+
+function readManifest(file: string): Record<string, unknown> {
+  const value: unknown = existsSync(file)
+    ? parseJsonc(readFileSync(file, "utf8"))
+    : null;
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** Globs of workspace folders, from package.json and pnpm-workspace.yaml. */
+function workspacePatterns(folder: string, workspaces: unknown): string[] {
+  const listed = Array.isArray(workspaces)
+    ? workspaces
+    : (workspaces as { packages?: unknown } | null | undefined)?.packages;
+  const patterns = Array.isArray(listed)
+    ? listed.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  const file = join(folder, "pnpm-workspace.yaml");
+  if (existsSync(file)) {
+    patterns.push(...yamlPackages(readFileSync(file, "utf8")));
+  }
+  return patterns.filter((pattern) => !pattern.startsWith("!"));
+}
+
+/** Reads the top-level `packages` list, in block or `[a, b]` form. */
+function yamlPackages(content: string): string[] {
+  const lines = content.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^packages\s*:/.test(line));
+  if (start === -1) return [];
+  const [first, ...rest] = lines.slice(start);
+  // The list ends at the next top-level key.
+  const end = rest.findIndex((line) => /^[^\s#\-\]]/.test(line));
+  const value = [
+    first!.replace(/^packages\s*:/, ""),
+    ...rest.slice(0, end === -1 ? undefined : end),
+  ]
+    .map((line) => line.replace(/(^|\s)#.*$/, ""))
+    .join("\n");
+  return [...value.matchAll(/"([^"]*)"|'([^']*)'|([^\s,[\]"']+)/g)]
+    .map((match) => match[1] ?? match[2] ?? match[3]!)
+    .filter((entry) => entry !== "-");
 }
 
 function runtimeInstallCommand(
@@ -942,10 +1135,7 @@ export function rollBack(
   error: unknown,
   unexpected: { exitCode: ExitCode; id: string },
 ): CommandResult {
-  const { updated, created } = transaction.changes();
-  const packagesChanged = [...updated, ...created].some((file) =>
-    INSTALL_FILE_NAMES.includes(basename(file)),
-  );
+  const packagesChanged = installFilesChanged(transaction, paths.appDir);
   const failure =
     error instanceof CommandFailure
       ? error
@@ -972,6 +1162,30 @@ export function rollBack(
     );
   }
   return refused;
+}
+
+/**
+ * Reads only the files that an install changes. A failed install may leave
+ * folders that cannot be opened, and those must not stop the rollback.
+ */
+function installFilesChanged(
+  transaction: FileTransaction,
+  appDir: string,
+): boolean {
+  return foldersUpToGitRoot(appDir).some((folder) =>
+    INSTALL_FILE_NAMES.some((name) => {
+      const file = join(folder, name);
+      try {
+        const original = transaction.original(file);
+        return original === null
+          ? existsSync(file)
+          : !existsSync(file) || !readFileSync(file).equals(original);
+      } catch {
+        // `promote` does not save these files, because it installs nothing.
+        return false;
+      }
+    }),
+  );
 }
 
 export function failed(output: CommandOutput): boolean {

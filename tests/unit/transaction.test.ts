@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +35,10 @@ afterEach(() => {
 });
 
 function countSignalHandlers(): number {
-  return process.listenerCount("SIGINT") + process.listenerCount("SIGTERM");
+  return ["SIGINT", "SIGTERM", "SIGHUP"].reduce(
+    (count, signal) => count + process.listenerCount(signal),
+    0,
+  );
 }
 
 function write(path: string, content: string | Buffer = ""): string {
@@ -89,6 +94,64 @@ const snapshotPaths = () =>
     "draft",
     "src/hooks",
   ].map((path) => join(dir, path));
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Starts a Node process that runs `installer` inside a transaction. `send`
+ * waits for the installer to change the lockfile, sends the signal to the
+ * process, and returns the changed text after the process ends.
+ */
+function startInstaller(installer: string, options = {}) {
+  const module = pathToFileURL(
+    resolve(import.meta.dirname, "../../src/core/transaction.ts"),
+  ).href;
+  const parent = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+        import { FileTransaction, runCommand } from ${JSON.stringify(module)};
+        const transaction = new FileTransaction(${JSON.stringify(options)});
+        transaction.snapshot("package.json", "pnpm-lock.yaml", "draft");
+        await runCommand(process.execPath, ["-e", ${JSON.stringify(installer)}]);
+        console.log("The process survived.");
+      `,
+    ],
+    { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let output = "";
+  parent.stdout.on("data", (chunk) => (output += chunk));
+  parent.stderr.on("data", (chunk) => (output += chunk));
+  const closed = new Promise<NodeJS.Signals | null>((done) =>
+    parent.on("close", (_code, endedBy) => done(endedBy)),
+  );
+  return async (signal: NodeJS.Signals): Promise<string> => {
+    const lockfile = join(dir, "pnpm-lock.yaml");
+    const original = readFileSync(lockfile, "utf8");
+    let changed = "";
+    await vi.waitFor(
+      () => {
+        changed = readFileSync(lockfile, "utf8");
+        expect(changed, output).not.toBe("");
+        expect(changed, output).not.toBe(original);
+      },
+      { timeout: 10_000 },
+    );
+    parent.kill(signal);
+    expect(await closed, output).toBe(signal);
+    expect(output).not.toContain("survived");
+    return changed;
+  };
+}
 
 describe("sha256", () => {
   it("returns lowercase hex for text and bytes", () => {
@@ -325,44 +388,112 @@ describe("FileTransaction", () => {
         writeFileSync("pnpm-lock.yaml", "changed");
         setInterval(() => {}, 1000);
       `;
-      const module = pathToFileURL(
-        resolve(import.meta.dirname, "../../src/core/transaction.ts"),
-      ).href;
-      const parent = spawn(
-        process.execPath,
-        [
-          "--input-type=module",
-          "-e",
-          `
-            import { FileTransaction, runCommand } from ${JSON.stringify(module)};
-            const transaction = new FileTransaction();
-            transaction.snapshot("package.json", "pnpm-lock.yaml", "draft");
-            await runCommand(process.execPath, ["-e", ${JSON.stringify(installer)}]);
-            console.log("The process survived.");
-          `,
-        ],
-        { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
-      );
-      let output = "";
-      parent.stdout.on("data", (chunk) => (output += chunk));
-      parent.stderr.on("data", (chunk) => (output += chunk));
-      const closed = new Promise<NodeJS.Signals | null>((done) =>
-        parent.on("close", (_code, endedBy) => done(endedBy)),
-      );
-      await vi.waitFor(
-        () =>
-          expect(
-            readFileSync(join(dir, "pnpm-lock.yaml"), "utf8"),
-            output,
-          ).toBe("changed"),
-        { timeout: 10_000 },
-      );
-      parent.kill(signal);
-
-      expect(await closed, output).toBe(signal);
-      expect(output).not.toContain("survived");
+      await startInstaller(installer)(signal);
       expect(readTree()).toEqual(before);
     },
     20_000,
+  );
+
+  // Writes its process ID first, so the test can check that it ended. Then it
+  // keeps writing, so a restore that does not wait for it leaves files behind.
+  const writer = (onSignal: string) => `
+    const { writeFileSync } = require("node:fs");
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      process.on(signal, () => { ${onSignal} });
+    }
+    writeFileSync("pnpm-lock.yaml", String(process.pid));
+    setInterval(() => {
+      writeFileSync("pnpm-lock.yaml", String(process.pid));
+      writeFileSync("draft/late.tsx", "late");
+    }, 5);
+    setTimeout(() => process.exit(), 15000);
+  `;
+  const ignoresSignals = writer("");
+  const endsLate = writer("setTimeout(() => process.exit(), 200);");
+  /** Its child holds none of its pipes, and it ends without waiting for it. */
+  const spawns = (code: string) => `
+    require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(code)}], { stdio: "ignore" });
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      process.on(signal, () => process.exit(1));
+    }
+  `;
+
+  it.skipIf(process.platform === "win32").each([
+    ["a descendant with its own output", "SIGINT", spawns(endsLate), 10_000],
+    ["a descendant with its own output", "SIGTERM", spawns(endsLate), 10_000],
+    ["a descendant with its own output", "SIGHUP", spawns(endsLate), 10_000],
+    ["a child that ignores signals", "SIGINT", ignoresSignals, 100],
+    ["a child that ignores signals", "SIGTERM", ignoresSignals, 100],
+    [
+      "a descendant that ignores signals",
+      "SIGINT",
+      spawns(ignoresSignals),
+      100,
+    ],
+  ] as const)(
+    "stops %s on %s before the restore",
+    async (_label, signal, installer, childExitTimeoutMs) => {
+      project();
+      const before = readTree();
+      const pid = Number(
+        await startInstaller(installer, { childExitTimeoutMs })(signal),
+      );
+      expect(pid).toBeGreaterThan(0);
+      expect(isAlive(pid)).toBe(false);
+      expect(readTree()).toEqual(before);
+    },
+    20_000,
+  );
+
+  it("resolves a stopped command only after the files are back", async () => {
+    project();
+    const before = readTree();
+    let atRaise: unknown;
+    const transaction = new FileTransaction({
+      raise: () => (atRaise = readTree()),
+    });
+    transaction.snapshot(...snapshotPaths());
+    const command = runCommand(
+      process.execPath,
+      [
+        "-e",
+        'require("node:fs").writeFileSync("draft/card.tsx", "new"); setInterval(() => {}, 1000);',
+      ],
+      { cwd: dir },
+    );
+    await vi.waitFor(
+      () => expect(existsSync(join(dir, "draft", "card.tsx"))).toBe(true),
+      { timeout: 10_000 },
+    );
+    process.emit("SIGINT", "SIGINT");
+    expect(atRaise).toBeUndefined();
+    await command;
+    expect(atRaise).toEqual(before);
+    transaction.rollback();
+  }, 20_000);
+
+  // Windows has no such modes, and root can open every folder.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores files around folders that cannot be opened",
+    () => {
+      project();
+      const before = readTree();
+      const draft = join(dir, "draft");
+      const mode = statSync(draft).mode;
+      const transaction = new FileTransaction();
+      transaction.snapshot(...snapshotPaths());
+      changeEverything();
+      for (const folder of ["draft/new/deep", "draft/new", "draft"]) {
+        chmodSync(join(dir, folder), 0);
+      }
+      for (const folder of ["src/hooks", "src"])
+        chmodSync(join(dir, folder), 0);
+      chmodSync(join(dir, "package.json"), 0);
+
+      expect(() => transaction.changes()).toThrow("EACCES");
+      transaction.rollback();
+      expect(readTree()).toEqual(before);
+      expect(statSync(draft).mode).toBe(mode);
+    },
   );
 });

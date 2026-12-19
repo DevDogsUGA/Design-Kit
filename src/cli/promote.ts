@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
-import { parse as parseJsonc } from "jsonc-parser";
 import type {
   CommandResult,
   Diagnostic,
@@ -15,6 +14,8 @@ import {
   applyTextEdits,
   createProjectImports,
   findImportedFile,
+  hasSyntaxErrors,
+  type ModuleSpecifier,
   moduleSpecifiers,
   openStories,
   type ProjectImports,
@@ -63,6 +64,7 @@ export interface PromoteDeps {
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
 const STORY_SUFFIX = ".stories.tsx";
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
+const MDX_FILE = /\.mdx$/;
 const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css)$/;
 /** Folders that hold no source files. Other dot folders are skipped too. */
 const SKIPPED_FOLDERS = new Set([
@@ -328,8 +330,8 @@ function draftImports(
 ): { from: string; target: string }[] {
   const found = new Map<string, { from: string; target: string }>();
   for (const from of files) {
-    if (!SCRIPT_FILE.test(from)) continue;
-    for (const { text } of moduleSpecifiers(readFileSync(from, "utf8"), from)) {
+    if (!SCRIPT_FILE.test(from) && !MDX_FILE.test(from)) continue;
+    for (const { text } of specifiersOf(readFileSync(from, "utf8"), from)) {
       const path = imports.resolve(withoutQuery(text), dirname(from));
       if (!path || !isInside(path, paths.draft)) continue;
       const target = findImportedFile(path);
@@ -359,27 +361,42 @@ function draftFile(paths: ResolvedProjectPaths, name: string): string {
   return join(paths.draft, `${name}.tsx`);
 }
 
-/** Looks in package.json and in the Storybook and Vitest config files. */
+/**
+ * Looks for the addon in the Storybook and Vitest config files. A package.json
+ * that lists the addon does not register it.
+ */
 function hasStoryTests(paths: ResolvedProjectPaths): boolean {
-  const addon = "@storybook/addon-vitest";
-  if (existsSync(paths.packageFile)) {
-    const manifest = parseJsonc(readFileSync(paths.packageFile, "utf8")) as
-      { dependencies?: object; devDependencies?: object } | undefined;
-    if (addon in { ...manifest?.dependencies, ...manifest?.devDependencies }) {
-      return true;
-    }
-  }
   return [
-    [join(paths.appDir, ".storybook"), /^main\.[cm]?[jt]sx?$/] as const,
-    [paths.appDir, /^(vitest|vite)\.config\.[cm]?[jt]s$/] as const,
+    {
+      folder: join(paths.appDir, ".storybook"),
+      file: /^main\.[cm]?[jt]sx?$/,
+      registration:
+        /["'`]@storybook\/addon-vitest["'`/]|\bcreateStorybookMain\s*\(/,
+    },
+    {
+      folder: paths.appDir,
+      file: /^(vitest|vite)\.config\.[cm]?[jt]s$/,
+      registration:
+        /["'`]@storybook\/addon-vitest\/vitest-plugin["'`]|\bcreateStorybookTestProject\s*\(/,
+    },
   ].some(
-    ([folder, pattern]) =>
+    ({ folder, file, registration }) =>
       existsSync(folder) &&
       readdirSync(folder).some(
         (name) =>
-          pattern.test(name) &&
-          readFileSync(join(folder, name), "utf8").includes(addon),
+          file.test(name) &&
+          registration.test(
+            withoutComments(readFileSync(join(folder, name), "utf8")),
+          ),
       ),
+  );
+}
+
+/** Strings stay whole, because a glob such as "**\/*.mdx" has comment marks. */
+function withoutComments(code: string): string {
+  return code.replace(
+    /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\/.*|\/\*[\s\S]*?\*\//g,
+    (_match, string: string | undefined) => string ?? " ",
   );
 }
 
@@ -460,9 +477,6 @@ function createImportRewriter(
       [withoutScriptExtension(from), withoutScriptExtension(to)] as const,
     ]),
   );
-  const names = [...targets.keys()].map(
-    (file) => basename(file).split(".", 1)[0]!,
-  );
 
   const nextSpecifier = (text: string, from: string, to: string): string => {
     const path = withoutQuery(text);
@@ -480,15 +494,16 @@ function createImportRewriter(
       return relativeSpecifier(dirname(to), destination) + query;
     }
     if (!next) return text;
-    const file = basename(next) + (exact ? "" : extension);
+    let file = basename(next) + (exact ? "" : extension);
+    // An alias such as "Widget" may name a file whose extension it leaves out.
+    const stem = withoutScriptExtension(file);
+    if (!path.endsWith(file.slice(stem.length))) file = stem;
     return imports.specifier("ui", file, dirname(to)) + query;
   };
 
   return (content, from, to) => {
-    // Parsing is slow, and most files do not import a promoted component.
-    if (from === to && !names.some((name) => content.includes(name))) {
-      return content;
-    }
+    // A tsconfig alias may have any name, so the text alone does not show
+    // whether a file imports a promoted component.
     const edits: TextEdit[] = specifiersOf(content, from).flatMap(
       ({ text, start, end }) => {
         const next = nextSpecifier(text, from, to);
@@ -499,19 +514,71 @@ function createImportRewriter(
   };
 }
 
-/** Finds import paths. MDX and CSS have no TypeScript syntax tree. */
-function specifiersOf(
-  content: string,
-  file: string,
-): { text: string; start: number; end: number }[] {
+/** Finds import paths in a script, MDX, or CSS file. */
+function specifiersOf(content: string, file: string): ModuleSpecifier[] {
   if (SCRIPT_FILE.test(file)) return moduleSpecifiers(content, file);
-  const pattern = file.endsWith(".mdx")
-    ? /((?:\bfrom|\bimport)\s*\(?\s*)(["'])([^"'\n]+)\2/g
-    : /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(["'])(\.{1,2}\/[^"'\n]+)\2/g;
+  if (MDX_FILE.test(file)) {
+    return mdxModuleBlocks(content).flatMap(({ text, start: offset }) =>
+      moduleSpecifiers(text, "block.tsx").map((specifier) => ({
+        text: specifier.text,
+        start: offset + specifier.start,
+        end: offset + specifier.end,
+      })),
+    );
+  }
+  const pattern =
+    /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(["'])(\.{1,2}\/[^"'\n]+)\2/g;
   return [...content.matchAll(pattern)].map((match) => {
     const start = match.index + match[1]!.length + 1;
     return { text: match[3]!, start, end: start + match[3]!.length };
   });
+}
+
+/** Opens fenced code. The fence may be inside a quote or a list item. */
+const MDX_FENCE = /^(?:\s|>|[-*+]\s|\d+[.)]\s)*(`{3,}(?=[^`]*$)|~{3,})/;
+
+/**
+ * Finds the import and export blocks of an MDX file. As in MDX, a block starts
+ * at the beginning of a line and ends at the first blank line before which it
+ * is valid code. Fenced code is an example, so it is left out.
+ */
+function mdxModuleBlocks(content: string): { text: string; start: number }[] {
+  const lines = content.match(/[^\n]*(?:\n|$)/g) ?? [];
+  const blocks: { text: string; start: number }[] = [];
+  let fence: string | null = null;
+  let start = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const lineStart = start;
+    start += line.length;
+    if (fence) {
+      const closing = /^[\s>]*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+      if (closing?.startsWith(fence)) fence = null;
+      continue;
+    }
+    fence = MDX_FENCE.exec(line)?.[1] ?? null;
+    if (fence || !/^(?:import|export)\b/.test(line)) continue;
+
+    let text = line;
+    let first: { text: string; index: number } | undefined;
+    let end = index + 1;
+    for (; end < lines.length; end += 1) {
+      if (lines[end]!.trim() === "" || MDX_FENCE.test(lines[end]!)) {
+        first ??= { text, index: end };
+        if (!hasSyntaxErrors(text, "block.tsx")) break;
+      }
+      text += lines[end]!;
+    }
+    if (end === lines.length && first && hasSyntaxErrors(text, "block.tsx")) {
+      // It is not code, so the rest of the file is not part of it.
+      text = first.text;
+      end = first.index;
+    }
+    blocks.push({ text, start: lineStart });
+    start = lineStart + text.length;
+    index = end - 1;
+  }
+  return blocks;
 }
 
 /** Adds `export * from` lines in alphabetical order. */

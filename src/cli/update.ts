@@ -1,5 +1,29 @@
-import { posix, resolve } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import {
+  basename,
+  dirname,
+  join,
+  parse,
+  posix,
+  relative,
+  resolve,
+} from "node:path";
 import { createTwoFilesPatch } from "diff";
+import { parse as parseJsonc } from "jsonc-parser";
+import semver from "semver";
+import type * as TsMorph from "ts-morph";
 import type { CommandResult, SharedCliOptions } from "../core/cli-types";
 import {
   CONFIG_FILE_NAME,
@@ -17,7 +41,16 @@ import {
   type ComponentsConfig,
   detectPackageManager,
   readComponentsConfig,
+  resolveProjectPaths,
 } from "../core/paths";
+import {
+  applyTextEdits,
+  createProjectImports,
+  findImportedFile,
+  moduleSpecifiers,
+  relativeSpecifier,
+  withoutScriptExtension,
+} from "../core/stories";
 import { SHADCN_VERSION, STORYBOOK_VERSION } from "../core/upstream";
 import { KIT_VERSION } from "../core/version";
 import {
@@ -52,7 +85,7 @@ export interface UpdateDeps {
   terminal?: TerminalState;
   confirm?: ConfirmFn;
   stderr?: (text: string) => void;
-  /** Returns the current shadcn source of a component as `add` installs it. */
+  /** Returns a component exactly as shadcn writes it for `add`. */
   fetchUpstream?: (name: string, appDir: string) => Promise<string>;
 }
 
@@ -204,12 +237,12 @@ async function syncComponents(
   const { appDir } = files;
   const { ui, draft } = config.paths;
   const components = readComponentsConfig(appDir);
-  const aliases = components.ok
-    ? readFolderAliases(components.config, config)
-    : undefined;
+  const imports = components.ok
+    ? createComponentImports(appDir, config, components.config)
+    : null;
   const fetchUpstream =
     deps.fetchUpstream ??
-    ((name) => fetchWithShadcn(name, appDir, deps.run ?? runCommand));
+    ((name) => fetchWithShadcn(name, appDir, config, deps.run ?? runCommand));
 
   for (const [name, { hash }] of Object.entries(
     config.upstreamComponents ?? {},
@@ -236,30 +269,28 @@ async function syncComponents(
       continue;
     }
 
-    // `add` records the hash of the file as shadcn wrote it. After that, `add`
-    // and `promote` rewrite imports of components that move. Comparing every
-    // combination of folders keeps that from looking like an edit.
-    const matchesRecorded = (source: string) =>
-      importVariants(source, aliases).some((text) => hasHash(text, hash));
-    if (matchesRecorded(upstream)) continue;
-
-    const next = setImportFolders(upstream, aliases, (component) =>
-      files.exists(posix.join(ui, `${component}.tsx`)) ||
-      !files.exists(posix.join(draft, `${component}.tsx`))
-        ? "ui"
-        : "draft",
-    );
-    const local = files.read(path)!;
-    if (hasHash(local, sha256(next))) {
-      // Someone already ported the change.
-      recordUpstream(config, name, next);
+    // The recorded hash covers the bytes that shadcn wrote for `add`.
+    if (sha256(upstream) === hash) continue;
+    if (
+      imports
+        ?.upstreamForms(upstream)
+        .some((original) => sha256(original) === hash)
+    ) {
       continue;
     }
 
-    if (matchesRecorded(local)) {
+    const next = imports?.forProject(upstream, dirname(path)) ?? upstream;
+    const local = files.read(path)!;
+    if (hasHash(local, sha256(next))) {
+      // Someone already ported the change, or only an import folder differs.
+      recordUpstream(config, name, upstream);
+      continue;
+    }
+
+    if (isUntouched(local, hash, dirname(path), imports)) {
       if (options.applyComponents) {
         files.write(path, next);
-        recordUpstream(config, name, next);
+        recordUpstream(config, name, upstream);
       } else {
         result.nextSteps.push(
           `${path} has an upstream change and no local edits. Run "npx --no design-kit update --apply-components" to apply it.`,
@@ -289,6 +320,7 @@ async function syncComponents(
   }
 }
 
+/** `source` is the text that shadcn wrote, before any change to its imports. */
 function recordUpstream(
   config: DesignKitConfig,
   name: string,
@@ -300,19 +332,156 @@ function recordUpstream(
   };
 }
 
-/** Import prefixes of the two component folders, such as `~/components/ui`. */
-interface FolderAliases {
-  ui: string;
-  draft: string;
-  /** `add` and `promote` may write an import of a sibling file this way. */
-  sibling: ".";
+/**
+ * Reports whether a component has no local edits. `add` and `promote` rewrite
+ * imports after shadcn writes the file, so the function puts shadcn's import
+ * paths back and compares the hash. The local imports must also be ones that
+ * `add` and `promote` write. Any other file counts as edited.
+ */
+function isUntouched(
+  local: string,
+  recorded: string,
+  folder: string,
+  imports: ComponentImports | null,
+): boolean {
+  if (hasHash(local, recorded)) return true;
+  if (!imports) return false;
+  // Git on Windows may check a file out with CRLF, which is not an edit.
+  const text = local.replaceAll("\r\n", "\n");
+  return imports
+    .shadcnForms(text, folder)
+    .some(
+      (original) =>
+        sha256(original) === recorded &&
+        [
+          imports.forProject(original, folder),
+          imports.withSiblings(original, folder),
+        ].includes(text),
+    );
+}
+
+interface ComponentImports {
+  /**
+   * The source with the import paths that shadcn writes. shadcn imports a
+   * component from the draft folder, unless the approved folder already has it.
+   * The list has one text for each of the two folders.
+   */
+  shadcnForms(source: string, folder: string): string[];
+  /**
+   * The source with the import paths that `add` and `promote` write, for the
+   * components and hooks that the project has now.
+   */
+  forProject(source: string, folder: string): string;
+  /**
+   * Like `forProject`, with `./button` for a component in the same folder.
+   * Two components that `promote` moves together keep such an import.
+   */
+  withSiblings(source: string, folder: string): string;
+  /** Every text that `add` may have recorded for this upstream source. */
+  upstreamForms(source: string): string[];
+}
+
+/**
+ * When components.json has `"rsc": false`, shadcn 4.24.1 removes "use client"
+ * from some files and keeps it in others. The result depends on which other
+ * files the same run writes, so both texts stand for the same source.
+ */
+function directiveForms(source: string, components: ComponentsConfig) {
+  const { rsc } = parseJsonc(readFileSync(components.file, "utf8")) as {
+    rsc?: unknown;
+  };
+  if (rsc === true) return [source];
+  const body = source.replace(/^(["'])use client\1;?\n+/, "");
+  return [body, `"use client"\n\n${body}`];
+}
+
+/** Each `folder` argument is relative to the app and holds the source file. */
+function createComponentImports(
+  appDir: string,
+  config: DesignKitConfig,
+  components: ComponentsConfig,
+): ComponentImports {
+  const paths = resolveProjectPaths(appDir, config);
+  const { ui, draft, hooks } = paths;
+  const imports = createProjectImports(paths, components);
+  const draftAlias = readDraftAlias(components, config);
+
+  /** Changes only import paths, and only those of components and hooks. */
+  const rewrite = (
+    source: string,
+    from: string,
+    change: (target: string, specifier: string) => string,
+  ): string =>
+    applyTextEdits(
+      source,
+      moduleSpecifiers(source, "component.tsx").flatMap(
+        ({ text, start, end }) => {
+          const target = imports.resolve(text, from);
+          if (!target || ![ui, draft, hooks].includes(dirname(target))) {
+            return [];
+          }
+          return [{ start, end, text: change(target, text) }];
+        },
+      ),
+    );
+  const nameOf = (target: string) => basename(withoutScriptExtension(target));
+  const approved = (target: string, to: string) => {
+    const name = nameOf(target);
+    const isHook = dirname(target) === hooks || name.startsWith("use-");
+    return imports.specifier(isHook ? "hooks" : "ui", name, to);
+  };
+
+  const shadcnForms = (source: string, folder: string): string[] => {
+    const from = resolve(appDir, folder);
+    return [
+      ...(draftAlias
+        ? [rewrite(source, from, (target) => `${draftAlias}/${nameOf(target)}`)]
+        : []),
+      rewrite(source, from, (target) => approved(target, draft)),
+    ];
+  };
+  const forProject = (source: string, folder: string): string => {
+    const to = resolve(appDir, folder);
+    // shadcn wrote the file for the draft folder.
+    return rewrite(source, draft, (target, specifier) => {
+      if (findImportedFile(target)) {
+        return specifier.startsWith(".") && to !== draft
+          ? relativeSpecifier(to, target)
+          : specifier;
+      }
+      const name = nameOf(target);
+      if (findImportedFile(join(ui, name))) {
+        return imports.specifier("ui", name, to);
+      }
+      if (findImportedFile(join(hooks, name))) {
+        return imports.specifier("hooks", name, to);
+      }
+      return findImportedFile(join(draft, name))
+        ? relativeSpecifier(to, join(draft, name))
+        : specifier;
+    });
+  };
+  return {
+    shadcnForms,
+    forProject,
+    withSiblings(source, folder) {
+      const to = resolve(appDir, folder);
+      return rewrite(forProject(source, folder), to, (target, specifier) =>
+        dirname(target) === to ? `./${nameOf(target)}` : specifier,
+      );
+    },
+    upstreamForms: (source) =>
+      shadcnForms(source, config.paths.draft).flatMap((text) =>
+        directiveForms(text, components),
+      ),
+  };
 }
 
 /** Returns undefined when no alias in components.json covers the drafts. */
-function readFolderAliases(
+function readDraftAlias(
   { aliases, resolved }: ComponentsConfig,
   { paths }: DesignKitConfig,
-): FolderAliases | undefined {
+): string | undefined {
   const draft = normalizePath(paths.draft);
   // An alias such as `~/ui` for src/ui also gives the alias of src.
   for (const key of ["components", "ui", "hooks", "utils"] as const) {
@@ -320,11 +489,7 @@ function readFolderAliases(
     let folder = resolved[key];
     while (alias && folder) {
       if (draft.startsWith(`${folder}/`)) {
-        return {
-          ui: aliases.ui!,
-          draft: `${alias}${draft.slice(folder.length)}`,
-          sibling: ".",
-        };
+        return `${alias}${draft.slice(folder.length)}`;
       }
       if (posix.basename(alias) !== posix.basename(folder)) break;
       alias = parentFolder(alias);
@@ -339,80 +504,137 @@ function parentFolder(path: string): string {
   return parent === "." ? "" : parent;
 }
 
-/** Finds each import of a component in either folder. */
-function componentImports(aliases: FolderAliases): RegExp {
-  const folders = Object.values(aliases)
-    .sort((a, b) => b.length - a.length)
-    .map((alias) => alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp(`(["'])(?:${folders.join("|")})/([\\w-]+)\\1`, "g");
-}
-
-function setImportFolders(
-  source: string,
-  aliases: FolderAliases | undefined,
-  folderOf: (component: string) => keyof FolderAliases,
-): string {
-  if (!aliases) return source;
-  return source.replace(
-    componentImports(aliases),
-    (_, quote: string, component: string) =>
-      `${quote}${aliases[folderOf(component)]}/${component}${quote}`,
-  );
-}
-
-/** Limits the number of combinations to 3 to the power of 5, which is 243. */
-const MAX_VARIANT_IMPORTS = 5;
-
-/** The source with every combination of folders for the imported components. */
-function importVariants(
-  source: string,
-  aliases: FolderAliases | undefined,
-): string[] {
-  if (!aliases) return [source];
-  const names = new Set(
-    [...source.matchAll(componentImports(aliases))].map(
-      ([, , component]) => component!,
-    ),
-  );
-  if (names.size > MAX_VARIANT_IMPORTS) return [source];
-  let choices: Record<string, keyof FolderAliases>[] = [{}];
-  for (const name of names) {
-    choices = choices.flatMap((choice) =>
-      (["ui", "draft", "sibling"] as const).map((folder) => ({
-        ...choice,
-        [name]: folder,
-      })),
-    );
-  }
-  return choices.map((choice) =>
-    setImportFolders(source, aliases, (component) => choice[component]!),
-  );
-}
-
 /**
- * Reads a component from a dry run of the pinned shadcn. shadcn prints the
- * file inside a box, so this removes the two border characters of each line.
+ * Runs the shadcn command of `add` in a temporary copy of the project's config
+ * and returns the file that shadcn wrote. The copy has no components, so the
+ * same upstream source always gives the same bytes.
  */
 async function fetchWithShadcn(
   name: string,
   appDir: string,
+  config: DesignKitConfig,
   run: RunCommandFn,
 ): Promise<string> {
-  const { command, args } = downloadCommand(
-    appDir,
-    detectPackageManager(appDir),
-    `shadcn@${SHADCN_VERSION}`,
-    ["add", name, "--yes", "--dry-run", "--view", `${name}.tsx`],
+  const tempDir = realpathSync(
+    mkdtempSync(join(tmpdir(), "design-kit-update-")),
   );
-  const output = await run(command, args, { cwd: appDir });
-  const lines = output.stdout.split(/\r?\n/);
-  const start = lines.findIndex((line) => line.startsWith("│ ┌"));
-  const end = lines.findIndex((line) => line.startsWith("│ └"));
-  if (output.exitCode !== 0 || start === -1 || end <= start) {
-    throw new Error(combinedOutput(output));
+  try {
+    const stagedApp = stageProject(appDir, config, tempDir);
+    const { draft } = config.paths;
+    const { command, args } = downloadCommand(
+      appDir,
+      detectPackageManager(appDir),
+      `shadcn@${SHADCN_VERSION}`,
+      [
+        "add",
+        name,
+        "--path",
+        draft,
+        "--yes",
+        "--overwrite",
+        "--cwd",
+        stagedApp,
+      ],
+    );
+    // `yarn dlx` needs the Yarn version of the project, so this starts in the
+    // app. shadcn itself works only in the folder after --cwd.
+    const output = await run(command, args, { cwd: appDir });
+    const file = join(stagedApp, draft, `${name}.tsx`);
+    // shadcn can exit 0 without writing anything.
+    if (output.exitCode !== 0 || !existsSync(file)) {
+      throw new Error(
+        combinedOutput(output) || `It did not write ${name}.tsx.`,
+      );
+    }
+    return readFileSync(file, "utf8");
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true, maxRetries: 3 });
   }
-  return lines
-    .slice(start + 1, end)
-    .map((line) => line.slice("│ │ ".length))
-    .join("\n");
+}
+
+/** Files in the app folder that shadcn reads to detect the project. */
+const STAGED_FILE =
+  /^(components\.json|[jt]sconfig.*\.json|(vite|next|astro|app|tailwind|react-router)\.config\.[cm]?[jt]s)$/;
+
+/** Copies what shadcn reads to a folder in `tempDir`, and returns its path. */
+function stageProject(
+  appDir: string,
+  config: DesignKitConfig,
+  tempDir: string,
+): string {
+  // The theme may be outside the app, such as ../../packages/theme.css. The
+  // copy keeps the full path of the app, so "../" stays inside the temporary
+  // folder.
+  const stagedApp = join(tempDir, relative(parse(appDir).root, appDir));
+  const { draft, theme } = config.paths;
+  mkdirSync(join(stagedApp, draft), { recursive: true });
+  if (existsSync(join(appDir, "src"))) {
+    mkdirSync(join(stagedApp, "src"), { recursive: true });
+  }
+  for (const file of [
+    ...readdirSync(appDir).filter((entry) => STAGED_FILE.test(entry)),
+    theme,
+  ]) {
+    if (!existsSync(join(appDir, file))) continue;
+    mkdirSync(dirname(join(stagedApp, file)), { recursive: true });
+    copyFileSync(join(appDir, file), join(stagedApp, file));
+  }
+  flattenTsconfig(appDir, stagedApp);
+
+  // shadcn installs the packages that package.json does not name. With these
+  // settings, npm resolves them and installs nothing. npm ignores peer
+  // dependencies here, so it does not resolve the packages of the app.
+  const manifest = readManifest(appDir);
+  const { tailwindcss, ...packages } = {
+    ...manifest.dependencies,
+    ...manifest.devDependencies,
+  };
+  const staged = {
+    private: true,
+    type: "module",
+    packageManager: "npm@11.0.0",
+    imports: manifest.imports,
+    // shadcn reads the Tailwind version here.
+    devDependencies: semver.validRange(tailwindcss) ? { tailwindcss } : {},
+    peerDependencies: Object.fromEntries(
+      Object.keys(packages).map((name) => [name, "*"]),
+    ),
+  };
+  writeFileSync(join(stagedApp, "package.json"), JSON.stringify(staged));
+  writeFileSync(
+    join(stagedApp, ".npmrc"),
+    "package-lock-only=true\nlegacy-peer-deps=true\nignore-scripts=true\n",
+  );
+  return stagedApp;
+}
+
+/** The copy lacks the files that tsconfig.json extends, so it gets the paths. */
+function flattenTsconfig(appDir: string, stagedApp: string): void {
+  const file = join(appDir, "tsconfig.json");
+  if (!existsSync(file)) return;
+  const { ts } = createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
+  const { config } = ts.readConfigFile(file, ts.sys.readFile) as {
+    config?: { extends?: unknown };
+  };
+  if (!config?.extends) return;
+  const { options } = ts.parseJsonConfigFileContent(
+    config,
+    { ...ts.sys, readDirectory: () => [] },
+    appDir,
+    undefined,
+    file,
+  );
+  if (!options.paths) return;
+  const base =
+    options.baseUrl ?? (options.pathsBasePath as string | undefined) ?? appDir;
+  const baseUrl = relative(appDir, base).replaceAll("\\", "/");
+  writeFileSync(
+    join(stagedApp, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        ...(baseUrl || options.baseUrl ? { baseUrl: baseUrl || "." } : {}),
+        paths: options.paths,
+      },
+    }),
+  );
 }

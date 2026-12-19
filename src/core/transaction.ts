@@ -1,6 +1,7 @@
 import type { ChildProcess, StdioOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import spawn from "cross-spawn";
 
 /** Returns the lowercase hex SHA-256 hash of `content`. */
@@ -49,12 +51,28 @@ export type RunCommand = (
   options?: CommandOptions,
 ) => CommandOutput | Promise<CommandOutput>;
 
+const IS_WINDOWS = process.platform === "win32";
+
+interface RunningChild {
+  child: ChildProcess;
+  /** True when the child leads a process group that holds its descendants. */
+  ownsGroup: boolean;
+  /** Set on a signal. Resolves after the files are back. */
+  interrupted?: Promise<void>;
+}
+
 /** Children that a transaction stops before it restores files on a signal. */
-const runningChildren = new Set<ChildProcess>();
+const runningChildren = new Set<RunningChild>();
+const activeTransactions = new Set<FileTransaction>();
 
 /**
  * Runs a command without a shell and resolves when it ends. It never rejects.
  * `cross-spawn` finds the `.cmd` files that npm, pnpm, and yarn use on Windows.
+ *
+ * During a transaction the command gets its own process group on POSIX, so that
+ * a signal can stop its descendants too. Ctrl+C in a terminal does not reach
+ * that group, so a command without a transaction stays in the group of this
+ * process.
  */
 export function runCommand(
   command: string,
@@ -62,10 +80,12 @@ export function runCommand(
   options: CommandOptions = {},
 ): Promise<CommandOutput> {
   const { cwd, env, input } = options;
+  const ownsGroup = !IS_WINDOWS && activeTransactions.size > 0;
   return new Promise((done) => {
     const child = spawn(command, [...args], {
       cwd,
       env: { ...process.env, ...env },
+      detached: ownsGroup,
       stdio: options.stdio ?? [
         input === undefined ? "ignore" : "pipe",
         "pipe",
@@ -75,8 +95,14 @@ export function runCommand(
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let error: Error | undefined;
-    const finish = (status: number | null, signal: NodeJS.Signals | null) => {
-      runningChildren.delete(child);
+    const running: RunningChild = { child, ownsGroup };
+    const finish = async (
+      status: number | null,
+      signal: NodeJS.Signals | null,
+    ) => {
+      runningChildren.delete(running);
+      // The caller may restore files next, so descendants must be gone by then.
+      await running.interrupted;
       done({
         status: error ? null : status,
         signal,
@@ -86,21 +112,77 @@ export function runCommand(
       });
     };
 
-    runningChildren.add(child);
+    runningChildren.add(running);
     child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
     child.on("error", (cause) => {
       error = cause;
       // A command that never started may not emit "close".
-      if (child.pid === undefined) finish(null, null);
+      if (child.pid === undefined) void finish(null, null);
     });
-    child.on("close", finish);
+    child.on("close", (status, signal) => void finish(status, signal));
     if (input !== undefined) {
       // A command that exits without reading stdin closes the pipe early.
       child.stdin?.on("error", () => {});
       child.stdin?.end(input);
     }
   });
+}
+
+/**
+ * Ends the children and their descendants, and resolves when none is left. It
+ * force-kills those that ignore SIGTERM for `graceMs`.
+ */
+async function stopChildren(
+  children: readonly RunningChild[],
+  graceMs: number,
+): Promise<void> {
+  for (const [signal, timeout] of [
+    ["SIGTERM", graceMs],
+    ["SIGKILL", FORCED_EXIT_TIMEOUT_MS],
+  ] as const) {
+    const remaining = children.filter(isRunning);
+    if (remaining.length === 0) return;
+    for (const running of remaining) sendSignal(running, signal);
+    const deadline = Date.now() + timeout;
+    while (remaining.some(isRunning) && Date.now() < deadline) {
+      await sleep(EXIT_POLL_MS);
+    }
+  }
+}
+
+function sendSignal(
+  { child, ownsGroup }: RunningChild,
+  signal: NodeJS.Signals,
+): void {
+  if (child.pid === undefined) return;
+  if (IS_WINDOWS) {
+    // A Windows process does not end its children, but taskkill /T does.
+    const { status } = spawn.sync(
+      "taskkill",
+      ["/T", "/F", "/PID", String(child.pid)],
+      { stdio: "ignore", windowsHide: true, timeout: FORCED_EXIT_TIMEOUT_MS },
+    );
+    if (status !== 0) child.kill(signal);
+  } else if (ownsGroup) {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      // The group ended since the last check, or isRunning() reports it again.
+    }
+  } else child.kill(signal);
+}
+
+function isRunning({ child, ownsGroup }: RunningChild): boolean {
+  if (child.pid === undefined) return false;
+  if (!ownsGroup) return child.exitCode === null && child.signalCode === null;
+  try {
+    // Signal 0 only checks that the group still has a process.
+    process.kill(-child.pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
 }
 
 export interface FileTransactionOptions {
@@ -111,6 +193,11 @@ export interface FileTransactionOptions {
   beforeChange?: (path: string) => void;
   /** Ends the process after a signal. Default: sends the signal again. */
   raise?: (signal: NodeJS.Signals) => void;
+  /**
+   * How long child processes get to end after a signal before they are killed.
+   * Default: 5000.
+   */
+  childExitTimeoutMs?: number;
 }
 
 export interface TransactionChanges {
@@ -124,9 +211,18 @@ interface SavedFile {
   mode: number;
 }
 
-const SIGNALS = ["SIGINT", "SIGTERM"] as const;
-/** How long a signal waits for child processes to stop writing files. */
+/**
+ * SIGHUP is here because a closed terminal does not reach children that have
+ * their own process group.
+ */
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const CHILD_EXIT_TIMEOUT_MS = 5000;
+/** How long to wait for the operating system to end a killed process. */
+const FORCED_EXIT_TIMEOUT_MS = 2000;
+const EXIT_POLL_MS = 20;
+/** Read, write, and enter permission for the owner of a folder. */
+const OWNER_ACCESS = 0o700;
+const OWNER_READ_WRITE = 0o600;
 const SKIPPED_FOLDERS = new Set(["node_modules", ".git"]);
 
 /**
@@ -134,7 +230,8 @@ const SKIPPED_FOLDERS = new Set(["node_modules", ".git"]);
  *
  * Call `snapshot` for every file or folder that other code may change, such as
  * the files that `shadcn` writes. `write`, `remove`, and `move` take their own
- * snapshots. SIGINT and SIGTERM restore the files and then end the process.
+ * snapshots. SIGINT, SIGTERM, and SIGHUP stop the commands that `runCommand`
+ * started, restore the files, and then end the process.
  * Every transaction must end with `commit` or `rollback`, because both remove
  * the signal handlers.
  */
@@ -144,8 +241,8 @@ export class FileTransaction {
   readonly #files = new Map<string, SavedFile | null>();
   /** Folders whose whole content is in the snapshot. */
   readonly #folders = new Set<string>();
-  /** Every folder that existed inside `#folders`. */
-  readonly #existingFolders = new Set<string>();
+  /** Mode of every folder that existed inside `#folders`. */
+  readonly #existingFolders = new Map<string, number>();
   /** Folders above a missing path that did not exist either. */
   readonly #missingParents = new Set<string>();
   #state: "active" | "interrupted" | "committed" | "rolled-back" = "active";
@@ -153,6 +250,7 @@ export class FileTransaction {
 
   constructor(options: FileTransactionOptions = {}) {
     this.#options = options;
+    activeTransactions.add(this);
     for (const signal of SIGNALS) process.on(signal, this.#onSignal);
   }
 
@@ -247,8 +345,11 @@ export class FileTransaction {
    */
   rollback(): void {
     if (this.#state === "committed" || this.#state === "rolled-back") return;
-    this.#state = "rolled-back";
-    this.#detach();
+    // After a signal, #finishSignal() still has to run, and it detaches.
+    if (this.#state === "active" || this.#raised) {
+      this.#state = "rolled-back";
+      this.#detach();
+    }
     this.#restoreAll();
   }
 
@@ -256,39 +357,35 @@ export class FileTransaction {
     if (this.#state !== "active") return;
     this.#state = "interrupted";
 
-    const finish = () => {
-      if (this.#raised) return;
-      this.#raised = true;
-      clearTimeout(timer);
-      this.#detach();
-      try {
-        // A child may have written more files before it stopped.
-        this.#restoreAll();
-      } finally {
-        (this.#options.raise ?? raiseSignal)(signal);
-      }
-    };
-    const timer = setTimeout(finish, CHILD_EXIT_TIMEOUT_MS);
-
     const children = [...runningChildren];
-    if (children.length === 0) return finish();
+    if (children.length === 0) return this.#finishSignal(signal);
     try {
       this.#restoreAll();
     } catch {
-      // finish() tries again and reports the error.
+      // #finishSignal() tries again and reports the error.
     }
-    let remaining = children.length;
-    for (const child of children) {
-      // "close" waits until no descendant holds the output pipes.
-      child.once("close", () => {
-        remaining -= 1;
-        if (remaining === 0) finish();
-      });
-      child.kill(signal);
-    }
+    const interrupted = stopChildren(
+      children,
+      this.#options.childExitTimeoutMs ?? CHILD_EXIT_TIMEOUT_MS,
+    ).then(() => this.#finishSignal(signal));
+    for (const running of children) running.interrupted = interrupted;
   };
 
+  #finishSignal(signal: NodeJS.Signals): void {
+    this.#raised = true;
+    this.#detach();
+    try {
+      // A child may have written more files before it stopped.
+      this.#restoreAll();
+    } catch (error) {
+      // The process ends next, so nothing else can report this.
+      console.error(error instanceof Error ? error.message : error);
+    }
+    (this.#options.raise ?? raiseSignal)(signal);
+  }
+
   #detach(): void {
+    activeTransactions.delete(this);
     for (const signal of SIGNALS) {
       process.removeListener(signal, this.#onSignal);
     }
@@ -338,17 +435,27 @@ export class FileTransaction {
     for (const file of tree.files) {
       if (!this.#files.has(file)) this.#files.set(file, readSaved(file));
     }
-    for (const folder of tree.folders) this.#existingFolders.add(folder);
+    for (const folder of tree.folders) {
+      this.#existingFolders.set(folder, statSync(folder).mode);
+    }
     this.#folders.add(path);
   }
 
   #restoreFile(path: string, saved: SavedFile | null): void {
     if (saved === null) {
-      rmSync(path, { recursive: true, force: true });
+      removeTree(path);
       return;
     }
-    if (isFile(path) && readFileSync(path).equals(saved.bytes)) return;
-    if (existsSync(path) && !isFile(path)) rmSync(path, { recursive: true });
+    if (isFile(path)) {
+      const sameMode = statSync(path).mode === saved.mode;
+      if (!sameMode) chmodSync(path, saved.mode | OWNER_READ_WRITE);
+      if (!readFileSync(path).equals(saved.bytes)) {
+        writeFileSync(path, saved.bytes);
+      }
+      if (!sameMode) chmodSync(path, saved.mode);
+      return;
+    }
+    if (existsSync(path)) removeTree(path);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, saved.bytes, { mode: saved.mode });
   }
@@ -363,9 +470,25 @@ export class FileTransaction {
       }
     };
 
+    // A failed install may leave folders that their owner cannot open.
+    const unlock = (folder: string) => {
+      const mode = statSync(folder).mode;
+      const original = this.#existingFolders.get(folder) ?? mode;
+      const next = original | OWNER_ACCESS;
+      if (mode !== original || (mode & OWNER_ACCESS) !== OWNER_ACCESS) {
+        attempt(() => chmodSync(folder, next));
+      }
+    };
+
+    // A short path is above the longer ones, so it has to open first.
+    for (const folder of [...this.#missingParents].sort()) {
+      attempt(() => {
+        if (isFolder(folder)) unlock(folder);
+      });
+    }
     for (const folder of this.#folders) {
       attempt(() => {
-        const tree = listTree(folder);
+        const tree = listTree(folder, unlock);
         for (const file of tree.files) {
           if (!this.#files.has(file)) attempt(() => rmSync(file));
         }
@@ -380,8 +503,13 @@ export class FileTransaction {
     for (const [path, saved] of this.#files) {
       attempt(() => this.#restoreFile(path, saved));
     }
-    for (const folder of this.#existingFolders) {
+    for (const folder of this.#existingFolders.keys()) {
       attempt(() => mkdirSync(folder, { recursive: true }));
+    }
+    for (const [folder, mode] of [...this.#existingFolders].reverse()) {
+      attempt(() => {
+        if (statSync(folder).mode !== mode) chmodSync(folder, mode);
+      });
     }
     for (const folder of [...this.#missingParents].sort().reverse()) {
       attempt(() => removeIfEmpty(folder));
@@ -429,12 +557,40 @@ function isFile(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
-/** Lists parents before children. It does not enter linked folders. */
-function listTree(root: string): { files: string[]; folders: string[] } {
+/** False for a link to a folder. */
+function isFolder(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+}
+
+/** Deletes a file or folder, including folders that their owner cannot open. */
+function removeTree(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch {
+    const unlock = (folder: string) => {
+      chmodSync(folder, OWNER_ACCESS);
+      for (const name of readdirSync(folder)) {
+        if (isFolder(join(folder, name))) unlock(join(folder, name));
+      }
+    };
+    if (isFolder(path)) unlock(path);
+    rmSync(path, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Lists parents before children. It does not enter linked folders. `onFolder`
+ * runs before each folder is read.
+ */
+function listTree(
+  root: string,
+  onFolder?: (folder: string) => void,
+): { files: string[]; folders: string[] } {
   const files: string[] = [];
   const folders: string[] = [];
   const visit = (folder: string) => {
     folders.push(folder);
+    onFolder?.(folder);
     for (const name of readdirSync(folder)) {
       if (SKIPPED_FOLDERS.has(name)) continue;
       const path = join(folder, name);
