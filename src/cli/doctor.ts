@@ -476,48 +476,61 @@ async function checkCnTheme(
   const broken = aliases.filter(({ alias }) => alias.module === null);
   for (const { file, alias } of broken) {
     report(
-      alias.path === null
-        ? `Design-Kit cannot read the path ${alias.replacement} of the /^cn$/ alias.`
-        : `The /^cn$/ alias points at ${alias.path}, ${isAbsolute(alias.path) ? "which does not exist" : "but Vite needs an absolute path"}.`,
+      alias.shadowed
+        ? `An earlier alias (${alias.replacement}) shadows /^cn$/ in ${file}. Put { find: /^cn$/, replacement: resolve(import.meta.dirname, "${CN_MODULE}") } first.`
+        : alias.path === null
+          ? `Design-Kit cannot read the path ${alias.replacement} of the /^cn$/ alias.`
+          : `The /^cn$/ alias points at ${alias.path}, ${isAbsolute(alias.path) ? "which does not exist" : "but Vite needs an absolute path"}.`,
       file,
       `Set the replacement to resolve(import.meta.dirname, "${CN_MODULE}").`,
     );
   }
   if (broken.length > 0) return;
 
-  // Vite comes first in the list, and this is the module that the app gets.
-  const module = aliases[0]!.alias.module!;
-  const file = toAppPath(appDir, module);
+  // Evaluate every distinct alias target across Vite and Vitest configs.
   const buildTables = `${detectPackageManager(appDir)} run cn:build`;
-  const imports = scanCnImports(appDir, module);
-  if (imports.missingTables !== null) {
-    report(
-      `The module imports the cn tables from ${imports.missingTables}, and that file does not exist. The cn:build script writes it.`,
-      file,
-      buildTables,
-    );
-    return;
-  }
   const classes = text.map((name) => `text-${name} text-white`);
-  const evaluated = await evaluateCn(appDir, module, imports.aliases, classes);
-  if ("error" in evaluated) {
-    report(
-      `The local cn module does not run. ${evaluated.error}`,
-      file,
-      "Fix the error in the module, then run doctor again.",
+  const seenModules = new Set<string>();
+  for (const { alias } of aliases) {
+    const module = alias.module!;
+    if (seenModules.has(module)) continue;
+    seenModules.add(module);
+
+    const file = toAppPath(appDir, module);
+    const imports = scanCnImports(appDir, module);
+    if (imports.missingTables !== null) {
+      report(
+        `The module imports the cn tables from ${imports.missingTables}, and that file does not exist. The cn:build script writes it.`,
+        file,
+        buildTables,
+      );
+      continue;
+    }
+    const evaluated = await evaluateCn(
+      appDir,
+      module,
+      imports.aliases,
+      classes,
     );
-    return;
-  }
-  const dropped = text.filter((name, index) => {
-    const kept = new Set(evaluated.outputs[index]!.split(/\s+/));
-    return !kept.has(`text-${name}`) || !kept.has("text-white");
-  });
-  if (dropped.length > 0) {
-    report(
-      `cn("text-${dropped[0]} text-white") drops a class. Run the cn:build script. Affected names: ${dropped.map((name) => `--text-${name}`).join(", ")}.`,
-      file,
-      buildTables,
-    );
+    if ("error" in evaluated) {
+      report(
+        `The local cn module does not run. ${evaluated.error}`,
+        file,
+        "Fix the error in the module, then run doctor again.",
+      );
+      continue;
+    }
+    const dropped = text.filter((name, index) => {
+      const kept = new Set(evaluated.outputs[index]!.split(/\s+/));
+      return !kept.has(`text-${name}`) || !kept.has("text-white");
+    });
+    if (dropped.length > 0) {
+      report(
+        `cn("text-${dropped[0]} text-white") drops a class. Run the cn:build script. Affected names: ${dropped.map((name) => `--text-${name}`).join(", ")}.`,
+        file,
+        buildTables,
+      );
+    }
   }
 }
 
@@ -698,6 +711,8 @@ export interface CnAlias {
   path: string | null;
   /** Absolute path of the module. Null when no such file exists. */
   module: string | null;
+  /** True when an earlier alias entry matches "cn" and shadows /^cn$/. */
+  shadowed?: boolean;
 }
 
 /**
@@ -754,11 +769,20 @@ export function readCnAlias(file: string, text: string): CnAlias | null {
     }
     return undefined;
   };
-  const findEntry = (list: Node, seen = new Set<Node>()): Node | undefined => {
-    const array = valueOf(list);
-    if (!ts.isArrayLiteralExpression(array) || seen.has(array)) return;
-    seen.add(array);
-    for (const element of array.elements) {
+  const findEntry = (
+    list: Node,
+    seen = new Set<Node>(),
+  ): { entry: Node; shadowed: boolean } | undefined => {
+    const resolved = valueOf(list);
+    if (seen.has(resolved)) return undefined;
+    seen.add(resolved);
+
+    if (ts.isObjectLiteralExpression(resolved)) {
+      return undefined;
+    }
+
+    if (!ts.isArrayLiteralExpression(resolved)) return undefined;
+    for (const element of resolved.elements) {
       if (ts.isSpreadElement(element)) {
         const nested = findEntry(element.expression, seen);
         if (nested) return nested;
@@ -767,27 +791,84 @@ export function readCnAlias(file: string, text: string): CnAlias | null {
       const entry = valueOf(element);
       const find = readProperty(entry, "find");
       const pattern = find && valueOf(find);
-      if (
-        pattern &&
-        ts.isRegularExpressionLiteral(pattern) &&
-        pattern.text === "/^cn$/"
-      ) {
-        return entry;
+      if (!pattern) continue;
+      if (ts.isRegularExpressionLiteral(pattern)) {
+        if (pattern.text === "/^cn$/") {
+          return { entry, shadowed: false };
+        }
+        try {
+          const match = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern.text);
+          if (match && new RegExp(match[1]!, match[2]).test("cn")) {
+            return { entry, shadowed: true };
+          }
+        } catch {
+          // Ignore malformed regex literals.
+        }
+      } else if (ts.isStringLiteralLike(pattern) && pattern.text === "cn") {
+        return { entry, shadowed: true };
       }
     }
     return undefined;
   };
 
-  const search = (node: Node): Node | undefined => {
-    const resolveOption = readProperty(node, "resolve");
+  const exported = findDefaultExportExpr(ts, source);
+  if (!exported) return null;
+
+  const extractConfigs = (node: Node, seen = new Set<Node>()): Node[] => {
+    const current = valueOf(node);
+    if (seen.has(current)) return [];
+    seen.add(current);
+    if (ts.isObjectLiteralExpression(current)) return [current];
+    if (ts.isCallExpression(current)) {
+      const callee = current.expression;
+      const name = ts.isIdentifier(callee)
+        ? callee.text
+        : ts.isPropertyAccessExpression(callee)
+          ? callee.name.text
+          : "";
+      if (name === "defineConfig" && current.arguments[0]) {
+        return extractConfigs(current.arguments[0], seen);
+      }
+      if (name === "mergeConfig") {
+        return current.arguments.flatMap((arg) => extractConfigs(arg, seen));
+      }
+    }
+    if (ts.isArrowFunction(current) || ts.isFunctionExpression(current)) {
+      if (!ts.isBlock(current.body)) {
+        return extractConfigs(current.body, seen);
+      }
+      const returned: Node[] = [];
+      for (const stmt of current.body.statements) {
+        if (ts.isReturnStatement(stmt) && stmt.expression) {
+          returned.push(...extractConfigs(stmt.expression, seen));
+        }
+      }
+      return returned;
+    }
+    return [];
+  };
+
+  const configs = extractConfigs(exported);
+  let found: { entry: Node; shadowed: boolean } | undefined;
+  for (const configNode of configs) {
+    const resolveOption = readProperty(configNode, "resolve");
     const alias =
       resolveOption && readProperty(valueOf(resolveOption), "alias");
-    return (alias && findEntry(alias)) ?? ts.forEachChild(node, search);
-  };
-  const entry = search(source);
-  if (!entry) return null;
+    const result = alias && findEntry(alias);
+    if (result) found = result;
+  }
+  if (!found) return null;
 
-  const replacement = readProperty(entry, "replacement");
+  if (found.shadowed) {
+    return {
+      replacement: found.entry.getText(source),
+      path: null,
+      module: null,
+      shadowed: true,
+    };
+  }
+
+  const replacement = readProperty(found.entry, "replacement");
   const path = replacement
     ? evaluatePath(ts, file, valueOf, replacement)
     : null;
@@ -803,7 +884,28 @@ export function readCnAlias(file: string, text: string): CnAlias | null {
       candidates
         .map(resolveSourceFile)
         .find((candidate) => candidate !== null) ?? null,
+    shadowed: false,
   };
+}
+
+function findDefaultExportExpr(
+  ts: Ts,
+  source: TsMorph.ts.SourceFile,
+): TsMorph.ts.Expression | null {
+  for (const statement of source.statements) {
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      return statement.expression;
+    }
+    if (
+      ts.isExpressionStatement(statement) &&
+      ts.isBinaryExpression(statement.expression) &&
+      statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      statement.expression.left.getText(source) === "module.exports"
+    ) {
+      return statement.expression.right;
+    }
+  }
+  return null;
 }
 
 /**

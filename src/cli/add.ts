@@ -133,8 +133,37 @@ const PROVIDED_PACKAGES = new Set(["cn", "next", "react", "react-dom", "vite"]);
  * these, because a registry item can name any package.
  */
 const RUNTIME_PACKAGES = new Set([
+  "@base-ui/react",
   "@hookform/resolvers",
   "@phosphor-icons/react",
+  "@radix-ui/react-accordion",
+  "@radix-ui/react-alert-dialog",
+  "@radix-ui/react-aspect-ratio",
+  "@radix-ui/react-avatar",
+  "@radix-ui/react-checkbox",
+  "@radix-ui/react-collapsible",
+  "@radix-ui/react-context-menu",
+  "@radix-ui/react-dialog",
+  "@radix-ui/react-dropdown-menu",
+  "@radix-ui/react-hover-card",
+  "@radix-ui/react-icons",
+  "@radix-ui/react-label",
+  "@radix-ui/react-menubar",
+  "@radix-ui/react-navigation-menu",
+  "@radix-ui/react-popover",
+  "@radix-ui/react-progress",
+  "@radix-ui/react-radio-group",
+  "@radix-ui/react-scroll-area",
+  "@radix-ui/react-select",
+  "@radix-ui/react-separator",
+  "@radix-ui/react-slider",
+  "@radix-ui/react-slot",
+  "@radix-ui/react-switch",
+  "@radix-ui/react-tabs",
+  "@radix-ui/react-toast",
+  "@radix-ui/react-toggle",
+  "@radix-ui/react-toggle-group",
+  "@radix-ui/react-tooltip",
   "@tabler/icons-react",
   "@tanstack/react-table",
   "class-variance-authority",
@@ -156,7 +185,6 @@ const RUNTIME_PACKAGES = new Set([
   "vaul",
   "zod",
 ]);
-const RUNTIME_SCOPES = ["@base-ui/", "@radix-ui/"];
 const MAX_OUTPUT_LINES = 60;
 
 /** Stops a command. The caller rolls back and reports the diagnostic. */
@@ -206,6 +234,17 @@ export async function runAdd(
       ),
       file: "design-kit.json",
       fix: "Write the same path in both files.",
+    });
+  }
+  const unsafeAlias = findUnsafeAlias(paths.appDir, project.components);
+  if (unsafeAlias) {
+    return refuse(result, 2, {
+      ...errorDiagnostic(
+        "config.invalid",
+        `aliases.${unsafeAlias.key} in components.json resolves to "${unsafeAlias.folder}", which contains the app directory. Point every alias at a subfolder inside the app so Design-Kit can restore files on failure.`,
+      ),
+      file: "components.json",
+      fix: `Move aliases.${unsafeAlias.key} to a subfolder under the app directory.`,
     });
   }
   const install: RequestedComponent[] = [];
@@ -432,7 +471,13 @@ class AddRun {
       }
     }
     if (!this.#options.stories) {
-      for (const file of written.filter((path) => STORY_FILE.test(path))) {
+      const incomingStories = new Set([
+        ...written.filter((path) => STORY_FILE.test(path)),
+        ...[ui, hooks, ...this.#aliasFolders()]
+          .flatMap(listFiles)
+          .filter((path) => STORY_FILE.test(path) && !existing.has(path)),
+      ]);
+      for (const file of incomingStories) {
         this.#transaction.remove(file);
       }
       written = written.filter((file) => !STORY_FILE.test(file));
@@ -897,10 +942,32 @@ function barePackageName(specifier: string): string | null {
 }
 
 function isRuntimePackage(name: string): boolean {
-  return (
-    RUNTIME_PACKAGES.has(name) ||
-    RUNTIME_SCOPES.some((scope) => name.startsWith(scope))
-  );
+  return RUNTIME_PACKAGES.has(name);
+}
+
+function findUnsafeAlias(
+  appDir: string,
+  components: ComponentsConfig,
+): { key: string; folder: string } | null {
+  const entries: [string, string | null][] = [
+    ["ui", components.resolved.ui],
+    ["components", components.resolved.components],
+    ["hooks", components.resolved.hooks],
+    [
+      "lib",
+      components.aliases.lib
+        ? resolveTsconfigAlias(appDir, components.aliases.lib)
+        : null,
+    ],
+  ];
+  for (const [key, path] of entries) {
+    if (path === null) continue;
+    const folder = resolve(appDir, path);
+    if (`${appDir}${sep}`.startsWith(`${folder}${sep}`)) {
+      return { key, folder };
+    }
+  }
+  return null;
 }
 
 /**

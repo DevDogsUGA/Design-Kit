@@ -768,4 +768,42 @@ describe("checks", () => {
     expect(log).not.toHaveBeenCalled();
     expect(stderr).toHaveBeenCalledTimes(2);
   });
+
+  it("rejects an unused @storybook/addon-vitest string when addons is empty", async () => {
+    draft("button");
+    write(
+      ".storybook/main.ts",
+      'const unused = "@storybook/addon-vitest";\nexport default { addons: [] };\nexport { unused };\n',
+    );
+    const result = await promote("button");
+    expect(result.exitCode).toBe(1);
+    expect(ids(result)).toEqual(["promote.tests-unavailable"]);
+  });
+
+  it("ignores imports inside multiline MDX comments and handles blockquote fences", async () => {
+    draft("button");
+    draft("commented");
+    draft("live");
+    write(
+      `${DRAFT}/button.docs.mdx`,
+      [
+        "{/*",
+        'import { Commented } from "./commented";',
+        "*/}",
+        "",
+        "> ```tsx",
+        '> import { Ignored } from "./commented";',
+        "",
+        'import { Live } from "./live";',
+        "",
+        "<Live />",
+        "",
+      ].join("\n"),
+    );
+    const result = await promote("button", { withDeps: true });
+    expect(result.ok).toBe(true);
+    const movedTargets = result.moved.map(({ to }) => to);
+    expect(movedTargets).toContain(`${UI}/live.tsx`);
+    expect(movedTargets).not.toContain(`${UI}/commented.tsx`);
+  });
 });

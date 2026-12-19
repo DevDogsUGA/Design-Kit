@@ -1,5 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { basename, dirname, join, sep } from "node:path";
+import type * as TsMorph from "ts-morph";
 import type {
   CommandResult,
   Diagnostic,
@@ -361,43 +363,176 @@ function draftFile(paths: ResolvedProjectPaths, name: string): string {
   return join(paths.draft, `${name}.tsx`);
 }
 
+let tsMorphCache: typeof TsMorph | undefined;
+
+function loadTsMorph(): typeof TsMorph {
+  return (tsMorphCache ??= createRequire(import.meta.url)(
+    "ts-morph",
+  ) as typeof TsMorph);
+}
+
 /**
- * Looks for the addon in the Storybook and Vitest config files. A package.json
- * that lists the addon does not register it.
+ * Looks for the addon in the exported Storybook or Vitest config. A
+ * package.json entry or an unused string constant does not register it.
  */
 function hasStoryTests(paths: ResolvedProjectPaths): boolean {
+  const { ts } = loadTsMorph();
+  const checkFile = (
+    filePath: string,
+    kind: "storybook" | "vitest",
+  ): boolean => {
+    const code = readFileSync(filePath, "utf8");
+    const source = ts.createSourceFile(
+      filePath,
+      code,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const bindings = new Map<string, TsNode>();
+    for (const statement of source.statements) {
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          if (ts.isIdentifier(declaration.name) && declaration.initializer) {
+            bindings.set(declaration.name.text, declaration.initializer);
+          }
+        }
+      }
+    }
+    const importedVitestPlugins = new Set<string>();
+    const importedDesignKitFactories = new Set<string>();
+    for (const statement of source.statements) {
+      if (
+        !ts.isImportDeclaration(statement) ||
+        !ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        continue;
+      }
+      const mod = statement.moduleSpecifier.text;
+      const clause = statement.importClause;
+      if (!clause) continue;
+      if (mod === "@storybook/addon-vitest/vitest-plugin") {
+        if (clause.name) importedVitestPlugins.add(clause.name.text);
+        if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+          for (const spec of clause.namedBindings.elements) {
+            importedVitestPlugins.add(spec.name.text);
+          }
+        }
+      }
+      if (
+        mod === "@devdogsuga/design-kit/storybook" ||
+        mod === "@devdogsuga/design-kit/vitest"
+      ) {
+        if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+          for (const spec of clause.namedBindings.elements) {
+            const orig = spec.propertyName?.text ?? spec.name.text;
+            if (
+              (kind === "storybook" && orig === "createStorybookMain") ||
+              (kind === "vitest" && orig === "createStorybookTestProject")
+            ) {
+              importedDesignKitFactories.add(spec.name.text);
+            }
+          }
+        }
+      }
+    }
+
+    const exported = findDefaultExport(ts, source);
+    if (!exported) return false;
+
+    const unwrap = (node: TsNode, seen = new Set<TsNode>()): TsNode => {
+      let current = node;
+      while (true) {
+        if (seen.has(current)) return current;
+        seen.add(current);
+        if (
+          ts.isParenthesizedExpression(current) ||
+          ts.isAsExpression(current) ||
+          ts.isSatisfiesExpression(current)
+        ) {
+          current = current.expression;
+          continue;
+        }
+        if (ts.isIdentifier(current) && bindings.has(current.text)) {
+          current = bindings.get(current.text)!;
+          continue;
+        }
+        return current;
+      }
+    };
+
+    const visit = (node: TsNode, seen = new Set<TsNode>()): boolean => {
+      const current = unwrap(node, new Set(seen));
+      if (seen.has(current)) return false;
+      seen.add(current);
+      if (ts.isCallExpression(current)) {
+        const callee = current.expression;
+        if (
+          ts.isIdentifier(callee) &&
+          (importedDesignKitFactories.has(callee.text) ||
+            (kind === "storybook" && callee.text === "createStorybookMain") ||
+            (kind === "vitest" &&
+              (callee.text === "createStorybookTestProject" ||
+                importedVitestPlugins.has(callee.text))))
+        ) {
+          return true;
+        }
+      }
+      if (kind === "storybook" && ts.isStringLiteralLike(current)) {
+        return (
+          current.text === "@storybook/addon-vitest" ||
+          current.text.startsWith("@storybook/addon-vitest/")
+        );
+      }
+      let found = false;
+      ts.forEachChild(current, (child) => {
+        if (!found && visit(child, seen)) found = true;
+      });
+      return found;
+    };
+
+    return visit(exported);
+  };
+
   return [
     {
       folder: join(paths.appDir, ".storybook"),
       file: /^main\.[cm]?[jt]sx?$/,
-      registration:
-        /["'`]@storybook\/addon-vitest["'`/]|\bcreateStorybookMain\s*\(/,
+      kind: "storybook" as const,
     },
     {
       folder: paths.appDir,
       file: /^(vitest|vite)\.config\.[cm]?[jt]s$/,
-      registration:
-        /["'`]@storybook\/addon-vitest\/vitest-plugin["'`]|\bcreateStorybookTestProject\s*\(/,
+      kind: "vitest" as const,
     },
   ].some(
-    ({ folder, file, registration }) =>
+    ({ folder, file, kind }) =>
       existsSync(folder) &&
       readdirSync(folder).some(
-        (name) =>
-          file.test(name) &&
-          registration.test(
-            withoutComments(readFileSync(join(folder, name), "utf8")),
-          ),
+        (name) => file.test(name) && checkFile(join(folder, name), kind),
       ),
   );
 }
 
-/** Strings stay whole, because a glob such as "**\/*.mdx" has comment marks. */
-function withoutComments(code: string): string {
-  return code.replace(
-    /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\/.*|\/\*[\s\S]*?\*\//g,
-    (_match, string: string | undefined) => string ?? " ",
-  );
+type TsNode = TsMorph.ts.Node;
+
+function findDefaultExport(
+  ts: typeof TsMorph.ts,
+  source: TsMorph.ts.SourceFile,
+): TsMorph.ts.Expression | null {
+  for (const statement of source.statements) {
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      return statement.expression;
+    }
+    if (
+      ts.isExpressionStatement(statement) &&
+      ts.isBinaryExpression(statement.expression) &&
+      statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      statement.expression.left.getText(source) === "module.exports"
+    ) {
+      return statement.expression.right;
+    }
+  }
+  return null;
 }
 
 // Plan
@@ -535,29 +670,65 @@ function specifiersOf(content: string, file: string): ModuleSpecifier[] {
 }
 
 /** Opens fenced code. The fence may be inside a quote or a list item. */
-const MDX_FENCE = /^(?:\s|>|[-*+]\s|\d+[.)]\s)*(`{3,}(?=[^`]*$)|~{3,})/;
+const MDX_FENCE = /^((?:\s|>|[-*+]\s|\d+[.)]\s)*)(`{3,}(?=[^`]*$)|~{3,})/;
+
+function blockquoteDepth(prefix: string): number {
+  let count = 0;
+  for (const ch of prefix) if (ch === ">") count += 1;
+  return count;
+}
+
+function leadingQuoteDepth(line: string): number {
+  const match = /^[\s>]*/.exec(line)?.[0] ?? "";
+  return blockquoteDepth(match);
+}
 
 /**
  * Finds the import and export blocks of an MDX file. As in MDX, a block starts
  * at the beginning of a line and ends at the first blank line before which it
- * is valid code. Fenced code is an example, so it is left out.
+ * is valid code. Fenced code and MDX `{/* ... *\/}` comments are left out.
  */
 function mdxModuleBlocks(content: string): { text: string; start: number }[] {
   const lines = content.match(/[^\n]*(?:\n|$)/g) ?? [];
   const blocks: { text: string; start: number }[] = [];
-  let fence: string | null = null;
+  let fence: { marker: string; quoteDepth: number } | null = null;
+  let inComment = false;
   let start = 0;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
     const lineStart = start;
     start += line.length;
-    if (fence) {
-      const closing = /^[\s>]*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-      if (closing?.startsWith(fence)) fence = null;
+
+    if (inComment) {
+      if (line.includes("*/}")) inComment = false;
       continue;
     }
-    fence = MDX_FENCE.exec(line)?.[1] ?? null;
-    if (fence || !/^(?:import|export)\b/.test(line)) continue;
+
+    if (fence) {
+      if (fence.quoteDepth > 0 && leadingQuoteDepth(line) < fence.quoteDepth) {
+        fence = null;
+      } else {
+        const closing = /^[\s>]*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+        if (closing?.startsWith(fence.marker)) fence = null;
+        continue;
+      }
+    }
+
+    const fenceMatch = MDX_FENCE.exec(line);
+    if (fenceMatch) {
+      fence = {
+        marker: fenceMatch[2]!,
+        quoteDepth: blockquoteDepth(fenceMatch[1]!),
+      };
+      continue;
+    }
+
+    if (/^\s*\{\s*\/\*/.test(line)) {
+      if (!line.includes("*/}")) inComment = true;
+      continue;
+    }
+
+    if (!/^(?:import|export)\b/.test(line)) continue;
 
     let text = line;
     let first: { text: string; index: number } | undefined;

@@ -450,17 +450,45 @@ describe("components", () => {
     expect(read(file)).toBe(source(2));
   });
 
-  it("accepts the sibling import of two drafts that were promoted together", async () => {
-    // `dialog` does not install `button`, so shadcn names the approved folder,
-    // and `add` changes that to the draft beside it.
+  it("preserves a manual sibling import edit instead of overwriting it", async () => {
     const source = (specifier: string, value: number) =>
       `import { Button } from "${specifier}";\nexport const a = [Button, ${value}];\n`;
     recordDialog(source(approvedButton, 1));
     write(`${paths.ui}/button.tsx`, "");
     write(uiDialog, source("./button", 1));
-    await update({ applyComponents: true }, fetches(source(approvedButton, 2)));
-    expect(read(uiDialog)).toBe(source(approvedButton, 2));
-    expect(stderr).toEqual([]);
+    const result = await update(
+      { applyComponents: true },
+      fetches(source(approvedButton, 2)),
+    );
+    expect(read(uiDialog)).toBe(source("./button", 1));
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "update.component-upstream-changed",
+        file: uiDialog,
+      }),
+    );
+  });
+
+  it("refuses to write a draft or missing dependency into an approved component", async () => {
+    const base = 'export const Dialog = () => "v1";\n';
+    const withDraftDep =
+      'import { Card } from "~/components/ui-draft/card";\nexport const Dialog = () => Card;\n';
+    recordDialog(base);
+    write(uiDialog, base);
+    write(`${paths.draft}/card.tsx`, "export const Card = () => null;\n");
+    const result = await update(
+      { applyComponents: true },
+      fetches(withDraftDep),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(1);
+    expect(read(uiDialog)).toBe(base);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "update.component-unresolved-dependency",
+        file: uiDialog,
+      }),
+    );
   });
 
   it.each([

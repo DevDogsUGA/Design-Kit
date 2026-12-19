@@ -75,7 +75,17 @@ export function createCli(
     .action(() => program.help());
 
   const cwd = () =>
-    new Option("--cwd <dir>", "App directory. Default: the current directory.");
+    new Option(
+      "--cwd <dir>",
+      "App directory. Default: the current directory.",
+    ).argParser((value) => {
+      if (value.startsWith("-")) {
+        throw new InvalidArgumentError(
+          `option '--cwd <dir>' argument '${value}' is missing a directory path.`,
+        );
+      }
+      return value;
+    });
   const yes = () =>
     new Option("-y, --yes", "Accept defaults and never prompt.");
   const json = () =>

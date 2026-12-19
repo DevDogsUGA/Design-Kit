@@ -1109,6 +1109,7 @@ function addCnToViteConfig(
 ): boolean {
   const { Node } = loadTsMorph();
   const existing = readCnAlias(join(files.appDir, file), source.getFullText());
+  if (existing?.shadowed) return false;
   if (existing?.path && !existing.module) {
     // A dry run only plans the module, so it is not on disk.
     const target = normalizePath(toAppPath(files.appDir, existing.path));

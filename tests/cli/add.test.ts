@@ -1120,4 +1120,68 @@ describe("result", () => {
     });
     expect(result.diagnostics[2]?.message).toContain('"lucide-react@1.2.3"');
   });
+
+  it("does not install unknown packages under @radix-ui scope", async () => {
+    const calls: string[] = [];
+    const run = vi.fn<RunCommand>((command, args) => {
+      calls.push([command, ...args].join(" "));
+      if (args.includes("add")) {
+        write(
+          `${DRAFT}/button.tsx`,
+          'import x from "@radix-ui/does-not-exist-test";\nexport const Button = () => x;\n',
+        );
+      }
+      return OK;
+    });
+    const result = await add("button", { runCommand: run }, { stories: false });
+    expect(result.ok).toBe(true);
+    expect(calls.some((c) => c.includes("does-not-exist-test"))).toBe(false);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "add.unresolved-package",
+        severity: "warning",
+      }),
+    );
+  });
+
+  it("rejects components.json aliases resolving to the app root", async () => {
+    write(
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: { paths: { "~/*": ["./src/*"], "@root": ["."] } },
+      }),
+    );
+    write(
+      "components.json",
+      JSON.stringify({
+        style: "new-york",
+        tailwind: { css: THEME },
+        aliases: {
+          ui: "~/components/ui",
+          components: "@root",
+          hooks: "~/hooks",
+        },
+      }),
+    );
+    const run = vi.fn<RunCommand>(() => OK);
+    const result = await add("button", { runCommand: run }, { stories: false });
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(2);
+    expect(run).not.toHaveBeenCalled();
+    expect(result.diagnostics[0]).toMatchObject({
+      id: "config.invalid",
+      file: "components.json",
+    });
+  });
+
+  it("removes incoming stories written into ui/ when --no-stories is set", async () => {
+    const run = vi.fn<RunCommand>(() => {
+      write(`${DRAFT}/button.tsx`, "export const Button = () => null;\n");
+      write(`${UI}/button.stories.tsx`, "export default {};\n");
+      return OK;
+    });
+    const result = await add("button", { runCommand: run }, { stories: false });
+    expect(result.ok).toBe(true);
+    expect(existsSync(join(dir, `${UI}/button.stories.tsx`))).toBe(false);
+  });
 });

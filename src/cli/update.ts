@@ -279,7 +279,25 @@ async function syncComponents(
       continue;
     }
 
-    const next = imports?.forProject(upstream, dirname(path)) ?? upstream;
+    const { text: next, unresolvedDeps } = imports
+      ? imports.forProjectChecked(upstream, dirname(path))
+      : { text: upstream, unresolvedDeps: [] };
+    if (unresolvedDeps.length > 0) {
+      const missing = unresolvedDeps.join(", ");
+      result.skipped.push({ path, reason: "unresolved-dependency" });
+      if (options.applyComponents) {
+        result.ok = false;
+        result.exitCode = 1;
+      }
+      result.diagnostics.push({
+        id: "update.component-unresolved-dependency",
+        severity: options.applyComponents ? "error" : "warning",
+        message: `shadcn updated ${name} to import unapproved component(s) (${missing}), so update did not write a draft import into ${path}. Promote ${missing} first.`,
+        file: path,
+      });
+      continue;
+    }
+
     const local = files.read(path)!;
     if (hasHash(local, sha256(next))) {
       // Someone already ported the change, or only an import folder differs.
@@ -353,10 +371,7 @@ function isUntouched(
     .some(
       (original) =>
         sha256(original) === recorded &&
-        [
-          imports.forProject(original, folder),
-          imports.withSiblings(original, folder),
-        ].includes(text),
+        imports.forProject(original, folder) === text,
     );
 }
 
@@ -373,10 +388,13 @@ interface ComponentImports {
    */
   forProject(source: string, folder: string): string;
   /**
-   * Like `forProject`, with `./button` for a component in the same folder.
-   * Two components that `promote` moves together keep such an import.
+   * Like `forProject`, and also reports any component dependency that does not
+   * exist in `paths.ui` when updating an approved component.
    */
-  withSiblings(source: string, folder: string): string;
+  forProjectChecked(
+    source: string,
+    folder: string,
+  ): { text: string; unresolvedDeps: string[] };
   /** Every text that `add` may have recorded for this upstream source. */
   upstreamForms(source: string): string[];
 }
@@ -440,36 +458,43 @@ function createComponentImports(
       rewrite(source, from, (target) => approved(target, draft)),
     ];
   };
-  const forProject = (source: string, folder: string): string => {
+  const forProjectChecked = (
+    source: string,
+    folder: string,
+  ): { text: string; unresolvedDeps: string[] } => {
     const to = resolve(appDir, folder);
+    const isApprovedTarget = to === ui;
+    const unresolved = new Set<string>();
     // shadcn wrote the file for the draft folder.
-    return rewrite(source, draft, (target, specifier) => {
-      if (findImportedFile(target)) {
-        return specifier.startsWith(".") && to !== draft
-          ? relativeSpecifier(to, target)
-          : specifier;
-      }
+    const text = rewrite(source, draft, (target, specifier) => {
       const name = nameOf(target);
+      const isHook = dirname(target) === hooks || name.startsWith("use-");
+      if (isHook) {
+        if (findImportedFile(join(hooks, name))) {
+          return imports.specifier("hooks", name, to);
+        }
+        return specifier;
+      }
       if (findImportedFile(join(ui, name))) {
         return imports.specifier("ui", name, to);
       }
-      if (findImportedFile(join(hooks, name))) {
-        return imports.specifier("hooks", name, to);
+      if (isApprovedTarget) {
+        unresolved.add(name);
+        return specifier;
       }
-      return findImportedFile(join(draft, name))
-        ? relativeSpecifier(to, join(draft, name))
-        : specifier;
+      if (findImportedFile(join(draft, name))) {
+        return relativeSpecifier(to, join(draft, name));
+      }
+      return specifier;
     });
+    return { text, unresolvedDeps: [...unresolved].sort() };
   };
+  const forProject = (source: string, folder: string): string =>
+    forProjectChecked(source, folder).text;
   return {
     shadcnForms,
     forProject,
-    withSiblings(source, folder) {
-      const to = resolve(appDir, folder);
-      return rewrite(forProject(source, folder), to, (target, specifier) =>
-        dirname(target) === to ? `./${nameOf(target)}` : specifier,
-      );
-    },
+    forProjectChecked,
     upstreamForms: (source) =>
       shadcnForms(source, config.paths.draft).flatMap((text) =>
         directiveForms(text, components),

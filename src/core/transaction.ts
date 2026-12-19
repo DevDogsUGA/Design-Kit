@@ -100,9 +100,17 @@ export function runCommand(
       status: number | null,
       signal: NodeJS.Signals | null,
     ) => {
-      runningChildren.delete(running);
       // The caller may restore files next, so descendants must be gone by then.
       await running.interrupted;
+      if (
+        !running.interrupted &&
+        ownsGroup &&
+        (status !== 0 || Boolean(error)) &&
+        isRunning(running)
+      ) {
+        await stopChildren([running], CHILD_EXIT_TIMEOUT_MS);
+      }
+      if (!isRunning(running)) runningChildren.delete(running);
       done({
         status: error ? null : status,
         signal,
@@ -148,6 +156,32 @@ async function stopChildren(
     while (remaining.some(isRunning) && Date.now() < deadline) {
       await sleep(EXIT_POLL_MS);
     }
+  }
+  for (const running of children) {
+    if (!isRunning(running)) runningChildren.delete(running);
+  }
+}
+
+const SYNC_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
+function stopChildrenSync(
+  children: readonly RunningChild[],
+  graceMs: number,
+): void {
+  for (const [signal, timeout] of [
+    ["SIGTERM", graceMs],
+    ["SIGKILL", FORCED_EXIT_TIMEOUT_MS],
+  ] as const) {
+    const remaining = children.filter(isRunning);
+    if (remaining.length === 0) break;
+    for (const running of remaining) sendSignal(running, signal);
+    const deadline = Date.now() + timeout;
+    while (remaining.some(isRunning) && Date.now() < deadline) {
+      Atomics.wait(SYNC_WAIT, 0, 0, EXIT_POLL_MS);
+    }
+  }
+  for (const running of children) {
+    if (!isRunning(running)) runningChildren.delete(running);
   }
 }
 
@@ -243,6 +277,8 @@ export class FileTransaction {
   readonly #folders = new Set<string>();
   /** Mode of every folder that existed inside `#folders`. */
   readonly #existingFolders = new Map<string, number>();
+  /** Mode of existing parent folders above individually saved files. */
+  readonly #parentModes = new Map<string, number>();
   /** Folders above a missing path that did not exist either. */
   readonly #missingParents = new Set<string>();
   #state: "active" | "interrupted" | "committed" | "rolled-back" = "active";
@@ -337,6 +373,9 @@ export class FileTransaction {
     this.#assertActive();
     this.#state = "committed";
     this.#detach();
+    for (const running of [...runningChildren]) {
+      if (!isRunning(running)) runningChildren.delete(running);
+    }
   }
 
   /**
@@ -349,6 +388,13 @@ export class FileTransaction {
     if (this.#state === "active" || this.#raised) {
       this.#state = "rolled-back";
       this.#detach();
+    }
+    const lingering = [...runningChildren].filter(isRunning);
+    if (lingering.length > 0) {
+      stopChildrenSync(
+        lingering,
+        this.#options.childExitTimeoutMs ?? CHILD_EXIT_TIMEOUT_MS,
+      );
     }
     this.#restoreAll();
   }
@@ -425,8 +471,10 @@ export class FileTransaction {
         this.#missingParents.add(parent);
         parent = dirname(parent);
       }
+      this.#recordParentModes(parent);
       return;
     }
+    this.#recordParentModes(dirname(path));
     if (!statSync(path).isDirectory()) {
       this.#files.set(path, readSaved(path));
       return;
@@ -439,6 +487,20 @@ export class FileTransaction {
       this.#existingFolders.set(folder, statSync(folder).mode);
     }
     this.#folders.add(path);
+  }
+
+  #recordParentModes(start: string): void {
+    let folder = start;
+    while (
+      dirname(folder) !== folder &&
+      !this.#parentModes.has(folder) &&
+      !this.#existingFolders.has(folder)
+    ) {
+      if (isFolder(folder)) {
+        this.#parentModes.set(folder, statSync(folder).mode);
+      }
+      folder = dirname(folder);
+    }
   }
 
   #restoreFile(path: string, saved: SavedFile | null): void {
@@ -473,7 +535,10 @@ export class FileTransaction {
     // A failed install may leave folders that their owner cannot open.
     const unlock = (folder: string) => {
       const mode = statSync(folder).mode;
-      const original = this.#existingFolders.get(folder) ?? mode;
+      const original =
+        this.#existingFolders.get(folder) ??
+        this.#parentModes.get(folder) ??
+        mode;
       const next = original | OWNER_ACCESS;
       if (mode !== original || (mode & OWNER_ACCESS) !== OWNER_ACCESS) {
         attempt(() => chmodSync(folder, next));
@@ -481,7 +546,9 @@ export class FileTransaction {
     };
 
     // A short path is above the longer ones, so it has to open first.
-    for (const folder of [...this.#missingParents].sort()) {
+    for (const folder of [
+      ...new Set([...this.#parentModes.keys(), ...this.#missingParents]),
+    ].sort()) {
       attempt(() => {
         if (isFolder(folder)) unlock(folder);
       });
@@ -509,6 +576,15 @@ export class FileTransaction {
     for (const [folder, mode] of [...this.#existingFolders].reverse()) {
       attempt(() => {
         if (statSync(folder).mode !== mode) chmodSync(folder, mode);
+      });
+    }
+    for (const [folder, mode] of [...this.#parentModes].sort(([a], [b]) =>
+      b.localeCompare(a),
+    )) {
+      attempt(() => {
+        if (isFolder(folder) && statSync(folder).mode !== mode) {
+          chmodSync(folder, mode);
+        }
       });
     }
     for (const folder of [...this.#missingParents].sort().reverse()) {

@@ -528,6 +528,7 @@ describe("cn.custom-theme", () => {
       `export default { resolve: { alias: [/* ${entry} */] } };\n`,
       `export const text = '${entry}';\nexport default {};\n`,
       'export default { resolve: { alias: { cn: "/x" } } };\n',
+      `const unused = { resolve: { alias: [{ find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/cn.ts") }] } };\nexport default { plugins: [] };\n`,
     ]) {
       write(paths.theme, css);
       addPath();
@@ -539,6 +540,52 @@ describe("cn.custom-theme", () => {
         message: expect.stringContaining("no /^cn$/ alias"),
       });
     }
+  });
+
+  it("rejects an earlier alias that shadows /^cn$/", async () => {
+    write(paths.theme, css);
+    addPath();
+    write("src/lib/cn.ts", ownModule);
+    write(
+      "vite.config.ts",
+      `import { resolve } from "node:path";
+export default {
+  resolve: {
+    alias: [
+      { find: "cn", replacement: "/missing" },
+      { find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/cn.ts") },
+    ],
+  },
+};
+`,
+    );
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: "vite.config.ts",
+      message: expect.stringContaining("shadows /^cn$/"),
+    });
+  });
+
+  it("evaluates a separate vitest.config cn alias target", async () => {
+    writeCnProject(ownModule);
+    write(
+      "src/lib/broken-cn.ts",
+      'import "./missing";\nexport const cn = (x: string) => x;\n',
+    );
+    write(
+      "vitest.config.ts",
+      `import { resolve } from "node:path";
+export default {
+  resolve: {
+    alias: [{ find: /^cn$/, replacement: resolve(import.meta.dirname, "src/lib/broken-cn.ts") }],
+  },
+};
+`,
+    );
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: "src/lib/broken-cn.ts",
+    });
   });
 
   it.each([
@@ -715,6 +762,19 @@ export const cn = () => { console.log("from cn"); return ""; };
       exitCode: 2,
       stdout: "",
     });
+  });
+
+  it("returns one JSON error object for doctor --cwd --json", async () => {
+    const out = await runDoctorCli("--cwd", "--json");
+    expect(out.exitCode).toBe(2);
+    const parsed = JSON.parse(out.stdout) as {
+      ok: boolean;
+      exitCode: number;
+      diagnostics: { id: string }[];
+    };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.exitCode).toBe(2);
+    expect(parsed.diagnostics[0]?.id).toBe("cli.invalid-arguments");
   });
 });
 
