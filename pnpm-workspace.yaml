@@ -1,0 +1,6 @@
+# The kit is one package. The fixtures are standalone apps with their own
+# lockfiles, so nothing under fixtures/ is listed here.
+#
+# esbuild finds its prebuilt binary without its install script.
+allowBuilds:
+  esbuild: false

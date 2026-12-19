@@ -1,0 +1,177 @@
+{
+  "name": "@devdogsuga/design-kit",
+  "version": "0.1.0",
+  "description": "Draft, review, and promote shadcn/ui components with Storybook.",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DevDogsUGA/Design-Kit.git"
+  },
+  "bin": {
+    "design-kit": "./dist/cli.js"
+  },
+  "exports": {
+    "./eslint": {
+      "types": "./dist/eslint.d.ts",
+      "default": "./dist/eslint.js"
+    },
+    "./vitest": {
+      "types": "./dist/vitest.d.ts",
+      "default": "./dist/vitest.js"
+    },
+    "./storybook": {
+      "types": "./dist/storybook.d.ts",
+      "default": "./dist/storybook.js"
+    },
+    "./schema.json": "./schema.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "templates",
+    "schema.json",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "engines": {
+    "node": "^22.19.1 || ^24.0.0 || >=26.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "build": "tsdown",
+    "prepack": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "lint": "prettier --check . && eslint .",
+    "format": "prettier --write .",
+    "test": "vitest run",
+    "test:cli": "vitest run --dir tests/cli --passWithNoTests",
+    "fixture": "node scripts/fixture.mjs"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.9.0",
+    "@shadcn/lint": "0.2.5",
+    "@typescript-eslint/parser": "^8.76.0",
+    "commander": "^15.1.0",
+    "cross-spawn": "^7.0.6",
+    "culori": "4.0.2",
+    "diff": "^9.0.0",
+    "eslint-import-resolver-typescript": "^4.4.6",
+    "eslint-plugin-better-tailwindcss": "4.12.0",
+    "eslint-plugin-boundaries": "7.4.5",
+    "eslint-plugin-storybook": "11.0.7",
+    "jsonc-parser": "^3.3.1",
+    "picomatch": "^4.0.7",
+    "postcss": "^8.5.35",
+    "semver": "^7.8.6",
+    "ts-morph": "^28.0.0"
+  },
+  "peerDependencies": {
+    "@storybook/addon-a11y": "^11.0.7",
+    "@storybook/addon-docs": "^11.0.7",
+    "@storybook/addon-themes": "^11.0.7",
+    "@storybook/addon-vitest": "^11.0.7",
+    "@storybook/react-vite": "^11.0.7",
+    "@vitest/browser-playwright": "^4.1.0 || ^5.0.0",
+    "cn": "^0.5.2",
+    "colorjs.io": "^0.7.1",
+    "eslint": "^9.30.0 || ^10.0.0",
+    "react": "^19.0.0",
+    "storybook": "^11.0.7",
+    "storybook-addon-tag-badges": "^4.1.2",
+    "tailwindcss": "^4.1.17",
+    "typescript": ">=5.9.0 <6.1.0",
+    "vite": "^8.0.0",
+    "vitest": "^4.1.0 || ^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@storybook/addon-a11y": {
+      "optional": true
+    },
+    "@storybook/addon-docs": {
+      "optional": true
+    },
+    "@storybook/addon-themes": {
+      "optional": true
+    },
+    "@storybook/addon-vitest": {
+      "optional": true
+    },
+    "@storybook/react-vite": {
+      "optional": true
+    },
+    "@vitest/browser-playwright": {
+      "optional": true
+    },
+    "cn": {
+      "optional": true
+    },
+    "colorjs.io": {
+      "optional": true
+    },
+    "eslint": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "storybook": {
+      "optional": true
+    },
+    "storybook-addon-tag-badges": {
+      "optional": true
+    },
+    "tailwindcss": {
+      "optional": true
+    },
+    "typescript": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@storybook/addon-a11y": "11.0.7",
+    "@storybook/addon-docs": "11.0.7",
+    "@storybook/addon-themes": "11.0.7",
+    "@storybook/addon-vitest": "11.0.7",
+    "@storybook/react-vite": "11.0.7",
+    "@types/cross-spawn": "6.0.6",
+    "@types/culori": "4.0.1",
+    "@types/node": "22.20.8",
+    "@types/picomatch": "4.0.3",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@types/semver": "7.8.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "@vitest/browser-playwright": "5.1.2",
+    "ajv": "8.20.0",
+    "cn": "0.5.2",
+    "colorjs.io": "0.7.1",
+    "eslint": "10.17.0",
+    "eslint-v9": "npm:eslint@9.39.5",
+    "eslint-v9-minimum": "npm:eslint@9.30.0",
+    "playwright": "1.65.0",
+    "prettier": "3.10.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "storybook": "11.0.7",
+    "storybook-addon-tag-badges": "4.1.2",
+    "tailwindcss": "4.3.5",
+    "tsdown": "0.23.10",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

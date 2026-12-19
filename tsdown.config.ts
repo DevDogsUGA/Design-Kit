@@ -1,0 +1,51 @@
+import { readFileSync } from "node:fs";
+import { defineConfig, type UserConfig } from "tsdown";
+
+const pkg = JSON.parse(
+  readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+) as {
+  dependencies: Record<string, string>;
+  peerDependencies: Record<string, string>;
+};
+
+/** A published file may import only what package.json declares. */
+const declaredPackages = [
+  ...Object.keys(pkg.dependencies),
+  ...Object.keys(pkg.peerDependencies),
+].map(
+  (name) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(/|$)`),
+);
+
+const shared: UserConfig = {
+  format: "esm",
+  target: "es2023",
+  outDir: "dist",
+  dts: true,
+  failOnWarn: true,
+  outExtensions: () => ({ js: ".js", dts: ".d.ts" }),
+  deps: { onlyBundle: [], onlyImport: declaredPackages },
+};
+
+export default defineConfig([
+  {
+    ...shared,
+    name: "node",
+    platform: "node",
+    entry: {
+      cli: "src/cli/index.ts",
+      eslint: "src/eslint/index.ts",
+      vitest: "src/vitest/index.ts",
+    },
+    banner: ({ fileName }) =>
+      fileName === "cli.js" ? "#!/usr/bin/env node" : undefined,
+  },
+  {
+    // Storybook loads this entry in the browser. Building it apart from the
+    // Node entries keeps their shared chunks out of it, and the browser
+    // platform makes `onlyImport` reject `node:` modules.
+    ...shared,
+    name: "storybook",
+    platform: "browser",
+    entry: { storybook: "src/storybook/index.ts" },
+  },
+]);

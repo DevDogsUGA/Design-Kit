@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://unpkg.com/@devdogsuga/design-kit/schema.json",
+  "title": "Design-Kit project config",
+  "description": "The design-kit.json file beside an app's components.json. Every path is relative to this file and uses forward slashes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kitVersion", "framework", "paths"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": {
+      "description": "Version of this file format. `design-kit update` migrates older files.",
+      "const": 1
+    },
+    "kitVersion": {
+      "description": "Version of @devdogsuga/design-kit that last wrote this file.",
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "framework": { "enum": ["vite", "vinext"] },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "draft",
+        "ui",
+        "components",
+        "routes",
+        "hooks",
+        "theme",
+        "foundations"
+      ],
+      "properties": {
+        "draft": {
+          "$ref": "#/definitions/projectPath",
+          "description": "Folder for components that nobody has approved."
+        },
+        "ui": {
+          "$ref": "#/definitions/projectPath",
+          "description": "Folder for approved base components."
+        },
+        "components": {
+          "$ref": "#/definitions/projectPath",
+          "description": "Folder for components composed from base components."
+        },
+        "routes": {
+          "$ref": "#/definitions/projectPath",
+          "description": "Folder for pages."
+        },
+        "hooks": {
+          "$ref": "#/definitions/projectPath",
+          "description": "Folder for use-*.ts files."
+        },
+        "theme": {
+          "$ref": "#/definitions/relativePath",
+          "description": "CSS file that declares the theme tokens. It may sit outside the app directory."
+        },
+        "foundations": {
+          "$ref": "#/definitions/projectPath",
+          "description": "Folder that holds Foundations*.mdx and contrast.ts."
+        }
+      }
+    },
+    "storyCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exclude": {
+          "description": "Component files that are allowed to have no story.",
+          "type": "array",
+          "items": { "$ref": "#/definitions/projectPath" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "templateHashes": {
+      "description": "SHA-256 of each generated file as Design-Kit wrote it, keyed by path.",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/definitions/sha256" }
+    },
+    "upstreamComponents": {
+      "description": "The shadcn source each component came from, keyed by component name.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["hash", "shadcnVersion"],
+        "properties": {
+          "hash": { "$ref": "#/definitions/sha256" },
+          "shadcnVersion": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "relativePath": {
+      "description": "Relative path with forward slashes.",
+      "type": "string",
+      "pattern": "^(?!/)(?![A-Za-z]:)[^\\\\]+$"
+    },
+    "projectPath": {
+      "description": "Relative path with forward slashes that stays inside the app directory.",
+      "type": "string",
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!(.*/)?\\.\\.(/|$))[^\\\\]+$"
+    },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}
