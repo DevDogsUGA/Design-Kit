@@ -1,0 +1,75 @@
+name: CI
+
+# These jobs hold no secret. On a pull request GitHub runs the workflow file
+# from the pull request, so its author could read any credential used here.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions:
+  contents: read
+
+# Actions are pinned to commit SHAs, because a tag can be moved.
+jobs:
+  check:
+    name: Check (${{ matrix.os }}, Node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        # 22.20.0 is the oldest release that package.json accepts. Node never
+        # published a 22.19.1.
+        node: ["22.20.0", "24", "26"]
+        include:
+          - os: windows-latest
+            node: "24"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm pack
+      - run: node dist/cli.js --version
+
+  # The runner starts npx, pnpm, Yarn and git as child processes, so the Windows
+  # row also covers how those start there.
+  fixture:
+    name: Fixture ${{ matrix.fixture }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        fixture: [vite-tanstack, vinext-cloudflare]
+        include:
+          - os: windows-latest
+            fixture: vite-tanstack
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm fixture ${{ matrix.fixture }} build
+      - run: pnpm fixture ${{ matrix.fixture }} lint
+      - run: pnpm fixture ${{ matrix.fixture }} test

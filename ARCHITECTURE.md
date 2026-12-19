@@ -1,0 +1,40 @@
+# Architecture
+
+One npm package with a CLI and three importable entries. `tsdown` builds each entry to one ESM file in `dist/`.
+
+| Path             | Contents                                                                                |
+| :--------------- | :-------------------------------------------------------------------------------------- |
+| `src/core/`      | Config file, project paths, upstream versions, command types. Commands share this code. |
+| `src/cli/`       | One file per command. `index.ts` parses flags, prints results, and sets the exit code.  |
+| `src/theme/`     | CSS parser and contrast math                                                            |
+| `src/eslint/`    | `/eslint` entry                                                                         |
+| `src/vitest/`    | `/vitest` entry                                                                         |
+| `src/storybook/` | `/storybook` entry                                                                      |
+| `templates/`     | Files that `init` copies into a project                                                 |
+| `skills/`        | Agent skill that `design-kit skill` prints                                              |
+| `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                     |
+| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture                    |
+
+## Rules
+
+1. **Storybook loads `/storybook` in Node, in the manager page, and in the preview page.** `src/storybook` and `src/theme` must not import a `node:` module, or import anything but types from `src/core/config.ts` and `src/core/paths.ts`. ESLint checks this, and the browser build fails on a `node:` import.
+2. **`src/theme` takes CSS text.** `/vitest` reads the files. Both `/vitest` and `/storybook` call `measureContrast`, so they report the same ratios.
+3. **`src/core/upstream.ts` is the only source file that names upstream versions used at run time.**
+4. **`schema.json` and `validateDesignKitConfig` state the same rules.** `tests/unit/config.test.ts` runs one set of cases through both.
+5. **Commands return a `CommandResult`.** They do not print it or exit. With `--json`, stdout holds only that object and logs go to stderr.
+6. **`init` receives `runAdd` as an argument of type `RunAddFn`.** It does not import `add.ts`.
+7. **Every peer dependency is optional.** Otherwise `npx @devdogsuga/design-kit init` would install Storybook into the npx cache.
+8. **No `postinstall` script.** No command commits, pushes, or edits `CODEOWNERS`.
+
+## Fixtures
+
+| Fixture             | Package manager                             | Differences that matter                                        |
+| :------------------ | :------------------------------------------ | :------------------------------------------------------------- |
+| `vite-tanstack`     | Yarn 4.18.0, `node-modules`, 1 day age gate | Vitest 5, TypeScript 5.9, `text-section` and `spacing-section` |
+| `vinext-cloudflare` | pnpm                                        | Vitest 4.1, TypeScript 6.0, PostCSS, `src/ui` and `src/app`    |
+
+Both pin exact versions that were at least one day old when they were added. Yarn refuses newer ones.
+
+## Contracts
+
+A change to a flag, exit code, diagnostic ID, JSON field, config key, or exported type is a change to the public API. Removing or renaming one is a breaking change.

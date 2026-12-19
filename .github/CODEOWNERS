@@ -1,0 +1,4 @@
+# The last matching pattern wins.
+* @DevDogsUGA/reviewers
+/.github/** @DevDogsUGA/devops
+/.github/CODEOWNERS @DevDogsUGA/admins
