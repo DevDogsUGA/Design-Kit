@@ -30,7 +30,7 @@ import {
 } from "../core/notifier";
 import type { PackageManager } from "../core/paths";
 import { KIT_VERSION } from "../core/version";
-import { runSkill } from "./skill";
+import { BUNDLED_SKILLS, runSkill } from "./skill";
 
 export interface PromoteOptions extends SharedCliOptions {
   components: readonly string[];
@@ -307,11 +307,17 @@ export function createCli(
 
   program
     .command("skill")
-    .description("Print the bundled design-system agent skill.")
-    .action(() => {
+    .description("Print a bundled agent skill.")
+    .argument(
+      "[name]",
+      `${BUNDLED_SKILLS.join(" or ")}. Default: design-system.`,
+    )
+    .action((name: string | undefined, _flags: object, command: Command) => {
       const { notice } = checkLocalDrift(process.cwd());
       if (notice) console.error(notice);
-      runSkill();
+      const result = runSkill({ name });
+      // Commander prints the message, and runCli returns 2 for its errors.
+      if (!result.ok) command.error(`error: ${result.message}`);
     });
 
   return program;

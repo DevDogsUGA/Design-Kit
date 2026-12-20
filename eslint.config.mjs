@@ -25,7 +25,7 @@ export default defineConfig([
     },
   },
   {
-    files: ["src/storybook/**", "src/theme/**"],
+    files: ["src/prototype/**", "src/storybook/**", "src/theme/**"],
     rules: {
       "no-restricted-imports": [
         "error",

@@ -35,9 +35,17 @@ describe("package.json", () => {
       "./storybook",
       "./storybook/next-link",
       "./storybook/next-navigation",
+      "./prototype",
       "./schema.json",
       "./package.json",
     ]);
+  });
+
+  it("leaves agentation for each app to install", () => {
+    expect(peers.agentation).toBe(">=3.0.0");
+    expect(pkg.peerDependenciesMeta.agentation).toEqual({ optional: true });
+    expect(pkg.dependencies).not.toHaveProperty("agentation");
+    expect(pkg.devDependencies).not.toHaveProperty("agentation");
   });
 
   it("builds a file and types for every entry", () => {

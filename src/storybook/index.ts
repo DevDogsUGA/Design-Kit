@@ -10,6 +10,10 @@ export type {
   ScaleName,
 } from "../theme/types";
 
+export {
+  type AgentationDecoratorOptions,
+  createAgentationDecorator,
+} from "./agentation";
 export { registerTagBadges, tagBadgeConfig } from "./badges";
 export {
   ContrastMatrix,

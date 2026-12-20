@@ -2,19 +2,26 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readBundledSkill, runSkill } from "../../src/cli/skill";
+import { runCli } from "../../src/cli/index";
+import {
+  BUNDLED_SKILLS,
+  readBundledSkill,
+  runSkill,
+} from "../../src/cli/skill";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
 const skillDir = "skills/design-system";
-const skillFiles = readdirSync(join(root, skillDir), {
-  recursive: true,
-  withFileTypes: true,
-})
-  .filter((entry) => entry.isFile())
-  .map((entry) => join(entry.parentPath, entry.name));
+const prototypeDir = "skills/design-prototype";
+const listFiles = (dir: string) =>
+  readdirSync(join(root, dir), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+const skillFiles = listFiles(skillDir);
+const prototypeFiles = listFiles(prototypeDir);
 const skill = read(`${skillDir}/SKILL.md`);
+const prototype = read(`${prototypeDir}/SKILL.md`);
 const shim = read("templates/skill-shim.md");
 
 /**
@@ -27,11 +34,11 @@ function frontmatter(text: string): string[] {
   return match![1]!.split("\n");
 }
 
-/** The text under a `##` heading of the skill, up to the next one. */
-function section(heading: string): string {
-  const found = skill
+/** The text under a `##` heading of a skill, up to the next one. */
+function section(heading: string, text = skill): string {
+  const found = text
     .split(/^## /m)
-    .find((text) => text.startsWith(`${heading}\n`));
+    .find((part) => part.startsWith(`${heading}\n`));
   expect(found, heading).toBeDefined();
   return found!;
 }
@@ -128,6 +135,126 @@ describe("skills/design-system", () => {
   });
 });
 
+describe("skills/design-prototype", () => {
+  it("has only a name and a one-line description", () => {
+    const lines = frontmatter(prototype);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe("name: design-prototype");
+    expect(lines[1]).toMatch(/^description: \S/);
+    expect(lines[1]!.slice("description: ".length)).not.toMatch(/: | #|---/);
+  });
+
+  it("turns off implicit invocation in Codex", () => {
+    expect(read(`${prototypeDir}/agents/openai.yaml`)).toBe(
+      "policy:\n  allow_implicit_invocation: false\n",
+    );
+  });
+
+  it("stays within 180 lines", () => {
+    const total = prototypeFiles.reduce(
+      (sum, file) => sum + lineCount(readFileSync(file, "utf8")),
+      0,
+    );
+    expect(total).toBeLessThanOrEqual(180);
+  });
+
+  it("has no home paths, CODEOWNERS claims or non-ASCII punctuation", () => {
+    for (const file of prototypeFiles) {
+      const text = readFileSync(file, "utf8");
+      expect(text).not.toMatch(/\/home\/|\/Users\/|~\/|[A-Z]:\\|CODEOWNERS/);
+      // eslint-disable-next-line no-control-regex
+      expect(text).not.toMatch(/[^\x00-\x7F]/);
+    }
+  });
+
+  it("runs only the installed CLI", () => {
+    const commands = [...prototype.matchAll(/`[^`\n]*design-kit [^`\n]*`/g)];
+    expect(commands.length).toBeGreaterThan(0);
+    for (const [command] of commands) {
+      expect(command).toMatch(/^`npx --no design-kit /);
+    }
+    expect(prototype).not.toMatch(/npx\s+(?!--no design-kit )/);
+  });
+
+  it("names the complementary skills and rejects the shadcn flow", () => {
+    const scope = section("Scope", prototype);
+    for (const name of [
+      "`impeccable`",
+      "`frontend-design`",
+      "`web-design-guidelines`",
+      "`agent-browser`",
+      "`@playwright/cli`",
+    ]) {
+      expect(scope).toContain(name);
+    }
+    expect(scope).toContain("Do not follow the `design-system.md` flow");
+    expect(scope).toContain("`shadcn add --all`");
+  });
+
+  it("builds isolated variants on the canvas", () => {
+    const steps = section("1. Diverge", prototype);
+    expect(steps).toContain("Build 2 to 5 variants");
+    expect(steps).toContain("`src/prototypes/<slug>/`");
+    expect(steps).toContain("one data fixture that every variant uses");
+    expect(steps).toContain(
+      "`<PrototypeCanvas />` from `@devdogsuga/design-kit/prototype`",
+    );
+    expect(steps).toContain("its own development route on the same origin");
+    expect(steps).toContain(
+      "Do not edit the files at `paths.theme` or `paths.ui`",
+    );
+    for (const axis of ["Tokens", "Layout", "Density", "Interaction"]) {
+      expect(steps).toMatch(new RegExp(`^\\| ${axis} +\\|`, "m"));
+    }
+  });
+
+  it("collects the annotations as one batch", () => {
+    const steps = section("2. Annotate in batch", prototype);
+    expect(steps).toContain("Agentation");
+    expect(steps).toContain("click Send once");
+    expect(steps).toContain("keep, change, or drop");
+  });
+
+  it("plans three layers on one token layer before any code", () => {
+    const steps = section("3. Plan the synthesis", prototype);
+    expect(steps).toContain("approval before you write code");
+    const layers = [
+      "**System tokens.** Lock one winning token layer first.",
+      "**Layout and information architecture.**",
+      "**Component mechanics.**",
+    ].map((text) => steps.indexOf(text));
+    expect(layers).not.toContain(-1);
+    expect(layers).toEqual([...layers].sort((a, b) => a - b));
+    expect(steps).toContain(
+      "Do not copy raw colors, font sizes, or radii from another variant.",
+    );
+  });
+
+  it("checks contrast and custom token names on the candidate", () => {
+    const steps = section("4. Synthesize and refine", prototype);
+    expect(steps).toContain("WCAG contrast ratio");
+    expect(steps).toContain("`--text-*` and `--spacing-*`");
+  });
+
+  it("deletes the prototypes and hands off to design-system", () => {
+    const steps = section("5. Hand off to Design-Kit", prototype);
+    const order = [
+      "`paths.theme`",
+      "`src/design/contrast.ts`",
+      "`Foundations*.mdx`",
+      "`npx --no design-kit add <name> --json`",
+      "Delete `src/prototypes/<slug>/`",
+      "Switch to the `design-system` skill",
+      "`npx --no design-kit promote <name> --json`",
+    ].map((text) => steps.indexOf(text));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(steps).toContain("`disallowedPairs`");
+    expect(steps).toContain("Do not run `shadcn add`.");
+    expect(steps).toContain("Never write the `agreed` tag yourself.");
+  });
+});
+
 describe("templates/skill-shim.md", () => {
   it("has the same frontmatter as the skill", () => {
     expect(frontmatter(shim)).toEqual(frontmatter(skill));
@@ -163,6 +290,43 @@ describe("runSkill", () => {
     expect(write.mock.calls).toEqual([[skill]]);
   });
 
+  it("lists every folder in skills/", () => {
+    expect(readdirSync(join(root, "skills")).sort()).toEqual(
+      [...BUNDLED_SKILLS].sort(),
+    );
+  });
+
+  it.each([
+    [undefined, skill],
+    ["design-system", skill],
+    ["system", skill],
+    ["design-prototype", prototype],
+    ["prototype", prototype],
+  ])("prints the skill for the name %s", (name, content) => {
+    const printed: string[] = [];
+    const result = runSkill({ name, stdout: (text) => printed.push(text) });
+    expect(result).toEqual({ ok: true, exitCode: 0, content });
+    expect(printed).toEqual([content]);
+  });
+
+  it("reads each bundled skill by its full name", () => {
+    expect(readBundledSkill("design-system")).toBe(skill);
+    expect(readBundledSkill("design-prototype")).toBe(prototype);
+  });
+
+  it.each(["nope", "", "constructor", "../design-system"])(
+    "returns 2 and prints nothing for the unknown name %j",
+    (name) => {
+      const stdout = vi.fn();
+      expect(runSkill({ name, stdout })).toEqual({
+        ok: false,
+        exitCode: 2,
+        message: `unknown skill '${name}'. Use one of these names: design-system, design-prototype.`,
+      });
+      expect(stdout).not.toHaveBeenCalled();
+    },
+  );
+
   it("prints the bundled skill byte-for-byte from the built CLI", async () => {
     const { execFileSync } = await import("node:child_process");
     const output = execFileSync(
@@ -171,5 +335,73 @@ describe("runSkill", () => {
       { encoding: "utf8" },
     );
     expect(output).toBe(skill);
+    const prototypeOutput = execFileSync(
+      process.execPath,
+      [join(root, "dist/cli.js"), "skill", "prototype"],
+      { encoding: "utf8" },
+    );
+    expect(prototypeOutput).toBe(read("skills/design-prototype/SKILL.md"));
+  });
+});
+
+describe("design-kit skill [name]", () => {
+  async function run(...argv: string[]) {
+    let stdout = "";
+    let stderr = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((text) => {
+      stdout += String(text);
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation((text) => {
+      stderr += String(text);
+      return true;
+    });
+    const exitCode = await runCli(argv);
+    return { exitCode, stdout, stderr };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+  });
+
+  it.each([
+    [["skill"], skill],
+    [["skill", "system"], skill],
+    [["skill", "design-system"], skill],
+    [["skill", "prototype"], prototype],
+    [["skill", "design-prototype"], prototype],
+  ])("prints the skill for %j", async (argv, content) => {
+    expect(await run(...argv)).toEqual({
+      exitCode: 0,
+      stdout: content,
+      stderr: "",
+    });
+  });
+
+  it("exits 2 for an unknown name and lists the skills on stderr", async () => {
+    expect(await run("skill", "nope")).toEqual({
+      exitCode: 2,
+      stdout: "",
+      stderr:
+        "error: unknown skill 'nope'. Use one of these names: design-system, design-prototype.\n",
+    });
+  });
+
+  it("rejects --json with a JSON error, also for an unknown name", async () => {
+    const { exitCode, stdout } = await run("skill", "nope", "--json");
+    expect(exitCode).toBe(2);
+    expect(JSON.parse(stdout)).toMatchObject({
+      command: "skill",
+      ok: false,
+      exitCode: 2,
+      diagnostics: [
+        {
+          id: "cli.invalid-arguments",
+          severity: "error",
+          message: "unknown option '--json'",
+        },
+      ],
+    });
   });
 });

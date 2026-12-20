@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import type { Decorator } from "@storybook/react-vite";
+import type * as React from "react";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { themes } from "storybook/theming/create";
@@ -13,7 +15,9 @@ import {
 } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  type AgentationDecoratorOptions,
   ContrastMatrix,
+  createAgentationDecorator,
   createNextStorybookAliases,
   createStorybookMain,
   createStorybookPreview,
@@ -35,8 +39,34 @@ const mocks = vi.hoisted(() => ({
   setConfig: vi.fn(),
   themeDecorator: vi.fn(),
   withThemeByClassName: vi.fn(),
+  react: {
+    /** Set by a test that runs effects. Otherwise React's own hooks run. */
+    isFake: false,
+    state: undefined as unknown,
+    effects: [] as (() => void | (() => void))[],
+  },
 }));
 
+// A server render runs no effects and keeps no state, and the tests have no
+// DOM. This stands in for both hooks, for one component with one state value.
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof React>();
+  const { react } = mocks;
+  return {
+    ...actual,
+    useState: (initial: unknown) => {
+      if (!react.isFake) return actual.useState(initial);
+      const setState = (next: unknown) => {
+        react.state = typeof next === "function" ? next(react.state) : next;
+      };
+      return [react.state ?? initial, setState];
+    },
+    useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
+      if (react.isFake) react.effects.push(effect);
+      else actual.useEffect(effect, deps);
+    },
+  };
+});
 vi.mock("storybook/manager-api", () => ({
   addons: { setConfig: mocks.setConfig },
 }));
@@ -525,8 +555,17 @@ describe("browser bundles", () => {
     expect(imports).toEqual([]);
     expect(code).toContain("No decision yet");
     expect(code).not.toMatch(
-      /react|postcss|next\/|URLSearchParams|process|theming/i,
+      /react|postcss|next\/|URLSearchParams|process|theming|agentation/i,
     );
+  });
+
+  // Vite resolves only a literal, and replaces it if the peer is missing.
+  it("loads agentation with a literal dynamic import", async () => {
+    const { code, imports } = await bundle(
+      `export * from "${source("agentation.tsx")}";`,
+    );
+    expect(code).toMatch(/import\([`"']agentation[`"']\)/);
+    expect(imports).not.toContain("agentation");
   });
 
   it("loads the theme values without Emotion in a preview", async () => {
@@ -731,6 +770,153 @@ describe("createStorybookPreview", () => {
     });
     expect(preview.composed.afterEach).not.toHaveLength(0);
     expect(preview.composed.tags).toContain("autodocs");
+  });
+});
+
+describe("createAgentationDecorator", () => {
+  const Story = () => createElement("p", null, "Story");
+  const Agentation = vi.fn((props: Record<string, unknown>) =>
+    createElement("output", null, Object.keys(props).join()),
+  );
+  const frame = '<div id="app"><p>Story</p></div>';
+  const story = { viewMode: "story" };
+  type Wrap = ReturnType<typeof createAgentationDecorator>;
+  const lastDecorator = (annotations: boolean | AgentationDecoratorOptions) =>
+    (
+      createStorybookPreview({
+        decorators: [mocks.themeDecorator],
+        annotations,
+      }).decorators as Wrap[]
+    ).at(-1)!;
+
+  beforeEach(() => {
+    mocks.react.isFake = true;
+    mocks.react.state = undefined;
+    mocks.react.effects = [];
+  });
+  afterEach(() => {
+    mocks.react.isFake = false;
+  });
+
+  /** Renders, runs the effects, and renders again with the new state. */
+  async function mount(decorator: Wrap, { unmount = false } = {}) {
+    const render = () => renderToStaticMarkup(decorator(Story, story));
+    const first = render();
+    const cleanups = mocks.react.effects.map((effect) => effect());
+    if (unmount) cleanups.forEach((cleanup) => cleanup?.());
+    // Every pending promise callback runs before this one.
+    await new Promise((resolve) => setImmediate(resolve));
+    return { first, second: render() };
+  }
+
+  it("is a Storybook decorator", () => {
+    const decorator: Decorator = createAgentationDecorator();
+    expect(decorator).toBeTypeOf("function");
+  });
+
+  it.each([
+    ["outside dev mode", false, story],
+    ["on a docs page", true, { viewMode: "docs" }],
+    ["without a view mode", true, {}],
+    ["without a context", true, undefined],
+  ])("returns only the story %s", (_name, isDev, context) => {
+    const loadAgentation = vi.fn();
+    const decorator = createAgentationDecorator({ isDev, loadAgentation });
+    const element = decorator(Story, context);
+    expect(element.type).toBe(Story);
+    expect(renderToStaticMarkup(element)).toBe("<p>Story</p>");
+    expect(mocks.react.effects).toEqual([]);
+    expect(loadAgentation).not.toHaveBeenCalled();
+  });
+
+  // Vitest runs with MODE === "test", so the default stays off in story tests
+  // and never mounts the toolbar during accessibility checks.
+  it("stays off in Vitest test mode by default", () => {
+    const element = createAgentationDecorator()(Story, story);
+    expect(element.type).toBe(Story);
+    expect(renderToStaticMarkup(element)).toBe("<p>Story</p>");
+  });
+
+  it("adds the toolbar to the story once it loads", async () => {
+    const onSubmit = vi.fn();
+    const loadAgentation = vi.fn(async () => ({ Agentation }));
+    const { first, second } = await mount(
+      createAgentationDecorator({
+        isDev: true,
+        loadAgentation,
+        endpoint: "http://localhost:4747",
+        copyFormat: "source",
+        copyToClipboard: false,
+        onSubmit,
+      }),
+    );
+    expect(first).toBe(frame);
+    expect(loadAgentation).toHaveBeenCalledOnce();
+    expect(second).toMatch(/^<div id="app"><p>Story<\/p><output>/);
+    // The options that configure the decorator do not reach the toolbar.
+    expect(Agentation.mock.lastCall![0]).toEqual({
+      endpoint: "http://localhost:4747",
+      copyFormat: "source",
+      copyToClipboard: false,
+      onSubmit,
+    });
+  });
+
+  it("drops a toolbar that loads after the story unmounts", async () => {
+    const loadAgentation = vi.fn(async () => ({ Agentation }));
+    const { second } = await mount(
+      createAgentationDecorator({ isDev: true, loadAgentation }),
+      { unmount: true },
+    );
+    expect(loadAgentation).toHaveBeenCalledOnce();
+    expect(second).toBe(frame);
+  });
+
+  it.each<[string, AgentationDecoratorOptions["loadAgentation"]]>([
+    ["rejects", () => Promise.reject(new Error("Cannot find module"))],
+    [
+      "throws",
+      () => {
+        throw new Error("Cannot find module");
+      },
+    ],
+    ["returns null", async () => null],
+    ["has no Agentation export", async () => ({})],
+  ])("keeps the story when the import %s", async (_name, loadAgentation) => {
+    const { second } = await mount(
+      createAgentationDecorator({ isDev: true, loadAgentation }),
+    );
+    expect(second).toBe(frame);
+    expect(mocks.react.state).toBeUndefined();
+  });
+
+  it("wires into the preview outside the caller's decorators", () => {
+    const { decorators, composed } = createStorybookPreview({
+      decorators: [mocks.themeDecorator],
+      annotations: true,
+    });
+    expect(decorators).toEqual([mocks.themeDecorator, expect.any(Function)]);
+    expect(composed.decorators).toEqual(
+      expect.arrayContaining(decorators as unknown[]),
+    );
+    const element = lastDecorator({ isDev: true })(Story, story);
+    expect(renderToStaticMarkup(element)).toBe(frame);
+  });
+
+  it("passes the preview's options to the toolbar", async () => {
+    const endpoint = "http://localhost:4747";
+    const loadAgentation = async () => ({ Agentation });
+    await mount(lastDecorator({ isDev: true, endpoint, loadAgentation }));
+    expect(Agentation.mock.lastCall![0]).toEqual({ endpoint });
+
+    const element = lastDecorator({ isDev: false, endpoint })(Story, story);
+    expect(element.type).toBe(Story);
+  });
+
+  it.each([undefined, false])("adds nothing for annotations: %s", (value) => {
+    expect(createStorybookPreview({ annotations: value })).not.toHaveProperty(
+      "decorators",
+    );
   });
 });
 

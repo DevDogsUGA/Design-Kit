@@ -12,6 +12,7 @@ The package is published on npm as [`@devdogsuga/design-kit`](https://www.npmjs.
 | `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story |
 | `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                       |
 | `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages  |
+| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side        |
 | `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app         |
 
 The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
@@ -101,6 +102,58 @@ export default createStorybookMain({
 Pass the same aliases to `createStorybookTestProject()` in the Vitest config, so the story tests use the stubs too.
 
 `createStorybookTestProject()` also accepts `launchArgs` for Chromium and `contextOptions` for Playwright's `browser.newContext()`. To run the story tests at another display scale, pass `contextOptions: { deviceScaleFactor: 1.25 }`. The flag `--force-device-scale-factor=1.25` in `launchArgs` changes the scale only with Vitest 4.
+
+## Prototype comparison and annotations
+
+Use these tools to compare design directions before the tokens and base components are settled.
+
+`<PrototypeCanvas />` shows variants side by side, each in an `<iframe>` at a mobile and a desktop width. Give each variant its own development route on the same origin, and mount the canvas on another one:
+
+```tsx
+import { PrototypeCanvas } from "@devdogsuga/design-kit/prototype";
+
+export function EventListPrototypes() {
+  return (
+    <PrototypeCanvas
+      variants={[
+        {
+          id: "a",
+          label: "Agenda",
+          src: "/prototypes/event-list/a",
+          axes: { layout: "grouped by day", density: "compact" },
+        },
+        {
+          id: "b",
+          label: "Cards",
+          src: "/prototypes/event-list/b",
+          axes: { layout: "card grid", density: "roomy" },
+        },
+      ]}
+    />
+  );
+}
+```
+
+If the app has the optional peer dependency `agentation`, a reviewer can place pins on every variant and send them as one batch. The canvas groups the pins by variant and viewport, copies them as Markdown, and passes them to `onBatchSubmit`. A Vite production build leaves Agentation out. Register the prototype routes only in development, so the canvas adds nothing to the production bundle either.
+
+To annotate stories, pass `annotations: true` to the preview factory:
+
+```ts
+// .storybook/preview.ts
+import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
+
+export default createStorybookPreview({ annotations: true });
+```
+
+The Agentation toolbar loads only in Storybook's dev server, and only in the canvas view of a story. It needs the `agentation` package too.
+
+The `design-prototype` agent skill describes the whole process: build variants, annotate them, combine the parts that the reviewer keeps, and move the result into Design-Kit. `init` does not install it. To install it, run:
+
+```sh
+npx skills add DevDogsUGA/Design-Kit --skill design-prototype
+```
+
+To print it from the installed package instead, run `npx --no design-kit skill prototype`. Without a name, `design-kit skill` prints the `design-system` skill.
 
 ## Development
 
