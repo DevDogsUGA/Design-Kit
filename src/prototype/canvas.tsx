@@ -6,12 +6,18 @@ import {
   useEffect,
   useState,
 } from "react";
-import { countPins, createPrototypeBatch, frameIdFor } from "./batch";
+import {
+  assertUniqueIds,
+  countPins,
+  createPrototypeBatch,
+  frameIdFor,
+} from "./batch";
 import {
   type AgentationModule,
   DEFAULT_PROTOTYPE_VIEWPORTS,
   DEFAULT_PROTOTYPE_ZOOMS,
   type PrototypeAnnotation,
+  type PrototypeBatchReport,
   type PrototypeCanvasProps,
   type PrototypeVariant,
   type PrototypeViewport,
@@ -67,6 +73,49 @@ export async function copyText(text: string): Promise<boolean> {
 }
 
 /**
+ * Sends a batch to `onBatchSubmit`, then copies it. Rejects if the callback
+ * fails, or if the copy fails without a callback, so Agentation keeps the pins.
+ */
+async function deliverBatch(
+  report: PrototypeBatchReport,
+  markdown: string,
+  {
+    onBatchSubmit,
+    copyBatchToClipboard,
+    setStatus,
+  }: Pick<PrototypeCanvasProps, "onBatchSubmit" | "copyBatchToClipboard"> & {
+    setStatus: (status: string) => void;
+  },
+): Promise<void> {
+  const batch = `batch of ${countPins(report.totalAnnotations)}`;
+  if (onBatchSubmit) {
+    try {
+      await onBatchSubmit(report, markdown);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatus(`Could not send batch: ${message}`);
+      throw error;
+    }
+  }
+  if (!copyBatchToClipboard) {
+    // Without a callback, only the webhook in Agentation's settings can send it.
+    setStatus(onBatchSubmit ? `Sent a ${batch}` : `Created a ${batch}`);
+  } else if (await copyText(markdown)) {
+    setStatus(
+      onBatchSubmit ? `Sent and copied a ${batch}` : `Copied a ${batch}`,
+    );
+  } else if (onBatchSubmit) {
+    setStatus(`Sent a ${batch}, but could not copy it`);
+  } else {
+    const message = `Could not copy ${batch} to clipboard`;
+    setStatus(message);
+    throw new Error(message);
+  }
+}
+
+const isValidZoom = (zoom: number) => Number.isFinite(zoom) && zoom > 0;
+
+/**
  * Shows prototype variants side by side, each in its own `<iframe>`. In
  * development it mounts one Agentation toolbar that can annotate every frame,
  * and it turns each sent batch into a report grouped by variant and viewport.
@@ -85,6 +134,8 @@ export function PrototypeCanvas({
   copyBatchToClipboard = true,
   loadAgentation,
 }: PrototypeCanvasProps): ReactElement {
+  assertUniqueIds("variant", variants);
+  assertUniqueIds("viewport", viewports);
   // Hidden ids, so a variant that hot reload adds later is shown.
   const [hiddenVariants, setHiddenVariants] = useState(() =>
     idsExcept(variants, initialVariantIds),
@@ -92,7 +143,8 @@ export function PrototypeCanvas({
   const [hiddenViewports, setHiddenViewports] = useState(() =>
     idsExcept(viewports, initialViewportIds),
   );
-  const [zoom, setZoom] = useState(initialZoom);
+  const firstZoom = isValidZoom(initialZoom) ? initialZoom : 1;
+  const [zoom, setZoom] = useState(firstZoom);
   // Undefined while the package loads, null when it did not load.
   const [loaded, setLoaded] = useState<{
     Agentation: AgentationComponent | null;
@@ -127,6 +179,16 @@ export function PrototypeCanvas({
     ({ id }) => !hiddenViewports.includes(id),
   );
 
+  const validZooms = zoomLevels.filter(isValidZoom);
+  // Hot reload can drop the current level from the props, so add it too.
+  const shownZooms = [
+    ...new Set([
+      ...(validZooms.length > 0 ? validZooms : DEFAULT_PROTOTYPE_ZOOMS),
+      firstZoom,
+      zoom,
+    ]),
+  ].sort((a, b) => a - b);
+
   const submitBatch = async (
     output: string,
     submitted: PrototypeAnnotation[],
@@ -139,15 +201,13 @@ export function PrototypeCanvas({
       viewports,
     });
     setLastMarkdown(markdown);
-    const pins = countPins(report.totalAnnotations);
-    setStatus(
-      copyBatchToClipboard
-        ? (await copyText(markdown))
-          ? `Copied a batch of ${pins}`
-          : `Sent a batch of ${pins}, but could not copy it`
-        : `Sent a batch of ${pins}`,
-    );
-    await onBatchSubmit?.(report, markdown);
+    // Remove the status of the last batch while this one is on its way.
+    setStatus("");
+    await deliverBatch(report, markdown, {
+      onBatchSubmit,
+      copyBatchToClipboard,
+      setStatus,
+    });
   };
 
   const Agentation = canAnnotate ? loaded?.Agentation : undefined;
@@ -184,7 +244,7 @@ export function PrototypeCanvas({
           ))}
         </ChipGroup>
         <ChipGroup label="Zoom">
-          {zoomLevels.map((level) => (
+          {shownZooms.map((level) => (
             <Chip
               key={level}
               pressed={level === zoom}

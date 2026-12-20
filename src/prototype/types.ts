@@ -66,8 +66,13 @@ export interface PrototypeAnnotation {
 
 /** The annotations of one frame, or of the host page. */
 export interface PrototypeBatchGroup {
-  /** DOM id of the `<iframe>`, or `host` for the canvas page itself. */
+  /**
+   * DOM id of the `<iframe>`, or `host` for the canvas page itself. A frame may
+   * also have the id `host`, so check `isHost` to find the canvas page.
+   */
   frameId: string;
+  /** True only for the annotations on the canvas page itself. */
+  isHost?: boolean;
   variant?: PrototypeVariant;
   /** Missing when only the URL identified the variant. */
   viewport?: PrototypeViewport;
@@ -97,9 +102,12 @@ export interface PrototypeCanvasProps {
   initialViewportIds?: readonly string[];
   /** Variants shown first. Default: all. */
   initialVariantIds?: readonly string[];
-  /** Default: `DEFAULT_PROTOTYPE_ZOOMS`. */
+  /**
+   * Positive numbers, shown in ascending order. The canvas ignores other values
+   * and adds `initialZoom`. Default: `DEFAULT_PROTOTYPE_ZOOMS`.
+   */
   zoomLevels?: readonly number[];
-  /** Default: 1. */
+  /** A positive number. Default: 1, also in place of any other value. */
   initialZoom?: number;
   /** Default: `Prototype comparison`. */
   title?: string;
@@ -108,14 +116,18 @@ export interface PrototypeCanvasProps {
   /** Default: `import.meta.env.DEV`, or false where that is not defined. */
   isDev?: boolean;
   /**
-   * Receives each batch that the reviewer sends. Agentation shows the batch as
-   * failed if this throws or rejects.
+   * Receives each batch that the reviewer sends, before the canvas copies it. If
+   * this throws or rejects, Agentation shows the batch as failed and keeps the
+   * pins, and the canvas does not copy the batch.
    */
   onBatchSubmit?: (
     report: PrototypeBatchReport,
     markdown: string,
   ) => void | Promise<void>;
-  /** Copies the Markdown of each batch. Default: true. */
+  /**
+   * Copies the Markdown of each batch. Without `onBatchSubmit`, a failed copy
+   * fails the batch, and Agentation keeps the pins. Default: true.
+   */
   copyBatchToClipboard?: boolean;
   /**
    * Replaces `import("agentation")`. The canvas calls it once, after it mounts.

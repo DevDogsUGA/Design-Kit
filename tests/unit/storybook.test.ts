@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { Decorator } from "@storybook/react-vite";
-import type * as React from "react";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { themes } from "storybook/theming/create";
@@ -34,39 +33,17 @@ import { toViteAlias } from "../../src/storybook/vite";
 import { measureContrast } from "../../src/theme/contrast";
 import { parseTheme, resolveToken } from "../../src/theme/parse";
 import type { ContrastPair, ThemeScaleToken } from "../../src/theme/types";
+import { fakeHooks, MemoryStorage } from "./fake-hooks";
 
 const mocks = vi.hoisted(() => ({
   setConfig: vi.fn(),
   themeDecorator: vi.fn(),
   withThemeByClassName: vi.fn(),
-  react: {
-    /** Set by a test that runs effects. Otherwise React's own hooks run. */
-    isFake: false,
-    state: undefined as unknown,
-    effects: [] as (() => void | (() => void))[],
-  },
 }));
 
-// A server render runs no effects and keeps no state, and the tests have no
-// DOM. This stands in for both hooks, for one component with one state value.
-vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof React>();
-  const { react } = mocks;
-  return {
-    ...actual,
-    useState: (initial: unknown) => {
-      if (!react.isFake) return actual.useState(initial);
-      const setState = (next: unknown) => {
-        react.state = typeof next === "function" ? next(react.state) : next;
-      };
-      return [react.state ?? initial, setState];
-    },
-    useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
-      if (react.isFake) react.effects.push(effect);
-      else actual.useEffect(effect, deps);
-    },
-  };
-});
+vi.mock("react", async (importOriginal) =>
+  (await import("./fake-hooks")).mockReact(await importOriginal()),
+);
 vi.mock("storybook/manager-api", () => ({
   addons: { setConfig: mocks.setConfig },
 }));
@@ -779,7 +756,7 @@ describe("createAgentationDecorator", () => {
     createElement("output", null, Object.keys(props).join()),
   );
   const frame = '<div id="app"><p>Story</p></div>';
-  const story = { viewMode: "story" };
+  const story = { viewMode: "story", id: "button--primary" };
   type Wrap = ReturnType<typeof createAgentationDecorator>;
   const lastDecorator = (annotations: boolean | AgentationDecoratorOptions) =>
     (
@@ -790,22 +767,36 @@ describe("createAgentationDecorator", () => {
     ).at(-1)!;
 
   beforeEach(() => {
-    mocks.react.isFake = true;
-    mocks.react.state = undefined;
-    mocks.react.effects = [];
+    fakeHooks.start();
+    visit("button--primary");
+    vi.stubGlobal("localStorage", new MemoryStorage());
   });
   afterEach(() => {
-    mocks.react.isFake = false;
+    fakeHooks.stop();
+    vi.unstubAllGlobals();
   });
 
-  /** Renders, runs the effects, and renders again with the new state. */
-  async function mount(decorator: Wrap, { unmount = false } = {}) {
-    const render = () => renderToStaticMarkup(decorator(Story, story));
+  const PATH = "/iframe.html";
+  function visit(storyId: string) {
+    const location = { pathname: PATH, search: `?id=${storyId}` };
+    const window: Record<string, unknown> = { location };
+    window.parent = window;
+    vi.stubGlobal("window", window);
+  }
+
+  /** Renders until the toolbar has loaded and the storage is ready. */
+  async function mount(
+    decorator: Wrap,
+    { unmount = false, id = story.id } = {},
+  ) {
+    const render = () => fakeHooks.render(decorator(Story, { ...story, id }));
     const first = render();
-    const cleanups = mocks.react.effects.map((effect) => effect());
-    if (unmount) cleanups.forEach((cleanup) => cleanup?.());
+    fakeHooks.runEffects();
+    if (unmount) fakeHooks.unmount();
     // Every pending promise callback runs before this one.
     await new Promise((resolve) => setImmediate(resolve));
+    render();
+    if (!unmount) fakeHooks.runEffects();
     return { first, second: render() };
   }
 
@@ -825,7 +816,7 @@ describe("createAgentationDecorator", () => {
     const element = decorator(Story, context);
     expect(element.type).toBe(Story);
     expect(renderToStaticMarkup(element)).toBe("<p>Story</p>");
-    expect(mocks.react.effects).toEqual([]);
+    expect(fakeHooks.effects).toEqual([]);
     expect(loadAgentation).not.toHaveBeenCalled();
   });
 
@@ -887,7 +878,136 @@ describe("createAgentationDecorator", () => {
       createAgentationDecorator({ isDev: true, loadAgentation }),
     );
     expect(second).toBe(frame);
-    expect(mocks.react.state).toBeUndefined();
+    expect(localStorage).toHaveLength(0);
+  });
+
+  describe("story storage", () => {
+    const PINS = `feedback-annotations-${PATH}`;
+    const SESSION = `agentation-session-${PATH}`;
+    const ACTIVE = `design-kit:agentation-active:${PATH}`;
+    const bucket = (id: string) => `design-kit:agentation-story:${PATH}:${id}`;
+    /** What the toolbar finds in localStorage each time it renders. */
+    let seen: (string | null)[];
+    const decorator = createAgentationDecorator({
+      isDev: true,
+      loadAgentation: async () => ({
+        Agentation: () => {
+          seen.push(localStorage.getItem(PINS));
+          return createElement("output");
+        },
+      }),
+    });
+    const render = (id: string) =>
+      fakeHooks.render(decorator(Story, { viewMode: "story", id }));
+    beforeEach(() => {
+      seen = [];
+    });
+
+    it("gives each story its own pins across page loads", async () => {
+      await mount(decorator, { id: "button--primary" });
+      expect(localStorage.getItem(ACTIVE)).toBe("button--primary");
+      localStorage.setItem(PINS, "button pins");
+
+      // A page load keeps the storage, loses the state, and runs no cleanup.
+      fakeHooks.start();
+      seen = [];
+      await mount(decorator, { id: "card--primary" });
+      expect(seen).toEqual([null]);
+      expect(localStorage.getItem(bucket("button--primary"))).toBe(
+        "button pins",
+      );
+      expect(localStorage.getItem(ACTIVE)).toBe("card--primary");
+      localStorage.setItem(PINS, "card pins");
+
+      fakeHooks.start();
+      seen = [];
+      await mount(decorator, { id: "button--primary" });
+      expect(seen).toEqual(["button pins"]);
+      expect(localStorage.getItem(bucket("card--primary"))).toBe("card pins");
+    });
+
+    it("removes the toolbar until a new story has its own pins", async () => {
+      await mount(decorator, { id: "button--primary" });
+      localStorage.setItem(PINS, "button pins");
+      seen = [];
+
+      expect(render("card--primary")).toBe(frame);
+      expect(seen).toEqual([]);
+      fakeHooks.runEffects();
+      expect(render("card--primary")).toContain("<output>");
+      expect(seen).toEqual([null]);
+
+      render("button--primary");
+      fakeHooks.runEffects();
+      render("button--primary");
+      expect(seen).toEqual([null, "button pins"]);
+    });
+
+    it("keeps the pins added since the last save after a reload", async () => {
+      localStorage.setItem(bucket("button--primary"), "old pins");
+      await mount(decorator, { id: "button--primary" });
+      localStorage.setItem(PINS, "new pins");
+      fakeHooks.start();
+      seen = [];
+      await mount(decorator, { id: "button--primary" });
+      expect(seen).toEqual(["new pins"]);
+    });
+
+    it("does not bring back pins that were cleared", async () => {
+      localStorage.setItem(bucket("button--primary"), "old pins");
+      await mount(decorator, { id: "button--primary" });
+      localStorage.removeItem(PINS);
+      fakeHooks.unmount();
+      expect(localStorage.getItem(bucket("button--primary"))).toBeNull();
+    });
+
+    it("saves on unmount only while the story owns the page's keys", async () => {
+      await mount(decorator, { id: "button--primary" });
+      localStorage.setItem(PINS, "button pins");
+      localStorage.setItem(ACTIVE, "card--primary");
+      fakeHooks.unmount();
+      expect(localStorage.getItem(bucket("button--primary"))).toBeNull();
+    });
+
+    it("does not join the server session of another story", async () => {
+      await mount(decorator, { id: "button--primary" });
+      localStorage.setItem(SESSION, "session-1");
+      fakeHooks.start();
+      await mount(decorator, { id: "card--primary" });
+      expect(localStorage.getItem(SESSION)).toBeNull();
+      fakeHooks.start();
+      await mount(decorator, { id: "button--primary" });
+      expect(localStorage.getItem(SESSION)).toBe("session-1");
+    });
+
+    it("reads the story id from the URL when the context has none", async () => {
+      visit("card--primary");
+      fakeHooks.render(decorator(Story, { viewMode: "story" }));
+      fakeHooks.runEffects();
+      await new Promise((resolve) => setImmediate(resolve));
+      fakeHooks.render(decorator(Story, { viewMode: "story" }));
+      fakeHooks.runEffects();
+      expect(localStorage.getItem(ACTIVE)).toBe("card--primary");
+    });
+
+    it("still shows the toolbar when the browser blocks storage", async () => {
+      const blocked = () => {
+        throw new DOMException("denied", "SecurityError");
+      };
+      vi.stubGlobal("localStorage", {
+        getItem: blocked,
+        setItem: blocked,
+        removeItem: blocked,
+      });
+      const { second } = await mount(
+        createAgentationDecorator({
+          isDev: true,
+          loadAgentation: async () => ({ Agentation }),
+        }),
+      );
+      expect(second).toContain("<output>");
+      expect(() => fakeHooks.unmount()).not.toThrow();
+    });
   });
 
   it("wires into the preview outside the caller's decorators", () => {

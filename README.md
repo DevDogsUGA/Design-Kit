@@ -134,7 +134,7 @@ export function EventListPrototypes() {
 }
 ```
 
-If the app has the optional peer dependency `agentation`, a reviewer can place pins on every variant and send them as one batch. The canvas groups the pins by variant and viewport, copies them as Markdown, and passes them to `onBatchSubmit`. A Vite production build leaves Agentation out. Register the prototype routes only in development, so the canvas adds nothing to the production bundle either.
+If the app has the optional peer dependency `agentation`, version 3.1.0 or later, a reviewer can place pins on every variant and send them as one batch. The canvas groups the pins by variant and viewport, passes them to `onBatchSubmit`, and copies them as Markdown. If `onBatchSubmit` fails, or if there is no `onBatchSubmit` and the copy fails, Agentation keeps the pins, and the Copy last batch button can copy them again. A Vite production build leaves Agentation out. Register the prototype routes only in development, so the canvas adds nothing to the production bundle either.
 
 To annotate stories, pass `annotations: true` to the preview factory:
 
@@ -145,7 +145,7 @@ import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
 export default createStorybookPreview({ annotations: true });
 ```
 
-The Agentation toolbar loads only in Storybook's dev server, and only in the canvas view of a story. It needs the `agentation` package too.
+The Agentation toolbar loads only in Storybook's dev server, and only in the canvas view of a story. It needs the `agentation` package too. Each story keeps its own pins.
 
 The `design-prototype` agent skill describes the whole process: build variants, annotate them, combine the parts that the reviewer keeps, and move the result into Design-Kit. `init` does not install it. To install it, run:
 

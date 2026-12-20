@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPrototypeBatch } from "../../src/prototype/batch";
 import { copyText, resolveAgentation } from "../../src/prototype/canvas";
 import {
@@ -11,10 +11,16 @@ import {
   groupAnnotationsByFrame,
   type PrototypeAnnotation,
   type PrototypeAnnotationFramePath,
+  type PrototypeBatchReport,
   PrototypeCanvas,
   type PrototypeCanvasProps,
   type PrototypeVariant,
 } from "../../src/prototype/index";
+import { fakeHooks } from "./fake-hooks";
+
+vi.mock("react", async (importOriginal) =>
+  (await import("./fake-hooks")).mockReact(await importOriginal()),
+);
 
 const HOST_URL = "http://localhost:5173/compare";
 const viewports = DEFAULT_PROTOTYPE_VIEWPORTS;
@@ -177,7 +183,20 @@ describe("groupAnnotationsByFrame", () => {
   });
 
   it("keeps a frame named host apart from the host page", () => {
-    expect(group([pin({ id: "host" }), pin()])).toHaveLength(2);
+    const groups = group([pin({ id: "host" }), pin()]);
+    expect(groups.map(({ frameId, isHost }) => [frameId, isHost])).toEqual([
+      ["host", undefined],
+      ["host", true],
+    ]);
+  });
+
+  it("rejects two variants or two viewports with the same id", () => {
+    expect(() => group([], [variants[0]!, variants[0]!])).toThrow(
+      'Two prototype variants have the id "a"',
+    );
+    expect(() =>
+      groupAnnotationsByFrame([], variants, [viewports[0]!, viewports[0]!]),
+    ).toThrow('Two prototype viewports have the id "mobile"');
   });
 });
 
@@ -249,11 +268,21 @@ describe("formatPrototypeBatch", () => {
     ]);
     expect(markdown.match(/^## .*/gm)).toEqual([
       "## Variant B",
-      "## Unknown frame",
+      "## Unknown frame (other)",
       "## Host page",
       "## Synthesis",
     ]);
     expect(markdown).toContain("Viewport: unknown");
+  });
+
+  it("does not call an unknown frame with the id host the host page", () => {
+    const headings = (annotations: PrototypeAnnotation[]) =>
+      format(annotations).markdown.match(/^## .*/gm);
+    expect(headings([pin({ id: "host" })])).toEqual([
+      "## Unknown frame (host)",
+      "## Synthesis",
+    ]);
+    expect(headings([pin()])).toEqual(["## Host page", "## Synthesis"]);
   });
 
   it("keeps layout changes, which are not in the annotations", () => {
@@ -335,6 +364,46 @@ describe("PrototypeCanvas", () => {
     expect(iframeIds(html)).toEqual(["dk-frame-b--mobile"]);
   });
 
+  /** The zoom buttons, with a star after the pressed one. */
+  const zooms = (props: Partial<PrototypeCanvasProps>) =>
+    [
+      ...render(props).matchAll(/aria-pressed="(\w+)"[^>]*>(\d+%)<\/button>/g),
+    ].map(([, pressed, label]) => label + (pressed === "true" ? "*" : ""));
+
+  it.each<[string, Partial<PrototypeCanvasProps>, string[]]>([
+    [
+      "drops invalid and repeated levels",
+      { zoomLevels: [1, NaN, 0, -1, Infinity, 0.5, 1] },
+      ["50%", "100%*"],
+    ],
+    [
+      "uses the defaults when no level is valid",
+      { zoomLevels: [0, NaN] },
+      ["50%", "75%", "100%*"],
+    ],
+    [
+      "adds an initial zoom that is not a level",
+      { zoomLevels: [0.5, 1], initialZoom: 0.6 },
+      ["50%", "60%*", "100%"],
+    ],
+    ["replaces NaN", { initialZoom: NaN }, ["50%", "75%", "100%*"]],
+    ["replaces 0", { initialZoom: 0 }, ["50%", "75%", "100%*"]],
+    ["replaces -1", { initialZoom: -1 }, ["50%", "75%", "100%*"]],
+    ["replaces Infinity", { initialZoom: Infinity }, ["50%", "75%", "100%*"]],
+  ])("%s", (_name, props, expected) => {
+    expect(zooms(props)).toEqual(expected);
+    expect(render(props)).not.toMatch(/NaN|Infinity|scale\((0|-.*)\)/);
+  });
+
+  it("rejects two variants or two viewports with the same id", () => {
+    expect(() => render({ variants: [variants[0]!, variants[0]!] })).toThrow(
+      'Two prototype variants have the id "a"',
+    );
+    expect(() => render({ viewports: [viewports[0]!, viewports[0]!] })).toThrow(
+      'Two prototype viewports have the id "mobile"',
+    );
+  });
+
   it("explains an empty canvas", () => {
     expect(render({ variants: [] })).toContain("has no variants");
     const html = render({ initialVariantIds: [] });
@@ -353,6 +422,156 @@ describe("PrototypeCanvas", () => {
     const loadAgentation = vi.fn();
     expect(render({ isDev: true, loadAgentation })).toBe(render());
     expect(loadAgentation).not.toHaveBeenCalled();
+  });
+});
+
+describe("sending a batch", () => {
+  beforeEach(() => {
+    fakeHooks.start();
+    vi.stubGlobal("document", { dispatchEvent: vi.fn() });
+  });
+  afterEach(() => {
+    fakeHooks.stop();
+    vi.unstubAllGlobals();
+  });
+
+  type Submit = (output: string, pins: PrototypeAnnotation[]) => Promise<void>;
+
+  /** Mounts the canvas and returns the callback that Agentation receives. */
+  async function mount(
+    props: Partial<PrototypeCanvasProps>,
+    isCopied: boolean,
+  ) {
+    const calls: string[] = [];
+    const writeText = vi.fn(async (_text: string) => {
+      calls.push("copy");
+      if (!isCopied) throw new Error("denied");
+    });
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    let onSubmit: Submit | undefined;
+    const Agentation = (toolbar: Record<string, unknown>) => {
+      onSubmit = toolbar.onSubmit as Submit;
+      return null;
+    };
+    const { onBatchSubmit } = props;
+    const element = createElement(PrototypeCanvas, {
+      variants,
+      isDev: true,
+      loadAgentation: async () => ({ Agentation }),
+      ...props,
+      ...(onBatchSubmit && {
+        onBatchSubmit: (report: PrototypeBatchReport, markdown: string) => {
+          calls.push("callback");
+          return onBatchSubmit(report, markdown);
+        },
+      }),
+    });
+    const render = () => fakeHooks.render(element);
+    render();
+    fakeHooks.runEffects();
+    await new Promise((resolve) => setImmediate(resolve));
+    render();
+    return {
+      calls,
+      writeText,
+      send: () => onSubmit!("", [pin(), pin()]),
+      status: () => render().match(/role="status"[^>]*>([^<]*)</)?.[1],
+      canRetry: () => render().includes("Copy last batch"),
+    };
+  }
+
+  const succeed = async () => {};
+  const error = new Error("offline");
+  const fail = () => Promise.reject(error);
+
+  it.each<[string, Partial<PrototypeCanvasProps>, boolean, string[], string]>([
+    [
+      "copying works without a callback",
+      {},
+      true,
+      ["copy"],
+      "Copied a batch of 2 pins",
+    ],
+    [
+      "the callback and copying work",
+      { onBatchSubmit: succeed },
+      true,
+      ["callback", "copy"],
+      "Sent and copied a batch of 2 pins",
+    ],
+    [
+      "the callback works and copying fails",
+      { onBatchSubmit: succeed },
+      false,
+      ["callback", "copy"],
+      "Sent a batch of 2 pins, but could not copy it",
+    ],
+    [
+      "the callback works and copying is off",
+      { onBatchSubmit: succeed, copyBatchToClipboard: false },
+      true,
+      ["callback"],
+      "Sent a batch of 2 pins",
+    ],
+    [
+      "there is no callback and copying is off",
+      { copyBatchToClipboard: false },
+      true,
+      [],
+      "Created a batch of 2 pins",
+    ],
+  ])("resolves when %s", async (_name, props, isCopied, calls, status) => {
+    const canvas = await mount(props, isCopied);
+    await expect(canvas.send()).resolves.toBeUndefined();
+    expect(canvas.calls).toEqual(calls);
+    expect(canvas.status()).toBe(status);
+    expect(canvas.canRetry()).toBe(true);
+  });
+
+  it.each([true, false])(
+    "rejects when the callback rejects with copying set to %s",
+    async (copyBatchToClipboard) => {
+      const canvas = await mount(
+        { onBatchSubmit: fail, copyBatchToClipboard },
+        true,
+      );
+      await expect(canvas.send()).rejects.toBe(error);
+      expect(canvas.calls).toEqual(["callback"]);
+      expect(canvas.status()).toBe("Could not send batch: offline");
+      expect(canvas.canRetry()).toBe(true);
+    },
+  );
+
+  it("rejects when the callback throws a value that is not an Error", async () => {
+    const onBatchSubmit = () => {
+      throw "offline";
+    };
+    const canvas = await mount({ onBatchSubmit }, true);
+    await expect(canvas.send()).rejects.toBe("offline");
+    expect(canvas.status()).toBe("Could not send batch: offline");
+  });
+
+  it("rejects when copying is the only delivery and it fails", async () => {
+    const canvas = await mount({}, false);
+    const message = "Could not copy batch of 2 pins to clipboard";
+    await expect(canvas.send()).rejects.toThrow(message);
+    expect(canvas.status()).toBe(message);
+    expect(canvas.canRetry()).toBe(true);
+    expect(canvas.writeText.mock.lastCall![0]).toContain(
+      "# Prototype feedback batch",
+    );
+  });
+
+  it("reports nothing until the callback settles", async () => {
+    let settle!: () => void;
+    const pending = new Promise<void>((resolve) => (settle = resolve));
+    const canvas = await mount({ onBatchSubmit: () => pending }, true);
+    const sent = canvas.send();
+    expect(canvas.status()).toBe("");
+    expect(canvas.calls).toEqual(["callback"]);
+    settle();
+    await sent;
+    expect(canvas.status()).toBe("Sent and copied a batch of 2 pins");
   });
 });
 

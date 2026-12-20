@@ -1,6 +1,6 @@
 {
   "name": "@devdogsuga/design-kit",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Draft, review, and promote shadcn/ui components with Storybook.",
   "license": "BSD-3-Clause",
   "type": "module",
@@ -90,7 +90,7 @@
     "@storybook/addon-vitest": "^11.0.7",
     "@storybook/react-vite": "^11.0.7",
     "@vitest/browser-playwright": "^4.1.0 || ^5.0.0",
-    "agentation": ">=3.0.0",
+    "agentation": ">=3.1.0",
     "cn": "^0.5.2",
     "colorjs.io": "^0.7.1",
     "eslint": "^9.30.0 || ^10.0.0",

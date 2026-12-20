@@ -42,7 +42,10 @@ describe("package.json", () => {
   });
 
   it("leaves agentation for each app to install", () => {
-    expect(peers.agentation).toBe(">=3.0.0");
+    // 3.1.0 is the first version that annotates elements inside an iframe.
+    expect(peers.agentation).toBe(">=3.1.0");
+    expect(satisfies("3.0.0", peers.agentation!)).toBe(false);
+    expect(satisfies("3.1.2", peers.agentation!)).toBe(true);
     expect(pkg.peerDependenciesMeta.agentation).toEqual({ optional: true });
     expect(pkg.dependencies).not.toHaveProperty("agentation");
     expect(pkg.devDependencies).not.toHaveProperty("agentation");

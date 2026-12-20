@@ -26,23 +26,41 @@ export function frameIdFor(variantId: string, viewportId: string): string {
   return `${FRAME_PREFIX}${sanitizeIdPart(variantId)}--${sanitizeIdPart(viewportId)}`;
 }
 
+/** Throws if two items share an id, which would give two frames one DOM id. */
+export function assertUniqueIds(
+  kind: "variant" | "viewport",
+  items: readonly { id: string }[],
+): void {
+  const seen = new Set<string>();
+  for (const { id } of items) {
+    if (seen.has(id)) {
+      throw new Error(
+        `Two prototype ${kind}s have the id ${JSON.stringify(id)}. Give each ${kind} its own id.`,
+      );
+    }
+    seen.add(id);
+  }
+}
+
 /**
  * Groups annotations by the outermost frame that holds them. The frame's DOM id
  * identifies the variant and the viewport. If no id matches, the frame's URL
  * identifies only the variant. Groups follow variant order, then viewport order,
- * then unknown frames, then the host page. Empty groups are left out.
+ * then unknown frames, then the host page. Empty groups are left out. Throws if
+ * two variants or two viewports have the same id.
  */
 export function groupAnnotationsByFrame(
   annotations: readonly PrototypeAnnotation[],
   variants: readonly PrototypeVariant[],
   viewports: readonly PrototypeViewport[],
 ): PrototypeBatchGroup[] {
+  assertUniqueIds("variant", variants);
+  assertUniqueIds("viewport", viewports);
   const known = new Map<string, PrototypeBatchGroup>();
   const byVariant = new Map<PrototypeVariant, PrototypeBatchGroup>();
   for (const variant of variants) {
     for (const viewport of viewports) {
       const frameId = frameIdFor(variant.id, viewport.id);
-      if (known.has(frameId)) continue;
       known.set(frameId, { frameId, variant, viewport, annotations: [] });
     }
     byVariant.set(variant, {
@@ -52,7 +70,11 @@ export function groupAnnotationsByFrame(
     });
   }
   const unknown = new Map<string, PrototypeBatchGroup>();
-  const host: PrototypeBatchGroup = { frameId: HOST_FRAME_ID, annotations: [] };
+  const host: PrototypeBatchGroup = {
+    frameId: HOST_FRAME_ID,
+    isHost: true,
+    annotations: [],
+  };
 
   for (const annotation of annotations) {
     const frame = annotation.frame?.path?.[0];
@@ -213,12 +235,13 @@ function formatGroup(group: PrototypeBatchGroup): string {
   ].join("\n\n");
 }
 
-function groupHeading({ frameId, variant, viewport }: PrototypeBatchGroup) {
+function groupHeading(group: PrototypeBatchGroup): string {
+  const { frameId, isHost, variant, viewport } = group;
   if (variant && viewport) {
     return `${oneLine(variant.label)} (${oneLine(viewport.label)}, ${viewport.width}px)`;
   }
   if (variant) return oneLine(variant.label);
-  return frameId === HOST_FRAME_ID ? "Host page" : "Unknown frame";
+  return isHost ? "Host page" : `Unknown frame (${oneLine(frameId)})`;
 }
 
 function formatPin(annotation: PrototypeAnnotation, index: number): string {

@@ -38,7 +38,10 @@ export interface AgentationDecoratorOptions {
  */
 export function createAgentationDecorator(
   options: AgentationDecoratorOptions = {},
-): (Story: ComponentType, context?: { viewMode?: string }) => ReactElement {
+): (
+  Story: ComponentType,
+  context?: { viewMode?: string; id?: string },
+) => ReactElement {
   const {
     isDev = isInteractiveDevMode(),
     loadAgentation = importAgentation,
@@ -47,7 +50,11 @@ export function createAgentationDecorator(
 
   return (Story, context) =>
     isDev && context?.viewMode === "story" && !isInsidePrototypeCanvas() ? (
-      <AgentationFrame load={loadAgentation} toolbarProps={toolbarProps}>
+      <AgentationFrame
+        load={loadAgentation}
+        storyId={context.id ?? storyIdFromUrl()}
+        toolbarProps={toolbarProps}
+      >
         <Story />
       </AgentationFrame>
     ) : (
@@ -79,18 +86,101 @@ function isInsidePrototypeCanvas(): boolean {
   }
 }
 
+function storyIdFromUrl(): string {
+  return typeof window === "undefined"
+    ? ""
+    : (new URLSearchParams(window.location.search).get("id") ?? "");
+}
+
+/**
+ * The localStorage keys in which `agentation@3.1.2` keeps the state of a page,
+ * without the pathname that ends each one. The second item names the copy that
+ * belongs to one story. The session counts, because Agentation adds the pins of
+ * a stored server session to the page.
+ */
+const PAGE_KEYS = [
+  ["feedback-annotations-", ""],
+  ["agentation-design-", ":design"],
+  ["agentation-rearrange-", ":rearrange"],
+  ["agentation-wireframe-", ":wireframe"],
+  ["agentation-session-", ":session"],
+] as const;
+
+const activeStoryKey = (pathname: string) =>
+  `design-kit:agentation-active:${pathname}`;
+
+/** Copies one item, or removes the target if the source has no value. */
+function copyItem(from: string, to: string): void {
+  try {
+    const value = localStorage.getItem(from);
+    if (value === null) localStorage.removeItem(to);
+    else localStorage.setItem(to, value);
+  } catch {
+    // The browser blocks storage or has no space left.
+  }
+}
+
+function readActiveStory(pathname: string): string | null {
+  try {
+    return localStorage.getItem(activeStoryKey(pathname));
+  } catch {
+    return null;
+  }
+}
+
+function copyPageState(
+  pathname: string,
+  storyId: string,
+  direction: "save" | "load",
+): void {
+  for (const [prefix, suffix] of PAGE_KEYS) {
+    const page = `${prefix}${pathname}`;
+    const story = `design-kit:agentation-story:${pathname}:${storyId}${suffix}`;
+    if (direction === "save") copyItem(page, story);
+    else copyItem(story, page);
+  }
+}
+
+/**
+ * Agentation stores pins by pathname, and Storybook serves every story from
+ * `/iframe.html`. This gives the page's keys to one story and returns a function
+ * that saves them when the story unmounts.
+ */
+function activateStoryStorage(storyId: string): () => void {
+  const { pathname } = window.location;
+  // A page load skips the cleanup of the last story, so save its state here.
+  // After a reload of the same story, this keeps the pins added since the save.
+  const previousId = readActiveStory(pathname);
+  if (previousId !== null) copyPageState(pathname, previousId, "save");
+  copyPageState(pathname, storyId, "load");
+  try {
+    localStorage.setItem(activeStoryKey(pathname), storyId);
+  } catch {
+    // The browser blocks storage or has no space left.
+  }
+  return () => {
+    // The next story may own the keys by now.
+    if (readActiveStory(pathname) === storyId) {
+      copyPageState(pathname, storyId, "save");
+    }
+  };
+}
+
 function AgentationFrame({
   load,
+  storyId,
   toolbarProps,
   children,
 }: {
   load: LoadAgentation;
+  storyId: string;
   toolbarProps: Record<string, unknown>;
   children: ReactElement;
 }): ReactElement {
   const [Agentation, setAgentation] = useState<AgentationComponent | null>(
     null,
   );
+  const [readyStoryId, setReadyStoryId] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -103,12 +193,22 @@ function AgentationFrame({
     };
   }, [load]);
 
+  // Agentation reads its keys when it mounts, so it waits for this effect.
+  useEffect(() => {
+    if (!Agentation) return;
+    const deactivate = activateStoryStorage(storyId);
+    setReadyStoryId(storyId);
+    return deactivate;
+  }, [Agentation, storyId]);
+
   // Agentation reports component names only when React rendered `#root`, `#app`,
   // `#__next`, or a child of the body. Storybook renders none of them.
   return (
     <div id="app">
       {children}
-      {Agentation ? <Agentation {...toolbarProps} /> : null}
+      {Agentation && readyStoryId === storyId ? (
+        <Agentation key={storyId} {...toolbarProps} />
+      ) : null}
     </div>
   );
 }
