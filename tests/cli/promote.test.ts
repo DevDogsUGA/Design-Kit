@@ -4,12 +4,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type * as JsoncParser from "jsonc-parser";
+import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type PromoteDeps,
@@ -42,6 +44,9 @@ const OK: CommandOutput = { status: 0, signal: null, stdout: "", stderr: "" };
 const REGISTERED_MAIN =
   'export default { addons: ["@storybook/addon-vitest"] };\n';
 
+const REGISTERED_PROJECT =
+  'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [createStorybookTestProject({ rootDir: "." })] } };\n';
+
 let dir: string;
 
 beforeEach(() => {
@@ -51,6 +56,7 @@ beforeEach(() => {
     packageManager: "pnpm@12.21.0",
   });
   write(".storybook/main.ts", REGISTERED_MAIN);
+  write("vitest.config.ts", REGISTERED_PROJECT);
   configure();
 });
 afterEach(() => {
@@ -424,13 +430,31 @@ describe("preconditions", () => {
     [
       "a Vite config that only names the addon",
       {
+        ".storybook/main.ts": REGISTERED_MAIN,
         "vite.config.ts":
           'export default { optimizeDeps: { exclude: ["@storybook/addon-vitest"] } };\n',
+      },
+    ],
+    [
+      "a Storybook config without the addon",
+      { "vitest.config.ts": REGISTERED_PROJECT },
+    ],
+    [
+      "an app without a Vitest config",
+      { ".storybook/main.ts": REGISTERED_MAIN },
+    ],
+    [
+      "a Vitest config without a storybook project",
+      {
+        ".storybook/main.ts": REGISTERED_MAIN,
+        "vitest.config.ts":
+          'export default { test: { projects: [{ test: { name: "unit" } }] } };\n',
       },
     ],
   ])("promote.tests-unavailable for %s", async (_label, files) => {
     draft("button");
     rmSync(join(dir, ".storybook"), { recursive: true });
+    rmSync(join(dir, "vitest.config.ts"));
     // An installed addon is not a registered one.
     write("package.json", {
       name: "app",
@@ -438,9 +462,18 @@ describe("preconditions", () => {
     });
     for (const [path, content] of Object.entries(files)) write(path, content);
     const runCommand = vi.fn<RunCommand>(() => OK);
-    await expectRefusal(() => promote("button", {}, { runCommand }), 1, [
-      "promote.tests-unavailable",
-    ]);
+    const { diagnostics } = await expectRefusal(
+      () => promote("button", {}, { runCommand }),
+      1,
+      ["promote.tests-unavailable"],
+    );
+    expect(diagnostics[0]?.fix).toContain("npx --no design-kit init");
+    const hasMain =
+      (files as Record<string, string>)[".storybook/main.ts"] ===
+      REGISTERED_MAIN;
+    expect(diagnostics[0]?.message).toContain(
+      hasMain ? "No Vitest config" : ".storybook/main.*",
+    );
     expect(runCommand).not.toHaveBeenCalled();
   });
 
@@ -454,6 +487,30 @@ describe("preconditions", () => {
       'import { createStorybookMain } from "@devdogsuga/design-kit/storybook";\nexport default createStorybookMain({ hasDarkMode: true });\n',
     ],
     [
+      ".storybook/main.ts",
+      'import { createStorybookMain } from "@devdogsuga/design-kit/storybook";\nexport default { ...createStorybookMain({ hasDarkMode: true }), viteFinal: (config) => config };\n',
+    ],
+    [
+      ".storybook/main.ts",
+      'export default { addons: [dirname(fileURLToPath(import.meta.resolve("@storybook/addon-vitest/package.json")))] };\n',
+    ],
+    [
+      ".storybook/main.ts",
+      'export default { addons: ["@storybook/addon-vitest", ci && "other"].filter(Boolean) };\n',
+    ],
+    [
+      "vitest.config.ts",
+      'import { storybookTest } from "@storybook/addon-vitest/vitest-plugin";\nconst stories = () => ({ plugins: [storybookTest()] });\nexport default { test: { projects: [stories()] } };\n',
+    ],
+    [
+      "vitest.config.ts",
+      'import * as kit from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [kit.createStorybookTestProject({ rootDir: "." })] } };\n',
+    ],
+    [
+      "vitest.config.ts",
+      'export default { test: { projects: [{ plugins, test: { name: "storybook" } }] } };\n',
+    ],
+    [
       "vitest.config.ts",
       'import { storybookTest } from "@storybook/addon-vitest/vitest-plugin";\nexport default { plugins: [storybookTest()] };\n',
     ],
@@ -463,9 +520,92 @@ describe("preconditions", () => {
     ],
   ])("accepts story tests that %s registers: %s", async (path, content) => {
     draft("button");
-    rmSync(join(dir, ".storybook"), { recursive: true });
+    // The other of the two files stays registered.
+    rmSync(join(dir, path.startsWith(".") ? path : "vitest.config.ts"));
     write(path, content);
     expect((await promote("button")).exitCode).toBe(0);
+  });
+
+  it("accepts the config files that init writes", async () => {
+    draft("button");
+    write(
+      ".storybook/main.ts",
+      readFileSync(
+        new URL(
+          "../../fixtures/vinext-cloudflare/.storybook/main.ts",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+    write(
+      "vitest.config.ts",
+      `import { defineConfig } from "vitest/config";
+import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";
+import { resolve } from "node:path";
+
+export default defineConfig({
+  test: {
+    include: ["src/**/*.test.ts"],
+    projects: [
+      { extends: true, test: { name: "unit" } },
+      createStorybookTestProject({
+        rootDir: import.meta.dirname,
+        alias: { "~": resolve(import.meta.dirname, "src") },
+      }),
+    ],
+  },
+});
+`,
+    );
+    expect((await promote("button")).exitCode).toBe(0);
+  });
+
+  it.each([
+    [
+      "a module that it imports",
+      {
+        "vitest.config.ts":
+          'import { stories } from "./config/stories";\nexport default { test: { projects: [stories] } };\n',
+        "config/stories.ts": `${REGISTERED_PROJECT.replace("export default", "export const stories =")}`,
+      },
+    ],
+    [
+      "a project file that it names",
+      {
+        "vitest.config.ts":
+          'export default { test: { projects: ["./vitest.storybook.config.ts"] } };\n',
+        "vitest.storybook.config.ts": REGISTERED_PROJECT,
+      },
+    ],
+  ])("accepts a Vitest config with the project in %s", async (_, files) => {
+    draft("button");
+    for (const [path, content] of Object.entries(files)) write(path, content);
+    expect((await promote("button")).exitCode).toBe(0);
+  });
+
+  it("accepts the Vitest config in a folder above the app, up to the git root", async () => {
+    const root = dir;
+    mkdirSync(join(root, ".git"));
+    write("apps/web/package.json", "{}");
+    for (const name of [
+      ".storybook",
+      "components.json",
+      "design-kit.json",
+      "tsconfig.json",
+    ]) {
+      renameSync(join(root, name), join(root, "apps/web", name));
+    }
+    try {
+      dir = join(root, "apps/web");
+      draft("button");
+      expect((await promote("button")).exitCode).toBe(0);
+      draft("card");
+      mkdirSync(join(dir, ".git"));
+      expect(ids(await promote("card"))).toEqual(["promote.tests-unavailable"]);
+    } finally {
+      dir = root;
+    }
   });
 
   it("reports every problem at once", async () => {
@@ -825,12 +965,31 @@ describe("storyCoverage.exclude", () => {
     const result = await promote("button", { withDeps: true });
     expect(result).toMatchObject({ ok: true, updated: ["design-kit.json"] });
     expect(read("design-kit.json")).toBe(
-      before
-        .replace(`      "${entry("button")}",\n`, "")
-        .replace(`,\n      "${entry("label")}"`, ""),
+      before.replace(/\[[^\]]*\]/, `["${entry("tabs")}"]`),
     );
     expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
   });
+
+  it.each([1, 2, 3])(
+    "leaves %i entries in the format of Prettier, and keeps comments",
+    async (count) => {
+      const kept = ["a", "b", "c"].slice(0, count).map((name) => entry(name));
+      draft("button");
+      const before = writeCoverage(
+        `{\n    "exclude": [\n${[entry("button"), ...kept]
+          .map((file) => `      "${file}"`)
+          .join(",\n")}\n    ]\n  }`,
+      );
+      const isFormatted = (text: string) =>
+        check(text, { filepath: "design-kit.json" });
+      write("design-kit.json", `${before}\n`);
+      expect((await promote("button")).exitCode).toBe(0);
+      const text = read("design-kit.json");
+      expect(readDesignKitConfig(dir).storyCoverage?.exclude).toEqual(kept);
+      expect(text).toContain("  // Keep this comment.\n");
+      expect(await isFormatted(text)).toBe(true);
+    },
+  );
 
   it("removes the key with the last entry", async () => {
     draft("button");
@@ -900,7 +1059,7 @@ describe("storyCoverage.exclude", () => {
       "an entry whose comma is on the next line",
       "button",
       `["${a}"\n, "${c}"]`,
-      `[\n"${c}"]`,
+      `["${c}"]`,
     ],
     [
       "the last entry below a line comment",
@@ -912,13 +1071,13 @@ describe("storyCoverage.exclude", () => {
       "an entry with a line comment before its comma",
       "button",
       `["${a}" // note\n, "${c}"]`,
-      `[\n"${c}"]`,
+      `["${c}"]`,
     ],
     [
       "an entry with a line comment after its comma",
       "button",
       `["${a}", // note\n "${c}"]`,
-      `[\n "${c}"]`,
+      `["${c}"]`,
     ],
     [
       "the last entry with a block comment",
@@ -954,7 +1113,7 @@ describe("storyCoverage.exclude", () => {
       "the end of a list with leading commas",
       "button",
       `[\n  "${c}"\n  , "${a}"\n]`,
-      `[\n  "${c}"\n]`,
+      `["${c}"]`,
     ],
   ])("removes %s", async (_, name, list, expected) => {
     for (const eol of ["\n", "\r\n"]) {
@@ -1457,6 +1616,80 @@ describe("checks", () => {
     expect(result.diagnostics[0]?.message).toContain(
       output.stdout || output.stderr || (output.error?.message ?? "SIGTERM"),
     );
+  });
+
+  describe("a module that the browser cannot load", () => {
+    const STALE = {
+      ...OK,
+      status: 1,
+      stderr:
+        "TypeError: \u001b[31mFailed to fetch dynamically imported module\u001b[39m: http://localhost/x.js",
+    };
+    /** Returns one output per run of the tool, and OK for the other one. */
+    const outputs = (tool: string, list: CommandOutput[]) => {
+      const queue = [...list];
+      return vi.fn<RunCommand>((_command, args) =>
+        args.includes(tool) ? queue.shift()! : OK,
+      );
+    };
+    const toolsOf = (run: ReturnType<typeof outputs>) =>
+      run.mock.calls.map(([, args]) =>
+        args.includes("eslint") ? "eslint" : "storybook",
+      );
+
+    it("runs the story tests once more, and then passes", async () => {
+      draft("button");
+      const runCommand = outputs("storybook", [STALE, OK]);
+      const log = vi.fn();
+      const result = await promote("button", {}, { runCommand, log });
+      expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+      expect(toolsOf(runCommand)).toEqual(["eslint", "storybook", "storybook"]);
+      expect(runCommand.mock.calls[2]).toEqual(runCommand.mock.calls[1]);
+      expect(log).toHaveBeenLastCalledWith(
+        expect.stringContaining("could not load a module"),
+      );
+    });
+
+    it.each([
+      ["the same failure", STALE],
+      ["another failure", { ...OK, status: 1, stdout: "1 story failed" }],
+    ])("restores every file after %s in the second run", async (_, second) => {
+      draft("button");
+      const runCommand = outputs("storybook", [
+        // Vitest may write the error to stdout.
+        { ...STALE, stdout: STALE.stderr, stderr: "" },
+        second,
+        OK,
+      ]);
+      const { diagnostics } = await expectRefusal(
+        () => promote("button", {}, { runCommand }),
+        1,
+        ["promote.checks-failed"],
+      );
+      expect(toolsOf(runCommand)).toEqual(["eslint", "storybook", "storybook"]);
+      expect(diagnostics[0]?.message).toContain(
+        second.stdout || "dynamically imported module",
+      );
+    });
+
+    it.each([
+      ["storybook", { ...OK, status: 1, stderr: "1 story failed" }, 2],
+      ["eslint", STALE, 1],
+    ])("does not run %s again for %j", async (tool, output, calls) => {
+      draft("button");
+      const runCommand = outputs(tool, [output, OK]);
+      await expectRefusal(() => promote("button", {}, { runCommand }), 1, [
+        "promote.checks-failed",
+      ]);
+      expect(runCommand).toHaveBeenCalledTimes(calls);
+    });
+
+    it("does not repeat a run that passes", async () => {
+      draft("button");
+      const runCommand = outputs("storybook", [{ ...STALE, status: 0 }, OK]);
+      expect((await promote("button", {}, { runCommand })).exitCode).toBe(0);
+      expect(runCommand).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("skips the checks and warns with --skip-checks", async () => {

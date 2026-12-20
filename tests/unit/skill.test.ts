@@ -81,6 +81,16 @@ describe("skills/design-system", () => {
     expect(rules).toContain("ask the user");
   });
 
+  it("forbids agents from hiding legacy styles from lint", () => {
+    const rules = section("Lint rules");
+    expect(rules).toContain(
+      "Do not import a legacy page or component stylesheet into the theme CSS file to clear `shadcn/no-unknown-classes`.",
+    );
+    expect(rules).toContain(
+      "Do not move legacy styles into CSS Modules (`*.module.css`).",
+    );
+  });
+
   it("explains how to adopt an existing component in place", () => {
     const steps = section("Adopt an existing component");
     const order = [

@@ -100,6 +100,8 @@ export default createStorybookMain({
 
 Pass the same aliases to `createStorybookTestProject()` in the Vitest config, so the story tests use the stubs too.
 
+`createStorybookTestProject()` also accepts `launchArgs` for Chromium and `contextOptions` for Playwright's `browser.newContext()`. To run the story tests at another display scale, pass `contextOptions: { deviceScaleFactor: 1.25 }`. The flag `--force-device-scale-factor=1.25` in `launchArgs` changes the scale only with Vitest 4.
+
 ## Development
 
 You need Node, pnpm, and git. No account or token is required.

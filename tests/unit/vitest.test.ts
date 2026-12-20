@@ -28,8 +28,10 @@ import {
   assertStoryCoverage,
   checkContrast,
   checkStoryCoverage,
+  type ContrastPair,
   createStorybookTestProject,
   defineDesignKitTests,
+  type DisallowedPair,
   reportApca,
 } from "../../src/vitest";
 import { readMetaTags } from "../../src/vitest/story-meta";
@@ -354,6 +356,78 @@ describe("contrast", () => {
         /has 1 failure:[^]*Disallowed pair "kind" on "selected": The theme has no scope "biuld"/,
       );
     });
+  });
+});
+
+describe("templates/contrast.ts", () => {
+  /** The colors that `shadcn init` writes for the neutral light theme. */
+  const STOCK = {
+    background: "oklch(1 0 0)",
+    foreground: "oklch(0.145 0 0)",
+    card: "oklch(1 0 0)",
+    "card-foreground": "oklch(0.145 0 0)",
+    popover: "oklch(1 0 0)",
+    "popover-foreground": "oklch(0.145 0 0)",
+    primary: "oklch(0.205 0 0)",
+    "primary-foreground": "oklch(0.985 0 0)",
+    secondary: "oklch(0.97 0 0)",
+    "secondary-foreground": "oklch(0.205 0 0)",
+    muted: "oklch(0.97 0 0)",
+    "muted-foreground": "oklch(0.556 0 0)",
+    accent: "oklch(0.97 0 0)",
+    "accent-foreground": "oklch(0.205 0 0)",
+    destructive: "oklch(0.577 0.245 27.325)",
+    border: "oklch(0.922 0 0)",
+    input: "oklch(0.922 0 0)",
+    ring: "oklch(0.708 0 0)",
+  };
+  const check = async (colors: Record<string, string>) => {
+    const template = (await import(
+      pathToFileURL(join(REPOSITORY, "templates/contrast.ts")).href
+    )) as {
+      contrastPairs: ContrastPair[];
+      disallowedPairs: DisallowedPair[];
+    };
+    const css = `:root {\n${Object.entries(colors)
+      .map(([name, value]) => `  --${name}: ${value};\n`)
+      .join("")}}\n`;
+    return () =>
+      assertContrast({
+        css,
+        pairs: template.contrastPairs,
+        disallowed: template.disallowedPairs,
+      });
+  };
+
+  // The stock theme has the same value for --border and --input. Three of its
+  // colors are too faint for the minimums, so the template reports only those.
+  it("forbids no pair of the stock shadcn light theme", async () => {
+    expect(STOCK.border).toBe(STOCK.input);
+    const run = await check(STOCK);
+    let message = "";
+    try {
+      run();
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).not.toContain("disallowed");
+    expect(message.match(/^ {2}- .*$/gm)).toEqual([
+      expect.stringContaining("muted-foreground (#737373) on muted"),
+      expect.stringContaining("input (#e5e5e5) on background"),
+      expect.stringContaining("ring (#a1a1a1) on background"),
+    ]);
+  });
+
+  it("passes when those three colors are darker and --border equals --input", async () => {
+    const darker = "oklch(0.6 0 0)";
+    const run = await check({
+      ...STOCK,
+      "muted-foreground": "oklch(0.5 0 0)",
+      border: darker,
+      input: darker,
+      ring: darker,
+    });
+    expect(run).not.toThrow();
   });
 });
 
@@ -772,7 +846,10 @@ describe("createStorybookTestProject", () => {
   const pluginsOf = (project: Record<string, unknown>) =>
     Promise.all(project.plugins as unknown[]);
 
-  const providerOptions = (options: { launchArgs?: string[] }) => {
+  const providerOptions = (options: {
+    launchArgs?: string[];
+    contextOptions?: Record<string, unknown>;
+  }) => {
     const project = createStorybookTestProject({ rootDir: dir, ...options });
     const { browser } = project.test as {
       browser: { provider: { options: PlaywrightProviderOptions } };
@@ -857,6 +934,51 @@ describe("createStorybookTestProject", () => {
   it("sets no launch options without launchArgs", () => {
     expect(providerOptions({})).toEqual({});
     expect(providerOptions({ launchArgs: [] })).toEqual({});
+  });
+
+  it("passes contextOptions to the provider, beside the launch options", () => {
+    const contextOptions = { locale: "en-US", reducedMotion: "reduce" };
+    expect(providerOptions({ contextOptions })).toEqual({ contextOptions });
+    expect(
+      providerOptions({ contextOptions, launchArgs: ["--disable-gpu"] }),
+    ).toEqual({ contextOptions, launchOptions: { args: ["--disable-gpu"] } });
+  });
+
+  it.each([
+    [["--force-device-scale-factor=1.25"]],
+    [["--disable-gpu", "--force-device-scale-factor", "1.25"]],
+  ])("sets a null viewport for %j", (launchArgs) => {
+    expect(providerOptions({ launchArgs }).contextOptions).toEqual({
+      viewport: null,
+    });
+    expect(
+      providerOptions({ launchArgs, contextOptions: { locale: "en-US" } })
+        .contextOptions,
+    ).toEqual({ viewport: null, locale: "en-US" });
+  });
+
+  // Playwright throws for a null viewport beside deviceScaleFactor or isMobile.
+  it.each([
+    { viewport: { width: 1280, height: 720 } },
+    { viewport: undefined },
+    { deviceScaleFactor: 2 },
+    { isMobile: true },
+  ])("sets no null viewport over %j", (contextOptions) => {
+    const launchArgs = ["--force-device-scale-factor=1.25"];
+    expect(
+      providerOptions({ launchArgs, contextOptions }).contextOptions,
+    ).toEqual(contextOptions);
+  });
+
+  it("sets no context options without contextOptions or a scale flag", () => {
+    for (const options of [
+      {},
+      { contextOptions: {} },
+      { launchArgs: ["--disable-gpu"] },
+      { launchArgs: ["--force-device-scale-factor-x=1"] },
+    ]) {
+      expect(providerOptions(options)).not.toHaveProperty("contextOptions");
+    }
   });
 
   it("names a required package that is missing", () => {

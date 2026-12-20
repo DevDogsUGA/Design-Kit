@@ -16,6 +16,7 @@ import {
   type ParseError,
   parseTree,
 } from "jsonc-parser";
+import picomatch from "picomatch";
 import semver from "semver";
 import type * as TsMorph from "ts-morph";
 import { peerDependencies } from "../../package.json";
@@ -354,6 +355,7 @@ async function initialize(
   );
   configurePackageJson(files, hasUnitProject, options.prepare ?? true);
   await configureEslint(files, cnAlias, result);
+  checkTsconfigFiles(files, result);
 
   // 9. Write the design files.
   writeDesignFiles(files, config, result);
@@ -965,6 +967,86 @@ function configureTsconfig(files: ProjectFiles, result: CommandResult): void {
         edited.slice(offset + length),
     );
   }
+}
+
+/** A file that `storybook build` writes, relative to the app. */
+const BUILT_STORYBOOK_FILE = "storybook-static/assets/index.js";
+
+/**
+ * Warns when tsconfig.json includes the JavaScript files of a Storybook build.
+ * `tsc` would then report thousands of errors in minified code.
+ */
+function checkTsconfigFiles(files: ProjectFiles, result: CommandResult): void {
+  const file = "tsconfig.json";
+  const text = files.read(file);
+  if (text === null) return;
+  const errors: ParseError[] = [];
+  const json: unknown = parse(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || typeof json !== "object" || json === null) return;
+
+  // TypeScript merges the files that tsconfig.json extends. It passes the final
+  // patterns to readDirectory, and it does not call that for `"files": []`.
+  const { ts } = loadTsMorph();
+  let include: readonly string[] = [];
+  let exclude: readonly string[] = [];
+  const { options } = ts.parseJsonConfigFileContent(
+    json,
+    {
+      ...ts.sys,
+      readDirectory: (_root, _extensions, excludes, includes) => {
+        include = includes;
+        exclude = excludes ?? [];
+        return [];
+      },
+    },
+    files.appDir,
+    undefined,
+    join(files.appDir, file),
+  );
+  const matches = (pattern: string) =>
+    matchesTsconfigPattern(files.appDir, pattern, BUILT_STORYBOOK_FILE);
+  const allowsJs = options.allowJs ?? options.checkJs ?? false;
+  if (
+    exclude.some(matches) ||
+    !include.some(
+      (pattern) => (allowsJs || pattern.endsWith(".js")) && matches(pattern),
+    )
+  ) {
+    return;
+  }
+
+  const excluded = exclude.length > 0 ? exclude : ["node_modules"];
+  result.diagnostics.push({
+    id: "init.tsconfig-storybook-static",
+    severity: "warning",
+    message:
+      "tsconfig.json includes JavaScript files and does not exclude storybook-static. After a Storybook build, tsc also checks the built files.",
+    file,
+    fix: `"exclude": ${JSON.stringify([...excluded, "storybook-static"])}`,
+  });
+  result.nextSteps.push(
+    'Add "storybook-static" to "exclude" in tsconfig.json, so that tsc does not check the files of a Storybook build.',
+  );
+}
+
+/**
+ * Applies the pattern rules of `include` and `exclude`. A pattern may start
+ * with `../` when it comes from a file that tsconfig.json extends. A pattern
+ * that names a folder covers every file in it.
+ */
+function matchesTsconfigPattern(
+  appDir: string,
+  pattern: string,
+  file: string,
+): boolean {
+  const normalized = normalizePath(toAppPath(appDir, resolve(appDir, pattern)));
+  const parents = /^(?:\.\.(?:\/|$))*/.exec(normalized)![0];
+  const path = toAppPath(resolve(appDir, parents), join(appDir, file));
+  const glob = normalized.slice(parents.length);
+  // An empty pattern is the folder itself.
+  return glob === "" || glob === "."
+    ? true
+    : picomatch([glob, `${glob}/**`], { dot: true })(path);
 }
 
 type Source = TsMorph.SourceFile;
@@ -1773,7 +1855,7 @@ function configurePackageJson(
   for (const [name, command] of [
     ["storybook", "storybook dev -p 6006"],
     ["build-storybook", "storybook build"],
-    ["test:stories", "vitest run --project storybook"],
+    ["test:stories", "vitest run --project storybook --passWithNoTests"],
   ] as const) {
     setDefault(["scripts", name], scripts[name], command);
   }
@@ -1921,9 +2003,15 @@ async function configureEslint(
   // ESLint throws when two configs register one plugin as different objects.
   const hasStorybook = text?.includes("eslint-plugin-storybook") ?? false;
   const preset = `...designKit({ rootDir: import.meta.dirname${hasStorybook ? ", storybook: false" : ""} })`;
-  const ignores = `{ ignores: ["${CN_TABLES}"] }`;
+  const renderIgnores = (paths: string[]) =>
+    `{ ignores: [${paths.map((path) => JSON.stringify(path)).join(", ")}] }`;
+  const generated = [
+    "storybook-static/**",
+    ...(ignoreCnTables ? [CN_TABLES] : []),
+  ];
 
   const edited = await editSource(file, text, (source) => {
+    const { SyntaxKind } = loadTsMorph();
     const isImported = source
       .getImportDeclarations()
       .some((item) => item.getModuleSpecifierValue() === entry);
@@ -1933,8 +2021,19 @@ async function configureEslint(
       moduleSpecifier: entry,
       defaultImport: "designKit",
     });
+    const strings = source
+      .getDescendantsOfKind(SyntaxKind.StringLiteral)
+      .map((node) => normalizePath(node.getLiteralText()));
+    const missing = generated.filter(
+      (path) =>
+        !strings.some((text) =>
+          [path, path.replace(/\/\*\*$/, "")].includes(
+            text.replace(/^\*\*\//, ""),
+          ),
+        ),
+    );
     return insertItems(source, [], "end", [
-      ...(ignoreCnTables ? [ignores] : []),
+      ...(missing.length > 0 ? [renderIgnores(missing)] : []),
       preset,
     ]);
   });
@@ -1946,12 +2045,13 @@ async function configureEslint(
     result,
     file,
     text === null
-      ? "The project has no ESLint flat config. Create one that contains the preset."
-      : "Add the preset to the exported config array.",
+      ? "The project has no ESLint flat config. Create one that contains the preset and ignores storybook-static."
+      : "Add the preset to the exported config array, and ignore the files of a Storybook build in storybook-static.",
     `import designKit from "${entry}";
 
 export default [
-${ignoreCnTables ? `  ${ignores},\n` : ""}  ${preset},
+  ${renderIgnores(generated)},
+  ${preset},
 ];`,
   );
 }

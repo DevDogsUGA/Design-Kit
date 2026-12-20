@@ -345,6 +345,7 @@ describe("eslint.preset-missing", () => {
     const diagnostic = await onlyDiagnostic(createRun({ eslint: config }));
     expect(diagnostic).toEqual(error("eslint.preset-missing"));
     expect(diagnostic.message).toContain('"ui" is registered 2 times');
+    expect(diagnostic.fix).toContain('{ ignores: ["storybook-static/**"] }');
     expect(diagnostic.message).toContain(pattern);
   });
 

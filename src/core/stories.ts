@@ -19,6 +19,7 @@ type Ts = typeof TsMorph.ts;
 type Node = TsMorph.ts.Node;
 type Expression = TsMorph.ts.Expression;
 type SourceFile = TsMorph.ts.SourceFile;
+type TypeNode = TsMorph.ts.TypeNode;
 
 export const STATUS_TAGS = ["open", "proposed", "agreed"] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
@@ -726,6 +727,231 @@ function isTypeOrEnum(ts: Ts, file: SourceFile, name: string): boolean {
         ts.isEnumDeclaration(statement) && statement.name.text === name,
     )
   );
+}
+
+/**
+ * Lists the required props of the component that the fallback story shows. It
+ * reads only this file, so it finds no props of an imported type.
+ */
+export function requiredProps(
+  componentFilePath: string,
+  fileContent: string,
+): string[] {
+  const component = findComponentExport(componentFilePath, fileContent);
+  if (!component) return [];
+  const ts = loadTs();
+  const file = parseSource(ts, fileContent, componentFilePath);
+  const exportName = component.isDefault ? "default" : component.name;
+  const local = exportedNames(ts, file).find(
+    ({ name }) => name === exportName,
+  )?.local;
+  const value =
+    local === undefined
+      ? component.isDefault && defaultExpression(ts, file)
+      : componentDeclaration(ts, file, local);
+  const type = value && propsType(ts, file, value);
+  return type ? [...requiredMembers(ts, file, type)] : [];
+}
+
+/** The function, class, or expression after `export default`. */
+function defaultExpression(ts: Ts, file: SourceFile): Node | undefined {
+  for (const statement of file.statements) {
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      return statement.expression;
+    }
+    if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement)) &&
+      ts
+        .getModifiers(statement)
+        ?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)
+    ) {
+      return statement;
+    }
+  }
+  return undefined;
+}
+
+/** The top-level function, class, or variable with a name. */
+function componentDeclaration(
+  ts: Ts,
+  file: SourceFile,
+  name: string,
+): Node | undefined {
+  for (const statement of file.statements) {
+    if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement)) &&
+      statement.name?.text === name
+    ) {
+      return statement;
+    }
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === name) {
+        return declaration;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The type of a component's props. Undefined when a caller may leave out the
+ * props, or when the file does not state the type.
+ */
+function propsType(
+  ts: Ts,
+  file: SourceFile,
+  node: Node,
+  seen = new Set<Node>(),
+): TypeNode | undefined {
+  if (seen.has(node)) return undefined;
+  seen.add(node);
+  const next = (child: Node | undefined) =>
+    child && propsType(ts, file, child, seen);
+
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node)
+  ) {
+    const [parameter] = node.parameters;
+    return parameter?.questionToken || parameter?.initializer
+      ? undefined
+      : parameter?.type;
+  }
+  if (ts.isVariableDeclaration(node)) {
+    // const Card: React.FC<CardProps> = ...
+    if (
+      node.type &&
+      ts.isTypeReferenceNode(node.type) &&
+      /^(React\.)?(FC|FunctionComponent|ComponentType)$/.test(
+        node.type.typeName.getText(file),
+      )
+    ) {
+      return node.type.typeArguments?.[0];
+    }
+    return next(node.initializer);
+  }
+  if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+    // class Card extends React.Component<CardProps>
+    return node.heritageClauses?.find(
+      ({ token }) => token === ts.SyntaxKind.ExtendsKeyword,
+    )?.types[0]?.typeArguments?.[0];
+  }
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression.getText(file);
+    if (/^(React\.)?forwardRef$/.test(callee)) {
+      return node.typeArguments?.[1] ?? next(node.arguments[0]);
+    }
+    return /^(React\.)?memo$/.test(callee)
+      ? (node.typeArguments?.[0] ?? next(node.arguments[0]))
+      : undefined;
+  }
+  if (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  ) {
+    return next(node.expression);
+  }
+  return ts.isIdentifier(node)
+    ? next(componentDeclaration(ts, file, node.text))
+    : undefined;
+}
+
+/**
+ * Names of the members without `?`. It follows intersections, unions, and the
+ * interfaces and aliases of this file. Any other type adds no names.
+ */
+function requiredMembers(
+  ts: Ts,
+  file: SourceFile,
+  type: Node,
+  seen: ReadonlySet<Node> = new Set(),
+): Set<string> {
+  if (seen.has(type)) return new Set();
+  const path = new Set([...seen, type]);
+  const read = (node: Node) => requiredMembers(ts, file, node, path);
+
+  if (ts.isTypeLiteralNode(type) || ts.isInterfaceDeclaration(type)) {
+    const names = new Set<string>();
+    const optional = new Set<string>();
+    for (const member of type.members) {
+      const { name } = member;
+      if (!name || !(ts.isIdentifier(name) || ts.isStringLiteral(name))) {
+        continue;
+      }
+      (member.questionToken ? optional : names).add(name.text);
+    }
+    const clauses = ts.isInterfaceDeclaration(type)
+      ? (type.heritageClauses ?? [])
+      : [];
+    for (const parent of clauses.flatMap(({ types }) => [...types])) {
+      for (const name of read(parent)) {
+        if (!optional.has(name)) names.add(name);
+      }
+    }
+    return names;
+  }
+  if (ts.isParenthesizedTypeNode(type)) return read(type.type);
+  if (ts.isIntersectionTypeNode(type)) {
+    return new Set(type.types.flatMap((part) => [...read(part)]));
+  }
+  if (ts.isUnionTypeNode(type)) {
+    // A caller must pass only what every alternative requires.
+    const [first, ...rest] = type.types.map(read);
+    return new Set(
+      [...first!].filter((name) => rest.every((names) => names.has(name))),
+    );
+  }
+
+  const [name, args] = ts.isTypeReferenceNode(type)
+    ? [type.typeName.getText(file), type.typeArguments]
+    : ts.isExpressionWithTypeArguments(type)
+      ? [type.expression.getText(file), type.typeArguments]
+      : [];
+  if (name === undefined) return new Set();
+  const declarations = file.statements.filter(
+    (statement) =>
+      (ts.isInterfaceDeclaration(statement) ||
+        ts.isTypeAliasDeclaration(statement)) &&
+      statement.name.text === name,
+  );
+  if (declarations.length > 0) {
+    return new Set(
+      declarations.flatMap((declaration) => [
+        ...read(
+          ts.isTypeAliasDeclaration(declaration)
+            ? declaration.type
+            : declaration,
+        ),
+      ]),
+    );
+  }
+  if (!args?.[0]) return new Set();
+  if (/^(Readonly|(React\.)?PropsWithChildren)$/.test(name)) {
+    return read(args[0]);
+  }
+  if ((name !== "Omit" && name !== "Pick") || !args[1]) return new Set();
+  const keys = literalKeys(ts, args[1]);
+  if (!keys) return new Set();
+  return new Set(
+    [...read(args[0])].filter((key) => keys.has(key) === (name === "Pick")),
+  );
+}
+
+/** Keys such as `"a" | "b"`. Null for any other type. */
+function literalKeys(ts: Ts, type: TypeNode): Set<string> | null {
+  const keys = new Set<string>();
+  for (const part of ts.isUnionTypeNode(type) ? type.types : [type]) {
+    if (!ts.isLiteralTypeNode(part) || !ts.isStringLiteral(part.literal)) {
+      return null;
+    }
+    keys.add(part.literal.text);
+  }
+  return keys;
 }
 
 /**

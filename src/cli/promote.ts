@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join, posix, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   applyEdits,
   createScanner,
@@ -18,7 +19,7 @@ import type {
   Diagnostic,
   SharedCliOptions,
 } from "../core/cli-types";
-import { validateDesignKitConfig } from "../core/config";
+import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
   detectPackageManager,
   type PackageManager,
@@ -41,6 +42,7 @@ import {
   withoutScriptExtension,
 } from "../core/stories";
 import {
+  type CommandOutput,
   FileTransaction,
   type FileTransactionOptions,
   type RunCommand,
@@ -55,6 +57,7 @@ import {
   displayPath,
   errorDiagnostic,
   failed,
+  foldersUpToGitRoot,
   isExcluded,
   loadProject,
   PLAIN_NAME,
@@ -172,15 +175,8 @@ export async function runPromote(
     return refuse(result, isConflict ? 4 : 1, ...selection.diagnostics);
   }
   const runsChecks = !options.skipChecks && !options.dryRun;
-  if (runsChecks && !hasStoryTests(paths)) {
-    return refuse(result, 1, {
-      ...errorDiagnostic(
-        "promote.tests-unavailable",
-        "@storybook/addon-vitest is not registered, so the story tests cannot run. Nothing was promoted.",
-      ),
-      fix: 'Run "npx --no design-kit init".',
-    });
-  }
+  const unavailable = runsChecks ? findMissingTestSetup(paths) : null;
+  if (unavailable) return refuse(result, 1, unavailable);
 
   const transaction = new FileTransaction(deps.transaction);
   try {
@@ -470,15 +466,66 @@ function loadTsMorph(): typeof TsMorph {
 }
 
 /**
- * Looks for the addon in the exported Storybook or Vitest config. A
- * package.json entry or an unused string constant does not register it.
+ * `storybook tools test run` needs the addon in .storybook/main.* and its
+ * project in a Vitest config. Returns an error for the part that is missing.
  */
-function hasStoryTests(paths: ResolvedProjectPaths): boolean {
-  const { ts } = loadTsMorph();
-  const checkFile = (
-    filePath: string,
+function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
+  const hasConfig = (
+    folder: string,
+    pattern: RegExp,
     kind: "storybook" | "vitest",
-  ): boolean => {
+  ) =>
+    existsSync(folder) &&
+    readdirSync(folder).some(
+      (name) =>
+        pattern.test(name) && registersStoryTests(join(folder, name), kind),
+    );
+  if (
+    !hasConfig(
+      join(paths.appDir, ".storybook"),
+      /^main\.[cm]?[jt]sx?$/,
+      "storybook",
+    )
+  ) {
+    return {
+      ...errorDiagnostic(
+        "promote.tests-unavailable",
+        "@storybook/addon-vitest is not registered in .storybook/main.*, so the story tests cannot run. Nothing was promoted.",
+      ),
+      fix: 'Run "npx --no design-kit init".',
+    };
+  }
+  // The addon also looks for a Vitest config in the folders above the app.
+  if (
+    !foldersUpToGitRoot(paths.appDir).some((folder) =>
+      hasConfig(folder, /^(vitest|vite)\.config\.[cm]?[jt]s$/, "vitest"),
+    )
+  ) {
+    return {
+      ...errorDiagnostic(
+        "promote.tests-unavailable",
+        "No Vitest config has a storybook project, so the story tests cannot run. Nothing was promoted.",
+      ),
+      fix: 'Run "npx --no design-kit init", or add createStorybookTestProject({ rootDir: import.meta.dirname }) from "@devdogsuga/design-kit/vitest" to test.projects in vitest.config.ts.',
+    };
+  }
+  return null;
+}
+
+/**
+ * Looks for the addon in the exported Storybook or Vitest config, and in the
+ * local files that this config imports. A package.json entry or an unused string
+ * constant does not register it.
+ */
+function registersStoryTests(
+  configFile: string,
+  kind: "storybook" | "vitest",
+): boolean {
+  const { ts } = loadTsMorph();
+  const seenFiles = new Set<string>();
+  const checkFile = (filePath: string, isImported = false): boolean => {
+    if (seenFiles.has(filePath)) return false;
+    seenFiles.add(filePath);
     const code = readFileSync(filePath, "utf8");
     const source = ts.createSourceFile(
       filePath,
@@ -494,8 +541,11 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
             bindings.set(declaration.name.text, declaration.initializer);
           }
         }
+      } else if (ts.isFunctionDeclaration(statement) && statement.name) {
+        bindings.set(statement.name.text, statement);
       }
     }
+    const localImports = new Map<string, string>();
     const importedVitestPlugins = new Set<string>();
     const importedDesignKitFactories = new Set<string>();
     for (const statement of source.statements) {
@@ -508,6 +558,18 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
       const mod = statement.moduleSpecifier.text;
       const clause = statement.importClause;
       if (!clause) continue;
+      if (mod.startsWith(".")) {
+        const target = findImportedFile(resolve(dirname(filePath), mod));
+        const names =
+          clause.namedBindings && ts.isNamedImports(clause.namedBindings)
+            ? clause.namedBindings.elements.map(({ name }) => name)
+            : clause.namedBindings
+              ? [clause.namedBindings.name]
+              : [];
+        for (const name of [clause.name, ...names]) {
+          if (target && name) localImports.set(name.text, target);
+        }
+      }
       if (mod === "@storybook/addon-vitest/vitest-plugin") {
         if (clause.name) importedVitestPlugins.add(clause.name.text);
         if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
@@ -534,7 +596,8 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
       }
     }
 
-    const exported = findDefaultExport(ts, source);
+    // The config may use any export of a file that it imports.
+    const exported = isImported ? source : findDefaultExport(ts, source);
     if (!exported) return false;
 
     const unwrap = (node: TsNode, seen = new Set<TsNode>()): TsNode => {
@@ -613,9 +676,32 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
         );
       }
       if (ts.isCallExpression(current)) {
-        return current.arguments.some((arg) => isVitestAddonString(arg));
+        // Such as dirname(require.resolve("@storybook/addon-vitest/package.json")).
+        return current.arguments.some((arg) => {
+          const value = unwrap(arg);
+          return (
+            (ts.isStringLiteralLike(value) &&
+              value.text === "@storybook/addon-vitest/package.json") ||
+            isVitestAddonString(value) ||
+            (ts.isCallExpression(value) &&
+              visitAddonEntry(value, new Set(seen)))
+          );
+        });
       }
       return false;
+    };
+
+    /** A Vitest project whose `test.name` is "storybook". */
+    const isNamedStorybook = (node: TsNode): boolean => {
+      const test = readProp(node, "test");
+      const name = test && readProp(test, "name");
+      const label = name && (readProp(name, "label") ?? name);
+      const value = label && unwrap(label);
+      return (
+        value !== undefined &&
+        ts.isStringLiteralLike(value) &&
+        value.text === "storybook"
+      );
     };
 
     const visitAddons = (node: TsNode, seen = new Set<TsNode>()): boolean => {
@@ -629,7 +715,18 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
             : visitAddonEntry(element, seen),
         );
       }
-      return false;
+      if (ts.isConditionalExpression(current)) {
+        return [current.whenTrue, current.whenFalse].some((branch) =>
+          visitAddons(branch, new Set(seen)),
+        );
+      }
+      // Such as ["@storybook/addon-vitest", isCi && "other"].filter(Boolean).
+      return (
+        ts.isCallExpression(current) &&
+        ts.isPropertyAccessExpression(current.expression) &&
+        current.expression.name.text === "filter" &&
+        visitAddons(current.expression.expression, seen)
+      );
     };
 
     const visit = (node: TsNode, seen = new Set<TsNode>()): boolean => {
@@ -648,10 +745,41 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
         ) {
           return true;
         }
+        // Such as kit.createStorybookTestProject() for a namespace import.
+        if (
+          ts.isPropertyAccessExpression(callee) &&
+          (kind === "storybook"
+            ? ["createStorybookMain"]
+            : ["createStorybookTestProject", "storybookTest"]
+          ).includes(callee.name.text)
+        ) {
+          return true;
+        }
+      }
+      if (ts.isIdentifier(current)) {
+        const target = localImports.get(current.text);
+        return target !== undefined && checkFile(target, true);
       }
       if (kind === "storybook" && ts.isObjectLiteralExpression(current)) {
         const addonsProp = readProp(current, "addons");
-        return addonsProp !== undefined && visitAddons(addonsProp, seen);
+        if (addonsProp !== undefined) return visitAddons(addonsProp, seen);
+        // Such as { ...createStorybookMain(), viteFinal }.
+        return current.properties.some(
+          (property) =>
+            ts.isSpreadAssignment(property) && visit(property.expression, seen),
+        );
+      }
+      if (kind === "vitest" && isNamedStorybook(current)) return true;
+      if (
+        kind === "vitest" &&
+        ts.isStringLiteralLike(current) &&
+        /^vite(st)?\.[\w.-]*config[\w.-]*\.[cm]?[jt]s$/.test(
+          basename(current.text),
+        )
+      ) {
+        // `test.projects` may name the config file of a project.
+        const target = resolve(dirname(filePath), current.text);
+        return existsSync(target) && checkFile(target);
       }
       let found = false;
       ts.forEachChild(current, (child) => {
@@ -662,25 +790,7 @@ function hasStoryTests(paths: ResolvedProjectPaths): boolean {
 
     return visit(exported);
   };
-
-  return [
-    {
-      folder: join(paths.appDir, ".storybook"),
-      file: /^main\.[cm]?[jt]sx?$/,
-      kind: "storybook" as const,
-    },
-    {
-      folder: paths.appDir,
-      file: /^(vitest|vite)\.config\.[cm]?[jt]s$/,
-      kind: "vitest" as const,
-    },
-  ].some(
-    ({ folder, file, kind }) =>
-      existsSync(folder) &&
-      readdirSync(folder).some(
-        (name) => file.test(name) && checkFile(join(folder, name), kind),
-      ),
-  );
+  return checkFile(configFile);
 }
 
 type TsNode = TsMorph.ts.Node;
@@ -794,7 +904,8 @@ function planPromotion(
 /**
  * Removes components from `storyCoverage.exclude` in the text of
  * design-kit.json, because the story coverage check fails for an entry that has
- * a story. An empty list goes away together with its key.
+ * a story. An empty list goes away together with its key. A list without
+ * comments goes on one line when it fits, as Prettier formats it.
  */
 function removeExcludes(text: string, files: readonly string[]): string {
   const isPromoted = ({ value }: JsonNode) =>
@@ -805,7 +916,11 @@ function removeExcludes(text: string, files: readonly string[]): string {
     const list = root && findNodeAtLocation(root, ["storyCoverage", "exclude"]);
     const items = list?.children ?? [];
     const index = items.findIndex(isPromoted);
-    if (index === -1) return result;
+    if (index === -1) {
+      return result === text
+        ? text
+        : joinShortArrays(result, ["storyCoverage", "exclude"]);
+    }
     if (items.every(isPromoted)) {
       // `exclude` is the only key that the schema allows in `storyCoverage`.
       const properties = root!.children!;
@@ -1191,6 +1306,16 @@ function sourceFiles(root: string): string[] {
 
 // Checks
 
+/**
+ * Vite may rebuild its dependency cache during the first run, and then the
+ * browser asks for a file that no longer exists. A second run finds the new one.
+ */
+function hasStaleModule({ stdout, stderr }: CommandOutput): boolean {
+  return stripVTControlCharacters(`${stdout}\n${stderr}`).includes(
+    "Failed to fetch dynamically imported module",
+  );
+}
+
 /** Runs ESLint and the story tests on the files in the `ui` folder. */
 async function runChecks(
   promoted: readonly string[],
@@ -1201,10 +1326,15 @@ async function runChecks(
   const log = deps.log ?? ((message: string) => console.error(message));
   const [command, ...prefix] = localRunner(detectPackageManager(paths.appDir));
   const files = promoted.map((file) => displayPath(paths, file));
-  for (const [label, args] of [
-    ["ESLint", ["eslint", ...files.filter((file) => SCRIPT_FILE.test(file))]],
+  for (const [label, canRetry, args] of [
+    [
+      "ESLint",
+      false,
+      ["eslint", ...files.filter((file) => SCRIPT_FILE.test(file))],
+    ],
     [
       "The story tests",
+      true,
       [
         "storybook",
         "tools",
@@ -1214,10 +1344,15 @@ async function runChecks(
       ],
     ],
   ] as const) {
-    log(`Running ${[command, ...prefix, ...args].join(" ")}`);
-    const output = await run(command!, [...prefix, ...args], {
-      cwd: paths.appDir,
-    });
+    const line = [command, ...prefix, ...args].join(" ");
+    const start = () =>
+      run(command!, [...prefix, ...args], { cwd: paths.appDir });
+    log(`Running ${line}`);
+    let output = await start();
+    if (canRetry && failed(output) && hasStaleModule(output)) {
+      log(`The browser could not load a module. Running ${line} again`);
+      output = await start();
+    }
     if (failed(output)) {
       throw new CommandFailure(
         1,

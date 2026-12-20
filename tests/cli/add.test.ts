@@ -773,6 +773,74 @@ describe("stories", () => {
     },
   );
 
+  describe("add.fallback-required-props", () => {
+    const warnings = async (code: string) => {
+      write(`${DRAFT}/stat-card.tsx`, code);
+      const result = await add("stat-card", { runCommand: notCalled() });
+      expect(result).toMatchObject({
+        exitCode: 0,
+        created: [`${DRAFT}/stat-card.stories.tsx`],
+      });
+      return result.diagnostics;
+    };
+
+    it("names the props, the story, and the next command", async () => {
+      expect(
+        await warnings(
+          "export function StatCard({ label, size }: { label: string; value: number; size?: string }) {}\n",
+        ),
+      ).toEqual([
+        {
+          id: "add.fallback-required-props",
+          severity: "warning",
+          message: expect.stringContaining(
+            "The fallback story of stat-card passes no props, but the component requires label, value.",
+          ),
+          file: `${DRAFT}/stat-card.stories.tsx`,
+          fix: expect.stringMatching(
+            /args with label, value .* tsc or "npx --no design-kit promote stat-card"/,
+          ),
+        },
+      ]);
+    });
+
+    it.each([
+      "interface Base { label: string }\ninterface Props extends Base { size?: string }\nexport const StatCard = (props: Props) => null;\n",
+      "type Props = { label: string } & { size?: string };\nexport default function StatCard(props: Props) {}\n",
+      "type Props = { label: string; a: 1 } | { label: string; b: 2 };\nexport function StatCard(props: Readonly<Props>) {}\n",
+      "type Props = { label: string };\nexport const StatCard: React.FC<Props> = () => null;\n",
+      "type Props = { label: string };\nexport const StatCard = React.forwardRef<HTMLDivElement, Props>((props, ref) => null);\n",
+      "type Props = { label: string };\nfunction Inner(props: React.PropsWithChildren<Props>) {}\nexport const StatCard = memo(Inner);\n",
+      "export const StatCard = forwardRef(function Card(props: { label: string }, ref) {});\n",
+      "export class StatCard extends React.Component<{ label: string }> {}\n",
+      'type Props = { label: string; id: string };\nfunction StatCard(props: Omit<Props, "id">) {}\nexport { StatCard };\n',
+      'function StatCard({ label = "x" }: { label: string }) {}\nexport { StatCard as default };\n',
+      'import type { X } from "./x";\nexport function StatCard(props: X & { label: string }) {}\n',
+    ])("finds label in %j", async (code) => {
+      expect(await warnings(code)).toEqual([
+        expect.objectContaining({
+          id: "add.fallback-required-props",
+          message: expect.stringContaining("requires label."),
+        }),
+      ]);
+    });
+
+    it.each([
+      "export function StatCard() {}\n",
+      "export function StatCard(props: { label?: string }) {}\n",
+      "export function StatCard(props?: { label: string }) {}\n",
+      'export function StatCard(props: { label: string } = { label: "x" }) {}\n',
+      "type Props = { label: string };\nexport function StatCard(props: Partial<Props>) {}\n",
+      "type Props = { label: string } | { text: string };\nexport function StatCard(props: Props) {}\n",
+      'export function StatCard({ className, ...props }: React.ComponentProps<"div">) {}\n',
+      'import type { Props } from "./props";\nexport function StatCard(props: Props) {}\n',
+      "type Props = Props & Other;\nexport function StatCard(props: Props) {}\n",
+      "export function StatCard() {}\nexport function StatCardTitle(props: { label: string }) {}\n",
+    ])("does not warn for %j", async (code) => {
+      expect(await warnings(code)).toEqual([]);
+    });
+  });
+
   it.each([false, true])(
     "warns and writes no story without a component export, with dryRun %s",
     async (dryRun) => {

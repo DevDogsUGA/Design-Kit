@@ -2,10 +2,15 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
   applyEdits,
+  findNodeAtLocation,
+  type JSONPath,
   modify,
+  type Node as JsonNode,
   parse,
   type ParseError,
+  parseTree,
   printParseErrorCode,
+  visit,
 } from "jsonc-parser";
 import type { ColorScheme } from "../theme/types";
 
@@ -113,7 +118,8 @@ export function readDesignKitConfig(appDir: string): DesignKitConfig {
 
 /**
  * Writes design-kit.json in `appDir`. An existing file keeps its comments, key
- * order, and formatting wherever the value did not change. Throws
+ * order, and the formatting of unchanged values. The exception is a short array
+ * without comments, which goes on one line as Prettier formats it. Throws
  * `DesignKitConfigError` and writes nothing when `config` is invalid.
  */
 export function writeDesignKitConfig(
@@ -125,12 +131,16 @@ export function writeDesignKitConfig(
   if (!result.ok) throw new DesignKitConfigError(file, result.errors);
 
   if (!existsSync(file)) {
-    writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+    writeFileSync(
+      file,
+      `${joinShortArrays(JSON.stringify(config, null, 2))}\n`,
+    );
     return;
   }
 
   const current = parseJson(file);
-  let text = readFileSync(file, "utf8");
+  const before = readFileSync(file, "utf8");
+  let text = before;
   for (const edit of isRecord(current)
     ? diffValues(current, config)
     : [{ path: [], value: config }]) {
@@ -141,7 +151,65 @@ export function writeDesignKitConfig(
       }),
     );
   }
+  // After the last edit, because `modify` also formats the line before a new
+  // key, and that breaks an array on one line.
+  if (text !== before) text = joinShortArrays(text);
   writeFileSync(file, text);
+}
+
+/** The default `printWidth` of Prettier. */
+const PRINT_WIDTH = 80;
+
+/**
+ * Puts each array below `path` on one line when it fits, as Prettier does.
+ * `JSON.stringify` and `modify` from jsonc-parser write one item per line. An
+ * array that holds a comment, an object, or another array stays as it is.
+ */
+export function joinShortArrays(text: string, path: JSONPath = []): string {
+  const root = parseTree(text, [], { allowTrailingComma: true });
+  const start = root && findNodeAtLocation(root, path);
+  if (!start) return text;
+  const arrays: JsonNode[] = [];
+  const collect = (node: JsonNode) => {
+    if (node.type === "array") arrays.push(node);
+    node.children?.forEach(collect);
+  };
+  collect(start);
+
+  let result = text;
+  // From the last array to the first, so that the earlier offsets stay valid.
+  for (const { offset, length, children = [] } of arrays.reverse()) {
+    const end = offset + length;
+    const source = result.slice(offset, end);
+    if (
+      !source.includes("\n") ||
+      hasComment(source) ||
+      children.some(({ type }) => type === "array" || type === "object")
+    ) {
+      continue;
+    }
+    const items = children.map((item) =>
+      result.slice(item.offset, item.offset + item.length),
+    );
+    const joined = `[${items.join(", ")}]`;
+    const before = result.slice(result.lastIndexOf("\n", offset) + 1, offset);
+    // The comma and the brackets after the array count toward the width.
+    const after = /^[ \t,}\]]*/.exec(result.slice(end))![0].trimEnd();
+    const line = `${before.replaceAll("\t", "  ")}${joined}${after}`;
+    if (line.length > PRINT_WIDTH) continue;
+    result = result.slice(0, offset) + joined + result.slice(end);
+  }
+  return result;
+}
+
+function hasComment(json: string): boolean {
+  let found = false;
+  visit(json, {
+    onComment: () => {
+      found = true;
+    },
+  });
+  return found;
 }
 
 /**
