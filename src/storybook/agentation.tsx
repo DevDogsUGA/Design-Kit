@@ -226,12 +226,14 @@ async function loadComponent(
 
 /**
  * Vite replaces `import.meta.env.DEV` with `false` in production builds, which
- * removes the import and keeps Agentation out of production bundles.
+ * removes the import and keeps Agentation out of production bundles. Chaining
+ * `.catch(() => null)` directly on `import()` tells esbuild (which Storybook
+ * uses to bundle `.storybook/main.ts`) that the optional peer may be absent.
  */
 function importAgentation(): ReturnType<LoadAgentation> {
   return (import.meta as { env?: { DEV?: boolean } }).env?.DEV === false
     ? Promise.resolve(null)
     : // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore The optional peer dependency may be missing.
-      (import("agentation") as ReturnType<LoadAgentation>);
+      (import("agentation").catch(() => null) as ReturnType<LoadAgentation>);
 }

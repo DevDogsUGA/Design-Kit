@@ -1,6 +1,14 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { satisfies } from "semver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pkg from "../../package.json";
@@ -139,5 +147,56 @@ describe("readKitDriftNotice", () => {
     record("0.0.1");
     vi.stubGlobal("process", undefined);
     expect(readKitDriftNotice(dir)).toBeNull();
+  });
+});
+
+describe("optional agentation bundling", () => {
+  it("bundles storybook and prototype entries with esbuild when agentation is absent", async () => {
+    const repoRoot = join(import.meta.dirname, "../..");
+    const req = createRequire(join(repoRoot, "package.json"));
+    const viteReq = createRequire(req.resolve("vite"));
+    const esbuildPath = viteReq.resolve("esbuild");
+    const { build } = (await import(pathToFileURL(esbuildPath).href)) as {
+      build: (options: Record<string, unknown>) => Promise<{
+        outputFiles: { text: string }[];
+      }>;
+    };
+
+    const isolated = mkdtempSync(join(tmpdir(), "design-kit-esbuild-"));
+    try {
+      cpSync(join(repoRoot, "dist"), join(isolated, "dist"), {
+        recursive: true,
+      });
+      const external = [
+        ...Object.keys(pkg.dependencies),
+        ...Object.keys(pkg.peerDependencies).filter(
+          (name) => name !== "agentation",
+        ),
+        "react/*",
+        "react-dom/*",
+        "@storybook/*",
+        "storybook/*",
+        "storybook-addon-tag-badges/*",
+        "culori/*",
+      ];
+
+      for (const file of [
+        "storybook.js",
+        "storybook-agentation.js",
+        "prototype.js",
+      ]) {
+        const result = await build({
+          entryPoints: [join(isolated, "dist", file)],
+          bundle: true,
+          write: false,
+          format: "esm",
+          external,
+        });
+        expect(result.outputFiles[0]?.text).toContain('import("agentation")');
+        expect(result.outputFiles[0]?.text).toContain(".catch(");
+      }
+    } finally {
+      rmSync(isolated, { recursive: true, force: true });
+    }
   });
 });

@@ -997,6 +997,35 @@ describe("createStorybookTestProject", () => {
       alias: [{ find: /^style$/, replacement: "/tmp/style.css" }],
     });
   });
+
+  it("pre-bundles installed shadcn component packages and merges optimizeDeps", () => {
+    write(
+      "package.json",
+      JSON.stringify({
+        dependencies: {
+          "radix-ui": "1.4.3",
+          "@radix-ui/react-dialog": "1.1.0",
+          "lucide-react": "0.500.0",
+          "not-installed-package": "1.0.0",
+        },
+      }),
+    );
+    install("radix-ui");
+    install("@radix-ui/react-dialog");
+    install("lucide-react");
+
+    const project = createStorybookTestProject({
+      rootDir: dir,
+      optimizeDeps: {
+        include: ["custom-ui", "radix-ui"],
+        exclude: ["lucide-react"],
+      },
+    });
+    expect(project.optimizeDeps).toEqual({
+      include: ["@radix-ui/react-dialog", "radix-ui", "custom-ui"],
+      exclude: ["lucide-react"],
+    });
+  });
 });
 
 describe("Gate 1 regression checks (spreads and token collisions)", () => {
