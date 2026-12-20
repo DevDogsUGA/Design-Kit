@@ -12,6 +12,10 @@ import {
 import { themes } from "storybook/theming/create";
 import type { ColorScheme } from "../theme/types";
 import { readKitDriftNotice } from "../core/version";
+import {
+  type AgentationDecoratorOptions,
+  createAgentationDecorator,
+} from "./agentation";
 import { createStorybookViteConfig, type FilterPluginsOptions } from "./vite";
 
 /**
@@ -101,6 +105,11 @@ export interface CreateStorybookPreviewOptions {
   colorSchemes?: readonly ColorScheme[];
   /** Default: ["autodocs"]. */
   tags?: string[];
+  /**
+   * Default: false. True or an options object adds the Agentation toolbar to
+   * stories in dev mode. It needs the optional `agentation` package.
+   */
+  annotations?: boolean | AgentationDecoratorOptions;
 }
 
 /** A preview config that also has `meta()`, which stories call. */
@@ -120,15 +129,25 @@ export function createStorybookPreview(
 ): StorybookPreview {
   const {
     addons = [],
-    decorators,
     parameters = {},
     colorSchemes,
     tags = ["autodocs"],
   } = options;
+  // Storybook puts the last decorator outside the others.
+  const decorators = [
+    ...(options.decorators ?? []),
+    ...(options.annotations
+      ? [
+          createAgentationDecorator(
+            options.annotations === true ? {} : options.annotations,
+          ),
+        ]
+      : []),
+  ];
   const isDarkOnly = colorSchemes?.length === 1 && colorSchemes[0] === "dark";
 
   const annotations = {
-    ...(decorators && decorators.length > 0 ? { decorators } : {}),
+    ...(decorators.length > 0 ? { decorators } : {}),
     parameters: {
       a11y: { test: "error" as const },
       ...parameters,

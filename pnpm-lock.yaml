@@ -184,6 +184,9 @@ importers:
       '@typescript-eslint/parser':
         specifier: ^8.76.0
         version: 8.76.0(eslint@10.17.0)(supports-color@7.2.0)(typescript@6.0.3)
+      agentation:
+        specifier: '>=3.1.0'
+        version: 3.1.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       commander:
         specifier: ^15.1.0
         version: 15.1.0
@@ -1566,6 +1569,17 @@ packages:
     resolution: {integrity: sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==}
     engines: {node: '>=0.4.0'}
     hasBin: true
+
+  agentation@3.1.2:
+    resolution: {integrity: sha512-ZZr6PRgX3ussGbvC9NVh5vFfKKFkQyHL6KuxOfBAAM/mJS3bM2XyhZ7wLPakDwU3pqkzq7u6vEfLikFsCOu5+Q==}
+    peerDependencies:
+      react: '>=18.0.0'
+      react-dom: '>=18.0.0'
+    peerDependenciesMeta:
+      react:
+        optional: true
+      react-dom:
+        optional: true
 
   ajv@6.15.0:
     resolution: {integrity: sha512-fgFx7Hfoq60ytK2c7DhnF8jIvzYgOMxfugjLOSMHjLIPgenqa7S7oaagATUq99mV6IYvN2tRmC0wnTYX6iPbMw==}
@@ -3588,6 +3602,11 @@ snapshots:
       acorn: 8.19.2
 
   acorn@8.19.2: {}
+
+  agentation@3.1.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+    optionalDependencies:
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
 
   ajv@6.15.0:
     dependencies:

@@ -1,6 +1,6 @@
 # Architecture
 
-Design-Kit is one npm package with a CLI and three main importable entries (`/eslint`, `/vitest`, `/storybook`), plus browser-safe Next.js Storybook stubs (`/storybook/next-link`, `/storybook/next-navigation`). `tsdown` builds ESM entry files and shared chunks in `dist/`.
+Design-Kit is one npm package with a CLI and four main importable entries (`/eslint`, `/vitest`, `/storybook`, `/prototype`), plus browser-safe Next.js Storybook stubs (`/storybook/next-link`, `/storybook/next-navigation`). `tsdown` builds ESM entry files and shared chunks in `dist/`.
 
 | Path             | Contents                                                                                                                                                                     |
 | :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -10,14 +10,15 @@ Design-Kit is one npm package with a CLI and three main importable entries (`/es
 | `src/eslint/`    | `/eslint` entry                                                                                                                                                              |
 | `src/vitest/`    | `/vitest` entry                                                                                                                                                              |
 | `src/storybook/` | `/storybook` entry                                                                                                                                                           |
+| `src/prototype/` | `/prototype` entry, which is safe to load in a browser                                                                                                                       |
 | `templates/`     | Files that `init` copies into a project                                                                                                                                      |
-| `skills/`        | Agent skill that `design-kit skill` prints                                                                                                                                   |
+| `skills/`        | Agent skills that `design-kit skill [name]` prints: `design-system/`, and the opt-in `design-prototype/`, which `init` does not install                                      |
 | `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                                                                                                          |
 | `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture                                                                                                         |
 
 ## Rules
 
-1. **Storybook loads `/storybook` in Node, in the manager page, and in the preview page.** `src/storybook` and `src/theme` must not import a `node:` module, or import anything but types from `src/core/config.ts` and `src/core/paths.ts`. ESLint checks this, and the browser build fails on a `node:` import. `src/core/version.ts` is safe to import and reads `kitVersion` for the update notice.
+1. **Storybook loads `/storybook` in Node, in the manager page, and in the preview page.** An app loads `/prototype` in the browser. `src/storybook`, `src/prototype`, and `src/theme` must not import a `node:` module, or import anything but types from `src/core/config.ts` and `src/core/paths.ts`. ESLint checks this, and the browser build fails on a `node:` import. `src/core/version.ts` is safe to import and reads `kitVersion` for the update notice.
 2. **`src/theme` takes CSS text.** `/vitest` reads the files. Both `/vitest` and `/storybook` share `src/theme/contrast.ts` (`measureContrast` and `measurePair`), so they report the same ratios and resolved colors. `src/core/stories.ts` and `src/cli/` share `src/vitest/story-meta.ts` to inspect story status tags.
 3. **`src/core/upstream.ts` is the only source file that names upstream versions used at run time.**
 4. **`schema.json` and `validateDesignKitConfig` state the same rules.** `tests/unit/config.test.ts` runs one set of cases through both.
