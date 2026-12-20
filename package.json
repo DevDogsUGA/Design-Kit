@@ -1,6 +1,6 @@
 {
   "name": "@devdogsuga/design-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Draft, review, and promote shadcn/ui components with Storybook.",
   "license": "BSD-3-Clause",
   "type": "module",
@@ -24,6 +24,14 @@
     "./storybook": {
       "types": "./dist/storybook.d.ts",
       "default": "./dist/storybook.js"
+    },
+    "./storybook/next-link": {
+      "types": "./dist/storybook-next-link.d.ts",
+      "default": "./dist/storybook-next-link.js"
+    },
+    "./storybook/next-navigation": {
+      "types": "./dist/storybook-next-navigation.d.ts",
+      "default": "./dist/storybook-next-navigation.js"
     },
     "./schema.json": "./schema.json",
     "./package.json": "./package.json"

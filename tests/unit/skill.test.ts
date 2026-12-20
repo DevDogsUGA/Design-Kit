@@ -27,6 +27,15 @@ function frontmatter(text: string): string[] {
   return match![1]!.split("\n");
 }
 
+/** The text under a `##` heading of the skill, up to the next one. */
+function section(heading: string): string {
+  const found = skill
+    .split(/^## /m)
+    .find((text) => text.startsWith(`${heading}\n`));
+  expect(found, heading).toBeDefined();
+  return found!;
+}
+
 const lineCount = (text: string) => text.replace(/\n$/, "").split("\n").length;
 
 describe("skills/design-system", () => {
@@ -42,7 +51,7 @@ describe("skills/design-system", () => {
       '  - "**/components/ui-draft/**"',
       '  - "**/components/ui/**"',
       '  - "**/src/ui/**"',
-      '  - "**/*.stories.tsx"',
+      '  - "**/*.stories.{ts,tsx}"',
       '  - "**/src/design/**"',
     ]);
   });
@@ -59,6 +68,32 @@ describe("skills/design-system", () => {
       0,
     );
     expect(total).toBeLessThanOrEqual(180);
+  });
+
+  it("forbids agents from weakening lint", () => {
+    const rules = section("Lint rules");
+    expect(rules).toContain(
+      "Do not edit `arbitraryValuesAllow`, `restyleAllow`, or `restyleContracts`.",
+    );
+    expect(rules).toContain(
+      "Do not add an `eslint-disable` comment, turn a rule off, or lower its severity.",
+    );
+    expect(rules).toContain("ask the user");
+  });
+
+  it("explains how to adopt an existing component in place", () => {
+    const steps = section("Adopt an existing component");
+    const order = [
+      "`storyCoverage.exclude`",
+      "`proposed`",
+      "`npx --no design-kit add <name> --json`",
+      "real states",
+      "After the user approves it",
+      "`npx --no design-kit promote <name> --json`",
+      "`agreed`",
+    ].map((text) => steps.indexOf(text));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
   it("runs only the installed CLI", () => {

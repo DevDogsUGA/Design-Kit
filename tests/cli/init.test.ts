@@ -13,18 +13,23 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "jsonc-parser";
+import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyResult, type RunCommandFn, sha256 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
 import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
 import {
+  type ColorScheme,
   DEFAULT_STARTER_COMPONENTS,
   readDesignKitConfig,
   writeDesignKitConfig,
 } from "../../src/core/config";
 import { PromptCancelledError } from "../../src/core/notifier";
 import { KIT_VERSION } from "../../src/core/version";
+
+const prompts = vi.hoisted(() => ({ multiselect: vi.fn() }));
+vi.mock("@clack/prompts", () => prompts);
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -197,6 +202,7 @@ describe("generated files", () => {
       schemaVersion: 1,
       kitVersion: KIT_VERSION,
       framework: "vite",
+      colorSchemes: ["light", "dark"],
       paths: {
         draft: "src/components/ui-draft",
         ui: "src/components/ui",
@@ -226,6 +232,7 @@ describe("generated files", () => {
     writeProject({ css: ":root { --background: #111; }\n" });
     const run = createRun();
     await init({}, { run });
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light"]);
     expect(read(".storybook/main.ts")).toContain("{ hasDarkMode: false }");
     expect(read(".storybook/preview.ts")).toBe(
       `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
@@ -315,6 +322,134 @@ export default createStorybookMain({
     expect(contrast).toContain("disallowedPairs: DisallowedPair[] = [\n");
   });
 
+  describe("init.contrast-exports-missing", () => {
+    const find = (result: CommandResult) =>
+      result.diagnostics.filter(
+        ({ id }) => id === "init.contrast-exports-missing",
+      );
+    const file = "src/design/contrast.ts";
+
+    it.each([
+      ["export const pairs = [];\n", ["contrastPairs", "disallowedPairs"]],
+      ["export const contrastPairs = [];\n", ["disallowedPairs"]],
+      [
+        "const contrastPairs = [];\nexport const disallowedPairs = [];\n// export { contrastPairs };\n",
+        ["contrastPairs"],
+      ],
+      [
+        'export * from "./pairs";\nexport const contrastPairs = [];\n',
+        ["disallowedPairs"],
+      ],
+      [
+        "export const { contrastPairs: pairs, disallowedPairs } = all;\n",
+        ["contrastPairs"],
+      ],
+    ])("names what %j lacks", async (text, missing) => {
+      writeProject();
+      write(file, text);
+      write("src/design/pairs.ts", "export const other = [];\n");
+      const result = await init();
+      expect(read(file)).toBe(text);
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      const [diagnostic, ...rest] = find(result);
+      expect(rest).toEqual([]);
+      expect(diagnostic).toMatchObject({ severity: "warning", file });
+      expect(diagnostic!.message).toContain(
+        `does not export ${missing.join(" and ")}.`,
+      );
+      expect(result.nextSteps).toContainEqual(
+        expect.stringContaining(`Export ${missing.join(" and ")} from ${file}`),
+      );
+
+      // The suggested code must satisfy the check.
+      write(file, `${text}${diagnostic!.fix}\n`);
+      expect(find(await init())).toEqual([]);
+    });
+
+    it.each([
+      "export const contrastPairs = [], disallowedPairs = [];\n",
+      "const a = [];\nexport { a as contrastPairs, a as disallowedPairs };\n",
+      'import { all } from "./pairs";\nexport const { contrastPairs, disallowedPairs } = all;\n',
+      "export const { a: contrastPairs, b: [disallowedPairs] = [] } = all;\n",
+      'export { contrastPairs, disallowedPairs } from "./pairs";\n',
+      'export * from "./pairs";\n',
+      'export * from "~/design/pairs";\n',
+      // A package may export the names, and init does not read packages.
+      'export * from "@acme/contrast";\n',
+    ])("accepts %j", async (text) => {
+      writeProject();
+      write(file, text);
+      write(
+        "src/design/pairs.ts",
+        'export * from "./contrast";\nexport const contrastPairs = [];\nexport const disallowedPairs = [];\n',
+      );
+      expect(find(await init())).toEqual([]);
+    });
+
+    it("accepts other names when someone edited the test", async () => {
+      writeProject();
+      write(file, "export const pairs = [];\n");
+      write(
+        "src/design/design-kit.test.ts",
+        'import { pairs } from "./contrast";\n',
+      );
+      expect(find(await init())).toEqual([]);
+    });
+
+    it.each([
+      'import type { contrastPairs } from "./pairs";\nexport { contrastPairs };\n',
+      'import { type contrastPairs } from "./pairs";\nexport { contrastPairs };\n',
+    ])("rejects the type in %j", async (text) => {
+      writeProject();
+      write(file, `${text}export const disallowedPairs = [];\n`);
+      expect(find(await init())[0]!.message).toContain(
+        "does not export contrastPairs.",
+      );
+    });
+
+    it.each<[string, string, string[]]>([
+      [
+        "an alias with the required name",
+        'import { pairs as contrastPairs } from "./contrast";\n',
+        [],
+      ],
+      [
+        "a local variable with the required name",
+        'import { pairs } from "./contrast";\nconst contrastPairs = pairs;\n',
+        [],
+      ],
+      [
+        "the same name from another module",
+        'import { pairs } from "./contrast";\nimport { contrastPairs } from "./other";\n',
+        [],
+      ],
+      [
+        "a required name with an alias",
+        'import { contrastPairs as pairs } from "~/design/contrast.ts";\n',
+        ["contrastPairs"],
+      ],
+      [
+        "a namespace",
+        'import * as contrast from "./contrast";\nconst pairs = contrast.contrastPairs;\n',
+        ["contrastPairs"],
+      ],
+    ])("reads %s in the test file", async (_, test, missing) => {
+      writeProject();
+      write(file, "export const pairs = [];\n");
+      write("src/design/design-kit.test.ts", test);
+      const found = find(await init());
+      expect(found).toHaveLength(missing.length);
+      for (const name of missing) {
+        expect(found[0]!.message).toContain(`does not export ${name}.`);
+      }
+    });
+
+    it("does not check the file that init creates", async () => {
+      writeProject();
+      expect(find(await init())).toEqual([]);
+    });
+  });
+
   it("keeps a split Foundations page", async () => {
     writeProject();
     write("src/design/Foundations.color.mdx", "# Color\n");
@@ -338,6 +473,8 @@ export default createStorybookMain({
       "card.tsx",
       "card.stories.tsx",
       "card.test.tsx",
+      "dialog.tsx",
+      "dialog.stories.ts",
       "index.ts",
     ]) {
       write(`src/components/ui/${file}`, "");
@@ -352,6 +489,156 @@ export default createStorybookMain({
     write("src/components/ui/new.tsx", "");
     await init();
     expect(readDesignKitConfig(app).storyCoverage).toEqual({ exclude });
+  });
+});
+
+describe("color schemes", () => {
+  const LIGHT_CSS = ":root { --background: #fff; }\n";
+  const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
+  const preview = (argument: string) =>
+    `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
+
+import "../src/styles/app.css";
+
+export default createStorybookPreview(${argument});
+`;
+
+  it.each<[ColorScheme[], string, string]>([
+    [["dark"], '{ colorSchemes: ["dark"] }', '{ colorSchemes: ["dark"] }'],
+    [["light"], "{ hasDarkMode: false }", ""],
+  ])(
+    "leaves @storybook/addon-themes out for %j, even with a .dark rule",
+    async (colorSchemes, mainArgument, previewArgument) => {
+      writeProject({ css: DARK_CSS });
+      const run = createRun();
+      await init({ colorSchemes }, { run });
+      expect(readDesignKitConfig(app).colorSchemes).toEqual(colorSchemes);
+      expect(read(".storybook/main.ts")).toContain(
+        `createStorybookMain(${mainArgument})`,
+      );
+      expect(read(".storybook/preview.ts")).toBe(preview(previewArgument));
+      expect(installedPackages(run)).toContain("storybook@11.0.7");
+      expect(installedPackages(run).join()).not.toContain("addon-themes");
+      for (const file of [".storybook/main.ts", ".storybook/preview.ts"]) {
+        expect(await check(read(file), { filepath: file })).toBe(true);
+      }
+    },
+  );
+
+  it("sets up the switcher for both, even without a .dark rule", async () => {
+    writeProject({ css: LIGHT_CSS });
+    const run = createRun();
+    await init({ colorSchemes: ["dark", "light"] }, { run });
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    expect(read(".storybook/main.ts")).toContain("{ hasDarkMode: true }");
+    expect(read(".storybook/preview.ts")).toBe(
+      readFileSync(join(root, "templates/storybook/preview.ts"), "utf8"),
+    );
+    expect(installedPackages(run)).toContain("@storybook/addon-themes@11.0.7");
+  });
+
+  it("keeps story folders outside src for a dark-only app", async () => {
+    writeProject({ ui: "@/ui" });
+    write(
+      "tsconfig.json",
+      '{ "compilerOptions": { "paths": { "~/*": ["./src/*"], "@/*": ["./lib/*"] } } }\n',
+    );
+    await init({ colorSchemes: ["dark"] });
+    const main = read(".storybook/main.ts");
+    expect(main).toContain('{\n  colorSchemes: ["dark"],\n  stories: [\n');
+    expect(main).toContain('"../lib/ui/**/*.mdx"');
+  });
+
+  it("keeps the recorded schemes in a second run", async () => {
+    writeProject({ css: DARK_CSS });
+    await init({ colorSchemes: ["dark"] });
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(snapshot()).toEqual(before);
+    expect(result).toMatchObject({ created: [], updated: [], skipped: [] });
+    expect(installedPackages(run)).toEqual([]);
+  });
+
+  it("adds the schemes to a config from 0.1.0 and keeps its files", async () => {
+    writeProject({ css: DARK_CSS });
+    await init();
+    const { colorSchemes, ...config } = readDesignKitConfig(app);
+    writeJson("design-kit.json", config);
+    const result = await init();
+    expect(result).toMatchObject({
+      created: [],
+      updated: ["design-kit.json"],
+      skipped: [],
+    });
+    expect(readDesignKitConfig(app)).toEqual({ ...config, colorSchemes });
+  });
+
+  it.each([
+    [DARK_CSS, ["light", "dark"]],
+    [LIGHT_CSS, ["light"]],
+  ])("asks on a terminal with the schemes of %j selected", async (css, all) => {
+    writeProject({ css });
+    const selectColorSchemes = vi.fn(async (): Promise<ColorScheme[]> => [
+      "dark",
+    ]);
+    await init({ yes: false }, { terminal, selectColorSchemes });
+    expect(selectColorSchemes).toHaveBeenCalledExactlyOnceWith(all);
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["dark"]);
+
+    // The next run starts from the recorded answer, not from the CSS.
+    await init({ yes: false }, { terminal, selectColorSchemes });
+    expect(selectColorSchemes).toHaveBeenLastCalledWith(["dark"]);
+  });
+
+  it.each<[string, Partial<InitOptions>, InitDeps["terminal"]]>([
+    ["--yes", { yes: true }, terminal],
+    ["--json", { json: true }, terminal],
+    ["--dry-run", { dryRun: true }, terminal],
+    ["--color-schemes", { colorSchemes: ["light", "dark"] }, terminal],
+    ["no terminal", {}, { ...terminal, stdinIsTTY: false }],
+    ["CI", {}, { ...terminal, env: { CI: "true" } }],
+  ])("does not ask with %s", async (_, options, state) => {
+    writeProject({ css: DARK_CSS });
+    const selectColorSchemes = vi.fn(async () => Symbol("cancel"));
+    const result = await init(
+      { yes: false, ...options },
+      { terminal: state, selectColorSchemes },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(selectColorSchemes).not.toHaveBeenCalled();
+    if (!options.dryRun) {
+      expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    }
+  });
+
+  it.each([true, false])(
+    "writes nothing after a cancelled prompt with components.json: %s",
+    async (hasComponents) => {
+      writeProject();
+      if (!hasComponents) rmSync(join(app, "components.json"));
+      const before = snapshot();
+      const run = createRun();
+      const selectColorSchemes = vi.fn(async () => Symbol("cancel"));
+      await expect(
+        init({ yes: false }, { run, terminal, selectColorSchemes }),
+      ).rejects.toThrow(PromptCancelledError);
+      expect(selectColorSchemes).toHaveBeenCalledWith(["light", "dark"]);
+      expect(run).not.toHaveBeenCalled();
+      expect(snapshot()).toEqual(before);
+    },
+  );
+
+  it("writes nothing when the theme file cannot be parsed", async () => {
+    writeProject({ css: ":root {" });
+    const before = snapshot();
+    const result = await init();
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]).toMatchObject({
+      id: "config.invalid",
+      file: "src/styles/app.css",
+    });
+    expect(snapshot()).toEqual(before);
   });
 });
 
@@ -394,6 +681,21 @@ describe("package.json", () => {
       storybook: "storybook dev -p 9000",
       test: "tsc && vitest --project unit --coverage",
     });
+  });
+
+  it.each([
+    ["no prepare script", undefined],
+    ["a prepare script", "husky"],
+  ])("leaves prepare alone with prepare: false and %s", async (_, prepare) => {
+    writeProject({
+      packageJson: {
+        scripts: { test: "vitest run", ...(prepare && { prepare }) },
+      },
+    });
+    await init({ prepare: false });
+    const { scripts } = readPackage();
+    expect(scripts.prepare).toBe(prepare);
+    expect(scripts.storybook).toBe("storybook dev -p 6006");
   });
 
   it("leaves a test script that picks a project or another runner", async () => {
@@ -745,6 +1047,88 @@ export default defineConfig([
     expect(readPackage().scripts.test).toContain("--project unit");
   });
 
+  describe("a project named unit", () => {
+    const storybook = 'createStorybookTestProject({ rootDir: "." })';
+
+    it.each([
+      `export default { plugins: [{ name: "unit" }], test: { projects: [${storybook}] } };\n`,
+      `export default { test: { projects: [{ plugins: [{ name: "unit" }], test: { name: "node" } }, ${storybook}] } };\n`,
+      `export default { test: { projects: [/* { test: { name: "unit" } }, */ ${storybook}] } };\n`,
+      `export default { test: { name: "unit", projects: [${storybook}] } };\n`,
+      `export default { test: { projects: [{ name: "unit" }, ${storybook}] } };\n`,
+      `export default defineConfig(() => ({ plugins: [{ name: "unit" }], test: { projects: [${storybook}] } }));\n`,
+      `export default mergeConfig({ test: { projects: [${storybook}] } }, { plugins: [{ name: "unit" }] });\n`,
+      `const unused = { test: { projects: [{ test: { name: "unit" } }, ${storybook}] } };\nexport default mergeConfig(a, b);\n`,
+      `export default defineConfig(({ mode }) => mode === "ci" ? { test: { projects: [{ test: { name: "unit" } }, ${storybook}] } } : { test: { projects: [${storybook}] } });\n`,
+      `export default defineConfig(() => { if (ci) return {}; return { test: { projects: [{ test: { name: "unit" } }, ${storybook}] } }; });\n`,
+      `let name = "unit";\nif (ci) name = "node";\nexport default { test: { projects: [{ test: { name } }, ${storybook}] } };\n`,
+      `const name = "unit";\nexport default defineConfig(({ name }) => ({ test: { projects: [{ test: { name } }, ${storybook}] } }));\n`,
+      `export default mergeConfig({ test: { projects: [{ test: { name: "unit", ...shared } }, ${storybook}] } }, {});\n`,
+    ])("is not in %j", async (config) => {
+      for (const file of ["vitest.config.ts", "vite.config.ts"]) {
+        writeProject();
+        rmSync(join(app, "vitest.config.ts"), { force: true });
+        write(file, config);
+        const result = await init();
+        expect(read(file)).toBe(config);
+        expect(readPackage().scripts.test).toBe("vitest run");
+        expect(result.diagnostics).toContainEqual(
+          expect.objectContaining({ id: "init.manual-step", file }),
+        );
+        expect(result.nextSteps).toContainEqual(
+          expect.stringContaining('to "vitest run --project unit"'),
+        );
+      }
+    });
+
+    it.each([
+      `export default { "test": { "projects": [{ "test": { "name": "unit" } }, ${storybook}] } };\n`,
+      `export default { ["test"]: { projects: [{ test: { name: \`unit\` } }, ${storybook}] } };\n`,
+      `export default defineConfig({ test: { projects: [{ test: { name: { label: "unit", color: "green" } } }, ${storybook}] } });\n`,
+      `export default defineConfig(() => ({ test: { projects: [{ test: { name: "unit" } }, ${storybook}] } }));\n`,
+      `export default defineConfig(async () => { const projects = [{ test: { name: "unit" } }, ${storybook}]; return { test: { projects } }; });\n`,
+      `export default mergeConfig(base, defineConfig({ test: { projects: [defineProject({ test: { name: "unit" } }), ${storybook}] } }));\n`,
+      `const unit = { test: { name: "unit" } };\nconst shared = [unit];\nconst config = { test: { projects: [...shared, ${storybook}] } } satisfies UserConfig;\nexport default config;\n`,
+      `module.exports = { ...base, test: { projects: [{ test: { name: "unit" } }, ${storybook}] } };\n`,
+      `import { createStorybookTestProject as stories } from "@devdogsuga/design-kit/vitest";\nexport default defineConfig(() => ({ test: { projects: [{ test: { name: "unit" } }, stories({ rootDir: "." })] } }));\n`,
+    ])("is in %j", async (config) => {
+      for (const file of ["vitest.config.ts", "vite.config.ts"]) {
+        writeProject();
+        rmSync(join(app, "vitest.config.ts"), { force: true });
+        write(file, config);
+        const result = await init();
+        expect(read(file)).toBe(config);
+        expect(exists("vitest.config.ts")).toBe(file === "vitest.config.ts");
+        expect(readPackage().scripts.test).toBe("vitest run --project unit");
+        expect(result.diagnostics).not.toContainEqual(
+          expect.objectContaining({ id: "init.manual-step", file }),
+        );
+      }
+    });
+
+    it("adds the Storybook project when only a comment names it", async () => {
+      writeProject();
+      write(
+        "vitest.config.ts",
+        'export default {\n  test: {\n    projects: [\n      // createStorybookTestProject()\n      { test: { "name": "unit" } },\n    ],\n  },\n};\n',
+      );
+      await init();
+      expect(read("vitest.config.ts")).toContain(
+        "createStorybookTestProject({\n",
+      );
+      expect(readPackage().scripts.test).toBe("vitest run --project unit");
+    });
+
+    it("does not add a second Storybook project beside a conditional one", async () => {
+      writeProject();
+      const config = `export default { test: { projects: [{ test: { name: "unit" } }, ...(ci ? [] : [${storybook}])] } };\n`;
+      write("vitest.config.ts", config);
+      await init();
+      expect(read("vitest.config.ts")).toBe(config);
+      expect(readPackage().scripts.test).toBe("vitest run --project unit");
+    });
+  });
+
   it.each([
     [
       "vitest.config.ts",
@@ -772,6 +1156,165 @@ export default defineConfig([
     if (file === "vitest.config.ts") {
       expect(readPackage().scripts.test).toBe("vitest run");
     }
+  });
+
+  describe("Vitest options in vite.config.ts", () => {
+    const writeInline = (config: string, test = "vitest run") => {
+      writeProject({ packageJson: { scripts: { test } } });
+      rmSync(join(app, "vitest.config.ts"));
+      write("vite.config.ts", config);
+    };
+    const scopeStep = expect.stringMatching(
+      /"test" script .* from "vitest run" to "vitest run --project unit"/,
+    ) as unknown;
+
+    it.each([
+      'import { defineConfig } from "vitest/config";\nexport default defineConfig({ test: { include: ["src/**/*.test.ts"] } });\n',
+      "export default defineConfig(() => ({ plugins: [], test: { globals: true } }));\n",
+      "const test = { globals: true };\nexport default { test };\n",
+      "export default mergeConfig(base, defineConfig({ 'test': shared }));\n",
+      "export default { get test() { return { globals: true }; } };\n",
+      'export default { get ["test"]() { return { globals: true }; } };\n',
+      'export default { ["test"]: { globals: true } };\n',
+      'export default { "test": { globals: true } };\n',
+      'export default defineConfig(() => ({ ["test"]: { globals: true } }));\n',
+      "export default defineConfig(() => ({ get test() { return {}; } }));\n",
+      'const key = "test";\nexport default { [key]: { globals: true } };\n',
+    ])("asks for the projects and the script in %j", async (config) => {
+      writeInline(config);
+      const result = await init();
+      expect(read("vite.config.ts")).toBe(config);
+      expect(exists("vitest.config.ts")).toBe(false);
+      expect(readPackage().scripts.test).toBe("vitest run");
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "init.manual-step",
+          severity: "warning",
+          file: "vite.config.ts",
+          message: expect.stringContaining("test block"),
+          fix: expect.stringContaining("createStorybookTestProject"),
+        }),
+      );
+      expect(result.nextSteps).toEqual(
+        expect.arrayContaining([
+          "Add the unit and storybook projects to test.projects in vite.config.ts, or move its test block to vitest.config.ts and run init again.",
+          scopeStep,
+        ]),
+      );
+    });
+
+    it.each([
+      "export default { plugins: [] }; // test: {}\n",
+      "export default { build: { rolldownOptions: { output: { codeSplitting: { groups: [{ test: /react/ }] } } } } };\n",
+      "export default defineConfig(() => ({ groups: [{ test: /react/ }] }));\n",
+      'export default defineConfig(() => ({ groups: [{ ["test"]: /react/ }] }));\n',
+    ])("creates vitest.config.ts for %j", async (config) => {
+      writeInline(config);
+      const result = await init();
+      expect(result.created).toContain("vitest.config.ts");
+      expect(result.nextSteps.join("\n")).not.toContain("--project unit");
+      expect(readPackage().scripts.test).toBe("vitest run --project unit");
+    });
+
+    it("does not mention a script that needs no change", async () => {
+      writeInline("export default { test: {} };\n", "vitest --project api");
+      const { nextSteps } = await init();
+      expect(nextSteps.join("\n")).toContain("test.projects in vite.config.ts");
+      expect(nextSteps.join("\n")).not.toContain('"test" script');
+    });
+
+    it("scopes the script after someone adds the projects", async () => {
+      const config =
+        'export default { test: { projects: [{ extends: true, test: { name: "unit" } }, createStorybookTestProject({ rootDir: "." })] } };\n';
+      writeInline(config);
+      const result = await init();
+      expect(read("vite.config.ts")).toBe(config);
+      expect(result.diagnostics).not.toContainEqual(
+        expect.objectContaining({ id: "init.manual-step" }),
+      );
+      expect(result.nextSteps.join("\n")).not.toContain("test.projects");
+      expect(readPackage().scripts.test).toBe("vitest run --project unit");
+    });
+
+    it("also names the script for a vitest.config.ts it cannot edit", async () => {
+      writeProject();
+      write("vitest.config.ts", "export default mergeConfig(a, b);\n");
+      expect((await init()).nextSteps).toContainEqual(scopeStep);
+
+      write(
+        "vitest.config.ts",
+        'export default { test: { projects: [{ test: { name: "node" } }] } };\n',
+      );
+      const { nextSteps } = await init();
+      expect(nextSteps).toContain(
+        'Name the unit test project "unit" in vitest.config.ts.',
+      );
+      expect(nextSteps).toContainEqual(scopeStep);
+      expect(readPackage().scripts.test).toBe("vitest run");
+    });
+  });
+
+  describe("init.cn-import-restricted", () => {
+    const notice = expect.objectContaining({
+      id: "init.cn-import-restricted",
+      severity: "warning",
+      file: "eslint.config.mjs",
+    }) as unknown;
+    const writeRule = (value: string, before = "") => {
+      writeProject();
+      write(
+        "eslint.config.mjs",
+        `${before}export default [{ rules: { "no-restricted-imports": ${value} } }];\n`,
+      );
+    };
+
+    it.each([
+      '["error", { name: "cn", message: "Use ~/lib/cn." }]',
+      '["error", "lodash", "cn"]',
+      '["warn", { paths: [{ name: "cn" }] }]',
+      '["error", { patterns: [{ group: ["cn"] }] }]',
+      '["error", { patterns: [{ regex: "^cn$" }] }]',
+      '["error", ...restricted]',
+      '["error", { patterns: [{ regex: "^cn(/|$)" }] }]',
+      '["error", { patterns: [{ regex: "^(cn|clsx)$", message: "No." }] }]',
+      '["error", { "patterns": [{ "regex": pattern }] }]',
+      '["error", { patterns: ["cn"] }]',
+      "rule",
+      "[...rule]",
+      '[ci ? "error" : "off", "cn"]',
+    ])("warns about the rule %s", async (value) => {
+      writeRule(
+        value,
+        'const restricted = [{ name: "cn" }];\nconst pattern = "^cn(/|$)";\nconst rule = ["error", "cn"];\n',
+      );
+      const { diagnostics, exitCode } = await init();
+      expect(exitCode).toBe(0);
+      expect(diagnostics).toContainEqual(notice);
+      expect(read("eslint.config.mjs")).toContain(value);
+    });
+
+    it.each([
+      '["off", { name: "cn" }]',
+      "0",
+      '["error", { name: "lodash", message: "cn" }]',
+      '["error", { name: "~/lib/utils", importNames: ["cn"] }]',
+      '["error", "cn-extra"] /* "cn" */',
+      '"off"',
+      '[0, "cn"]',
+      "rule",
+      "[...rule]",
+      '[level, "cn"]',
+      '[("off" as const), "cn"]',
+      '["off", { patterns: [{ regex: "^cn(/|$)" }] }]',
+      '["error", { patterns: [{ regex: "^cn/" }] }]',
+      '["error", { patterns: [{ regex: "^(?!cn$)" }] }]',
+      '["error", { patterns: [{ regex: "^CN$", caseSensitive: true }] }]',
+      '["error", { patterns: [{ regex: "(" }] }]',
+      '["error", { patterns: [{ group: ["lodash"], message: "^cn(/|$)" }] }]',
+    ])("accepts the rule %s", async (value) => {
+      writeRule(value, 'const rule = ["off", "cn"];\nconst level = "off";\n');
+      expect((await init()).diagnostics).not.toContainEqual(notice);
+    });
   });
 
   it("does not register eslint-plugin-storybook twice", async () => {
@@ -876,7 +1419,7 @@ describe("idempotency", () => {
 
 describe("agent instructions", () => {
   const block =
-    "<!-- design-kit:start -->\nFor every UI change, use the `design-system` skill first. It names the Storybook skills to use.\n<!-- design-kit:end -->";
+    "<!-- design-kit:start -->\n\nFor every UI change, use the `design-system` skill first. It names the Storybook skills to use.\n\n<!-- design-kit:end -->";
 
   it("writes the skill shims and one block", async () => {
     writeProject();
@@ -886,6 +1429,22 @@ describe("agent instructions", () => {
     expect(read(".claude/skills/design-system/SKILL.md")).toBe(shim);
     expect(read("AGENTS.md")).toBe(`${block}\n`);
     expect(exists("CLAUDE.md")).toBe(false);
+  });
+
+  it.each([
+    ["a new file", null],
+    ["an existing file", "# Rules\n\n- One rule.\n"],
+    [
+      "the block from 0.1.0",
+      "# Rules\n\n<!-- design-kit:start -->\nOld.\n<!-- design-kit:end -->\n\nMore.\n",
+    ],
+  ])("passes Prettier with %s", async (_, text) => {
+    writeProject();
+    if (text !== null) write("AGENTS.md", text);
+    await init();
+    const written = read("AGENTS.md");
+    expect(written).toContain(block);
+    expect(await check(written, { filepath: "AGENTS.md" })).toBe(true);
   });
 
   it("replaces only its own block", async () => {
@@ -1032,7 +1591,7 @@ describe("starter components", () => {
     const selectComponents = vi.fn(async () => ["tabs"]);
     await init(
       { components: undefined, yes: false, runAdd },
-      { terminal, selectComponents },
+      { terminal, selectComponents, selectColorSchemes: async () => ["light"] },
     );
     expect(selectComponents).toHaveBeenCalledWith(
       expect.arrayContaining([...DEFAULT_STARTER_COMPONENTS, "tabs"]),
@@ -1177,6 +1736,23 @@ describe("design-kit init", () => {
     expect(result).toMatchObject({ command: "init", ok: true });
   });
 
+  it.each([
+    [[], "design-kit update --on-prepare"],
+    [["--no-prepare"], undefined],
+  ])("adds the prepare script with %j", async (flags, prepare) => {
+    writeProject();
+    // Without this file, the doctor step starts pnpm to find ESLint.
+    write("node_modules/.bin/eslint", "");
+    await runInitCli(
+      "--components",
+      "none",
+      "--no-install",
+      "--no-skills",
+      ...flags,
+    );
+    expect(readPackage().scripts.prepare).toBe(prepare);
+  });
+
   it("defers add with --no-install --json", async () => {
     writeProject();
     const { exitCode, stdout, runAdd } = await runInitCli(
@@ -1194,6 +1770,62 @@ describe("design-kit init", () => {
   });
 
   it.each([
+    ["dark", ["dark"]],
+    ["light", ["light"]],
+    ["light,dark", ["light", "dark"]],
+    [" dark , light ", ["light", "dark"]],
+  ])("accepts --color-schemes %j", async (value, expected) => {
+    writeProject();
+    write("node_modules/.bin/eslint", "");
+    const { exitCode } = await runInitCli(
+      "--components",
+      "none",
+      "--no-install",
+      "--no-skills",
+      "--color-schemes",
+      value,
+    );
+    expect(exitCode).toBe(0);
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(expected);
+  });
+
+  it("exits 130 and writes nothing when the user cancels the color schemes", async () => {
+    writeProject();
+    const before = snapshot();
+    vi.stubEnv("CI", undefined);
+    vi.stubEnv("DESIGN_KIT_NO_UPDATE_CHECK", "1");
+    const streams = [process.stdin, process.stdout];
+    const states = streams.map((stream) => stream.isTTY);
+    prompts.multiselect.mockResolvedValueOnce(Symbol("cancel"));
+    try {
+      for (const stream of streams) stream.isTTY = true;
+      expect(await runInitCli("--components", "none")).toMatchObject({
+        exitCode: 130,
+        stdout: "",
+      });
+    } finally {
+      streams.forEach((stream, index) => {
+        stream.isTTY = states[index]!;
+      });
+      vi.unstubAllEnvs();
+    }
+    expect(prompts.multiselect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: "Which color schemes does this app support?",
+        options: [{ value: "light" }, { value: "dark" }],
+        initialValues: ["light", "dark"],
+        required: true,
+      }),
+    );
+    expect(snapshot()).toEqual(before);
+  });
+
+  it.each([
+    ["--color-schemes", ""],
+    ["--color-schemes", "light,"],
+    ["--color-schemes", "sepia"],
+    ["--color-schemes", "dark,dark"],
+    ["--color-schemes", "light,dark,light"],
     ["--framework", "next"],
     ["--custom-tokens", "maybe"],
     ["--package-manager", "deno"],
@@ -1236,6 +1868,11 @@ describe("--json with arguments that Commander handles", () => {
     ["promote", ["--json", "promote"], "unknown option '--json'"],
     ["init", ["init", "--framework", "unknown", "--json"], "unknown"],
     ["init", ["init", "--json", "--components", ","], "separated by commas"],
+    [
+      "init",
+      ["init", "--json", "--color-schemes", "dark,dark"],
+      "name each scheme once",
+    ],
     ["skill", ["skill", "--json"], "unknown option '--json'"],
     ["doctor", ["nothing", "--json"], "unknown option '--json'"],
   ])("reports a wrong argument of %s: %j", async (command, argv, message) => {

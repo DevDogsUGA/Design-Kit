@@ -74,3 +74,11 @@ jobs:
       - run: pnpm fixture ${{ matrix.fixture }} build
       - run: pnpm fixture ${{ matrix.fixture }} lint
       - run: pnpm fixture ${{ matrix.fixture }} test
+      # The fixture pins the same Playwright version as the kit, so both use the
+      # browser that this installs.
+      - name: Install Chromium
+        if: matrix.fixture == 'vinext-cloudflare'
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+      - name: Storybook build and dev server
+        if: matrix.fixture == 'vinext-cloudflare'
+        run: pnpm fixture vinext-cloudflare storybook:smoke

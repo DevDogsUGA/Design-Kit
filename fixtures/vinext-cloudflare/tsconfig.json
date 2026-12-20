@@ -15,5 +15,11 @@
     "types": ["vite/client", "node", "vinext/types"],
     "paths": { "~/*": ["./src/*"] }
   },
-  "include": ["src", "tests", "vite.config.ts", "vitest.config.ts"]
+  "include": [
+    "src",
+    "tests",
+    ".storybook/*.ts",
+    "vite.config.ts",
+    "vitest.config.ts"
+  ]
 }

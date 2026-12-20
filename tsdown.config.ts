@@ -44,6 +44,7 @@ export default defineConfig([
     // Node entries keeps their shared chunks out of it, and the browser
     // platform makes `onlyImport` reject `node:` modules. Splitting blocks and
     // config into separate chunks keeps a `tagBadgeConfig`-only import tiny.
+    // The two Next.js stubs are package entries of their own.
     ...shared,
     name: "storybook",
     platform: "browser",
@@ -51,6 +52,8 @@ export default defineConfig([
       storybook: "src/storybook/index.ts",
       "storybook-blocks": "src/storybook/blocks.tsx",
       "storybook-config": "src/storybook/config.ts",
+      "storybook-next-link": "src/storybook/next-link.tsx",
+      "storybook-next-navigation": "src/storybook/next-navigation.ts",
     },
   },
 ]);

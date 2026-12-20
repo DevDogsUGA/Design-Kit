@@ -1,3 +1,5 @@
+export type ColorScheme = "light" | "dark";
+
 export interface ContrastPair {
   /** Token name without the leading dashes, or a CSS color. */
   foreground: string;
@@ -16,6 +18,11 @@ export interface DisallowedPair {
   foreground: string;
   background: string;
   reason: string;
+  /**
+   * Scope names to check. Default: every scope that declares both tokens. A
+   * listed scope must declare them.
+   */
+  scopes?: string[];
 }
 
 export interface ContrastOptions {

@@ -7,16 +7,24 @@ import {
   type ParseError,
   printParseErrorCode,
 } from "jsonc-parser";
+import type { ColorScheme } from "../theme/types";
 
 export const CONFIG_FILE_NAME = "design-kit.json";
 
 export type Framework = "vite" | "vinext";
+
+export type { ColorScheme };
+
+/** Every color scheme, in the order that `init` writes them. */
+export const COLOR_SCHEMES: readonly ColorScheme[] = ["light", "dark"];
 
 export interface DesignKitConfig {
   $schema?: string;
   schemaVersion: 1;
   kitVersion: string;
   framework: Framework;
+  /** Missing in a config from 0.1.0. Then a `.dark` rule in the theme decides. */
+  colorSchemes?: ColorScheme[];
   paths: DesignKitPaths;
   storyCoverage?: { exclude?: string[] };
   /** SHA-256 hashes of template files written by init/update so untouched wrappers can update safely. */
@@ -150,6 +158,7 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
     required: ["schemaVersion", "kitVersion", "framework", "paths"],
     optional: [
       "$schema",
+      "colorSchemes",
       "storyCoverage",
       "templateHashes",
       "upstreamComponents",
@@ -174,6 +183,7 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
   ) {
     errors.push('framework must be "vite" or "vinext".');
   }
+  if ("colorSchemes" in value) checkColorSchemes(value.colorSchemes, errors);
   if ("paths" in value) checkPaths(value.paths, errors);
   if ("storyCoverage" in value) {
     checkStoryCoverage(value.storyCoverage, errors);
@@ -204,6 +214,20 @@ const PATH_KEYS = [
   "theme",
   "foundations",
 ] as const satisfies readonly (keyof DesignKitPaths)[];
+
+function checkColorSchemes(schemes: unknown, errors: string[]): void {
+  if (
+    !Array.isArray(schemes) ||
+    schemes.length === 0 ||
+    !schemes.every((scheme) => COLOR_SCHEMES.includes(scheme as ColorScheme))
+  ) {
+    errors.push(
+      'colorSchemes must be an array that holds "light", "dark", or both.',
+    );
+  } else if (new Set(schemes).size !== schemes.length) {
+    errors.push("colorSchemes must not list a scheme twice.");
+  }
+}
 
 function checkPaths(paths: unknown, errors: string[]): void {
   if (!isRecord(paths)) {

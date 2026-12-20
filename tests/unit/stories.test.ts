@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { format } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import {
@@ -12,9 +13,11 @@ import {
   fetchRegistryStory,
   findImportedFile,
   hasSyntaxErrors,
+  isFallbackStory,
   loadRegistryStory,
   missingStoryDeps,
   missingStoryPackages,
+  moduleExports,
   moduleSpecifiers,
   openStories,
   renderFallbackStory,
@@ -291,6 +294,14 @@ describe("openStories", () => {
       { name: "Renamed", readable: true },
     ]);
   });
+
+  it("reads the type assertions that only a .ts file can have", () => {
+    const story =
+      'const meta = preview.meta({ tags: ["proposed"] });\nexport default meta;\nexport const A = <Story>{ tags: ["open"] };\n';
+    expect(openStories(story, "x.stories.ts")).toEqual([
+      { name: "A", readable: true },
+    ]);
+  });
 });
 
 describe("renderFallbackStory", () => {
@@ -299,7 +310,9 @@ describe("renderFallbackStory", () => {
       "src/components/ui-draft/date-range-picker.tsx",
       "export function Other() {}\nfunction DateRangePicker() {}\nexport { DateRangePicker };\n",
     );
-    expect(story).toBe(`import preview from "#.storybook/preview";
+    expect(story)
+      .toBe(`// @design-kit-fallback-story Replace this fallback story with real component states, then delete this comment.
+import preview from "#.storybook/preview";
 
 import { DateRangePicker } from "./date-range-picker";
 
@@ -313,7 +326,7 @@ export default meta;
 
 export const Default = meta.story();
 `);
-    expect(hasSyntaxErrors(story, "x.stories.tsx")).toBe(false);
+    expect(hasSyntaxErrors(story!, "x.stories.tsx")).toBe(false);
   });
 
   it.each([
@@ -326,13 +339,223 @@ export const Default = meta.story();
       "Field",
     ],
     ["interface Props {}\nfunction A() {}\nexport { Props, A };", "A"],
-    ["export default function Hidden() {}", "DatePicker"],
-    ["export const lower = 1;", "DatePicker"],
-    ["", "DatePicker"],
-  ])("picks a component from %j", (source, expected) => {
+    ['export { default as Field } from "./field";', "Field"],
+    ["export const Root = Primitive.Root;", "Root"],
+    ["export const Root = forwardRef(() => null);", "Root"],
+    ["export function Named() {}\nexport default function Other() {}", "Named"],
+    [
+      "export const Sizes = ['a'];\nexport const MAX_ITEMS = 2 * 3;\nexport const PickerContext = createContext(null);\nenum Kind {}\nexport { Kind };\nexport const Last = () => null;",
+      "Last",
+    ],
+  ])("picks the named component from %j", (source, expected) => {
     expect(renderFallbackStory("date-picker.tsx", source)).toContain(
       `import { ${expected} } from "./date-picker";`,
     );
+  });
+
+  it.each([
+    ["export default function Calendar() {}", "Calendar"],
+    ["export default class Calendar {}", "Calendar"],
+    ["const Calendar = () => null;\nexport default Calendar;", "Calendar"],
+    ["function Calendar() {}\nexport { Calendar as default };", "Calendar"],
+    ["export default () => <button />;", "DatePicker"],
+    ["export default function () {}", "DatePicker"],
+    ["export default memo(Calendar);", "DatePicker"],
+    ['export { default } from "./calendar";', "DatePicker"],
+    // `Default` is the name of the story in the template.
+    ["export default function Default() {}", "DatePicker"],
+    ["export const sizes = [1];\nexport default () => null;", "DatePicker"],
+  ])("imports the default export of %j", (source, expected) => {
+    const story = renderFallbackStory("date-picker.tsx", source)!;
+    expect(story).toContain(`import ${expected} from "./date-picker";`);
+    expect(story).toContain(`title: "ui/${expected}"`);
+    expect(story).toContain(`component: ${expected},`);
+    expect(hasSyntaxErrors(story, "x.stories.tsx")).toBe(false);
+  });
+
+  it("gives a default import a valid name when the file name has none", () => {
+    expect(
+      renderFallbackStory("2fa.tsx", "export default () => null;"),
+    ).toContain('import Component2fa from "./2fa";');
+  });
+
+  it.each([
+    "",
+    "function Hidden() {}",
+    "export const lower = 1;",
+    "export interface Props {}\nexport type Size = 1;",
+    "export default interface Props {}",
+    "interface Props {}\nexport default Props;",
+    "export default { a: 1 };",
+    "export const Sizes = ['a'] as const;",
+    'export * from "./missing";',
+    'export * from "some-package";',
+  ])("returns null for %j, which exports no component", (source) => {
+    expect(renderFallbackStory("date-picker.tsx", source)).toBeNull();
+  });
+
+  it("follows export * to a file beside the component", () => {
+    const folder = mkdtempSync(join(tmpdir(), "design-kit-stars-"));
+    try {
+      writeFileSync(
+        join(folder, "impl.tsx"),
+        'export * from "./picker";\nexport function Picker() {}\n',
+      );
+      const source = 'export * from "./impl";\n';
+      const file = join(folder, "picker.tsx");
+      writeFileSync(file, source);
+      expect(renderFallbackStory(file, source)).toContain(
+        'import { Picker } from "./picker";',
+      );
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.each([
+  ["named", "export function StatCard() {}"],
+  ["default", "export default function StatCard() {}"],
+])("isFallbackStory with a %s import", (_kind, source) => {
+  const fallback = renderFallbackStory(
+    "src/components/ui-draft/stat-card.tsx",
+    source,
+  )!;
+  /** What Design-Kit 0.1.0 wrote. */
+  const withoutComment = fallback.replace(/^\/\/.*\n/, "");
+
+  it("finds the comment of the template", () => {
+    expect(isFallbackStory(fallback)).toBe(true);
+    expect(isFallbackStory(fallback.replaceAll("\n", "\r\n"))).toBe(true);
+    // Real stories do not count until someone deletes the comment.
+    expect(
+      isFallbackStory(
+        `${fallback}export const Wide = meta.story({ args: { wide: true } });\n`,
+      ),
+    ).toBe(true);
+    expect(
+      isFallbackStory(
+        `/*\n * Replace this fallback story with real component states.\n */\n${withoutComment}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("finds an unedited story from before the comment existed", async () => {
+    expect(withoutComment).not.toContain("design-kit-fallback-story");
+    expect(isFallbackStory(withoutComment)).toBe(true);
+    for (const options of [
+      { singleQuote: true, semi: false, trailingComma: "none" },
+      { useTabs: true, printWidth: 40 },
+      { bracketSpacing: false, endOfLine: "crlf" },
+    ] as const) {
+      const formatted = await format(withoutComment, {
+        parser: "typescript",
+        ...options,
+      });
+      expect(formatted).not.toBe(withoutComment);
+      expect(isFallbackStory(formatted)).toBe(true);
+    }
+  });
+
+  it.each<[string, (story: string) => string]>([
+    [
+      "arguments",
+      (story) =>
+        story.replace("meta.story()", 'meta.story({ args: { label: "A" } })'),
+    ],
+    [
+      "a second story",
+      (story) => `${story}export const Empty = meta.story({ args: {} });\n`,
+    ],
+    ["another title", (story) => story.replace("ui/StatCard", "ui/Stat card")],
+    [
+      "a space in the title",
+      (story) => story.replace("ui/StatCard", "ui/Stat Card"),
+    ],
+    [
+      "a semicolon in the title",
+      (story) => story.replace("ui/StatCard", "ui/StatCard;"),
+    ],
+    [
+      "a title in single quotes with a space",
+      (story) => story.replace('"ui/StatCard"', "'ui/Stat Card'"),
+    ],
+    [
+      "meta arguments",
+      (story) => story.replace("  tags:", '  args: { label: "A" },\n  tags:'),
+    ],
+    [
+      "a comment about its only state",
+      (story) =>
+        story.replace(
+          "export const Default",
+          "/** The card takes no props. */\nexport const Default",
+        ),
+    ],
+    ["no title", (story) => story.replace(/ {2}title: .*\n/, "")],
+  ])("accepts a short story with %s", (_, change) => {
+    const story = change(withoutComment);
+    expect(story).not.toBe(withoutComment);
+    expect(isFallbackStory(story)).toBe(false);
+  });
+
+  it("accepts registry stories and the marker inside a string", () => {
+    expect(isFallbackStory(REGISTRY_STORY)).toBe(false);
+    expect(
+      isFallbackStory(
+        `${REGISTRY_STORY}export const A = meta.story({ args: { label: "@design-kit-fallback-story" } });\n`,
+      ),
+    ).toBe(false);
+    expect(isFallbackStory("")).toBe(false);
+  });
+});
+
+describe("moduleExports", () => {
+  it("lists exported values and the targets of export *", () => {
+    expect(
+      moduleExports(
+        `export const a = 1, b = 2;
+const c = 3;
+export { c as renamed };
+export { d } from "./d";
+export * as e from "./e";
+export * from "./f";
+export type * from "./types";
+export type { G } from "./g";
+export interface H {}
+// export const commented = 1;
+const local = 1;
+`,
+        "contrast.ts",
+      ),
+    ).toEqual({ names: ["a", "b", "renamed", "d", "e"], stars: ["./f"] });
+  });
+
+  it("lists the names that a destructured export binds", () => {
+    expect(
+      moduleExports(
+        `export const { a, b: renamed, c: { d }, e = 1, ...rest } = source;
+export const [f, , [g], ...others] = list;
+const { h } = source;
+export { h };
+`,
+        "contrast.ts",
+      ).names,
+    ).toEqual(["a", "renamed", "d", "e", "rest", "f", "g", "others", "h"]);
+  });
+
+  it("leaves out types that a type-only import brings in", () => {
+    expect(
+      moduleExports(
+        `import type { A } from "./types";
+import type B from "./types";
+import type * as C from "./types";
+import { type D, value, type E as F } from "./types";
+export { A, B, C, D, F, value };
+`,
+        "contrast.ts",
+      ).names,
+    ).toEqual(["value"]);
   });
 });
 

@@ -28,6 +28,7 @@ import {
   SHADCN_VERSION,
   storyRegistryUrl,
 } from "../../src/core/upstream";
+import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 import { readMetaTags } from "../../src/vitest/story-meta";
 
 const DRAFT = DEFAULT_PATHS.draft;
@@ -220,8 +221,24 @@ describe("input", () => {
     ]);
   });
 
+  it.each([UI, DRAFT])(
+    "refuses a name that differs from the file in %s only in case",
+    async (folder) => {
+      write(`${folder}/button.tsx`, component("button"));
+      write("design-kit.json", {
+        ...(JSON.parse(read("design-kit.json")) as object),
+        storyCoverage: { exclude: [`${folder}/button.tsx`] },
+      });
+      const result = await add("Button", { runCommand: notCalled() });
+      expect(result).toMatchObject({ ok: false, exitCode: 2 });
+      expect(result.diagnostics[0]?.id).toBe("add.invalid-name");
+    },
+  );
+
   it("exits 2 when a config file is missing or invalid", async () => {
     write("components.json", "{");
+    expect((await add("Button")).diagnostics[0]?.id).toBe("components.invalid");
+    expect((await add("../x")).diagnostics[0]?.id).toBe("add.invalid-name");
     expect((await add("button")).diagnostics[0]?.id).toBe("components.invalid");
     rmSync(join(dir, "design-kit.json"));
     const result = await add("button");
@@ -548,6 +565,95 @@ describe("corrections", () => {
     expect(read(`${DRAFT}/button.stories.tsx`)).toBe(valid);
   });
 
+  it.each(["button.stories.tsx", "button-radix.stories.tsx"])(
+    "drops an included %s when button.stories.ts exists",
+    async (included) => {
+      write(`${DRAFT}/button.stories.ts`, "// edited story\n");
+      const run = fakeCommands({
+        button: {
+          "button.tsx": component("button"),
+          [included]: includedStory,
+        },
+      });
+      const result = await add("button", { runCommand: run });
+      expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+      expect(result.created).toEqual([`${DRAFT}/button.tsx`]);
+      expect(read(`${DRAFT}/button.stories.ts`)).toBe("// edited story\n");
+    },
+  );
+
+  it("corrects an included .stories.ts file without adding another story", async () => {
+    const run = fakeCommands({
+      "@acme/hero": {
+        "hero.tsx": component("hero"),
+        "hero-radix.stories.ts": includedStory,
+      },
+    });
+    const result = await add("@acme/hero", { runCommand: run });
+    expect(result.created).toEqual([
+      `${DRAFT}/hero.stories.ts`,
+      `${DRAFT}/hero.tsx`,
+    ]);
+    expect(result.nextSteps[0]).toContain('promote hero"');
+    expect([...readMetaTags(read(`${DRAFT}/hero.stories.ts`), "x.ts")]).toEqual(
+      ["autodocs", "proposed"],
+    );
+  });
+
+  it("keeps one story when a registry item brings both extensions", async () => {
+    const run = fakeCommands({
+      "@acme/hero": {
+        "hero.tsx": component("hero"),
+        "hero.stories.ts": includedStory,
+        "hero.stories.tsx": includedStory,
+      },
+    });
+    const result = await add("@acme/hero", { runCommand: run });
+    expect(result.created).toEqual([
+      `${DRAFT}/hero.stories.tsx`,
+      `${DRAFT}/hero.tsx`,
+    ]);
+  });
+
+  it.each([
+    [component("hero"), [`${DRAFT}/hero.stories.tsx`], []],
+    ["export const hero = 1;\n", [], ["add.no-component-export"]],
+  ])(
+    "replaces an unreadable .stories.ts file of %j",
+    async (code, stories, warnings) => {
+      const run = fakeCommands({
+        "@acme/hero": {
+          "hero.tsx": code,
+          "hero.stories.ts": "export default { tags: makeTags() };\n",
+        },
+      });
+      const result = await add("@acme/hero", { runCommand: run });
+      expect(result.exitCode).toBe(0);
+      expect(result.created).toEqual([...stories, `${DRAFT}/hero.tsx`]);
+      expect(result.diagnostics.map(({ id }) => id)).toEqual([
+        ...warnings,
+        "add.story-unreadable",
+      ]);
+    },
+  );
+
+  it("replaces an included story that has a syntax error", async () => {
+    const run = fakeCommands({
+      "@acme/hero": {
+        "hero.tsx": component("hero"),
+        "hero.stories.tsx": "export const = ;\n",
+      },
+    });
+    const result = await add("@acme/hero", { runCommand: run });
+    expect(result).toMatchObject({
+      exitCode: 0,
+      diagnostics: [{ id: "add.story-unreadable" }],
+    });
+    expect(read(`${DRAFT}/hero.stories.tsx`)).toContain(
+      'import { Hero } from "./hero";',
+    );
+  });
+
   it("removes the stories that a registry item brings with --no-stories", async () => {
     const run = fakeCommands({
       "@acme/hero": {
@@ -649,6 +755,89 @@ describe("stories", () => {
     expect(read(`${DRAFT}/stat-card.stories.tsx`)).toContain(
       'import { StatCard } from "./stat-card";',
     );
+  });
+
+  it.each([
+    ["export function Card() {}\n", "import { Card } from"],
+    ["export default function Panel() {}\n", "import Panel from"],
+    ["export default () => <div />;\n", "import StatCard from"],
+  ])(
+    "imports the component of %j as it is exported",
+    async (code, expected) => {
+      write(`${DRAFT}/stat-card.tsx`, code);
+      const result = await add("stat-card", { runCommand: notCalled() });
+      expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+      expect(read(`${DRAFT}/stat-card.stories.tsx`)).toContain(
+        `${expected} "./stat-card";`,
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "warns and writes no story without a component export, with dryRun %s",
+    async (dryRun) => {
+      write(`${DRAFT}/empty.tsx`, "");
+      write(`${DRAFT}/types.tsx`, "export interface Props {}\n");
+      write(`${DRAFT}/card.tsx`, component("card"));
+      const result = await add(
+        ["empty", "types", "card"],
+        { runCommand: notCalled() },
+        { dryRun },
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        exitCode: 0,
+        created: [`${DRAFT}/card.stories.tsx`],
+      });
+      expect(result.diagnostics).toEqual(
+        ["empty", "types"].map((name) => ({
+          id: "add.no-component-export",
+          severity: "warning",
+          message: expect.stringContaining(`${name}.tsx exports no component`),
+          file: `${DRAFT}/${name}.tsx`,
+          fix: expect.stringContaining(`design-kit add ${name}"`),
+        })),
+      );
+      expect(exists(`${DRAFT}/empty.stories.tsx`)).toBe(false);
+      expect(exists(`${DRAFT}/types.stories.tsx`)).toBe(false);
+    },
+  );
+
+  it("keeps an installed file that exports no component", async () => {
+    const result = await add("@acme/columns", {
+      runCommand: fakeCommands({
+        "@acme/columns": { "columns.tsx": "export const columns = [];\n" },
+      }),
+    });
+    expect(result).toMatchObject({
+      exitCode: 0,
+      created: [`${DRAFT}/columns.tsx`],
+      diagnostics: [{ id: "add.no-component-export" }],
+    });
+  });
+
+  it.each(["Button", "my_button"])(
+    "writes a story for the local draft %s",
+    async (name) => {
+      write(`${DRAFT}/${name}.tsx`, "export default () => null;\n");
+      const result = await add(name, { runCommand: notCalled() });
+      expect(result).toMatchObject({
+        exitCode: 0,
+        created: [`${DRAFT}/${name}.stories.tsx`],
+      });
+    },
+  );
+
+  it("does not add a story to a draft that has a .stories.ts file", async () => {
+    write(`${DRAFT}/card.tsx`, component("card"));
+    write(`${DRAFT}/card.stories.ts`, "");
+    const before = readTree();
+    const result = await add("card", { runCommand: notCalled() });
+    expect(result).toMatchObject({
+      created: [],
+      skipped: [{ path: `${DRAFT}/card.tsx`, reason: "draft-exists" }],
+    });
+    expect(readTree()).toEqual(before);
   });
 
   it("writes no story with --no-stories", async () => {
@@ -804,6 +993,165 @@ describe("stories", () => {
   });
 });
 
+describe("a ui component in storyCoverage.exclude", () => {
+  const FILE = `${UI}/stat-card.tsx`;
+  const STORY = `${UI}/stat-card.stories.tsx`;
+
+  function exclude(...entries: string[]): void {
+    write("design-kit.json", {
+      ...(JSON.parse(read("design-kit.json")) as object),
+      storyCoverage: { exclude: entries },
+    });
+  }
+
+  beforeEach(() => {
+    write(FILE, component("stat-card"));
+    exclude(FILE);
+  });
+
+  it.each([FILE, `./${FILE}`])(
+    "gets only a fallback story for the entry %s",
+    async (entry) => {
+      exclude(entry);
+      const before = readTree();
+      const fetch = fakeFetch({ "stat-card": registryStory("stat-card") });
+      const result = await add(["stat-card", "@acme/stat-card"], {
+        runCommand: notCalled(),
+        fetch,
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        exitCode: 0,
+        created: [STORY],
+        updated: [],
+        deleted: [],
+        skipped: [],
+        diagnostics: [],
+      });
+      expect(result.nextSteps).toEqual([
+        expect.stringMatching(
+          /^src\/components\/ui\/stat-card\.tsx is in storyCoverage\.exclude.*Replace the fallback story.*design-kit promote stat-card"\.$/,
+        ),
+      ]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(readTree()).toEqual({
+        ...before,
+        [join(dir, STORY)]: read(STORY),
+      });
+      expect(read(STORY)).toContain('import { StatCard } from "./stat-card";');
+      expect([...readMetaTags(read(STORY), "x.tsx")]).toEqual([
+        "autodocs",
+        "proposed",
+      ]);
+      expect(checkStoryCoverage({ rootDir: dir })).toMatchObject({
+        excluded: [FILE],
+        failures: [],
+      });
+    },
+  );
+
+  it("plans the story without writing it", async () => {
+    const before = readTree();
+    const result = await add(
+      "stat-card",
+      { runCommand: notCalled() },
+      { dryRun: true },
+    );
+    expect(result).toMatchObject({ created: [STORY], updated: [] });
+    expect(readTree()).toEqual(before);
+  });
+
+  it("gets its story while shadcn adds another component", async () => {
+    const run = fakeCommands({
+      dialog: {
+        "dialog.tsx": component("dialog"),
+        "stat-card.tsx": "// theirs\n",
+        [FILE]: "// theirs\n",
+      },
+    });
+    const result = await add(["stat-card", "dialog"], { runCommand: run });
+    expect(commandLines(run)).toEqual([
+      expect.stringContaining("add dialog --path"),
+    ]);
+    expect(read(FILE)).toBe(component("stat-card"));
+    expect(result.created).toEqual([
+      `${DRAFT}/dialog.stories.tsx`,
+      `${DRAFT}/dialog.tsx`,
+      STORY,
+    ]);
+    expect(result.nextSteps).toEqual([
+      expect.stringContaining('promote dialog"'),
+      expect.stringContaining('promote stat-card"'),
+    ]);
+  });
+
+  it.each([
+    ["Button", "export function Button() {}\n"],
+    ["my_button", "export default function MyButton() {}\n"],
+  ])("gets its story under the file name %s", async (name, code) => {
+    const file = `${UI}/${name}.tsx`;
+    write(file, code);
+    const refused = await add(name, { runCommand: notCalled() });
+    expect(refused).toMatchObject({ exitCode: 2, created: [] });
+
+    exclude(FILE, file);
+    const result = await add(name, { runCommand: notCalled() });
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      created: [`${UI}/${name}.stories.tsx`],
+      nextSteps: [expect.stringContaining(`promote ${name}"`)],
+    });
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
+    expect((await add(name)).skipped).toEqual([
+      { path: file, reason: "story-exists" },
+    ]);
+  });
+
+  it.each<[string, () => void, boolean, string]>([
+    [
+      "it has a story",
+      () => write(STORY, "// local story\n"),
+      true,
+      "story-exists",
+    ],
+    [
+      "it has a .stories.ts file",
+      () => write(`${UI}/stat-card.stories.ts`, "// local story\n"),
+      true,
+      "story-exists",
+    ],
+    [
+      "it has a story and --no-stories is set",
+      () => write(STORY, "// local story\n"),
+      false,
+      "story-exists",
+    ],
+    [
+      "it is not in the list",
+      () => exclude(`${UI}/card.tsx`),
+      true,
+      "approved",
+    ],
+    ["--no-stories is set", () => {}, false, "no-stories"],
+  ])("is skipped when %s", async (_, change, stories, reason) => {
+    change();
+    const before = readTree();
+    const result = await add(
+      "stat-card",
+      { runCommand: notCalled() },
+      { stories },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      created: [],
+      skipped: [{ path: FILE, reason }],
+    });
+    expect(readTree()).toEqual(before);
+  });
+});
+
 describe("result", () => {
   it("records the hash of the file as shadcn wrote it", async () => {
     write(`${UI}/button.tsx`, "");
@@ -820,10 +1168,11 @@ describe("result", () => {
 
   it("plans without writing, downloading, or running a command", async () => {
     write(`${DRAFT}/stat-card.tsx`, component("stat-card"));
+    write(`${DRAFT}/tabs.stories.ts`, "");
     const before = readTree();
     const fetch = fakeFetch();
     const result = await add(
-      ["button", "stat-card", "https://example.com/x.json"],
+      ["button", "tabs", "stat-card", "https://example.com/x.json"],
       { runCommand: notCalled(), fetch },
       { dryRun: true },
     );
@@ -833,6 +1182,7 @@ describe("result", () => {
       created: [
         `${DRAFT}/button.tsx`,
         `${DRAFT}/button.stories.tsx`,
+        `${DRAFT}/tabs.tsx`,
         `${DRAFT}/stat-card.stories.tsx`,
       ],
       updated: ["design-kit.json"],

@@ -9,16 +9,31 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type * as JsoncParser from "jsonc-parser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type PromoteDeps,
   type PromoteOptions,
   runPromote,
 } from "../../src/cli/promote";
+import { runAdd } from "../../src/cli/add";
 import type { CommandResult } from "../../src/core/cli-types";
-import { DEFAULT_PATHS } from "../../src/core/config";
+import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
+import { renderFallbackStory } from "../../src/core/stories";
 import type { CommandOutput, RunCommand } from "../../src/core/transaction";
+import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 import { readMetaTags } from "../../src/vitest/story-meta";
+
+/** When set, every edit of a JSON file returns this text. */
+const fault = vi.hoisted(() => ({ editedJson: null as string | null }));
+vi.mock("jsonc-parser", async (importOriginal) => {
+  const actual = await importOriginal<typeof JsoncParser>();
+  return {
+    ...actual,
+    applyEdits: (...args: Parameters<typeof actual.applyEdits>) =>
+      fault.editedJson ?? actual.applyEdits(...args),
+  };
+});
 
 const DRAFT = DEFAULT_PATHS.draft;
 const UI = DEFAULT_PATHS.ui;
@@ -39,6 +54,7 @@ beforeEach(() => {
   configure();
 });
 afterEach(() => {
+  fault.editedJson = null;
   vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -174,8 +190,44 @@ describe("preconditions", () => {
     expect(result.diagnostics[0]?.file).toBe(`${UI}/button.stories.tsx`);
   });
 
+  it.each([
+    ["ts", "tsx"],
+    ["tsx", "ts"],
+  ])(
+    "exits 4 when a .stories.%s draft meets a .stories.%s file in ui",
+    async (from, to) => {
+      write(`${DRAFT}/button.tsx`, "export const X = () => null;\n");
+      write(`${DRAFT}/button.stories.${from}`, story("button"));
+      write(`${UI}/button.stories.${to}`, "");
+      const result = await expectRefusal(() => promote("button"), 4, [
+        "promote.target-exists",
+      ]);
+      expect(result.diagnostics[0]?.file).toBe(`${UI}/button.stories.${to}`);
+    },
+  );
+
+  it("promote.duplicate-story", async () => {
+    draft("button");
+    write(`${DRAFT}/button.stories.ts`, story("button"));
+    const result = await expectRefusal(() => promote("button"), 4, [
+      "promote.duplicate-story",
+    ]);
+    expect(result.diagnostics[0]).toMatchObject({
+      file: `${DRAFT}/button.stories.tsx`,
+      message: expect.stringContaining("button.stories.ts."),
+    });
+  });
+
   it("promote.no-draft", async () => {
-    await expectRefusal(() => promote("button"), 1, ["promote.no-draft"]);
+    const result = await expectRefusal(() => promote(["button", "Tabs"]), 1, [
+      "promote.no-draft",
+      "promote.no-draft",
+    ]);
+    // `add` refuses "Tabs" until the file exists.
+    expect(result.diagnostics.map(({ fix }) => fix)).toEqual([
+      'Run "npx --no design-kit add button".',
+      'Create the file, then run "npx --no design-kit add Tabs".',
+    ]);
   });
 
   it("promote.no-story", async () => {
@@ -201,6 +253,71 @@ describe("preconditions", () => {
       "promote.not-proposed",
     ]);
     expect(result.diagnostics[0]?.message).toContain(message);
+  });
+
+  describe("promote.fallback-story", () => {
+    const fallback = (name: string) =>
+      renderFallbackStory(`${name}.tsx`, "export const X = () => null;\n")!;
+
+    it.each([
+      ["with its comment", (text: string) => text],
+      ["from 0.1.0", (text: string) => text.replace(/^\/\/.*\n/, "")],
+      [
+        "with a default import and no comment",
+        () =>
+          renderFallbackStory(
+            "button.tsx",
+            "export default () => null;\n",
+          )!.replace(/^\/\/.*\n/, ""),
+      ],
+    ])("refuses the fallback story %s", async (_, change) => {
+      draft("button");
+      write(`${DRAFT}/button.stories.tsx`, change(fallback("button")));
+      for (const options of [{}, { dryRun: true }, { skipChecks: true }]) {
+        const result = await expectRefusal(
+          () => promote("button", options),
+          4,
+          ["promote.fallback-story"],
+        );
+        expect(result.diagnostics[0]).toMatchObject({
+          severity: "error",
+          file: `${DRAFT}/button.stories.tsx`,
+          fix: expect.stringContaining("@design-kit-fallback-story"),
+        });
+      }
+    });
+
+    it("checks the drafts that --with-deps adds", async () => {
+      draft("button");
+      write(`${DRAFT}/button.stories.tsx`, fallback("button"));
+      draft("dialog", 'import "./button";\nexport const X = 1;\n');
+      const result = await expectRefusal(
+        () => promote("dialog", { withDeps: true }),
+        4,
+        ["promote.fallback-story"],
+      );
+      expect(result.diagnostics[0]?.message).toContain("button");
+    });
+
+    it("exits 4 when there are other problems too", async () => {
+      draft("button");
+      write(`${DRAFT}/button.stories.tsx`, fallback("button"));
+      await expectRefusal(() => promote(["missing", "button"]), 4, [
+        "promote.no-draft",
+        "promote.fallback-story",
+      ]);
+    });
+
+    it("promotes the component after someone writes real stories", async () => {
+      draft("button");
+      write(
+        `${DRAFT}/button.stories.tsx`,
+        fallback("button")
+          .replace(/^\/\/.*\n/, "")
+          .replace("meta.story()", 'meta.story({ args: { label: "Save" } })'),
+      );
+      expect((await promote("button")).exitCode).toBe(0);
+    });
   });
 
   it("promote.open-question", async () => {
@@ -419,6 +536,26 @@ describe("moving", () => {
     const after = read(`${UI}/button.stories.tsx`);
     expect(after).toBe(before.replace('"proposed"', '"agreed"'));
     expect([...readMetaTags(after, "x.tsx")]).toEqual(["autodocs", "agreed"]);
+  });
+
+  it("moves and checks a .stories.ts file", async () => {
+    write(`${DRAFT}/button.tsx`, "export const X = () => null;\n");
+    write(`${DRAFT}/button.stories.ts`, story("button"));
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote("button", {}, { runCommand });
+    expect(result).toMatchObject({ ok: true, exitCode: 0, diagnostics: [] });
+    expect(result.moved.map(({ to }) => to)).toEqual([
+      `${UI}/button.stories.ts`,
+      `${UI}/button.tsx`,
+    ]);
+    expect(read(`${UI}/button.stories.ts`)).toBe(
+      story("button", '"autodocs", "agreed"'),
+    );
+    expect(runCommand.mock.calls[1]?.[1].slice(-2)).toEqual([
+      "run",
+      `${UI}/button.stories.ts`,
+    ]);
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
   });
 
   it("rewrites imports in drafts, stories, tests, MDX, and pages", async () => {
@@ -649,6 +786,620 @@ import "${specifier}";
     });
     expect(runCommand).not.toHaveBeenCalled();
     expect(readTree()).toEqual(before);
+  });
+});
+
+describe("storyCoverage.exclude", () => {
+  const entry = (name: string, folder = UI) => `${folder}/${name}.tsx`;
+  /** A config whose text has a `storyCoverage` key with the given value. */
+  const writeCoverage = (coverage: string) => {
+    const base = JSON.stringify(
+      {
+        schemaVersion: 1,
+        kitVersion: "0.1.0",
+        framework: "vite",
+        paths: { ...DEFAULT_PATHS, theme: "src/app.css" },
+      },
+      null,
+      2,
+    );
+    const text = base.replace(
+      '  "framework"',
+      `  // Keep this comment.\n  "storyCoverage": ${coverage},\n  "framework"`,
+    );
+    write("design-kit.json", text);
+    return text;
+  };
+
+  it("removes each promoted component, and reports the file", async () => {
+    draft("label");
+    draft("button", 'import "./label";\nexport const X = 1;\n');
+    write(entry("tabs"), "export const X = 1;\n");
+    const before = writeCoverage(
+      `{\n    "exclude": [\n      "${entry("button")}",\n      "${entry("tabs")}",\n      "${entry("label")}"\n    ]\n  }`,
+    );
+    const plan = await promote("button", { withDeps: true, dryRun: true });
+    expect(plan.updated).toEqual(["design-kit.json"]);
+    expect(read("design-kit.json")).toBe(before);
+
+    const result = await promote("button", { withDeps: true });
+    expect(result).toMatchObject({ ok: true, updated: ["design-kit.json"] });
+    expect(read("design-kit.json")).toBe(
+      before
+        .replace(`      "${entry("button")}",\n`, "")
+        .replace(`,\n      "${entry("label")}"`, ""),
+    );
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
+  });
+
+  it("removes the key with the last entry", async () => {
+    draft("button");
+    const before = writeCoverage(`{ "exclude": ["${entry("button")}"] }`);
+    await promote("button");
+    expect(read("design-kit.json")).toBe(
+      before.replace(/ {2}"storyCoverage".*\n/, ""),
+    );
+    expect(readDesignKitConfig(dir).storyCoverage).toBeUndefined();
+  });
+
+  it("removes a key at the end of the file, and keeps the other comments", async () => {
+    draft("button");
+    // "paths" is the last key, so its closing brace gets the comment.
+    const base = read("design-kit.json").replace(
+      /\n {2}\}\n\}\n$/,
+      "\n  } // Folders.\n}\n",
+    );
+    expect(base).toContain("// Folders.");
+    const text = base.replace(
+      "  } // Folders.\n",
+      `  }, // Folders.\n  // Baseline.\n  "storyCoverage": {\n    "exclude": [\n      "${entry("button")}"\n    ]\n  }\n`,
+    );
+    write("design-kit.json", text);
+    expect((await promote("button")).exitCode).toBe(0);
+    expect(read("design-kit.json")).toBe(
+      base.replace("// Folders.\n", "// Folders.\n  // Baseline.\n"),
+    );
+  });
+
+  const [a, b, c] = ["button", "card", "tabs"].map((name) => entry(name));
+  it.each([
+    ["the first of one line", "button", `["${a}", "${b}"]`, `["${b}"]`],
+    ["the last of one line", "card", `["${a}", "${b}"]`, `["${a}"]`],
+    [
+      "the middle of one line",
+      "card",
+      `["${a}", "${b}", "${c}"]`,
+      `["${a}", "${c}"]`,
+    ],
+    ["an entry before a comma", "card", `["${a}", "${b}",]`, `["${a}", ]`],
+    [
+      "an entry between comments",
+      "card",
+      `[\n  // First.\n  "${a}", // A.\n  "${b}", // B.\n  "${c}" // C.\n]`,
+      `[\n  // First.\n  "${a}", // A.\n  "${c}" // C.\n]`,
+    ],
+    [
+      "the last entry after a comment",
+      "card",
+      `[\n  "${a}", // A, the first.\n  "${b}" // B.\n]`,
+      `[\n  "${a}" // A, the first.\n]`,
+    ],
+    [
+      "a path in another spelling",
+      "card",
+      `["${a}", "./${b}", "${entry("card", DRAFT)}"]`,
+      `["${a}"]`,
+    ],
+    [
+      "an entry with a block comment before its comma",
+      "button",
+      `["${a}" /* note */, "${c}"]`,
+      `["${c}"]`,
+    ],
+    [
+      "an entry whose comma is on the next line",
+      "button",
+      `["${a}"\n, "${c}"]`,
+      `[\n"${c}"]`,
+    ],
+    [
+      "the last entry below a line comment",
+      "button",
+      `["${c}", // tabs\n "${a}"]`,
+      `["${c}" // tabs\n]`,
+    ],
+    [
+      "an entry with a line comment before its comma",
+      "button",
+      `["${a}" // note\n, "${c}"]`,
+      `[\n"${c}"]`,
+    ],
+    [
+      "an entry with a line comment after its comma",
+      "button",
+      `["${a}", // note\n "${c}"]`,
+      `[\n "${c}"]`,
+    ],
+    [
+      "the last entry with a block comment",
+      "button",
+      `["${c}", "${a}" /* note */]`,
+      `["${c}"]`,
+    ],
+    [
+      "an entry before the comment of the next entry",
+      "button",
+      `["${a}", /* tabs */ "${c}"]`,
+      `[/* tabs */ "${c}"]`,
+    ],
+    [
+      "an entry, and keeps a comment on the line before its comma",
+      "button",
+      `["${a}"\n// tabs\n, "${c}"]`,
+      `[\n// tabs\n"${c}"]`,
+    ],
+    [
+      "the last entry after a line comment and a comma",
+      "button",
+      `["${c}" // tabs\n, "${a}"]`,
+      `["${c}" // tabs\n]`,
+    ],
+    [
+      "the middle of a list with leading commas",
+      "button",
+      `[\n  "${c}"\n  , "${a}"\n  , "${b}"\n]`,
+      `[\n  "${c}"\n  , "${b}"\n]`,
+    ],
+    [
+      "the end of a list with leading commas",
+      "button",
+      `[\n  "${c}"\n  , "${a}"\n]`,
+      `[\n  "${c}"\n]`,
+    ],
+  ])("removes %s", async (_, name, list, expected) => {
+    for (const eol of ["\n", "\r\n"]) {
+      draft(name);
+      const before = writeCoverage(`{ "exclude": ${list} }`);
+      write("design-kit.json", before.replaceAll("\n", eol));
+      expect((await promote(name)).exitCode).toBe(0);
+      expect(read("design-kit.json")).toBe(
+        before.replace(list, () => expected).replaceAll("\n", eol),
+      );
+      expect(() => readDesignKitConfig(dir)).not.toThrow();
+      rmSync(join(dir, UI), { recursive: true });
+    }
+  });
+
+  it("removes a key that has a comment before its comma", async () => {
+    draft("button");
+    const before = writeCoverage(`{ "exclude": ["${a}"] } /* baseline */`);
+    expect((await promote("button")).exitCode).toBe(0);
+    expect(read("design-kit.json")).toBe(
+      before.replace(/ {2}"storyCoverage".*\n/, ""),
+    );
+  });
+
+  it("keeps the line break of a comment before the last key", async () => {
+    draft("button");
+    const base = read("design-kit.json").trimEnd().slice(0, -2);
+    write(
+      "design-kit.json",
+      `${base}, // Folders.\n  "storyCoverage": { "exclude": ["${a}"] }}\n`,
+    );
+    expect((await promote("button")).exitCode).toBe(0);
+    expect(read("design-kit.json")).toBe(`${base} // Folders.\n}\n`);
+    expect(readDesignKitConfig(dir).storyCoverage).toBeUndefined();
+  });
+
+  it.each([
+    ["does not parse", '{ "schemaVersion": 1, ', "CloseBraceExpected"],
+    ["breaks the schema", '{ "schemaVersion": 1 }', "paths is missing."],
+  ])("changes nothing when the new config %s", async (_, text, reason) => {
+    draft("button");
+    writeCoverage(`{ "exclude": ["${a}", "${c}"] }`);
+    fault.editedJson = text;
+    const run = vi.fn<RunCommand>(() => OK);
+    for (const dryRun of [false, true]) {
+      const result = await expectRefusal(
+        () => promote("button", { dryRun }, { runCommand: run }),
+        1,
+        ["promote.failed"],
+      );
+      expect(result.diagnostics[0]).toMatchObject({
+        file: "design-kit.json",
+        message: expect.stringContaining(reason),
+      });
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("leaves the file alone when no entry is promoted", async () => {
+    draft("button");
+    writeCoverage(
+      `{ "exclude": ["${entry("button-group")}", "src/x/button.tsx"] }`,
+    );
+    const before = read("design-kit.json");
+    expect((await promote("button")).updated).toEqual([]);
+    expect(read("design-kit.json")).toBe(before);
+  });
+
+  it("restores the entry when a check fails", async () => {
+    draft("button");
+    writeCoverage(`{ "exclude": ["${entry("button")}"] }`);
+    await expectRefusal(
+      () =>
+        promote(
+          "button",
+          {},
+          {
+            runCommand: () => {
+              expect(read("design-kit.json")).not.toContain("storyCoverage");
+              return { ...OK, status: 1 };
+            },
+          },
+        ),
+      1,
+      ["promote.checks-failed"],
+    );
+  });
+});
+
+describe("a ui component in storyCoverage.exclude", () => {
+  const BUTTON = `${UI}/button.tsx`;
+  const STORY = `${UI}/button.stories.tsx`;
+
+  function exclude(...entries: string[]): void {
+    write("design-kit.json", {
+      ...(JSON.parse(read("design-kit.json")) as object),
+      storyCoverage: { exclude: entries },
+    });
+  }
+
+  beforeEach(() => {
+    write(BUTTON, "export const X = () => null;\n");
+    write(STORY, story("button"));
+    write(`${UI}/tabs.tsx`, "export const X = 1;\n");
+    exclude(BUTTON, `${UI}/tabs.tsx`);
+  });
+
+  it("sets the agreed tag and removes the entry without moving a file", async () => {
+    write(`${UI}/index.ts`, 'export * from "./tabs";\n');
+    write(`${UI}/button.test.tsx`, "");
+    const before = readTree();
+    const runCommand = vi.fn<RunCommand>(() => {
+      expect(read(STORY)).toContain('"agreed"');
+      return OK;
+    });
+    const result = await promote("button", {}, { runCommand });
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      moved: [],
+      created: [],
+      deleted: [],
+      skipped: [],
+      updated: ["design-kit.json", STORY],
+      diagnostics: [],
+      nextSteps: [expect.stringContaining("The new status tag and its review")],
+    });
+    expect(
+      runCommand.mock.calls.map(([, args]) => args.slice(2).join(" ")),
+    ).toEqual([
+      `eslint ${STORY} ${UI}/button.test.tsx ${BUTTON}`,
+      `storybook tools test run ${STORY}`,
+    ]);
+    expect(readDesignKitConfig(dir).storyCoverage).toEqual({
+      exclude: [`${UI}/tabs.tsx`],
+    });
+    expect(readTree()).toEqual({
+      ...before,
+      [join(dir, "design-kit.json")]: read("design-kit.json"),
+      [join(dir, STORY)]: story("button", '"autodocs", "agreed"'),
+    });
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
+
+    // The component is approved now, so a second run skips it.
+    expect((await promote("button")).skipped).toEqual([
+      { path: BUTTON, reason: "already-approved" },
+    ]);
+  });
+
+  it("finds an entry in another spelling, and keeps comments", async () => {
+    const config = read("design-kit.json").replace(
+      `      "${BUTTON}",\n`,
+      `      "./${BUTTON}", // Button.\n      // Tabs.\n`,
+    );
+    expect(config).toContain("// Tabs.");
+    write("design-kit.json", config);
+    expect((await promote("button")).exitCode).toBe(0);
+    expect(read("design-kit.json")).toBe(
+      config.replace(`      "./${BUTTON}", // Button.\n`, ""),
+    );
+  });
+
+  it("plans without writing or running a command", async () => {
+    const before = readTree();
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote("button", { dryRun: true }, { runCommand });
+    expect(result).toMatchObject({
+      ok: true,
+      moved: [],
+      updated: ["design-kit.json", STORY],
+    });
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(readTree()).toEqual(before);
+  });
+
+  it("skips the checks and warns with --skip-checks", async () => {
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote(
+      "button",
+      { skipChecks: true },
+      { runCommand },
+    );
+    expect(result.ok).toBe(true);
+    expect(ids(result)).toEqual(["promote.checks-skipped"]);
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(read(STORY)).toContain('"agreed"');
+  });
+
+  it("exits 4 without a story", async () => {
+    rmSync(join(dir, STORY));
+    const result = await expectRefusal(() => promote("button"), 4, [
+      "promote.missing-story",
+    ]);
+    expect(result.diagnostics[0]).toMatchObject({
+      file: STORY,
+      fix: expect.stringContaining("npx --no design-kit add button"),
+    });
+  });
+
+  it("approves a .stories.ts file", async () => {
+    const file = `${UI}/button.stories.ts`;
+    rmSync(join(dir, STORY));
+    write(file, story("button"));
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote("button", {}, { runCommand });
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      updated: ["design-kit.json", file],
+    });
+    expect(read(file)).toBe(story("button", '"autodocs", "agreed"'));
+    expect(exists(STORY)).toBe(false);
+    expect(runCommand.mock.calls[1]?.[1].at(-1)).toBe(file);
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
+  });
+
+  it("exits 4 for two story files", async () => {
+    write(`${UI}/button.stories.ts`, story("button"));
+    await expectRefusal(() => promote("button"), 4, [
+      "promote.duplicate-story",
+    ]);
+  });
+
+  it.each(["Button", "my_button"])(
+    "adopts the file name %s with the commands that it names",
+    async (name) => {
+      rmSync(join(dir, UI), { recursive: true });
+      const file = `${UI}/${name}.tsx`;
+      write(file, "export default () => null;\n");
+      write("src/app.css", "");
+      exclude(file);
+      const refused = await expectRefusal(() => promote(name), 4, [
+        "promote.missing-story",
+      ]);
+      expect(refused.diagnostics[0]?.fix).toBe(
+        `Run "npx --no design-kit add ${name}".`,
+      );
+
+      const added = await runAdd(
+        {
+          cwd: dir,
+          components: [name],
+          yes: true,
+          json: true,
+          dryRun: false,
+          withStoryDeps: false,
+          stories: true,
+        },
+        { log: () => {} },
+      );
+      const storyFile = `${UI}/${name}.stories.tsx`;
+      expect(added).toMatchObject({ exitCode: 0, created: [storyFile] });
+      await expectRefusal(() => promote(name), 4, ["promote.fallback-story"]);
+
+      write(storyFile, story(name));
+      expect((await promote(name)).exitCode).toBe(0);
+      expect(readDesignKitConfig(dir).storyCoverage).toBeUndefined();
+    },
+  );
+
+  it("exits 4 for the fallback story", async () => {
+    write(STORY, renderFallbackStory("button.tsx", read(BUTTON))!);
+    await expectRefusal(() => promote("button"), 4, ["promote.fallback-story"]);
+  });
+
+  it("exits 4 when the story is agreed already", async () => {
+    write(STORY, story("button", '"agreed"'));
+    const result = await expectRefusal(() => promote("button"), 4, [
+      "promote.already-approved",
+    ]);
+    expect(result.diagnostics[0]?.fix).toContain(
+      `remove ${BUTTON} from storyCoverage.exclude`,
+    );
+  });
+
+  it.each([
+    ['"autodocs"', "It has none"],
+    ['"open"', 'It has "open"'],
+    ['"proposed", "agreed"', 'It has "proposed", "agreed"'],
+    ["...getTags()", "cannot be read"],
+  ])("exits 1 for the tags %s, as for a draft", async (tags, message) => {
+    write(STORY, story("button", tags));
+    const result = await expectRefusal(() => promote("button"), 1, [
+      "promote.not-proposed",
+    ]);
+    expect(result.diagnostics[0]?.message).toContain(message);
+  });
+
+  it("exits 1 for a story with an open question", async () => {
+    write(
+      STORY,
+      story(
+        "button",
+        undefined,
+        'export const OnMobile = meta.story({ tags: ["open"] });\n',
+      ),
+    );
+    await expectRefusal(() => promote("button"), 1, ["promote.open-question"]);
+  });
+
+  it("exits 4 when a draft has the same name", async () => {
+    draft("button");
+    const result = await expectRefusal(() => promote("button"), 4, [
+      "promote.target-exists",
+      "promote.target-exists",
+    ]);
+    expect(result.diagnostics.map(({ file }) => file)).toEqual([STORY, BUTTON]);
+  });
+
+  it("skips a component that is not in the list", async () => {
+    exclude(`${UI}/tabs.tsx`);
+    const before = readTree();
+    expect(await promote("button")).toMatchObject({
+      ok: true,
+      updated: [],
+      skipped: [{ path: BUTTON, reason: "already-approved" }],
+    });
+    expect(readTree()).toEqual(before);
+  });
+
+  it.each([
+    ["component", BUTTON, "export const X = 1;\n"],
+    ["story", STORY, story("button")],
+    ["MDX page", `${UI}/button.docs.mdx`, "\n# Button\n"],
+  ])("refuses a draft that the %s imports", async (_, file, content) => {
+    draft("label");
+    write(file, `import { X as L } from "../ui-draft/label";\n${content}`);
+    const result = await expectRefusal(() => promote("button"), 1, [
+      "promote.draft-dependency",
+    ]);
+    expect(result.diagnostics[0]).toMatchObject({
+      file,
+      fix: expect.stringContaining("promote button --with-deps"),
+    });
+  });
+
+  it("moves the imported drafts with --with-deps", async () => {
+    draft("icon");
+    draft("label", 'import "./icon";\nexport const X = 1;\n');
+    write(`${UI}/index.ts`, "");
+    write(
+      BUTTON,
+      'import "~/components/ui-draft/label";\nexport const X = 1;\n',
+    );
+    write(STORY, `import "../ui-draft/label";\n${story("button")}`);
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote("button", { withDeps: true }, { runCommand });
+    expect(result).toMatchObject({
+      ok: true,
+      updated: ["design-kit.json", STORY, BUTTON, `${UI}/index.ts`],
+      nextSteps: [expect.stringContaining("The move and its review")],
+    });
+    expect(result.moved.map(({ to }) => to)).toEqual(
+      ["label", "icon"].flatMap((name) => [
+        `${UI}/${name}.stories.tsx`,
+        `${UI}/${name}.tsx`,
+      ]),
+    );
+    expect(read(BUTTON)).toContain('"~/components/ui/label"');
+    // The story gets both the new import and the new tag.
+    expect(read(STORY)).toBe(
+      `import "./label";\n${story("button", '"autodocs", "agreed"')}`,
+    );
+    // Only the drafts are new in the folder.
+    expect(read(`${UI}/index.ts`)).toBe(
+      'export * from "./icon";\nexport * from "./label";\n',
+    );
+    expect(runCommand.mock.calls[1]?.[1].slice(-3)).toEqual([
+      `${UI}/label.stories.tsx`,
+      `${UI}/icon.stories.tsx`,
+      STORY,
+    ]);
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
+  });
+
+  it("checks the drafts that --with-deps adds", async () => {
+    draft("label");
+    rmSync(join(dir, DRAFT, "label.stories.tsx"));
+    write(BUTTON, 'import "../ui-draft/label";\nexport const X = 1;\n');
+    await expectRefusal(() => promote("button", { withDeps: true }), 1, [
+      "promote.no-story",
+    ]);
+  });
+
+  it("promotes a draft in the same run", async () => {
+    draft("card");
+    const result = await promote(["button", "card"]);
+    expect(result.moved.map(({ to }) => to)).toEqual([
+      `${UI}/card.stories.tsx`,
+      `${UI}/card.tsx`,
+    ]);
+    expect(result.updated).toEqual(["design-kit.json", STORY]);
+  });
+
+  it.each(["eslint", "storybook"])(
+    "restores the tag, the entry, and the drafts when %s fails",
+    async (tool) => {
+      draft("label");
+      write(BUTTON, 'import "../ui-draft/label";\nexport const X = 1;\n');
+      await expectRefusal(
+        () =>
+          promote(
+            "button",
+            { withDeps: true },
+            {
+              runCommand: (_command, args) => {
+                expect(read(STORY)).toContain('"agreed"');
+                expect(read("design-kit.json")).not.toContain(BUTTON);
+                expect(exists(`${UI}/label.tsx`)).toBe(true);
+                return args.includes(tool) ? { ...OK, status: 1 } : OK;
+              },
+            },
+          ),
+        1,
+        ["promote.checks-failed"],
+      );
+    },
+  );
+
+  it("restores every file when any write fails", async () => {
+    const before = readTree();
+    // The story, then design-kit.json.
+    for (const failAt of [1, 2]) {
+      let steps = 0;
+      const beforeChange = () => {
+        steps += 1;
+        if (steps === failAt) throw new Error("disk full");
+      };
+      const result = await promote(
+        "button",
+        {},
+        { transaction: { beforeChange } },
+      );
+      expect(ids(result)).toEqual(["promote.failed"]);
+      expect(readTree()).toEqual(before);
+    }
+  });
+
+  it("changes nothing when the new config is not valid", async () => {
+    fault.editedJson = '{ "schemaVersion": 1 }';
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    await expectRefusal(() => promote("button", {}, { runCommand }), 1, [
+      "promote.failed",
+    ]);
+    expect(runCommand).not.toHaveBeenCalled();
   });
 });
 

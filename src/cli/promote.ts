@@ -1,12 +1,24 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, posix, sep } from "node:path";
+import {
+  applyEdits,
+  createScanner,
+  type Edit,
+  findNodeAtLocation,
+  type Node as JsonNode,
+  parse,
+  type ParseError,
+  parseTree,
+  printParseErrorCode,
+} from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
 import type {
   CommandResult,
   Diagnostic,
   SharedCliOptions,
 } from "../core/cli-types";
+import { validateDesignKitConfig } from "../core/config";
 import {
   detectPackageManager,
   type PackageManager,
@@ -17,6 +29,7 @@ import {
   createProjectImports,
   findImportedFile,
   hasSyntaxErrors,
+  isFallbackStory,
   type ModuleSpecifier,
   moduleSpecifiers,
   openStories,
@@ -33,6 +46,7 @@ import {
   type RunCommand,
   runCommand,
 } from "../core/transaction";
+import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
   CommandFailure,
@@ -41,15 +55,20 @@ import {
   displayPath,
   errorDiagnostic,
   failed,
+  isExcluded,
   loadProject,
+  PLAIN_NAME,
   refuse,
   rollBack,
 } from "./add";
 
 export interface PromoteOptions extends SharedCliOptions {
-  /** Names of drafts, without a folder or an extension. */
+  /**
+   * Names of drafts, or of `ui` components in `storyCoverage.exclude`. They have
+   * no folder and no extension.
+   */
   components: readonly string[];
-  /** Also promote the drafts that these drafts import. */
+  /** Also promote the drafts that these components import. */
   withDeps: boolean;
   /** Skip ESLint and the story tests. */
   skipChecks: boolean;
@@ -64,7 +83,6 @@ export interface PromoteDeps {
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
-const STORY_SUFFIX = ".stories.tsx";
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 const MDX_FILE = /\.mdx$/;
 const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css)$/;
@@ -79,8 +97,10 @@ const SKIPPED_FOLDERS = new Set([
 
 /**
  * Runs `design-kit promote`. It moves reviewed drafts to the `ui` folder,
- * updates every import of them, and checks the result. A failure restores
- * every file.
+ * updates every import of them, and checks the result. A component that is
+ * already in the `ui` folder and in `storyCoverage.exclude` stays in its folder.
+ * The command sets the `agreed` tag in its story and removes its entry from the
+ * list. A failure restores every file.
  */
 export async function runPromote(
   options: PromoteOptions,
@@ -108,18 +128,30 @@ export async function runPromote(
   const { paths } = project;
   const imports = createProjectImports(paths, project.components);
   const names: string[] = [];
+  const inPlace = new Set<string>();
   for (const name of new Set(options.components)) {
     const approved = join(paths.ui, `${name}.tsx`);
-    if (existsSync(approved) && !existsSync(draftFile(paths, name))) {
+    if (!existsSync(approved) || existsSync(draftFile(paths, name))) {
+      names.push(name);
+    } else if (isExcluded(project, approved)) {
+      names.push(name);
+      inPlace.add(name);
+    } else {
       result.skipped.push({
         path: displayPath(paths, approved),
         reason: "already-approved",
       });
-    } else names.push(name);
+    }
   }
   if (names.length === 0) return result;
 
-  const selection = selectDrafts(names, options.withDeps, paths, imports);
+  const selection = selectComponents(
+    names,
+    inPlace,
+    options.withDeps,
+    paths,
+    imports,
+  );
   if (selection.collisions.length > 0) {
     return refuse(
       result,
@@ -134,14 +166,17 @@ export async function runPromote(
     );
   }
   if (selection.diagnostics.length > 0) {
-    return refuse(result, 1, ...selection.diagnostics);
+    const isConflict = selection.diagnostics.some(({ id }) =>
+      CONFLICT_IDS.has(id),
+    );
+    return refuse(result, isConflict ? 4 : 1, ...selection.diagnostics);
   }
   const runsChecks = !options.skipChecks && !options.dryRun;
   if (runsChecks && !hasStoryTests(paths)) {
     return refuse(result, 1, {
       ...errorDiagnostic(
         "promote.tests-unavailable",
-        "@storybook/addon-vitest is not registered, so the story tests cannot run. Nothing was moved.",
+        "@storybook/addon-vitest is not registered, so the story tests cannot run. Nothing was promoted.",
       ),
       fix: 'Run "npx --no design-kit init".',
     });
@@ -177,7 +212,10 @@ export async function runPromote(
 
     if (runsChecks) {
       await runChecks(
-        plan.moves.map(({ to }) => to),
+        [
+          ...plan.moves.map(({ to }) => to),
+          ...[...selection.inPlace.values()].flat(),
+        ],
         paths,
         deps,
       );
@@ -190,7 +228,7 @@ export async function runPromote(
       });
     }
     result.nextSteps.push(
-      "Open a pull request with this change. The move and its review are the approval record.",
+      `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
     );
     transaction.commit();
     return result;
@@ -204,23 +242,35 @@ export async function runPromote(
 
 // Preconditions
 
+/** Problems that exit 4, because a file in the project needs a decision. */
+const CONFLICT_IDS = new Set([
+  "promote.duplicate-story",
+  "promote.fallback-story",
+  "promote.missing-story",
+  "promote.already-approved",
+]);
+
 interface Selection {
   /** Draft files of each selected component. */
   files: Map<string, string[]>;
+  /** Files of each excluded component that stays in the `ui` folder. */
+  inPlace: Map<string, string[]>;
   /** Files in `ui` that a move would overwrite. */
   collisions: string[];
   diagnostics: Diagnostic[];
 }
 
-/** Checks each draft, and with `withDeps` each draft that those import. */
-function selectDrafts(
+/** Checks each component, and with `withDeps` each draft that those import. */
+function selectComponents(
   names: readonly string[],
+  inPlace: ReadonlySet<string>,
   withDeps: boolean,
   paths: ResolvedProjectPaths,
   imports: ProjectImports,
 ): Selection {
   const selection: Selection = {
     files: new Map(),
+    inPlace: new Map(),
     collisions: [],
     diagnostics: [],
   };
@@ -229,25 +279,34 @@ function selectDrafts(
   const imported: { name: string; from: string; target: string }[] = [];
 
   for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
+    const staysInPlace = inPlace.has(name);
     const file = draftFile(paths, name);
-    if (!existsSync(file)) {
+    if (!staysInPlace && !existsSync(file)) {
       selection.diagnostics.push({
         ...errorDiagnostic(
           "promote.no-draft",
           `${displayPath(paths, file)} does not exist.`,
         ),
-        fix: `Run "npx --no design-kit add ${name}".`,
+        // `add` accepts other names only for a file that exists.
+        fix: `${PLAIN_NAME.test(name) ? "Run" : "Create the file, then run"} "npx --no design-kit add ${name}".`,
       });
       continue;
     }
-    const files = siblingFiles(paths, name);
-    selection.files.set(name, files);
-    selection.collisions.push(
-      ...files
-        .map((from) => join(paths.ui, basename(from)))
-        .filter((to) => existsSync(to)),
-    );
-    selection.diagnostics.push(...checkStory(name, paths));
+    const files = siblingFiles(staysInPlace ? paths.ui : paths.draft, name);
+    if (staysInPlace) selection.inPlace.set(name, files);
+    else {
+      selection.files.set(name, files);
+      selection.collisions.push(
+        ...new Set(
+          files.flatMap((from) => {
+            const to = join(paths.ui, basename(from));
+            if (LOADED_STORY.test(to)) return findStories(to);
+            return existsSync(to) ? [to] : [];
+          }),
+        ),
+      );
+    }
+    selection.diagnostics.push(...checkStory(name, staysInPlace, paths));
 
     for (const { from, target } of draftImports(files, paths, imports)) {
       const dependency = componentOf(target, paths);
@@ -277,20 +336,50 @@ function selectDrafts(
   return selection;
 }
 
-function checkStory(name: string, paths: ResolvedProjectPaths): Diagnostic[] {
-  const story = join(paths.draft, `${name}${STORY_SUFFIX}`);
-  const file = displayPath(paths, story);
-  if (!existsSync(story)) {
+function checkStory(
+  name: string,
+  staysInPlace: boolean,
+  paths: ResolvedProjectPaths,
+): Diagnostic[] {
+  const base = join(staysInPlace ? paths.ui : paths.draft, name);
+  const [story, other] = findStories(`${base}.tsx`);
+  const file = displayPath(paths, story ?? `${base}.stories.tsx`);
+  if (story === undefined) {
     return [
       {
-        ...errorDiagnostic("promote.no-story", `${name} has no story file.`),
+        ...errorDiagnostic(
+          staysInPlace ? "promote.missing-story" : "promote.no-story",
+          `${name} has no story file.`,
+        ),
         file,
         fix: `Run "npx --no design-kit add ${name}".`,
       },
     ];
   }
+  if (other !== undefined) {
+    return [
+      {
+        ...errorDiagnostic(
+          "promote.duplicate-story",
+          `${name} has two story files, ${basename(story)} and ${basename(other)}. Both stories would have the same Storybook ID.`,
+        ),
+        file,
+        fix: "Keep only one of the two files.",
+      },
+    ];
+  }
   const content = readFileSync(story, "utf8");
   const diagnostics: Diagnostic[] = [];
+  if (isFallbackStory(content)) {
+    diagnostics.push({
+      ...errorDiagnostic(
+        "promote.fallback-story",
+        `The story of ${name} is still the fallback that "design-kit add" wrote, so nobody has reviewed the real states of the component.`,
+      ),
+      file,
+      fix: "Write stories that show the real states, and delete the @design-kit-fallback-story comment. If the component has only its default state, say so in a comment above that story.",
+    });
+  }
   const notProposed = (message: string) =>
     diagnostics.push({
       ...errorDiagnostic("promote.not-proposed", message),
@@ -299,7 +388,16 @@ function checkStory(name: string, paths: ResolvedProjectPaths): Diagnostic[] {
   try {
     const tags = readMetaTags(content, file);
     const found = STATUS_TAGS.filter((tag) => tags.has(tag));
-    if (found.length !== 1 || found[0] !== "proposed") {
+    if (staysInPlace && found.length === 1 && found[0] === "agreed") {
+      diagnostics.push({
+        ...errorDiagnostic(
+          "promote.already-approved",
+          `The story of ${name} already has the "agreed" tag, but storyCoverage.exclude still lists the component.`,
+        ),
+        file,
+        fix: `If a person approved ${name}, remove ${displayPath(paths, join(paths.ui, `${name}.tsx`))} from storyCoverage.exclude in design-kit.json. If not, set the tag to "proposed" and ask for a review.`,
+      });
+    } else if (found.length !== 1 || found[0] !== "proposed") {
       notProposed(
         `The story meta of ${name} must have "proposed" as its only status tag. It has ${found.length === 0 ? "none" : found.map((tag) => `"${tag}"`).join(", ")}.`,
       );
@@ -310,7 +408,7 @@ function checkStory(name: string, paths: ResolvedProjectPaths): Diagnostic[] {
       `The status of ${name} cannot be read from its story. ${error.message}`,
     );
   }
-  for (const { name: exported, readable } of openStories(content)) {
+  for (const { name: exported, readable } of openStories(content, story)) {
     diagnostics.push({
       ...errorDiagnostic(
         "promote.open-question",
@@ -350,12 +448,12 @@ function componentOf(file: string, paths: ResolvedProjectPaths): string | null {
   return existsSync(draftFile(paths, name)) ? name : null;
 }
 
-function siblingFiles(paths: ResolvedProjectPaths, name: string): string[] {
-  return readdirSync(paths.draft, { withFileTypes: true })
+function siblingFiles(folder: string, name: string): string[] {
+  return readdirSync(folder, { withFileTypes: true })
     .filter(
       (entry) => !entry.isDirectory() && entry.name.startsWith(`${name}.`),
     )
-    .map((entry) => join(paths.draft, entry.name))
+    .map((entry) => join(folder, entry.name))
     .sort();
 }
 
@@ -635,8 +733,8 @@ function planPromotion(
     return {
       from,
       to,
-      content: from.endsWith(STORY_SUFFIX)
-        ? setStoryStatus(content, "agreed")
+      content: LOADED_STORY.test(from)
+        ? setStoryStatus(content, "agreed", from)
         : content,
     };
   });
@@ -654,6 +752,20 @@ function planPromotion(
     if (next !== content) updates.set(file, next);
   }
 
+  for (const name of selection.inPlace.keys()) {
+    // The story may also import a draft that moves.
+    for (const story of findStories(join(paths.ui, `${name}.tsx`))) {
+      updates.set(
+        story,
+        setStoryStatus(
+          updates.get(story) ?? readFileSync(story, "utf8"),
+          "agreed",
+          story,
+        ),
+      );
+    }
+  }
+
   const index = join(paths.ui, "index.ts");
   if (existsSync(index)) {
     const content = readFileSync(index, "utf8");
@@ -662,7 +774,190 @@ function planPromotion(
     ]);
     if (next !== content) updates.set(index, next);
   }
+
+  const config = readFileSync(paths.configFile, "utf8");
+  const nextConfig = removeExcludes(
+    config,
+    [...selection.files.keys(), ...selection.inPlace.keys()].flatMap((name) =>
+      [paths.ui, paths.draft].map((folder) =>
+        displayPath(paths, join(folder, `${name}.tsx`)),
+      ),
+    ),
+  );
+  if (nextConfig !== config) {
+    assertValidConfig(nextConfig, displayPath(paths, paths.configFile));
+    updates.set(paths.configFile, nextConfig);
+  }
   return { moves, updates };
+}
+
+/**
+ * Removes components from `storyCoverage.exclude` in the text of
+ * design-kit.json, because the story coverage check fails for an entry that has
+ * a story. An empty list goes away together with its key.
+ */
+function removeExcludes(text: string, files: readonly string[]): string {
+  const isPromoted = ({ value }: JsonNode) =>
+    files.includes(posix.normalize(String(value).replaceAll("\\", "/")));
+  let result = text;
+  for (;;) {
+    const root = parseTree(result, [], { allowTrailingComma: true });
+    const list = root && findNodeAtLocation(root, ["storyCoverage", "exclude"]);
+    const items = list?.children ?? [];
+    const index = items.findIndex(isPromoted);
+    if (index === -1) return result;
+    if (items.every(isPromoted)) {
+      // `exclude` is the only key that the schema allows in `storyCoverage`.
+      const properties = root!.children!;
+      return removeChild(
+        result,
+        properties,
+        properties.findIndex(
+          ({ children }) => children?.[0]?.value === "storyCoverage",
+        ),
+      );
+    }
+    result = removeChild(result, items, index);
+  }
+}
+
+/** Throws when an edit of design-kit.json broke its syntax or its schema. */
+function assertValidConfig(text: string, file: string): void {
+  const problems: ParseError[] = [];
+  const value: unknown = parse(text, problems, { allowTrailingComma: true });
+  const validation = validateDesignKitConfig(value);
+  const errors =
+    problems.length > 0
+      ? problems.map(
+          ({ error, offset }) =>
+            `${printParseErrorCode(error)} at offset ${offset}`,
+        )
+      : validation.ok
+        ? []
+        : validation.errors;
+  if (errors.length === 0) return;
+  throw new CommandFailure(1, {
+    ...errorDiagnostic(
+      "promote.failed",
+      `Design-Kit could not remove the promoted components from storyCoverage.exclude, because the new ${file} would not be valid: ${errors.join(" ")}`,
+    ),
+    file,
+    fix: "Remove the components from storyCoverage.exclude by hand, then run promote again.",
+  });
+}
+
+/**
+ * Deletes one item of an array or one property of an object, with its comma and
+ * the comments after it on its line. It keeps every other comment, and the line
+ * break that ends a `//` comment. `modify` from jsonc-parser also deletes the
+ * comments before the item, and it breaks a one-line array when it removes the
+ * last item.
+ */
+function removeChild(
+  text: string,
+  children: readonly JsonNode[],
+  index: number,
+): string {
+  const { offset, length, parent } = children[index]!;
+  const previous = children[index - 1];
+  const gapStart = previous
+    ? previous.offset + previous.length
+    : parent!.offset + 1;
+  const gap = readGap(text, gapStart, offset);
+  const after = readGap(text, offset + length);
+
+  const edits: Edit[] = [];
+  const remove = (from: number, to: number) =>
+    edits.push({ offset: from, length: to - from, content: "" });
+
+  let start = offset;
+  if (!after.comma || after.comma.line > 0) {
+    // The comma before the item goes when no comma follows, or when the list
+    // starts its lines with commas.
+    const isAdjacent =
+      gap.comma !== undefined &&
+      text.slice(gap.comma.offset + 1, offset).trim() === "";
+    if (isAdjacent) start = gap.comma!.offset;
+    else if (!after.comma && gap.comma) {
+      remove(gap.comma.offset, gap.comma.offset + 1);
+    }
+    if (after.comma && !isAdjacent) {
+      const { offset: comma } = after.comma;
+      remove(
+        comma,
+        comma + 1 + /^[ \t]*/.exec(text.slice(comma + 1))![0].length,
+      );
+    }
+  }
+
+  const before = /(\r?\n)?[ \t]*$/.exec(text.slice(0, start))!;
+  const lineBreak = before[1] ?? "";
+  if (lineBreak && after.endsLine) {
+    // The item has its own line. The line break after it stays.
+    remove(before.index, after.end);
+  } else if (after.comma?.line === 0) {
+    remove(start, after.end);
+  } else {
+    const endsComment = gap.commentBreaks.has(before.index);
+    remove(before.index + (endsComment ? lineBreak.length : 0), after.end);
+  }
+  return applyEdits(text, edits);
+}
+
+interface Gap {
+  /** The first comma, and the number of line breaks before it. */
+  comma?: { offset: number; line: number };
+  /**
+   * End of what belongs to the item before the gap: spaces, comments, and its
+   * comma, all on the line of that item. A comment between the comma and
+   * another item on the same line belongs to the other item.
+   */
+  end: number;
+  /** True when a line break is at `end`. */
+  endsLine: boolean;
+  /** Offsets of the line breaks that end a `//` comment. */
+  commentBreaks: Set<number>;
+}
+
+/** Reads the text between two items, up to `limit` or the next value. */
+function readGap(text: string, start: number, limit = text.length): Gap {
+  const scanner = createScanner(text, false);
+  scanner.setPosition(start);
+  const gap: Gap = {
+    end: start,
+    endsLine: false,
+    commentBreaks: new Set(),
+  };
+  let line = 0;
+  let afterLineComment = false;
+  for (;;) {
+    scanner.scan();
+    const offset = scanner.getTokenOffset();
+    const end = offset + scanner.getTokenLength();
+    // getTokenValue() is empty for a comma or a bracket.
+    const token = text.slice(offset, end);
+    // The token at the end of the text is empty.
+    if (token === "" || offset >= limit) return gap;
+
+    const isLineComment = token.startsWith("//");
+    if (/^[\r\n]/.test(token)) {
+      if (line === 0) Object.assign(gap, { end: offset, endsLine: true });
+      if (afterLineComment) gap.commentBreaks.add(offset);
+      line += 1;
+    } else if (token === ",") {
+      gap.comma = { offset, line };
+      if (line === 0) gap.end = end;
+    } else if (isLineComment || token.startsWith("/*")) {
+      if (line === 0 && !gap.comma) gap.end = end;
+      line += token.split("\n").length - 1;
+    } else if (/^[ \t]/.test(token)) {
+      // Spaces before a bracket stay, and spaces after the comma go.
+      if (line === 0 && gap.comma && gap.end === offset) gap.end = end;
+    } else {
+      return gap;
+    }
+    afterLineComment = isLineComment;
+  }
 }
 
 type ImportRewriter = (content: string, from: string, to: string) => string;
@@ -896,16 +1191,16 @@ function sourceFiles(root: string): string[] {
 
 // Checks
 
-/** Runs ESLint and the story tests on the files at their new paths. */
+/** Runs ESLint and the story tests on the files in the `ui` folder. */
 async function runChecks(
-  moved: readonly string[],
+  promoted: readonly string[],
   paths: ResolvedProjectPaths,
   deps: PromoteDeps,
 ): Promise<void> {
   const run = deps.runCommand ?? runCommand;
   const log = deps.log ?? ((message: string) => console.error(message));
   const [command, ...prefix] = localRunner(detectPackageManager(paths.appDir));
-  const files = moved.map((file) => displayPath(paths, file));
+  const files = promoted.map((file) => displayPath(paths, file));
   for (const [label, args] of [
     ["ESLint", ["eslint", ...files.filter((file) => SCRIPT_FILE.test(file))]],
     [
@@ -915,7 +1210,7 @@ async function runChecks(
         "tools",
         "test",
         "run",
-        ...files.filter((file) => file.endsWith(STORY_SUFFIX)),
+        ...files.filter((file) => LOADED_STORY.test(file)),
       ],
     ],
   ] as const) {
@@ -928,7 +1223,7 @@ async function runChecks(
         1,
         errorDiagnostic(
           "promote.checks-failed",
-          `${label} failed on the promoted files, so every file is back in its old place.\n${describeOutput(output)}`,
+          `${label} failed on the promoted files, so every file is back to its old state.\n${describeOutput(output)}`,
         ),
       );
     }

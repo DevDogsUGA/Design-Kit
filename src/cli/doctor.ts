@@ -20,6 +20,8 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import {
+  COLOR_SCHEMES,
+  type ColorScheme,
   CONFIG_FILE_NAME,
   type DesignKitConfig,
   DesignKitConfigError,
@@ -374,7 +376,7 @@ function checkStories(
     diagnostics.push({
       id: "stories.baseline",
       severity: "warning",
-      message: `storyCoverage.exclude lists ${count} ${count === 1 ? "component" : "components"} without a story.`,
+      message: `storyCoverage.exclude lists ${count} ${count === 1 ? "component" : "components"} not yet agreed.`,
       file: CONFIG_FILE_NAME,
     });
   }
@@ -415,6 +417,44 @@ function importsCn(source: string): boolean {
     .preProcessFile(source, true, true)
     .importedFiles.some(({ fileName }) => fileName === "cn");
 }
+
+/**
+ * Utilities that take a spacing name. The cn:build script leaves out the ones
+ * that no source file uses, and then `cn` merges no classes of that utility.
+ */
+const SPACING_UTILITIES = [
+  ...["p", "px", "py", "pt", "pr", "pb", "pl", "ps", "pe", "pbs", "pbe"],
+  ...["m", "mx", "my", "mt", "mr", "mb", "ml", "ms", "me", "mbs", "mbe"],
+  ...["gap", "gap-x", "gap-y", "space-x", "space-y"],
+  ...["w", "h", "size", "min-w", "min-h", "max-w", "max-h"],
+  ...["inline", "block"],
+  ...["inset", "inset-x", "inset-y", "inset-s", "inset-e", "start", "end"],
+  ...["top", "right", "bottom", "left"],
+  ...["translate", "translate-x", "translate-y", "translate-z"],
+  ...["scroll-m", "scroll-mx", "scroll-my", "scroll-mt", "scroll-mr"],
+  ...["scroll-mb", "scroll-ml", "scroll-ms", "scroll-me"],
+  ...["scroll-p", "scroll-px", "scroll-py", "scroll-pt", "scroll-pr"],
+  ...["scroll-pb", "scroll-pl", "scroll-ps", "scroll-pe"],
+  ...["basis", "indent"],
+  ...["border-spacing", "border-spacing-x", "border-spacing-y"],
+];
+
+/** Classes that look like a spacing utility with a name, but set no spacing. */
+const OTHER_CLASSES = new Set([
+  "inset-ring",
+  "space-x-reverse",
+  "space-y-reverse",
+]);
+
+/** Two classes of one utility for each name. The second is `rival`. */
+interface ClassPairs {
+  utilities: readonly string[];
+  names: readonly string[];
+  rival: string;
+}
+
+const classPair = (utility: string, name: string, rival: string) =>
+  `${utility}-${name} ${utility}-${rival}`;
 
 async function checkCnTheme(
   appDir: string,
@@ -491,7 +531,15 @@ async function checkCnTheme(
 
   // Evaluate every distinct alias target across Vite and Vitest configs.
   const buildTables = `${detectPackageManager(appDir)} run cn:build`;
-  const classes = text.map((name) => `text-${name} text-white`);
+  const pairs: ClassPairs[] = [
+    { utilities: ["text"], names: text, rival: "white" },
+    {
+      utilities: SPACING_UTILITIES,
+      // "2" is a stock name, so its result shows whether the tables know the utility.
+      names: spacing.length > 0 ? ["2", ...spacing] : [],
+      rival: "4",
+    },
+  ];
   const seenModules = new Set<string>();
   for (const { alias } of aliases) {
     const module = alias.module!;
@@ -508,12 +556,7 @@ async function checkCnTheme(
       );
       continue;
     }
-    const evaluated = await evaluateCn(
-      appDir,
-      module,
-      imports.aliases,
-      classes,
-    );
+    const evaluated = await evaluateCn(appDir, module, imports.aliases, pairs);
     if ("error" in evaluated) {
       report(
         `The local cn module does not run. ${evaluated.error}`,
@@ -522,13 +565,40 @@ async function checkCnTheme(
       );
       continue;
     }
-    const dropped = text.filter((name, index) => {
-      const kept = new Set(evaluated.outputs[index]!.split(/\s+/));
-      return !kept.has(`text-${name}`) || !kept.has("text-white");
+    const merge = (input: string) =>
+      evaluated.outputs[input]!.trim().split(/\s+/);
+    const dropped = text.filter((name) => {
+      const kept = merge(classPair("text", name, "white"));
+      return !kept.includes(`text-${name}`) || !kept.includes("text-white");
     });
-    if (dropped.length > 0) {
+    const overrides = (utility: string, name: string) =>
+      merge(classPair(utility, name, "4")).join(" ") === `${utility}-4`;
+    const known =
+      spacing.length > 0
+        ? SPACING_UTILITIES.filter((utility) => overrides(utility, "2"))
+        : [];
+    const unmerged = spacing.flatMap((name) => {
+      const utility = known.find(
+        (entry) =>
+          !OTHER_CLASSES.has(`${entry}-${name}`) && !overrides(entry, name),
+      );
+      return utility ? [{ name, classes: classPair(utility, name, "4") }] : [];
+    });
+    if (dropped.length + unmerged.length > 0) {
+      const problems = [
+        ...(dropped.length > 0
+          ? [`cn("text-${dropped[0]} text-white") drops a class.`]
+          : []),
+        ...(unmerged.length > 0
+          ? [`cn("${unmerged[0]!.classes}") keeps both classes.`]
+          : []),
+      ];
+      const affected = [
+        ...dropped.map((name) => `--text-${name}`),
+        ...unmerged.map(({ name }) => `--spacing-${name}`),
+      ];
       report(
-        `cn("text-${dropped[0]} text-white") drops a class. Run the cn:build script. Affected names: ${dropped.map((name) => `--text-${name}`).join(", ")}.`,
+        `${problems.join(" ")} Run the cn:build script. Affected names: ${affected.join(", ")}.`,
         file,
         buildTables,
       );
@@ -576,16 +646,17 @@ function scanCnImports(
 const EVALUATE_TIMEOUT_MS = 60_000;
 
 /**
- * Calls `cn` from a local module once for each class list. The module runs in a
- * child process, because its code may print to stdout, which holds only the
- * JSON result under `--json`.
+ * Calls `cn` from a local module once for each pair of classes, and returns each
+ * result under its input. The module runs in a child process, because its code
+ * may print to stdout, which holds only the JSON result under `--json`. The
+ * child builds the pairs, because Windows limits the length of a command.
  */
 async function evaluateCn(
   appDir: string,
   module: string,
   aliases: Record<string, string>,
-  classes: readonly string[],
-): Promise<{ outputs: string[] } | { error: string }> {
+  pairs: readonly ClassPairs[],
+): Promise<{ outputs: Record<string, string> } | { error: string }> {
   let vite: string;
   try {
     vite = createRequire(join(appDir, "package.json")).resolve("vite");
@@ -599,7 +670,7 @@ async function evaluateCn(
     appDir,
     module,
     aliases: Object.entries(aliases),
-    classes,
+    pairs,
     marker,
   };
   const output = await runCommand(
@@ -621,7 +692,7 @@ async function evaluateCn(
     };
   }
   return JSON.parse(answer.slice(marker.length)) as
-    { outputs: string[] } | { error: string };
+    { outputs: Record<string, string> } | { error: string };
 }
 
 // configFile is false because Vite would otherwise run the plugins of the app,
@@ -647,7 +718,17 @@ try {
     throw new Error("It does not export a function named cn.");
   }
   cn("text-white");
-  answer = { outputs: request.classes.map((classes) => String(cn(classes))) };
+  const outputs = {};
+  for (const { utilities, names, rival } of request.pairs) {
+    for (const name of names) {
+      for (const utility of utilities) {
+        // The same text as classPair().
+        const input = utility + "-" + name + " " + utility + "-" + rival;
+        outputs[input] = String(cn(input));
+      }
+    }
+  }
+  answer = { outputs };
 } catch (error) {
   answer = { error: String(error?.message ?? error) };
 }
@@ -1036,23 +1117,20 @@ export interface RenderedTemplate {
 /**
  * Renders the generated files that `update` keeps in sync. Foundations.mdx and
  * contrast.ts are not in the list, because the project owns them after `init`.
+ * A config from 0.1.0 has no `colorSchemes`, and then the theme CSS decides.
  */
 export function renderManagedTemplates(
   appDir: string,
-  config: Pick<DesignKitConfig, "paths">,
+  config: Pick<DesignKitConfig, "paths" | "colorSchemes">,
 ): RenderedTemplate[] {
   const { paths } = config;
-  let hasDarkMode = false;
-  try {
-    ({ hasDarkMode } = readThemeInfo(appDir, paths.theme));
-  } catch {
-    // doctor reports a theme file that cannot be parsed.
-  }
+  const colorSchemes =
+    config.colorSchemes ?? detectColorSchemes(appDir, paths.theme);
   return [
-    { path: ".storybook/main.ts", content: renderMain(paths, hasDarkMode) },
+    { path: ".storybook/main.ts", content: renderMain(paths, colorSchemes) },
     {
       path: ".storybook/preview.ts",
-      content: renderPreview(paths, hasDarkMode),
+      content: renderPreview(paths, colorSchemes),
     },
     {
       path: ".storybook/manager.ts",
@@ -1074,13 +1152,41 @@ export function renderManagedTemplates(
   ];
 }
 
-function renderMain(paths: DesignKitPaths, hasDarkMode: boolean): string {
+export function detectColorSchemes(
+  appDir: string,
+  theme: string,
+): ColorScheme[] {
+  try {
+    if (readThemeInfo(appDir, theme).hasDarkMode) return [...COLOR_SCHEMES];
+  } catch {
+    // `init` and `doctor` report a theme file that cannot be parsed.
+  }
+  return ["light"];
+}
+
+/** Only an app with both schemes needs `@storybook/addon-themes`. */
+export function hasThemeSwitcher(
+  colorSchemes: readonly ColorScheme[],
+): boolean {
+  return colorSchemes.includes("light") && colorSchemes.includes("dark");
+}
+
+function isDarkOnly(colorSchemes: readonly ColorScheme[]): boolean {
+  return colorSchemes.length === 1 && colorSchemes[0] === "dark";
+}
+
+function renderMain(
+  paths: DesignKitPaths,
+  colorSchemes: readonly ColorScheme[],
+): string {
   const template = readTemplate("storybook/main.ts");
+  // The files for light alone and for both schemes are the same as in 0.1.0.
+  const option = isDarkOnly(colorSchemes)
+    ? 'colorSchemes: ["dark"]'
+    : `hasDarkMode: ${hasThemeSwitcher(colorSchemes)}`;
   const folders = foldersOutsideSrc(paths);
   if (folders.length === 0) {
-    return hasDarkMode
-      ? template
-      : replaceOnce(template, "hasDarkMode: true", "hasDarkMode: false");
+    return replaceOnce(template, "hasDarkMode: true", option);
   }
   const stories = ["src", ...folders].flatMap((folder) => [
     `../${folder}/**/*.mdx`,
@@ -1089,7 +1195,7 @@ function renderMain(paths: DesignKitPaths, hasDarkMode: boolean): string {
   return replaceOnce(
     template,
     "{ hasDarkMode: true }",
-    `{\n  hasDarkMode: ${hasDarkMode},\n  stories: [\n${stories.map((glob) => `    ${JSON.stringify(glob)},\n`).join("")}  ],\n}`,
+    `{\n  ${option},\n  stories: [\n${stories.map((glob) => `    ${JSON.stringify(glob)},\n`).join("")}  ],\n}`,
   );
 }
 
@@ -1108,9 +1214,12 @@ export function foldersOutsideSrc(paths: DesignKitPaths): string[] {
   );
 }
 
-function renderPreview(paths: DesignKitPaths, hasDarkMode: boolean): string {
+function renderPreview(
+  paths: DesignKitPaths,
+  colorSchemes: readonly ColorScheme[],
+): string {
   const theme = relativeImport(".storybook", paths.theme);
-  if (hasDarkMode) {
+  if (hasThemeSwitcher(colorSchemes)) {
     return replaceOnce(
       readTemplate("storybook/preview.ts"),
       STORYBOOK_THEME_IMPORT,
@@ -1118,12 +1227,12 @@ function renderPreview(paths: DesignKitPaths, hasDarkMode: boolean): string {
     );
   }
   // This file must not import @storybook/addon-themes, because init does not
-  // install it for a single theme.
+  // install it for a single scheme.
   return `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
 
 import ${JSON.stringify(theme)};
 
-export default createStorybookPreview();
+export default createStorybookPreview(${isDarkOnly(colorSchemes) ? '{ colorSchemes: ["dark"] }' : ""});
 `;
 }
 
@@ -1177,7 +1286,12 @@ export interface ThemeInfo {
   customNames: { text: string[]; spacing: string[] };
 }
 
-const STOCK_SIZE = /^(xs|sm|base|lg|xl|[2-9]xl)$/;
+const STOCK_TEXT = /^(xs|sm|base|lg|xl|[2-9]xl)$/;
+/**
+ * Tailwind computes `p-18` from `--spacing`, so the default `cn` tables accept
+ * every number and "px". The scale has no names such as "lg".
+ */
+const STOCK_SPACING = /^(px|\d+(\.\d+)?)$/;
 
 /** Returns an empty theme for a missing file. Throws when the CSS is invalid. */
 export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
@@ -1186,18 +1300,18 @@ export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
     return { hasDarkMode: false, customNames: { text: [], spacing: [] } };
   }
   const { scopes, scales } = parseTheme(css);
-  const customNames = (scale: "text" | "spacing") =>
+  const customNames = (scale: "text" | "spacing", stock: RegExp) =>
     scales
-      .filter(
-        (token) =>
-          token.scale === scale &&
-          token.name !== "" &&
-          !STOCK_SIZE.test(token.name),
-      )
-      .map(({ name }) => name);
+      .filter((token) => token.scale === scale && token.name !== "")
+      // CSS writes the dot of `--spacing-1\.5` with a backslash.
+      .map(({ name }) => name.replaceAll("\\", ""))
+      .filter((name) => !stock.test(name));
   return {
     hasDarkMode: "dark" in scopes,
-    customNames: { text: customNames("text"), spacing: customNames("spacing") },
+    customNames: {
+      text: customNames("text", STOCK_TEXT),
+      spacing: customNames("spacing", STOCK_SPACING),
+    },
   };
 }
 

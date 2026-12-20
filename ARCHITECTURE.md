@@ -1,6 +1,6 @@
 # Architecture
 
-Design-Kit is one npm package with a CLI and three importable entries. `tsdown` builds ESM entry files and shared chunks in `dist/`.
+Design-Kit is one npm package with a CLI and three main importable entries (`/eslint`, `/vitest`, `/storybook`), plus browser-safe Next.js Storybook stubs (`/storybook/next-link`, `/storybook/next-navigation`). `tsdown` builds ESM entry files and shared chunks in `dist/`.
 
 | Path             | Contents                                                                                                                                               |
 | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -18,7 +18,7 @@ Design-Kit is one npm package with a CLI and three importable entries. `tsdown` 
 ## Rules
 
 1. **Storybook loads `/storybook` in Node, in the manager page, and in the preview page.** `src/storybook` and `src/theme` must not import a `node:` module, or import anything but types from `src/core/config.ts` and `src/core/paths.ts`. ESLint checks this, and the browser build fails on a `node:` import. `src/core/version.ts` is safe to import and reads `kitVersion` for the update notice.
-2. **`src/theme` takes CSS text.** `/vitest` reads the files. Both `/vitest` and `/storybook` call `measureContrast`, so they report the same ratios. `src/core/stories.ts` and `src/cli/` share `src/vitest/story-meta.ts` to inspect story status tags.
+2. **`src/theme` takes CSS text.** `/vitest` reads the files. Both `/vitest` and `/storybook` share `src/theme/contrast.ts` (`measureContrast` and `measurePair`), so they report the same ratios and resolved colors. `src/core/stories.ts` and `src/cli/` share `src/vitest/story-meta.ts` to inspect story status tags.
 3. **`src/core/upstream.ts` is the only source file that names upstream versions used at run time.**
 4. **`schema.json` and `validateDesignKitConfig` state the same rules.** `tests/unit/config.test.ts` runs one set of cases through both.
 5. **Commands return a `CommandResult`.** They do not print it or exit. With `--json`, stdout holds only that object and logs go to stderr.
@@ -28,10 +28,10 @@ Design-Kit is one npm package with a CLI and three importable entries. `tsdown` 
 
 ## Fixtures
 
-| Fixture             | Package manager                             | Differences that matter                                        |
-| :------------------ | :------------------------------------------ | :------------------------------------------------------------- |
-| `vite-tanstack`     | Yarn 4.18.0, `node-modules`, 1 day age gate | Vitest 5, TypeScript 5.9, `text-section` and `spacing-section` |
-| `vinext-cloudflare` | pnpm                                        | Vitest 4.1, TypeScript 6.0, PostCSS, `src/ui` and `src/app`    |
+| Fixture             | Package manager                             | Differences that matter                                                        |
+| :------------------ | :------------------------------------------ | :----------------------------------------------------------------------------- |
+| `vite-tanstack`     | Yarn 4.18.0, `node-modules`, 1 day age gate | Vitest 5, TypeScript 5.9, `text-section` and `spacing-section`                 |
+| `vinext-cloudflare` | pnpm                                        | Vitest 4.1, TypeScript 6.0, PostCSS, `src/ui`, `src/app`, Storybook smoke test |
 
 Both pin exact versions that were at least one day old when they were added. Yarn refuses newer ones.
 

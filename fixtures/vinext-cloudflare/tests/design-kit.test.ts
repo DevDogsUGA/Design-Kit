@@ -13,7 +13,6 @@ it("loads the packed entries", () => {
   expect(schema.required).toContain("kitVersion");
 });
 
-// Running this entry needs the Storybook packages, which `init` installs.
 it("resolves the /storybook entry and its types", () => {
   const options: CreateStorybookMainOptions = { hasDarkMode: false };
   expect(options.hasDarkMode).toBe(false);

@@ -1,3 +1,4 @@
+// @design-kit-fallback-story Replace this fallback story with real component states, then delete this comment.
 import preview from "#.storybook/preview";
 
 import { __Component__ } from "./__file__";

@@ -3,7 +3,12 @@
  * page. This file only re-exports, so a bundler can drop the modules that an
  * import does not use.
  */
-export type { ContrastPair, DisallowedPair, ScaleName } from "../theme/types";
+export type {
+  ColorScheme,
+  ContrastPair,
+  DisallowedPair,
+  ScaleName,
+} from "../theme/types";
 
 export { registerTagBadges, tagBadgeConfig } from "./badges";
 export {
@@ -20,6 +25,7 @@ export {
   type StorybookPreview,
 } from "./config";
 export {
+  createNextStorybookAliases,
   createStorybookViteConfig,
   filterCloudflarePlugins,
   type FilterPluginsOptions,

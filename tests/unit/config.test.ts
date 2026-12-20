@@ -38,12 +38,19 @@ const valid: [name: string, config: unknown][] = [
       $schema: "./node_modules/@devdogsuga/design-kit/schema.json",
       ...createConfig(),
       framework: "vinext",
+      colorSchemes: ["light", "dark"],
       storyCoverage: { exclude: ["src/ui/legacy.tsx"] },
       templateHashes: { ".storybook/main.ts": HASH },
       upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
     },
   ],
   ["a prerelease kitVersion", { ...createConfig(), kitVersion: "0.1.0-dev.2" }],
+  ["a light color scheme", { ...createConfig(), colorSchemes: ["light"] }],
+  ["a dark color scheme", { ...createConfig(), colorSchemes: ["dark"] }],
+  [
+    "both color schemes in either order",
+    { ...createConfig(), colorSchemes: ["dark", "light"] },
+  ],
   ["an empty storyCoverage", { ...createConfig(), storyCoverage: {} }],
   [
     "a theme outside the app",
@@ -68,6 +75,36 @@ const invalid: [name: string, config: unknown, error: string][] = [
     "kitVersion",
   ],
   ["another framework", { ...createConfig(), framework: "next" }, "framework"],
+  [
+    "no color scheme",
+    { ...createConfig(), colorSchemes: [] },
+    "colorSchemes must be an array",
+  ],
+  [
+    "a repeated color scheme",
+    { ...createConfig(), colorSchemes: ["dark", "dark"] },
+    "colorSchemes must not list a scheme twice",
+  ],
+  [
+    "a third color scheme entry",
+    { ...createConfig(), colorSchemes: ["light", "dark", "light"] },
+    "colorSchemes must not list a scheme twice",
+  ],
+  [
+    "an unknown color scheme",
+    { ...createConfig(), colorSchemes: ["sepia"] },
+    "colorSchemes must be an array",
+  ],
+  [
+    "a color scheme that is not a string",
+    { ...createConfig(), colorSchemes: [null] },
+    "colorSchemes must be an array",
+  ],
+  [
+    "color schemes that are a string",
+    { ...createConfig(), colorSchemes: "dark" },
+    "colorSchemes must be an array",
+  ],
   ["paths that are a string", { ...createConfig(), paths: "src" }, "paths"],
   [
     "a missing path",

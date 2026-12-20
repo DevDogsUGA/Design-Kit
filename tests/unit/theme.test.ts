@@ -1,6 +1,10 @@
 import { converter } from "culori";
 import { describe, expect, it } from "vitest";
-import { formatRatio, measureContrast } from "../../src/theme/contrast";
+import {
+  formatRatio,
+  inspectContrast,
+  measureContrast,
+} from "../../src/theme/contrast";
 import { hasToken, parseTheme, resolveToken } from "../../src/theme/parse";
 import type { ContrastPair } from "../../src/theme/types";
 
@@ -466,6 +470,50 @@ describe("measureContrast", () => {
     expect(() => measureContrast({ css: "", pairs: [], disallowed })).toThrow(
       /Disallowed pair "glow" on "#000000": Token "glow"/,
     );
+  });
+
+  describe("disallowed pair scopes", () => {
+    const css = ":root { --card: #fff; } .dark { --glow: #333333; }";
+    const inspect = (scopes?: string[], foreground = "glow") =>
+      inspectContrast({
+        css,
+        pairs: [],
+        disallowed: [
+          { foreground, background: "#000000", reason: "Too dim", scopes },
+        ],
+      });
+
+    it("measures only the listed scopes", () => {
+      const scopesOf = (scopes?: string[]) => {
+        const { report, problems } = inspect(scopes, "card");
+        expect(problems).toEqual([]);
+        return report.disallowed.map(({ scope }) => scope);
+      };
+      expect(scopesOf()).toEqual(["base", "dark"]);
+      expect(scopesOf(["dark"])).toEqual(["dark"]);
+      expect(scopesOf(["base", "dark"])).toEqual(["base", "dark"]);
+    });
+
+    it("reports a scope that the theme does not have", () => {
+      expect(inspect(["drak"])).toEqual({
+        report: { rows: [], disallowed: [] },
+        problems: [
+          'Disallowed pair "glow" on "#000000": The theme has no scope "drak". Its scopes are: base, dark.',
+        ],
+      });
+    });
+
+    it("reports a missing token only in a listed scope", () => {
+      expect(inspect().problems).toEqual([]);
+      expect(inspect(["dark"]).problems).toEqual([]);
+      const { report, problems } = inspect(["base", "dark"]);
+      expect(report.disallowed.map(({ scope }) => scope)).toEqual(["dark"]);
+      expect(problems).toEqual([
+        expect.stringMatching(
+          /^Disallowed pair "glow" on "#000000": Token "glow" does not exist in scope "base"/,
+        ),
+      ]);
+    });
   });
 });
 

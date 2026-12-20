@@ -1,12 +1,20 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createElement } from "react";
+import { isAbsolute, join } from "node:path";
+import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type Plugin, type PluginOption } from "vite";
+import { themes } from "storybook/theming/create";
+import {
+  build,
+  createServer,
+  type Plugin,
+  type PluginOption,
+  type Rolldown,
+} from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ContrastMatrix,
+  createNextStorybookAliases,
   createStorybookMain,
   createStorybookPreview,
   createStorybookViteConfig,
@@ -15,6 +23,10 @@ import {
   ScaleSpecimens,
   tagBadgeConfig,
 } from "../../src/storybook/index";
+import pkg from "../../package.json";
+import Link, { type LinkProps } from "../../src/storybook/next-link";
+import * as navigation from "../../src/storybook/next-navigation";
+import { toViteAlias } from "../../src/storybook/vite";
 import { measureContrast } from "../../src/theme/contrast";
 import { parseTheme, resolveToken } from "../../src/theme/parse";
 import type { ContrastPair, ThemeScaleToken } from "../../src/theme/types";
@@ -221,6 +233,334 @@ describe("createStorybookViteConfig", () => {
   });
 });
 
+describe("createNextStorybookAliases", () => {
+  const aliases = createNextStorybookAliases();
+
+  it("replaces each module with a package entry that exists", () => {
+    expect(aliases).toEqual({
+      "next/link": "@devdogsuga/design-kit/storybook/next-link",
+      "next/navigation": "@devdogsuga/design-kit/storybook/next-navigation",
+    });
+    for (const target of Object.values(aliases)) {
+      expect(pkg.exports).toHaveProperty([
+        target.replace("@devdogsuga/design-kit", "."),
+      ]);
+    }
+  });
+
+  // `createStorybookTestProject` passes the same entries through `toViteAlias`.
+  it.each([
+    ["viteFinal", { alias: aliases }, undefined],
+    ["resolve.alias", {}, { alias: Object.entries(aliases).map(toViteAlias) }],
+  ])("resolves through %s", async (_name, options, resolve) => {
+    const config = await createStorybookViteConfig(options)({
+      configFile: false,
+      logLevel: "silent",
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, ws: false, watch: null },
+      resolve,
+      plugins: [
+        {
+          name: "echo",
+          enforce: "pre",
+          resolveId: (id) => `\0${id}`,
+        },
+      ],
+    });
+    const server = await createServer(config);
+    try {
+      const { pluginContainer } = server.environments.client;
+      const resolveId = async (id: string) =>
+        (await pluginContainer.resolveId(id))?.id;
+      for (const [find, target] of Object.entries(aliases)) {
+        expect(await resolveId(find)).toBe(`\0${target}`);
+      }
+      for (const id of ["next", "next/image", "next/link.js", "next/links"]) {
+        expect(await resolveId(id)).toBe(`\0${id}`);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("next/link stub", () => {
+  const render = (props: LinkProps) =>
+    renderToStaticMarkup(createElement(Link, props, "Home"));
+
+  it("passes anchor props through", () => {
+    expect(
+      render({ href: "/events?tab=1#top", className: "nav", target: "_blank" }),
+    ).toBe('<a href="/events?tab=1#top" class="nav" target="_blank">Home</a>');
+  });
+
+  it("passes the ref on", () => {
+    const ref = createRef<HTMLAnchorElement>();
+    expect(Link({ href: "/", ref }).props).toMatchObject({ ref });
+  });
+
+  it.each<[LinkProps["href"], string]>([
+    [{ pathname: "/events" }, "/events"],
+    [{ pathname: "/events", hash: "top" }, "/events#top"],
+    [
+      { pathname: "/events", query: "?tab=1", hash: "#top" },
+      "/events?tab=1#top",
+    ],
+    [
+      { pathname: "/events", query: { tag: ["a", "b c"], page: 2, on: true } },
+      "/events?tag=a&amp;tag=b+c&amp;page=2&amp;on=true",
+    ],
+    [{ query: { q: null } }, "?q="],
+    [{ pathname: null, query: {}, hash: null }, ""],
+    [{}, ""],
+    [{ pathname: "/a#b", query: { q: "x" } }, "/a%23b?q=x"],
+    [{ pathname: "/a?b#c?d" }, "/a%3Fb%23c%3Fd"],
+    [{ pathname: "/a", search: "?q=z" }, "/a?q=z"],
+    [{ pathname: "/a", search: "q=z", hash: "top" }, "/a?q=z#top"],
+    [{ pathname: "/a", search: "?q=a#b" }, "/a?q=a%23b"],
+    [{ pathname: "/a", search: "?q=z", query: { q: "x" } }, "/a?q=z"],
+    [
+      { protocol: "https:", host: "example.org", pathname: "/docs" },
+      "https://example.org/docs",
+    ],
+    [
+      { protocol: "https", hostname: "example.org", port: 8080, pathname: "a" },
+      "https://example.org:8080/a",
+    ],
+    [
+      { protocol: "http:", host: "example.org:81", hostname: "no", port: 1 },
+      "http://example.org:81",
+    ],
+    [{ protocol: "http:", hostname: "::1", port: "3000" }, "http://[::1]:3000"],
+    [
+      { protocol: "https:", auth: "me:p@ss", host: "example.org" },
+      "https://me:p%40ss@example.org",
+    ],
+    [{ host: "example.org", pathname: "/docs" }, "//example.org/docs"],
+    [{ protocol: "", host: "", search: "", pathname: "/docs" }, "/docs"],
+    [
+      { protocol: "app:", slashes: true, host: "example.org", pathname: "a" },
+      "app://example.org/a",
+    ],
+    [
+      { protocol: "mailto:", pathname: "a@example.org" },
+      "mailto:a@example.org",
+    ],
+    [
+      new URL("https://example.org/docs?q=z#top"),
+      "https://example.org/docs?q=z#top",
+    ],
+  ])("formats %j", (href, expected) => {
+    expect(render({ href })).toBe(`<a href="${expected}">Home</a>`);
+  });
+
+  it("leaves a string href as written", () => {
+    expect(render({ href: "/a#b?q=x" })).toBe('<a href="/a#b?q=x">Home</a>');
+  });
+
+  it.each<[LinkProps["as"], string]>([
+    ["/users/7", "/users/7"],
+    [{ pathname: "/users/7", query: { tab: "x" } }, "/users/7?tab=x"],
+    [undefined, "/users/[id]?q=x"],
+    ["", "/users/[id]?q=x"],
+  ])("renders as=%j in place of href", (as, expected) => {
+    const href = { pathname: "/users/[id]", query: { q: "x" } };
+    expect(render({ href, as })).toBe(`<a href="${expected}">Home</a>`);
+  });
+
+  it("drops the Next.js props without a React warning", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(
+        render({
+          href: "/",
+          prefetch: false,
+          replace: true,
+          scroll: false,
+          shallow: true,
+          passHref: true,
+          legacyBehavior: false,
+          locale: "en",
+          onNavigate: () => {},
+          as: "/home",
+          unstable_dynamicOnHover: true,
+          transitionTypes: ["slide"],
+        }),
+      ).toBe('<a href="/home">Home</a>');
+      expect(
+        render({
+          href: "/",
+          unstable_dynamicOnHover: false,
+          transitionTypes: "slide",
+        }),
+      ).toBe('<a href="/">Home</a>');
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
+describe("next/navigation stub", () => {
+  it("returns a value that a component can read from every hook", () => {
+    expect(navigation.usePathname()).toBe("/");
+    expect(navigation.useSearchParams()).toBeInstanceOf(URLSearchParams);
+    expect(navigation.useSearchParams().get("tab")).toBeNull();
+    expect(navigation.useParams()).toEqual({});
+    expect(navigation.useSelectedLayoutSegment()).toBeNull();
+    expect(navigation.useSelectedLayoutSegments()).toEqual([]);
+  });
+
+  it("returns a router whose methods do nothing", () => {
+    const router = navigation.useRouter();
+    expect(Object.keys(router)).toEqual([
+      "push",
+      "replace",
+      "refresh",
+      "back",
+      "forward",
+      "prefetch",
+    ]);
+    expect(router.push("/events")).toBeUndefined();
+    expect(router.refresh()).toBeUndefined();
+  });
+
+  // A new object on each render would run an effect that depends on it forever.
+  it("returns the same object on every call", () => {
+    expect(navigation.useRouter()).toBe(navigation.useRouter());
+    expect(navigation.useSearchParams()).toBe(navigation.useSearchParams());
+    expect(navigation.useParams()).toBe(navigation.useParams());
+    expect(navigation.useSelectedLayoutSegments()).toBe(
+      navigation.useSelectedLayoutSegments(),
+    );
+  });
+
+  // Every story shares these objects, so one story must not change them.
+  it("refuses to change the objects that stories share", () => {
+    const router = navigation.useRouter();
+    const { push } = router;
+    expect(() => {
+      router.push = () => {};
+    }).toThrow(TypeError);
+    expect(navigation.useRouter().push).toBe(push);
+
+    const params = navigation.useParams();
+    expect(() => {
+      params.id = "7";
+    }).toThrow(TypeError);
+    expect(navigation.useParams()).toEqual({});
+
+    const segments = navigation.useSelectedLayoutSegments();
+    expect(() => segments.push("events")).toThrow(TypeError);
+    expect(navigation.useSelectedLayoutSegments()).toEqual([]);
+
+    const searchParams = navigation.useSearchParams();
+    expect(() => {
+      searchParams.get = () => "7";
+    }).toThrow(TypeError);
+    expect(navigation.useSearchParams().get("id")).toBeNull();
+  });
+
+  it("copies search params and refuses to change them", () => {
+    const params = new navigation.ReadonlyURLSearchParams("tab=1&tab=2");
+    expect(params.getAll("tab")).toEqual(["1", "2"]);
+    expect(new URLSearchParams(params).toString()).toBe("tab=1&tab=2");
+    for (const method of ["append", "delete", "set", "sort"] as const) {
+      expect(() => params[method]()).toThrow("read-only");
+    }
+  });
+
+  it("throws an error that names the call", () => {
+    expect(() => navigation.redirect("/login")).toThrow('redirect("/login")');
+    expect(() => navigation.permanentRedirect("/new")).toThrow(
+      'permanentRedirect("/new")',
+    );
+    expect(() => navigation.notFound()).toThrow("notFound()");
+  });
+});
+
+describe("browser bundles", () => {
+  const source = (file: string) =>
+    join(import.meta.dirname, "../../src/storybook", file).replaceAll(
+      "\\",
+      "/",
+    );
+
+  /** Bundles `code` without its packages, as Storybook does for a page. */
+  async function bundle(code: string) {
+    const dir = mkdtempSync(join(tmpdir(), "design-kit-bundle-"));
+    try {
+      const entry = join(dir, "entry.js");
+      writeFileSync(entry, code);
+      const result = (await build({
+        root: dir,
+        configFile: false,
+        logLevel: "silent",
+        build: {
+          write: false,
+          // Drops the comments, which the checks below would match.
+          minify: true,
+          lib: { entry, formats: ["es"] },
+          rolldownOptions: {
+            external: (id) => !id.startsWith(".") && !isAbsolute(id),
+          },
+        },
+      })) as Rolldown.RolldownOutput[];
+      const chunks = result
+        .flatMap(({ output }) => output)
+        .filter((file) => file.type === "chunk");
+      return {
+        code: chunks.map((chunk) => chunk.code).join("\n"),
+        imports: chunks.flatMap((chunk) => chunk.imports),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("keeps only the badges in a tagBadgeConfig import", async () => {
+    const { code, imports } = await bundle(
+      `export { tagBadgeConfig } from "${source("index.ts")}";`,
+    );
+    expect(imports).toEqual([]);
+    expect(code).toContain("No decision yet");
+    expect(code).not.toMatch(
+      /react|postcss|next\/|URLSearchParams|process|theming/i,
+    );
+  });
+
+  it("loads the theme values without Emotion in a preview", async () => {
+    const { imports } = await bundle(
+      `export { createStorybookPreview } from "${source("index.ts")}";`,
+    );
+    expect(imports.filter((id) => id.startsWith("storybook/"))).toEqual([
+      "storybook/theming/create",
+    ]);
+  });
+
+  it("keeps React and the stubs out of the alias helper", async () => {
+    const { code, imports } = await bundle(
+      `export { createNextStorybookAliases } from "${source("index.ts")}";`,
+    );
+    expect(imports).toEqual([]);
+    expect(code).not.toMatch(/URLSearchParams|process/);
+  });
+
+  it.each([
+    ["next-link.tsx", ["react/jsx-runtime"]],
+    ["next-navigation.ts", []],
+  ])("loads %s without process or a node: module", async (file, expected) => {
+    const { code, imports } = await bundle(
+      `export * from "${source(file)}"; export * as all from "${source(file)}";`,
+    );
+    // Vitest sets NODE_ENV to "test", which selects React's dev runtime.
+    expect(
+      imports.map((id) => id.replace("jsx-dev-runtime", "jsx-runtime")),
+    ).toEqual(expected);
+    expect(code).not.toMatch(/\bprocess\b|node:/);
+  });
+});
+
 describe("createStorybookMain", () => {
   let dir: string;
   let stderr: ReturnType<typeof vi.spyOn>;
@@ -258,6 +598,33 @@ describe("createStorybookMain", () => {
     const { addons } = createStorybookMain({ hasDarkMode: false });
     expect(addons).not.toContain("@storybook/addon-themes");
     expect(addons).toHaveLength(4);
+  });
+
+  it.each([
+    [["dark"], false],
+    [["light"], false],
+    [["light", "dark"], true],
+    [["dark", "light"], true],
+  ] as const)(
+    "reads the themes addon from colorSchemes: %j",
+    (colorSchemes, expected) => {
+      // `colorSchemes` wins over the older option.
+      for (const hasDarkMode of [undefined, !expected]) {
+        const { addons } = createStorybookMain({ colorSchemes, hasDarkMode });
+        expect((addons as string[]).includes("@storybook/addon-themes")).toBe(
+          expected,
+        );
+      }
+    },
+  );
+
+  it("turns telemetry off only when asked", () => {
+    expect(createStorybookMain({ disableTelemetry: true }).core).toEqual({
+      disableTelemetry: true,
+    });
+    expect(createStorybookMain({ disableTelemetry: false })).not.toHaveProperty(
+      "core",
+    );
   });
 
   it("applies the options", async () => {
@@ -309,6 +676,46 @@ describe("createStorybookPreview", () => {
     expect(preview).not.toHaveProperty("decorators");
     expect(preview.composed.initialGlobals).not.toHaveProperty("theme");
   });
+
+  it("gives a dark-only app the dark docs theme", () => {
+    const preview = createStorybookPreview({
+      colorSchemes: ["dark"],
+      parameters: { docs: { toc: true }, layout: "centered" },
+    });
+    expect(preview.parameters).toEqual({
+      a11y: { test: "error" },
+      docs: { theme: themes.dark, toc: true },
+      layout: "centered",
+    });
+    // Storybook reads the composed parameters, which keep the docs renderer.
+    expect(preview.composed.parameters).toMatchObject({
+      docs: {
+        renderer: expect.any(Function),
+        theme: { base: "dark" },
+        toc: true,
+      },
+    });
+    expect(
+      createStorybookPreview({ colorSchemes: ["dark"] }).parameters,
+    ).toMatchObject({ docs: { theme: themes.dark } });
+  });
+
+  it("keeps a docs theme that the caller sets", () => {
+    const theme = { ...themes.dark, appBg: "#000" };
+    const preview = createStorybookPreview({
+      colorSchemes: ["dark"],
+      parameters: { docs: { theme } },
+    });
+    expect(preview.parameters).toMatchObject({ docs: { theme } });
+  });
+
+  it.each([undefined, ["light"], ["light", "dark"]] as const)(
+    "sets no docs theme for colorSchemes: %j",
+    (colorSchemes) => {
+      const { parameters } = createStorybookPreview({ colorSchemes });
+      expect(parameters).toEqual({ a11y: { test: "error" } });
+    },
+  );
 
   // Storybook uses only these annotations for a story from `preview.meta()`.
   it("gives factory stories the decorators, the a11y check, and the docs renderer", () => {
@@ -372,6 +779,21 @@ describe("ContrastMatrix", () => {
     expect(html).not.toContain("Do not use");
   });
 
+  it.each([
+    [undefined, "var(--font-sans, inherit)"],
+    ["Georgia, serif", "Georgia, serif"],
+  ])("renders samples with fontFamily: %s", (fontFamily, expected) => {
+    vi.mocked(measureContrast).mockReturnValue({
+      rows: [{ ...row, scope: "base", pair: text, ratio: 18.2, pass: true }],
+      disallowed: [],
+    });
+    const html = renderToStaticMarkup(
+      createElement(ContrastMatrix, { css: "", pairs: [text], fontFamily }),
+    );
+    expect(html).toContain(`;font-family:${expected}">Sample text<`);
+    expect(html.match(/font-family/g)).toHaveLength(1);
+  });
+
   it("lists disallowed pairs with their reason", () => {
     const pair = {
       foreground: "border",
@@ -424,10 +846,24 @@ describe("ScaleSpecimens", () => {
   it("renders every declared scale", () => {
     const html = render({ sampleText: "Hello" });
     expect(html.match(/<table/g)).toHaveLength(5);
-    expect(html).toContain('style="font-size:2rem;line-height:1.15">Hello<');
-    expect(html).toContain('style="font-weight:850">Hello<');
+    expect(html).toContain('style="font-size:2rem;line-height:1.15;');
+    expect(html).toContain('style="font-weight:850;');
+    expect(html.match(/>Hello</g)).toHaveLength(2);
     expect(html).toContain("width:0.25rem");
     expect(html).toContain("<code>text-section</code>");
+  });
+
+  it.each([
+    [undefined, "var(--font-sans, inherit)"],
+    ["Georgia, serif", "Georgia, serif"],
+  ])("renders text samples with fontFamily: %s", (fontFamily, expected) => {
+    const html = render({ sampleText: "Hello", fontFamily });
+    expect(html).toContain(
+      `style="font-size:2rem;line-height:1.15;font-family:${expected}">Hello<`,
+    );
+    expect(html).toContain(
+      `style="font-weight:850;font-family:${expected}">Hello<`,
+    );
   });
 
   it("shows the value as written and draws the resolved value", () => {

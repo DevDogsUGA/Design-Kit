@@ -1,5 +1,6 @@
 node_modules
 dist
+storybook-static
 next-env.d.ts
 .next
 .vinext

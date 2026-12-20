@@ -232,9 +232,13 @@ export function transformRegistryStory(
  * Sets the only status tag of the story meta. Other tags, comments, and
  * formatting stay. Throws `StoryMetaError` when the tags are not literal.
  */
-export function setStoryStatus(content: string, status: StatusTag): string {
+export function setStoryStatus(
+  content: string,
+  status: StatusTag,
+  fileName = "story.tsx",
+): string {
   const ts = loadTs();
-  const file = parseSource(ts, content, "story.tsx");
+  const file = parseSource(ts, content, fileName);
   const meta = findMetaObject(ts, file);
   if (!meta) throw new StoryMetaError("The file has no story meta.");
 
@@ -281,7 +285,7 @@ export function setStoryStatus(content: string, status: StatusTag): string {
   }
 
   const result = applyTextEdits(content, edits);
-  const tags = readMetaTags(result, "story.tsx");
+  const tags = readMetaTags(result, fileName);
   if (STATUS_TAGS.some((tag) => tags.has(tag) !== (tag === status))) {
     throw new StoryMetaError(
       `The story meta tags cannot be set to "${status}" automatically.`,
@@ -343,9 +347,12 @@ export interface OpenStory {
  * Lists exported stories that have the `open` tag, or whose tags cannot be
  * read. Tags that come from another story through `.extend()` count.
  */
-export function openStories(content: string): OpenStory[] {
+export function openStories(
+  content: string,
+  fileName = "story.tsx",
+): OpenStory[] {
   const ts = loadTs();
-  const file = parseSource(ts, content, "story.tsx");
+  const file = parseSource(ts, content, fileName);
   const variables = topLevelVariables(ts, file);
 
   /** Null when the tags are not literal. */
@@ -466,6 +473,7 @@ function resolveValue(
     if (
       ts.isParenthesizedExpression(value) ||
       ts.isAsExpression(value) ||
+      ts.isTypeAssertionExpression(value) ||
       ts.isSatisfiesExpression(value) ||
       ts.isNonNullExpression(value)
     ) {
@@ -509,50 +517,253 @@ function packageRoot(): string {
   return folder;
 }
 
-/** Fills in the fallback template for a component file. */
+/**
+ * Fills in the fallback template for a component file. Returns null when the
+ * file exports no component, because the import in the story would fail.
+ */
 export function renderFallbackStory(
   componentFilePath: string,
   fileContent: string,
-): string {
-  const name = basename(componentFilePath).replace(/\.[cm]?[jt]sx?$/, "");
+): string | null {
   const component = findComponentExport(componentFilePath, fileContent);
-  return readFileSync(
-    join(packageRoot(), "templates", "fallback.stories.tsx"),
-    "utf8",
+  if (!component) return null;
+  const name = withoutScriptExtension(basename(componentFilePath));
+  const template = readFallbackTemplate();
+  return (
+    component.isDefault
+      ? template.replace("{ __Component__ }", "__Component__")
+      : template
   )
-    .replaceAll("__Component__", () => component)
+    .replaceAll("__Component__", () => component.name)
     .replaceAll("__file__", () => name);
 }
 
+function readFallbackTemplate(): string {
+  return readFileSync(
+    join(packageRoot(), "templates", "fallback.stories.tsx"),
+    "utf8",
+  );
+}
+
+/** The first line of the fallback template, as a line or block comment. */
+const FALLBACK_COMMENT =
+  /^[ \t]*(?:\/\/|\/?\*).*(?:@design-kit-fallback-story\b|Replace this fallback story\b)/m;
+
 /**
- * Returns the export that matches the file name in PascalCase, then the first
- * export that starts with a capital letter, then the PascalCase file name.
- * Types do not count.
+ * Reports whether a story file is still the fallback that `add` wrote. The
+ * comment of the template decides. Design-Kit 0.1.0 wrote no comment, so a file
+ * that equals the rest of the template also counts. Formatting and the tags may
+ * differ, but any other edit, such as a title, an argument, or a comment, makes
+ * it a real story.
+ */
+export function isFallbackStory(content: string): boolean {
+  if (FALLBACK_COMMENT.test(content)) return true;
+  const pattern = withoutFormatting(
+    readFallbackTemplate().replace(/^\/\/.*$/gm, ""),
+  )
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/tags:\\\[.*?\\\]/, () => "tags:\\[[^\\]]*\\]")
+    // A default import has no braces.
+    .replace(
+      "\\{__Component__\\}",
+      () => "(?:\\{(?=[\\w$]+\\}))?(?<component>[\\w$]+)\\}?",
+    )
+    .replaceAll("__Component__", () => "\\k<component>")
+    .replaceAll("__file__", () => '[^"]+');
+  return new RegExp(`^${pattern}$`).test(withoutFormatting(content));
+}
+
+/**
+ * Removes what a formatter may change: spaces, quotes, and end punctuation. The
+ * text inside a string stays as it is.
+ */
+function withoutFormatting(content: string): string {
+  return content.replace(
+    /(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1|[\s;]+|,(?=\s*[}\])])/g,
+    (_, quote?: string, text?: string) => (quote ? `"${text}"` : ""),
+  );
+}
+
+export interface ComponentExport {
+  /** Export name, or the local name for a default import. */
+  name: string;
+  isDefault: boolean;
+}
+
+/**
+ * Names that a story can import as a component. `MAX_ITEMS` is a constant, and
+ * `Default` is the name of the story in the fallback template.
+ */
+const COMPONENT_NAME = /^(?!Default$|[A-Z\d]+_)[A-Z][\w$]*$/;
+
+/**
+ * Finds the component that a file exports. A named export wins over the default
+ * export, and the name that matches the file name in PascalCase wins over other
+ * names. Types and plain values, such as arrays, do not count. Returns null when
+ * the file exports no component.
  */
 export function findComponentExport(
   componentFilePath: string,
   fileContent: string,
-): string {
+): ComponentExport | null {
   const ts = loadTs();
-  const pascalName = basename(componentFilePath)
-    .replace(/\.[cm]?[jt]sx?$/, "")
+  const file = parseSource(ts, fileContent, componentFilePath);
+  const pascalName = withoutScriptExtension(basename(componentFilePath))
     .split(/[^A-Za-z0-9]+/)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join("");
-  const names = exportedNames(
-    ts,
-    parseSource(ts, fileContent, componentFilePath),
-  ).map(({ name }) => name);
-  return names.includes(pascalName)
-    ? pascalName
-    : (names.find((name) => /^[A-Z]/.test(name)) ?? pascalName);
+  const names = namedComponents(ts, file, componentFilePath);
+  const name = names.includes(pascalName) ? pascalName : names[0];
+  if (name !== undefined) return { name, isDefault: false };
+
+  const local = defaultComponent(ts, file);
+  if (local === null) return null;
+  return {
+    name:
+      [local, pascalName].find((entry) => COMPONENT_NAME.test(entry)) ??
+      `Component${pascalName}`,
+    isDefault: true,
+  };
 }
 
-/** Lists exported values in source order. `local` is the name in the file. */
-function exportedNames(
+/**
+ * Lists the named exports that can be components, in source order. It follows
+ * `export * from` only to a relative path whose file exists.
+ */
+function namedComponents(
   ts: Ts,
   file: SourceFile,
-): { name: string; local: string }[] {
+  path: string,
+  seen = new Set<string>(),
+): string[] {
+  seen.add(resolve(path));
+  const own = exportedNames(ts, file)
+    .filter(
+      ({ name, local }) =>
+        COMPONENT_NAME.test(name) && canNameComponent(ts, file, local),
+    )
+    .map(({ name }) => name);
+  const nested = starExports(ts, file).flatMap((specifier) => {
+    const target = specifier.startsWith(".")
+      ? findImportedFile(resolve(dirname(path), specifier))
+      : null;
+    if (!target || seen.has(target)) return [];
+    const source = parseSource(ts, readFileSync(target, "utf8"), target);
+    return namedComponents(ts, source, target, seen);
+  });
+  return [...own, ...nested];
+}
+
+/**
+ * Local name of the default export, or an empty string when it has no name.
+ * Null when there is no default export that can be a component.
+ */
+function defaultComponent(ts: Ts, file: SourceFile): string | null {
+  for (const statement of file.statements) {
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      const { expression } = statement;
+      if (!canBeComponent(ts, file, expression)) return null;
+      return ts.isIdentifier(expression) ? expression.text : "";
+    }
+    if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement)) &&
+      ts
+        .getModifiers(statement)
+        ?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)
+    ) {
+      return statement.name?.text ?? "";
+    }
+  }
+  const local = exportedNames(ts, file).find(
+    ({ name }) => name === "default",
+  )?.local;
+  return local !== undefined && canNameComponent(ts, file, local)
+    ? local
+    : null;
+}
+
+/** False when a top-level name holds a type, an enum, or a plain value. */
+function canNameComponent(ts: Ts, file: SourceFile, name: string): boolean {
+  const initializer = topLevelVariables(ts, file).get(name);
+  return initializer
+    ? canBeComponent(ts, file, initializer)
+    : !isTypeOrEnum(ts, file, name);
+}
+
+/** False for a value that React cannot render, such as an array or a context. */
+function canBeComponent(
+  ts: Ts,
+  file: SourceFile,
+  expression: Expression,
+): boolean {
+  const value = resolveValue(ts, file, expression);
+  if (ts.isIdentifier(value)) return !isTypeOrEnum(ts, file, value.text);
+  if (ts.isCallExpression(value)) {
+    return !/\bcreateContext$/.test(value.expression.getText(file));
+  }
+  return !(
+    ts.isLiteralExpression(value) ||
+    ts.isTemplateExpression(value) ||
+    ts.isArrayLiteralExpression(value) ||
+    ts.isObjectLiteralExpression(value) ||
+    ts.isPrefixUnaryExpression(value) ||
+    ts.isNewExpression(value) ||
+    ts.isJsxElement(value) ||
+    ts.isJsxSelfClosingElement(value) ||
+    ts.isJsxFragment(value) ||
+    value.kind === ts.SyntaxKind.TrueKeyword ||
+    value.kind === ts.SyntaxKind.FalseKeyword ||
+    value.kind === ts.SyntaxKind.NullKeyword
+  );
+}
+
+function isTypeOrEnum(ts: Ts, file: SourceFile, name: string): boolean {
+  return (
+    typeNames(ts, file).has(name) ||
+    file.statements.some(
+      (statement) =>
+        ts.isEnumDeclaration(statement) && statement.name.text === name,
+    )
+  );
+}
+
+/**
+ * Lists the names of the values that a module exports, and the specifiers of
+ * the modules that it exports with `export * from`.
+ */
+export function moduleExports(
+  content: string,
+  fileName: string,
+): { names: string[]; stars: string[] } {
+  const ts = loadTs();
+  const file = parseSource(ts, content, fileName);
+  const names = exportedNames(ts, file).map(({ name }) => name);
+  for (const statement of file.statements) {
+    if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) continue;
+    const { exportClause } = statement;
+    if (exportClause && ts.isNamespaceExport(exportClause)) {
+      names.push(exportClause.name.text);
+    }
+  }
+  return { names, stars: starExports(ts, file) };
+}
+
+/** Specifiers of the modules that a file exports with `export * from`. */
+function starExports(ts: Ts, file: SourceFile): string[] {
+  return file.statements.flatMap((statement) =>
+    ts.isExportDeclaration(statement) &&
+    !statement.isTypeOnly &&
+    !statement.exportClause &&
+    statement.moduleSpecifier &&
+    ts.isStringLiteralLike(statement.moduleSpecifier)
+      ? [statement.moduleSpecifier.text]
+      : [],
+  );
+}
+
+/** Top-level names that hold only a type. */
+function typeNames(ts: Ts, file: SourceFile): Set<string> {
   const types = new Set<string>();
   for (const statement of file.statements) {
     if (
@@ -560,6 +771,8 @@ function exportedNames(
       ts.isTypeAliasDeclaration(statement)
     ) {
       types.add(statement.name.text);
+    } else if (ts.isImportDeclaration(statement)) {
+      for (const name of typeImports(ts, statement)) types.add(name);
     }
   }
   for (const statement of file.statements) {
@@ -571,8 +784,21 @@ function exportedNames(
       if (statement.name) types.delete(statement.name.text);
     }
   }
-  for (const name of topLevelVariables(ts, file).keys()) types.delete(name);
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const { name } of statement.declarationList.declarations) {
+      for (const bound of boundNames(ts, name)) types.delete(bound);
+    }
+  }
+  return types;
+}
 
+/** Lists exported values in source order. `local` is the name in the file. */
+function exportedNames(
+  ts: Ts,
+  file: SourceFile,
+): { name: string; local: string }[] {
+  const types = typeNames(ts, file);
   return file.statements.flatMap((statement) => {
     if (ts.isExportDeclaration(statement)) {
       const clause = statement.exportClause;
@@ -600,7 +826,7 @@ function exportedNames(
       ?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword);
     if (ts.isVariableStatement(statement)) {
       return statement.declarationList.declarations.flatMap(({ name }) =>
-        ts.isIdentifier(name) ? [{ name: name.text, local: name.text }] : [],
+        boundNames(ts, name).map((bound) => ({ name: bound, local: bound })),
       );
     }
     if (
@@ -613,6 +839,34 @@ function exportedNames(
     }
     return [];
   });
+}
+
+/** Names that a declaration binds, such as `a` and `c` in `{ a, b: [c] }`. */
+function boundNames(ts: Ts, name: TsMorph.ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((element) =>
+    ts.isOmittedExpression(element) ? [] : boundNames(ts, element.name),
+  );
+}
+
+/** Local names that an import declaration brings in as types only. */
+function typeImports(
+  ts: Ts,
+  { importClause }: TsMorph.ts.ImportDeclaration,
+): string[] {
+  if (!importClause) return [];
+  const { isTypeOnly, name, namedBindings } = importClause;
+  const names = isTypeOnly && name ? [name.text] : [];
+  if (!namedBindings) return names;
+  if (ts.isNamespaceImport(namedBindings)) {
+    return isTypeOnly ? [...names, namedBindings.name.text] : names;
+  }
+  return [
+    ...names,
+    ...namedBindings.elements
+      .filter((element) => isTypeOnly || element.isTypeOnly)
+      .map((element) => element.name.text),
+  ];
 }
 
 // Source files
