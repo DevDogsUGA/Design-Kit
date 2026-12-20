@@ -1,6 +1,6 @@
 {
   "name": "@devdogsuga/design-kit",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Draft, review, and promote shadcn/ui components with Storybook.",
   "license": "BSD-3-Clause",
   "type": "module",

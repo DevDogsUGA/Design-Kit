@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { basename, dirname, join, posix, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import {
   applyEdits,
@@ -13,7 +12,6 @@ import {
   parseTree,
   printParseErrorCode,
 } from "jsonc-parser";
-import type * as TsMorph from "ts-morph";
 import type {
   CommandResult,
   Diagnostic,
@@ -41,6 +39,11 @@ import {
   type TextEdit,
   withoutScriptExtension,
 } from "../core/stories";
+import {
+  findVitestConfig,
+  registersStoryProject,
+  registersVitestAddon,
+} from "../core/story-tests";
 import {
   type CommandOutput,
   FileTransaction,
@@ -457,34 +460,18 @@ function draftFile(paths: ResolvedProjectPaths, name: string): string {
   return join(paths.draft, `${name}.tsx`);
 }
 
-let tsMorphCache: typeof TsMorph | undefined;
-
-function loadTsMorph(): typeof TsMorph {
-  return (tsMorphCache ??= createRequire(import.meta.url)(
-    "ts-morph",
-  ) as typeof TsMorph);
-}
-
 /**
  * `storybook tools test run` needs the addon in .storybook/main.* and its
  * project in a Vitest config. Returns an error for the part that is missing.
  */
 function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
-  const hasConfig = (
-    folder: string,
-    pattern: RegExp,
-    kind: "storybook" | "vitest",
-  ) =>
-    existsSync(folder) &&
-    readdirSync(folder).some(
-      (name) =>
-        pattern.test(name) && registersStoryTests(join(folder, name), kind),
-    );
+  const storybook = join(paths.appDir, ".storybook");
   if (
-    !hasConfig(
-      join(paths.appDir, ".storybook"),
-      /^main\.[cm]?[jt]sx?$/,
-      "storybook",
+    !existsSync(storybook) ||
+    !readdirSync(storybook).some(
+      (name) =>
+        /^main\.[cm]?[jt]sx?$/.test(name) &&
+        registersVitestAddon(join(storybook, name)),
     )
   ) {
     return {
@@ -496,11 +483,8 @@ function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
     };
   }
   // The addon also looks for a Vitest config in the folders above the app.
-  if (
-    !foldersUpToGitRoot(paths.appDir).some((folder) =>
-      hasConfig(folder, /^(vitest|vite)\.config\.[cm]?[jt]s$/, "vitest"),
-    )
-  ) {
+  const vitest = findVitestConfig(foldersUpToGitRoot(paths.appDir));
+  if (vitest === null || !registersStoryProject(vitest)) {
     return {
       ...errorDiagnostic(
         "promote.tests-unavailable",
@@ -508,309 +492,6 @@ function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
       ),
       fix: 'Run "npx --no design-kit init", or add createStorybookTestProject({ rootDir: import.meta.dirname }) from "@devdogsuga/design-kit/vitest" to test.projects in vitest.config.ts.',
     };
-  }
-  return null;
-}
-
-/**
- * Looks for the addon in the exported Storybook or Vitest config, and in the
- * local files that this config imports. A package.json entry or an unused string
- * constant does not register it.
- */
-function registersStoryTests(
-  configFile: string,
-  kind: "storybook" | "vitest",
-): boolean {
-  const { ts } = loadTsMorph();
-  const seenFiles = new Set<string>();
-  const checkFile = (filePath: string, isImported = false): boolean => {
-    if (seenFiles.has(filePath)) return false;
-    seenFiles.add(filePath);
-    const code = readFileSync(filePath, "utf8");
-    const source = ts.createSourceFile(
-      filePath,
-      code,
-      ts.ScriptTarget.Latest,
-      true,
-    );
-    const bindings = new Map<string, TsNode>();
-    for (const statement of source.statements) {
-      if (ts.isVariableStatement(statement)) {
-        for (const declaration of statement.declarationList.declarations) {
-          if (ts.isIdentifier(declaration.name) && declaration.initializer) {
-            bindings.set(declaration.name.text, declaration.initializer);
-          }
-        }
-      } else if (ts.isFunctionDeclaration(statement) && statement.name) {
-        bindings.set(statement.name.text, statement);
-      }
-    }
-    const localImports = new Map<string, string>();
-    const importedVitestPlugins = new Set<string>();
-    const importedDesignKitFactories = new Set<string>();
-    for (const statement of source.statements) {
-      if (
-        !ts.isImportDeclaration(statement) ||
-        !ts.isStringLiteral(statement.moduleSpecifier)
-      ) {
-        continue;
-      }
-      const mod = statement.moduleSpecifier.text;
-      const clause = statement.importClause;
-      if (!clause) continue;
-      if (mod.startsWith(".")) {
-        const target = findImportedFile(resolve(dirname(filePath), mod));
-        const names =
-          clause.namedBindings && ts.isNamedImports(clause.namedBindings)
-            ? clause.namedBindings.elements.map(({ name }) => name)
-            : clause.namedBindings
-              ? [clause.namedBindings.name]
-              : [];
-        for (const name of [clause.name, ...names]) {
-          if (target && name) localImports.set(name.text, target);
-        }
-      }
-      if (mod === "@storybook/addon-vitest/vitest-plugin") {
-        if (clause.name) importedVitestPlugins.add(clause.name.text);
-        if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-          for (const spec of clause.namedBindings.elements) {
-            importedVitestPlugins.add(spec.name.text);
-          }
-        }
-      }
-      if (
-        mod === "@devdogsuga/design-kit/storybook" ||
-        mod === "@devdogsuga/design-kit/vitest"
-      ) {
-        if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-          for (const spec of clause.namedBindings.elements) {
-            const orig = spec.propertyName?.text ?? spec.name.text;
-            if (
-              (kind === "storybook" && orig === "createStorybookMain") ||
-              (kind === "vitest" && orig === "createStorybookTestProject")
-            ) {
-              importedDesignKitFactories.add(spec.name.text);
-            }
-          }
-        }
-      }
-    }
-
-    // The config may use any export of a file that it imports.
-    const exported = isImported ? source : findDefaultExport(ts, source);
-    if (!exported) return false;
-
-    const unwrap = (node: TsNode, seen = new Set<TsNode>()): TsNode => {
-      let current = node;
-      while (true) {
-        if (seen.has(current)) return current;
-        seen.add(current);
-        if (
-          ts.isParenthesizedExpression(current) ||
-          ts.isAsExpression(current) ||
-          ts.isSatisfiesExpression(current)
-        ) {
-          current = current.expression;
-          continue;
-        }
-        if (ts.isIdentifier(current) && bindings.has(current.text)) {
-          current = bindings.get(current.text)!;
-          continue;
-        }
-        return current;
-      }
-    };
-
-    const readProp = (
-      obj: TsNode,
-      key: string,
-      seen = new Set<TsNode>(),
-    ): TsNode | undefined => {
-      const target = unwrap(obj, new Set(seen));
-      if (!ts.isObjectLiteralExpression(target) || seen.has(target)) {
-        return undefined;
-      }
-      seen.add(target);
-      let found: TsNode | undefined;
-      for (const prop of target.properties) {
-        if (ts.isSpreadAssignment(prop)) {
-          const fromSpread = readProp(prop.expression, key, new Set(seen));
-          if (fromSpread !== undefined) found = fromSpread;
-          continue;
-        }
-        if (ts.isShorthandPropertyAssignment(prop)) {
-          if (prop.name.text === key) found = prop.name;
-          continue;
-        }
-        if (!ts.isPropertyAssignment(prop)) continue;
-        const name = prop.name;
-        const text =
-          ts.isIdentifier(name) || ts.isStringLiteralLike(name)
-            ? name.text
-            : null;
-        if (text === key) found = prop.initializer;
-      }
-      return found;
-    };
-
-    const isVitestAddonString = (node: TsNode): boolean => {
-      const current = unwrap(node);
-      return (
-        ts.isStringLiteralLike(current) &&
-        current.text === "@storybook/addon-vitest"
-      );
-    };
-
-    const visitAddonEntry = (
-      node: TsNode,
-      seen = new Set<TsNode>(),
-    ): boolean => {
-      const current = unwrap(node, new Set(seen));
-      if (seen.has(current)) return false;
-      seen.add(current);
-      if (isVitestAddonString(current)) return true;
-      if (ts.isObjectLiteralExpression(current)) {
-        const nameProp = readProp(current, "name");
-        return (
-          nameProp !== undefined && visitAddonEntry(nameProp, new Set(seen))
-        );
-      }
-      if (ts.isCallExpression(current)) {
-        // Such as dirname(require.resolve("@storybook/addon-vitest/package.json")).
-        return current.arguments.some((arg) => {
-          const value = unwrap(arg);
-          return (
-            (ts.isStringLiteralLike(value) &&
-              value.text === "@storybook/addon-vitest/package.json") ||
-            isVitestAddonString(value) ||
-            (ts.isCallExpression(value) &&
-              visitAddonEntry(value, new Set(seen)))
-          );
-        });
-      }
-      return false;
-    };
-
-    /** A Vitest project whose `test.name` is "storybook". */
-    const isNamedStorybook = (node: TsNode): boolean => {
-      const test = readProp(node, "test");
-      const name = test && readProp(test, "name");
-      const label = name && (readProp(name, "label") ?? name);
-      const value = label && unwrap(label);
-      return (
-        value !== undefined &&
-        ts.isStringLiteralLike(value) &&
-        value.text === "storybook"
-      );
-    };
-
-    const visitAddons = (node: TsNode, seen = new Set<TsNode>()): boolean => {
-      const current = unwrap(node, new Set(seen));
-      if (seen.has(current)) return false;
-      seen.add(current);
-      if (ts.isArrayLiteralExpression(current)) {
-        return current.elements.some((element) =>
-          ts.isSpreadElement(element)
-            ? visitAddons(element.expression, seen)
-            : visitAddonEntry(element, seen),
-        );
-      }
-      if (ts.isConditionalExpression(current)) {
-        return [current.whenTrue, current.whenFalse].some((branch) =>
-          visitAddons(branch, new Set(seen)),
-        );
-      }
-      // Such as ["@storybook/addon-vitest", isCi && "other"].filter(Boolean).
-      return (
-        ts.isCallExpression(current) &&
-        ts.isPropertyAccessExpression(current.expression) &&
-        current.expression.name.text === "filter" &&
-        visitAddons(current.expression.expression, seen)
-      );
-    };
-
-    const visit = (node: TsNode, seen = new Set<TsNode>()): boolean => {
-      const current = unwrap(node, new Set(seen));
-      if (seen.has(current)) return false;
-      seen.add(current);
-      if (ts.isCallExpression(current)) {
-        const callee = current.expression;
-        if (
-          ts.isIdentifier(callee) &&
-          (importedDesignKitFactories.has(callee.text) ||
-            (kind === "storybook" && callee.text === "createStorybookMain") ||
-            (kind === "vitest" &&
-              (callee.text === "createStorybookTestProject" ||
-                importedVitestPlugins.has(callee.text))))
-        ) {
-          return true;
-        }
-        // Such as kit.createStorybookTestProject() for a namespace import.
-        if (
-          ts.isPropertyAccessExpression(callee) &&
-          (kind === "storybook"
-            ? ["createStorybookMain"]
-            : ["createStorybookTestProject", "storybookTest"]
-          ).includes(callee.name.text)
-        ) {
-          return true;
-        }
-      }
-      if (ts.isIdentifier(current)) {
-        const target = localImports.get(current.text);
-        return target !== undefined && checkFile(target, true);
-      }
-      if (kind === "storybook" && ts.isObjectLiteralExpression(current)) {
-        const addonsProp = readProp(current, "addons");
-        if (addonsProp !== undefined) return visitAddons(addonsProp, seen);
-        // Such as { ...createStorybookMain(), viteFinal }.
-        return current.properties.some(
-          (property) =>
-            ts.isSpreadAssignment(property) && visit(property.expression, seen),
-        );
-      }
-      if (kind === "vitest" && isNamedStorybook(current)) return true;
-      if (
-        kind === "vitest" &&
-        ts.isStringLiteralLike(current) &&
-        /^vite(st)?\.[\w.-]*config[\w.-]*\.[cm]?[jt]s$/.test(
-          basename(current.text),
-        )
-      ) {
-        // `test.projects` may name the config file of a project.
-        const target = resolve(dirname(filePath), current.text);
-        return existsSync(target) && checkFile(target);
-      }
-      let found = false;
-      ts.forEachChild(current, (child) => {
-        if (!found && visit(child, seen)) found = true;
-      });
-      return found;
-    };
-
-    return visit(exported);
-  };
-  return checkFile(configFile);
-}
-
-type TsNode = TsMorph.ts.Node;
-
-function findDefaultExport(
-  ts: typeof TsMorph.ts,
-  source: TsMorph.ts.SourceFile,
-): TsMorph.ts.Expression | null {
-  for (const statement of source.statements) {
-    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
-      return statement.expression;
-    }
-    if (
-      ts.isExpressionStatement(statement) &&
-      ts.isBinaryExpression(statement.expression) &&
-      statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      statement.expression.left.getText(source) === "module.exports"
-    ) {
-      return statement.expression.right;
-    }
   }
   return null;
 }

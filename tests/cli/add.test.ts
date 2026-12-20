@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AddDeps, runAdd } from "../../src/cli/add";
 import type {
@@ -816,6 +816,7 @@ describe("stories", () => {
       'type Props = { label: string; id: string };\nfunction StatCard(props: Omit<Props, "id">) {}\nexport { StatCard };\n',
       'function StatCard({ label = "x" }: { label: string }) {}\nexport { StatCard as default };\n',
       'import type { X } from "./x";\nexport function StatCard(props: X & { label: string }) {}\n',
+      "export function StatCard({ label }: { label: string } | undefined) {}\n",
     ])("finds label in %j", async (code) => {
       expect(await warnings(code)).toEqual([
         expect.objectContaining({
@@ -828,8 +829,8 @@ describe("stories", () => {
     it.each([
       "export function StatCard() {}\n",
       "export function StatCard(props: { label?: string }) {}\n",
-      "export function StatCard(props?: { label: string }) {}\n",
-      'export function StatCard(props: { label: string } = { label: "x" }) {}\n',
+      "export function StatCard(props?: { label?: string }) {}\n",
+      "export function StatCard(props: { label?: string } = {}) {}\n",
       "type Props = { label: string };\nexport function StatCard(props: Partial<Props>) {}\n",
       "type Props = { label: string } | { text: string };\nexport function StatCard(props: Props) {}\n",
       'export function StatCard({ className, ...props }: React.ComponentProps<"div">) {}\n',
@@ -838,6 +839,164 @@ describe("stories", () => {
       "export function StatCard() {}\nexport function StatCardTitle(props: { label: string }) {}\n",
     ])("does not warn for %j", async (code) => {
       expect(await warnings(code)).toEqual([]);
+    });
+
+    it.each([
+      "type Props = { label: string };\nexport function StatCard(props?: Props) {}\n",
+      "type Props = { label: string };\nexport const StatCard = (props?: Props) => null;\n",
+      'export function StatCard(props: { label: string } = { label: "x" }) {}\n',
+    ])("asks for a required parameter in %j", async (code) => {
+      expect(await warnings(code)).toEqual([
+        expect.objectContaining({
+          id: "add.fallback-required-props",
+          message: expect.stringMatching(
+            /requires label\. .* leave out the props parameter/,
+          ),
+          fix: expect.stringMatching(
+            /^Make the props parameter of the component required, .* args with label/,
+          ),
+        }),
+      ]);
+    });
+
+    describe("with imported types", () => {
+      const use = (statement: string, type = "Props") =>
+        `${statement}\nexport function StatCard(props: ${type}) {}\n`;
+      const TYPES = "export interface Props { label: string; size?: string }\n";
+
+      it.each<[string, string, Record<string, string>]>([
+        [
+          "a named import",
+          use('import type { Props } from "./types";'),
+          { "types.ts": TYPES },
+        ],
+        [
+          "an import with another name",
+          use('import { type Base as Props } from "./types.js";'),
+          { "types.ts": "export type Base = { label: string };\n" },
+        ],
+        [
+          "an optional parameter",
+          'import type { Props } from "./types";\nexport function StatCard(props?: Props) {}\n',
+          { "types.ts": TYPES },
+        ],
+        [
+          "a default export",
+          use('import type Props from "./types";'),
+          { "types.ts": "export default interface Base { label: string }\n" },
+        ],
+        [
+          "a name that the file exports by default",
+          use('import type Props from "./types";'),
+          {
+            "types.ts":
+              "interface Base { label: string }\nexport default Base;\n",
+          },
+        ],
+        [
+          "a module namespace",
+          use('import type * as Types from "./types";', "Types.Props"),
+          { "types.ts": TYPES },
+        ],
+        [
+          "an import type",
+          use("", 'import("./types").Props'),
+          {
+            "types.ts": TYPES,
+          },
+        ],
+        [
+          "a declaration file",
+          use('import type { Props } from "./types";'),
+          { "types.d.ts": TYPES },
+        ],
+        [
+          "re-exports",
+          use('import type { Props } from "./types";'),
+          {
+            "types.ts": 'export type { Base as Props } from "./base";\n',
+            "base.ts": 'export * from "./deep/props";\n',
+            "deep/props.ts":
+              'import type { Label } from "../label";\ninterface Base extends Label { size?: string }\nexport type { Base };\n',
+            "label.ts": "export type Label = { label: string };\n",
+          },
+        ],
+        [
+          "a name that both files use",
+          'import type { Props } from "./types";\ntype Base = { own: string };\nexport function StatCard(props: Props & Partial<Base>) {}\n',
+          {
+            "types.ts":
+              "type Base = { label: string };\nexport type Props = Base;\n",
+          },
+        ],
+        [
+          "files that import each other",
+          use('import type { Props } from "./a";'),
+          {
+            "a.ts":
+              'import type { B } from "./b";\nexport type Props = B & { label: string };\nexport * from "./b";\n',
+            "b.ts":
+              'import type { Props } from "./a";\nexport type B = Props & { size?: string };\nexport * from "./a";\n',
+          },
+        ],
+      ])("finds label through %s", async (_, code, files) => {
+        for (const [path, content] of Object.entries(files)) {
+          write(`${DRAFT}/${path}`, content);
+        }
+        expect(await warnings(code)).toEqual([
+          expect.objectContaining({
+            id: "add.fallback-required-props",
+            message: expect.stringContaining("requires label."),
+          }),
+        ]);
+      });
+
+      it.each<[string, string, Record<string, string>]>([
+        [
+          "optional props",
+          use('import type { Props } from "./types";'),
+          { "types.ts": "export type Props = { label?: string };\n" },
+        ],
+        [
+          "another export",
+          use('import type { Props } from "./types";'),
+          {
+            "types.ts":
+              "export type Other = { label: string };\nexport type Props = {};\n",
+          },
+        ],
+        [
+          "only circular exports",
+          use('import type { Props } from "./a";'),
+          {
+            "a.ts": 'export { Props } from "./b";\n',
+            "b.ts": 'export { Props } from "./a";\n',
+          },
+        ],
+      ])("does not warn for %s", async (_, code, files) => {
+        for (const [path, content] of Object.entries(files)) {
+          write(`${DRAFT}/${path}`, content);
+        }
+        expect(await warnings(code)).toEqual([]);
+      });
+
+      it("does not read a file outside the project", async () => {
+        const name = `${basename(dir)}-types`;
+        const outside = join(dir, "..", `${name}.ts`);
+        writeFileSync(outside, TYPES);
+        try {
+          const up = DRAFT.split("/")
+            .map(() => "..")
+            .join("/");
+          expect(
+            await warnings(
+              use(`import type { Props } from "${up}/../${name}";`),
+            ),
+          ).toEqual([]);
+        } finally {
+          rmSync(outside);
+        }
+      });
     });
   });
 

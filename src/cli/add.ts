@@ -876,15 +876,28 @@ class AddRun {
       return false;
     }
     this.#transaction.write(storyOf(file), story);
-    const props = requiredProps(file, content);
-    if (props.length > 0) {
+    const { names, isOptionalParameter } = requiredProps(
+      file,
+      content,
+      this.#paths.appDir,
+    );
+    if (names.length > 0) {
       const name = componentName(file);
+      const props = names.join(", ");
       this.#result.diagnostics.push({
         id: "add.fallback-required-props",
         severity: "warning",
-        message: `The fallback story of ${name} passes no props, but the component requires ${props.join(", ")}. The story fails the type check until it passes them.`,
+        message: `The fallback story of ${name} passes no props, but the component requires ${props}. ${
+          isOptionalParameter
+            ? "The component also lets a caller leave out the props parameter, and Storybook rejects that type."
+            : "The story fails the type check until it passes them."
+        }`,
         file: displayPath(this.#paths, storyOf(file)),
-        fix: `Add args with ${props.join(", ")} to the story before you run tsc or "npx --no design-kit promote ${name}".`,
+        fix: `${
+          isOptionalParameter
+            ? "Make the props parameter of the component required, or make each prop optional. For required props, add"
+            : "Add"
+        } args with ${props} to the story before you run tsc or "npx --no design-kit promote ${name}".`,
       });
     }
     return true;

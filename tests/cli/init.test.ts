@@ -1358,6 +1358,136 @@ export default defineConfig([
     expect(text.match(/storybook-static/g)).toHaveLength(1);
   });
 
+  describe("storybook-static in an ESLint config with the preset", () => {
+    const IMPORT = 'import designKit from "@devdogsuga/design-kit/eslint";\n';
+    const PRESET = "...designKit({ rootDir: import.meta.dirname })";
+    const ADDED = '{ ignores: ["storybook-static/**"] }';
+
+    /** Runs init twice. The second run must change nothing. */
+    const run = async (config: string) => {
+      writeProject();
+      write("eslint.config.mjs", config);
+      const { diagnostics } = await init();
+      const text = read("eslint.config.mjs");
+      await init();
+      expect(read("eslint.config.mjs")).toBe(text);
+      const steps = diagnostics.filter(
+        ({ id, file }) =>
+          id === "init.manual-step" && file === "eslint.config.mjs",
+      );
+      return { text, steps };
+    };
+
+    it("adds the ignore and keeps the rest of the file", async () => {
+      const { text, steps } = await run(
+        `${IMPORT}\nexport default [\n  // Keep this comment.\n  ${PRESET},\n];\n`,
+      );
+      expect(steps).toEqual([]);
+      expect(text).toBe(
+        `${IMPORT}\nexport default [\n  // Keep this comment.\n  ${PRESET},\n  ${ADDED},\n];\n`,
+      );
+    });
+
+    it.each([
+      '{ files: ["storybook-static/**"] }',
+      '{ ignores: ["storybook-static/**"], rules: {} }',
+      '{ files: ["**/*.js"], ignores: ["storybook-static/**"] }',
+      '{ ignores: ["storybook-static/assets"] }',
+      '{ ignores: ["storybook-static/**", "!storybook-static/**"] }',
+      '{ ignores: ["/storybook-static/**"] }',
+      "{ rules: { [output]: 0 } }",
+      'other(["storybook-static/**"])',
+      'ci && globalIgnores(["storybook-static/**"])',
+    ])("adds the ignore beside %s", async (item) => {
+      const { text, steps } = await run(
+        `${IMPORT}const output = "storybook-static";\nexport default [\n  ${item},\n  ${PRESET},\n];\n`,
+      );
+      expect(steps).toEqual([]);
+      expect(text).toContain(`  ${item},\n  ${PRESET},\n  ${ADDED},\n];`);
+    });
+
+    it.each([
+      '[{ ignores: ["storybook-static/**"] }]',
+      '[{ ignores: ["storybook-static"] }]',
+      '[{ name: "ignores", ignores: ["dist", "**/storybook-static/"] }]',
+      "[{ ignores: [output] }]",
+      "[{ ignores }]",
+      "[...[{ ignores: [...ignores] }]]",
+      '[globalIgnores(["storybook-static/**"])]',
+      '[ignoreAll(["storybook-static/**"])]',
+      'defineConfig([globalIgnores(["storybook-static/**"], "name")])',
+      'defineConfig(globalIgnores(["storybook-static/**"]), [])',
+      'tseslint.config({ ignores: ["storybook-static/*"] })',
+      "list",
+    ])("leaves %s alone", async (config) => {
+      const before = `${IMPORT}import { defineConfig, globalIgnores, globalIgnores as ignoreAll } from "eslint/config";
+const output = "storybook-static";
+const ignores = [output];
+const list = [{ ignores }];
+export default ${config};
+`;
+      const { text, steps } = await run(before);
+      expect(steps).toEqual([]);
+      expect(text).toBe(before);
+    });
+
+    it.each([
+      [
+        `defineConfig(globalIgnores(["dist"]), ${PRESET})`,
+        `defineConfig(globalIgnores(["dist", "storybook-static/**"]), ${PRESET})`,
+      ],
+      [
+        `tseslint.config({ ignores: ["dist"] }, ${PRESET})`,
+        `tseslint.config({ ignores: ["dist", "storybook-static/**"] }, ${PRESET})`,
+      ],
+      [`defineConfig(${PRESET})`, `defineConfig(${PRESET}, ${ADDED})`],
+      [
+        `defineConfig(\n  ${PRESET}, // Note.\n)`,
+        `defineConfig(\n  ${PRESET},\n  ${ADDED}, // Note.\n)`,
+      ],
+      [
+        `defineConfig(globalIgnores(["dist/**" /* Note. */]), ${PRESET})`,
+        `defineConfig(globalIgnores(["dist/**", "storybook-static/**" /* Note. */]), ${PRESET})`,
+      ],
+      [
+        `defineConfig(\n  globalIgnores([\n    "dist",\n  ]),\n  ${PRESET},\n)`,
+        `defineConfig(\n  globalIgnores([\n    "dist",\n    "storybook-static/**",\n  ]),\n  ${PRESET},\n)`,
+      ],
+    ])("edits the arguments of %s", async (config, expected) => {
+      const { text, steps } = await run(
+        `${IMPORT}\nexport default ${config};\n`,
+      );
+      expect(steps).toEqual([]);
+      expect(text).toBe(`${IMPORT}\nexport default ${expected};\n`);
+    });
+
+    it("edits an array in a variable", async () => {
+      const { text } = await run(
+        `${IMPORT}\nconst config = [\n  ${PRESET},\n];\nexport default config;\n`,
+      );
+      expect(text).toContain(`  ${PRESET},\n  ${ADDED},\n];`);
+    });
+
+    it("asks for only the ignore when it cannot edit the config", async () => {
+      const config = `${IMPORT}\nexport default compose(designKit());\n`;
+      const { text, steps } = await run(config);
+      expect(text).toBe(config);
+      expect(steps).toEqual([expect.objectContaining({ fix: ADDED })]);
+    });
+  });
+
+  it.each([
+    '{ files: ["storybook-static/**"] }',
+    '{ ignores: ["storybook-static/**"], rules: {} }',
+  ])("ignores storybook-static with a new preset beside %s", async (item) => {
+    writeProject();
+    write("eslint.config.mjs", `export default [${item}];\n`);
+    await init();
+    expect(read("eslint.config.mjs")).toContain(
+      `  ${item},\n  { ignores: ["storybook-static/**"] },\n  ...designKit(`,
+    );
+  });
+
   it.each([null, "export default compose(a, b);\n"])(
     "ignores storybook-static in the manual ESLint step for %j",
     async (config) => {
@@ -1401,7 +1531,11 @@ export default defineConfig([
 
     it("names the exclude list to write", async () => {
       expect(
-        await run({ include: ["**/*.ts", "**/*.js"], exclude: ["dist"] }),
+        await run({
+          ...allowJs,
+          include: ["**/*.ts", "**/*.js"],
+          exclude: ["dist"],
+        }),
       ).toEqual([
         expect.objectContaining({
           severity: "warning",
@@ -1412,8 +1546,16 @@ export default defineConfig([
     });
 
     it.each<Record<string, unknown>>([
-      { include: ["**/*.js"] },
-      { include: ["./**/*.js"], exclude: ["node_modules"] },
+      { ...allowJs, include: ["**/*.js"] },
+      { ...allowJs, include: ["./**/*.js"], exclude: ["node_modules"] },
+      { ...allowJs, include: ["storybook-static/*.js"] },
+      { ...allowJs, include: ["storybook-static"] },
+      { ...allowJs, include: ["*/*/*.js"] },
+      {
+        ...allowJs,
+        include: ["**/*.js"],
+        exclude: ["storybook-static/assets"],
+      },
       { ...allowJs, include: ["**/*"] },
       { ...allowJs, include: ["."] },
       allowJs,
@@ -1426,10 +1568,22 @@ export default defineConfig([
       {},
       { include: ["**/*.ts", "**/*.tsx"] },
       { ...allowJs, include: ["src"] },
-      { include: ["*.js"] },
-      { include: ["**/*.js"], exclude: ["storybook-static"] },
-      { include: ["**/*.js"], exclude: ["./storybook-static/**"] },
-      { include: ["**/*.js"], exclude: ["**/storybook-static"] },
+      { include: ["**/*.js"] },
+      { include: ["storybook-static/*.js"] },
+      {
+        compilerOptions: { allowJs: false, checkJs: true },
+        include: ["**/*.js"],
+      },
+      { ...allowJs, include: ["*"] },
+      { ...allowJs, include: ["*.js"] },
+      { ...allowJs, include: ["**/*.js"], exclude: ["storybook-static"] },
+      { ...allowJs, include: ["**/*.js"], exclude: ["./storybook-static/**"] },
+      { ...allowJs, include: ["**/*.js"], exclude: ["**/storybook-static"] },
+      { ...allowJs, include: ["**/*.js"], exclude: ["storybook-*"] },
+      {
+        compilerOptions: { allowJs: true, outDir: "storybook-static" },
+        include: ["**/*.js"],
+      },
       { ...allowJs, files: [], references: [] },
     ])("does not warn for %j", async (tsconfig) => {
       expect(await run(tsconfig)).toEqual([]);
