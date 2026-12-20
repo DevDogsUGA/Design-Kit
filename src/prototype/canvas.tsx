@@ -40,7 +40,8 @@ function isInteractiveDevMode(): boolean {
 /**
  * Vite replaces `import.meta.env.DEV` with `false` in a production build, which
  * removes the import and keeps Agentation out of the output. The specifier must
- * stay a literal, because a bundler cannot resolve a variable.
+ * stay a literal, because a bundler cannot resolve a variable. Chaining
+ * `.catch(() => null)` tells esbuild that the optional peer may be absent.
  */
 const importAgentation = (): Promise<unknown> =>
   (import.meta as { env?: { DEV?: boolean } }).env?.DEV === false
@@ -48,7 +49,7 @@ const importAgentation = (): Promise<unknown> =>
     : // `@ts-expect-error` would fail wherever the optional peer is installed.
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore The optional peer dependency may be missing.
-      import("agentation");
+      import("agentation").catch(() => null);
 
 /** Resolves to null if the package is missing or has no `Agentation` export. */
 export async function resolveAgentation(
