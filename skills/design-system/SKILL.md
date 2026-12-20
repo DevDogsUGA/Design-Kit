@@ -6,7 +6,7 @@ paths:
   - "**/components/ui-draft/**"
   - "**/components/ui/**"
   - "**/src/ui/**"
-  - "**/*.stories.tsx"
+  - "**/*.stories.{ts,tsx}"
   - "**/src/design/**"
 ---
 
@@ -59,7 +59,7 @@ When a lint rule fails, change the code to use a theme token or a scale class. I
 
 - Do not edit `arbitraryValuesAllow`, `restyleAllow`, or `restyleContracts`.
 - Do not add an `eslint-disable` comment, turn a rule off, or lower its severity.
-- Do not wrap a fixed length in `calc()` or `clamp()`, or pair it with a percentage, to pass `shadcn/no-arbitrary-values`.
+- Do not wrap a fixed length in `calc()` or `clamp()`, or pair it with a percentage, to pass `shadcn/no-arbitrary-values` or `design-kit/no-arbitrary-modifiers`.
 
 ## Tokens and contrast
 

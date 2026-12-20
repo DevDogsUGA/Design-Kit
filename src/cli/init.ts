@@ -67,6 +67,7 @@ import {
 } from "../core/upstream";
 import { KIT_VERSION } from "../core/version";
 import { hasToken, parseTheme } from "../theme/parse";
+import { findStories } from "../vitest/story-coverage";
 import {
   CN_MODULE,
   CN_TABLES,
@@ -555,7 +556,7 @@ function listComponentsWithoutStory(appDir: string, ui: string): string[] {
       (name) =>
         name.endsWith(".tsx") &&
         !/\.(stories|test|spec)\.tsx$/.test(name) &&
-        !names.includes(name.replace(/\.tsx$/, ".stories.tsx")),
+        findStories(join(folder, name)).length === 0,
     )
     .sort()
     .map((name) => posix.join(ui, name));

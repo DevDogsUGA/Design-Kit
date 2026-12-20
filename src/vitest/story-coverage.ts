@@ -22,7 +22,21 @@ export interface StoryCoverageReport {
 
 const STATUS_TAGS = ["open", "proposed", "agreed"] as const;
 type StatusTag = (typeof STATUS_TAGS)[number];
-const STORY_SUFFIX = ".stories.tsx";
+
+/** Story files that Storybook loads. */
+export const LOADED_STORY = /\.stories\.tsx?$/;
+
+/**
+ * Lists the stories that exist beside a component, given the path of the
+ * component or of one of its stories. `.stories.tsx` comes first. Storybook
+ * gives both files the same ID, so a component may have only one.
+ */
+export function findStories(file: string): string[] {
+  const base = file.replace(/(\.stories)?\.tsx?$/, "");
+  return [`${base}.stories.tsx`, `${base}.stories.ts`].filter((story) =>
+    existsSync(story),
+  );
+}
 
 /**
  * Checks the story of every component directly inside the `ui` and `draft`
@@ -49,10 +63,9 @@ export function checkStoryCoverage(
     );
   }
 
-  const stories = new Set([...ui.stories, ...draft.stories]);
   const withoutStory = new Set(
     [...ui.components, ...draft.components].filter(
-      (file) => !stories.has(storyOf(file)),
+      (file) => !ui.stories.has(file) && !draft.stories.has(file),
     ),
   );
   const exclude = [
@@ -62,22 +75,22 @@ export function checkStoryCoverage(
       ),
     ),
   ];
-  // Excluded `ui` components that have a story, by the path of that story.
-  const unapproved = new Map(
-    exclude
-      .filter((entry) => ui.components.has(entry) && !withoutStory.has(entry))
-      .map((entry) => [storyOf(entry), entry]),
+  // Excluded `ui` components that have a story.
+  const unapproved = new Set(
+    exclude.filter(
+      (entry) => ui.components.has(entry) && !withoutStory.has(entry),
+    ),
   );
   const inEffect = new Set(exclude.filter((entry) => withoutStory.has(entry)));
-  /** Entries whose story already has a failure of its own. */
-  const unreadable = new Set<string>();
+  /** Components whose story already has a failure of its own. */
+  const reported = new Set<string>();
 
   for (const file of withoutStory) {
     if (inEffect.has(file)) continue;
     fail(
       file,
       "missing-story",
-      `The component has no story. Add ${posix.basename(storyOf(file))} beside it.`,
+      `The component has no story. Add ${posix.basename(file, ".tsx")}.stories.tsx beside it.`,
     );
   }
 
@@ -85,13 +98,22 @@ export function checkStoryCoverage(
     [ui, "agreed"],
     [draft, "proposed"],
   ] as const) {
-    for (const file of folder.stories) {
-      const component = unapproved.get(file);
+    for (const [component, [file, other]] of folder.stories) {
+      if (other !== undefined) {
+        if (folder.components.has(component)) reported.add(component);
+        fail(
+          file,
+          "duplicate-story",
+          `${posix.basename(other)} is a story of the same component, so both stories would have the same Storybook ID. Keep only one of the two files.`,
+        );
+        continue;
+      }
+      const isUnapproved = unapproved.has(component);
       const status = readStatus(rootDir, file);
       if (typeof status === "object") {
-        if (component) unreadable.add(component);
+        if (isUnapproved) reported.add(component);
         fail(file, status.rule, status.message);
-      } else if (component) {
+      } else if (isUnapproved) {
         // An agreed story makes the entry stale, which is reported below.
         if (status !== "agreed") inEffect.add(component);
       } else if (status !== expected) {
@@ -119,7 +141,7 @@ export function checkStoryCoverage(
   }
 
   for (const entry of exclude) {
-    if (inEffect.has(entry) || unreadable.has(entry)) continue;
+    if (inEffect.has(entry) || reported.has(entry)) continue;
     fail(
       entry,
       "stale-exclude",
@@ -154,24 +176,34 @@ export function assertStoryCoverage(
   return report;
 }
 
-/** Lists the `.tsx` files directly inside a folder. Tests are left out. */
-function readFolder(
-  rootDir: string,
-  folder: string,
-): { components: Set<string>; stories: Set<string> } {
-  const components = new Set<string>();
-  const stories = new Set<string>();
+interface ComponentFolder {
+  components: Set<string>;
+  /** One or two story files, by the path of their component. */
+  stories: Map<string, [string, string?]>;
+}
+
+/**
+ * Lists the `.tsx` components and their stories directly inside a folder. Tests
+ * are left out.
+ */
+function readFolder(rootDir: string, folder: string): ComponentFolder {
+  const components: ComponentFolder["components"] = new Set();
+  const stories: ComponentFolder["stories"] = new Map();
   const directory = join(rootDir, folder);
   if (!existsSync(directory)) return { components, stories };
   const entries = readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => !entry.isDirectory() && entry.name.endsWith(".tsx"))
+    .filter((entry) => !entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
   for (const name of entries) {
-    if (/\.(test|spec)\.tsx$/.test(name)) continue;
-    (name.endsWith(STORY_SUFFIX) ? stories : components).add(
-      posix.join(folder, name),
-    );
+    const file = posix.join(folder, name);
+    if (LOADED_STORY.test(name)) {
+      const component = file.replace(LOADED_STORY, ".tsx");
+      const first = stories.get(component)?.[0];
+      stories.set(component, first === undefined ? [file] : [first, file]);
+    } else if (name.endsWith(".tsx") && !/\.(test|spec)\.tsx$/.test(name)) {
+      components.add(file);
+    }
   }
   return { components, stories };
 }
@@ -197,10 +229,6 @@ function readStatus(
     };
   }
   return status;
-}
-
-function storyOf(component: string): string {
-  return component.replace(/\.tsx$/, STORY_SUFFIX);
 }
 
 function componentKey(file: string): string {

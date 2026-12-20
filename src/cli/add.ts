@@ -38,6 +38,7 @@ import {
 import {
   applyTextEdits,
   createProjectImports,
+  findComponentExport,
   findImportedFile,
   loadRegistryStory,
   missingStoryDeps,
@@ -61,6 +62,7 @@ import {
   sha256,
 } from "../core/transaction";
 import { SHADCN_VERSION } from "../core/upstream";
+import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { StoryMetaError } from "../vitest/story-meta";
 
 /** Replacements for the network and for child processes in tests. */
@@ -87,7 +89,10 @@ interface NewComponent {
   plain: boolean;
 }
 
-const PLAIN_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/** A name in shadcn's own registry. */
+export const PLAIN_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/** File name of a component that the project already has. */
+const LOCAL_NAME = /^[A-Za-z0-9_-]+$/;
 const NAMESPACED_NAME = /^@[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)+$/i;
 const HOOK_FILE = /^use-.*\.tsx?$/;
 const STORY_SUFFIX = ".stories.tsx";
@@ -203,14 +208,23 @@ export class CommandFailure extends Error {
  * Runs `design-kit add`. It installs shadcn components as drafts, corrects what
  * `shadcn add --path` gets wrong, and writes a story for each new component. A
  * `ui` component that is in `storyCoverage.exclude` and has no story gets only a
- * fallback story. A failure restores every file.
+ * fallback story. A component that the project already has may have a name that
+ * shadcn does not accept, such as "Button". A failure restores every file.
  */
 export async function runAdd(
   options: AddOptions,
   deps: AddDeps = {},
 ): Promise<CommandResult> {
   const result = createResult("add");
-  const invalid = options.components.filter((spec) => !parseComponent(spec));
+  const project = loadProject(options.cwd);
+  const invalid = options.components.filter(
+    (spec) =>
+      !parseComponent(spec) &&
+      // Without a valid config, nothing shows whether the file exists.
+      ("diagnostic" in project
+        ? !LOCAL_NAME.test(spec)
+        : !isLocalComponent(project, spec)),
+  );
   if (invalid.length > 0) {
     return refuse(
       result,
@@ -218,12 +232,11 @@ export async function runAdd(
       ...invalid.map((spec) =>
         errorDiagnostic(
           "add.invalid-name",
-          `"${spec}" is not a component name. Use a shadcn name such as "button", a namespaced name such as "@acme/button", or a URL.`,
+          `"${spec}" is not a component name. Use a shadcn name such as "button", a namespaced name such as "@acme/button", a URL, or the file name of a draft or of a ui component in storyCoverage.exclude.`,
         ),
       ),
     );
   }
-  const project = loadProject(options.cwd);
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
 
   const { paths } = project;
@@ -252,25 +265,26 @@ export async function runAdd(
   /** Existing component files that only need a story. */
   const withoutStory = new Set<string>();
   for (const spec of new Set(options.components)) {
-    const component = parseComponent(spec)!;
+    const component = parseComponent(spec) ?? {
+      spec,
+      name: spec,
+      plain: false,
+    };
     const { name } = component;
     const draftFile = name && join(paths.draft, `${name}.tsx`);
     const uiFile = name && join(paths.ui, `${name}.tsx`);
     if (uiFile && existsSync(uiFile)) {
-      if (
-        options.stories &&
-        isExcluded(project, uiFile) &&
-        !existsSync(storyOf(uiFile))
-      ) {
-        withoutStory.add(uiFile);
-      } else {
-        result.skipped.push({
-          path: displayPath(paths, uiFile),
-          reason: "approved",
-        });
-      }
+      const reason = !isExcluded(project, uiFile)
+        ? "approved"
+        : findStories(uiFile).length > 0
+          ? "story-exists"
+          : options.stories
+            ? null
+            : "no-stories";
+      if (reason === null) withoutStory.add(uiFile);
+      else result.skipped.push({ path: displayPath(paths, uiFile), reason });
     } else if (draftFile && existsSync(draftFile)) {
-      if (options.stories && !existsSync(storyOf(draftFile))) {
+      if (options.stories && findStories(draftFile).length === 0) {
         withoutStory.add(draftFile);
       } else {
         result.skipped.push({
@@ -321,13 +335,18 @@ function planAdd(
       );
       continue;
     }
-    result.created.push(
-      displayPath(paths, join(paths.draft, `${name}.tsx`)),
-      ...(options.stories ? [displayPath(paths, storyFile(paths, name))] : []),
-    );
+    const file = join(paths.draft, `${name}.tsx`);
+    result.created.push(displayPath(paths, file));
+    if (options.stories && findStories(file).length === 0) {
+      result.created.push(displayPath(paths, storyOf(file)));
+    }
   }
   for (const file of withoutStory) {
-    result.created.push(displayPath(paths, storyOf(file)));
+    if (findComponentExport(file, readFileSync(file, "utf8"))) {
+      result.created.push(displayPath(paths, storyOf(file)));
+    } else {
+      result.diagnostics.push(noComponentExport(paths, file));
+    }
   }
   if (install.length > 0) {
     result.updated.push(displayPath(paths, paths.configFile));
@@ -410,7 +429,8 @@ class AddRun {
     }
 
     this.#recordHashes();
-    this.#checkSyntax();
+    const { created, updated } = this.#transaction.changes();
+    this.#checkSyntax([...created, ...updated]);
     this.#report();
   }
 
@@ -510,9 +530,16 @@ class AddRun {
       const hook = HOOK_FILE.test(name);
       const to = hook
         ? join(hooks, name)
-        : file.replace(/-radix\.stories\.tsx$/, STORY_SUFFIX);
+        : file.replace(/-radix(\.stories\.tsx?)$/, "$1");
+      // A component may have only one of `.stories.tsx` and `.stories.ts`.
+      const otherStories = LOADED_STORY.test(to)
+        ? [to, join(ui, basename(to))]
+            .flatMap(findStories)
+            .filter((story) => story !== to && story !== file)
+        : [];
       if (
         existing.has(to) ||
+        otherStories.length > 0 ||
         existsSync(join(ui, basename(to))) ||
         (hook && this.#hasHook(name))
       ) {
@@ -525,6 +552,10 @@ class AddRun {
     }
     // Every file has its final place now, so the imports can be checked.
     for (const { from, to } of kept) this.#repairImports(from, to);
+    // A file that does not parse seems to export no component.
+    this.#checkSyntax(
+      kept.map(({ to }) => to).filter((file) => this.#isComponent(file)),
+    );
 
     // Some shadcn styles (for example radix-nova or new-york when components.json
     // already existed) emit imports such as class-variance-authority or radix-ui
@@ -686,8 +717,9 @@ class AddRun {
       await Promise.all(
         round.map(async (component) => {
           const { name } = component;
-          if (existsSync(storyFile(this.#paths, name))) {
-            this.#keepIncludedStory(name);
+          const [included] = findStories(storyFile(this.#paths, name));
+          if (included) {
+            this.#keepIncludedStory(name, included);
             return;
           }
           const story = await this.#downloadStory(component);
@@ -802,8 +834,7 @@ class AddRun {
    * A registry item may bring its own story. It still needs the status tag. A
    * story from before this run stays as it is.
    */
-  #keepIncludedStory(name: string): void {
-    const file = storyFile(this.#paths, name);
+  #keepIncludedStory(name: string, file: string): void {
     if (this.#transaction.original(file) !== null) return;
     try {
       this.#transaction.write(
@@ -819,21 +850,30 @@ class AddRun {
   }
 
   #replaceUnreadableStory(name: string, error: StoryMetaError): void {
-    this.#writeFallbackStory(join(this.#paths.draft, `${name}.tsx`));
+    const component = join(this.#paths.draft, `${name}.tsx`);
+    // The downloaded story may be a `.stories.ts` file.
+    for (const story of findStories(component)) this.#transaction.remove(story);
+    const replaced = this.#writeFallbackStory(component);
     this.#result.diagnostics.push({
       id: "add.story-unreadable",
       severity: "warning",
-      message: `The downloaded story of ${name} cannot get the proposed tag, so ${name} got the fallback story. ${error.message}`,
-      file: displayPath(this.#paths, storyFile(this.#paths, name)),
+      message: `The downloaded story of ${name} cannot get the proposed tag, so ${replaced ? `${name} got the fallback story` : "the command did not keep it"}. ${error.message}`,
+      file: displayPath(this.#paths, replaced ? storyOf(component) : component),
     });
   }
 
-  /** Writes the fallback story beside a component file. */
-  #writeFallbackStory(file: string): void {
-    this.#transaction.write(
-      storyOf(file),
-      renderFallbackStory(file, readFileSync(file, "utf8")),
-    );
+  /**
+   * Writes the fallback story beside a component file. Returns false and warns
+   * when the file exports no component.
+   */
+  #writeFallbackStory(file: string): boolean {
+    const story = renderFallbackStory(file, readFileSync(file, "utf8"));
+    if (story === null) {
+      this.#result.diagnostics.push(noComponentExport(this.#paths, file));
+      return false;
+    }
+    this.#transaction.write(storyOf(file), story);
+    return true;
   }
 
   readonly #componentSpecifier = (name: string): string =>
@@ -864,9 +904,8 @@ class AddRun {
     });
   }
 
-  #checkSyntax(): void {
-    const { created, updated } = this.#transaction.changes();
-    const diagnostics = [...created, ...updated]
+  #checkSyntax(files: readonly string[]): void {
+    const diagnostics = files
       .filter((file) => /\.[cm]?tsx?$/.test(file))
       .flatMap((file) => {
         const [problem] = syntaxErrors(readFileSync(file, "utf8"), file);
@@ -908,10 +947,8 @@ class AddRun {
     }
     const storiesIn = (folder: string) =>
       changes.created
-        .filter(
-          (file) => dirname(file) === folder && file.endsWith(STORY_SUFFIX),
-        )
-        .map((file) => basename(file, STORY_SUFFIX));
+        .filter((file) => dirname(file) === folder && LOADED_STORY.test(file))
+        .map((file) => basename(file).replace(LOADED_STORY, ""));
     const names = storiesIn(draft);
     if (names.length > 0) {
       result.nextSteps.push(
@@ -948,6 +985,34 @@ function parseComponent(spec: string): RequestedComponent | null {
     return { spec, name: null, plain: false };
   }
   return null;
+}
+
+/**
+ * Reports whether `add` can write a story for a file that the project already
+ * has: a draft, or a `ui` component in `storyCoverage.exclude`. It compares
+ * names from the folder, because some file systems ignore case.
+ */
+function isLocalComponent(project: Project, name: string): boolean {
+  if (!LOCAL_NAME.test(name)) return false;
+  const { ui, draft } = project.paths;
+  const file = `${name}.tsx`;
+  const hasFile = (folder: string) =>
+    existsSync(folder) && readdirSync(folder).includes(file);
+  return hasFile(draft) || (hasFile(ui) && isExcluded(project, join(ui, file)));
+}
+
+function noComponentExport(
+  paths: ResolvedProjectPaths,
+  file: string,
+): Diagnostic {
+  const name = componentName(file);
+  return {
+    id: "add.no-component-export",
+    severity: "warning",
+    message: `${basename(file)} exports no component that a story can import, so it got no story.`,
+    file: displayPath(paths, file),
+    fix: `Export the component from the file, then run "npx --no design-kit add ${name}". If the file holds no component, move it out of the folder.`,
+  };
 }
 
 // Package managers

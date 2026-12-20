@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { plugin as shadcn } from "@shadcn/lint";
 import tsParser from "@typescript-eslint/parser";
-import type { ESLint, Linter } from "eslint";
+import type { ESLint, Linter, Rule } from "eslint";
 import betterTailwind from "eslint-plugin-better-tailwindcss";
 import { createConfig } from "eslint-plugin-boundaries/config";
 import storybook from "eslint-plugin-storybook";
@@ -27,16 +27,18 @@ export interface DesignKitEslintOptions {
     message?: string;
   }[];
   /**
-   * Arbitrary values that shadcn/no-arbitrary-values accepts. A custom list
-   * replaces the default, and [] rejects every arbitrary value.
-   * Default: DEFAULT_ARBITRARY_VALUES_ALLOW.
+   * Arbitrary values that shadcn/no-arbitrary-values accepts, and arbitrary
+   * modifiers that design-kit/no-arbitrary-modifiers accepts. A custom list
+   * replaces the default, and [] rejects all of them. A modifier needs a class
+   * pattern such as "bg-black/[*%]". A category such as "color" has no effect
+   * on it. Default: DEFAULT_ARBITRARY_VALUES_ALLOW.
    */
   arbitraryValuesAllow?: string[];
   /** Set false when the project already registers eslint-plugin-storybook. Default: true. */
   storybook?: boolean;
 }
 
-const STORY_FILES = "**/*.stories.tsx";
+const STORY_FILES = "**/*.stories.{ts,tsx}";
 
 const TRACK_UTILITIES = [
   "grid-cols",
@@ -98,6 +100,206 @@ export const DEFAULT_ARBITRARY_VALUES_ALLOW: readonly string[] = [
   ...allowValues(OFFSET_UTILITIES, FLUID_VALUES),
   ...allowValues(SPACING_UTILITIES, FLUID_VALUES),
 ];
+
+/** The helpers that @shadcn/lint reads by default. */
+const CLASS_HELPERS = new Set([
+  ...["cn", "cx", "clsx", "twMerge", "twJoin", "classNames"],
+  ...["cva", "tv"],
+]);
+/** Helpers whose objects hold classes in their values, not in their keys. */
+const VARIANT_HELPERS = new Set(["cva", "tv"]);
+/** `className`, and props such as `containerClassName`, as in @shadcn/lint. */
+const CLASS_ATTRIBUTE = /^(?!data-|aria-).*class(name)?s?$/i;
+
+/** Stands for an expression inside a template literal. */
+const EXPRESSION = "${...}";
+
+/** The parts of an ESTree, JSX, or TypeScript node that the rule reads. */
+interface SyntaxNode {
+  type: string;
+  value?: unknown;
+  name?: unknown;
+  expression?: SyntaxNode;
+  expressions?: SyntaxNode[];
+  quasis?: { value: { raw: string; cooked?: string | null } }[];
+  elements?: (SyntaxNode | null)[];
+  properties?: SyntaxNode[];
+  key?: SyntaxNode;
+  consequent?: SyntaxNode;
+  alternate?: SyntaxNode;
+  operator?: string;
+  left?: SyntaxNode;
+  right?: SyntaxNode;
+  callee?: SyntaxNode;
+  arguments?: SyntaxNode[];
+}
+
+/** Indexes of `char` in a class, except inside `[...]` and `(...)`. */
+function indexesOutsideBrackets(text: string, char: string): number[] {
+  const indexes: number[] = [];
+  let brackets = 0;
+  let parens = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "[") brackets++;
+    else if (text[i] === "]") brackets--;
+    else if (brackets > 0) continue;
+    else if (text[i] === "(") parens++;
+    else if (text[i] === ")") parens--;
+    else if (text[i] === char && parens === 0) indexes.push(i);
+  }
+  return indexes;
+}
+
+/** Removes variants, `!`, and a leading `-`, as @shadcn/lint does. */
+function utilityOf(token: string): string {
+  const colon = indexesOutsideBrackets(token, ":").at(-1) ?? -1;
+  return token
+    .slice(colon + 1)
+    .replace(/^!/, "")
+    .replace(/!$/, "")
+    .replace(/^-/, "");
+}
+
+/** True for `bg-black/[31%]`, and false for `bg-black/65` and `aspect-[16/10]`. */
+function hasArbitraryModifier(token: string): boolean {
+  const utility = utilityOf(token);
+  return indexesOutsideBrackets(utility, "/").some(
+    (slash) => utility[slash + 1] === "[" && utility.includes("]", slash + 2),
+  );
+}
+
+/** Compares classes with allow entries in the way that @shadcn/lint does. */
+function createAllowMatcher(entries: string[]): (token: string) => boolean {
+  const toRegExp = (glob: string) =>
+    new RegExp(
+      `^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "\\S+")}$`,
+    );
+  // An entry with a colon names the variants too.
+  const full = entries.filter((entry) => entry.includes(":")).map(toRegExp);
+  const utilities = entries
+    .filter((entry) => !entry.includes(":"))
+    .map((entry) => toRegExp(utilityOf(entry)));
+  return (token) =>
+    full.some((pattern) => pattern.test(token)) ||
+    utilities.some((pattern) => pattern.test(utilityOf(token)));
+}
+
+/**
+ * Calls `onText` for each string of classes in an expression. `objects` says
+ * whether an object holds its classes in its keys or in its values. The search
+ * stops at a function call, because the rule visits every helper call itself.
+ */
+function visitClassText(
+  node: SyntaxNode | null | undefined,
+  objects: "keys" | "values",
+  onText: (text: string, node: SyntaxNode) => void,
+): void {
+  const visit = (child: SyntaxNode | null | undefined) =>
+    visitClassText(child, objects, onText);
+
+  switch (node?.type) {
+    case "Literal":
+      if (typeof node.value === "string") onText(node.value, node);
+      return;
+    case "TemplateLiteral":
+      // Joined, so that a class keeps its brackets around an expression.
+      onText(
+        node
+          .quasis!.map(({ value }) => value.cooked ?? value.raw)
+          .join(EXPRESSION),
+        node,
+      );
+      node.expressions!.forEach(visit);
+      return;
+    case "ConditionalExpression":
+      visit(node.consequent);
+      visit(node.alternate);
+      return;
+    case "LogicalExpression":
+      // The left side of `&&` is a condition.
+      if (node.operator !== "&&") visit(node.left);
+      visit(node.right);
+      return;
+    case "ArrayExpression":
+      node.elements!.forEach(visit);
+      return;
+    case "ObjectExpression":
+      for (const property of node.properties!) {
+        if (property.type !== "Property") continue;
+        visit(
+          objects === "keys" ? property.key : (property.value as SyntaxNode),
+        );
+      }
+      return;
+    case "JSXExpressionContainer":
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+    case "TSNonNullExpression":
+      visit(node.expression);
+  }
+}
+
+/**
+ * Reports classes such as `bg-black/[31%]` and `text-sm/[17px]`.
+ * shadcn/no-arbitrary-values reads brackets only after a `-`, so it misses them.
+ */
+const noArbitraryModifiers: Rule.RuleModule = {
+  meta: {
+    type: "problem",
+    docs: { description: "Disallow arbitrary values in Tailwind modifiers." },
+    schema: [
+      {
+        type: "object",
+        properties: { allow: { type: "array", items: { type: "string" } } },
+        additionalProperties: false,
+      },
+    ],
+    messages: {
+      arbitraryModifier:
+        '"{{className}}" has an arbitrary modifier. Use a value from the scale, such as "bg-black/65" or "text-sm/6", or a theme token.',
+    },
+  },
+  create(context) {
+    const { allow = [] } = (context.options[0] ?? {}) as { allow?: string[] };
+    const isAllowed = createAllowMatcher(allow);
+
+    const check = (text: string, node: SyntaxNode) => {
+      for (const className of text.split(/\s+/)) {
+        if (!hasArbitraryModifier(className) || isAllowed(className)) continue;
+        context.report({
+          node: node as unknown as Rule.Node,
+          messageId: "arbitraryModifier",
+          data: { className },
+        });
+      }
+    };
+
+    return {
+      JSXAttribute(node: SyntaxNode) {
+        const { name } = node.name as SyntaxNode;
+        if (typeof name !== "string" || !CLASS_ATTRIBUTE.test(name)) return;
+        visitClassText(node.value as SyntaxNode | null, "values", check);
+      },
+      CallExpression(node) {
+        const call = node as unknown as SyntaxNode;
+        const name = call.callee!.name;
+        if (typeof name !== "string" || !CLASS_HELPERS.has(name)) return;
+        for (const argument of call.arguments!) {
+          visitClassText(
+            argument,
+            VARIANT_HELPERS.has(name) ? "values" : "keys",
+            check,
+          );
+        }
+      },
+    };
+  },
+};
+
+const designKitPlugin: ESLint.Plugin = {
+  meta: { name: "design-kit" },
+  rules: { "no-arbitrary-modifiers": noArbitraryModifiers },
+};
 
 function buildSourceFiles(paths: DesignKitPaths): string[] {
   const dirs = new Set([
@@ -311,7 +513,10 @@ function shadcnConfig(
   return {
     name: "design-kit/shadcn",
     files: sourceFiles,
-    plugins: { shadcn: shadcn as unknown as ESLint.Plugin },
+    plugins: {
+      shadcn: shadcn as unknown as ESLint.Plugin,
+      "design-kit": designKitPlugin,
+    },
     ...(components.ok
       ? { settings: { shadcn: { ui: components.config.aliases.ui } } }
       : {}),
@@ -328,6 +533,10 @@ function shadcnConfig(
         arbitraryValuesAllow.length > 0
           ? ["error", { allow: arbitraryValuesAllow }]
           : "error",
+      "design-kit/no-arbitrary-modifiers": [
+        "error",
+        { allow: arbitraryValuesAllow },
+      ],
       "shadcn/no-unknown-classes": "error",
       "shadcn/no-inline-styles": "warn",
       "shadcn/require-static-classes": "warn",
@@ -339,6 +548,7 @@ function folderOverrides(paths: DesignKitPaths): Linter.Config[] {
   const baseComponentRules: Linter.RulesRecord = {
     "shadcn/no-restyle": "off",
     "shadcn/no-arbitrary-values": "off",
+    "design-kit/no-arbitrary-modifiers": "off",
     "shadcn/no-inline-styles": "off",
     "shadcn/require-static-classes": "off",
   };

@@ -34,7 +34,7 @@ Yarn 4 never runs `prepare` when you install a workspace. It runs only `preinsta
 
 ## Adopt existing components
 
-A component that was in the `ui` folder before Design-Kit can stay there. While `storyCoverage.exclude` in `design-kit.json` lists it, its story may be missing or `proposed`.
+A component that was in the `ui` folder before Design-Kit can stay there. While `storyCoverage.exclude` in `design-kit.json` lists it, its story may be missing, `proposed`, or `open`. `promote` requires `proposed`, so settle the questions in an `open` story and change its tag to `proposed` first.
 
 1. Run `npx --no design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
 2. Edit the story to show the component's real states, and have a person review it.
@@ -52,7 +52,11 @@ Outside the `ui` and draft folders, the preset rejects arbitrary Tailwind values
 
 The rule matches text and does not parse CSS. It accepts a fixed length inside a function, such as `w-[calc(400px)]`, or before a percentage, such as `p-[13px_5%]`.
 
-`arbitraryValuesAllow` replaces this list. Pass `[]` to reject every arbitrary value. To add an entry, spread the default list:
+The preset also rejects an arbitrary value after a slash, such as `bg-black/[31%]` and `text-sm/[17px]`. The default list accepts none of these. The rule `design-kit/no-arbitrary-modifiers` reports them, and `shadcn/no-arbitrary-values` reports the other values.
+
+`arbitraryValuesAllow` replaces the default list for both rules. Pass `[]` to reject arbitrary values in brackets, such as `w-[15%]`, and arbitrary slash modifiers, such as `bg-black/[31%]` and `text-sm/[17px]`. The preset still accepts the Tailwind CSS v4 shorthand for custom properties, such as `p-(--space-section)` and `opacity-(--dim)`, because it refers to a CSS variable and does not hardcode a value.
+
+To add an entry, spread the default list:
 
 ```js
 // eslint.config.js

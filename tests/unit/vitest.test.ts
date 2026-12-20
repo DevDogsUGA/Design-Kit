@@ -414,6 +414,58 @@ describe("story coverage", () => {
     ]);
   });
 
+  it("checks a .stories.ts file like a .stories.tsx file", () => {
+    for (const [folder, name, tag] of [
+      [UI, "button", "agreed"],
+      [UI, "card", "proposed"],
+      [UI, "input", "proposed"],
+      [DRAFT, "tabs", "proposed"],
+      [DRAFT, "toast", "agreed"],
+    ] as const) {
+      write(`${folder}/${name}.tsx`);
+      write(`${folder}/${name}.stories.ts`, story(tag));
+    }
+    const report = checkStoryCoverage({
+      rootDir: dir,
+      exclude: [`${UI}/card.tsx`],
+    });
+    expect(report).toMatchObject({
+      components: 5,
+      excluded: [`${UI}/card.tsx`],
+      failures: [
+        { file: `${UI}/input.stories.ts`, rule: "wrong-status" },
+        { file: `${DRAFT}/toast.stories.ts`, rule: "wrong-status" },
+      ],
+    });
+    expect(rulesOf([`${UI}/button.tsx`]).at(-1)).toEqual([
+      `${UI}/button.tsx`,
+      "stale-exclude",
+    ]);
+  });
+
+  it("reports two story files of one component once", () => {
+    writeComponent(UI, "button", "agreed");
+    write(`${UI}/button.stories.ts`, story("proposed"));
+    writeComponent(DRAFT, "tabs", "agreed");
+    write(`${DRAFT}/tabs.stories.ts`, "");
+    for (const exclude of [[], [`${UI}/button.tsx`, `${DRAFT}/tabs.tsx`]]) {
+      const report = checkStoryCoverage({ rootDir: dir, exclude });
+      expect(report.excluded).toEqual([]);
+      expect(report.failures).toEqual([
+        {
+          file: `${UI}/button.stories.ts`,
+          rule: "duplicate-story",
+          message: expect.stringContaining("button.stories.tsx"),
+        },
+        {
+          file: `${DRAFT}/tabs.stories.ts`,
+          rule: "duplicate-story",
+          message: expect.stringContaining("same Storybook ID"),
+        },
+      ]);
+    }
+  });
+
   it("reports the wrong status tag", () => {
     writeComponent(UI, "button", "proposed");
     writeComponent(DRAFT, "tabs", "agreed");

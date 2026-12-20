@@ -636,6 +636,188 @@ describe("arbitraryValuesAllow", () => {
   });
 });
 
+const MODIFIER_RULE = "design-kit/no-arbitrary-modifiers";
+
+const THEME_FILE = {
+  [DEFAULT_PATHS.theme]:
+    '@import "tailwindcss";\n\n@theme {\n  --color-primary: #123456;\n  --color-input: #654321;\n}\n',
+};
+
+/** Expressions with one arbitrary modifier each, as a `className` value. */
+const REJECTED_MODIFIERS = [
+  ...['"bg-black/[31%]"', '"text-sm/[17px]"', '"hover:bg-primary/[0.42]"'],
+  ...['"border-primary/[0.37]"', '"sm:text-base/[1.35]"'],
+  ...['"dark:text-lg/[22px]"', '"!bg-black/[31%]"', '"bg-black/[31%]!"'],
+  ...['"bg-[#fff]/[31%]"', '"bg-black/[var(--dim)]"', '"bg-(--tone)/[31%]"'],
+  ...['"[&_svg]:bg-black/[31%]"', '"[&>a/b]:bg-black/[31%]"'],
+  ...['"group-hover/card:bg-black/[31%]"', '"flex bg-black/[31%] p-4"'],
+  // Expressions
+  ...['cn("text-base/[22px]")', 'clsx("text-base/[22px]")'],
+  ...['twMerge("text-base/[22px]")', 'cva("border-input/[0.5]")'],
+  ...['on ? "bg-black/[31%]" : "p-4"', 'on ? "p-4" : "bg-black/[31%]"'],
+  ...['on && "bg-black/[31%]"', 'name ?? "bg-black/[31%]"'],
+  ...['["p-4", "bg-black/[31%]"]', 'cn(["p-4", on && "bg-black/[31%]"])'],
+  ...['cn({ "bg-black/[31%]": on })', 'cn("p-4", cn("bg-black/[31%]"))'],
+  ...['"bg-black/[31%]" as string', '"bg-black/[31%]" satisfies string'],
+  'cva("p-4", { variants: { tone: { dim: "bg-black/[31%]" } } })',
+  'cva("p-4", { compoundVariants: [{ className: "bg-black/[31%]" }] })',
+  // Template literals
+  ...["`bg-black/[31%] ${name}`", "`${name} bg-black/[31%]`"],
+  ...["`bg-black/[${size}%]`", '`p-4 ${on ? "bg-black/[31%]" : ""}`'],
+];
+
+const ALLOWED_MODIFIERS = [
+  ...['"bg-black/65"', '"text-sm/6"', '"text-base/relaxed"'],
+  ...['"bg-primary/10"', '"bg-black/(--dim)"', '"w-1/2"'],
+  ...['"aspect-[16/10]"', '"grid-cols-[1fr/2fr]"'],
+  ...['"opacity-(--dim)"', '"p-(--space-section)"'],
+  ...['"[&_svg]:size-4"', '"[&>a/b]:block"', '"[&_[data-a]/[b]]:block"'],
+  ...['"group-hover/card:block"', '"bg-(image:url(/a/[b].png))"'],
+  ...["`bg-black/${size}`", "`[&_${name}/[data-a]]:block`"],
+  // Not a class
+  ...['on === "/blog/[slug]" ? "p-4" : "p-2"', 'href("/blog/[slug]")'],
+  'cn({ "p-4": "/blog/[slug]" })',
+];
+
+/** The first line has the imports, so line 2 has the first value. */
+function modifiersSource(values: string[]): string {
+  return [
+    'import { clsx, cn, cva, href, name, on, size, twMerge } from "@/lib/values";',
+    ...values.map(
+      (value, i) => `export const V${i} = () => <i className={${value}} />;`,
+    ),
+    "",
+  ].join("\n");
+}
+
+/** The values that the modifier rule reports, once for each report. */
+async function reportedModifiers(
+  values: string[],
+  options?: Partial<DesignKitEslintOptions>,
+  eslintPackage?: EslintPackage,
+): Promise<string[]> {
+  const root = createProject({
+    ...THEME_FILE,
+    [VALUES_FILE]: modifiersSource(values),
+  });
+  const reports = await lint(root, options, eslintPackage);
+  expect(reports.filter((r) => r.rule.startsWith("fatal"))).toEqual([]);
+  return reports
+    .filter((r) => r.rule === MODIFIER_RULE && r.severity === "error")
+    .map((r) => values[r.line - 2]!);
+}
+
+describe.each<EslintPackage>(["eslint", "eslint-v9", "eslint-v9-minimum"])(
+  "arbitrary modifiers on %s",
+  (eslintPackage) => {
+    it.each<[string, Partial<DesignKitEslintOptions>]>([
+      ["the default list", {}],
+      ["an empty list", { arbitraryValuesAllow: [] }],
+      ["a custom list", { arbitraryValuesAllow: ["tracking-[*em]"] }],
+    ])(
+      "rejects them with %s",
+      async (_, options) => {
+        expect(
+          await reportedModifiers(
+            [...ALLOWED_MODIFIERS, ...REJECTED_MODIFIERS],
+            options,
+            eslintPackage,
+          ),
+        ).toEqual(REJECTED_MODIFIERS);
+      },
+      60_000,
+    );
+
+    it("accepts the ones that arbitraryValuesAllow matches", async () => {
+      const allowed = [
+        ...['"bg-black/[31%]"', '"hover:!bg-black/[50%]"'],
+        ...["`bg-black/[${size}%]`", '"-indent-4/[2px]"'],
+        '"md:text-sm/[17px]"',
+      ];
+      const rest = ['"bg-black/[0.31]"', '"text-sm/[17px]"'];
+
+      expect(
+        await reportedModifiers(
+          [...allowed, ...rest],
+          {
+            arbitraryValuesAllow: [
+              ...["bg-black/[*%]", "indent-4/[*]", "md:text-sm/[*]"],
+            ],
+          },
+          eslintPackage,
+        ),
+      ).toEqual(rest);
+    }, 60_000);
+
+    it("follows the folders of shadcn/no-arbitrary-values", async () => {
+      const source =
+        'export const A = () => <i className="p-[13px] bg-black/[31%]" />;\n';
+      const strict = ["src/routes/a", "src/components/a", "src/lib/a"];
+      const exempt = ["src/components/ui/a", "src/components/ui-draft/a"];
+      const root = createProject(
+        Object.fromEntries(
+          [...strict, ...exempt].flatMap((file) => [
+            [`${file}.tsx`, source],
+            [`${file}.stories.tsx`, source + STORY_EXPORTS],
+          ]),
+        ),
+      );
+
+      expect(summarize(await lint(root, {}, eslintPackage))).toEqual(
+        strict
+          .flatMap((file) => [`${file}.tsx`, `${file}.stories.tsx`])
+          .flatMap((file) => [
+            `${file}:1 error ${MODIFIER_RULE}`,
+            `${file}:1 error shadcn/no-arbitrary-values`,
+          ])
+          .sort(),
+      );
+    }, 60_000);
+  },
+);
+
+describe("arbitrary modifiers", () => {
+  it("adds no report from another rule for accepted classes", async () => {
+    expect(
+      await reportedValues([
+        ...["bg-black/65", "text-sm/6", "aspect-[16/10]", "opacity-(--dim)"],
+        ...["p-(--space-section)", "[&_svg]:size-4"],
+      ]),
+    ).toEqual([]);
+  });
+
+  it("accepts custom property shorthand when the list is empty", async () => {
+    expect(
+      await reportedValues(["opacity-(--dim)", "p-(--space-section)"], {
+        arbitraryValuesAllow: [],
+      }),
+    ).toEqual([]);
+  });
+
+  it("reads class props and helper calls, and no other string", async () => {
+    const root = createProject({
+      "src/routes/page.tsx": `import { cva } from "class-variance-authority";
+import { Card } from "@/components/card";
+
+export const tone = cva("bg-black/[31%]");
+export const route = "/blog/[slug]";
+export const A = () => <a href="/blog/[slug]" data-class="a/[b]" />;
+export const B = () => <Card titleClassName="text-sm/[17px]" />;
+`,
+      "src/components/card.tsx":
+        "export const Card = (_: { titleClassName: string }) => null;\n",
+    });
+
+    const reports = await lint(root);
+
+    expect(summarize(reports)).toEqual([
+      `src/routes/page.tsx:4 error ${MODIFIER_RULE}`,
+      `src/routes/page.tsx:7 error ${MODIFIER_RULE}`,
+    ]);
+    expect(reports[0]!.message).toContain('"bg-black/[31%]"');
+  });
+});
+
 describe("designKit()", () => {
   it("is both the default and a named export", () => {
     expect(namedDesignKit).toBe(designKit);

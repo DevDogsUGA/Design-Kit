@@ -46,6 +46,7 @@ import {
   type RunCommand,
   runCommand,
 } from "../core/transaction";
+import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
   CommandFailure,
@@ -56,6 +57,7 @@ import {
   failed,
   isExcluded,
   loadProject,
+  PLAIN_NAME,
   refuse,
   rollBack,
 } from "./add";
@@ -81,7 +83,6 @@ export interface PromoteDeps {
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
-const STORY_SUFFIX = ".stories.tsx";
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 const MDX_FILE = /\.mdx$/;
 const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css)$/;
@@ -243,6 +244,7 @@ export async function runPromote(
 
 /** Problems that exit 4, because a file in the project needs a decision. */
 const CONFLICT_IDS = new Set([
+  "promote.duplicate-story",
   "promote.fallback-story",
   "promote.missing-story",
   "promote.already-approved",
@@ -285,7 +287,8 @@ function selectComponents(
           "promote.no-draft",
           `${displayPath(paths, file)} does not exist.`,
         ),
-        fix: `Run "npx --no design-kit add ${name}".`,
+        // `add` accepts other names only for a file that exists.
+        fix: `${PLAIN_NAME.test(name) ? "Run" : "Create the file, then run"} "npx --no design-kit add ${name}".`,
       });
       continue;
     }
@@ -294,9 +297,13 @@ function selectComponents(
     else {
       selection.files.set(name, files);
       selection.collisions.push(
-        ...files
-          .map((from) => join(paths.ui, basename(from)))
-          .filter((to) => existsSync(to)),
+        ...new Set(
+          files.flatMap((from) => {
+            const to = join(paths.ui, basename(from));
+            if (LOADED_STORY.test(to)) return findStories(to);
+            return existsSync(to) ? [to] : [];
+          }),
+        ),
       );
     }
     selection.diagnostics.push(...checkStory(name, staysInPlace, paths));
@@ -334,12 +341,10 @@ function checkStory(
   staysInPlace: boolean,
   paths: ResolvedProjectPaths,
 ): Diagnostic[] {
-  const story = join(
-    staysInPlace ? paths.ui : paths.draft,
-    `${name}${STORY_SUFFIX}`,
-  );
-  const file = displayPath(paths, story);
-  if (!existsSync(story)) {
+  const base = join(staysInPlace ? paths.ui : paths.draft, name);
+  const [story, other] = findStories(`${base}.tsx`);
+  const file = displayPath(paths, story ?? `${base}.stories.tsx`);
+  if (story === undefined) {
     return [
       {
         ...errorDiagnostic(
@@ -348,6 +353,18 @@ function checkStory(
         ),
         file,
         fix: `Run "npx --no design-kit add ${name}".`,
+      },
+    ];
+  }
+  if (other !== undefined) {
+    return [
+      {
+        ...errorDiagnostic(
+          "promote.duplicate-story",
+          `${name} has two story files, ${basename(story)} and ${basename(other)}. Both stories would have the same Storybook ID.`,
+        ),
+        file,
+        fix: "Keep only one of the two files.",
       },
     ];
   }
@@ -391,7 +408,7 @@ function checkStory(
       `The status of ${name} cannot be read from its story. ${error.message}`,
     );
   }
-  for (const { name: exported, readable } of openStories(content)) {
+  for (const { name: exported, readable } of openStories(content, story)) {
     diagnostics.push({
       ...errorDiagnostic(
         "promote.open-question",
@@ -716,8 +733,8 @@ function planPromotion(
     return {
       from,
       to,
-      content: from.endsWith(STORY_SUFFIX)
-        ? setStoryStatus(content, "agreed")
+      content: LOADED_STORY.test(from)
+        ? setStoryStatus(content, "agreed", from)
         : content,
     };
   });
@@ -737,14 +754,16 @@ function planPromotion(
 
   for (const name of selection.inPlace.keys()) {
     // The story may also import a draft that moves.
-    const story = join(paths.ui, `${name}${STORY_SUFFIX}`);
-    updates.set(
-      story,
-      setStoryStatus(
-        updates.get(story) ?? readFileSync(story, "utf8"),
-        "agreed",
-      ),
-    );
+    for (const story of findStories(join(paths.ui, `${name}.tsx`))) {
+      updates.set(
+        story,
+        setStoryStatus(
+          updates.get(story) ?? readFileSync(story, "utf8"),
+          "agreed",
+          story,
+        ),
+      );
+    }
   }
 
   const index = join(paths.ui, "index.ts");
@@ -1191,7 +1210,7 @@ async function runChecks(
         "tools",
         "test",
         "run",
-        ...files.filter((file) => file.endsWith(STORY_SUFFIX)),
+        ...files.filter((file) => LOADED_STORY.test(file)),
       ],
     ],
   ] as const) {

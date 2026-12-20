@@ -473,6 +473,8 @@ export default createStorybookMain({
       "card.tsx",
       "card.stories.tsx",
       "card.test.tsx",
+      "dialog.tsx",
+      "dialog.stories.ts",
       "index.ts",
     ]) {
       write(`src/components/ui/${file}`, "");

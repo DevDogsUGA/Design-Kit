@@ -16,6 +16,7 @@ import {
   type PromoteOptions,
   runPromote,
 } from "../../src/cli/promote";
+import { runAdd } from "../../src/cli/add";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { renderFallbackStory } from "../../src/core/stories";
@@ -189,8 +190,44 @@ describe("preconditions", () => {
     expect(result.diagnostics[0]?.file).toBe(`${UI}/button.stories.tsx`);
   });
 
+  it.each([
+    ["ts", "tsx"],
+    ["tsx", "ts"],
+  ])(
+    "exits 4 when a .stories.%s draft meets a .stories.%s file in ui",
+    async (from, to) => {
+      write(`${DRAFT}/button.tsx`, "export const X = () => null;\n");
+      write(`${DRAFT}/button.stories.${from}`, story("button"));
+      write(`${UI}/button.stories.${to}`, "");
+      const result = await expectRefusal(() => promote("button"), 4, [
+        "promote.target-exists",
+      ]);
+      expect(result.diagnostics[0]?.file).toBe(`${UI}/button.stories.${to}`);
+    },
+  );
+
+  it("promote.duplicate-story", async () => {
+    draft("button");
+    write(`${DRAFT}/button.stories.ts`, story("button"));
+    const result = await expectRefusal(() => promote("button"), 4, [
+      "promote.duplicate-story",
+    ]);
+    expect(result.diagnostics[0]).toMatchObject({
+      file: `${DRAFT}/button.stories.tsx`,
+      message: expect.stringContaining("button.stories.ts."),
+    });
+  });
+
   it("promote.no-draft", async () => {
-    await expectRefusal(() => promote("button"), 1, ["promote.no-draft"]);
+    const result = await expectRefusal(() => promote(["button", "Tabs"]), 1, [
+      "promote.no-draft",
+      "promote.no-draft",
+    ]);
+    // `add` refuses "Tabs" until the file exists.
+    expect(result.diagnostics.map(({ fix }) => fix)).toEqual([
+      'Run "npx --no design-kit add button".',
+      'Create the file, then run "npx --no design-kit add Tabs".',
+    ]);
   });
 
   it("promote.no-story", async () => {
@@ -220,11 +257,19 @@ describe("preconditions", () => {
 
   describe("promote.fallback-story", () => {
     const fallback = (name: string) =>
-      renderFallbackStory(`${name}.tsx`, "export const X = () => null;\n");
+      renderFallbackStory(`${name}.tsx`, "export const X = () => null;\n")!;
 
     it.each([
       ["with its comment", (text: string) => text],
       ["from 0.1.0", (text: string) => text.replace(/^\/\/.*\n/, "")],
+      [
+        "with a default import and no comment",
+        () =>
+          renderFallbackStory(
+            "button.tsx",
+            "export default () => null;\n",
+          )!.replace(/^\/\/.*\n/, ""),
+      ],
     ])("refuses the fallback story %s", async (_, change) => {
       draft("button");
       write(`${DRAFT}/button.stories.tsx`, change(fallback("button")));
@@ -491,6 +536,26 @@ describe("moving", () => {
     const after = read(`${UI}/button.stories.tsx`);
     expect(after).toBe(before.replace('"proposed"', '"agreed"'));
     expect([...readMetaTags(after, "x.tsx")]).toEqual(["autodocs", "agreed"]);
+  });
+
+  it("moves and checks a .stories.ts file", async () => {
+    write(`${DRAFT}/button.tsx`, "export const X = () => null;\n");
+    write(`${DRAFT}/button.stories.ts`, story("button"));
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote("button", {}, { runCommand });
+    expect(result).toMatchObject({ ok: true, exitCode: 0, diagnostics: [] });
+    expect(result.moved.map(({ to }) => to)).toEqual([
+      `${UI}/button.stories.ts`,
+      `${UI}/button.tsx`,
+    ]);
+    expect(read(`${UI}/button.stories.ts`)).toBe(
+      story("button", '"autodocs", "agreed"'),
+    );
+    expect(runCommand.mock.calls[1]?.[1].slice(-2)).toEqual([
+      "run",
+      `${UI}/button.stories.ts`,
+    ]);
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
   });
 
   it("rewrites imports in drafts, stories, tests, MDX, and pages", async () => {
@@ -1089,8 +1154,69 @@ describe("a ui component in storyCoverage.exclude", () => {
     });
   });
 
+  it("approves a .stories.ts file", async () => {
+    const file = `${UI}/button.stories.ts`;
+    rmSync(join(dir, STORY));
+    write(file, story("button"));
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote("button", {}, { runCommand });
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      updated: ["design-kit.json", file],
+    });
+    expect(read(file)).toBe(story("button", '"autodocs", "agreed"'));
+    expect(exists(STORY)).toBe(false);
+    expect(runCommand.mock.calls[1]?.[1].at(-1)).toBe(file);
+    expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
+  });
+
+  it("exits 4 for two story files", async () => {
+    write(`${UI}/button.stories.ts`, story("button"));
+    await expectRefusal(() => promote("button"), 4, [
+      "promote.duplicate-story",
+    ]);
+  });
+
+  it.each(["Button", "my_button"])(
+    "adopts the file name %s with the commands that it names",
+    async (name) => {
+      rmSync(join(dir, UI), { recursive: true });
+      const file = `${UI}/${name}.tsx`;
+      write(file, "export default () => null;\n");
+      write("src/app.css", "");
+      exclude(file);
+      const refused = await expectRefusal(() => promote(name), 4, [
+        "promote.missing-story",
+      ]);
+      expect(refused.diagnostics[0]?.fix).toBe(
+        `Run "npx --no design-kit add ${name}".`,
+      );
+
+      const added = await runAdd(
+        {
+          cwd: dir,
+          components: [name],
+          yes: true,
+          json: true,
+          dryRun: false,
+          withStoryDeps: false,
+          stories: true,
+        },
+        { log: () => {} },
+      );
+      const storyFile = `${UI}/${name}.stories.tsx`;
+      expect(added).toMatchObject({ exitCode: 0, created: [storyFile] });
+      await expectRefusal(() => promote(name), 4, ["promote.fallback-story"]);
+
+      write(storyFile, story(name));
+      expect((await promote(name)).exitCode).toBe(0);
+      expect(readDesignKitConfig(dir).storyCoverage).toBeUndefined();
+    },
+  );
+
   it("exits 4 for the fallback story", async () => {
-    write(STORY, renderFallbackStory("button.tsx", read(BUTTON)));
+    write(STORY, renderFallbackStory("button.tsx", read(BUTTON))!);
     await expectRefusal(() => promote("button"), 4, ["promote.fallback-story"]);
   });
 
