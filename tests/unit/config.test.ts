@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ajv } from "ajv";
+import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import schema from "../../schema.json";
 import {
@@ -9,6 +10,7 @@ import {
   DEFAULT_STARTER_COMPONENTS,
   type DesignKitConfig,
   DesignKitConfigError,
+  joinShortArrays,
   readDesignKitConfig,
   validateDesignKitConfig,
   writeDesignKitConfig,
@@ -239,6 +241,38 @@ describe("design-kit.json on disk", () => {
     expect(readDesignKitConfig(dir)).toEqual(next);
   });
 
+  it("writes the format of Prettier for a new file and a changed value", async () => {
+    const isFormatted = () =>
+      check(readFileSync(file, "utf8"), { filepath: "design-kit.json" });
+    const exclude = ["a", "b", "c"].map(
+      (name) => `src/components/ui/${name}.tsx`,
+    );
+    writeDesignKitConfig(dir, { ...createConfig(), colorSchemes: ["dark"] });
+    expect(await isFormatted()).toBe(true);
+    for (const count of [1, 2, 3]) {
+      writeDesignKitConfig(dir, {
+        ...createConfig(),
+        colorSchemes: ["light", "dark"],
+        storyCoverage: { exclude: exclude.slice(0, count) },
+      });
+      expect(await isFormatted()).toBe(true);
+    }
+    expect(readFileSync(file, "utf8")).toContain(
+      '  "colorSchemes": ["light", "dark"]',
+    );
+  });
+
+  it("changes no byte of a file whose values stay the same", () => {
+    const text = JSON.stringify(
+      { ...createConfig(), colorSchemes: ["dark"] },
+      null,
+      2,
+    );
+    writeFileSync(file, text);
+    writeDesignKitConfig(dir, readDesignKitConfig(dir));
+    expect(readFileSync(file, "utf8")).toBe(text);
+  });
+
   it("names the init command when the file is missing", () => {
     expect(() => readDesignKitConfig(dir)).toThrow(DesignKitConfigError);
     expect(() => readDesignKitConfig(dir)).toThrow("npx --no design-kit init");
@@ -256,6 +290,104 @@ describe("design-kit.json on disk", () => {
       writeDesignKitConfig(dir, { ...createConfig(), kitVersion: "latest" }),
     ).toThrow(DesignKitConfigError);
     expect(readFileSync(file, "utf8")).toBe(before);
+  });
+});
+
+describe("joinShortArrays", () => {
+  const list = (length: number) =>
+    `{\n  "a": [\n    "${"x".repeat(length - 12)}"\n  ],\n  "b": 1\n}\n`;
+
+  it("joins an array up to 80 columns, with its comma", async () => {
+    const joined = joinShortArrays(list(80));
+    expect(joined.split("\n")[1]).toHaveLength(80);
+    expect(joinShortArrays(list(81))).toBe(list(81));
+    for (const text of [joined, list(81)]) {
+      expect(await check(text, { filepath: "design-kit.json" })).toBe(true);
+    }
+  });
+
+  it.each([
+    ["a line comment", '{ "a": [\n  "x" // Note.\n] }'],
+    ["a block comment on its own line", '{ "a": [\n  /* Note. */\n  "x"\n] }'],
+    ["a comment of two lines", '{ "a": [\n  "x" /* A\n  note. */\n] }'],
+    ["an object", '{ "a": [\n  { "b": 1 }\n] }'],
+    ["broken JSON", "{"],
+    ["nothing", ""],
+  ])("leaves %s alone", (_, text) => {
+    expect(joinShortArrays(text)).toBe(text);
+  });
+
+  /** Prettier joins the array exactly when `joinShortArrays` does. */
+  const expectPrettier = async (text: string, isJoined: boolean) => {
+    const result = joinShortArrays(text);
+    expect(result !== text).toBe(isJoined);
+    expect(await check(result, { filepath: "design-kit.json" })).toBe(true);
+  };
+
+  it.each([
+    [1, "漢"],
+    [1, "한"],
+    [1, "。"],
+    [1, "Ａ"],
+    [1, "😀"],
+    // One emoji from several code points.
+    [1, "👩‍👩‍👧"],
+    [1, "❤️"],
+    [1, "🇺🇸"],
+    [0, "é"],
+    [0, "ｱ"],
+    [0, "→"],
+    // A combining accent takes no column.
+    [0, "e\u0301"],
+  ])("counts %i extra column for %s", async (extra, character) => {
+    const list = (width: number) =>
+      `{\n  "a": [\n    "${character}${"x".repeat(width - 13 - extra)}"\n  ],\n  "b": 1\n}\n`;
+    await expectPrettier(list(80), true);
+    await expectPrettier(list(81), false);
+  });
+
+  it.each([
+    ["a comment before the comma", " /* Note. */,"],
+    ["two comments", " /* A. */ /* B. */,"],
+    ["wide characters in the comment", " /* 漢字 */,"],
+  ])("counts %s after the array", async (_, after) => {
+    const wide = after.replace(/[^漢字]/g, "").length;
+    const list = (width: number) =>
+      `{\n  "a": [\n    "${"x".repeat(width - 11 - after.length - wide)}"\n  ]${after}\n  "b": 1\n}\n`;
+    await expectPrettier(list(80), true);
+    await expectPrettier(list(81), false);
+  });
+
+  it("does not count a line comment or a later line", async () => {
+    const value = "x".repeat(60);
+    const note = "y".repeat(40);
+    for (const after of [`, // ${note}`, ` /* y\n   ${note} */,`]) {
+      await expectPrettier(
+        `{\n  "a": [\n    "${value}"\n  ]${after}\n  "b": 1\n}\n`,
+        true,
+      );
+    }
+  });
+
+  it("keeps a block comment beside its value", async () => {
+    for (const [items, expected] of [
+      ['"x" /* Note. */,\n    "y"', '["x" /* Note. */, "y"]'],
+      ['/* Note. */ "x",\n    "y"', '[/* Note. */ "x", "y"]'],
+      ['"x",\n    "y" /* Note. */', '["x", "y" /* Note. */]'],
+    ] as const) {
+      const text = `{\n  "a": [\n    ${items}\n  ]\n}\n`;
+      expect(joinShortArrays(text)).toBe(`{\n  "a": ${expected}\n}\n`);
+      await expectPrettier(text, true);
+    }
+  });
+
+  it("keeps CRLF, a string with //, and arrays outside the path", () => {
+    expect(
+      joinShortArrays(
+        '{\r\n  "a": [\r\n    "//x"\r\n  ],\r\n  "b": [\r\n    1\r\n  ]\r\n}',
+        ["a"],
+      ),
+    ).toBe('{\r\n  "a": ["//x"],\r\n  "b": [\r\n    1\r\n  ]\r\n}');
   });
 });
 

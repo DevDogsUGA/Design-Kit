@@ -2,18 +2,18 @@
 
 Design-Kit is one npm package with a CLI and three main importable entries (`/eslint`, `/vitest`, `/storybook`), plus browser-safe Next.js Storybook stubs (`/storybook/next-link`, `/storybook/next-navigation`). `tsdown` builds ESM entry files and shared chunks in `dist/`.
 
-| Path             | Contents                                                                                                                                               |
-| :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/core/`      | Config file, project paths, upstream versions, command types, file transactions, story transforms, and update notifications. Commands share this code. |
-| `src/cli/`       | One file per command. `index.ts` parses flags, prints results, and sets the exit code.                                                                 |
-| `src/theme/`     | CSS parser and contrast math                                                                                                                           |
-| `src/eslint/`    | `/eslint` entry                                                                                                                                        |
-| `src/vitest/`    | `/vitest` entry                                                                                                                                        |
-| `src/storybook/` | `/storybook` entry                                                                                                                                     |
-| `templates/`     | Files that `init` copies into a project                                                                                                                |
-| `skills/`        | Agent skill that `design-kit skill` prints                                                                                                             |
-| `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                                                                                    |
-| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture                                                                                   |
+| Path             | Contents                                                                                                                                                                     |
+| :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/core/`      | Config file, project paths, upstream versions, command types, file transactions, story transforms, story test detection, and update notifications. Commands share this code. |
+| `src/cli/`       | One file per command. `index.ts` parses flags, prints results, and sets the exit code.                                                                                       |
+| `src/theme/`     | CSS parser and contrast math                                                                                                                                                 |
+| `src/eslint/`    | `/eslint` entry                                                                                                                                                              |
+| `src/vitest/`    | `/vitest` entry                                                                                                                                                              |
+| `src/storybook/` | `/storybook` entry                                                                                                                                                           |
+| `templates/`     | Files that `init` copies into a project                                                                                                                                      |
+| `skills/`        | Agent skill that `design-kit skill` prints                                                                                                                                   |
+| `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                                                                                                          |
+| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture                                                                                                         |
 
 ## Rules
 

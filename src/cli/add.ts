@@ -48,6 +48,7 @@ import {
   type RegistryStory,
   relativeSpecifier,
   renderFallbackStory,
+  requiredProps,
   syntaxErrors,
   toPosixPath,
   transformRegistryStory,
@@ -864,15 +865,41 @@ class AddRun {
 
   /**
    * Writes the fallback story beside a component file. Returns false and warns
-   * when the file exports no component.
+   * when the file exports no component. Also warns about required props, because
+   * the fallback story passes none.
    */
   #writeFallbackStory(file: string): boolean {
-    const story = renderFallbackStory(file, readFileSync(file, "utf8"));
+    const content = readFileSync(file, "utf8");
+    const story = renderFallbackStory(file, content);
     if (story === null) {
       this.#result.diagnostics.push(noComponentExport(this.#paths, file));
       return false;
     }
     this.#transaction.write(storyOf(file), story);
+    const { names, isOptionalParameter } = requiredProps(
+      file,
+      content,
+      this.#paths.appDir,
+    );
+    if (names.length > 0) {
+      const name = componentName(file);
+      const props = names.join(", ");
+      this.#result.diagnostics.push({
+        id: "add.fallback-required-props",
+        severity: "warning",
+        message: `The fallback story of ${name} passes no props, but the component requires ${props}. ${
+          isOptionalParameter
+            ? "The component also lets a caller leave out the props parameter, and Storybook rejects that type."
+            : "The story fails the type check until it passes them."
+        }`,
+        file: displayPath(this.#paths, storyOf(file)),
+        fix: `${
+          isOptionalParameter
+            ? "Make the props parameter of the component required, or make each prop optional. For required props, add"
+            : "Add"
+        } args with ${props} to the story before you run tsc or "npx --no design-kit promote ${name}".`,
+      });
+    }
     return true;
   }
 
@@ -1191,7 +1218,8 @@ function isYarnClassic(appDir: string): boolean {
   });
 }
 
-function foldersUpToGitRoot(appDir: string): string[] {
+/** The app folder and every folder above it, up to the git root. */
+export function foldersUpToGitRoot(appDir: string): string[] {
   const root = findGitRoot(appDir) ?? appDir;
   const folders = [appDir];
   while (folders.at(-1) !== root) folders.push(dirname(folders.at(-1)!));

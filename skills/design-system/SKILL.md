@@ -60,6 +60,8 @@ When a lint rule fails, change the code to use a theme token or a scale class. I
 - Do not edit `arbitraryValuesAllow`, `restyleAllow`, or `restyleContracts`.
 - Do not add an `eslint-disable` comment, turn a rule off, or lower its severity.
 - Do not wrap a fixed length in `calc()` or `clamp()`, or pair it with a percentage, to pass `shadcn/no-arbitrary-values` or `design-kit/no-arbitrary-modifiers`.
+- Do not import a legacy page or component stylesheet into the theme CSS file to clear `shadcn/no-unknown-classes`. Redesign the page or component with theme tokens and `ui` components, then delete its stylesheet.
+- Do not move legacy styles into CSS Modules (`*.module.css`). The Tailwind lint rules cannot check those classes.
 
 ## Tokens and contrast
 

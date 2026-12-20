@@ -16,6 +16,7 @@ import {
   type ParseError,
   parseTree,
 } from "jsonc-parser";
+import picomatch from "picomatch";
 import semver from "semver";
 import type * as TsMorph from "ts-morph";
 import { peerDependencies } from "../../package.json";
@@ -56,6 +57,7 @@ import {
 import {
   findImportedFile,
   moduleExports,
+  toPosixPath,
   withoutScriptExtension,
 } from "../core/stories";
 import {
@@ -354,6 +356,7 @@ async function initialize(
   );
   configurePackageJson(files, hasUnitProject, options.prepare ?? true);
   await configureEslint(files, cnAlias, result);
+  checkTsconfigFiles(files, result);
 
   // 9. Write the design files.
   writeDesignFiles(files, config, result);
@@ -967,6 +970,106 @@ function configureTsconfig(files: ProjectFiles, result: CommandResult): void {
   }
 }
 
+/** Files at three depths, like the ones that `storybook build` writes. */
+const BUILT_STORYBOOK_FILES = [
+  "storybook-static/index.js",
+  "storybook-static/assets/index.js",
+  "storybook-static/sb-addons/docs/manager-bundle.js",
+];
+
+/** The search that TypeScript runs on disk. Its types leave this function out. */
+type MatchFiles = (
+  path: string,
+  extensions: readonly string[] | undefined,
+  excludes: readonly string[] | undefined,
+  includes: readonly string[] | undefined,
+  useCaseSensitiveFileNames: boolean,
+  currentDirectory: string,
+  depth: number | undefined,
+  getFileSystemEntries: (path: string) => {
+    files: string[];
+    directories: string[];
+  },
+  realpath: (path: string) => string,
+) => string[];
+
+/**
+ * Warns when tsconfig.json includes the JavaScript files of a Storybook build.
+ * `tsc` would then report thousands of errors in minified code.
+ */
+function checkTsconfigFiles(files: ProjectFiles, result: CommandResult): void {
+  const file = "tsconfig.json";
+  const text = files.read(file);
+  if (text === null) return;
+  const errors: ParseError[] = [];
+  const json: unknown = parse(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || typeof json !== "object" || json === null) return;
+
+  // TypeScript reads "extends" and "allowJs", and then searches a file tree that
+  // holds only the built files. It does not search for `"files": []`.
+  const { ts } = loadTsMorph();
+  const { matchFiles } = ts as unknown as { matchFiles?: MatchFiles };
+  if (typeof matchFiles !== "function") return;
+  const built = BUILT_STORYBOOK_FILES.map((path) =>
+    toPosixPath(resolve(files.appDir, path)),
+  );
+  const listEntries = (folder: string) => {
+    const prefix = folder.endsWith("/") ? folder : `${folder}/`;
+    const paths = built
+      .filter((path) => path.startsWith(prefix))
+      .map((path) => path.slice(prefix.length).split("/"));
+    const names = (isFile: boolean) => [
+      ...new Set(
+        paths
+          .filter((parts) => (parts.length === 1) === isFile)
+          .map(([name]) => name!),
+      ),
+    ];
+    return { files: names(true), directories: names(false) };
+  };
+  let exclude: readonly string[] = [];
+  let hasBuiltFiles = false;
+  ts.parseJsonConfigFileContent(
+    json,
+    {
+      ...ts.sys,
+      readDirectory: (root, extensions, excludes, includes, depth) => {
+        exclude = excludes ?? [];
+        const found = matchFiles(
+          root,
+          extensions,
+          excludes,
+          includes,
+          ts.sys.useCaseSensitiveFileNames,
+          files.appDir,
+          depth,
+          listEntries,
+          (path) => path,
+        );
+        hasBuiltFiles ||= found.length > 0;
+        return found;
+      },
+    },
+    files.appDir,
+    undefined,
+    join(files.appDir, file),
+  );
+  if (!hasBuiltFiles) return;
+
+  const excluded = exclude.length > 0 ? exclude : ["node_modules"];
+  result.diagnostics.push({
+    id: "init.tsconfig-storybook-static",
+    severity: "warning",
+    message:
+      "tsconfig.json includes JavaScript files and does not exclude storybook-static. After a Storybook build, tsc also checks the built files.",
+    file,
+    fix: `"exclude": ${JSON.stringify([...excluded, "storybook-static"])}`,
+  });
+  result.nextSteps.push(
+    'Add "storybook-static" to "exclude" in tsconfig.json, so that tsc does not check the files of a Storybook build.',
+  );
+}
+
 type Source = TsMorph.SourceFile;
 type ObjectLiteral = TsMorph.ObjectLiteralExpression;
 
@@ -1155,10 +1258,8 @@ function findValue(
 }
 
 /**
- * Adds items to the array or object at `path`, each on its own line, and keeps
- * every comment. It creates missing parents. Returns false when a value has
- * another shape. The edit replaces text, because the ts-morph methods change
- * the indentation, so nodes found before the call are no longer valid.
+ * Adds items to the array or object at `path` and creates missing parents.
+ * Returns false when a value has another shape.
  */
 function insertItems(
   source: Source,
@@ -1167,13 +1268,29 @@ function insertItems(
   items: string[],
   brackets: "[]" | "{}" = "[]",
 ): boolean {
-  const { Node } = loadTsMorph();
   const value = findValue(source, path);
   if (value === "absent") {
     const property = `${path.at(-1)}: ${renderItems(items, "", brackets)}`;
     return insertItems(source, path.slice(0, -1), "end", [property], "{}");
   }
-  if (typeof value === "string") return false;
+  return (
+    typeof value !== "string" && insertInto(value, position, items, brackets)
+  );
+}
+
+/**
+ * Adds items to an array or object, each on its own line, and keeps every
+ * comment. Returns false for another value. The edit replaces text, because the
+ * ts-morph methods change the indentation, so nodes found before the call are no
+ * longer valid.
+ */
+function insertInto(
+  value: TsMorph.Node,
+  position: "start" | "end",
+  items: string[],
+  brackets: "[]" | "{}" = "[]",
+): boolean {
+  const { Node } = loadTsMorph();
   let current: TsMorph.Node[];
   if (brackets === "[]" && Node.isArrayLiteralExpression(value)) {
     current = value.getElements();
@@ -1209,7 +1326,9 @@ function insertItems(
     const hasComma = /^(\s|\/\*[^]*?\*\/|\/\/.*\n)*,/.test(rest);
     replacement = `${text.slice(0, end)}${hasComma ? "" : ","}${rest}${added}\n${indentation}${brackets[1]}`;
   }
-  source.replaceText([value.getStart(), value.getEnd()], replacement);
+  value
+    .getSourceFile()
+    .replaceText([value.getStart(), value.getEnd()], replacement);
   return true;
 }
 
@@ -1773,7 +1892,7 @@ function configurePackageJson(
   for (const [name, command] of [
     ["storybook", "storybook dev -p 6006"],
     ["build-storybook", "storybook build"],
-    ["test:stories", "vitest run --project storybook"],
+    ["test:stories", "vitest run --project storybook --passWithNoTests"],
   ] as const) {
     setDefault(["scripts", name], scripts[name], command);
   }
@@ -1899,6 +2018,169 @@ function matchesCn(pattern: string, flags: string): boolean {
   }
 }
 
+/** Reports whether a call combines flat configs, such as `defineConfig()`. */
+function isConfigCall(
+  node: TsMorph.Node | undefined,
+): node is TsMorph.CallExpression {
+  const { Node } = loadTsMorph();
+  return (
+    Node.isCallExpression(node) &&
+    // `tseslint.config()` is the older name of `defineConfig()`.
+    /^(defineConfig|[\w$]+\.(config|defineConfig))$/.test(
+      node.getExpression().getText(),
+    )
+  );
+}
+
+/** The array that a flat config exports, or the call that gets its items. */
+function findFlatConfig(source: Source): TsMorph.Node | undefined {
+  const { Node } = loadTsMorph();
+  const exported = resolveStatic(
+    source
+      .getExportAssignment((assignment) => !assignment.isExportEquals())
+      ?.getExpression(),
+  );
+  if (!isConfigCall(exported)) return exported;
+  const args = exported.getArguments();
+  const only = args.length === 1 ? resolveStatic(args[0]) : undefined;
+  return Node.isArrayLiteralExpression(only) ? only : exported;
+}
+
+/** Items of an array or a config call, through spreads and nested arrays. */
+function listItems(
+  node: TsMorph.Node | undefined,
+  path: readonly TsMorph.Node[] = [],
+): TsMorph.Node[] {
+  const { Node } = loadTsMorph();
+  const value = resolveStatic(
+    Node.isSpreadElement(node) ? node.getExpression() : node,
+  );
+  if (!value || path.includes(value)) return [];
+  const items = Node.isArrayLiteralExpression(value)
+    ? value.getElements()
+    : isConfigCall(value)
+      ? value.getArguments()
+      : null;
+  return items
+    ? items.flatMap((item) => listItems(item, [...path, value]))
+    : [value];
+}
+
+/**
+ * The pattern lists that ESLint applies to every config, in order. Those are
+ * `globalIgnores()` and an object with no key except `ignores` and `name`. Any
+ * other key limits `ignores` to that one object.
+ */
+function findGlobalIgnores(source: Source): TsMorph.Node[] {
+  const { Node } = loadTsMorph();
+  const names = new Set(["globalIgnores"]);
+  for (const declaration of source.getImportDeclarations()) {
+    if (declaration.getModuleSpecifierValue() !== "eslint/config") continue;
+    for (const named of declaration.getNamedImports()) {
+      const alias = named.getAliasNode()?.getText();
+      if (alias && named.getName() === "globalIgnores") names.add(alias);
+    }
+  }
+  return listItems(findFlatConfig(source)).flatMap((item) => {
+    if (Node.isCallExpression(item)) {
+      const callee = item.getExpression().getText().split(".").at(-1)!;
+      return names.has(callee) ? item.getArguments().slice(0, 1) : [];
+    }
+    if (!Node.isObjectLiteralExpression(item)) return [];
+    const keys = item.getProperties().map(propertyKey);
+    if (!keys.every((key) => key === "ignores" || key === "name")) return [];
+    const property = item.getProperty("ignores");
+    return Node.isPropertyAssignment(property)
+      ? [property.getInitializerOrThrow()]
+      : Node.isShorthandPropertyAssignment(property)
+        ? [property.getNameNode()]
+        : [];
+  });
+}
+
+/** Reports whether ESLint ignores a file. The last pattern that matches wins. */
+function isGloballyIgnored(lists: TsMorph.Node[], file: string): boolean {
+  const { Node } = loadTsMorph();
+  // A pattern that matches a folder covers every file in it.
+  const parts = file.split("/");
+  const paths = parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+  let isIgnored = false;
+  for (const item of lists.flatMap((list) => listItems(list))) {
+    if (
+      !Node.isStringLiteral(item) &&
+      !Node.isNoSubstitutionTemplateLiteral(item)
+    ) {
+      continue;
+    }
+    const [, negation, pattern] = /^(!?)([^]*)$/.exec(item.getLiteralText())!;
+    const glob = posix.normalize(pattern!).replace(/\/$/, "");
+    const isMatch = picomatch(glob, { dot: true });
+    if (paths.some((path) => isMatch(path))) isIgnored = !negation;
+  }
+  return isIgnored;
+}
+
+/** The paths that the flat config does not ignore for every config. */
+function missingIgnores(source: Source, paths: readonly string[]): string[] {
+  const lists = findGlobalIgnores(source);
+  return paths.filter((path) => {
+    const files = path.endsWith("/**")
+      ? ["index.js", "assets/index.js"].map((file) => path.slice(0, -2) + file)
+      : [path];
+    return !files.every((file) => isGloballyIgnored(lists, file));
+  });
+}
+
+/**
+ * Adds global ignores to a flat config. Returns false when a person must edit
+ * the file.
+ */
+function addIgnores(source: Source, paths: string[]): boolean {
+  const { Node } = loadTsMorph();
+  const config = findFlatConfig(source);
+  if (config && insertInto(config, "end", [renderIgnores(paths)])) return true;
+  if (!isConfigCall(config)) return false;
+
+  // Such as defineConfig(globalIgnores(["dist"]), ...designKit()).
+  const last = findGlobalIgnores(source)
+    .map(resolveStatic)
+    .filter((node) => Node.isArrayLiteralExpression(node))
+    .findLast((list) => list.getElements().length > 0)
+    ?.getElements()
+    .at(-1);
+  if (last) {
+    insertAfter(
+      last,
+      paths.map((path) => JSON.stringify(path)),
+    );
+    return true;
+  }
+  const argument = config.getArguments().at(-1);
+  if (!argument) return false;
+  insertAfter(argument, [renderIgnores(paths)]);
+  return true;
+}
+
+/** Adds items to a list after its last one, on new lines if that one has its own. */
+function insertAfter(last: TsMorph.Node, items: string[]): void {
+  const source = last.getSourceFile();
+  const indentation = lineIndentation(last);
+  const lineStart =
+    source.getFullText().lastIndexOf("\n", last.getStart() - 1) + 1;
+  const separator =
+    lineStart + indentation.length === last.getStart()
+      ? `,\n${indentation}`
+      : ", ";
+  source.insertText(
+    last.getEnd(),
+    items.map((item) => separator + item).join(""),
+  );
+}
+
+function renderIgnores(paths: readonly string[]): string {
+  return `{ ignores: [${paths.map((path) => JSON.stringify(path)).join(", ")}] }`;
+}
+
 async function configureEslint(
   files: ProjectFiles,
   ignoreCnTables: boolean,
@@ -1921,20 +2203,26 @@ async function configureEslint(
   // ESLint throws when two configs register one plugin as different objects.
   const hasStorybook = text?.includes("eslint-plugin-storybook") ?? false;
   const preset = `...designKit({ rootDir: import.meta.dirname${hasStorybook ? ", storybook: false" : ""} })`;
-  const ignores = `{ ignores: ["${CN_TABLES}"] }`;
+  const generated = [
+    "storybook-static/**",
+    ...(ignoreCnTables ? [CN_TABLES] : []),
+  ];
 
+  let hasPreset = false;
+  let missing = generated;
   const edited = await editSource(file, text, (source) => {
-    const isImported = source
+    hasPreset = source
       .getImportDeclarations()
       .some((item) => item.getModuleSpecifierValue() === entry);
-    if (isImported) return true;
+    missing = missingIgnores(source, generated);
+    if (hasPreset) return missing.length === 0 || addIgnores(source, missing);
     if (source.getLocal("designKit")) return false;
     source.addImportDeclaration({
       moduleSpecifier: entry,
       defaultImport: "designKit",
     });
     return insertItems(source, [], "end", [
-      ...(ignoreCnTables ? [ignores] : []),
+      ...(missing.length > 0 ? [renderIgnores(missing)] : []),
       preset,
     ]);
   });
@@ -1942,16 +2230,26 @@ async function configureEslint(
     files.write(file, edited);
     return;
   }
+  if (hasPreset) {
+    manualStep(
+      result,
+      file,
+      "Ignore the files of a Storybook build in an object that has no other key. Otherwise ESLint checks storybook-static.",
+      renderIgnores(missing),
+    );
+    return;
+  }
   manualStep(
     result,
     file,
     text === null
-      ? "The project has no ESLint flat config. Create one that contains the preset."
-      : "Add the preset to the exported config array.",
+      ? "The project has no ESLint flat config. Create one that contains the preset and ignores storybook-static."
+      : "Add the preset to the exported config array, and ignore the files of a Storybook build in storybook-static.",
     `import designKit from "${entry}";
 
 export default [
-${ignoreCnTables ? `  ${ignores},\n` : ""}  ${preset},
+  ${renderIgnores(generated)},
+  ${preset},
 ];`,
   );
 }

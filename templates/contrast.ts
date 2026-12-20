@@ -58,9 +58,5 @@ export const contrastPairs: ContrastPair[] = [
 
 /** Color pairs that nobody should use. */
 export const disallowedPairs: DisallowedPair[] = [
-  {
-    foreground: "border",
-    background: "background",
-    reason: "The border color is for dividers. It is too faint for text.",
-  },
+  // { foreground: "destructive", background: "card", reason: "Too faint." },
 ];

@@ -1,6 +1,13 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as TsMorph from "ts-morph";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
@@ -19,6 +26,7 @@ type Ts = typeof TsMorph.ts;
 type Node = TsMorph.ts.Node;
 type Expression = TsMorph.ts.Expression;
 type SourceFile = TsMorph.ts.SourceFile;
+type TypeNode = TsMorph.ts.TypeNode;
 
 export const STATUS_TAGS = ["open", "proposed", "agreed"] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
@@ -27,7 +35,7 @@ const PREVIEW_IMPORT = "#.storybook/preview";
 const DOWNLOAD_TIMEOUT_MS = 15_000;
 
 /** Loads on first use, because ts-morph is slow to load. */
-function loadTs(): Ts {
+export function loadTs(): Ts {
   return (createRequire(import.meta.url)("ts-morph") as typeof TsMorph).ts;
 }
 
@@ -728,6 +736,417 @@ function isTypeOrEnum(ts: Ts, file: SourceFile, name: string): boolean {
   );
 }
 
+export interface RequiredProps {
+  names: string[];
+  /** True for `(props?: Props)`, which no story accepts, even with `args`. */
+  isOptionalParameter: boolean;
+}
+
+/**
+ * Lists the required props of the component that the fallback story shows. It
+ * follows relative imports of types to the files inside `rootDir`. It finds no
+ * props of a type from a package.
+ */
+export function requiredProps(
+  componentFilePath: string,
+  fileContent: string,
+  rootDir: string,
+): RequiredProps {
+  const none: RequiredProps = { names: [], isOptionalParameter: false };
+  const component = findComponentExport(componentFilePath, fileContent);
+  if (!component) return none;
+  const ts = loadTs();
+  const file = parseSource(ts, fileContent, resolve(componentFilePath));
+  const exportName = component.isDefault ? "default" : component.name;
+  const local = exportedNames(ts, file).find(
+    ({ name }) => name === exportName,
+  )?.local;
+  const value =
+    local === undefined
+      ? component.isDefault && defaultExpression(ts, file)
+      : componentDeclaration(ts, file, local);
+  const props = value && propsType(ts, file, value);
+  if (!props) return none;
+  const files = new TypeFiles(ts, rootDir, file);
+  return {
+    names: [...requiredMembers(ts, files, props.type)],
+    isOptionalParameter: props.isOptional,
+  };
+}
+
+/** The function, class, or expression after `export default`. */
+function defaultExpression(ts: Ts, file: SourceFile): Node | undefined {
+  for (const statement of file.statements) {
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      return statement.expression;
+    }
+    if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement)) &&
+      ts
+        .getModifiers(statement)
+        ?.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)
+    ) {
+      return statement;
+    }
+  }
+  return undefined;
+}
+
+/** The top-level function, class, or variable with a name. */
+function componentDeclaration(
+  ts: Ts,
+  file: SourceFile,
+  name: string,
+): Node | undefined {
+  for (const statement of file.statements) {
+    if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement)) &&
+      statement.name?.text === name
+    ) {
+      return statement;
+    }
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === name) {
+        return declaration;
+      }
+    }
+  }
+  return undefined;
+}
+
+interface PropsType {
+  type: TypeNode;
+  isOptional: boolean;
+}
+
+/** The type of a component's props. Undefined when the file does not state it. */
+function propsType(
+  ts: Ts,
+  file: SourceFile,
+  node: Node,
+  seen = new Set<Node>(),
+): PropsType | undefined {
+  if (seen.has(node)) return undefined;
+  seen.add(node);
+  const next = (child: Node | undefined) =>
+    child && propsType(ts, file, child, seen);
+  const required = (type: TypeNode | undefined) =>
+    type && { type, isOptional: false };
+
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node)
+  ) {
+    const [parameter] = node.parameters;
+    if (!parameter?.type) return undefined;
+    // Storybook takes the type of `args` from the parameter. It still has the
+    // required props when the parameter has a `?` or a default value.
+    const { type, questionToken, initializer } = parameter;
+    const isOptional =
+      questionToken !== undefined ||
+      initializer !== undefined ||
+      (ts.isUnionTypeNode(type) &&
+        type.types.some(({ kind }) => kind === ts.SyntaxKind.UndefinedKeyword));
+    return { type, isOptional };
+  }
+  if (ts.isVariableDeclaration(node)) {
+    // const Card: React.FC<CardProps> = ...
+    if (
+      node.type &&
+      ts.isTypeReferenceNode(node.type) &&
+      /^(React\.)?(FC|FunctionComponent|ComponentType)$/.test(
+        node.type.typeName.getText(file),
+      )
+    ) {
+      return required(node.type.typeArguments?.[0]);
+    }
+    return next(node.initializer);
+  }
+  if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+    // class Card extends React.Component<CardProps>
+    return required(
+      node.heritageClauses?.find(
+        ({ token }) => token === ts.SyntaxKind.ExtendsKeyword,
+      )?.types[0]?.typeArguments?.[0],
+    );
+  }
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression.getText(file);
+    if (/^(React\.)?forwardRef$/.test(callee)) {
+      return required(node.typeArguments?.[1]) ?? next(node.arguments[0]);
+    }
+    return /^(React\.)?memo$/.test(callee)
+      ? (required(node.typeArguments?.[0]) ?? next(node.arguments[0]))
+      : undefined;
+  }
+  if (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  ) {
+    return next(node.expression);
+  }
+  return ts.isIdentifier(node)
+    ? next(componentDeclaration(ts, file, node.text))
+    : undefined;
+}
+
+/**
+ * Finds the interfaces and type aliases that a name stands for, in a file or in
+ * the local files that it imports. It reads each file once.
+ */
+class TypeFiles {
+  readonly #ts: Ts;
+  readonly #rootDir: string;
+  readonly #files: Map<string, SourceFile>;
+
+  constructor(ts: Ts, rootDir: string, file: SourceFile) {
+    this.#ts = ts;
+    this.#rootDir = resolve(rootDir);
+    this.#files = new Map([[resolve(file.fileName), file]]);
+  }
+
+  /** Types with a name in `file`. The name may be `Namespace.Type`. */
+  find(file: SourceFile, name: string, seen = new Set<string>()): Node[] {
+    const ts = this.#ts;
+    const key = `${file.fileName}\0${name}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+
+    const declared = this.#declared(file, name);
+    if (declared.length > 0) return declared;
+    const [first, ...members] = name.split(".");
+    for (const statement of file.statements) {
+      if (
+        !ts.isImportDeclaration(statement) ||
+        !ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        continue;
+      }
+      const { name: defaultName, namedBindings } = statement.importClause ?? {};
+      let exported: string | undefined;
+      if (members.length > 0) {
+        if (
+          namedBindings &&
+          ts.isNamespaceImport(namedBindings) &&
+          namedBindings.name.text === first
+        ) {
+          exported = members.join(".");
+        }
+      } else if (defaultName?.text === name) {
+        exported = "default";
+      } else if (namedBindings && ts.isNamedImports(namedBindings)) {
+        const entry = namedBindings.elements.find(
+          (element) => element.name.text === name,
+        );
+        exported = entry && (entry.propertyName ?? entry.name).text;
+      }
+      if (exported !== undefined) {
+        const { text } = statement.moduleSpecifier;
+        return this.findImported(file, text, exported, seen);
+      }
+    }
+    return [];
+  }
+
+  /** Types that another file exports with a name. */
+  findImported(
+    from: SourceFile,
+    specifier: string,
+    name: string,
+    seen = new Set<string>(),
+  ): Node[] {
+    const ts = this.#ts;
+    const file = this.#read(from, specifier);
+    if (!file) return [];
+    const key = `${file.fileName}\0export ${name}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+
+    const stars: string[] = [];
+    for (const statement of file.statements) {
+      if (ts.isExportAssignment(statement)) {
+        if (name === "default" && ts.isIdentifier(statement.expression)) {
+          return this.find(file, statement.expression.text, seen);
+        }
+      } else if (ts.isInterfaceDeclaration(statement)) {
+        const isDefault = statement.modifiers?.some(
+          ({ kind }) => kind === ts.SyntaxKind.DefaultKeyword,
+        );
+        if (isDefault && name === "default") return [statement];
+      } else if (ts.isExportDeclaration(statement)) {
+        const { exportClause, moduleSpecifier } = statement;
+        const source =
+          moduleSpecifier && ts.isStringLiteral(moduleSpecifier)
+            ? moduleSpecifier.text
+            : undefined;
+        if (!exportClause) {
+          if (source !== undefined) stars.push(source);
+          continue;
+        }
+        if (!ts.isNamedExports(exportClause)) continue;
+        const entry = exportClause.elements.find(
+          (element) => element.name.text === name,
+        );
+        if (!entry) continue;
+        const local = (entry.propertyName ?? entry.name).text;
+        return source === undefined
+          ? this.find(file, local, seen)
+          : this.findImported(file, source, local, seen);
+      }
+    }
+    if (name === "default") return [];
+    const declared = this.#declared(file, name);
+    return declared.length > 0
+      ? declared
+      : stars.flatMap((source) => this.findImported(file, source, name, seen));
+  }
+
+  #declared(file: SourceFile, name: string): Node[] {
+    const ts = this.#ts;
+    return file.statements.flatMap((statement): Node[] => {
+      if (
+        ts.isInterfaceDeclaration(statement) &&
+        statement.name.text === name
+      ) {
+        return [statement];
+      }
+      return ts.isTypeAliasDeclaration(statement) &&
+        statement.name.text === name
+        ? [statement.type]
+        : [];
+    });
+  }
+
+  /** Reads an imported file. Null for a package or a file outside the project. */
+  #read(from: SourceFile, specifier: string): SourceFile | null {
+    if (!/^\.{1,2}(\/|$)/.test(specifier)) return null;
+    const target = resolve(dirname(from.fileName), specifier);
+    const path =
+      findImportedFile(target) ??
+      findImportedFile(`${withoutScriptExtension(target)}.d.ts`);
+    if (path === null || !SCRIPT_EXTENSION.test(path)) return null;
+    const fromRoot = toPosixPath(relative(this.#rootDir, path));
+    if (
+      isAbsolute(fromRoot) ||
+      /^\.\.(\/|$)|(^|\/)node_modules\//.test(fromRoot)
+    ) {
+      return null;
+    }
+    let file = this.#files.get(path);
+    if (!file) {
+      file = parseSource(this.#ts, readFileSync(path, "utf8"), path);
+      this.#files.set(path, file);
+    }
+    return file;
+  }
+}
+
+/**
+ * Names of the members without `?`. It follows intersections, unions,
+ * interfaces, and aliases, through the imports that `files` can read. Any other
+ * type adds no names.
+ */
+function requiredMembers(
+  ts: Ts,
+  files: TypeFiles,
+  type: Node,
+  seen: ReadonlySet<Node> = new Set(),
+): Set<string> {
+  if (seen.has(type)) return new Set();
+  const path = new Set([...seen, type]);
+  const file = type.getSourceFile();
+  const read = (node: Node) => requiredMembers(ts, files, node, path);
+  const readAll = (nodes: readonly Node[]) =>
+    new Set(nodes.flatMap((node) => [...read(node)]));
+
+  if (ts.isTypeLiteralNode(type) || ts.isInterfaceDeclaration(type)) {
+    const names = new Set<string>();
+    const optional = new Set<string>();
+    for (const member of type.members) {
+      const { name } = member;
+      if (!name || !(ts.isIdentifier(name) || ts.isStringLiteral(name))) {
+        continue;
+      }
+      (member.questionToken ? optional : names).add(name.text);
+    }
+    const clauses = ts.isInterfaceDeclaration(type)
+      ? (type.heritageClauses ?? [])
+      : [];
+    for (const parent of clauses.flatMap(({ types }) => [...types])) {
+      for (const name of read(parent)) {
+        if (!optional.has(name)) names.add(name);
+      }
+    }
+    return names;
+  }
+  if (ts.isParenthesizedTypeNode(type)) return read(type.type);
+  if (ts.isIntersectionTypeNode(type)) {
+    return readAll(type.types);
+  }
+  if (ts.isUnionTypeNode(type)) {
+    // A caller must pass only what every alternative requires.
+    const [first, ...rest] = type.types
+      .filter(({ kind }) => kind !== ts.SyntaxKind.UndefinedKeyword)
+      .map(read);
+    return new Set(
+      [...(first ?? [])].filter((name) =>
+        rest.every((names) => names.has(name)),
+      ),
+    );
+  }
+
+  if (ts.isImportTypeNode(type)) {
+    // Such as import("./types").Props.
+    const { argument, qualifier } = type;
+    return ts.isLiteralTypeNode(argument) &&
+      ts.isStringLiteral(argument.literal) &&
+      qualifier
+      ? readAll(
+          files.findImported(
+            file,
+            argument.literal.text,
+            qualifier.getText(file),
+          ),
+        )
+      : new Set();
+  }
+  const [name, args] = ts.isTypeReferenceNode(type)
+    ? [type.typeName.getText(file), type.typeArguments]
+    : ts.isExpressionWithTypeArguments(type)
+      ? [type.expression.getText(file), type.typeArguments]
+      : [];
+  if (name === undefined) return new Set();
+  const declarations = files.find(file, name);
+  if (declarations.length > 0) return readAll(declarations);
+  if (!args?.[0]) return new Set();
+  if (/^(Readonly|(React\.)?PropsWithChildren)$/.test(name)) {
+    return read(args[0]);
+  }
+  if ((name !== "Omit" && name !== "Pick") || !args[1]) return new Set();
+  const keys = literalKeys(ts, args[1]);
+  if (!keys) return new Set();
+  return new Set(
+    [...read(args[0])].filter((key) => keys.has(key) === (name === "Pick")),
+  );
+}
+
+/** Keys such as `"a" | "b"`. Null for any other type. */
+function literalKeys(ts: Ts, type: TypeNode): Set<string> | null {
+  const keys = new Set<string>();
+  for (const part of ts.isUnionTypeNode(type) ? type.types : [type]) {
+    if (!ts.isLiteralTypeNode(part) || !ts.isStringLiteral(part.literal)) {
+      return null;
+    }
+    keys.add(part.literal.text);
+  }
+  return keys;
+}
+
 /**
  * Lists the names of the values that a module exports, and the specifiers of
  * the modules that it exports with `export * from`.
@@ -969,7 +1388,11 @@ export function hasSyntaxErrors(content: string, fileName: string): boolean {
   return syntaxErrors(content, fileName).length > 0;
 }
 
-function parseSource(ts: Ts, content: string, fileName: string): SourceFile {
+export function parseSource(
+  ts: Ts,
+  content: string,
+  fileName: string,
+): SourceFile {
   return ts.createSourceFile(
     fileName,
     content,

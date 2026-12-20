@@ -255,7 +255,7 @@ async function checkEslint(
       severity: "error",
       message,
       file: findConfigFile(appDir, "eslint.config") ?? undefined,
-      fix: 'Add ...designKit({ rootDir: import.meta.dirname }) from "@devdogsuga/design-kit/eslint" to the ESLint config.',
+      fix: 'Add { ignores: ["storybook-static/**"] } and ...designKit({ rootDir: import.meta.dirname }) from "@devdogsuga/design-kit/eslint" to the ESLint config.',
     });
 
   const { command, args } = localCommand(appDir, "eslint", [

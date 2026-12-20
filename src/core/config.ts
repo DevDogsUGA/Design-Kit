@@ -2,10 +2,15 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
   applyEdits,
+  findNodeAtLocation,
+  type JSONPath,
   modify,
+  type Node as JsonNode,
   parse,
   type ParseError,
+  parseTree,
   printParseErrorCode,
+  visit,
 } from "jsonc-parser";
 import type { ColorScheme } from "../theme/types";
 
@@ -113,7 +118,8 @@ export function readDesignKitConfig(appDir: string): DesignKitConfig {
 
 /**
  * Writes design-kit.json in `appDir`. An existing file keeps its comments, key
- * order, and formatting wherever the value did not change. Throws
+ * order, and the formatting of unchanged values. The exception is a short array,
+ * which goes on one line as Prettier formats it. Throws
  * `DesignKitConfigError` and writes nothing when `config` is invalid.
  */
 export function writeDesignKitConfig(
@@ -125,12 +131,16 @@ export function writeDesignKitConfig(
   if (!result.ok) throw new DesignKitConfigError(file, result.errors);
 
   if (!existsSync(file)) {
-    writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+    writeFileSync(
+      file,
+      `${joinShortArrays(JSON.stringify(config, null, 2))}\n`,
+    );
     return;
   }
 
   const current = parseJson(file);
-  let text = readFileSync(file, "utf8");
+  const before = readFileSync(file, "utf8");
+  let text = before;
   for (const edit of isRecord(current)
     ? diffValues(current, config)
     : [{ path: [], value: config }]) {
@@ -141,7 +151,126 @@ export function writeDesignKitConfig(
       }),
     );
   }
+  // After the last edit, because `modify` also formats the line before a new
+  // key, and that breaks an array on one line.
+  if (text !== before) text = joinShortArrays(text);
   writeFileSync(file, text);
+}
+
+/** The default `printWidth` of Prettier. */
+const PRINT_WIDTH = 80;
+
+/**
+ * Puts each array below `path` on one line when it fits, as Prettier does.
+ * `JSON.stringify` and `modify` from jsonc-parser write one item per line. An
+ * array that holds an object, another array, a line comment, or a comment on its
+ * own line stays as it is.
+ */
+export function joinShortArrays(text: string, path: JSONPath = []): string {
+  const root = parseTree(text, [], { allowTrailingComma: true });
+  const start = root && findNodeAtLocation(root, path);
+  if (!start) return text;
+  const arrays: JsonNode[] = [];
+  const collect = (node: JsonNode) => {
+    if (node.type === "array") arrays.push(node);
+    node.children?.forEach(collect);
+  };
+  collect(start);
+
+  let result = text;
+  // From the last array to the first, so that the earlier offsets stay valid.
+  for (const { offset, length, children = [] } of arrays.reverse()) {
+    const end = offset + length;
+    const source = result.slice(offset, end);
+    if (
+      !source.includes("\n") ||
+      children.some(({ type }) => type === "array" || type === "object")
+    ) {
+      continue;
+    }
+    const joined = joinItems(source);
+    if (joined === null) continue;
+    const before = result.slice(result.lastIndexOf("\n", offset) + 1, offset);
+    const line = `${before.replaceAll("\t", "  ")}${joined}${textAfterArray(result.slice(end))}`;
+    if (displayWidth(line) > PRINT_WIDTH) continue;
+    result = result.slice(0, offset) + joined + result.slice(end);
+  }
+  return result;
+}
+
+/**
+ * Writes an array of plain values on one line. A block comment stays beside its
+ * value. Returns null for a comment that Prettier keeps on its own line.
+ */
+function joinItems(source: string): string | null {
+  const items: { before: string[]; value: string; after: string[] }[] = [];
+  let leading: string[] = [];
+  let hasComma = false;
+  let canJoin = true;
+  visit(source, {
+    onSeparator: () => {
+      hasComma = true;
+    },
+    onLiteralValue: (_, offset, length) => {
+      const value = source.slice(offset, offset + length);
+      items.push({ before: leading, value, after: [] });
+      leading = [];
+      hasComma = false;
+    },
+    onComment: (offset, length) => {
+      const comment = source.slice(offset, offset + length);
+      const isLineStart = /\n[ \t]*$/.test(source.slice(0, offset));
+      const isLineEnd = /^[ \t]*\r?\n/.test(source.slice(offset + length));
+      const previous = items.at(-1);
+      if (comment.startsWith("//") || comment.includes("\n")) {
+        canJoin = false;
+      } else if (previous && !isLineStart && (!hasComma || isLineEnd)) {
+        previous.after.push(comment);
+      } else {
+        if (isLineEnd) canJoin = false;
+        leading.push(comment);
+      }
+    },
+  });
+  if (!canJoin || leading.length > 0) return null;
+  return `[${items
+    .map(({ before, value, after }) => [...before, value, ...after].join(" "))
+    .join(", ")}]`;
+}
+
+/**
+ * The rest of the line that Prettier keeps beside an array: closing brackets, a
+ * comma, and block comments. A comment before another key moves to the next line.
+ */
+function textAfterArray(rest: string): string {
+  const [text] = /^(?:[ \t,}\]]|\/\*[^]*?\*\/)*/.exec(rest)!;
+  const isLineEnd = /^(?:\r?\n|\/\/|$)/.test(rest.slice(text.length));
+  const comma = /^(?:[ \t}\]]|\/\*[^]*?\*\/)*,?/.exec(rest)![0];
+  // Only the first line of a comment shares the line with the array.
+  return (isLineEnd ? text : comma).split(/\r?\n/, 1)[0]!.trimEnd();
+}
+
+/**
+ * Characters that take two columns: East Asian wide and fullwidth characters,
+ * and emoji. Half of a flag takes one column.
+ */
+const WIDE =
+  /(?!\p{RI})[\u1100-\u115f\u231a\u231b\u2329\u232a\u23e9-\u23ec\u23f0\u23f3\u25fd\u25fe\u2614\u2615\u261d\u2630-\u2637\u2648-\u2653\u267f\u268a-\u268f\u2693\u26a1\u26aa\u26ab\u26bd\u26be\u26c4\u26c5\u26ce\u26d4\u26ea\u26f2\u26f3\u26f5\u26f9\u26fa\u26fd\u2705\u270a-\u270d\u2728\u274c\u274e\u2753-\u2755\u2757\u2795-\u2797\u27b0\u27bf\u2b1b\u2b1c\u2b50\u2b55\u2e80-\u303e\u3041-\u3247\u3250-\ua4c6\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6\u{16fe0}-\u{18dff}\u{1aff0}-\u{1b2ff}\u{1d300}-\u{1d376}\u{1f200}-\u{1f265}\u{1f3cb}\u{1f3cc}\u{1f574}\u{1f575}\u{1f590}\u{20000}-\u{3fffd}\p{Emoji_Presentation}]/u;
+
+/** Columns that a line takes, counted as Prettier does. */
+function displayWidth(line: string): number {
+  if (/^[\x20-\x7f]*$/.test(line)) return line.length;
+  let width = 0;
+  // A sequence such as a family or a flag is one emoji.
+  const text = line.replace(new RegExp("\\p{RGI_Emoji}", "gv"), () => {
+    width += 2;
+    return "";
+  });
+  for (const character of text) {
+    if (/[\p{Cc}\p{Mn}\p{Me}]/u.test(character)) continue;
+    width += WIDE.test(character) ? 2 : 1;
+  }
+  return width;
 }
 
 /**
