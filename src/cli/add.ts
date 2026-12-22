@@ -65,6 +65,7 @@ import {
 import { SHADCN_VERSION } from "../core/upstream";
 import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { StoryMetaError } from "../vitest/story-meta";
+import { findLocalUtils, type LocalUtils } from "./doctor";
 
 /** Replacements for the network and for child processes in tests. */
 export interface AddDeps {
@@ -374,6 +375,11 @@ class AddRun {
   readonly #hashes = new Map<string, string>();
   /** Imports that already have an `add.unresolved-package` warning. */
   readonly #unresolved = new Set<string>();
+  /**
+   * The project's own cn helper. Read before shadcn runs, because shadcn may
+   * write a utils file. Null when the project uses the cn package.
+   */
+  readonly #localUtils: LocalUtils | null;
 
   constructor(
     options: AddOptions,
@@ -393,6 +399,7 @@ class AddRun {
     this.#run = deps.runCommand ?? runCommand;
     this.#fetch = deps.fetch ?? fetch;
     this.#log = deps.log ?? ((message) => console.error(message));
+    this.#localUtils = findLocalUtils(project.paths.appDir, project.components);
   }
 
   snapshotPaths(): string[] {
@@ -635,14 +642,22 @@ class AddRun {
     });
   }
 
-  /** Points imports of base components and hooks at the folder they are in. */
+  /**
+   * Points imports of base components and hooks at the folder they are in. In
+   * a project with its own cn helper, it also points "cn" at that helper. The
+   * upstream hash already holds the bytes that shadcn wrote.
+   */
   #repairImports(from: string, to: string): void {
     if (!/\.[cm]?[jt]sx?$/.test(to)) return;
     const { ui, draft, hooks } = this.#paths;
     const content = readFileSync(to, "utf8");
     const folder = dirname(to);
+    const localUtils = this.#localUtils;
     const edits = moduleSpecifiers(content, to).flatMap(
       ({ text, start, end }) => {
+        if (localUtils && text === "cn") {
+          return [{ start, end, text: localUtils.specifier }];
+        }
         const target = this.#imports.resolve(text, dirname(from));
         if (!target) return [];
         let next = text;

@@ -9,7 +9,7 @@ import {
 } from "@storybook/react-vite";
 // In a browser, "storybook/theming" also loads Emotion and React. This entry
 // holds only the theme values, and it is the same file in Node.
-import { themes } from "storybook/theming/create";
+import { create, themes } from "storybook/theming/create";
 import type { ColorScheme } from "../theme/types";
 import { readKitDriftNotice } from "../core/version";
 import {
@@ -103,6 +103,13 @@ export interface CreateStorybookPreviewOptions {
    * Storybook's dark theme, unless `parameters.docs.theme` sets another one.
    */
   colorSchemes?: readonly ColorScheme[];
+  /**
+   * Background color of the docs pages, such as `"#101010"`. The docs theme is
+   * Storybook's dark theme for `colorSchemes: ["dark"]` and its light theme
+   * otherwise, with this color as `appContentBg`. `parameters.docs.theme` still
+   * takes precedence.
+   */
+  docsBackground?: string;
   /** Default: ["autodocs"]. */
   tags?: string[];
   /**
@@ -145,16 +152,25 @@ export function createStorybookPreview(
       : []),
   ];
   const isDarkOnly = colorSchemes?.length === 1 && colorSchemes[0] === "dark";
+  const docsBackground = options.docsBackground?.trim();
+  const docsTheme = docsBackground
+    ? create({
+        base: isDarkOnly ? "dark" : "light",
+        appContentBg: docsBackground,
+      })
+    : isDarkOnly
+      ? themes.dark
+      : undefined;
 
   const annotations = {
     ...(decorators.length > 0 ? { decorators } : {}),
     parameters: {
       a11y: { test: "error" as const },
       ...parameters,
-      ...(isDarkOnly
+      ...(docsTheme
         ? {
             docs: {
-              theme: themes.dark,
+              theme: docsTheme,
               ...(parameters.docs as Record<string, unknown> | undefined),
             },
           }

@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import type { Decorator } from "@storybook/react-vite";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { themes } from "storybook/theming/create";
+import { create, themes } from "storybook/theming/create";
 import {
   build,
   createServer,
@@ -554,6 +554,20 @@ describe("browser bundles", () => {
     ]);
   });
 
+  // `docsBackground` calls `create`, which must come from the same entry.
+  it("imports create and themes from the theme values entry and no node: module", async () => {
+    const { code, imports } = await bundle(
+      `export { createStorybookPreview } from "${source("index.ts")}";`,
+    );
+    expect(imports.filter((id) => id.startsWith("storybook/"))).toEqual([
+      "storybook/theming/create",
+    ]);
+    expect(imports).not.toContain("storybook/theming");
+    expect(imports.filter((id) => id.startsWith("node:"))).toEqual([]);
+    expect(code).not.toMatch(/["'`]node:/);
+    expect(code).toMatch(/\bcreate\b/);
+  });
+
   it("keeps React and the stubs out of the alias helper", async () => {
     const { code, imports } = await bundle(
       `export { createNextStorybookAliases } from "${source("index.ts")}";`,
@@ -732,6 +746,84 @@ describe("createStorybookPreview", () => {
       expect(parameters).toEqual({ a11y: { test: "error" } });
     },
   );
+
+  describe("docsBackground", () => {
+    it("gives a dark-only app a dark docs theme with that background", () => {
+      const preview = createStorybookPreview({
+        colorSchemes: ["dark"],
+        docsBackground: "#101010",
+        parameters: { docs: { toc: true } },
+      });
+      expect(preview.parameters).toEqual({
+        a11y: { test: "error" },
+        docs: {
+          theme: create({ base: "dark", appContentBg: "#101010" }),
+          toc: true,
+        },
+      });
+      expect(preview.parameters).toMatchObject({
+        docs: { theme: { base: "dark", appContentBg: "#101010" } },
+      });
+      expect(preview.composed.parameters).toMatchObject({
+        docs: {
+          renderer: expect.any(Function),
+          theme: { base: "dark", appContentBg: "#101010" },
+        },
+      });
+    });
+
+    it.each([undefined, ["light"], ["light", "dark"]] as const)(
+      "gives colorSchemes %j a light docs theme with that background",
+      (colorSchemes) => {
+        const { parameters } = createStorybookPreview({
+          colorSchemes,
+          docsBackground: "#fafafa",
+        });
+        expect(parameters).toEqual({
+          a11y: { test: "error" },
+          docs: { theme: create({ base: "light", appContentBg: "#fafafa" }) },
+        });
+        expect(parameters).toMatchObject({
+          docs: { theme: { base: "light", appContentBg: "#fafafa" } },
+        });
+      },
+    );
+
+    it("trims the color", () => {
+      const { parameters } = createStorybookPreview({
+        docsBackground: "  #101010\n",
+      });
+      expect(parameters).toMatchObject({
+        docs: { theme: { appContentBg: "#101010" } },
+      });
+    });
+
+    it.each(["", "   "])("treats %j as no background", (docsBackground) => {
+      expect(createStorybookPreview({ docsBackground }).parameters).toEqual({
+        a11y: { test: "error" },
+      });
+      expect(
+        createStorybookPreview({ colorSchemes: ["dark"], docsBackground })
+          .parameters,
+      ).toEqual({ a11y: { test: "error" }, docs: { theme: themes.dark } });
+    });
+
+    it.each([undefined, ["dark"], ["light"]] as const)(
+      "keeps a docs theme that the caller sets with colorSchemes %j",
+      (colorSchemes) => {
+        const theme = { ...themes.light, appContentBg: "#123456" };
+        const { parameters } = createStorybookPreview({
+          colorSchemes,
+          docsBackground: "#101010",
+          parameters: { docs: { theme, toc: true } },
+        });
+        expect(parameters).toEqual({
+          a11y: { test: "error" },
+          docs: { theme, toc: true },
+        });
+      },
+    );
+  });
 
   // Storybook uses only these annotations for a story from `preview.meta()`.
   it("gives factory stories the decorators, the a11y check, and the docs renderer", () => {

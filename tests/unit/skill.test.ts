@@ -271,6 +271,34 @@ describe("templates/skill-shim.md", () => {
   });
 });
 
+describe("templates/prototype-skill-shim.md", () => {
+  const prototypeShim = read("templates/prototype-skill-shim.md");
+
+  it("has the same frontmatter as the skill", () => {
+    expect(frontmatter(prototypeShim)).toEqual(frontmatter(prototype));
+  });
+
+  it("points at a command that prints the skill", () => {
+    expect(
+      prototypeShim.endsWith(
+        "\n---\n\nRun `npx --no design-kit skill prototype` and follow its instructions.\n",
+      ),
+    ).toBe(true);
+    const [, name] = /design-kit skill (\S+)`/.exec(prototypeShim)!;
+    expect(runSkill({ name, stdout: () => {} })).toEqual({
+      ok: true,
+      exitCode: 0,
+      content: prototype,
+    });
+  });
+
+  it("has no home paths or non-ASCII punctuation", () => {
+    expect(prototypeShim).not.toMatch(/\/home\/|\/Users\/|~\/|[A-Z]:\\/);
+    // eslint-disable-next-line no-control-regex
+    expect(prototypeShim).not.toMatch(/[^\x00-\x7F]/);
+  });
+});
+
 describe("runSkill", () => {
   afterEach(() => {
     vi.restoreAllMocks();

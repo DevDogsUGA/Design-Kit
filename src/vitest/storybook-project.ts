@@ -35,9 +35,13 @@ export interface StorybookTestProjectOptions {
   launchArgs?: string[];
   /**
    * Options for Playwright's `browser.newContext()`, such as `viewport` or
-   * `locale`. With a `--force-device-scale-factor` flag in `launchArgs`, the
-   * default for `viewport` is `null`. Vitest 4 then renders at that scale.
-   * Vitest 5 resets the scale to 1, so set `deviceScaleFactor` here instead.
+   * `locale`. A `--force-device-scale-factor=<N>` flag in `launchArgs`, with N
+   * greater than 0, sets a default that keeps that scale. With Vitest 5 and
+   * later the default is `deviceScaleFactor: N`, because Vitest 5 sets a page
+   * size that resets the scale to 1. With Vitest 4, or when the installed
+   * Vitest version is unknown, the default is `viewport: null`. Neither default
+   * applies when this object sets `viewport`, `deviceScaleFactor` or
+   * `isMobile`.
    */
   contextOptions?: Record<string, unknown>;
   /**
@@ -61,10 +65,6 @@ export function createStorybookTestProject(
     plugins = [],
     launchArgs = [],
   } = options;
-  const contextOptions = resolveContextOptions(
-    launchArgs,
-    options.contextOptions,
-  );
   const root = resolve(options.rootDir);
 
   // Packages load from the app, not from Design-Kit. Under pnpm, Design-Kit
@@ -97,6 +97,11 @@ export function createStorybookTestProject(
   ) as typeof BrowserPlaywright;
 
   const optimizeDeps = resolveOptimizeDeps(root, locate, options.optimizeDeps);
+  const contextOptions = resolveContextOptions(
+    launchArgs,
+    readVitestMajor(locate),
+    options.contextOptions,
+  );
 
   return {
     extends: false,
@@ -127,26 +132,76 @@ export function createStorybookTestProject(
   };
 }
 
+const SCALE_FLAG = "--force-device-scale-factor";
+
+/**
+ * Returns the major version of the Vitest that the app installs, or undefined
+ * when the app has none or its package.json has no readable version.
+ */
+function readVitestMajor(
+  locate: (specifier: string) => string | undefined,
+): number | undefined {
+  try {
+    const file = locate("vitest/package.json");
+    if (!file) return undefined;
+    const manifest = JSON.parse(readFileSync(file, "utf8")) as {
+      version?: unknown;
+    };
+    const match =
+      typeof manifest.version === "string"
+        ? /^v?(\d+)\./.exec(manifest.version.trim())
+        : null;
+    return match ? Number(match[1]) : undefined;
+  } catch {
+    // Missing, not exported, or not JSON.
+    return undefined;
+  }
+}
+
+/**
+ * Returns the scale of the last `--force-device-scale-factor` flag whose value
+ * is a number greater than 0. The value may follow `=` or be the next item.
+ */
+function readScaleFactor(launchArgs: readonly string[]): number | undefined {
+  let factor: number | undefined;
+  launchArgs.forEach((arg, i) => {
+    let value: string | undefined;
+    if (arg.startsWith(`${SCALE_FLAG}=`)) {
+      value = arg.slice(SCALE_FLAG.length + 1);
+    } else if (arg === SCALE_FLAG) {
+      value = launchArgs[i + 1];
+    }
+    if (value === undefined || value.trim() === "") return;
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) factor = parsed;
+  });
+  return factor;
+}
+
 /**
  * Playwright gives each page a viewport with a scale of 1, which overrides the
  * scale flag of Chromium. A `null` viewport keeps the scale of the browser until
  * something sets a page size. Vitest 5 sets one before each test file, and
- * Vitest 4 does not. Playwright rejects `null` together with
- * `deviceScaleFactor` or `isMobile`.
+ * Vitest 4 does not, so Vitest 5 needs `deviceScaleFactor` instead. Playwright
+ * rejects `null` together with `deviceScaleFactor` or `isMobile`, so the caller's
+ * own `viewport`, `deviceScaleFactor` or `isMobile` turns the default off.
  */
 function resolveContextOptions(
   launchArgs: readonly string[],
+  vitestMajor: number | undefined,
   contextOptions: Record<string, unknown> = {},
 ): Record<string, unknown> | undefined {
-  const keepsBrowserScale =
-    launchArgs.some((arg) => /^--force-device-scale-factor(=|$)/.test(arg)) &&
-    !["viewport", "deviceScaleFactor", "isMobile"].some(
-      (key) => key in contextOptions,
-    );
-  const resolved = {
-    ...(keepsBrowserScale && { viewport: null }),
-    ...contextOptions,
-  };
+  const factor = readScaleFactor(launchArgs);
+  const callerSetsScale = ["viewport", "deviceScaleFactor", "isMobile"].some(
+    (key) => key in contextOptions,
+  );
+  const scaleDefault =
+    factor === undefined || callerSetsScale
+      ? {}
+      : vitestMajor !== undefined && vitestMajor >= 5
+        ? { deviceScaleFactor: factor }
+        : { viewport: null };
+  const resolved = { ...scaleDefault, ...contextOptions };
   return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 

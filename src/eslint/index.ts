@@ -66,17 +66,22 @@ const SPACING_UTILITIES = [
   ...["m", "mx", "my", "mt", "mr", "mb", "ml", "ms", "me"],
   ...["gap", "gap-x", "gap-y"],
 ];
+const SCROLL_SPACING_UTILITIES = [
+  ...["scroll-m", "scroll-mx", "scroll-my", "scroll-mt", "scroll-mr"],
+  ...["scroll-mb", "scroll-ml", "scroll-ms", "scroll-me"],
+  ...["scroll-p", "scroll-px", "scroll-py", "scroll-pt", "scroll-pr"],
+  ...["scroll-pb", "scroll-pl", "scroll-ps", "scroll-pe"],
+];
 
-const FLUID_VALUES = ["*%", "calc(*)", "clamp(*)"];
-const SIZE_VALUES = [
-  ...FLUID_VALUES,
-  "min(*)",
-  "max(*)",
-  "*ch",
+/** Values relative to a container or the viewport. */
+const FLUID_LAYOUT_VALUES = [
+  ...["*%", "calc(*)", "clamp(*)", "min(*)", "max(*)"],
   // "*vw" also matches the dynamic units in 100dvw, 100svw and 100lvw.
   ...["*vw", "*vh", "*vi", "*vb"],
   ...["*cqw", "*cqh", "*cqi", "*cqb"],
 ];
+/** A width in characters suits a box, not an offset or a gap. */
+const SIZE_VALUES = [...FLUID_LAYOUT_VALUES, "*ch"];
 
 function allowValues(utilities: string[], values: string[]): string[] {
   return utilities.flatMap((utility) =>
@@ -91,14 +96,20 @@ function allowValues(utilities: string[], values: string[]): string[] {
  * variants, `!` and a leading `-` from a class before it compares them, so
  * `translate-y-[*%]` also matches `lg:-translate-y-[200%]`.
  *
+ * Sizes, offsets, spacing and scroll spacing accept percentages, `calc()`,
+ * `clamp()`, `min()`, `max()`, and viewport and container units, such as
+ * `top-[10vh]` and `scroll-mt-[calc(1rem+91px)]`. Only sizes accept `ch`.
+ * A fixed length such as `top-[20px]` still needs a value from the scale.
+ *
  * An entry cannot inspect what `*` matched, so the list also accepts
  * `w-[calc(400px)]` and `p-[13px_5%]`.
  */
 export const DEFAULT_ARBITRARY_VALUES_ALLOW: readonly string[] = [
   ...allowValues(TRACK_UTILITIES, ["*"]),
   ...allowValues(SIZE_UTILITIES, SIZE_VALUES),
-  ...allowValues(OFFSET_UTILITIES, FLUID_VALUES),
-  ...allowValues(SPACING_UTILITIES, FLUID_VALUES),
+  ...allowValues(OFFSET_UTILITIES, FLUID_LAYOUT_VALUES),
+  ...allowValues(SPACING_UTILITIES, FLUID_LAYOUT_VALUES),
+  ...allowValues(SCROLL_SPACING_UTILITIES, FLUID_LAYOUT_VALUES),
 ];
 
 /** The helpers that @shadcn/lint reads by default. */

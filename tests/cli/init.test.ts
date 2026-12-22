@@ -313,6 +313,157 @@ export default createStorybookMain({
     );
   });
 
+  describe("--disable-telemetry", () => {
+    const telemetryMain = `import { createStorybookMain } from "@devdogsuga/design-kit/storybook";
+
+export default createStorybookMain({
+  hasDarkMode: true,
+  disableTelemetry: true,
+});
+`;
+
+    it("records the setting and turns off telemetry in main.ts", async () => {
+      writeProject();
+      const result = await init({ disableTelemetry: true });
+      expect(result.exitCode).toBe(0);
+      expect(readDesignKitConfig(app).disableTelemetry).toBe(true);
+      expect(read(".storybook/main.ts")).toBe(telemetryMain);
+      expect(await check(telemetryMain, { filepath: "main.ts" })).toBe(true);
+      expect(readDesignKitConfig(app).templateHashes).toMatchObject({
+        ".storybook/main.ts": sha256(telemetryMain),
+      });
+      const ids = result.diagnostics.map(({ id }) => id);
+      expect(ids).not.toContain("kit.update-available");
+    });
+
+    it("keeps the setting in a run without the flag", async () => {
+      writeProject();
+      await init({ disableTelemetry: true });
+      const before = snapshot();
+      const result = await init();
+      expect(snapshot()).toEqual(before);
+      expect(result).toMatchObject({ created: [], updated: [], skipped: [] });
+    });
+
+    it("leaves the key out without the flag", async () => {
+      writeProject();
+      await init();
+      expect(read("design-kit.json")).not.toContain("disableTelemetry");
+      expect(read(".storybook/main.ts")).not.toContain("disableTelemetry");
+    });
+
+    it("adds the option beside the story folders outside src", async () => {
+      writeProject({ ui: "@/ui" });
+      write(
+        "tsconfig.json",
+        '{ "compilerOptions": { "paths": { "~/*": ["./src/*"], "@/*": ["./lib/*"] } } }\n',
+      );
+      await init({ disableTelemetry: true });
+      const main = read(".storybook/main.ts");
+      expect(main).toBe(
+        `import { createStorybookMain } from "@devdogsuga/design-kit/storybook";
+
+export default createStorybookMain({
+  hasDarkMode: true,
+  disableTelemetry: true,
+  stories: [
+    "../src/**/*.mdx",
+    "../src/**/*.stories.@(ts|tsx)",
+    "../lib/ui/**/*.mdx",
+    "../lib/ui/**/*.stories.@(ts|tsx)",
+  ],
+});
+`,
+      );
+      expect(await check(main, { filepath: "main.ts" })).toBe(true);
+    });
+
+    it("leaves an existing main.ts for update to change", async () => {
+      writeProject();
+      await init();
+      const result = await init({ disableTelemetry: true });
+      expect(readDesignKitConfig(app).disableTelemetry).toBe(true);
+      expect(result.skipped).toEqual([
+        { path: ".storybook/main.ts", reason: "outdated" },
+      ]);
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "kit.update-available",
+          file: ".storybook/main.ts",
+        }),
+      );
+    });
+  });
+
+  describe("a theme that imports other CSS files", () => {
+    const LIGHT_ONLY = ":root { --background: #fff; --foreground: #111; }\n";
+    const DARK_PALETTE = ".dark { --background: #111; --foreground: #fff; }\n";
+
+    it("keeps the template for a theme that imports only Tailwind", async () => {
+      writeProject({
+        css: `@import "tailwindcss";\n@import "tw-animate-css";\n${DARK_CSS}`,
+      });
+      await init();
+      const template = readFileSync(
+        join(root, "templates/Foundations.mdx"),
+        "utf8",
+      );
+      expect(read("src/design/Foundations.mdx")).toBe(template);
+    });
+
+    it("imports each file and finds .dark in an imported file", async () => {
+      writeProject({
+        css: `@import "tailwindcss";\n@import "./palette.css";\n${LIGHT_ONLY}`,
+      });
+      write("src/styles/palette.css", DARK_PALETTE);
+      await init();
+      expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+      const foundations = read("src/design/Foundations.mdx");
+      expect(foundations)
+        .toContain(`import themeCss0 from "../styles/palette.css?raw";
+import themeCss1 from "../styles/app.css?raw";
+import { contrastPairs, disallowedPairs } from "./contrast";
+
+export const css = [themeCss0, themeCss1];
+`);
+      expect(foundations).not.toContain("import css from");
+      expect(foundations.match(/css=\{css\}/g)).toHaveLength(2);
+      expect(await check(foundations, { filepath: "Foundations.mdx" })).toBe(
+        true,
+      );
+      // The contrast pairs see the tokens in both files.
+      expect(read("src/design/contrast.ts")).toContain('use: "Page text"');
+    });
+
+    it("uses the package path for a CSS file from a package", async () => {
+      writeProject({
+        css: `@import "@acme/brand/palette.css";\n@import "./local.css";\n${LIGHT_ONLY}`,
+      });
+      writeJson("node_modules/@acme/brand/package.json", {
+        name: "@acme/brand",
+        version: "1.0.0",
+      });
+      write("node_modules/@acme/brand/palette.css", DARK_PALETTE);
+      write("src/styles/local.css", ":root { --border: #ddd; }\n");
+      await init();
+      const foundations = read("src/design/Foundations.mdx");
+      expect(foundations).toContain(
+        'import themeCss0 from "@acme/brand/palette.css?raw";\nimport themeCss1 from "../styles/local.css?raw";\nimport themeCss2 from "../styles/app.css?raw";\n',
+      );
+      expect(foundations).toContain(
+        "export const css = [themeCss0, themeCss1, themeCss2];",
+      );
+      expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    });
+
+    it("builds cn tables for custom names in an imported file", async () => {
+      writeProject({ css: `@import "./type.css";\n${LIGHT_ONLY}` });
+      write("src/styles/type.css", "@theme {\n  --text-section: 2rem;\n}\n");
+      await init();
+      expect(read("src/lib/cn.ts")).toContain("createCn(tables)");
+    });
+  });
+
   it("lists only contrast pairs whose tokens exist", async () => {
     writeProject();
     await init();
@@ -994,6 +1145,96 @@ export default defineConfig({
         file: "src/lib/cn.ts",
       }),
     );
+  });
+
+  describe("a project with its own cn helper", () => {
+    const helper =
+      'import { clsx } from "clsx";\nimport { twMerge } from "tailwind-merge";\nexport const cn = (...inputs: string[]) => twMerge(clsx(inputs));\n';
+    const restricted =
+      'export default [{ rules: { "no-restricted-imports": ["error", "cn"] } }];\n';
+
+    it("does not install or configure cn", async () => {
+      writeProject({ css: CUSTOM_CSS });
+      write("src/lib/cn.ts", helper);
+      write("eslint.config.mjs", restricted);
+      const run = createRun();
+      const result = await init({}, { run });
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      expect(installedPackages(run).join()).not.toMatch(/(^|,)cn@/);
+      expect(readPackage().dependencies?.cn).toBeUndefined();
+      expect(readPackage().scripts["cn:build"]).toBeUndefined();
+      expect(read("src/lib/cn.ts")).toBe(helper);
+      expect(read("vite.config.ts")).not.toContain("cn/vite");
+      expect(read("vitest.config.ts")).not.toContain("cn/vite");
+      expect(read("tsconfig.json")).not.toContain('"cn"');
+      const ids = result.diagnostics.map(({ id }) => id);
+      expect(ids).not.toContain("init.cn-import-restricted");
+      expect(ids).not.toContain("cn.custom-theme");
+      expect(ids).not.toContain("init.manual-step");
+    });
+
+    it("changes nothing in a second run", async () => {
+      writeProject({ css: CUSTOM_CSS });
+      write("src/lib/cn.ts", helper);
+      await init();
+      const before = snapshot();
+      const result = await init();
+      expect(snapshot()).toEqual(before);
+      expect(result).toMatchObject({ created: [], updated: [], skipped: [] });
+    });
+
+    it("sets up cn with --custom-tokens on", async () => {
+      writeProject({ css: CUSTOM_CSS });
+      write("src/lib/cn.ts", helper);
+      const run = createRun();
+      const result = await init({ customTokens: "on" }, { run });
+      expect(installedPackages(run)).toContain("cn@0.5.2");
+      // The helper is not the generated module, so init asks for a manual step.
+      expect(read("src/lib/cn.ts")).toBe(helper);
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "init.manual-step",
+          file: "src/lib/cn.ts",
+        }),
+      );
+    });
+
+    it("installs cn when shadcn init writes the helper in the same run", async () => {
+      writeProject();
+      const components = read("components.json");
+      rmSync(join(app, "components.json"));
+      const run = createRun();
+      const base = run.getMockImplementation()!;
+      run.mockImplementation(async (command, args, options) => {
+        if (args.includes("shadcn@4.24.1")) {
+          write("components.json", components);
+          write("src/lib/cn.ts", helper);
+        }
+        return base(command, args, options);
+      });
+      await init({}, { run });
+      expect(installedPackages(run)).toContain("cn@0.5.2");
+
+      // A second run finds the helper beside the cn package, so it keeps cn.
+      run.mockClear();
+      await init({}, { run });
+      expect(readPackage().dependencies.cn).toBe("0.5.2");
+    });
+
+    it("installs cn when the helper uses cn/engine", async () => {
+      writeProject();
+      write(
+        "src/lib/cn.ts",
+        'import { createCn } from "cn/engine";\nexport const cn = createCn({});\n',
+      );
+      write("eslint.config.mjs", restricted);
+      const run = createRun();
+      const result = await init({}, { run });
+      expect(installedPackages(run)).toContain("cn@0.5.2");
+      expect(result.diagnostics.map(({ id }) => id)).toContain(
+        "init.cn-import-restricted",
+      );
+    });
   });
 
   it("edits the tsconfig file that declares the paths", async () => {
@@ -1707,14 +1948,30 @@ describe("idempotency", () => {
 
 describe("agent instructions", () => {
   const block =
-    "<!-- design-kit:start -->\n\nFor every UI change, use the `design-system` skill first. It names the Storybook skills to use.\n\n<!-- design-kit:end -->";
+    "<!-- design-kit:start -->\n\nFor every UI change, use the `design-system` skill first (or `design-prototype` when comparing new design directions before tokens are settled). It names the Storybook skills to use.\n\n<!-- design-kit:end -->";
 
   it("writes the skill shims and one block", async () => {
     writeProject();
     await init();
     const shim = readFileSync(join(root, "templates/skill-shim.md"), "utf8");
-    expect(read(".agents/skills/design-system/SKILL.md")).toBe(shim);
-    expect(read(".claude/skills/design-system/SKILL.md")).toBe(shim);
+    const prototypeShim = readFileSync(
+      join(root, "templates/prototype-skill-shim.md"),
+      "utf8",
+    );
+    const shims = {
+      ".agents/skills/design-system/SKILL.md": shim,
+      ".claude/skills/design-system/SKILL.md": shim,
+      ".agents/skills/design-prototype/SKILL.md": prototypeShim,
+      ".claude/skills/design-prototype/SKILL.md": prototypeShim,
+    };
+    for (const [path, content] of Object.entries(shims)) {
+      expect(read(path)).toBe(content);
+    }
+    expect(readDesignKitConfig(app).templateHashes).toMatchObject(
+      Object.fromEntries(
+        Object.entries(shims).map(([path, content]) => [path, sha256(content)]),
+      ),
+    );
     expect(read("AGENTS.md")).toBe(`${block}\n`);
     expect(exists("CLAUDE.md")).toBe(false);
   });
@@ -2075,6 +2332,23 @@ describe("design-kit init", () => {
     );
     expect(exitCode).toBe(0);
     expect(readDesignKitConfig(app).colorSchemes).toEqual(expected);
+  });
+
+  it.each([
+    [["--disable-telemetry"], true],
+    [[], undefined],
+  ])("passes %j to design-kit.json", async (flags, expected) => {
+    writeProject();
+    write("node_modules/.bin/eslint", "");
+    const { exitCode } = await runInitCli(
+      "--components",
+      "none",
+      "--no-install",
+      "--no-skills",
+      ...flags,
+    );
+    expect(exitCode).toBe(0);
+    expect(readDesignKitConfig(app).disableTelemetry).toBe(expected);
   });
 
   it("exits 130 and writes nothing when the user cancels the color schemes", async () => {

@@ -705,6 +705,110 @@ describe("corrections", () => {
     },
   );
 
+  describe("a project with its own cn helper", () => {
+    const helper =
+      'import { clsx } from "clsx";\nimport { twMerge } from "tailwind-merge";\nexport const cn = (...inputs: string[]) => twMerge(clsx(inputs));\n';
+    const raw = `import { cn } from "cn";
+export { cn as merge } from "cn";
+import type { ClassValue } from "cn";
+// Keep this "cn" comment.
+const name = "cn";
+const later = () => import("cn");
+
+function Button() {
+  return <div className={cn("p-1", name)} />;
+}
+
+export { Button, later };
+`;
+    const local = raw
+      .replace('import { cn } from "cn"', 'import { cn } from "~/lib/cn"')
+      .replace(
+        'export { cn as merge } from "cn"',
+        'export { cn as merge } from "~/lib/cn"',
+      )
+      .replace(
+        'import type { ClassValue } from "cn"',
+        'import type { ClassValue } from "~/lib/cn"',
+      )
+      .replace('import("cn")', 'import("~/lib/cn")');
+
+    it("points cn at aliases.utils and records the hash of the shadcn file", async () => {
+      write("src/lib/cn.ts", helper);
+      const run = fakeCommands({ button: { "button.tsx": raw } });
+      const result = await add("button", { runCommand: run });
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(local);
+      expect(readDesignKitConfig(dir).upstreamComponents).toEqual({
+        button: { hash: sha256(raw), shadcnVersion: SHADCN_VERSION },
+      });
+      expect(read("src/lib/cn.ts")).toBe(helper);
+    });
+
+    it("finds the helper with any script extension", async () => {
+      write(
+        "src/lib/cn.mjs",
+        "export const cn = (...inputs) => inputs.join(' ');\n",
+      );
+      const run = fakeCommands({ button: { "button.tsx": raw } });
+      await add("button", { runCommand: run });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(local);
+    });
+
+    it("also points a moved hook at the helper", async () => {
+      write("src/lib/cn.ts", helper);
+      const hook =
+        'import { cn } from "cn";\nexport const useMobile = () => cn("a");\n';
+      const run = fakeCommands({
+        button: { "button.tsx": raw, "use-mobile.ts": hook },
+      });
+      await add("button", { runCommand: run });
+      expect(read("src/hooks/use-mobile.ts")).toBe(
+        hook.replace('"cn"', '"~/lib/cn"'),
+      );
+    });
+
+    it.each<[string, () => void]>([
+      [
+        "package.json lists cn",
+        () => {
+          write("src/lib/cn.ts", helper);
+          write("package.json", {
+            name: "app",
+            packageManager: "pnpm@12.21.0",
+            dependencies: { react: "19.3.1", cn: "0.5.2" },
+          });
+        },
+      ],
+      [
+        "the helper imports cn/engine",
+        () =>
+          write(
+            "src/lib/cn.ts",
+            'import { createCn } from "cn/engine";\nimport tables from "./cn-tables";\nexport const cn = createCn(tables);\n',
+          ),
+      ],
+      [
+        "the helper re-exports cn",
+        () => write("src/lib/cn.ts", "export { cn } from 'cn';\n"),
+      ],
+      ["the helper does not exist", () => {}],
+    ])("keeps the cn import when %s", async (_, setUp) => {
+      setUp();
+      const run = fakeCommands({ button: { "button.tsx": raw } });
+      await add("button", { runCommand: run });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(raw);
+    });
+
+    it("keeps the cn import when shadcn writes the helper in the same run", async () => {
+      const run = fakeCommands({
+        button: { "button.tsx": raw, "src/lib/cn.ts": helper },
+      });
+      await add("button", { runCommand: run });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(raw);
+    });
+  });
+
   it("keeps and reports the tokens that shadcn adds to the theme", async () => {
     const run = fakeCommands({
       sidebar: {

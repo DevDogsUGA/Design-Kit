@@ -113,6 +113,109 @@ describe("contrast", () => {
     ]);
   });
 
+  describe("@import", () => {
+    const ink = { foreground: "ink", background: "paper", use: "Body text" };
+
+    it("reads tokens from the files that the entry imports", () => {
+      write("src/theme/tokens.css", ":root { --paper: #ffffff; }");
+      write(
+        "src/theme/palette.css",
+        `@import url("./tokens.css") layer(base);\n:root { --ink: #111111; }`,
+      );
+      write(
+        "src/globals.css",
+        [
+          '@import "tailwindcss";',
+          '@import "tw-animate-css";',
+          '@import "shadcn/tailwind.css";',
+          "@import './theme/palette.css';",
+          '@import "./print.css" print;',
+          "@theme inline { --color-ink: var(--ink); }",
+        ].join("\n"),
+      );
+      write("src/print.css", ":root { --ink: #ffffff; }");
+      const options = {
+        rootDir: dir,
+        cssFiles: ["src/globals.css"],
+        pairs: [ink],
+      };
+      expect(assertContrast(options).rows).toMatchObject([
+        { scope: "base", foreground: "#111111", background: "#ffffff" },
+      ]);
+      expect(checkContrast(options)).toEqual(assertContrast(options));
+    });
+
+    it("lets the importing file override an imported token", () => {
+      write("palette.css", ":root { --ink: #ffffff; --paper: #ffffff; }");
+      write("globals.css", '@import "./palette.css";\n:root { --ink: #000; }');
+      expect(
+        checkContrast({ rootDir: dir, cssFiles: ["globals.css"], pairs: [ink] })
+          .rows[0],
+      ).toMatchObject({ foreground: "#000000", background: "#ffffff" });
+    });
+
+    it("reads an imported file once when the caller also lists it", () => {
+      write("palette.css", ":root { --ink: #ffffff; --paper: #ffffff; }");
+      write("globals.css", '@import "./palette.css";\n:root { --ink: #000; }');
+      // Read twice, the palette would come last and win.
+      expect(
+        checkContrast({
+          rootDir: dir,
+          cssFiles: ["globals.css", "palette.css"],
+          pairs: [ink],
+        }).rows[0],
+      ).toMatchObject({ foreground: "#000000" });
+    });
+
+    it("reads tokens from a package stylesheet", () => {
+      write(
+        "node_modules/@devdogsuga/sdk/package.json",
+        JSON.stringify({ name: "@devdogsuga/sdk" }),
+      );
+      write(
+        "node_modules/@devdogsuga/sdk/brand/palette.css",
+        ":root { --ink: #111111; --paper: #ffffff; }",
+      );
+      write("globals.css", '@import "@devdogsuga/sdk/brand/palette.css";');
+      expect(
+        assertContrast({
+          rootDir: dir,
+          cssFiles: ["globals.css"],
+          pairs: [ink],
+        }).rows,
+      ).toMatchObject([{ foreground: "#111111", background: "#ffffff" }]);
+    });
+
+    it("survives a cycle and skips a missing import", () => {
+      write("a.css", '@import "./b.css";\n:root { --ink: #111111; }');
+      write(
+        "b.css",
+        '@import "./a.css";\n@import "./gone.css";\n:root { --paper: #fff; }',
+      );
+      expect(
+        assertContrast({ rootDir: dir, cssFiles: ["a.css"], pairs: [ink] })
+          .rows,
+      ).toMatchObject([{ foreground: "#111111", background: "#ffffff" }]);
+    });
+
+    it("throws for a missing file in cssFiles", () => {
+      expect(() =>
+        checkContrast({ rootDir: dir, cssFiles: ["missing.css"], pairs: [] }),
+      ).toThrow(/ENOENT/);
+    });
+
+    it("reports APCA for tokens in imported files", async () => {
+      write("palette.css", ":root { --ink: #000000; --paper: #ffffff; }");
+      write("globals.css", '@import "./palette.css";');
+      const rows = await reportApca({
+        rootDir: dir,
+        cssFiles: ["globals.css"],
+        pairs: [ink],
+      });
+      expect(rows.map((row) => Math.round(row.lc))).toEqual([106]);
+    });
+  });
+
   it("needs either css or cssFiles", () => {
     expect(() => checkContrast({ pairs: [] })).toThrow(
       /either cssFiles or css/,
@@ -947,7 +1050,11 @@ describe("createStorybookTestProject", () => {
   it.each([
     [["--force-device-scale-factor=1.25"]],
     [["--disable-gpu", "--force-device-scale-factor", "1.25"]],
-  ])("sets a null viewport for %j", (launchArgs) => {
+  ])("sets a null viewport on Vitest 4 for %j", (launchArgs) => {
+    write(
+      "node_modules/vitest/package.json",
+      JSON.stringify({ name: "vitest", version: "4.1.0" }),
+    );
     expect(providerOptions({ launchArgs }).contextOptions).toEqual({
       viewport: null,
     });
@@ -979,6 +1086,133 @@ describe("createStorybookTestProject", () => {
     ]) {
       expect(providerOptions(options)).not.toHaveProperty("contextOptions");
     }
+  });
+
+  describe("scale flag by Vitest version", () => {
+    /** Installs a package.json for vitest without an exports map. */
+    function installVitest(manifest: string | Record<string, unknown>): void {
+      write(
+        "node_modules/vitest/package.json",
+        typeof manifest === "string"
+          ? manifest
+          : JSON.stringify({ name: "vitest", ...manifest }),
+      );
+    }
+
+    const scale = (launchArgs: string[], contextOptions?: object) =>
+      providerOptions({
+        launchArgs,
+        ...(contextOptions && {
+          contextOptions: contextOptions as Record<string, unknown>,
+        }),
+      }).contextOptions;
+
+    it.each(["5.0.0", "5.1.2", "6.0.0", "5.0.0-beta.1", "v5.2.0"])(
+      "sets deviceScaleFactor and no null viewport on Vitest %s",
+      (version) => {
+        installVitest({ version });
+        expect(scale(["--force-device-scale-factor=1.25"])).toEqual({
+          deviceScaleFactor: 1.25,
+        });
+      },
+    );
+
+    it.each(["4.1.0", "4.0.0-beta.3", "3.2.4"])(
+      "sets a null viewport on Vitest %s",
+      (version) => {
+        installVitest({ version });
+        expect(scale(["--force-device-scale-factor=1.25"])).toEqual({
+          viewport: null,
+        });
+      },
+    );
+
+    // A run without vitest in the app cannot be tested here: pnpm puts its own
+    // vitest on NODE_PATH, and Node falls back to it.
+    it.each([
+      ["no version", {}],
+      ["a version that is not a string", { version: 5 }],
+      ["a version without a major", { version: "latest" }],
+      ["invalid JSON", "{ not json"],
+    ] as const)("falls back to a null viewport with %s", (_, manifest) => {
+      installVitest(manifest);
+      expect(scale(["--force-device-scale-factor=2"])).toEqual({
+        viewport: null,
+      });
+    });
+
+    it("falls back to a null viewport when vitest hides its package.json", () => {
+      write(
+        "node_modules/vitest/package.json",
+        JSON.stringify({
+          name: "vitest",
+          version: "5.0.0",
+          exports: { ".": "./index.js" },
+        }),
+      );
+      expect(scale(["--force-device-scale-factor=2"])).toEqual({
+        viewport: null,
+      });
+    });
+
+    it("reads the value after the flag and keeps the last valid one", () => {
+      installVitest({ version: "5.0.0" });
+      expect(
+        scale(["--disable-gpu", "--force-device-scale-factor", "1.5"]),
+      ).toEqual({ deviceScaleFactor: 1.5 });
+      expect(
+        scale([
+          "--force-device-scale-factor=2",
+          "--force-device-scale-factor",
+          "3",
+        ]),
+      ).toEqual({ deviceScaleFactor: 3 });
+      expect(
+        scale([
+          "--force-device-scale-factor=2",
+          "--force-device-scale-factor=abc",
+        ]),
+      ).toEqual({ deviceScaleFactor: 2 });
+    });
+
+    it("merges the scale with other context options", () => {
+      installVitest({ version: "5.0.0" });
+      expect(
+        scale(["--force-device-scale-factor=1.25"], { locale: "en-US" }),
+      ).toEqual({ deviceScaleFactor: 1.25, locale: "en-US" });
+    });
+
+    it.each([
+      [["--force-device-scale-factor"]],
+      [["--force-device-scale-factor="]],
+      [["--force-device-scale-factor=0"]],
+      [["--force-device-scale-factor=-1"]],
+      [["--force-device-scale-factor=abc"]],
+      [["--force-device-scale-factor=Infinity"]],
+      [["--force-device-scale-factor=NaN"]],
+      [["--force-device-scale-factor", "--disable-gpu"]],
+      [["--force-device-scale-factor", " "]],
+    ])("ignores the flag without a positive number: %j", (launchArgs) => {
+      for (const version of ["4.1.0", "5.0.0"]) {
+        installVitest({ version });
+        expect(scale(launchArgs)).toBeUndefined();
+      }
+    });
+
+    it.each([
+      { viewport: { width: 1280, height: 720 } },
+      { viewport: null },
+      { viewport: undefined },
+      { deviceScaleFactor: 2 },
+      { isMobile: true },
+    ])("keeps the caller's %j on Vitest 4 and 5", (contextOptions) => {
+      for (const version of ["4.1.0", "5.0.0"]) {
+        installVitest({ version });
+        expect(
+          scale(["--force-device-scale-factor=1.25"], contextOptions),
+        ).toEqual(contextOptions);
+      }
+    });
   });
 
   it("names a required package that is missing", () => {

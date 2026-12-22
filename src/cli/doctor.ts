@@ -29,16 +29,19 @@ import {
   readDesignKitConfig,
 } from "../core/config";
 import {
+  type ComponentsConfig,
   detectPackageManager,
   type PackageManager,
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
 import {
+  applyTextEdits,
   findImportedFile,
   moduleSpecifiers,
   withoutScriptExtension,
 } from "../core/stories";
+import { readThemeCssFiles } from "../core/theme-files";
 import { kitDriftNotice } from "../core/version";
 import { parseTheme } from "../theme/parse";
 import { checkStoryCoverage } from "../vitest/story-coverage";
@@ -46,6 +49,11 @@ import { checkStoryCoverage } from "../vitest/story-coverage";
 export interface DoctorOptions extends SharedCliOptions {
   /** Also exit 1 when only warnings exist. */
   strict: boolean;
+  /**
+   * With `strict`, a `stories.baseline` warning does not fail the run. Doctor
+   * still reports it. Default: false.
+   */
+  allowBaseline?: boolean;
   skipStorybook: boolean;
 }
 
@@ -56,7 +64,8 @@ export interface DoctorDeps {
 
 /**
  * Runs every check and writes nothing. The exit code is 1 when a check reports
- * an error, and also when `strict` is set and a check reports a warning.
+ * an error, and also when `strict` is set and a check reports a warning. With
+ * `allowBaseline`, the `stories.baseline` warning does not count.
  */
 export async function runDoctor(
   options: DoctorOptions,
@@ -83,7 +92,9 @@ export async function runDoctor(
   }
 
   const failed = diagnostics.some(
-    ({ severity }) => severity === "error" || options.strict,
+    ({ id, severity }) =>
+      severity === "error" ||
+      (options.strict && !(options.allowBaseline && id === "stories.baseline")),
   );
   result.ok = !failed;
   result.exitCode = failed ? 1 : 0;
@@ -398,14 +409,19 @@ function checkCnInstalled(
         .map((file) => posix.join(folder, file)),
     ),
   );
+  // `init` does not install cn for a project with its own helper.
+  let localUtils: LocalUtils | null | undefined;
   for (const file of files) {
     if (!importsCn(readText(join(appDir, file)) ?? "")) continue;
+    if (localUtils === undefined) localUtils = findLocalUtils(appDir);
     diagnostics.push({
       id: "cn.missing",
       severity: "error",
       message: 'The file imports "cn", but package.json does not list it.',
       file,
-      fix: "npx --no design-kit init",
+      fix: localUtils
+        ? `Import cn from "${localUtils.specifier}".`
+        : "npx --no design-kit init",
     });
   }
 }
@@ -486,6 +502,8 @@ async function checkCnTheme(
   }
   const { text, spacing } = theme.customNames;
   if (text.length + spacing.length === 0) return;
+  // The project's own helper merges classes, so the cn tables do not apply.
+  if (findLocalUtils(appDir)) return;
   const names = [
     ...text.map((name) => `--text-${name}`),
     ...spacing.map((name) => `--spacing-${name}`),
@@ -752,10 +770,14 @@ function resolveSourceFile(path: string | null): string | null {
 }
 
 function checkSkillShims(appDir: string, diagnostics: Diagnostic[]): void {
-  const expected = frontmatter(readTemplate("skill-shim.md"));
-  for (const file of SKILL_SHIM_FILES) {
+  for (const { path: file, template } of SKILL_SHIMS) {
     const text = readText(join(appDir, file));
-    if (text === null || frontmatter(text) === expected) continue;
+    if (
+      text === null ||
+      frontmatter(text) === frontmatter(readTemplate(template))
+    ) {
+      continue;
+    }
     diagnostics.push({
       id: "skill.outdated",
       severity: "warning",
@@ -784,6 +806,95 @@ type Node = TsMorph.ts.Node;
 /** Loads on first use, because ts-morph is slow to load. */
 function loadTs(): Ts {
   return (createRequire(import.meta.url)("ts-morph") as typeof TsMorph).ts;
+}
+
+const SCRIPT_EXTENSIONS = [
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+];
+
+export interface LocalUtils {
+  /** `aliases.utils` from components.json, such as "~/lib/cn". */
+  specifier: string;
+  /** Absolute path of the helper file. */
+  file: string;
+}
+
+/**
+ * Finds the `cn` helper of a project that does not use the cn package. Returns
+ * null, and the commands keep their cn setup, unless all of these hold:
+ *
+ * - package.json lists "cn" in neither `dependencies` nor `devDependencies`.
+ * - `aliases.utils` in components.json resolves to a script file on disk.
+ * - That file imports neither "cn" nor a "cn/" subpath such as "cn/engine".
+ */
+export function findLocalUtils(
+  appDir: string,
+  components?: ComponentsConfig,
+): LocalUtils | null {
+  let manifest: Manifest;
+  try {
+    manifest = readManifest(appDir);
+  } catch {
+    // Without a readable package.json, keep the cn setup.
+    return null;
+  }
+  if (manifest.dependencies?.cn || manifest.devDependencies?.cn) return null;
+  let config = components;
+  if (!config) {
+    const read = readComponentsConfig(appDir);
+    if (!read.ok) return null;
+    config = read.config;
+  }
+  const specifier = config.aliases.utils;
+  const path = config.resolved.utils;
+  if (!specifier || path === null) return null;
+
+  const base = resolve(appDir, path);
+  const candidates = /\.[cm]?[jt]sx?$/.test(base)
+    ? [base]
+    : SCRIPT_EXTENSIONS.map((extension) => base + extension);
+  for (const file of candidates) {
+    const source = readText(file);
+    if (source === null) continue;
+    return importsCnPackage(source) ? null : { specifier, file };
+  }
+  return null;
+}
+
+/** True for an import of "cn" or of a subpath such as "cn/engine". */
+function importsCnPackage(source: string): boolean {
+  if (!/["']cn(["']|\/)/.test(source)) return false;
+  return loadTs()
+    .preProcessFile(source, true, true)
+    .importedFiles.some(
+      ({ fileName }) => fileName === "cn" || fileName.startsWith("cn/"),
+    );
+}
+
+/**
+ * Replaces every module specifier that is exactly `from` with `to`: in imports,
+ * re-exports, `import()`, `require()`, and mock calls. It reads the syntax tree,
+ * so a comment or another string stays as it is.
+ */
+export function replaceModuleSpecifier(
+  source: string,
+  from: string,
+  to: string,
+): string {
+  if (!source.includes(from)) return source;
+  return applyTextEdits(
+    source,
+    moduleSpecifiers(source, "component.tsx")
+      .filter(({ text }) => text === from)
+      .map(({ start, end }) => ({ start, end, text: to })),
+  );
 }
 
 export interface CnAlias {
@@ -1101,10 +1212,37 @@ export function failedResult(
   return { ...result, ok: false, exitCode };
 }
 
-export const SKILL_SHIM_FILES: readonly string[] = [
-  ".agents/skills/design-system/SKILL.md",
-  ".claude/skills/design-system/SKILL.md",
-];
+/** Folders where agents look for project skills. */
+const SKILL_FOLDERS = [".agents/skills", ".claude/skills"] as const;
+
+export interface SkillShim {
+  /** Relative to the app directory, with forward slashes. */
+  path: string;
+  /** File in templates/. */
+  template: "skill-shim.md" | "prototype-skill-shim.md";
+  skill: "design-system" | "design-prototype";
+  /** The `design-system` shim in the same agent folder. */
+  designSystemPath: string;
+}
+
+/** Every skill shim that `init` writes, in the order it writes them. */
+export const SKILL_SHIMS: readonly SkillShim[] = (
+  [
+    ["design-system", "skill-shim.md"],
+    ["design-prototype", "prototype-skill-shim.md"],
+  ] as const
+).flatMap(([skill, template]) =>
+  SKILL_FOLDERS.map((folder) => ({
+    path: `${folder}/${skill}/SKILL.md`,
+    template,
+    skill,
+    designSystemPath: `${folder}/design-system/SKILL.md`,
+  })),
+);
+
+export const SKILL_SHIM_FILES: readonly string[] = SKILL_SHIMS.map(
+  ({ path }) => path,
+);
 
 const STORYBOOK_THEME_IMPORT = "../src/styles/app.css";
 
@@ -1121,13 +1259,20 @@ export interface RenderedTemplate {
  */
 export function renderManagedTemplates(
   appDir: string,
-  config: Pick<DesignKitConfig, "paths" | "colorSchemes">,
+  config: Pick<DesignKitConfig, "paths" | "colorSchemes" | "disableTelemetry">,
 ): RenderedTemplate[] {
   const { paths } = config;
   const colorSchemes =
     config.colorSchemes ?? detectColorSchemes(appDir, paths.theme);
   return [
-    { path: ".storybook/main.ts", content: renderMain(paths, colorSchemes) },
+    {
+      path: ".storybook/main.ts",
+      content: renderMain(
+        paths,
+        colorSchemes,
+        config.disableTelemetry === true,
+      ),
+    },
     {
       path: ".storybook/preview.ts",
       content: renderPreview(paths, colorSchemes),
@@ -1145,9 +1290,9 @@ export function renderManagedTemplates(
         JSON.stringify(paths.theme),
       ),
     },
-    ...SKILL_SHIM_FILES.map((path) => ({
+    ...SKILL_SHIMS.map(({ path, template }) => ({
       path,
-      content: readTemplate("skill-shim.md"),
+      content: readTemplate(template),
     })),
   ];
 }
@@ -1178,6 +1323,7 @@ function isDarkOnly(colorSchemes: readonly ColorScheme[]): boolean {
 function renderMain(
   paths: DesignKitPaths,
   colorSchemes: readonly ColorScheme[],
+  disableTelemetry: boolean,
 ): string {
   const template = readTemplate("storybook/main.ts");
   // The files for light alone and for both schemes are the same as in 0.1.0.
@@ -1185,17 +1331,28 @@ function renderMain(
     ? 'colorSchemes: ["dark"]'
     : `hasDarkMode: ${hasThemeSwitcher(colorSchemes)}`;
   const folders = foldersOutsideSrc(paths);
-  if (folders.length === 0) {
+  if (folders.length === 0 && !disableTelemetry) {
     return replaceOnce(template, "hasDarkMode: true", option);
   }
   const stories = ["src", ...folders].flatMap((folder) => [
     `../${folder}/**/*.mdx`,
     `../${folder}/**/*.stories.@(ts|tsx)`,
   ]);
+  // One line with both options is longer than 80 columns, so Prettier would
+  // split it.
+  const lines = [
+    `  ${option},\n`,
+    ...(disableTelemetry ? ["  disableTelemetry: true,\n"] : []),
+    ...(folders.length > 0
+      ? [
+          `  stories: [\n${stories.map((glob) => `    ${JSON.stringify(glob)},\n`).join("")}  ],\n`,
+        ]
+      : []),
+  ];
   return replaceOnce(
     template,
     "{ hasDarkMode: true }",
-    `{\n  ${option},\n  stories: [\n${stories.map((glob) => `    ${JSON.stringify(glob)},\n`).join("")}  ],\n}`,
+    `{\n${lines.join("")}}`,
   );
 }
 
@@ -1293,13 +1450,15 @@ const STOCK_TEXT = /^(xs|sm|base|lg|xl|[2-9]xl)$/;
  */
 const STOCK_SPACING = /^(px|\d+(\.\d+)?)$/;
 
-/** Returns an empty theme for a missing file. Throws when the CSS is invalid. */
+/**
+ * Reads the theme file and every file that it imports with `@import`. Returns
+ * an empty theme for a missing file. Throws when the CSS is invalid.
+ */
 export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
-  const css = readText(join(appDir, theme));
-  if (css === null) {
+  if (readText(join(appDir, theme)) === null) {
     return { hasDarkMode: false, customNames: { text: [], spacing: [] } };
   }
-  const { scopes, scales } = parseTheme(css);
+  const { scopes, scales } = parseTheme(readThemeCssFiles([theme], appDir));
   const customNames = (scale: "text" | "spacing", stock: RegExp) =>
     scales
       .filter((token) => token.scale === scale && token.name !== "")

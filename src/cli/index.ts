@@ -133,6 +133,10 @@ export function createCli(
     .option("--no-install", "Do not install packages.")
     .option("--no-skills", "Do not install the agent skills.")
     .option("--no-prepare", "Do not add the prepare update script.")
+    .option(
+      "--disable-telemetry",
+      "Turn off Storybook telemetry. design-kit.json keeps the setting.",
+    )
     .addOption(cwd())
     .addOption(yes())
     .addOption(json())
@@ -148,10 +152,12 @@ export function createCli(
           install: boolean;
           skills: boolean;
           prepare: boolean;
+          disableTelemetry?: boolean;
         },
       ) => {
         const { components, colorSchemes, framework, packageManager } = flags;
         const { customTokens, install, skills, prepare } = flags;
+        const disableTelemetry = flags.disableTelemetry ?? false;
         const shared = readShared(flags);
         await execute("init", shared, async () => {
           const { runInit } = await import("./init");
@@ -165,6 +171,7 @@ export function createCli(
             install,
             skills,
             prepare,
+            disableTelemetry,
             runAdd: handlers.runAdd,
           });
         });
@@ -286,12 +293,20 @@ export function createCli(
     .command("doctor")
     .description("Check the project setup. Writes nothing.")
     .option("--strict", "Exit 1 on warnings too.")
+    .option(
+      "--allow-baseline",
+      "With --strict, do not exit 1 for the stories.baseline warning.",
+    )
     .option("--skip-storybook", 'Do not run "storybook doctor".')
     .addOption(cwd())
     .addOption(json())
     .action(
       async (
-        flags: SharedFlags & { strict?: boolean; skipStorybook?: boolean },
+        flags: SharedFlags & {
+          strict?: boolean;
+          allowBaseline?: boolean;
+          skipStorybook?: boolean;
+        },
       ) => {
         const shared = readShared(flags);
         await execute("doctor", shared, async () => {
@@ -299,6 +314,7 @@ export function createCli(
           return runDoctor({
             ...shared,
             strict: flags.strict ?? false,
+            allowBaseline: flags.allowBaseline ?? false,
             skipStorybook: flags.skipStorybook ?? false,
           });
         });

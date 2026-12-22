@@ -36,6 +36,8 @@ export interface DesignKitConfig {
   templateHashes?: Record<string, string>;
   /** Recorded upstream shadcn component hashes from add/update for noise-free upstream change detection. */
   upstreamComponents?: Record<string, { hash: string; shadcnVersion: string }>;
+  /** True turns off Storybook telemetry in the generated .storybook/main.ts. */
+  disableTelemetry?: boolean;
 }
 
 /** Paths are relative to design-kit.json and use forward slashes. */
@@ -129,6 +131,11 @@ export function writeDesignKitConfig(
   const file = join(appDir, CONFIG_FILE_NAME);
   const result = validateDesignKitConfig(config);
   if (!result.ok) throw new DesignKitConfigError(file, result.errors);
+  if ("disableTelemetry" in config && config.disableTelemetry === undefined) {
+    // Leaves the key out of a new file and removes it from an existing one.
+    const { disableTelemetry: _, ...rest } = config;
+    config = rest;
+  }
 
   if (!existsSync(file)) {
     writeFileSync(
@@ -291,6 +298,7 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
       "storyCoverage",
       "templateHashes",
       "upstreamComponents",
+      "disableTelemetry",
     ],
   });
 
@@ -322,6 +330,13 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
   }
   if ("upstreamComponents" in value) {
     checkUpstreamComponents(value.upstreamComponents, errors);
+  }
+  // JSON has no undefined, but a caller that builds the object may pass it.
+  if (
+    value.disableTelemetry !== undefined &&
+    typeof value.disableTelemetry !== "boolean"
+  ) {
+    errors.push("disableTelemetry must be true or false.");
   }
 
   return errors.length > 0

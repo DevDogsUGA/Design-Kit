@@ -60,14 +60,18 @@ import {
   emptyResult,
   errorMessage,
   failedResult,
+  findLocalUtils,
   hasHash,
+  type LocalUtils,
   normalizePath,
   readManifest,
   renderManagedTemplates,
+  replaceModuleSpecifier,
   runCommand,
   type RunCommandFn,
   runDoctor,
   sha256,
+  SKILL_SHIMS,
 } from "./doctor";
 import { ProjectFiles } from "./init";
 
@@ -179,9 +183,15 @@ function syncTemplates(
     config,
   )) {
     const current = files.read(path);
-    if (current === null) continue;
-
     const hash = sha256(content);
+    if (current === null) {
+      if (isNewPrototypeShim(files, config, path)) {
+        files.write(path, content);
+        config.templateHashes = { ...config.templateHashes, [path]: hash };
+      }
+      continue;
+    }
+
     const recorded = config.templateHashes?.[path];
     const isCurrent = hasHash(current, hash);
     if (!isCurrent && !(recorded !== undefined && hasHash(current, recorded))) {
@@ -210,6 +220,26 @@ function syncTemplates(
     }
     config.templateHashes = { ...config.templateHashes, [path]: hash };
   }
+}
+
+/**
+ * `init` before 0.4.0 wrote only the `design-system` shims. A missing
+ * `design-prototype` shim is new when the `design-system` shim in the same
+ * agent folder exists and design-kit.json has no hash for the missing file. A
+ * recorded hash means that someone deleted the file, so update leaves it out.
+ * A project set up with --no-skills has neither shim and gets none.
+ */
+function isNewPrototypeShim(
+  files: ProjectFiles,
+  config: DesignKitConfig,
+  path: string,
+): boolean {
+  const shim = SKILL_SHIMS.find((entry) => entry.path === path);
+  return (
+    shim?.skill === "design-prototype" &&
+    config.templateHashes?.[path] === undefined &&
+    files.exists(shim.designSystemPath)
+  );
 }
 
 /**
@@ -242,7 +272,12 @@ async function syncComponents(
   const { ui, draft } = config.paths;
   const components = readComponentsConfig(appDir);
   const imports = components.ok
-    ? createComponentImports(appDir, config, components.config)
+    ? createComponentImports(
+        appDir,
+        config,
+        components.config,
+        findLocalUtils(appDir, components.config),
+      )
     : null;
   const fetchUpstream =
     deps.fetchUpstream ??
@@ -417,11 +452,16 @@ function directiveForms(source: string, components: ComponentsConfig) {
   return [body, `"use client"\n\n${body}`];
 }
 
-/** Each `folder` argument is relative to the app and holds the source file. */
+/**
+ * Each `folder` argument is relative to the app and holds the source file. With
+ * `localUtils`, `add` pointed "cn" at the project's own helper, so the project
+ * form does that too, and the shadcn forms also list the text with "cn".
+ */
 function createComponentImports(
   appDir: string,
   config: DesignKitConfig,
   components: ComponentsConfig,
+  localUtils: LocalUtils | null,
 ): ComponentImports {
   const paths = resolveProjectPaths(appDir, config);
   const { ui, draft, hooks } = paths;
@@ -471,7 +511,7 @@ function createComponentImports(
     return imports.specifier(isHook ? "hooks" : "ui", sub, to);
   };
 
-  const shadcnForms = (source: string, folder: string): string[] => {
+  const importForms = (source: string, folder: string): string[] => {
     const from = resolve(appDir, folder);
     return [
       ...(draftAlias
@@ -485,6 +525,15 @@ function createComponentImports(
         : []),
       rewrite(source, from, (target) => approved(target, draft)),
     ];
+  };
+  const shadcnForms = (source: string, folder: string): string[] => {
+    const forms = importForms(source, folder);
+    if (!localUtils) return forms;
+    // shadcn may also have written the alias itself, so both forms stay.
+    return forms.flatMap((form) => [
+      form,
+      replaceModuleSpecifier(form, localUtils.specifier, "cn"),
+    ]);
   };
   const forProjectChecked = (
     source: string,
@@ -526,7 +575,12 @@ function createComponentImports(
       }
       return specifier;
     });
-    return { text, unresolvedDeps: [...unresolved].sort() };
+    return {
+      text: localUtils
+        ? replaceModuleSpecifier(text, "cn", localUtils.specifier)
+        : text,
+      unresolvedDeps: [...unresolved].sort(),
+    };
   };
   const forProject = (source: string, folder: string): string =>
     forProjectChecked(source, folder).text;
@@ -535,7 +589,7 @@ function createComponentImports(
     forProject,
     forProjectChecked,
     upstreamForms: (source) =>
-      shadcnForms(source, config.paths.draft).flatMap((text) =>
+      importForms(source, config.paths.draft).flatMap((text) =>
         directiveForms(text, components),
       ),
   };

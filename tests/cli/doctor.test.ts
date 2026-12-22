@@ -214,6 +214,38 @@ describe("kit.update-available", () => {
     expect((await doctor()).diagnostics).toEqual([]);
   });
 
+  it("renders main.ts with disableTelemetry from the config", async () => {
+    const file = ".storybook/main.ts";
+    const [main] = renderManagedTemplates(app, {
+      paths,
+      disableTelemetry: true,
+    });
+    expect(main).toMatchObject({ path: file });
+    expect(main!.content).toContain("  disableTelemetry: true,\n");
+    write(file, main!.content);
+    writeConfig({
+      disableTelemetry: true,
+      templateHashes: { [file]: sha256(main!.content) },
+    });
+    expect((await doctor()).diagnostics).toEqual([]);
+
+    // The config no longer asks for it, so the file is out of date.
+    writeConfig({ templateHashes: { [file]: sha256(main!.content) } });
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "kit.update-available",
+      file,
+    });
+  });
+
+  it("finds a .dark rule in an imported file for a config without colorSchemes", () => {
+    write(paths.theme, '@import "./dark.css";\n:root { --a: #fff; }\n');
+    write("src/styles/dark.css", ".dark { --a: #000; }\n");
+    const main = renderManagedTemplates(app, { paths }).find(
+      ({ path }) => path === ".storybook/main.ts",
+    )!;
+    expect(main.content).toContain("{ hasDarkMode: true }");
+  });
+
   it("accepts a template that Git checked out with CRLF", async () => {
     const file = ".storybook/manager.ts";
     const text = readFileSync(join(app, file), "utf8");
@@ -400,6 +432,67 @@ describe("stories", () => {
     expect(await doctor({ strict: true })).toMatchObject({
       ok: false,
       exitCode: 1,
+    });
+  });
+
+  describe("--strict --allow-baseline", () => {
+    const writeBaseline = () => {
+      const file = `${paths.ui}/a.tsx`;
+      write(file, "export const A = () => null;\n");
+      writeConfig({ storyCoverage: { exclude: [file] } });
+    };
+
+    it("still reports the baseline but exits 0 when it is the only warning", async () => {
+      writeBaseline();
+      const result = await doctor({ strict: true, allowBaseline: true });
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({
+          id: "stories.baseline",
+          severity: "warning",
+        }),
+      ]);
+    });
+
+    it("has no effect without --strict", async () => {
+      writeBaseline();
+      expect(await doctor({ allowBaseline: true })).toMatchObject({
+        ok: true,
+        exitCode: 0,
+      });
+    });
+
+    it.each([
+      ["kit.update-available", () => writeConfig({ kitVersion: "0.0.1" })],
+      [
+        "skill.outdated",
+        () => {
+          const file = ".claude/skills/design-system/SKILL.md";
+          const text = readFileSync(join(app, file), "utf8");
+          write(file, text.replace("description: Use", "description: Always"));
+        },
+      ],
+    ])("exits 1 for another warning, %s", async (id, change) => {
+      change();
+      const config = JSON.parse(
+        readFileSync(join(app, "design-kit.json"), "utf8"),
+      ) as DesignKitConfig;
+      const file = `${paths.ui}/a.tsx`;
+      write(file, "export const A = () => null;\n");
+      writeConfig({ ...config, storyCoverage: { exclude: [file] } });
+      const result = await doctor({ strict: true, allowBaseline: true });
+      expect(result).toMatchObject({ ok: false, exitCode: 1 });
+      expect(result.diagnostics.map((diagnostic) => diagnostic.id)).toEqual(
+        expect.arrayContaining(["stories.baseline", id]),
+      );
+    });
+
+    it("exits 1 for an error", async () => {
+      writeBaseline();
+      write(`${paths.draft}/card.tsx`, "export const Card = () => null;\n");
+      expect(await doctor({ strict: true, allowBaseline: true })).toMatchObject(
+        { ok: false, exitCode: 1 },
+      );
     });
   });
 });
@@ -691,6 +784,14 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
         out: "src/lib/cn-tables.ts",
       });
 
+    it("accepts tables that cn:build wrote for names in an imported file", async () => {
+      writeSpacingProject(tablesModule, "p-section");
+      write(paths.theme, '@import "./spacing.css";\n');
+      write("src/styles/spacing.css", spacingCss);
+      await buildTables();
+      expect((await doctor()).diagnostics).toEqual([]);
+    }, 30_000);
+
     it("reports names that the default tables do not merge", async () => {
       writeSpacingProject('export { cn } from "cn";\n', "p-section");
       const diagnostic = await onlyDiagnostic();
@@ -832,6 +933,97 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
     }, 30_000);
   });
 
+  describe("a project with its own cn helper", () => {
+    const helper =
+      'import { clsx } from "clsx";\nexport const cn = (...inputs: string[]) => clsx(inputs);\n';
+    beforeEach(() => {
+      writeJson("package.json", { devDependencies: { vite: "8.4.4" } });
+      writeJson("components.json", {
+        style: "new-york",
+        tailwind: { css: paths.theme },
+        aliases: {
+          ui: "~/components/ui",
+          components: "~/components",
+          utils: "~/lib/cn",
+        },
+      });
+      write(paths.theme, css);
+    });
+
+    it("does not check the cn tables", async () => {
+      write("src/lib/cn.ts", helper);
+      expect((await doctor()).diagnostics).toEqual([]);
+    });
+
+    it("still reports a file that imports cn", async () => {
+      write("src/lib/cn.ts", helper);
+      write(`${paths.draft}/card.tsx`, 'import { cn } from "cn";\n');
+      write(`${paths.draft}/card.stories.tsx`, "export default {};\n");
+      const { diagnostics } = await doctor();
+      expect(diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "cn.missing",
+          file: `${paths.draft}/card.tsx`,
+          fix: 'Import cn from "~/lib/cn".',
+        }),
+      );
+      expect(diagnostics.map(({ id }) => id)).not.toContain("cn.custom-theme");
+    });
+
+    it.each([
+      [
+        "imports cn/engine",
+        'import { createCn } from "cn/engine";\nexport const cn = createCn({});\n',
+      ],
+      ["re-exports cn", 'export { cn } from "cn";\n'],
+    ])("checks the cn tables when the helper %s", async (_, module) => {
+      write("src/lib/cn.ts", module);
+      expect((await doctor()).diagnostics.map(({ id }) => id)).toContain(
+        "cn.custom-theme",
+      );
+    });
+
+    it("checks the cn tables when package.json lists cn", async () => {
+      write("src/lib/cn.ts", helper);
+      writeJson("package.json", { dependencies: { cn: "0.5.2" } });
+      expect((await doctor()).diagnostics.map(({ id }) => id)).toContain(
+        "cn.custom-theme",
+      );
+    });
+
+    it("checks the cn tables when the helper does not exist", async () => {
+      expect((await doctor()).diagnostics.map(({ id }) => id)).toContain(
+        "cn.custom-theme",
+      );
+    });
+  });
+
+  it("reads custom names from a file that the theme imports", async () => {
+    write(paths.theme, '@import "tailwindcss";\n@import "./type.css";\n');
+    write("src/styles/type.css", css);
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: "tsconfig.json",
+      message: expect.stringContaining("--text-section, --spacing-section"),
+    });
+  });
+
+  it("reads custom names from a CSS file in a package", async () => {
+    write(paths.theme, '@import "@acme/brand/type.css";\n');
+    writeJson("node_modules/@acme/brand/package.json", { name: "@acme/brand" });
+    write("node_modules/@acme/brand/type.css", css);
+    expect((await onlyDiagnostic()).id).toBe("cn.custom-theme");
+  });
+
+  it("reports CSS in an imported file that cannot be parsed", async () => {
+    write(paths.theme, '@import "./broken.css";\n');
+    write("src/styles/broken.css", "@theme {");
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "cn.custom-theme",
+      file: paths.theme,
+    });
+  });
+
   it("reports CSS that cannot be parsed", async () => {
     write(paths.theme, "@theme {");
     expect(await onlyDiagnostic()).toMatchObject({
@@ -854,6 +1046,18 @@ describe("skill.outdated", () => {
       severity: "warning",
       file,
       fix: "npx --no design-kit update",
+    });
+  });
+
+  it("compares the design-prototype shim with its own template", async () => {
+    const prototype = ".agents/skills/design-prototype/SKILL.md";
+    const text = readFileSync(join(app, prototype), "utf8");
+    expect(text).toContain("name: design-prototype");
+    expect((await doctor()).diagnostics).toEqual([]);
+    write(prototype, text.replace("description: Use", "description: Always"));
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "skill.outdated",
+      file: prototype,
     });
   });
 
@@ -933,6 +1137,21 @@ export const cn = () => { console.log("from cn"); return ""; };
       exitCode: 2,
       stdout: "",
     });
+  });
+
+  it("accepts --allow-baseline", async () => {
+    // An invalid config keeps ESLint and Storybook from starting.
+    writeJson("design-kit.json", { kitVersion: "0.0.1" });
+    const { exitCode, stdout } = await runDoctorCli(
+      "--strict",
+      "--allow-baseline",
+      "--json",
+    );
+    expect(exitCode).toBe(1);
+    const result = JSON.parse(stdout) as { diagnostics: { id: string }[] };
+    expect(result.diagnostics.map(({ id }) => id)).not.toContain(
+      "cli.invalid-arguments",
+    );
   });
 
   it("returns one JSON error object for doctor --cwd --json", async () => {
