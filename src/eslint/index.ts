@@ -79,6 +79,8 @@ const FLUID_LAYOUT_VALUES = [
   // "*vw" also matches the dynamic units in 100dvw, 100svw and 100lvw.
   ...["*vw", "*vh", "*vi", "*vb"],
   ...["*cqw", "*cqh", "*cqi", "*cqb"],
+  // "*vmin" also matches 100dvmin, 100svmin and 100lvmin.
+  ...["*vmin", "*vmax", "*cqmin", "*cqmax"],
 ];
 /** A width in characters suits a box, not an offset or a gap. */
 const SIZE_VALUES = [...FLUID_LAYOUT_VALUES, "*ch"];

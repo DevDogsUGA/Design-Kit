@@ -78,7 +78,8 @@ function readTheme(options: ContrastOptions): ThemeContrastInput {
   }
   return {
     // Follows unconditional `@import` rules, so `cssFiles` may list only the
-    // entry stylesheet.
+    // entry stylesheet. A file listed after a file that imports it is applied
+    // again and wins, as in a browser.
     css: css ?? readThemeCssFiles(cssFiles!, rootDir ?? process.cwd()),
     pairs,
     disallowed,

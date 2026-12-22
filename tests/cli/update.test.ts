@@ -1047,6 +1047,67 @@ describe("components", () => {
       expect(read(file)).toBe(raw(2));
     });
 
+    describe("an upstream change that imports a type from cn", () => {
+      const typed = (padding: number) =>
+        `import type { ClassValue } from "cn";\n${raw(padding)}`;
+
+      it("skips the component and exits 1 when the helper lacks the type", async () => {
+        write(file, local(1));
+        const result = await update(
+          { applyComponents: true },
+          fetches(typed(2)),
+        );
+        expect(read(file)).toBe(local(1));
+        expect(result).toMatchObject({ ok: false, exitCode: 1 });
+        expect(result.skipped).toContainEqual({
+          path: file,
+          reason: "unsupported-utils-import",
+        });
+        expect(updateDiagnostics(result)).toEqual([
+          expect.objectContaining({
+            id: "update.unsupported-utils-import",
+            severity: "error",
+            file,
+            message: expect.stringContaining(
+              'The upstream source of button imports ClassValue from "cn". The project\'s cn helper src/lib/cn.ts does not export it.',
+            ),
+          }),
+        ]);
+        expect(readDesignKitConfig(app).upstreamComponents).toEqual({
+          button: entry(raw(1)),
+        });
+      });
+
+      it("warns without --apply-components", async () => {
+        write(file, local(1));
+        const result = await update(
+          { checkComponents: true },
+          fetches(typed(2)),
+        );
+        expect(result.exitCode).toBe(0);
+        expect(updateDiagnostics(result)).toEqual([
+          expect.objectContaining({
+            id: "update.unsupported-utils-import",
+            severity: "warning",
+          }),
+        ]);
+      });
+
+      it("applies the change when the helper exports the type", async () => {
+        write(
+          "src/lib/cn.ts",
+          'import { clsx } from "clsx";\nexport type ClassValue = string;\nexport const cn = (...inputs: string[]) => clsx(inputs);\n',
+        );
+        write(file, local(1));
+        const result = await update(
+          { applyComponents: true },
+          fetches(typed(2)),
+        );
+        expect(updateDiagnostics(result)).toEqual([]);
+        expect(read(file)).toBe(typed(2).replaceAll('"cn"', '"~/lib/cn"'));
+      });
+    });
+
     it("keeps the cn import when the helper uses cn/engine", async () => {
       write(
         "src/lib/cn.ts",

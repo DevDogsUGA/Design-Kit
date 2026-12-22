@@ -456,6 +456,71 @@ export const css = [themeCss0, themeCss1];
       expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
     });
 
+    it.each([
+      ["no copy at the top", false],
+      ["a different copy at the top", true],
+    ])(
+      "uses a relative path for a package that only a package installs, with %s",
+      async (_, decoy) => {
+        writeProject({
+          css: `@import "@acme/brand/palette.css";\n${LIGHT_ONLY}`,
+        });
+        writeJson("node_modules/@acme/brand/package.json", {
+          name: "@acme/brand",
+          version: "1.0.0",
+        });
+        write(
+          "node_modules/@acme/brand/palette.css",
+          `@import "palette/b.css";\n${DARK_PALETTE}`,
+        );
+        writeJson(
+          "node_modules/@acme/brand/node_modules/palette/package.json",
+          {
+            name: "palette",
+            version: "2.0.0",
+          },
+        );
+        write(
+          "node_modules/@acme/brand/node_modules/palette/b.css",
+          ":root { --border: #ddd; }\n",
+        );
+        if (decoy) {
+          writeJson("node_modules/palette/package.json", {
+            name: "palette",
+            version: "1.0.0",
+          });
+          write("node_modules/palette/b.css", ":root { --border: #000; }\n");
+        }
+        await init();
+        const foundations = read("src/design/Foundations.mdx");
+        expect(foundations).toContain(
+          'import themeCss0 from "../../node_modules/@acme/brand/node_modules/palette/b.css?raw";\nimport themeCss1 from "@acme/brand/palette.css?raw";\nimport themeCss2 from "../styles/app.css?raw";\n',
+        );
+        expect(foundations).toContain(
+          "export const css = [themeCss0, themeCss1, themeCss2];",
+        );
+      },
+    );
+
+    it("imports a repeated file once and lists it at each place in the cascade", async () => {
+      writeProject({
+        css: `@import "./a.css";\n@import "./b.css";\n@import "./a.css";\n${LIGHT_ONLY}`,
+      });
+      write("src/styles/a.css", ":root { --border: #ddd; }\n");
+      write("src/styles/b.css", DARK_PALETTE);
+      await init();
+      const foundations = read("src/design/Foundations.mdx");
+      expect(foundations).toContain(
+        'import themeCss0 from "../styles/a.css?raw";\nimport themeCss1 from "../styles/b.css?raw";\nimport themeCss2 from "../styles/app.css?raw";\nimport { contrastPairs, disallowedPairs } from "./contrast";\n\nexport const css = [themeCss0, themeCss1, themeCss0, themeCss2];\n',
+      );
+      expect(
+        foundations.match(/from "\.\.\/styles\/a\.css\?raw"/g),
+      ).toHaveLength(1);
+      expect(await check(foundations, { filepath: "Foundations.mdx" })).toBe(
+        true,
+      );
+    });
+
     it("builds cn tables for custom names in an imported file", async () => {
       writeProject({ css: `@import "./type.css";\n${LIGHT_ONLY}` });
       write("src/styles/type.css", "@theme {\n  --text-section: 2rem;\n}\n");

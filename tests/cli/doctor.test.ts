@@ -15,10 +15,13 @@ import { fileURLToPath } from "node:url";
 import { build } from "cn/build";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  collectExportedNames,
   type DoctorOptions,
   hasHash,
   localCommand,
+  missingUtilsImports,
   readCnAlias,
+  readThemeInfo,
   renderManagedTemplates,
   runCommand,
   type RunCommandFn,
@@ -511,12 +514,129 @@ describe("cn.missing", () => {
     expect(result.exitCode).toBe(1);
   });
 
+  it("reports an import() with a template literal", async () => {
+    write(
+      "src/components/lazy.ts",
+      "export const load = () => import(`cn`);\nexport const engine = () => import(`cn/engine`);\n",
+    );
+    write(
+      "src/components/other.ts",
+      "export const load = () => import(`~/lib/cn`);\nexport const text = `cn`;\n",
+    );
+    expect(
+      (await doctor()).diagnostics.map(({ id, file }) => [id, file]),
+    ).toEqual([["cn.missing", "src/components/lazy.ts"]]);
+  });
+
   it("ignores comments, strings, and other modules", async () => {
     write(
       "src/components/nav.ts",
       '// import { cn } from "cn";\nimport { cn as x } from "~/lib/cn";\nexport const name = "cn";\n',
     );
     expect((await doctor()).diagnostics).toEqual([]);
+  });
+});
+
+describe("readThemeInfo", () => {
+  it("lists a custom name once when two files import the same tokens", () => {
+    write("src/styles/tokens.css", "@theme {\n  --text-section: 2rem;\n}\n");
+    write("src/styles/a.css", '@import "./tokens.css";\n');
+    write("src/styles/b.css", '@import "./tokens.css";\n');
+    write(paths.theme, '@import "./a.css";\n@import "./b.css";\n');
+    expect(readThemeInfo(app, paths.theme).customNames).toEqual({
+      text: ["section"],
+      spacing: [],
+    });
+  });
+});
+
+describe("collectExportedNames and missingUtilsImports", () => {
+  const exportsOf = (file: string) =>
+    collectExportedNames(join(app, file), app);
+
+  it("lists values, types and default exports, and follows export * locally", () => {
+    write(
+      "src/lib/cn.ts",
+      [
+        'export * from "./values";',
+        'export * from "~/lib/types";',
+        'export * as tables from "./values";',
+        'export * from "./cn";',
+        "export function cn() {}",
+        "export const { a, b: [c] } = { a: 1, b: [2] };",
+        "export interface Props {}",
+        "export type Size = 'sm';",
+        "export enum Tone { Light }",
+        "const local = 1;",
+        "export { local as renamed, type Props as P };",
+        "export default cn;",
+      ].join("\n"),
+    );
+    write("src/lib/values.ts", "export const merge = 1;\nexport default 2;\n");
+    write("src/lib/types.ts", "export type ClassValue = string;\n");
+    expect(exportsOf("src/lib/cn.ts")).toEqual({
+      names: new Set([
+        "merge",
+        "ClassValue",
+        "tables",
+        "cn",
+        "a",
+        "c",
+        "Props",
+        "Size",
+        "Tone",
+        "renamed",
+        "P",
+        "default",
+      ]),
+      complete: true,
+    });
+  });
+
+  it("marks the names incomplete for export * from a package", () => {
+    write("src/lib/cn.ts", 'export * from "clsx";\nexport const cn = 1;\n');
+    const exported = exportsOf("src/lib/cn.ts");
+    expect(exported).toEqual({ names: new Set(["cn"]), complete: false });
+    // clsx may export ClassValue, so only names that cannot exist count.
+    expect(
+      missingUtilsImports(
+        'import type { ClassValue } from "cn";\nimport cn from "cn";\n',
+        "a.tsx",
+        exported,
+      ),
+    ).toEqual(["default"]);
+  });
+
+  it("lists every name that the helper lacks", () => {
+    const exported = { names: new Set(["cn", "Size"]), complete: true };
+    const source = [
+      'import { cn, type ClassValue } from "cn";',
+      'import type { Size, Tone } from "cn";',
+      'import merge from "cn";',
+      'import * as utils from "cn";',
+      'export { cn as join, twMerge } from "cn";',
+      'export * from "cn";',
+      'import "cn";',
+      'type Value = import("cn").Variants.Props;',
+      'const later = () => import("cn");',
+      "const lazy = () => import(`cn`);",
+      'import { other } from "~/lib/other";',
+    ].join("\n");
+    expect(missingUtilsImports(source, "a.tsx", exported)).toEqual([
+      "ClassValue",
+      "Tone",
+      "default",
+      "* as namespace",
+      "twMerge",
+      "Variants",
+    ]);
+    expect(
+      missingUtilsImports(
+        'import { cn } from "cn";\nconst x = import("cn");\n',
+        "a.tsx",
+        exported,
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -970,12 +1090,35 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
       expect(diagnostics.map(({ id }) => id)).not.toContain("cn.custom-theme");
     });
 
+    it("does not suggest a helper that does not export cn", async () => {
+      write(
+        "src/lib/cn.ts",
+        'import { clsx } from "clsx";\nexport const merge = (...inputs: string[]) => clsx(inputs);\n',
+      );
+      write(`${paths.draft}/card.tsx`, 'import { cn } from "cn";\n');
+      write(`${paths.draft}/card.stories.tsx`, "export default {};\n");
+      const { diagnostics } = await doctor();
+      expect(diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "cn.missing",
+          file: `${paths.draft}/card.tsx`,
+          fix: "npx --no design-kit init",
+        }),
+      );
+      expect(diagnostics.map(({ id }) => id)).toContain("cn.custom-theme");
+    });
+
     it.each([
       [
         "imports cn/engine",
         'import { createCn } from "cn/engine";\nexport const cn = createCn({});\n',
       ],
+      [
+        "imports cn/engine with a template literal",
+        "export const cn = async () => (await import(`cn/engine`)).createCn;\n",
+      ],
       ["re-exports cn", 'export { cn } from "cn";\n'],
+      ["exports no cn", "export const merge = (value: string) => value;\n"],
     ])("checks the cn tables when the helper %s", async (_, module) => {
       write("src/lib/cn.ts", module);
       expect((await doctor()).diagnostics.map(({ id }) => id)).toContain(

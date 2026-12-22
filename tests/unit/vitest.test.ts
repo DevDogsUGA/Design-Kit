@@ -120,7 +120,7 @@ describe("contrast", () => {
       write("src/theme/tokens.css", ":root { --paper: #ffffff; }");
       write(
         "src/theme/palette.css",
-        `@import url("./tokens.css") layer(base);\n:root { --ink: #111111; }`,
+        `@import url("./tokens.css");\n:root { --ink: #111111; }`,
       );
       write(
         "src/globals.css",
@@ -154,18 +154,110 @@ describe("contrast", () => {
       ).toMatchObject({ foreground: "#000000", background: "#ffffff" });
     });
 
-    it("reads an imported file once when the caller also lists it", () => {
+    it("reads a file again when the caller lists it after the importer", () => {
       write("palette.css", ":root { --ink: #ffffff; --paper: #ffffff; }");
       write("globals.css", '@import "./palette.css";\n:root { --ink: #000; }');
-      // Read twice, the palette would come last and win.
+      // The caller applies the palette last, so it wins, as in a browser.
       expect(
         checkContrast({
           rootDir: dir,
           cssFiles: ["globals.css", "palette.css"],
           pairs: [ink],
         }).rows[0],
-      ).toMatchObject({ foreground: "#000000" });
+      ).toMatchObject({ foreground: "#ffffff" });
     });
+
+    it("lets the second import of a, b, a win", () => {
+      write("a.css", ":root { --ink: #ffffff; }");
+      write("b.css", ":root { --ink: #000000; --paper: #ffffff; }");
+      write(
+        "globals.css",
+        '@import "./a.css";\n@import "./b.css";\n@import "./a.css";',
+      );
+      expect(
+        checkContrast({ rootDir: dir, cssFiles: ["globals.css"], pairs: [ink] })
+          .rows[0],
+      ).toMatchObject({ foreground: "#ffffff", background: "#ffffff" });
+    });
+
+    it("ignores an @import after a style rule", () => {
+      write("palette.css", ":root { --ink: #111111; --paper: #ffffff; }");
+      write("late.css", ":root { --ink: #ffffff; }");
+      write(
+        "globals.css",
+        '@import "./palette.css";\nbody { margin: 0; }\n@import "./late.css";',
+      );
+      expect(
+        checkContrast({ rootDir: dir, cssFiles: ["globals.css"], pairs: [ink] })
+          .rows[0],
+      ).toMatchObject({ foreground: "#111111" });
+    });
+
+    it("throws for a theme stylesheet imported into a cascade layer", () => {
+      write("b.css", ":root { --ink: #111111; --paper: #ffffff; }");
+      write("globals.css", '@import "./b.css" layer(theme);');
+      expect(() =>
+        checkContrast({
+          rootDir: dir,
+          cssFiles: ["globals.css"],
+          pairs: [ink],
+        }),
+      ).toThrow(/Unsupported layered @import "\.\/b\.css"/);
+    });
+
+    it("stops at a folder symlink that points back to its own folder", () => {
+      write(
+        "globals.css",
+        '@import "./self/globals.css";\n:root { --ink: #111111; --paper: #fff; }',
+      );
+      symlinkSync(dir, join(dir, "self"), "junction");
+      expect(
+        checkContrast({ rootDir: dir, cssFiles: ["globals.css"], pairs: [ink] })
+          .rows[0],
+      ).toMatchObject({ foreground: "#111111" });
+    });
+
+    it.each([
+      ['@import "./palette.css?inline";', "palette.css"],
+      ['@import "./my\\ palette.css";', "my palette.css"],
+      ['@import "palette.css";', "palette.css"],
+    ])("reads tokens through %s", (rule, file) => {
+      write(file, ":root { --ink: #111111; --paper: #ffffff; }");
+      write("globals.css", rule);
+      expect(
+        assertContrast({
+          rootDir: dir,
+          cssFiles: ["globals.css"],
+          pairs: [ink],
+        }).rows,
+      ).toMatchObject([{ foreground: "#111111", background: "#ffffff" }]);
+    });
+
+    it.each(["style", "import"])(
+      "reads tokens from a package stylesheet with the %s condition",
+      (condition) => {
+        write(
+          "node_modules/brand-kit/package.json",
+          JSON.stringify({
+            name: "brand-kit",
+            type: "module",
+            exports: { "./palette.css": { [condition]: "./dist/palette.css" } },
+          }),
+        );
+        write(
+          "node_modules/brand-kit/dist/palette.css",
+          ":root { --ink: #111111; --paper: #ffffff; }",
+        );
+        write("globals.css", '@import "brand-kit/palette.css";');
+        expect(
+          assertContrast({
+            rootDir: dir,
+            cssFiles: ["globals.css"],
+            pairs: [ink],
+          }).rows,
+        ).toMatchObject([{ foreground: "#111111", background: "#ffffff" }]);
+      },
+    );
 
     it("reads tokens from a package stylesheet", () => {
       write(
@@ -1174,6 +1266,38 @@ describe("createStorybookTestProject", () => {
         ]),
       ).toEqual({ deviceScaleFactor: 2 });
     });
+
+    // Chromium reads a separate "1.25" as a page to open, and Playwright then
+    // refuses to launch.
+    it.each(["4.1.0", "5.0.0"])(
+      "joins the flag and its value into one launch arg on Vitest %s",
+      (version) => {
+        installVitest({ version });
+        const launchArgs = [
+          "--disable-gpu",
+          "--force-device-scale-factor",
+          "1.25",
+          "--lang=en-US",
+          "--force-device-scale-factor",
+          "--mute-audio",
+        ];
+        const copy = [...launchArgs];
+        const options = providerOptions({ launchArgs });
+        expect(options.launchOptions!.args).toEqual([
+          "--disable-gpu",
+          "--force-device-scale-factor=1.25",
+          "--lang=en-US",
+          "--force-device-scale-factor",
+          "--mute-audio",
+        ]);
+        expect(launchArgs).toEqual(copy);
+        expect(options.contextOptions).toEqual(
+          version.startsWith("5")
+            ? { deviceScaleFactor: 1.25 }
+            : { viewport: null },
+        );
+      },
+    );
 
     it("merges the scale with other context options", () => {
       installVitest({ version: "5.0.0" });

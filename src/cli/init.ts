@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -67,7 +68,11 @@ import {
   STORYBOOK_VERSION,
   TAG_BADGES_VERSION,
 } from "../core/upstream";
-import { readThemeCssFiles, resolveThemeCssEntries } from "../core/theme-files";
+import {
+  readThemeCssFiles,
+  resolvePackageCss,
+  resolveThemeCssEntries,
+} from "../core/theme-files";
 import { KIT_VERSION } from "../core/version";
 import { hasToken, parseTheme } from "../theme/parse";
 import { findStories } from "../vitest/story-coverage";
@@ -2346,11 +2351,28 @@ function renderFoundations(
       `${relativeImport(foundations, theme)}?raw`,
     );
   }
-  const names = entries.map((_, index) => `themeCss${index}`);
-  const imports = entries.map(({ path, packageSpecifier }, index) => {
-    const specifier =
-      packageSpecifier ?? relativeImport(foundations, toAppPath(appDir, path));
-    return `import ${names[index]} from ${JSON.stringify(`${specifier}?raw`)};\n`;
+  // A file that the cascade applies twice gets one import and two entries.
+  const mdxFile = join(appDir, foundations, "Foundations.mdx");
+  const nameByFile = new Map<string, string>();
+  const imports: string[] = [];
+  const names = entries.map(({ path, packageSpecifier }) => {
+    const file = canonicalPath(path);
+    let name = nameByFile.get(file);
+    if (name === undefined) {
+      name = `themeCss${nameByFile.size}`;
+      nameByFile.set(file, name);
+      const specifier = foundationsSpecifier(
+        mdxFile,
+        foundations,
+        toAppPath(appDir, path),
+        file,
+        packageSpecifier,
+      );
+      imports.push(
+        `import ${name} from ${JSON.stringify(`${specifier}?raw`)};\n`,
+      );
+    }
+    return name;
   });
   // MDX runs only import and export statements, so the array needs `export`.
   return replaceOnce(
@@ -2358,6 +2380,35 @@ function renderFoundations(
     'import css from "../styles/app.css?raw";\nimport { contrastPairs, disallowedPairs } from "./contrast";\n',
     `${imports.join("")}import { contrastPairs, disallowedPairs } from "./contrast";\n\nexport const css = [${names.join(", ")}];\n`,
   );
+}
+
+/**
+ * The import path of a theme file in Foundations.mdx. A package path works only
+ * when it finds the same file from Foundations.mdx, so a package that only an
+ * imported package installs gets a relative path.
+ */
+function foundationsSpecifier(
+  mdxFile: string,
+  foundations: string,
+  appPath: string,
+  canonicalFile: string,
+  packageSpecifier: string | null,
+): string {
+  if (packageSpecifier !== null) {
+    const found = resolvePackageCss(mdxFile, packageSpecifier);
+    if (found !== null && canonicalPath(found) === canonicalFile) {
+      return packageSpecifier;
+    }
+  }
+  return relativeImport(foundations, appPath);
+}
+
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 /**

@@ -488,6 +488,8 @@ const ALLOWED_VALUES = [
   ...["w-[90dvw]", "h-[90dvh]", "w-[90svw]", "h-[90svh]"],
   ...["w-[90lvw]", "h-[90lvh]"],
   ...["w-[50cqw]", "h-[50cqh]", "w-[50cqi]", "h-[50cqb]"],
+  ...["w-[50vmin]", "h-[80vmax]", "w-[50dvmin]", "h-[80svmax]"],
+  ...["w-[50cqmin]", "h-[50cqmax]"],
   ...["lg:min-h-[calc(100dvh-91px)]", "!w-[15%]", "w-[15%]!"],
   // Position and translate
   ...["inset-[5%]", "inset-x-[5%]", "inset-y-[5%]", "top-[5%]", "right-[5%]"],
@@ -513,6 +515,7 @@ const ALLOWED_VALUES = [
   ...["top-[min(10vh,4rem)]", "left-[max(1rem,5%)]"],
   ...["p-[2vw]", "p-[5vw]", "mx-[5cqi]", "-mt-[2cqb]", "gap-[2cqi]"],
   ...["gap-[min(1rem,2vw)]", "gap-x-[max(1rem,2vw)]", "py-[10lvh]"],
+  ...["p-[4cqmin]", "top-[5cqmax]", "left-[2vmin]", "gap-[1vmax]"],
   // Scroll margin and padding, with every utility
   ...["scroll-mt-[calc(1rem+91px)]", "md:scroll-mt-[10vh]"],
   ...["scroll-m-[5%]", "scroll-mx-[5%]", "scroll-my-[5%]", "scroll-mr-[5%]"],

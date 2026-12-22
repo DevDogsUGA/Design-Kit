@@ -56,6 +56,7 @@ import { SHADCN_VERSION, STORYBOOK_VERSION } from "../core/upstream";
 import { KIT_VERSION } from "../core/version";
 import {
   combinedOutput,
+  describeMissingUtilsImports,
   downloadCommand,
   emptyResult,
   errorMessage,
@@ -63,6 +64,7 @@ import {
   findLocalUtils,
   hasHash,
   type LocalUtils,
+  missingUtilsImports,
   normalizePath,
   readManifest,
   renderManagedTemplates,
@@ -72,6 +74,7 @@ import {
   runDoctor,
   sha256,
   SKILL_SHIMS,
+  toAppPath,
 } from "./doctor";
 import { ProjectFiles } from "./init";
 
@@ -271,13 +274,11 @@ async function syncComponents(
   const { appDir } = files;
   const { ui, draft } = config.paths;
   const components = readComponentsConfig(appDir);
+  const localUtils = components.ok
+    ? findLocalUtils(appDir, components.config)
+    : null;
   const imports = components.ok
-    ? createComponentImports(
-        appDir,
-        config,
-        components.config,
-        findLocalUtils(appDir, components.config),
-      )
+    ? createComponentImports(appDir, config, components.config, localUtils)
     : null;
   const fetchUpstream =
     deps.fetchUpstream ??
@@ -318,9 +319,13 @@ async function syncComponents(
       continue;
     }
 
-    const { text: next, unresolvedDeps } = imports
+    const {
+      text: next,
+      unresolvedDeps,
+      unsupportedUtilsImports,
+    } = imports
       ? imports.forProjectChecked(upstream, dirname(path))
-      : { text: upstream, unresolvedDeps: [] };
+      : { text: upstream, unresolvedDeps: [], unsupportedUtilsImports: [] };
     if (unresolvedDeps.length > 0) {
       const missing = unresolvedDeps.join(", ");
       result.skipped.push({ path, reason: "unresolved-dependency" });
@@ -333,6 +338,25 @@ async function syncComponents(
         severity: options.applyComponents ? "error" : "warning",
         message: `shadcn updated ${name} to import unapproved component(s) (${missing}), so update did not write a draft import into ${path}. Promote ${missing} first.`,
         file: path,
+      });
+      continue;
+    }
+    if (localUtils && unsupportedUtilsImports.length > 0) {
+      const { problem, fix } = describeMissingUtilsImports(
+        unsupportedUtilsImports,
+        toAppPath(appDir, localUtils.file),
+      );
+      result.skipped.push({ path, reason: "unsupported-utils-import" });
+      if (options.applyComponents) {
+        result.ok = false;
+        result.exitCode = 1;
+      }
+      result.diagnostics.push({
+        id: "update.unsupported-utils-import",
+        severity: options.applyComponents ? "error" : "warning",
+        message: `The upstream source of ${name} ${problem} So update did not change ${path}.`,
+        file: path,
+        fix: `${fix} Then run "npx --no design-kit update --apply-components" again.`,
       });
       continue;
     }
@@ -433,7 +457,12 @@ interface ComponentImports {
   forProjectChecked(
     source: string,
     folder: string,
-  ): { text: string; unresolvedDeps: string[] };
+  ): {
+    text: string;
+    unresolvedDeps: string[];
+    /** Names imported from "cn" that the project's own helper lacks. */
+    unsupportedUtilsImports: string[];
+  };
   /** Every text that `add` may have recorded for this upstream source. */
   upstreamForms(source: string): string[];
 }
@@ -538,7 +567,11 @@ function createComponentImports(
   const forProjectChecked = (
     source: string,
     folder: string,
-  ): { text: string; unresolvedDeps: string[] } => {
+  ): {
+    text: string;
+    unresolvedDeps: string[];
+    unsupportedUtilsImports: string[];
+  } => {
     const to = resolve(appDir, folder);
     const isApprovedTarget = to === ui;
     const unresolved = new Set<string>();
@@ -580,6 +613,9 @@ function createComponentImports(
         ? replaceModuleSpecifier(text, "cn", localUtils.specifier)
         : text,
       unresolvedDeps: [...unresolved].sort(),
+      unsupportedUtilsImports: localUtils
+        ? missingUtilsImports(text, "component.tsx", localUtils.exports)
+        : [],
     };
   };
   const forProject = (source: string, folder: string): string =>

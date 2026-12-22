@@ -39,6 +39,7 @@ import {
   applyTextEdits,
   findImportedFile,
   moduleSpecifiers,
+  parseSource,
   withoutScriptExtension,
 } from "../core/stories";
 import { readThemeCssFiles } from "../core/theme-files";
@@ -412,7 +413,7 @@ function checkCnInstalled(
   // `init` does not install cn for a project with its own helper.
   let localUtils: LocalUtils | null | undefined;
   for (const file of files) {
-    if (!importsCn(readText(join(appDir, file)) ?? "")) continue;
+    if (!importsCn(readText(join(appDir, file)) ?? "", file)) continue;
     if (localUtils === undefined) localUtils = findLocalUtils(appDir);
     diagnostics.push({
       id: "cn.missing",
@@ -426,12 +427,37 @@ function checkCnInstalled(
   }
 }
 
-function importsCn(source: string): boolean {
+function importsCn(source: string, fileName = "file.tsx"): boolean {
   // Loading ts-morph is slow, and most files fail this test.
-  if (!/["']cn["']/.test(source)) return false;
-  return loadTs()
+  if (!/["'`]cn["'`]/.test(source)) return false;
+  return importedModules(source, fileName).some((name) => name === "cn");
+}
+
+/**
+ * Modules that a file imports, requires, or loads with `import()`. TypeScript's
+ * `preProcessFile` skips `` import(`cn`) ``, so the syntax tree adds a template
+ * literal without substitutions.
+ */
+function importedModules(source: string, fileName: string): string[] {
+  const ts = loadTs();
+  const names = ts
     .preProcessFile(source, true, true)
-    .importedFiles.some(({ fileName }) => fileName === "cn");
+    .importedFiles.map(({ fileName: name }) => name);
+  if (!source.includes("`")) return names;
+  const visit = (node: Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      const [argument] = node.arguments;
+      if (argument && ts.isNoSubstitutionTemplateLiteral(argument)) {
+        names.push(argument.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parseSource(ts, source, fileName));
+  return names;
 }
 
 /**
@@ -824,6 +850,8 @@ export interface LocalUtils {
   specifier: string;
   /** Absolute path of the helper file. */
   file: string;
+  /** Names that the helper file exports. */
+  exports: ExportedNames;
 }
 
 /**
@@ -833,6 +861,7 @@ export interface LocalUtils {
  * - package.json lists "cn" in neither `dependencies` nor `devDependencies`.
  * - `aliases.utils` in components.json resolves to a script file on disk.
  * - That file imports neither "cn" nor a "cn/" subpath such as "cn/engine".
+ * - That file exports `cn`, or has an `export * from` that may export it.
  */
 export function findLocalUtils(
   appDir: string,
@@ -863,19 +892,233 @@ export function findLocalUtils(
   for (const file of candidates) {
     const source = readText(file);
     if (source === null) continue;
-    return importsCnPackage(source) ? null : { specifier, file };
+    if (importsCnPackage(source, file)) return null;
+    const exports = collectExportedNames(file, appDir);
+    if (exports.complete && !exports.names.has("cn")) return null;
+    return { specifier, file, exports };
   }
   return null;
 }
 
 /** True for an import of "cn" or of a subpath such as "cn/engine". */
-function importsCnPackage(source: string): boolean {
-  if (!/["']cn(["']|\/)/.test(source)) return false;
-  return loadTs()
-    .preProcessFile(source, true, true)
-    .importedFiles.some(
-      ({ fileName }) => fileName === "cn" || fileName.startsWith("cn/"),
+function importsCnPackage(source: string, fileName = "file.tsx"): boolean {
+  if (!/["'`]cn(["'`]|\/)/.test(source)) return false;
+  return importedModules(source, fileName).some(
+    (name) => name === "cn" || name.startsWith("cn/"),
+  );
+}
+
+export interface ExportedNames {
+  /** Names of exported values and types. A default export is "default". */
+  names: Set<string>;
+  /**
+   * False when the file has an `export * from` of a package or of a file that
+   * cannot be read, or an `export =`. Then the file may export more names.
+   */
+  complete: boolean;
+}
+
+/**
+ * Lists the names that a module exports: functions, classes, variables, types,
+ * interfaces, enums, `export { ... }` and `export * as`. It follows `export *
+ * from` into local files and tsconfig.json paths, and stops at a cycle.
+ */
+export function collectExportedNames(
+  file: string,
+  appDir?: string,
+  seen = new Set<string>(),
+): ExportedNames {
+  const names = new Set<string>();
+  const text = readText(file);
+  if (text === null) return { names, complete: false };
+  seen.add(file);
+  let complete = true;
+
+  const ts = loadTs();
+  const source = parseSource(ts, text, file);
+  const hasModifier = (node: Node, kind: TsMorph.ts.SyntaxKind) =>
+    ts.canHaveModifiers(node) &&
+    (ts.getModifiers(node)?.some((modifier) => modifier.kind === kind) ??
+      false);
+  const bound = (name: TsMorph.ts.BindingName): string[] =>
+    ts.isIdentifier(name)
+      ? [name.text]
+      : name.elements.flatMap((element) =>
+          ts.isOmittedExpression(element) ? [] : bound(element.name),
+        );
+
+  for (const statement of source.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      const clause = statement.exportClause;
+      if (clause && ts.isNamespaceExport(clause)) {
+        names.add(clause.name.text);
+      } else if (clause) {
+        for (const element of clause.elements) names.add(element.name.text);
+      } else if (
+        statement.moduleSpecifier &&
+        ts.isStringLiteralLike(statement.moduleSpecifier)
+      ) {
+        const target = resolveLocalModule(
+          file,
+          statement.moduleSpecifier.text,
+          appDir,
+        );
+        if (!target) {
+          complete = false;
+          continue;
+        }
+        if (seen.has(target)) continue;
+        const nested = collectExportedNames(target, appDir, seen);
+        if (!nested.complete) complete = false;
+        // `export *` leaves out the default export.
+        for (const name of nested.names) {
+          if (name !== "default") names.add(name);
+        }
+      }
+      continue;
+    }
+    if (ts.isExportAssignment(statement)) {
+      if (statement.isExportEquals) complete = false;
+      else names.add("default");
+      continue;
+    }
+    if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) continue;
+    if (hasModifier(statement, ts.SyntaxKind.DefaultKeyword)) {
+      names.add("default");
+    } else if (ts.isVariableStatement(statement)) {
+      for (const { name } of statement.declarationList.declarations) {
+        for (const each of bound(name)) names.add(each);
+      }
+    } else if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement) ||
+        ts.isInterfaceDeclaration(statement) ||
+        ts.isTypeAliasDeclaration(statement) ||
+        ts.isEnumDeclaration(statement) ||
+        ts.isModuleDeclaration(statement)) &&
+      statement.name &&
+      ts.isIdentifier(statement.name)
+    ) {
+      names.add(statement.name.text);
+    }
+  }
+  return { names, complete };
+}
+
+/** The local file behind a relative or tsconfig.json path specifier. */
+function resolveLocalModule(
+  fromFile: string,
+  specifier: string,
+  appDir?: string,
+): string | null {
+  const path = specifier.startsWith(".")
+    ? resolve(dirname(fromFile), specifier)
+    : appDir
+      ? resolveTsconfigAlias(appDir, specifier)
+      : null;
+  if (!path) return null;
+  return (
+    findImportedFile(path) ??
+    [path, withoutScriptExtension(path)]
+      .flatMap((base) => SCRIPT_EXTENSIONS.map((extension) => base + extension))
+      .find((candidate) => existsSync(candidate)) ??
+    null
+  );
+}
+
+/**
+ * Lists what a file imports from `from` that the helper does not export, so
+ * that pointing `from` at the helper would break the file. A default import
+ * needs a default export. A namespace import (`import * as x`) is listed as
+ * "* as namespace", because its uses cannot be checked. A side-effect import,
+ * `import()`, `require()` and `export * from` need no name.
+ */
+export function missingUtilsImports(
+  source: string,
+  fileName: string,
+  exported: ExportedNames,
+  from = "cn",
+): string[] {
+  if (!source.includes(from)) return [];
+  const ts = loadTs();
+  const file = parseSource(ts, source, fileName);
+  const needed = new Set<string>();
+  const isFrom = (specifier: Node | undefined) =>
+    specifier !== undefined &&
+    ts.isStringLiteralLike(specifier) &&
+    specifier.text === from;
+
+  const visit = (node: Node): void => {
+    if (ts.isImportDeclaration(node) && isFrom(node.moduleSpecifier)) {
+      const clause = node.importClause;
+      if (clause?.name) needed.add("default");
+      const bindings = clause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        needed.add(NAMESPACE_IMPORT);
+      } else if (bindings) {
+        for (const element of bindings.elements) {
+          needed.add((element.propertyName ?? element.name).text);
+        }
+      }
+    } else if (ts.isExportDeclaration(node) && isFrom(node.moduleSpecifier)) {
+      const clause = node.exportClause;
+      if (clause && ts.isNamedExports(clause)) {
+        for (const element of clause.elements) {
+          needed.add((element.propertyName ?? element.name).text);
+        }
+      }
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      isFrom(node.argument.literal) &&
+      node.qualifier
+    ) {
+      let left: TsMorph.ts.EntityName = node.qualifier;
+      while (ts.isQualifiedName(left)) left = left.left;
+      needed.add(left.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+
+  return [...needed].filter(
+    (name) =>
+      name === NAMESPACE_IMPORT ||
+      (!exported.names.has(name) && (exported.complete || name === "default")),
+  );
+}
+
+const NAMESPACE_IMPORT = "* as namespace";
+
+/**
+ * Describes the result of `missingUtilsImports` for a diagnostic. `problem`
+ * follows the name of the file, as in "button.tsx imports ...".
+ */
+export function describeMissingUtilsImports(
+  missing: readonly string[],
+  helper: string,
+): { problem: string; fix: string } {
+  const names = missing.filter((name) => name !== NAMESPACE_IMPORT);
+  const problems: string[] = [];
+  const actions: string[] = [];
+  if (names.length > 0) {
+    const list = names.join(", ");
+    problems.push(
+      `imports ${list} from "cn". The project's cn helper ${helper} does not export ${names.length === 1 ? "it" : "them"}.`,
     );
+    actions.push(`export ${list} from ${helper}`);
+  }
+  if (missing.includes(NAMESPACE_IMPORT)) {
+    problems.push(
+      `${names.length > 0 ? "It also imports" : "imports"} "cn" with import * as, and Design-Kit cannot check which names a namespace import uses.`,
+    );
+    actions.push("import each name from cn by name");
+  }
+  const action = actions.join(" and ");
+  return {
+    problem: problems.join(" "),
+    fix: `${action.charAt(0).toUpperCase()}${action.slice(1)}, or install cn.`,
+  };
 }
 
 /**

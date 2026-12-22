@@ -120,9 +120,9 @@ export function createStorybookTestProject(
         enabled: true,
         headless: true,
         provider: playwright({
-          // A copy, because the provider adds its own flags to the array.
+          // A new array, because the provider adds its own flags to it.
           ...(launchArgs.length > 0 && {
-            launchOptions: { args: [...launchArgs] },
+            launchOptions: { args: normalizeLaunchArgs(launchArgs) },
           }),
           ...(contextOptions && { contextOptions }),
         }),
@@ -133,6 +133,27 @@ export function createStorybookTestProject(
 }
 
 const SCALE_FLAG = "--force-device-scale-factor";
+
+/**
+ * Joins `--force-device-scale-factor` and the value after it into one
+ * `--force-device-scale-factor=<value>` item. Chromium reads a separate value
+ * as a page to open, and Playwright then refuses to launch. A next item that
+ * starts with `-` is another flag, so it stays separate. Returns a new array.
+ */
+function normalizeLaunchArgs(launchArgs: readonly string[]): string[] {
+  const args: string[] = [];
+  for (let i = 0; i < launchArgs.length; i++) {
+    const arg = launchArgs[i]!;
+    const next = launchArgs[i + 1];
+    if (arg === SCALE_FLAG && next !== undefined && !next.startsWith("-")) {
+      args.push(`${SCALE_FLAG}=${next}`);
+      i++;
+    } else {
+      args.push(arg);
+    }
+  }
+  return args;
+}
 
 /**
  * Returns the major version of the Vitest that the app installs, or undefined

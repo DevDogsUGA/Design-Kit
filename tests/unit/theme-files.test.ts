@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   readThemeCssFiles,
+  resolvePackageCss,
   resolveThemeCssEntries,
   resolveThemeCssFiles,
   resolveThemeCssRelativePaths,
@@ -46,9 +48,6 @@ describe("resolveThemeCssFiles", () => {
     ['@import url("./a.css");', "url() with double quotes"],
     ["@import url('./a.css');", "url() with single quotes"],
     ["@import url(./a.css);", "url() without quotes"],
-    ['@import "./a.css" layer(base);', "layer(base)"],
-    ['@import "./a.css" layer;', "an anonymous layer"],
-    ['@import url("./a.css") layer(theme);', "url() and layer(theme)"],
     ['@import "./a";', "no extension"],
     ['@import "./a.css" /* palette */;', "a comment"],
   ])("follows %s (%s)", (rule) => {
@@ -62,7 +61,7 @@ describe("resolveThemeCssFiles", () => {
     write("app/theme/palette.css", '@import "../../shared/tokens.css";');
     write(
       "app/theme/brand.css",
-      ':root { --brand: red; }\n@import "./palette.css";',
+      '@import "./palette.css";\n:root { --brand: red; }',
     );
     write(
       "app/globals.css",
@@ -72,6 +71,8 @@ describe("resolveThemeCssFiles", () => {
       "shared/tokens.css",
       "app/theme/palette.css",
       "app/theme/brand.css",
+      "shared/tokens.css",
+      "app/theme/palette.css",
       "app/globals.css",
     ]);
   });
@@ -85,24 +86,22 @@ describe("resolveThemeCssFiles", () => {
     ]);
   });
 
-  it("lists a file once when the caller also passes it", () => {
+  it("lists a file each time the caller or an import applies it", () => {
     write("palette.css", ":root { --ink: #000000; }");
     write("globals.css", '@import "./palette.css";');
     expect(paths(["palette.css", "globals.css"])).toEqual([
+      "palette.css",
       "palette.css",
       "globals.css",
     ]);
     expect(paths(["globals.css", "palette.css"])).toEqual([
       "palette.css",
       "globals.css",
-    ]);
-    expect(paths(["globals.css", "./globals.css"])).toEqual([
       "palette.css",
-      "globals.css",
     ]);
   });
 
-  it("lists a file once when two files import it", () => {
+  it("lists a file each time a different file imports it", () => {
     write("tokens.css", "");
     write("a.css", '@import "./tokens.css";');
     write("b.css", '@import "./tokens.css";');
@@ -110,8 +109,30 @@ describe("resolveThemeCssFiles", () => {
     expect(paths(["globals.css"])).toEqual([
       "tokens.css",
       "a.css",
+      "tokens.css",
       "b.css",
       "globals.css",
+    ]);
+  });
+
+  it("keeps the cascade order of a, b, a so the second a wins", () => {
+    write("a.css", ":root { --ink: #ffffff; }");
+    write("b.css", ":root { --ink: #000000; }");
+    write(
+      "globals.css",
+      '@import "./a.css";\n@import "./b.css";\n@import "./a.css";',
+    );
+    expect(paths(["globals.css"])).toEqual([
+      "a.css",
+      "b.css",
+      "a.css",
+      "globals.css",
+    ]);
+    expect(readThemeCssFiles(["globals.css"], dir)).toEqual([
+      ":root { --ink: #ffffff; }",
+      ":root { --ink: #000000; }",
+      ":root { --ink: #ffffff; }",
+      '@import "./a.css";\n@import "./b.css";\n@import "./a.css";',
     ]);
   });
 
@@ -261,5 +282,174 @@ describe("resolveThemeCssFiles", () => {
     write("a.css", ":root { --a: red; }");
     write("globals.css", '@media print { @import "./a.css"; }');
     expect(paths(["globals.css"])).toEqual(["globals.css"]);
+  });
+
+  it.each([
+    ["a style rule", "body { color: red; }"],
+    ["@theme", "@theme { --color-ink: red; }"],
+    ["@layer with a block", "@layer base { :root { --a: red; } }"],
+    ["@custom-variant", "@custom-variant dark (&:is(.dark *));"],
+  ])("ignores an @import after %s, as a browser does", (_, rule) => {
+    write("early.css", ":root { --a: red; }");
+    write("late.css", ":root { --a: blue; }");
+    write(
+      "globals.css",
+      `@import "./early.css";\n${rule}\n@import "./late.css";`,
+    );
+    expect(paths(["globals.css"])).toEqual(["early.css", "globals.css"]);
+  });
+
+  it("reads imports after comments, @charset, skipped imports and @layer a, b;", () => {
+    write("a.css", ":root { --a: red; }");
+    write(
+      "globals.css",
+      [
+        '@charset "utf-8";',
+        "/* Theme */",
+        '@import "tailwindcss";',
+        "@layer theme, base, components, utilities;",
+        '@import "./print.css" print;',
+        '@import "./a.css";',
+      ].join("\n"),
+    );
+    write("print.css", "");
+    expect(paths(["globals.css"])).toEqual(["a.css", "globals.css"]);
+  });
+
+  it.each([
+    '@import "./b.css" layer(theme);',
+    '@import "./b.css" layer;',
+    '@import url("./b.css") layer(base);',
+    '@import "brand/palette.css" layer(theme);',
+  ])("throws for a theme stylesheet in a cascade layer: %s", (rule) => {
+    write("b.css", ":root { --a: red; }");
+    write("node_modules/brand/package.json", JSON.stringify({ name: "brand" }));
+    write("node_modules/brand/palette.css", ":root { --a: red; }");
+    write("globals.css", rule);
+    expect(() => paths(["globals.css"])).toThrow(
+      /Unsupported layered @import "[^"]+" in .*globals\.css\. Design-Kit cannot measure CSS cascade layer precedence/,
+    );
+  });
+
+  it("throws for a layered import in a nested file", () => {
+    write("b.css", "");
+    write("a.css", '@import "./b.css" layer(theme);');
+    write("globals.css", '@import "./a.css";');
+    expect(() => paths(["globals.css"])).toThrow(
+      /layered @import "\.\/b\.css"/,
+    );
+  });
+
+  it("skips a layered framework import, a layered URL and a conditional layer", () => {
+    write("print.css", "");
+    write(
+      "globals.css",
+      [
+        '@import "tailwindcss/theme.css" layer(theme);',
+        '@import "tailwindcss" layer(base);',
+        '@import url("https://fonts.example.com/inter.css") layer(fonts);',
+        '@import "./print.css" layer(base) print;',
+      ].join("\n"),
+    );
+    expect(paths(["globals.css"])).toEqual(["globals.css"]);
+  });
+
+  it("stops at a folder symlink that points back to its own folder", () => {
+    write("a.css", '@import "./self/a.css";\n:root { --a: red; }');
+    symlinkSync(dir, join(dir, "self"), "junction");
+    expect(paths(["a.css"])).toEqual(["a.css"]);
+  });
+
+  it("stops at a cycle through a folder symlink", () => {
+    write("theme/a.css", '@import "./loop/b.css";');
+    write("theme/b.css", '@import "./loop/a.css";');
+    symlinkSync(join(dir, "theme"), join(dir, "theme/loop"), "junction");
+    expect(paths(["theme/a.css"])).toEqual(["theme/loop/b.css", "theme/a.css"]);
+  });
+
+  it.each([
+    ['@import "./a.css?inline";', "a query"],
+    ['@import "./a.css#top";', "a hash"],
+    ["@import url(./a.css?v=2);", "url() with a query"],
+  ])("drops %s from a local path (%s)", (rule) => {
+    write("a.css", ":root { --a: red; }");
+    write("globals.css", rule);
+    expect(paths(["globals.css"])).toEqual(["a.css", "globals.css"]);
+  });
+
+  it.each([
+    ['@import "./my\\ theme.css";', "my theme.css"],
+    ['@import "./my\\20 theme.css";', "my theme.css"],
+    ["@import url(./my\\ theme.css);", "my theme.css"],
+    ["@import 'ink\\'s.css';", "ink's.css"],
+    ['@import "./\\69 nk.css";', "ink.css"],
+  ])("reads the CSS escapes in %s as %s", (rule, file) => {
+    write(file, ":root { --a: red; }");
+    write("globals.css", rule);
+    expect(paths(["globals.css"])).toEqual([file, "globals.css"]);
+  });
+
+  it("reads a bare file name as a file beside the stylesheet", () => {
+    write("src/tokens.css", ":root { --a: red; }");
+    write(
+      "node_modules/tokens.css/package.json",
+      JSON.stringify({ name: "tokens.css", main: "index.css" }),
+    );
+    write("node_modules/tokens.css/index.css", ":root { --a: blue; }");
+    write("src/globals.css", '@import "tokens.css";');
+    expect(resolveThemeCssEntries(["src/globals.css"], dir)).toEqual([
+      { path: join(dir, "src/tokens.css"), packageSpecifier: null },
+      { path: join(dir, "src/globals.css"), packageSpecifier: null },
+    ]);
+  });
+
+  it.each(["style", "import"])(
+    "resolves a package stylesheet through the %s export condition",
+    (condition) => {
+      write(
+        "node_modules/brand-kit/package.json",
+        JSON.stringify({
+          name: "brand-kit",
+          type: "module",
+          exports: {
+            "./palette.css": { [condition]: "./dist/palette.css" },
+            "./themes/*": { [condition]: "./dist/themes/*" },
+          },
+        }),
+      );
+      write("node_modules/brand-kit/dist/palette.css", ":root { --a: red; }");
+      write("node_modules/brand-kit/dist/themes/dark.css", ".dark {}");
+      write(
+        "globals.css",
+        '@import "brand-kit/palette.css?inline";\n@import "brand-kit/themes/dark.css";',
+      );
+      expect(resolveThemeCssEntries(["globals.css"], dir)).toEqual([
+        {
+          path: join(dir, "node_modules/brand-kit/dist/palette.css"),
+          packageSpecifier: "brand-kit/palette.css",
+        },
+        {
+          path: join(dir, "node_modules/brand-kit/dist/themes/dark.css"),
+          packageSpecifier: "brand-kit/themes/dark.css",
+        },
+        { path: join(dir, "globals.css"), packageSpecifier: null },
+      ]);
+    },
+  );
+
+  it("resolves the style condition of a package's root export", () => {
+    write(
+      "node_modules/brand-kit/package.json",
+      JSON.stringify({
+        name: "brand-kit",
+        exports: {
+          ".": { style: "./dist/brand.css", import: "./dist/index.js" },
+        },
+      }),
+    );
+    write("node_modules/brand-kit/dist/brand.css", ":root { --a: red; }");
+    expect(resolvePackageCss(join(dir, "globals.css"), "brand-kit")).toBe(
+      join(dir, "node_modules/brand-kit/dist/brand.css"),
+    );
   });
 });
