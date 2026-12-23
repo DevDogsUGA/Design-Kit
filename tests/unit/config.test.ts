@@ -44,8 +44,10 @@ const valid: [name: string, config: unknown][] = [
       storyCoverage: { exclude: ["src/ui/legacy.tsx"] },
       templateHashes: { ".storybook/main.ts": HASH },
       upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
+      disableTelemetry: true,
     },
   ],
+  ["telemetry turned on", { ...createConfig(), disableTelemetry: false }],
   ["a prerelease kitVersion", { ...createConfig(), kitVersion: "0.1.0-dev.2" }],
   ["a light color scheme", { ...createConfig(), colorSchemes: ["light"] }],
   ["a dark color scheme", { ...createConfig(), colorSchemes: ["dark"] }],
@@ -146,6 +148,21 @@ const invalid: [name: string, config: unknown, error: string][] = [
     { ...createConfig(), upstreamComponents: { button: { hash: HASH } } },
     'upstreamComponents["button"].shadcnVersion is missing',
   ],
+  [
+    "a disableTelemetry string",
+    { ...createConfig(), disableTelemetry: "true" },
+    "disableTelemetry must be true or false",
+  ],
+  [
+    "a disableTelemetry number",
+    { ...createConfig(), disableTelemetry: 1 },
+    "disableTelemetry must be true or false",
+  ],
+  [
+    "a disableTelemetry null",
+    { ...createConfig(), disableTelemetry: null },
+    "disableTelemetry must be true or false",
+  ],
 ];
 
 describe("validateDesignKitConfig", () => {
@@ -239,6 +256,29 @@ describe("design-kit.json on disk", () => {
     };
     writeDesignKitConfig(dir, next);
     expect(readDesignKitConfig(dir)).toEqual(next);
+  });
+
+  it("writes disableTelemetry only when it has a value", () => {
+    writeDesignKitConfig(dir, {
+      ...createConfig(),
+      disableTelemetry: undefined,
+    });
+    expect(readFileSync(file, "utf8")).not.toContain("disableTelemetry");
+    expect(readDesignKitConfig(dir)).toEqual(createConfig());
+
+    writeDesignKitConfig(dir, { ...createConfig(), disableTelemetry: true });
+    expect(readDesignKitConfig(dir).disableTelemetry).toBe(true);
+
+    // Another change keeps the key.
+    const config = readDesignKitConfig(dir);
+    writeDesignKitConfig(dir, { ...config, kitVersion: "0.2.0" });
+    expect(readDesignKitConfig(dir)).toMatchObject({
+      kitVersion: "0.2.0",
+      disableTelemetry: true,
+    });
+
+    writeDesignKitConfig(dir, { ...config, disableTelemetry: undefined });
+    expect(readFileSync(file, "utf8")).not.toContain("disableTelemetry");
   });
 
   it("writes the format of Prettier for a new file and a changed value", async () => {

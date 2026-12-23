@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readThemeCssFiles } from "../core/theme-files";
 import {
   formatRatio,
   inspectContrast,
@@ -78,11 +77,10 @@ function readTheme(options: ContrastOptions): ThemeContrastInput {
     throw new Error("Pass either cssFiles or css to the contrast check.");
   }
   return {
-    css:
-      css ??
-      cssFiles!.map((file) =>
-        readFileSync(resolve(rootDir ?? process.cwd(), file), "utf8"),
-      ),
+    // Follows unconditional `@import` rules, so `cssFiles` may list only the
+    // entry stylesheet. A file listed after a file that imports it is applied
+    // again and wins, as in a browser.
+    css: css ?? readThemeCssFiles(cssFiles!, rootDir ?? process.cwd()),
     pairs,
     disallowed,
     scopes,

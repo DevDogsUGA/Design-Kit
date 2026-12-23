@@ -56,18 +56,25 @@ import { SHADCN_VERSION, STORYBOOK_VERSION } from "../core/upstream";
 import { KIT_VERSION } from "../core/version";
 import {
   combinedOutput,
+  describeMissingUtilsImports,
   downloadCommand,
   emptyResult,
   errorMessage,
   failedResult,
+  findLocalUtils,
   hasHash,
+  type LocalUtils,
+  missingUtilsImports,
   normalizePath,
   readManifest,
   renderManagedTemplates,
+  replaceModuleSpecifier,
   runCommand,
   type RunCommandFn,
   runDoctor,
   sha256,
+  SKILL_SHIMS,
+  toAppPath,
 } from "./doctor";
 import { ProjectFiles } from "./init";
 
@@ -179,9 +186,15 @@ function syncTemplates(
     config,
   )) {
     const current = files.read(path);
-    if (current === null) continue;
-
     const hash = sha256(content);
+    if (current === null) {
+      if (isNewPrototypeShim(files, config, path)) {
+        files.write(path, content);
+        config.templateHashes = { ...config.templateHashes, [path]: hash };
+      }
+      continue;
+    }
+
     const recorded = config.templateHashes?.[path];
     const isCurrent = hasHash(current, hash);
     if (!isCurrent && !(recorded !== undefined && hasHash(current, recorded))) {
@@ -213,6 +226,26 @@ function syncTemplates(
 }
 
 /**
+ * `init` before 0.4.0 wrote only the `design-system` shims. A missing
+ * `design-prototype` shim is new when the `design-system` shim in the same
+ * agent folder exists and design-kit.json has no hash for the missing file. A
+ * recorded hash means that someone deleted the file, so update leaves it out.
+ * A project set up with --no-skills has neither shim and gets none.
+ */
+function isNewPrototypeShim(
+  files: ProjectFiles,
+  config: DesignKitConfig,
+  path: string,
+): boolean {
+  const shim = SKILL_SHIMS.find((entry) => entry.path === path);
+  return (
+    shim?.skill === "design-prototype" &&
+    config.templateHashes?.[path] === undefined &&
+    files.exists(shim.designSystemPath)
+  );
+}
+
+/**
  * An app that gained a second color scheme, in design-kit.json or as a `.dark`
  * rule in the theme, needs a package that init left out.
  */
@@ -241,8 +274,11 @@ async function syncComponents(
   const { appDir } = files;
   const { ui, draft } = config.paths;
   const components = readComponentsConfig(appDir);
+  const localUtils = components.ok
+    ? findLocalUtils(appDir, components.config)
+    : null;
   const imports = components.ok
-    ? createComponentImports(appDir, config, components.config)
+    ? createComponentImports(appDir, config, components.config, localUtils)
     : null;
   const fetchUpstream =
     deps.fetchUpstream ??
@@ -283,9 +319,13 @@ async function syncComponents(
       continue;
     }
 
-    const { text: next, unresolvedDeps } = imports
+    const {
+      text: next,
+      unresolvedDeps,
+      unsupportedUtilsImports,
+    } = imports
       ? imports.forProjectChecked(upstream, dirname(path))
-      : { text: upstream, unresolvedDeps: [] };
+      : { text: upstream, unresolvedDeps: [], unsupportedUtilsImports: [] };
     if (unresolvedDeps.length > 0) {
       const missing = unresolvedDeps.join(", ");
       result.skipped.push({ path, reason: "unresolved-dependency" });
@@ -298,6 +338,25 @@ async function syncComponents(
         severity: options.applyComponents ? "error" : "warning",
         message: `shadcn updated ${name} to import unapproved component(s) (${missing}), so update did not write a draft import into ${path}. Promote ${missing} first.`,
         file: path,
+      });
+      continue;
+    }
+    if (localUtils && unsupportedUtilsImports.length > 0) {
+      const { problem, fix } = describeMissingUtilsImports(
+        unsupportedUtilsImports,
+        toAppPath(appDir, localUtils.file),
+      );
+      result.skipped.push({ path, reason: "unsupported-utils-import" });
+      if (options.applyComponents) {
+        result.ok = false;
+        result.exitCode = 1;
+      }
+      result.diagnostics.push({
+        id: "update.unsupported-utils-import",
+        severity: options.applyComponents ? "error" : "warning",
+        message: `The upstream source of ${name} ${problem} So update did not change ${path}.`,
+        file: path,
+        fix: `${fix} Then run "npx --no design-kit update --apply-components" again.`,
       });
       continue;
     }
@@ -398,7 +457,12 @@ interface ComponentImports {
   forProjectChecked(
     source: string,
     folder: string,
-  ): { text: string; unresolvedDeps: string[] };
+  ): {
+    text: string;
+    unresolvedDeps: string[];
+    /** Names imported from "cn" that the project's own helper lacks. */
+    unsupportedUtilsImports: string[];
+  };
   /** Every text that `add` may have recorded for this upstream source. */
   upstreamForms(source: string): string[];
 }
@@ -417,11 +481,16 @@ function directiveForms(source: string, components: ComponentsConfig) {
   return [body, `"use client"\n\n${body}`];
 }
 
-/** Each `folder` argument is relative to the app and holds the source file. */
+/**
+ * Each `folder` argument is relative to the app and holds the source file. With
+ * `localUtils`, `add` pointed "cn" at the project's own helper, so the project
+ * form does that too, and the shadcn forms also list the text with "cn".
+ */
 function createComponentImports(
   appDir: string,
   config: DesignKitConfig,
   components: ComponentsConfig,
+  localUtils: LocalUtils | null,
 ): ComponentImports {
   const paths = resolveProjectPaths(appDir, config);
   const { ui, draft, hooks } = paths;
@@ -471,7 +540,7 @@ function createComponentImports(
     return imports.specifier(isHook ? "hooks" : "ui", sub, to);
   };
 
-  const shadcnForms = (source: string, folder: string): string[] => {
+  const importForms = (source: string, folder: string): string[] => {
     const from = resolve(appDir, folder);
     return [
       ...(draftAlias
@@ -486,10 +555,23 @@ function createComponentImports(
       rewrite(source, from, (target) => approved(target, draft)),
     ];
   };
+  const shadcnForms = (source: string, folder: string): string[] => {
+    const forms = importForms(source, folder);
+    if (!localUtils) return forms;
+    // shadcn may also have written the alias itself, so both forms stay.
+    return forms.flatMap((form) => [
+      form,
+      replaceModuleSpecifier(form, localUtils.specifier, "cn"),
+    ]);
+  };
   const forProjectChecked = (
     source: string,
     folder: string,
-  ): { text: string; unresolvedDeps: string[] } => {
+  ): {
+    text: string;
+    unresolvedDeps: string[];
+    unsupportedUtilsImports: string[];
+  } => {
     const to = resolve(appDir, folder);
     const isApprovedTarget = to === ui;
     const unresolved = new Set<string>();
@@ -526,7 +608,15 @@ function createComponentImports(
       }
       return specifier;
     });
-    return { text, unresolvedDeps: [...unresolved].sort() };
+    return {
+      text: localUtils
+        ? replaceModuleSpecifier(text, "cn", localUtils.specifier)
+        : text,
+      unresolvedDeps: [...unresolved].sort(),
+      unsupportedUtilsImports: localUtils
+        ? missingUtilsImports(text, "component.tsx", localUtils.exports)
+        : [],
+    };
   };
   const forProject = (source: string, folder: string): string =>
     forProjectChecked(source, folder).text;
@@ -535,7 +625,7 @@ function createComponentImports(
     forProject,
     forProjectChecked,
     upstreamForms: (source) =>
-      shadcnForms(source, config.paths.draft).flatMap((text) =>
+      importForms(source, config.paths.draft).flatMap((text) =>
         directiveForms(text, components),
       ),
   };

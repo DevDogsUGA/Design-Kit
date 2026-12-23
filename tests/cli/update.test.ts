@@ -362,6 +362,117 @@ describe("templates", () => {
     );
   });
 
+  describe("skill shims", () => {
+    const shim = readFileSync(join(root, "templates/skill-shim.md"), "utf8");
+    const prototypeShim = readFileSync(
+      join(root, "templates/prototype-skill-shim.md"),
+      "utf8",
+    );
+    const system = (folder: string) =>
+      `${folder}/skills/design-system/SKILL.md`;
+    const prototype = (folder: string) =>
+      `${folder}/skills/design-prototype/SKILL.md`;
+    const exists = (path: string) => existsSync(join(app, path));
+    /** A project that init 0.3.x set up. */
+    const writeOldProject = (folders = [".agents", ".claude"]) => {
+      for (const folder of folders) write(system(folder), shim);
+      writeConfig({
+        kitVersion: "0.3.1",
+        templateHashes: Object.fromEntries(
+          folders.map((folder) => [system(folder), sha256(shim)]),
+        ),
+      });
+    };
+
+    it("adds the design-prototype shims beside the design-system shims", async () => {
+      writeOldProject();
+      const result = await update();
+      expect(result.created).toEqual([
+        prototype(".agents"),
+        prototype(".claude"),
+      ]);
+      expect(read(prototype(".agents"))).toBe(prototypeShim);
+      expect(read(prototype(".claude"))).toBe(prototypeShim);
+      expect(readDesignKitConfig(app).templateHashes).toMatchObject({
+        [prototype(".agents")]: sha256(prototypeShim),
+        [prototype(".claude")]: sha256(prototypeShim),
+      });
+      expect((await update()).created).toEqual([]);
+    });
+
+    it("adds a shim only to the agent folder that has the design-system shim", async () => {
+      writeOldProject([".claude"]);
+      expect((await update()).created).toEqual([prototype(".claude")]);
+      expect(exists(prototype(".agents"))).toBe(false);
+    });
+
+    it("does not bring back a deleted design-prototype shim", async () => {
+      writeOldProject();
+      await update();
+      rmSync(join(app, prototype(".agents")));
+      const result = await update();
+      expect(result.created).toEqual([]);
+      expect(exists(prototype(".agents"))).toBe(false);
+    });
+
+    it("adds no shim to a project set up with --no-skills", async () => {
+      writeConfig({ kitVersion: "0.3.1" });
+      const result = await update();
+      expect(result.created).toEqual([]);
+      expect(exists(".agents")).toBe(false);
+      expect(exists(".claude")).toBe(false);
+    });
+
+    it("plans the shims in a dry run and writes nothing", async () => {
+      writeOldProject();
+      const before = snapshot();
+      const result = await update({ dryRun: true });
+      expect(result.created).toEqual([
+        prototype(".agents"),
+        prototype(".claude"),
+      ]);
+      expect(snapshot()).toEqual(before);
+    });
+
+    it("updates an untouched design-prototype shim and keeps an edited one", async () => {
+      const old = "---\nname: design-prototype\ndescription: Old.\n---\n";
+      write(prototype(".agents"), old);
+      write(prototype(".claude"), `${old}Mine.\n`);
+      writeConfig({
+        templateHashes: {
+          [prototype(".agents")]: sha256(old),
+          [prototype(".claude")]: sha256(old),
+        },
+      });
+      const result = await update();
+      expect(read(prototype(".agents"))).toBe(prototypeShim);
+      expect(read(prototype(".claude"))).toBe(`${old}Mine.\n`);
+      expect(result.skipped).toEqual([
+        { path: prototype(".claude"), reason: "modified" },
+      ]);
+    });
+  });
+
+  it("turns off telemetry in an untouched main.ts after the config asks for it", async () => {
+    const main = ".storybook/main.ts";
+    const before = renderManagedTemplates(app, { paths }).find(
+      ({ path }) => path === main,
+    )!.content;
+    write(main, before);
+    writeConfig({
+      disableTelemetry: true,
+      templateHashes: { [main]: sha256(before) },
+    });
+    const result = await update();
+    expect(result.updated).toEqual([main, "design-kit.json"]);
+    expect(read(main)).toContain("  disableTelemetry: true,\n");
+    expect(readDesignKitConfig(app)).toMatchObject({
+      disableTelemetry: true,
+      templateHashes: { [main]: sha256(read(main)) },
+    });
+    expect((await update()).updated).toEqual([]);
+  });
+
   it("exits 2 without a valid config", async () => {
     expect(await update()).toMatchObject({ ok: false, exitCode: 2 });
     writeConfig({ schemaVersion: 9 } as never);
@@ -860,6 +971,152 @@ describe("components", () => {
     expect(readDesignKitConfig(app).upstreamComponents).toEqual(
       upstreamComponents,
     );
+  });
+
+  describe("a project with its own cn helper", () => {
+    const raw = (padding: number) =>
+      `import { cn } from "cn";\nexport { cn as merge } from "cn";\nexport const Button = () => cn("p-${padding}");\n`;
+    const local = (padding: number) =>
+      raw(padding).replaceAll('"cn"', '"~/lib/cn"');
+    const writeComponents = () =>
+      writeJson("components.json", {
+        style: "new-york",
+        tailwind: { css: paths.theme },
+        aliases: {
+          components: "~/components",
+          ui: "~/components/ui",
+          utils: "~/lib/cn",
+        },
+      });
+
+    beforeEach(() => {
+      writeComponents();
+      write(
+        "src/lib/cn.ts",
+        'import { clsx } from "clsx";\nexport const cn = (...inputs: string[]) => clsx(inputs);\n',
+      );
+      writeConfig({ upstreamComponents: { button: entry(raw(1)) } });
+    });
+
+    it("applies an upstream change to a component that add pointed at the helper", async () => {
+      write(file, local(1));
+      const report = await update({ checkComponents: true }, fetches(raw(2)));
+      expect(updateDiagnostics(report)).toEqual([]);
+      expect(report.nextSteps).toEqual([
+        expect.stringContaining("--apply-components"),
+      ]);
+
+      const result = await update({ applyComponents: true }, fetches(raw(2)));
+      expect(updateDiagnostics(result)).toEqual([]);
+      expect(read(file)).toBe(local(2));
+      expect(readDesignKitConfig(app).upstreamComponents).toEqual({
+        button: { hash: sha256(raw(2)), shadcnVersion: "4.24.1" },
+      });
+      expect(stderr).toEqual([]);
+    });
+
+    it("records the hash of a component that already has the change", async () => {
+      write(file, local(2));
+      const result = await update({ applyComponents: true }, fetches(raw(2)));
+      expect(result.updated).toEqual(["design-kit.json"]);
+      expect(readDesignKitConfig(app).upstreamComponents).toEqual({
+        button: { hash: sha256(raw(2)), shadcnVersion: "4.24.1" },
+      });
+    });
+
+    it("prints a diff for a component with local edits", async () => {
+      write(file, `${local(1)}// Mine.\n`);
+      const result = await update({ applyComponents: true }, fetches(raw(2)));
+      expect(read(file)).toBe(`${local(1)}// Mine.\n`);
+      expect(updateDiagnostics(result)).toEqual([
+        expect.objectContaining({ id: "update.component-upstream-changed" }),
+      ]);
+      expect(stderr.join("")).toContain(
+        '+export const Button = () => cn("p-2");',
+      );
+      expect(stderr.join("")).not.toContain('from "cn"');
+    });
+
+    it("keeps the cn import when package.json lists cn", async () => {
+      writeJson("package.json", {
+        dependencies: { cn: "0.5.2" },
+        devDependencies: { vite: "8.4.4" },
+      });
+      write(file, raw(1));
+      await update({ applyComponents: true }, fetches(raw(2)));
+      expect(read(file)).toBe(raw(2));
+    });
+
+    describe("an upstream change that imports a type from cn", () => {
+      const typed = (padding: number) =>
+        `import type { ClassValue } from "cn";\n${raw(padding)}`;
+
+      it("skips the component and exits 1 when the helper lacks the type", async () => {
+        write(file, local(1));
+        const result = await update(
+          { applyComponents: true },
+          fetches(typed(2)),
+        );
+        expect(read(file)).toBe(local(1));
+        expect(result).toMatchObject({ ok: false, exitCode: 1 });
+        expect(result.skipped).toContainEqual({
+          path: file,
+          reason: "unsupported-utils-import",
+        });
+        expect(updateDiagnostics(result)).toEqual([
+          expect.objectContaining({
+            id: "update.unsupported-utils-import",
+            severity: "error",
+            file,
+            message: expect.stringContaining(
+              'The upstream source of button imports ClassValue from "cn". The project\'s cn helper src/lib/cn.ts does not export it.',
+            ),
+          }),
+        ]);
+        expect(readDesignKitConfig(app).upstreamComponents).toEqual({
+          button: entry(raw(1)),
+        });
+      });
+
+      it("warns without --apply-components", async () => {
+        write(file, local(1));
+        const result = await update(
+          { checkComponents: true },
+          fetches(typed(2)),
+        );
+        expect(result.exitCode).toBe(0);
+        expect(updateDiagnostics(result)).toEqual([
+          expect.objectContaining({
+            id: "update.unsupported-utils-import",
+            severity: "warning",
+          }),
+        ]);
+      });
+
+      it("applies the change when the helper exports the type", async () => {
+        write(
+          "src/lib/cn.ts",
+          'import { clsx } from "clsx";\nexport type ClassValue = string;\nexport const cn = (...inputs: string[]) => clsx(inputs);\n',
+        );
+        write(file, local(1));
+        const result = await update(
+          { applyComponents: true },
+          fetches(typed(2)),
+        );
+        expect(updateDiagnostics(result)).toEqual([]);
+        expect(read(file)).toBe(typed(2).replaceAll('"cn"', '"~/lib/cn"'));
+      });
+    });
+
+    it("keeps the cn import when the helper uses cn/engine", async () => {
+      write(
+        "src/lib/cn.ts",
+        'import { createCn } from "cn/engine";\nimport tables from "./cn-tables";\nexport const cn = createCn(tables);\n',
+      );
+      write(file, raw(1));
+      await update({ applyComponents: true }, fetches(raw(2)));
+      expect(read(file)).toBe(raw(2));
+    });
   });
 
   it("exits 3 when shadcn exits 0 without a file", async () => {

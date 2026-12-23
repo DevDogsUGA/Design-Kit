@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AddDeps, runAdd } from "../../src/cli/add";
+import { runDoctor } from "../../src/cli/doctor";
 import type {
   AddOptions,
   CommandResult,
@@ -704,6 +705,234 @@ describe("corrections", () => {
       expect(result.updated).toEqual(["design-kit.json"]);
     },
   );
+
+  describe("a project with its own cn helper", () => {
+    const onlyCn =
+      'import { clsx } from "clsx";\nimport { twMerge } from "tailwind-merge";\nexport const cn = (...inputs: string[]) => twMerge(clsx(inputs));\n';
+    const helper = `${onlyCn}export type ClassValue = string | undefined;\n`;
+    const raw = `import { cn } from "cn";
+export { cn as merge } from "cn";
+import type { ClassValue } from "cn";
+// Keep this "cn" comment.
+const name = "cn";
+const later = () => import("cn");
+
+function Button() {
+  return <div className={cn("p-1", name)} />;
+}
+
+export { Button, later };
+`;
+    const local = raw
+      .replace('import { cn } from "cn"', 'import { cn } from "~/lib/cn"')
+      .replace(
+        'export { cn as merge } from "cn"',
+        'export { cn as merge } from "~/lib/cn"',
+      )
+      .replace(
+        'import type { ClassValue } from "cn"',
+        'import type { ClassValue } from "~/lib/cn"',
+      )
+      .replace('import("cn")', 'import("~/lib/cn")');
+
+    it("points cn at aliases.utils and records the hash of the shadcn file", async () => {
+      write("src/lib/cn.ts", helper);
+      const run = fakeCommands({ button: { "button.tsx": raw } });
+      const result = await add("button", { runCommand: run });
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(local);
+      expect(readDesignKitConfig(dir).upstreamComponents).toEqual({
+        button: { hash: sha256(raw), shadcnVersion: SHADCN_VERSION },
+      });
+      expect(read("src/lib/cn.ts")).toBe(helper);
+    });
+
+    it("finds the helper with any script extension", async () => {
+      write(
+        "src/lib/cn.mjs",
+        "export const cn = (...inputs) => inputs.join(' ');\n",
+      );
+      const typeImport = 'import type { ClassValue } from "cn";\n';
+      const run = fakeCommands({
+        button: { "button.tsx": raw.replace(typeImport, "") },
+      });
+      await add("button", { runCommand: run });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(
+        local.replace(typeImport.replace('"cn"', '"~/lib/cn"'), ""),
+      );
+    });
+
+    const missingName = (name: string) => ({
+      message: `${DRAFT}/button.tsx imports ${name} from "cn". The project's cn helper src/lib/cn.ts does not export it. So add cannot point "cn" at "~/lib/cn", and it rolled back its changes.`,
+      fix: `Export ${name} from src/lib/cn.ts, or install cn with "pnpm add cn". Then run add again.`,
+    });
+    it.each([
+      ["a type that the helper lacks", raw, missingName("ClassValue")],
+      [
+        "a default import",
+        'import cn from "cn";\nexport const A = () => cn("a");\n',
+        missingName("default"),
+      ],
+      [
+        "a namespace import",
+        'import * as utils from "cn";\nexport const A = () => utils.cn("a");\n',
+        {
+          message: `${DRAFT}/button.tsx imports "cn" with import * as, and Design-Kit cannot check which names a namespace import uses. So add cannot point "cn" at "~/lib/cn", and it rolled back its changes.`,
+          fix: 'Import each name from cn by name, or install cn with "pnpm add cn". Then run add again.',
+        },
+      ],
+      [
+        "a re-export that the helper lacks",
+        'export { merge } from "cn";\nexport const A = () => null;\n',
+        missingName("merge"),
+      ],
+    ])("rolls back when a component imports %s", async (_, source, text) => {
+      write("src/lib/cn.ts", onlyCn);
+      const before = readTree();
+      const run = fakeCommands({ button: { "button.tsx": source } });
+      const result = await add("button", { runCommand: run });
+      expect(result).toMatchObject({ ok: false, exitCode: 3, created: [] });
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({
+          id: "add.unsupported-utils-import",
+          severity: "error",
+          file: `${DRAFT}/button.tsx`,
+          ...text,
+        }),
+      ]);
+      expect(readTree()).toEqual(before);
+    });
+
+    it("follows export * from a local file to find the names", async () => {
+      write(
+        "src/lib/cn.ts",
+        'export * from "./cn-impl";\nexport * from "./cn";\n',
+      );
+      write(
+        "src/lib/cn-impl.ts",
+        "export const cn = (...inputs: string[]) => inputs.join(' ');\nexport interface ClassValue { value: string }\n",
+      );
+      const run = fakeCommands({ button: { "button.tsx": raw } });
+      const result = await add("button", { runCommand: run });
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(local);
+    });
+
+    it("points cn at the helper in a registry story, so doctor finds no cn.missing", async () => {
+      write("src/lib/cn.ts", helper);
+      const story = registryStory("button");
+      const content = story.files[0]!.content.replace(
+        'import preview from "@/.storybook/preview";\n',
+        'import preview from "@/.storybook/preview";\nimport { cn } from "cn";\n',
+      );
+      const run = fakeCommands({ button: { "button.tsx": raw } });
+      const result = await add("button", {
+        runCommand: run,
+        fetch: fakeFetch({
+          button: { ...story, files: [{ ...story.files[0]!, content }] },
+        }),
+      });
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      const written = read(`${DRAFT}/button.stories.tsx`);
+      expect(written).toContain('import { cn } from "~/lib/cn";');
+      expect(written).not.toContain('from "cn"');
+
+      const report = await runDoctor(
+        {
+          cwd: dir,
+          yes: false,
+          json: false,
+          dryRun: false,
+          strict: false,
+          skipStorybook: true,
+        },
+        { run: async () => ({ exitCode: 1, stdout: "", stderr: "" }) },
+      );
+      expect(
+        report.diagnostics.filter(({ id }) => id === "cn.missing"),
+      ).toEqual([]);
+    });
+
+    it("rolls back when a registry story imports a name that the helper lacks", async () => {
+      write("src/lib/cn.ts", onlyCn);
+      const before = readTree();
+      const story = registryStory("button");
+      const content = story.files[0]!.content.replace(
+        'import preview from "@/.storybook/preview";\n',
+        'import preview from "@/.storybook/preview";\nimport type { ClassValue } from "cn";\n',
+      );
+      const run = fakeCommands({
+        button: { "button.tsx": component("button") },
+      });
+      const result = await add("button", {
+        runCommand: run,
+        fetch: fakeFetch({
+          button: { ...story, files: [{ ...story.files[0]!, content }] },
+        }),
+      });
+      expect(result).toMatchObject({ ok: false, exitCode: 3 });
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({
+          id: "add.unsupported-utils-import",
+          file: `${DRAFT}/button.stories.tsx`,
+        }),
+      ]);
+      expect(readTree()).toEqual(before);
+    });
+
+    it("also points a moved hook at the helper", async () => {
+      write("src/lib/cn.ts", helper);
+      const hook =
+        'import { cn } from "cn";\nexport const useMobile = () => cn("a");\n';
+      const run = fakeCommands({
+        button: { "button.tsx": raw, "use-mobile.ts": hook },
+      });
+      await add("button", { runCommand: run });
+      expect(read("src/hooks/use-mobile.ts")).toBe(
+        hook.replace('"cn"', '"~/lib/cn"'),
+      );
+    });
+
+    it.each<[string, () => void]>([
+      [
+        "package.json lists cn",
+        () => {
+          write("src/lib/cn.ts", helper);
+          write("package.json", {
+            name: "app",
+            packageManager: "pnpm@12.21.0",
+            dependencies: { react: "19.3.1", cn: "0.5.2" },
+          });
+        },
+      ],
+      [
+        "the helper imports cn/engine",
+        () =>
+          write(
+            "src/lib/cn.ts",
+            'import { createCn } from "cn/engine";\nimport tables from "./cn-tables";\nexport const cn = createCn(tables);\n',
+          ),
+      ],
+      [
+        "the helper re-exports cn",
+        () => write("src/lib/cn.ts", "export { cn } from 'cn';\n"),
+      ],
+      ["the helper does not exist", () => {}],
+    ])("keeps the cn import when %s", async (_, setUp) => {
+      setUp();
+      const run = fakeCommands({ button: { "button.tsx": raw } });
+      await add("button", { runCommand: run });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(raw);
+    });
+
+    it("keeps the cn import when shadcn writes the helper in the same run", async () => {
+      const run = fakeCommands({
+        button: { "button.tsx": raw, "src/lib/cn.ts": helper },
+      });
+      await add("button", { runCommand: run });
+      expect(read(`${DRAFT}/button.tsx`)).toBe(raw);
+    });
+  });
 
   it("keeps and reports the tokens that shadcn adds to the theme", async () => {
     const run = fakeCommands({

@@ -98,6 +98,10 @@
           "shadcnVersion": { "type": "string", "minLength": 1 }
         }
       }
+    },
+    "disableTelemetry": {
+      "description": "True turns off Storybook telemetry. `init --disable-telemetry` sets it, and .storybook/main.ts then passes disableTelemetry: true to createStorybookMain.",
+      "type": "boolean"
     }
   },
   "definitions": {

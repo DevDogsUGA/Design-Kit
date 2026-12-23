@@ -488,6 +488,8 @@ const ALLOWED_VALUES = [
   ...["w-[90dvw]", "h-[90dvh]", "w-[90svw]", "h-[90svh]"],
   ...["w-[90lvw]", "h-[90lvh]"],
   ...["w-[50cqw]", "h-[50cqh]", "w-[50cqi]", "h-[50cqb]"],
+  ...["w-[50vmin]", "h-[80vmax]", "w-[50dvmin]", "h-[80svmax]"],
+  ...["w-[50cqmin]", "h-[50cqmax]"],
   ...["lg:min-h-[calc(100dvh-91px)]", "!w-[15%]", "w-[15%]!"],
   // Position and translate
   ...["inset-[5%]", "inset-x-[5%]", "inset-y-[5%]", "top-[5%]", "right-[5%]"],
@@ -507,6 +509,20 @@ const ALLOWED_VALUES = [
   ...["-ml-[5%]", "-ms-[5%]", "-me-[5%]"],
   ...["gap-[5%]", "gap-x-[5%]", "gap-y-[5%]"],
   ...["py-[clamp(3rem,6vw,5.375rem)]", "md:px-[calc(50%-20rem)]"],
+  // Viewport, container and function values on offsets and spacing
+  ...["top-[10vh]", "inset-[5vw]", "left-[2vi]", "bottom-[3vb]"],
+  ...["-top-[10dvh]", "translate-y-[50svh]", "end-[5cqw]", "right-[5cqh]"],
+  ...["top-[min(10vh,4rem)]", "left-[max(1rem,5%)]"],
+  ...["p-[2vw]", "p-[5vw]", "mx-[5cqi]", "-mt-[2cqb]", "gap-[2cqi]"],
+  ...["gap-[min(1rem,2vw)]", "gap-x-[max(1rem,2vw)]", "py-[10lvh]"],
+  ...["p-[4cqmin]", "top-[5cqmax]", "left-[2vmin]", "gap-[1vmax]"],
+  // Scroll margin and padding, with every utility
+  ...["scroll-mt-[calc(1rem+91px)]", "md:scroll-mt-[10vh]"],
+  ...["scroll-m-[5%]", "scroll-mx-[5%]", "scroll-my-[5%]", "scroll-mr-[5%]"],
+  ...["scroll-mb-[5%]", "scroll-ml-[5%]", "scroll-ms-[5%]", "scroll-me-[5%]"],
+  ...["scroll-p-[5%]", "scroll-px-[5%]", "scroll-py-[5%]", "scroll-pt-[5%]"],
+  ...["scroll-pr-[5%]", "scroll-pb-[5%]", "scroll-pl-[5%]", "scroll-ps-[5%]"],
+  ...["scroll-pe-[clamp(1rem,5vw,4rem)]", "-scroll-mt-[5cqh]"],
 ];
 
 /** Values that belong on a Tailwind scale or in the theme. */
@@ -516,8 +532,10 @@ const REJECTED_VALUES = [
   ...["px-[1.5rem]", "m-[24px]", "size-[18px]", "basis-[200px]"],
   ...["top-[10px]", "translate-x-[10px]", "-mt-[13px]", "-translate-y-[2rem]"],
   ...["sm:w-[400px]", "hover:lg:p-[13px]", "!w-[400px]", "w-[400px]!"],
-  // Value forms that only the sizing utilities may use
-  ...["p-[5vw]", "top-[10vh]", "gap-[min(1rem,2vw)]", "mx-[2ch]"],
+  ...["top-[20px]", "inset-[12px]", "p-[16px]", "w-[320px]"],
+  ...["scroll-mt-[24px]", "scroll-p-[1rem]", "-scroll-mt-[8px]"],
+  // The value form that only the sizing utilities may use
+  ...["p-[12ch]", "mx-[2ch]", "top-[3ch]", "scroll-mt-[2ch]", "gap-[1ch]"],
   // Colors and gradients
   ...["bg-[#123456]", "text-[#fff]", "border-[rgb(0,0,0)]"],
   ...["bg-[hsl(0_0%_50%)]", "bg-[oklch(50%_0.2_240)]"],
@@ -589,19 +607,38 @@ describe("arbitraryValuesAllow", () => {
     ).toEqual(rejected(["w-[15%]", "p-[13px]"]));
   });
 
-  // The example in README.md.
   it("extends the default when the caller spreads it", async () => {
     expect(
       await reportedValues(
-        ["scroll-mt-[calc(4rem+1px)]", "scroll-mt-[13px]", "w-[15%]"],
+        ["indent-[calc(4rem+1px)]", "indent-[13px]", "w-[15%]"],
         {
           arbitraryValuesAllow: [
             ...DEFAULT_ARBITRARY_VALUES_ALLOW,
-            "scroll-mt-[calc(*)]",
+            "indent-[calc(*)]",
           ],
         },
       ),
+    ).toEqual(rejected(["indent-[13px]"]));
+  });
+
+  // The example in README.md repeats an entry that the default now has.
+  it("accepts an entry that repeats one in the default", async () => {
+    expect(
+      await reportedValues(["scroll-mt-[calc(4rem+1px)]", "scroll-mt-[13px]"], {
+        arbitraryValuesAllow: [
+          ...DEFAULT_ARBITRARY_VALUES_ALLOW,
+          "scroll-mt-[calc(*)]",
+        ],
+      }),
     ).toEqual(rejected(["scroll-mt-[13px]"]));
+  });
+
+  it("rejects scroll spacing in brackets without the default", async () => {
+    expect(
+      await reportedValues(["scroll-mt-[10vh]", "top-[10vh]"], {
+        arbitraryValuesAllow: ["w-[*%]"],
+      }),
+    ).toEqual(rejected(["scroll-mt-[10vh]", "top-[10vh]"]));
   });
 
   // An entry cannot inspect what `*` matched. README.md states this limit.

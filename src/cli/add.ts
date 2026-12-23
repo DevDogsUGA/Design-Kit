@@ -65,6 +65,13 @@ import {
 import { SHADCN_VERSION } from "../core/upstream";
 import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { StoryMetaError } from "../vitest/story-meta";
+import {
+  describeMissingUtilsImports,
+  findLocalUtils,
+  type LocalUtils,
+  missingUtilsImports,
+  replaceModuleSpecifier,
+} from "./doctor";
 
 /** Replacements for the network and for child processes in tests. */
 export interface AddDeps {
@@ -374,6 +381,11 @@ class AddRun {
   readonly #hashes = new Map<string, string>();
   /** Imports that already have an `add.unresolved-package` warning. */
   readonly #unresolved = new Set<string>();
+  /**
+   * The project's own cn helper. Read before shadcn runs, because shadcn may
+   * write a utils file. Null when the project uses the cn package.
+   */
+  readonly #localUtils: LocalUtils | null;
 
   constructor(
     options: AddOptions,
@@ -393,6 +405,7 @@ class AddRun {
     this.#run = deps.runCommand ?? runCommand;
     this.#fetch = deps.fetch ?? fetch;
     this.#log = deps.log ?? ((message) => console.error(message));
+    this.#localUtils = findLocalUtils(project.paths.appDir, project.components);
   }
 
   snapshotPaths(): string[] {
@@ -635,14 +648,23 @@ class AddRun {
     });
   }
 
-  /** Points imports of base components and hooks at the folder they are in. */
+  /**
+   * Points imports of base components and hooks at the folder they are in. In
+   * a project with its own cn helper, it also points "cn" at that helper. The
+   * upstream hash already holds the bytes that shadcn wrote.
+   */
   #repairImports(from: string, to: string): void {
     if (!/\.[cm]?[jt]sx?$/.test(to)) return;
     const { ui, draft, hooks } = this.#paths;
     const content = readFileSync(to, "utf8");
     const folder = dirname(to);
+    const localUtils = this.#localUtils;
+    this.#checkUtilsImports(content, to);
     const edits = moduleSpecifiers(content, to).flatMap(
       ({ text, start, end }) => {
+        if (localUtils && text === "cn") {
+          return [{ start, end, text: localUtils.specifier }];
+        }
         const target = this.#imports.resolve(text, dirname(from));
         if (!target) return [];
         let next = text;
@@ -666,6 +688,42 @@ class AddRun {
     if (edits.length > 0) {
       this.#transaction.write(to, applyTextEdits(content, edits));
     }
+  }
+
+  /**
+   * Throws when a file imports a name from "cn" that the project's own helper
+   * does not export, because pointing "cn" at the helper would break the file.
+   */
+  #checkUtilsImports(content: string, file: string): void {
+    const localUtils = this.#localUtils;
+    if (!localUtils) return;
+    const missing = missingUtilsImports(content, file, localUtils.exports);
+    if (missing.length === 0) return;
+    const { appDir } = this.#paths;
+    const { problem, fix } = describeMissingUtilsImports(
+      missing,
+      displayPath(this.#paths, localUtils.file),
+    );
+    const install = [
+      ...runtimeInstallCommand(this.#packageManager, appDir),
+      "cn",
+    ].join(" ");
+    throw new CommandFailure(3, {
+      ...errorDiagnostic(
+        "add.unsupported-utils-import",
+        `${displayPath(this.#paths, file)} ${problem} So add cannot point "cn" at "${localUtils.specifier}", and it rolled back its changes.`,
+      ),
+      file: displayPath(this.#paths, file),
+      fix: `${fix.slice(0, -1)} with "${install}". Then run add again.`,
+    });
+  }
+
+  /** Points "cn" at the project's own helper after checking the names. */
+  #pointCnAtHelper(content: string, file: string): string {
+    const localUtils = this.#localUtils;
+    if (!localUtils) return content;
+    this.#checkUtilsImports(content, file);
+    return replaceModuleSpecifier(content, "cn", localUtils.specifier);
   }
 
   #hasHook(fileName: string): boolean {
@@ -817,13 +875,17 @@ class AddRun {
   }
 
   #writeRegistryStory(name: string, story: RegistryStory): void {
+    const file = storyFile(this.#paths, name);
     try {
       this.#transaction.write(
-        storyFile(this.#paths, name),
-        transformRegistryStory(story.content, {
-          sourceUrl: story.sourceUrl,
-          resolveComponent: this.#componentSpecifier,
-        }),
+        file,
+        this.#pointCnAtHelper(
+          transformRegistryStory(story.content, {
+            sourceUrl: story.sourceUrl,
+            resolveComponent: this.#componentSpecifier,
+          }),
+          file,
+        ),
       );
     } catch (error) {
       if (!(error instanceof StoryMetaError)) throw error;

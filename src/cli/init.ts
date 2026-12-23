@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -67,6 +68,11 @@ import {
   STORYBOOK_VERSION,
   TAG_BADGES_VERSION,
 } from "../core/upstream";
+import {
+  readThemeCssFiles,
+  resolvePackageCss,
+  resolveThemeCssEntries,
+} from "../core/theme-files";
 import { KIT_VERSION } from "../core/version";
 import { hasToken, parseTheme } from "../theme/parse";
 import { findStories } from "../vitest/story-coverage";
@@ -80,6 +86,7 @@ import {
   errorMessage,
   failedResult,
   findConfigFile,
+  findLocalUtils,
   foldersOutsideSrc,
   hasHash,
   hasThemeSwitcher,
@@ -120,6 +127,12 @@ export interface InitOptions extends SharedCliOptions {
   install: boolean;
   /** False when the user passed --no-skills. */
   skills: boolean;
+  /**
+   * True when the user passed --disable-telemetry. It writes
+   * `disableTelemetry: true` to design-kit.json. A later run without the flag
+   * keeps the value in the file.
+   */
+  disableTelemetry?: boolean;
   /**
    * False when the user passed --no-prepare. Default: true. npm, pnpm, Bun, and
    * Yarn 1 run the `prepare` script after an install. Yarn 4 runs only
@@ -301,21 +314,34 @@ async function initialize(
     ? COLOR_SCHEMES.filter((scheme) => chosenSchemes.includes(scheme))
     : (existingConfig?.colorSchemes ??
       detectColorSchemes(appDir, readThemePath()));
-  const config = existingConfig
-    ? { ...existingConfig, colorSchemes }
-    : createConfig(
-        appDir,
-        framework,
-        components.ok ? components.config : undefined,
-        colorSchemes,
-      );
+  const config: DesignKitConfig = {
+    ...(existingConfig
+      ? { ...existingConfig, colorSchemes }
+      : createConfig(
+          appDir,
+          framework,
+          components.ok ? components.config : undefined,
+          colorSchemes,
+        )),
+    ...(options.disableTelemetry ? { disableTelemetry: true } : {}),
+  };
   files.writeConfig(config);
+
+  // A project with its own cn helper at aliases.utils needs no cn package.
+  // As in `add`, a helper that shadcn wrote in this run does not count. This
+  // also runs before configureCn writes src/lib/cn.ts.
+  const { customTokens = "auto" } = options;
+  const localUtils =
+    customTokens !== "on" && !needsShadcn && components.ok
+      ? findLocalUtils(appDir, components.config)
+      : null;
 
   // 4. Install packages.
   const installed = await installPackages({
     appDir,
     packageManager,
     hasThemeSwitcher: hasThemeSwitcher(colorSchemes),
+    withCn: localUtils === null,
     run: options.install && !dryRun ? run : null,
     result,
   });
@@ -327,11 +353,11 @@ async function initialize(
   }
 
   // 5 to 8. Configure the tools.
-  const { customTokens = "auto" } = options;
   const { text, spacing } = theme.customNames;
   const useCustomTokens =
-    customTokens === "on" ||
-    (customTokens === "auto" && text.length + spacing.length > 0);
+    localUtils === null &&
+    (customTokens === "on" ||
+      (customTokens === "auto" && text.length + spacing.length > 0));
   const cnPlugin = useCustomTokens ? renderCnPlugin(config) : null;
   const cnAlias =
     cnPlugin !== null &&
@@ -355,7 +381,7 @@ async function initialize(
     result,
   );
   configurePackageJson(files, hasUnitProject, options.prepare ?? true);
-  await configureEslint(files, cnAlias, result);
+  await configureEslint(files, cnAlias, localUtils === null, result);
   checkTsconfigFiles(files, result);
 
   // 9. Write the design files.
@@ -674,6 +700,8 @@ async function installPackages(context: {
   appDir: string;
   packageManager: PackageManager;
   hasThemeSwitcher: boolean;
+  /** False for a project with its own cn helper. */
+  withCn: boolean;
   /** Null when this run must not install anything. */
   run: RunCommandFn | null;
   result: CommandResult;
@@ -694,7 +722,7 @@ async function installPackages(context: {
       .map(({ name, version }) => (version ? `${name}@${version}` : name));
 
   const dependencies = missing(
-    [{ name: "cn", version: CN_VERSION }],
+    context.withCn ? [{ name: "cn", version: CN_VERSION }] : [],
     "dependencies",
   );
   const devDependencies = missing(
@@ -2181,16 +2209,21 @@ function renderIgnores(paths: readonly string[]): string {
   return `{ ignores: [${paths.map((path) => JSON.stringify(path)).join(", ")}] }`;
 }
 
+/**
+ * `usesCnPackage` is false for a project with its own cn helper. Its components
+ * do not import "cn", so a rule that rejects "cn" is not a problem.
+ */
 async function configureEslint(
   files: ProjectFiles,
   ignoreCnTables: boolean,
+  usesCnPackage: boolean,
   result: CommandResult,
 ): Promise<void> {
   const entry = "@devdogsuga/design-kit/eslint";
   const file =
     findConfigFile(files.appDir, "eslint.config") ?? "eslint.config.mjs";
   const text = files.read(file);
-  if (text !== null && (await restrictsCn(file, text))) {
+  if (usesCnPackage && text !== null && (await restrictsCn(file, text))) {
     result.diagnostics.push({
       id: "init.cn-import-restricted",
       severity: "warning",
@@ -2276,17 +2309,106 @@ function writeDesignFiles(
   if (!hasPages) {
     createOnce(
       posix.join(foundations, "Foundations.mdx"),
-      replaceOnce(
-        readTemplate("Foundations.mdx"),
-        "../styles/app.css?raw",
-        `${relativeImport(foundations, theme)}?raw`,
-      ),
+      renderFoundations(files.appDir, foundations, theme),
     );
   }
   createOnce(
     posix.join(foundations, "contrast.ts"),
-    renderContrast(files.read(theme)),
+    renderContrast(readThemeCss(files, theme)),
   );
+}
+
+/**
+ * The theme file and the files that it imports, in cascade order. Null when the
+ * theme file does not exist, as in a dry run before shadcn init.
+ */
+function readThemeCss(files: ProjectFiles, theme: string): string[] | null {
+  const css = files.read(theme);
+  if (css === null) return null;
+  // A dry run may plan the file without writing it.
+  if (!existsSync(join(files.appDir, theme))) return [css];
+  return readThemeCssFiles([theme], files.appDir);
+}
+
+/**
+ * A theme in one file keeps the template as it was. A theme that imports other
+ * CSS files gets one `?raw` import for each file, in cascade order, and passes
+ * all of them to the blocks.
+ */
+function renderFoundations(
+  appDir: string,
+  foundations: string,
+  theme: string,
+): string {
+  const template = readTemplate("Foundations.mdx");
+  const entries = existsSync(join(appDir, theme))
+    ? resolveThemeCssEntries([theme], appDir)
+    : [];
+  if (entries.length <= 1) {
+    return replaceOnce(
+      template,
+      "../styles/app.css?raw",
+      `${relativeImport(foundations, theme)}?raw`,
+    );
+  }
+  // A file that the cascade applies twice gets one import and two entries.
+  const mdxFile = join(appDir, foundations, "Foundations.mdx");
+  const nameByFile = new Map<string, string>();
+  const imports: string[] = [];
+  const names = entries.map(({ path, packageSpecifier }) => {
+    const file = canonicalPath(path);
+    let name = nameByFile.get(file);
+    if (name === undefined) {
+      name = `themeCss${nameByFile.size}`;
+      nameByFile.set(file, name);
+      const specifier = foundationsSpecifier(
+        mdxFile,
+        foundations,
+        toAppPath(appDir, path),
+        file,
+        packageSpecifier,
+      );
+      imports.push(
+        `import ${name} from ${JSON.stringify(`${specifier}?raw`)};\n`,
+      );
+    }
+    return name;
+  });
+  // MDX runs only import and export statements, so the array needs `export`.
+  return replaceOnce(
+    template,
+    'import css from "../styles/app.css?raw";\nimport { contrastPairs, disallowedPairs } from "./contrast";\n',
+    `${imports.join("")}import { contrastPairs, disallowedPairs } from "./contrast";\n\nexport const css = [${names.join(", ")}];\n`,
+  );
+}
+
+/**
+ * The import path of a theme file in Foundations.mdx. A package path works only
+ * when it finds the same file from Foundations.mdx, so a package that only an
+ * imported package installs gets a relative path.
+ */
+function foundationsSpecifier(
+  mdxFile: string,
+  foundations: string,
+  appPath: string,
+  canonicalFile: string,
+  packageSpecifier: string | null,
+): string {
+  if (packageSpecifier !== null) {
+    const found = resolvePackageCss(mdxFile, packageSpecifier);
+    if (found !== null && canonicalPath(found) === canonicalFile) {
+      return packageSpecifier;
+    }
+  }
+  return relativeImport(foundations, appPath);
+}
+
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 /**
@@ -2413,7 +2535,7 @@ function readExports(
 }
 
 /** Leaves out the pairs whose tokens the theme does not declare. */
-function renderContrast(css: string | null): string {
+function renderContrast(css: string[] | null): string {
   const template = readTemplate("contrast.ts");
   if (css === null) return template;
   const theme = parseTheme(css);
@@ -2478,7 +2600,7 @@ async function installStorybookSkills(
 // Prettier puts a blank line between a comment and a paragraph.
 const SKILL_POINTER = `<!-- design-kit:start -->
 
-For every UI change, use the \`design-system\` skill first. It names the Storybook skills to use.
+For every UI change, use the \`design-system\` skill first (or \`design-prototype\` when comparing new design directions before tokens are settled). It names the Storybook skills to use.
 
 <!-- design-kit:end -->`;
 

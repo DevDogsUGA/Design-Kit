@@ -26,7 +26,11 @@ export interface DisallowedPair {
 }
 
 export interface ContrastOptions {
-  /** Theme files, read from disk. Relative paths start at rootDir. */
+  /**
+   * Theme files, read from disk. Relative paths start at rootDir, and
+   * unconditional local or package `.css` `@import` chains are followed in
+   * cascade order.
+   */
   cssFiles?: string[];
   /** CSS source text. Use this or cssFiles. */
   css?: string | string[];

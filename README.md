@@ -27,15 +27,36 @@ Run this in the app directory:
 npx @devdogsuga/design-kit init
 ```
 
-`init` adds `design-kit update --on-prepare` to the `prepare` script in `package.json`. After an install, that script offers to update the generated files when the package is newer than they are. Pass `--no-prepare` to leave the script out.
+`init` adds `design-kit update --on-prepare` to the `prepare` script in `package.json`. After an install, that script offers to update the generated files when the package is newer than they are. Pass `--no-prepare` to leave the script out. Pass `--disable-telemetry` to persist `disableTelemetry: true` in `design-kit.json` so `.storybook/main.ts` stays managed by `design-kit update`.
 
 In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.
 
+When `paths.theme` uses unconditional `@import` rules for local or package `.css` files, `init`, `doctor`, and the Vitest contrast checks follow those imports in cascade order. A file that the cascade applies twice counts twice, and the later copy wins. As in a browser, an `@import` after any rule other than `@charset`, another `@import`, or `@layer a, b;` does not count. An `@import` of a theme file with `layer` or `layer(name)` stops the check with an error, because Design-Kit cannot measure the precedence of cascade layers. List those files in `cssFiles` instead, or remove the `layer` modifier.
+
+When `components.json` points `aliases.utils` at an existing local helper file that exports `cn` and does not import `cn`, and `package.json` does not declare `cn`, `init` skips installing the `cn` package. `add` and `update --apply-components` then rewrite bare `cn` imports in drafts, hooks, and downloaded registry stories to `aliases.utils`. Every name that a file imports from `cn` must be exported by the helper. Otherwise `add` rolls back with `add.unsupported-utils-import`, and `update` skips the component with `update.unsupported-utils-import`.
+
 Yarn 4 never runs `prepare` when you install a workspace. It runs only `preinstall`, `install`, and `postinstall`, whatever the value of `enableScripts`. In a Yarn 4 repository, the other `design-kit` commands, Storybook, and the Vitest tests still report an outdated version.
+
+To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in `renovate.json` or a workflow step that runs `npx --no design-kit update --yes` when `@devdogsuga/design-kit` is bumped:
+
+```json
+{
+  "packageRules": [
+    {
+      "matchPackageNames": ["@devdogsuga/design-kit"],
+      "postUpgradeTasks": {
+        "commands": ["npx --no design-kit update --yes"],
+        "fileFilters": ["**/*"],
+        "executionMode": "branch"
+      }
+    }
+  ]
+}
+```
 
 ## Adopt existing components
 
-A component that was in the `ui` folder before Design-Kit can stay there. While `storyCoverage.exclude` in `design-kit.json` lists it, its story may be missing, `proposed`, or `open`. `promote` requires `proposed`, so settle the questions in an `open` story and change its tag to `proposed` first.
+A component that was in the `ui` folder before Design-Kit can stay there. While `storyCoverage.exclude` in `design-kit.json` lists it, its story may be missing, `proposed`, or `open`. `promote` requires `proposed`, so settle the questions in an `open` story and change its tag to `proposed` first. Pass `design-kit doctor --strict --allow-baseline` in CI to fail on errors and other warnings while still allowing the adoption exclusion list.
 
 1. Run `npx --no design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
 2. Edit the story to show the component's real states, and have a person review it.
@@ -45,11 +66,11 @@ A component that was in the `ui` folder before Design-Kit can stay there. While 
 
 Outside the `ui` and draft folders, the preset rejects arbitrary Tailwind values such as `w-[400px]`, `bg-[#123456]`, and `text-[15px]`. By default it accepts these layout values:
 
-| Utilities                                    | Accepted values                                                                | Example                     |
-| :------------------------------------------- | :----------------------------------------------------------------------------- | :-------------------------- |
-| Grid tracks and `aspect`                     | Any                                                                            | `grid-cols-[13rem_1fr]`     |
-| Width, height, `size`, and `basis`           | `%`, `ch`, viewport and container units, `calc()`, `clamp()`, `min()`, `max()` | `max-w-[60ch]`              |
-| Inset, translate, padding, margin, and `gap` | `%`, `calc()`, `clamp()`                                                       | `py-[clamp(3rem,6vw,5rem)]` |
+| Utilities                                                    | Accepted values                                                                | Example                       |
+| :----------------------------------------------------------- | :----------------------------------------------------------------------------- | :---------------------------- |
+| Grid tracks and `aspect`                                     | Any                                                                            | `grid-cols-[13rem_1fr]`       |
+| Width, height, `size`, and `basis`                           | `%`, `ch`, viewport and container units, `calc()`, `clamp()`, `min()`, `max()` | `max-w-[60ch]`                |
+| Inset, translate, padding, margin, `gap`, and scroll spacing | `%`, viewport and container units, `calc()`, `clamp()`, `min()`, `max()`       | `scroll-mt-[calc(1rem+91px)]` |
 
 The rule matches text and does not parse CSS. It accepts a fixed length inside a function, such as `w-[calc(400px)]`, or before a percentage, such as `p-[13px_5%]`.
 
@@ -70,7 +91,7 @@ export default [
     rootDir: import.meta.dirname,
     arbitraryValuesAllow: [
       ...DEFAULT_ARBITRARY_VALUES_ALLOW,
-      "scroll-mt-[calc(*)]",
+      "indent-[calc(*)]",
     ],
   }),
 ];
@@ -81,6 +102,8 @@ In an entry, `*` matches one or more characters. An entry also matches the class
 ## Storybook options
 
 `createStorybookMain()` accepts `disableTelemetry: true`, which stops Storybook from sending usage data.
+
+`createStorybookPreview()` accepts `docsBackground` (for example `"#101010"`) to set the docs preview canvas color (`appContentBg`) while keeping your light or dark docs base theme.
 
 The `ScaleSpecimens` and `ContrastMatrix` blocks accept a `fontFamily` prop.
 
@@ -101,7 +124,7 @@ export default createStorybookMain({
 
 Pass the same aliases to `createStorybookTestProject()` in the Vitest config, so the story tests use the stubs too.
 
-`createStorybookTestProject()` also accepts `launchArgs` for Chromium and `contextOptions` for Playwright's `browser.newContext()`. To run the story tests at another display scale, pass `contextOptions: { deviceScaleFactor: 1.25 }`. The flag `--force-device-scale-factor=1.25` in `launchArgs` changes the scale only with Vitest 4.
+`createStorybookTestProject()` also accepts `launchArgs` for Chromium, `contextOptions` for Playwright's `browser.newContext()`, and `optimizeDeps` to pre-bundle extra packages alongside installed shadcn component packages. When `launchArgs` includes `--force-device-scale-factor=1.25` and `contextOptions` does not set `viewport`, `deviceScaleFactor`, or `isMobile`, the helper sets `viewport: null` on Vitest 4 and `deviceScaleFactor: 1.25` on Vitest 5 so the scale applies in both versions.
 
 ## Prototype comparison and annotations
 
@@ -147,7 +170,7 @@ export default createStorybookPreview({ annotations: true });
 
 The Agentation toolbar loads only in Storybook's dev server, and only in the canvas view of a story. It needs the `agentation` package too. Each story keeps its own pins.
 
-The `design-prototype` agent skill describes the whole process: build variants, annotate them, combine the parts that the reviewer keeps, and move the result into Design-Kit. `init` does not install it. To install it, run:
+The `design-prototype` agent skill describes the whole process: build variants, annotate them, combine the parts that the reviewer keeps, and move the result into Design-Kit. `init` installs shims for both `design-system` and `design-prototype` by default (pass `--no-skills` to skip them). To install `design-prototype` separately in another repo, run:
 
 ```sh
 npx skills add DevDogsUGA/Design-Kit --skill design-prototype
