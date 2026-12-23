@@ -255,14 +255,41 @@ describe("draft import message", () => {
     expect(reports.map((r) => [r.file, r.message]).sort()).toEqual([
       [
         "src/routes/component.tsx",
-        'src/components/ui-draft/date-picker.tsx is unreviewed. Ask for a review, then run "npx --no design-kit promote date-picker".',
+        'src/components/ui-draft/date-picker.tsx is unreviewed. Ask for a review, then run "pnpm exec design-kit promote date-picker".',
       ],
       [
         "src/routes/story.tsx",
-        'src/components/ui-draft/date-picker.stories.tsx is unreviewed. Ask for a review, then run "npx --no design-kit promote date-picker".',
+        'src/components/ui-draft/date-picker.stories.tsx is unreviewed. Ask for a review, then run "pnpm exec design-kit promote date-picker".',
       ],
     ]);
   });
+
+  it.each([
+    ["npm@11.0.0", "npx --no --"],
+    ["yarn@4.18.0", "yarn exec"],
+    ["yarn@1.22.22", "yarn"],
+    ["bun@1.3.0", "bunx --no-install"],
+  ])(
+    "names the runner of a project with packageManager %s",
+    async (packageManager, prefix) => {
+      const root = createProject({
+        "package.json": json({
+          name: "fixture",
+          type: "module",
+          packageManager,
+        }),
+        "src/components/ui-draft/date-picker.tsx": "export const target = 1;\n",
+        "src/routes/component.tsx":
+          'import "@/components/ui-draft/date-picker";\n',
+      });
+
+      const reports = await lint(root);
+
+      expect(reports.map((r) => r.message)).toEqual([
+        `src/components/ui-draft/date-picker.tsx is unreviewed. Ask for a review, then run "${prefix} design-kit promote date-picker".`,
+      ]);
+    },
+  );
 });
 
 /** Each line breaks one style rule. */

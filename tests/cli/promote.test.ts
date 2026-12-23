@@ -231,8 +231,8 @@ describe("preconditions", () => {
     ]);
     // `add` refuses "Tabs" until the file exists.
     expect(result.diagnostics.map(({ fix }) => fix)).toEqual([
-      'Run "npx --no design-kit add button".',
-      'Create the file, then run "npx --no design-kit add Tabs".',
+      'Run "pnpm exec design-kit add button".',
+      'Create the file, then run "pnpm exec design-kit add Tabs".',
     ]);
   });
 
@@ -242,7 +242,7 @@ describe("preconditions", () => {
       "promote.no-story",
     ]);
     expect(result.diagnostics[0]?.fix).toContain(
-      "npx --no design-kit add button",
+      "pnpm exec design-kit add button",
     );
   });
 
@@ -467,7 +467,7 @@ describe("preconditions", () => {
       1,
       ["promote.tests-unavailable"],
     );
-    expect(diagnostics[0]?.fix).toContain("npx --no design-kit init");
+    expect(diagnostics[0]?.fix).toContain("npx --no -- design-kit init");
     const hasMain =
       (files as Record<string, string>)[".storybook/main.ts"] ===
       REGISTERED_MAIN;
@@ -1667,7 +1667,7 @@ describe("a ui component in storyCoverage.exclude", () => {
     ]);
     expect(result.diagnostics[0]).toMatchObject({
       file: STORY,
-      fix: expect.stringContaining("npx --no design-kit add button"),
+      fix: expect.stringContaining("pnpm exec design-kit add button"),
     });
   });
 
@@ -1707,7 +1707,7 @@ describe("a ui component in storyCoverage.exclude", () => {
         "promote.missing-story",
       ]);
       expect(refused.diagnostics[0]?.fix).toBe(
-        `Run "npx --no design-kit add ${name}".`,
+        `Run "pnpm exec design-kit add ${name}".`,
       );
 
       const added = await runAdd(
@@ -1922,9 +1922,11 @@ describe("a ui component in storyCoverage.exclude", () => {
 
 describe("checks", () => {
   it.each([
-    ["npm@11.0.0", "npx --no"],
+    ["npm@11.0.0", "npx --no --"],
     ["pnpm@12.21.0", "pnpm --config.verify-deps-before-run=false exec"],
     ["yarn@4.18.0", "yarn exec"],
+    // Yarn 1 has exec too, and `yarn storybook` would run the script.
+    ["yarn@1.22.22", "yarn exec"],
     ["bun@1.3.0", "bunx --no-install"],
   ])(
     "runs ESLint and the story tests with %s",

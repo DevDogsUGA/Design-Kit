@@ -211,7 +211,7 @@ describe("kit.update-available", () => {
     expect(await onlyDiagnostic()).toMatchObject({
       id: "kit.update-available",
       file,
-      fix: "npx --no design-kit update",
+      fix: "npx --no -- design-kit update",
     });
     write(file, `${old}// Edited.\n`);
     expect((await doctor()).diagnostics).toEqual([]);
@@ -1102,7 +1102,7 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
         expect.objectContaining({
           id: "cn.missing",
           file: `${paths.draft}/card.tsx`,
-          fix: "npx --no design-kit init",
+          fix: "npx --no -- design-kit init",
         }),
       );
       expect(diagnostics.map(({ id }) => id)).toContain("cn.custom-theme");
@@ -1188,7 +1188,7 @@ describe("skill.outdated", () => {
       id: "skill.outdated",
       severity: "warning",
       file,
-      fix: "npx --no design-kit update",
+      fix: "npx --no -- design-kit update",
     });
   });
 
@@ -1236,7 +1236,7 @@ describe("design-kit doctor", () => {
     const result = JSON.parse(stdout) as unknown;
     expect(stdout).toBe(`${JSON.stringify(result, null, 2)}\n`);
     expect(result).toMatchObject({ command: "doctor", exitCode: 1 });
-    expect(stderr).toContain("npx --no design-kit update");
+    expect(stderr).toContain("npx --no -- design-kit update");
   });
 
   it("keeps the output of a local cn module out of stdout", async () => {

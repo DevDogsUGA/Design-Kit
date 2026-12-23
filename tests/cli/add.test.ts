@@ -977,7 +977,7 @@ describe("stories", () => {
       skipped: [],
     });
     expect(result.nextSteps[0]).toContain(
-      "npx --no design-kit promote stat-card",
+      "pnpm exec design-kit promote stat-card",
     );
     expect(fetch).not.toHaveBeenCalled();
     expect(read(`${DRAFT}/stat-card.tsx`)).toBe(draft);
@@ -1027,7 +1027,7 @@ describe("stories", () => {
           ),
           file: `${DRAFT}/stat-card.stories.tsx`,
           fix: expect.stringMatching(
-            /args with label, value .* tsc or "npx --no design-kit promote stat-card"/,
+            /args with label, value .* tsc or "pnpm exec design-kit promote stat-card"/,
           ),
         },
       ]);
@@ -1370,7 +1370,7 @@ describe("stories", () => {
         id: "add.missing-story-deps",
         severity: "warning",
         message: expect.stringContaining("slider, switch"),
-        fix: expect.stringContaining("npx --no design-kit add field"),
+        fix: expect.stringContaining("pnpm exec design-kit add field"),
       }),
     ]);
     expect(read(`${DRAFT}/field.stories.tsx`)).toContain('"ui/Field"');

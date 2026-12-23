@@ -41,6 +41,7 @@ import {
 import {
   type ComponentsConfig,
   detectPackageManager,
+  formatDesignKitCommand,
   readComponentsConfig,
   resolveProjectPaths,
 } from "../core/paths";
@@ -356,7 +357,7 @@ async function syncComponents(
         severity: options.applyComponents ? "error" : "warning",
         message: `The upstream source of ${name} ${problem} So update did not change ${path}.`,
         file: path,
-        fix: `${fix} Then run "npx --no design-kit update --apply-components" again.`,
+        fix: `${fix} Then run "${formatDesignKitCommand(appDir, "update --apply-components")}" again.`,
       });
       continue;
     }
@@ -374,7 +375,7 @@ async function syncComponents(
         recordUpstream(config, name, upstream);
       } else {
         result.nextSteps.push(
-          `${path} has an upstream change and no local edits. Run "npx --no design-kit update --apply-components" to apply it.`,
+          `${path} has an upstream change and no local edits. Run "${formatDesignKitCommand(appDir, "update --apply-components")}" to apply it.`,
         );
       }
       continue;

@@ -51,6 +51,8 @@ import {
   detectFramework,
   detectPackageManager,
   findGitRoot,
+  formatDesignKitCommand,
+  formatLocalCommand,
   type PackageManager,
   readComponentsConfig,
   resolveTsconfigAlias,
@@ -363,7 +365,7 @@ async function initialize(
     cnPlugin !== null &&
     (await configureCn(files, config, cnPlugin, packageManager, result));
 
-  const templates = renderManagedTemplates(appDir, config);
+  const templates = renderManagedTemplates(appDir, config, packageManager);
   const writeTemplates = (filter: (template: RenderedTemplate) => boolean) =>
     templates.filter(filter).forEach((template) => {
       writeTemplate(files, config, template, result);
@@ -405,7 +407,7 @@ async function initialize(
   if (starters.length > 0 && !options.install) {
     // `add` downloads shadcn and installs packages.
     result.nextSteps.push(
-      `Install starter components: npx --no design-kit add ${starters.map(quoteArgument).join(" ")}`,
+      `Install starter components: ${formatDesignKitCommand(appDir, `add ${starters.map(quoteArgument).join(" ")}`, packageManager)}`,
     );
   } else if (starters.length > 0 && options.runAdd && !dryRun) {
     added = await options.runAdd({
@@ -427,6 +429,7 @@ async function initialize(
     const changedByStorybook = await installStorybookSkills(
       files,
       options.install && !dryRun ? run : null,
+      packageManager,
       result,
     );
     writeTemplates(({ path }) => SKILL_SHIM_FILES.includes(path));
@@ -779,7 +782,7 @@ async function installPackages(context: {
   }
   if (devDependencies.includes("playwright")) {
     result.nextSteps.push(
-      'Run "npx --no playwright install chromium" once. Story tests need that browser.',
+      `Run "${formatLocalCommand(appDir, "playwright", "install chromium", packageManager)}" once. Story tests need that browser.`,
     );
   }
   return { ok: true };
@@ -2560,6 +2563,7 @@ const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 async function installStorybookSkills(
   files: ProjectFiles,
   run: RunCommandFn | null,
+  packageManager: PackageManager,
   result: CommandResult,
 ): Promise<string[]> {
   const { appDir } = files;
@@ -2591,7 +2595,12 @@ async function installStorybookSkills(
       result,
       undefined,
       "Storybook could not install its agent skills.",
-      "npx --no storybook automigrate skills --yes",
+      formatLocalCommand(
+        appDir,
+        "storybook",
+        "automigrate skills --yes",
+        packageManager,
+      ),
     );
   }
   return changed;

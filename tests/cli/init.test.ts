@@ -15,7 +15,12 @@ import { fileURLToPath } from "node:url";
 import { parse } from "jsonc-parser";
 import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { emptyResult, type RunCommandFn, sha256 } from "../../src/cli/doctor";
+import {
+  emptyResult,
+  type RunCommandFn,
+  runDoctor,
+  sha256,
+} from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
 import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
@@ -27,6 +32,11 @@ import {
 } from "../../src/core/config";
 import { PromptCancelledError } from "../../src/core/notifier";
 import { KIT_VERSION } from "../../src/core/version";
+import {
+  withRunner,
+  writeFiles,
+  YARN_BERRY_LOCKFILE,
+} from "../unit/package-managers";
 
 const prompts = vi.hoisted(() => ({ multiselect: vi.fn() }));
 vi.mock("@clack/prompts", () => prompts);
@@ -2011,6 +2021,90 @@ describe("idempotency", () => {
   });
 });
 
+describe("skill shims and the package manager", () => {
+  const SHIMS = {
+    ".agents/skills/design-system/SKILL.md": "skill-shim.md",
+    ".claude/skills/design-system/SKILL.md": "skill-shim.md",
+    ".agents/skills/design-prototype/SKILL.md": "prototype-skill-shim.md",
+    ".claude/skills/design-prototype/SKILL.md": "prototype-skill-shim.md",
+  };
+  const template = (name: string) =>
+    readFileSync(join(root, "templates", name), "utf8");
+
+  function expectShims(prefix: string): void {
+    const hashes = readDesignKitConfig(app).templateHashes;
+    for (const [path, name] of Object.entries(SHIMS)) {
+      const expected = withRunner(template(name), prefix);
+      expect(read(path)).toBe(expected);
+      expect(hashes?.[path]).toBe(sha256(expected));
+    }
+  }
+
+  it("writes the runner of a Yarn 4 workspace for an app in web/app", async () => {
+    const workspace = app;
+    writeFiles(workspace, {
+      "package.json": `${JSON.stringify({
+        private: true,
+        workspaces: ["web/*"],
+        packageManager: "yarn@4.18.0",
+      })}\n`,
+      ".yarnrc.yml": "nodeLinker: node-modules\n",
+      "yarn.lock": YARN_BERRY_LOCKFILE,
+    });
+    mkdirSync(join(workspace, ".git"));
+    app = join(workspace, "web/app");
+    try {
+      writeProject({ packageJson: { packageManager: undefined } });
+      const result = await init({ components: ["button"], install: false });
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      expectShims("yarn exec");
+      expect(read(".claude/skills/design-system/SKILL.md")).toContain(
+        "Run `yarn exec design-kit skill` and follow its instructions.",
+      );
+      expect(result.nextSteps).toContain(
+        "Install starter components: yarn exec design-kit add button",
+      );
+      const { diagnostics } = await runDoctor(
+        {
+          cwd: app,
+          yes: false,
+          json: false,
+          dryRun: false,
+          strict: false,
+          skipStorybook: true,
+        },
+        { run: createRun() },
+      );
+      expect(
+        diagnostics.filter(({ id }) =>
+          ["kit.update-available", "skill.outdated"].includes(id),
+        ),
+      ).toEqual([]);
+    } finally {
+      app = workspace;
+    }
+  });
+
+  it("writes the runner of a pnpm project", async () => {
+    writeProject();
+    await init();
+    expectShims("pnpm exec");
+  });
+
+  it.each([
+    ["npm", "npx --no --"],
+    ["yarn", "yarn exec"],
+    ["bun", "bunx --no-install"],
+  ] as const)(
+    "writes the runner that --package-manager %s names",
+    async (packageManager, prefix) => {
+      writeProject();
+      await init({ packageManager });
+      expectShims(prefix);
+    },
+  );
+});
+
 describe("agent instructions", () => {
   const block =
     "<!-- design-kit:start -->\n\nFor every UI change, use the `design-system` skill first (or `design-prototype` when comparing new design directions before tokens are settled). It names the Storybook skills to use.\n\n<!-- design-kit:end -->";
@@ -2018,11 +2112,16 @@ describe("agent instructions", () => {
   it("writes the skill shims and one block", async () => {
     writeProject();
     await init();
-    const shim = readFileSync(join(root, "templates/skill-shim.md"), "utf8");
+    // writeProject sets packageManager to pnpm.
+    const shim = readFileSync(
+      join(root, "templates/skill-shim.md"),
+      "utf8",
+    ).replace("`npx --no -- design-kit ", "`pnpm exec design-kit ");
     const prototypeShim = readFileSync(
       join(root, "templates/prototype-skill-shim.md"),
       "utf8",
-    );
+    ).replace("`npx --no -- design-kit ", "`pnpm exec design-kit ");
+    expect(shim).toContain("Run `pnpm exec design-kit skill` and");
     const shims = {
       ".agents/skills/design-system/SKILL.md": shim,
       ".claude/skills/design-system/SKILL.md": shim,
@@ -2186,7 +2285,7 @@ describe("starter components", () => {
     expect(runAdd).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: true, exitCode: 0 });
     expect(result.nextSteps).toContain(
-      'Install starter components: npx --no design-kit add menu "https://example.com/r/a.json?b=1&c=2"',
+      'Install starter components: pnpm exec design-kit add menu "https://example.com/r/a.json?b=1&c=2"',
     );
     expect(JSON.stringify(run.mock.calls)).not.toMatch(
       /shadcn|automigrate|"(add|install|dlx)"/,
@@ -2375,7 +2474,7 @@ describe("design-kit init", () => {
     expect(exitCode).toBe(0);
     expect(runAdd).not.toHaveBeenCalled();
     expect((JSON.parse(stdout) as CommandResult).nextSteps).toContain(
-      "Install starter components: npx --no design-kit add menu",
+      "Install starter components: pnpm exec design-kit add menu",
     );
   });
 

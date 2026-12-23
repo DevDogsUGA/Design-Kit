@@ -13,6 +13,9 @@ import {
   visit,
 } from "jsonc-parser";
 import type { ColorScheme } from "../theme/types";
+// paths.ts also imports this module. Both use the imports only inside
+// functions, so the cycle is safe.
+import { formatDesignKitCommand } from "./paths";
 
 export const CONFIG_FILE_NAME = "design-kit.json";
 
@@ -110,7 +113,7 @@ export function readDesignKitConfig(appDir: string): DesignKitConfig {
   const file = join(appDir, CONFIG_FILE_NAME);
   if (!existsSync(file)) {
     throw new DesignKitConfigError(file, [
-      'The file does not exist. Run "npx --no design-kit init".',
+      `The file does not exist. Run "${formatDesignKitCommand(appDir, "init")}".`,
     ]);
   }
   const result = validateDesignKitConfig(parseJson(file));

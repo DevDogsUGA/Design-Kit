@@ -28,7 +28,9 @@ import {
 import {
   type ComponentsConfig,
   detectPackageManager,
-  findGitRoot,
+  foldersUpToGitRoot,
+  formatDesignKitCommand,
+  isYarnClassic,
   type PackageManager,
   readComponentsConfig,
   type ResolvedProjectPaths,
@@ -407,6 +409,9 @@ class AddRun {
     this.#log = deps.log ?? ((message) => console.error(message));
     this.#localUtils = findLocalUtils(project.paths.appDir, project.components);
   }
+
+  readonly #designKit = (args: string): string =>
+    formatDesignKitCommand(this.#paths.appDir, args, this.#packageManager);
 
   snapshotPaths(): string[] {
     const { draft, ui, hooks, theme, configFile, componentsFile, appDir } =
@@ -801,7 +806,7 @@ class AddRun {
           severity: "warning",
           message: `The registry story of ${name} imports components that this project lacks: ${needs.join(", ")}. ${name} got the fallback story.`,
           file: displayPath(this.#paths, storyFile(this.#paths, name)),
-          fix: `To use the registry story, delete ${name}.tsx and ${name}${STORY_SUFFIX}, then run "npx --no design-kit add ${name} --with-story-deps".`,
+          fix: `To use the registry story, delete ${name}.tsx and ${name}${STORY_SUFFIX}, then run "${this.#designKit(`add ${name} --with-story-deps`)}".`,
         });
       }
       round =
@@ -959,7 +964,7 @@ class AddRun {
           isOptionalParameter
             ? "Make the props parameter of the component required, or make each prop optional. For required props, add"
             : "Add"
-        } args with ${props} to the story before you run tsc or "npx --no design-kit promote ${name}".`,
+        } args with ${props} to the story before you run tsc or "${this.#designKit(`promote ${name}`)}".`,
       });
     }
     return true;
@@ -1041,7 +1046,7 @@ class AddRun {
     const names = storiesIn(draft);
     if (names.length > 0) {
       result.nextSteps.push(
-        `Review the drafts in Storybook. After a person approves them, run "npx --no design-kit promote ${names.join(" ")}".`,
+        `Review the drafts in Storybook. After a person approves them, run "${this.#designKit(`promote ${names.join(" ")}`)}".`,
       );
     }
     for (const name of storiesIn(ui)) {
@@ -1050,7 +1055,7 @@ class AddRun {
         continue;
       }
       result.nextSteps.push(
-        `${display(file)} is in storyCoverage.exclude, so it got a fallback story with the "proposed" tag. The component file did not change. Replace the fallback story with stories that show the real states. After a person approves them, run "npx --no design-kit promote ${name}".`,
+        `${display(file)} is in storyCoverage.exclude, so it got a fallback story with the "proposed" tag. The component file did not change. Replace the fallback story with stories that show the real states. After a person approves them, run "${this.#designKit(`promote ${name}`)}".`,
       );
     }
   }
@@ -1100,7 +1105,7 @@ function noComponentExport(
     severity: "warning",
     message: `${basename(file)} exports no component that a story can import, so it got no story.`,
     file: displayPath(paths, file),
-    fix: `Export the component from the file, then run "npx --no design-kit add ${name}". If the file holds no component, move it out of the folder.`,
+    fix: `Export the component from the file, then run "${formatDesignKitCommand(paths.appDir, `add ${name}`)}". If the file holds no component, move it out of the folder.`,
   };
 }
 
@@ -1268,24 +1273,6 @@ function devInstallCommand(manager: PackageManager, appDir: string): string[] {
     case "npm":
       return ["npm", "install", "--save-dev", "--save-exact"];
   }
-}
-
-function isYarnClassic(appDir: string): boolean {
-  return foldersUpToGitRoot(appDir).some((folder) => {
-    const lockfile = join(folder, "yarn.lock");
-    return (
-      existsSync(lockfile) &&
-      readFileSync(lockfile, "utf8").includes("# yarn lockfile v1")
-    );
-  });
-}
-
-/** The app folder and every folder above it, up to the git root. */
-export function foldersUpToGitRoot(appDir: string): string[] {
-  const root = findGitRoot(appDir) ?? appDir;
-  const folders = [appDir];
-  while (folders.at(-1) !== root) folders.push(dirname(folders.at(-1)!));
-  return folders;
 }
 
 // Files

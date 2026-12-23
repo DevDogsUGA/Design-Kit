@@ -315,7 +315,9 @@ describe("design-kit.json on disk", () => {
 
   it("names the init command when the file is missing", () => {
     expect(() => readDesignKitConfig(dir)).toThrow(DesignKitConfigError);
-    expect(() => readDesignKitConfig(dir)).toThrow("npx --no design-kit init");
+    expect(() => readDesignKitConfig(dir)).toThrow(
+      "npx --no -- design-kit init",
+    );
   });
 
   it("reports broken JSON", () => {

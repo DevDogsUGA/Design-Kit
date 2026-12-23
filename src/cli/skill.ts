@@ -1,6 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  detectPackageManager,
+  isYarnClassic,
+  localExecPrefix,
+  type PackageManager,
+} from "../core/paths";
 
 /** Agent skills in the package. Each one is a folder in skills/. */
 export const BUNDLED_SKILLS = ["design-system", "design-prototype"] as const;
@@ -40,14 +46,32 @@ export function readBundledSkill(
   return readFileSync(join(packageRoot(), "skills", name, "SKILL.md"), "utf8");
 }
 
+/** How the skills and the skill shims write a Design-Kit command. */
+const SKILL_COMMAND = `\`${localExecPrefix("npm")} design-kit `;
+
 /**
- * Runs `design-kit skill [name]`. It prints the bundled skill byte for byte.
- * For an unknown name it prints nothing and returns the error message.
+ * Rewrites each Design-Kit command in a skill or shim so it starts with
+ * `runner`, such as `pnpm exec`. Only commands in backticks change.
+ */
+export function renderSkillCommands(text: string, runner: string): string {
+  return text.replaceAll(SKILL_COMMAND, `\`${runner} design-kit `);
+}
+
+/**
+ * Runs `design-kit skill [name]`. For an unknown name it prints nothing and
+ * returns the error message. With `cwd` or `packageManager`, each Design-Kit
+ * command in the skill uses the runner of that project. Without both, it
+ * prints the bundled skill byte for byte.
  */
 export function runSkill(
-  options: { name?: string; stdout?: (text: string) => void } = {},
+  options: {
+    name?: string;
+    cwd?: string;
+    packageManager?: PackageManager;
+    stdout?: (text: string) => void;
+  } = {},
 ): RunSkillResult {
-  const { name = "design-system" } = options;
+  const { name = "design-system", cwd, packageManager } = options;
   const skill =
     BUNDLED_SKILLS.find((bundled) => bundled === name) ??
     SKILL_ALIASES.get(name);
@@ -58,7 +82,18 @@ export function runSkill(
       message: `unknown skill '${name}'. Use one of these names: ${BUNDLED_SKILLS.join(", ")}.`,
     };
   }
-  const content = readBundledSkill(skill);
+  const raw = readBundledSkill(skill);
+  let content = raw;
+  if (cwd !== undefined || packageManager !== undefined) {
+    const manager =
+      packageManager ?? detectPackageManager(cwd ?? process.cwd());
+    const yarnClassic =
+      manager === "yarn" && cwd !== undefined && isYarnClassic(cwd);
+    content = renderSkillCommands(
+      raw,
+      localExecPrefix(manager, { yarnClassic }),
+    );
+  }
   const stdout =
     options.stdout ?? ((text: string) => process.stdout.write(text));
   stdout(content);

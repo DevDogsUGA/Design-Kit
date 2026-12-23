@@ -35,9 +35,11 @@ When `paths.theme` uses unconditional `@import` rules for local or package `.css
 
 When `components.json` points `aliases.utils` at an existing local helper file that exports `cn` and does not import `cn`, and `package.json` does not declare `cn`, `init` skips installing the `cn` package. `add` and `update --apply-components` then rewrite bare `cn` imports in drafts, hooks, and downloaded registry stories to `aliases.utils`. Every name that a file imports from `cn` must be exported by the helper. Otherwise `add` rolls back with `add.unsupported-utils-import`, and `update` skips the component with `update.unsupported-utils-import`.
 
+The `design-kit` commands in this README use npm. `npx --no --` runs the `design-kit` that the app installed, and the `--` passes every later flag, such as `--json`, to `design-kit`. Yarn 2 and later projects use `yarn exec design-kit`, Yarn 1 projects use `yarn design-kit`, pnpm projects use `pnpm exec design-kit`, and Bun projects use `bunx --no-install design-kit`. `init`, `update`, and `design-kit skill` write the commands in the skills with the runner of the project.
+
 Yarn 4 never runs `prepare` when you install a workspace. It runs only `preinstall`, `install`, and `postinstall`, whatever the value of `enableScripts`. In a Yarn 4 repository, the other `design-kit` commands, Storybook, and the Vitest tests still report an outdated version.
 
-To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in `renovate.json` or a workflow step that runs `npx --no design-kit update --yes` when `@devdogsuga/design-kit` is bumped:
+To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in `renovate.json` or a workflow step that runs `npx --no -- design-kit update --yes` when `@devdogsuga/design-kit` is bumped. In a Yarn, pnpm, or Bun project, replace `npx --no --` with `yarn exec`, `pnpm exec`, or `bunx --no-install`:
 
 ```json
 {
@@ -45,7 +47,7 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
     {
       "matchPackageNames": ["@devdogsuga/design-kit"],
       "postUpgradeTasks": {
-        "commands": ["npx --no design-kit update --yes"],
+        "commands": ["npx --no -- design-kit update --yes"],
         "fileFilters": ["**/*"],
         "executionMode": "branch"
       }
@@ -58,9 +60,9 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
 
 A component that was in the `ui` folder before Design-Kit can stay there. While `storyCoverage.exclude` in `design-kit.json` lists it, its story may be missing, `proposed`, or `open`. `promote` requires `proposed`, so settle the questions in an `open` story and change its tag to `proposed` first. Pass `design-kit doctor --strict --allow-baseline` in CI to fail on errors and other warnings while still allowing the adoption exclusion list.
 
-1. Run `npx --no design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
+1. Run `npx --no -- design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
 2. Edit the story to show the component's real states, and have a person review it.
-3. Run `npx --no design-kit promote <name>`. It leaves the component in place, changes the story's tag to `agreed`, and removes the component from `storyCoverage.exclude`.
+3. Run `npx --no -- design-kit promote <name>`. It leaves the component in place, changes the story's tag to `agreed`, and removes the component from `storyCoverage.exclude`.
 
 ## ESLint options
 
@@ -176,7 +178,7 @@ The `design-prototype` agent skill describes the whole process: build variants, 
 npx skills add DevDogsUGA/Design-Kit --skill design-prototype
 ```
 
-To print it from the installed package instead, run `npx --no design-kit skill prototype`. Without a name, `design-kit skill` prints the `design-system` skill.
+To print it from the installed package instead, run `npx --no -- design-kit skill prototype`. Without a name, `design-kit skill` prints the `design-system` skill.
 
 ## Development
 

@@ -328,13 +328,17 @@ export function createCli(
       "[name]",
       `${BUNDLED_SKILLS.join(" or ")}. Default: design-system.`,
     )
-    .action((name: string | undefined, _flags: object, command: Command) => {
-      const { notice } = checkLocalDrift(process.cwd());
-      if (notice) console.error(notice);
-      const result = runSkill({ name });
-      // Commander prints the message, and runCli returns 2 for its errors.
-      if (!result.ok) command.error(`error: ${result.message}`);
-    });
+    .addOption(cwd())
+    .action(
+      (name: string | undefined, flags: { cwd?: string }, command: Command) => {
+        const appDir = resolve(flags.cwd ?? ".");
+        const { notice } = checkLocalDrift(appDir);
+        if (notice) console.error(notice);
+        const result = runSkill({ name, cwd: appDir });
+        // Commander prints the message, and runCli returns 2 for its errors.
+        if (!result.ok) command.error(`error: ${result.message}`);
+      },
+    );
 
   return program;
 }

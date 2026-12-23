@@ -50,7 +50,7 @@ describe("checkLocalDrift", () => {
       recordedVersion: "0.0.9",
       installedVersion: "0.0.10",
       notice:
-        'design-kit.json was written by Design-Kit 0.0.9, but 0.0.10 is installed. Run "npx --no design-kit update".',
+        'design-kit.json was written by Design-Kit 0.0.9, but 0.0.10 is installed. Run "npx --no -- design-kit update".',
     });
   });
 

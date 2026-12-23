@@ -9,8 +9,11 @@ import {
   type DesignKitPaths,
   type Framework,
 } from "./config";
+import { localExecPrefix } from "./version";
 
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
+
+export { localExecPrefix };
 
 /** Absolute locations of everything a command reads or writes. */
 export interface ResolvedProjectPaths extends DesignKitPaths {
@@ -75,6 +78,57 @@ export function detectPackageManager(appDir: string): PackageManager {
     if (match) return match[1];
   }
   return "npm";
+}
+
+/**
+ * Reports whether the Yarn of the project that contains `appDir` is Yarn 1. It
+ * looks in `appDir` and each parent up to the git root. In each folder, a
+ * `.yarnrc.yml` file means Yarn 2 or later, a `packageManager` field names the
+ * version, and a `yarn.lock` file tells by its format. Without any of these it
+ * returns false, so a project counts as Yarn 1 only when a file says so.
+ */
+export function isYarnClassic(appDir: string): boolean {
+  for (const folder of foldersUpToGitRoot(appDir)) {
+    if (existsSync(join(folder, ".yarnrc.yml"))) return false;
+    const field = readJson(join(folder, "package.json"))?.packageManager;
+    if (typeof field === "string" && field.startsWith("yarn@")) {
+      return field.slice("yarn@".length).split(".", 1)[0] === "1";
+    }
+    const lockfile = join(folder, "yarn.lock");
+    if (existsSync(lockfile)) {
+      const text = readFileSync(lockfile, "utf8");
+      if (text.includes("# yarn lockfile v1")) return true;
+      if (text.includes("__metadata:")) return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * The command line that runs `tool` from the project's own dependencies, such
+ * as `pnpm exec eslint`. `packageManager` defaults to the detected one. Array
+ * arguments are joined with spaces and not quoted.
+ */
+export function formatLocalCommand(
+  appDir: string,
+  tool: string,
+  args: string | readonly string[] = [],
+  packageManager: PackageManager = detectPackageManager(appDir),
+): string {
+  const prefix = localExecPrefix(packageManager, {
+    yarnClassic: packageManager === "yarn" && isYarnClassic(appDir),
+  });
+  const rest = typeof args === "string" ? args : args.join(" ");
+  return [prefix, tool, rest].filter(Boolean).join(" ");
+}
+
+/** The command line that runs the installed `design-kit` with `args`. */
+export function formatDesignKitCommand(
+  appDir: string,
+  args: string,
+  packageManager?: PackageManager,
+): string {
+  return formatLocalCommand(appDir, "design-kit", args, packageManager);
 }
 
 /**
@@ -254,7 +308,7 @@ export function readComponentsConfig(appDir: string): ComponentsConfigResult {
       ok: false,
       file,
       reason: "missing",
-      message: `${file} does not exist. Run "npx --no design-kit init" or "npx shadcn init".`,
+      message: `${file} does not exist. Run "${formatDesignKitCommand(root, "init")}" or "npx shadcn init".`,
     };
   }
 
@@ -351,7 +405,8 @@ export function readComponentsConfig(appDir: string): ComponentsConfigResult {
   };
 }
 
-function foldersUpToGitRoot(startDir: string): string[] {
+/** `startDir` and every folder above it, up to the git root. */
+export function foldersUpToGitRoot(startDir: string): string[] {
   const start = resolve(startDir);
   const root = findGitRoot(start);
   const folders = [start];

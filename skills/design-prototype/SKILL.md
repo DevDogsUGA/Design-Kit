@@ -81,7 +81,7 @@ Re-skin a borrowed layout or component with the winning token layer. Do not copy
 1. Write the frozen tokens to the file at `paths.theme`.
 2. Add each color pair that the candidate uses to `contrastPairs` in `src/design/contrast.ts`. Add each rejected pair to `disallowedPairs` with a reason.
 3. Create or split the `Foundations*.mdx` pages. Tag a page `proposed` when its values are chosen, and `open` when a question remains. Never write the `agreed` tag yourself.
-4. Install each base component with `npx --no design-kit add <name> --json`. Do not run `shadcn add`.
+4. Install each base component with `npx --no -- design-kit add <name> --json`. Do not run `shadcn add`.
 5. Rebuild the base components as drafts that use the theme tokens. Pages cannot import a draft until it is promoted.
 6. Delete `src/prototypes/<slug>/` and its development routes once the drafts and their stories show the approved design. Search for leftover imports of that folder.
-7. Switch to the `design-system` skill for the Storybook review. Run `npx --no design-kit promote <name> --json` only after the user approves the component.
+7. Switch to the `design-system` skill for the Storybook review. Run `npx --no -- design-kit promote <name> --json` only after the user approves the component.

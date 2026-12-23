@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as BrowserPlaywright from "@vitest/browser-playwright";
+import { formatDesignKitCommand } from "../core/paths";
 import { toViteAlias } from "../storybook/vite";
 
 /**
@@ -84,7 +85,7 @@ export function createStorybookTestProject(
     const file = locate(specifier);
     if (file) return file;
     throw new Error(
-      `createStorybookTestProject needs "${specifier}", which is not installed in ${root}. Run "npx --no design-kit init".`,
+      `createStorybookTestProject needs "${specifier}", which is not installed in ${root}. Run "${formatDesignKitCommand(root, "init")}".`,
     );
   };
 

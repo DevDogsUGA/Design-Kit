@@ -98,7 +98,7 @@ describe("kitDriftNotice", () => {
     ["0.1.0-dev.2", "0.1.0"],
   ])("reports that %s is behind %s", (recorded, installed) => {
     expect(kitDriftNotice(recorded, installed)).toContain(
-      "npx --no design-kit update",
+      "npx --no -- design-kit update",
     );
     expect(kitDriftNotice(installed, recorded)).toBeNull();
   });
