@@ -20,9 +20,10 @@ import type {
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
   detectPackageManager,
-  foldersUpToGitRoot,
   formatDesignKitCommand,
+  isYarnClassic,
   type PackageManager,
+  projectFolders,
   type ResolvedProjectPaths,
 } from "../core/paths";
 import {
@@ -484,7 +485,7 @@ function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
     };
   }
   // The addon also looks for a Vitest config in the folders above the app.
-  const vitest = findVitestConfig(foldersUpToGitRoot(paths.appDir));
+  const vitest = findVitestConfig(projectFolders(paths.appDir));
   if (vitest === null || !registersStoryProject(vitest)) {
     return {
       ...errorDiagnostic(
@@ -1006,7 +1007,11 @@ async function runChecks(
 ): Promise<void> {
   const run = deps.runCommand ?? runCommand;
   const log = deps.log ?? ((message: string) => console.error(message));
-  const [command, ...prefix] = localRunner(detectPackageManager(paths.appDir));
+  const manager = detectPackageManager(paths.appDir);
+  const [command, ...prefix] = localRunner(
+    manager,
+    manager === "yarn" && isYarnClassic(paths.appDir),
+  );
   const files = promoted.map((file) => displayPath(paths, file));
   for (const [label, canRetry, args] of [
     [
@@ -1048,15 +1053,17 @@ async function runChecks(
 }
 
 /** Command that runs a package that the project has installed. */
-function localRunner(manager: PackageManager): string[] {
+function localRunner(manager: PackageManager, yarnClassic: boolean): string[] {
   switch (manager) {
     case "pnpm":
       return ["pnpm", "--config.verify-deps-before-run=false", "exec"];
     case "yarn":
-      // Yarn 1 also has `yarn exec`. It reads flags such as --json itself, but
-      // these arguments have none. `yarn storybook` would run the "storybook"
-      // script that init adds, not the binary.
-      return ["yarn", "exec"];
+      // `yarn storybook` would run the "storybook" script that init adds, not
+      // the binary. In Yarn 1, `--` stops `yarn exec` from reading the flags of
+      // the binary, and `--silent` keeps the Yarn banner out of the output.
+      return yarnClassic
+        ? ["yarn", "--silent", "exec", "--"]
+        : ["yarn", "exec"];
     case "bun":
       return ["bunx", "--no-install"];
     case "npm":

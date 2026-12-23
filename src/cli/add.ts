@@ -28,10 +28,10 @@ import {
 import {
   type ComponentsConfig,
   detectPackageManager,
-  foldersUpToGitRoot,
   formatDesignKitCommand,
   isYarnClassic,
   type PackageManager,
+  projectFolders,
   readComponentsConfig,
   type ResolvedProjectPaths,
   resolveProjectPaths,
@@ -425,7 +425,7 @@ class AddRun {
       componentsFile,
       ...this.#utilsFiles(),
       ...this.#aliasFolders(),
-      ...foldersUpToGitRoot(appDir).flatMap((folder) =>
+      ...projectFolders(appDir).flatMap((folder) =>
         INSTALL_FILE_NAMES.map((name) => join(folder, name)),
       ),
     ];
@@ -1174,12 +1174,12 @@ function findUnsafeAlias(
 }
 
 /**
- * Packages that the app can import: those that a package.json up to the git
- * root lists, and the packages of the workspaces there.
+ * Packages that the app can import: those that a package.json in the project
+ * folders lists, and the packages of the workspaces there.
  */
 function availablePackages(appDir: string): Set<string> {
   const names = new Set(PROVIDED_PACKAGES);
-  for (const folder of foldersUpToGitRoot(appDir)) {
+  for (const folder of projectFolders(appDir)) {
     const manifest = readManifest(join(folder, "package.json"));
     for (const field of MANIFEST_FIELDS) {
       for (const name of Object.keys(manifest[field] ?? {})) names.add(name);
@@ -1441,7 +1441,7 @@ function installFilesChanged(
   transaction: FileTransaction,
   appDir: string,
 ): boolean {
-  return foldersUpToGitRoot(appDir).some((folder) =>
+  return projectFolders(appDir).some((folder) =>
     INSTALL_FILE_NAMES.some((name) => {
       const file = join(folder, name);
       try {

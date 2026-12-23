@@ -50,6 +50,7 @@ import {
   type ComponentsConfig,
   detectFramework,
   detectPackageManager,
+  detectPackageManagerMetadata,
   findGitRoot,
   formatDesignKitCommand,
   formatLocalCommand,
@@ -316,16 +317,27 @@ async function initialize(
     ? COLOR_SCHEMES.filter((scheme) => chosenSchemes.includes(scheme))
     : (existingConfig?.colorSchemes ??
       detectColorSchemes(appDir, readThemePath()));
+  const { packageManager: _, ...baseConfig } = existingConfig
+    ? { ...existingConfig, colorSchemes }
+    : createConfig(
+        appDir,
+        framework,
+        components.ok ? components.config : undefined,
+        colorSchemes,
+      );
+  // Without a lockfile or a packageManager field, design-kit.json keeps the
+  // choice, so that doctor, update, and skill name the same runner as the
+  // files that init writes. Once the project has one, the key goes away.
+  const recordedPackageManager =
+    detectPackageManagerMetadata(appDir) === null
+      ? (options.packageManager ?? existingConfig?.packageManager)
+      : undefined;
   const config: DesignKitConfig = {
-    ...(existingConfig
-      ? { ...existingConfig, colorSchemes }
-      : createConfig(
-          appDir,
-          framework,
-          components.ok ? components.config : undefined,
-          colorSchemes,
-        )),
+    ...baseConfig,
     ...(options.disableTelemetry ? { disableTelemetry: true } : {}),
+    ...(recordedPackageManager
+      ? { packageManager: recordedPackageManager }
+      : {}),
   };
   files.writeConfig(config);
 
@@ -472,7 +484,12 @@ async function initialize(
   // 15. Run doctor. Its findings do not change the exit code.
   if (!dryRun) {
     const { diagnostics } = await runDoctor(
-      { ...options, strict: false, skipStorybook: !options.install },
+      {
+        ...options,
+        packageManager,
+        strict: false,
+        skipStorybook: !options.install,
+      },
       { run },
     );
     result.diagnostics.push(...diagnostics);

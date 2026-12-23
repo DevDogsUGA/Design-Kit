@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
@@ -9,7 +9,14 @@ import {
   type DesignKitPaths,
   type Framework,
 } from "./config";
-import { localExecPrefix } from "./version";
+import {
+  type DetectionHost,
+  findPackageManager,
+  findPackageManagerMetadata,
+  findProjectFolders,
+  findYarnClassic,
+  localExecPrefix,
+} from "./version";
 
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
 
@@ -45,63 +52,40 @@ export function resolveProjectPaths(
   };
 }
 
-const LOCKFILES: readonly (readonly [string, PackageManager])[] = [
-  ["pnpm-lock.yaml", "pnpm"],
-  ["yarn.lock", "yarn"],
-  ["bun.lock", "bun"],
-  ["bun.lockb", "bun"],
-  ["package-lock.json", "npm"],
-  ["npm-shrinkwrap.json", "npm"],
-];
+/** Package manager detection reads files through these functions. */
+const HOST: DetectionHost = {
+  fs: { existsSync, readFileSync, realpathSync },
+  path: { dirname, join, resolve },
+};
 
 /**
  * Finds the package manager of the project that contains `appDir`. It looks in
- * `appDir` and each parent up to the git root. A `packageManager` field in any
- * of those folders wins over every lockfile. Returns "npm" when neither exists.
+ * the folders that `projectFolders` lists. A `packageManager` field in any of
+ * them wins over every lockfile. Without both, the `packageManager` key of
+ * design-kit.json in `appDir` decides, and then npm.
  */
 export function detectPackageManager(appDir: string): PackageManager {
-  const folders = foldersUpToGitRoot(appDir);
-  for (const folder of folders) {
-    const field = readJson(join(folder, "package.json"))?.packageManager;
-    const name = typeof field === "string" ? field.split("@", 1)[0] : undefined;
-    if (
-      name === "npm" ||
-      name === "pnpm" ||
-      name === "yarn" ||
-      name === "bun"
-    ) {
-      return name;
-    }
-  }
-  for (const folder of folders) {
-    const match = LOCKFILES.find(([file]) => existsSync(join(folder, file)));
-    if (match) return match[1];
-  }
-  return "npm";
+  return findPackageManager(HOST, projectFolders(appDir));
 }
 
 /**
- * Reports whether the Yarn of the project that contains `appDir` is Yarn 1. It
- * looks in `appDir` and each parent up to the git root. In each folder, a
- * `.yarnrc.yml` file means Yarn 2 or later, a `packageManager` field names the
- * version, and a `yarn.lock` file tells by its format. Without any of these it
- * returns false, so a project counts as Yarn 1 only when a file says so.
+ * The package manager that a `packageManager` field or a lockfile names, or
+ * null when the project has neither. design-kit.json does not count.
+ */
+export function detectPackageManagerMetadata(
+  appDir: string,
+): PackageManager | null {
+  return findPackageManagerMetadata(HOST, projectFolders(appDir));
+}
+
+/**
+ * Reports whether the Yarn of the project that contains `appDir` is Yarn 1.
+ * A `packageManager` field in any folder that `projectFolders` lists decides
+ * first, then a `.yarnrc.yml` file, then the format of `yarn.lock`. Without
+ * any of these it returns false.
  */
 export function isYarnClassic(appDir: string): boolean {
-  for (const folder of foldersUpToGitRoot(appDir)) {
-    if (existsSync(join(folder, ".yarnrc.yml"))) return false;
-    const field = readJson(join(folder, "package.json"))?.packageManager;
-    if (typeof field === "string" && field.startsWith("yarn@")) {
-      return field.slice("yarn@".length).split(".", 1)[0] === "1";
-    }
-    const lockfile = join(folder, "yarn.lock");
-    if (existsSync(lockfile)) {
-      const text = readFileSync(lockfile, "utf8");
-      if (text.includes("# yarn lockfile v1")) return true;
-      if (text.includes("__metadata:")) return false;
-    }
-  }
-  return false;
+  return findYarnClassic(HOST, projectFolders(appDir));
 }
 
 /**
@@ -405,22 +389,25 @@ export function readComponentsConfig(appDir: string): ComponentsConfigResult {
   };
 }
 
-/** `startDir` and every folder above it, up to the git root. */
-export function foldersUpToGitRoot(startDir: string): string[] {
-  const start = resolve(startDir);
-  const root = findGitRoot(start);
-  const folders = [start];
-  let folder = start;
-  while (root !== null && folder !== root) {
-    folder = dirname(folder);
-    folders.push(folder);
-  }
-  return folders;
+/**
+ * The physical path of `startDir` and the folders above it that belong to the
+ * same project: up to the git root, or without git up to the closest
+ * workspace root. See `findProjectFolders` in version.ts.
+ */
+export function projectFolders(startDir: string): string[] {
+  return findProjectFolders(HOST, startDir);
 }
 
+/** Returns undefined when the file is missing or cannot be read. */
 function readJson(file: string): Record<string, unknown> | undefined {
-  if (!existsSync(file)) return undefined;
-  const value: unknown = parse(readFileSync(file, "utf8"));
+  let text: string;
+  try {
+    if (!existsSync(file)) return undefined;
+    text = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  const value: unknown = parse(text);
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
     : undefined;

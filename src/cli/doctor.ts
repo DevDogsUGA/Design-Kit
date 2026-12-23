@@ -60,6 +60,12 @@ export interface DoctorOptions extends SharedCliOptions {
    */
   allowBaseline?: boolean;
   skipStorybook: boolean;
+  /**
+   * The package manager that the commands in fixes and templates use. Default:
+   * the detected one. `init --package-manager` passes its choice, so doctor
+   * checks the files that init just wrote against the same runner.
+   */
+  packageManager?: PackageManager;
 }
 
 /** Side effects of a command. Tests replace them. */
@@ -80,10 +86,11 @@ export async function runDoctor(
   const { diagnostics } = result;
   const appDir = resolve(options.cwd);
   const run = deps.run ?? runCommand;
+  const packageManager = options.packageManager ?? detectPackageManager(appDir);
 
   const config = checkConfig(appDir, diagnostics);
   if (config) {
-    checkKitVersion(appDir, config, diagnostics);
+    checkKitVersion(appDir, config, packageManager, diagnostics);
     checkComponentsJson(appDir, config, diagnostics);
     if (!options.skipStorybook) {
       await checkStorybookDoctor(appDir, run, diagnostics);
@@ -91,9 +98,9 @@ export async function runDoctor(
     checkStorybookFiles(appDir, config, diagnostics);
     await checkEslint(appDir, config, run, diagnostics);
     checkStories(appDir, config, diagnostics);
-    checkCnInstalled(appDir, config, diagnostics);
-    await checkCnTheme(appDir, config, diagnostics);
-    checkSkillShims(appDir, diagnostics);
+    checkCnInstalled(appDir, config, packageManager, diagnostics);
+    await checkCnTheme(appDir, config, packageManager, diagnostics);
+    checkSkillShims(appDir, packageManager, diagnostics);
   }
 
   const failed = diagnostics.some(
@@ -137,9 +144,10 @@ function checkConfig(
 function checkKitVersion(
   appDir: string,
   config: DesignKitConfig,
+  packageManager: PackageManager,
   diagnostics: Diagnostic[],
 ): void {
-  const update = formatDesignKitCommand(appDir, "update");
+  const update = formatDesignKitCommand(appDir, "update", packageManager);
   const report = (message: string, file: string) =>
     diagnostics.push({
       id: "kit.update-available",
@@ -154,7 +162,11 @@ function checkKitVersion(
   const notice = kitDriftNotice(config.kitVersion, undefined, update);
   if (notice) report(notice, CONFIG_FILE_NAME);
 
-  for (const template of renderManagedTemplates(appDir, config)) {
+  for (const template of renderManagedTemplates(
+    appDir,
+    config,
+    packageManager,
+  )) {
     const recorded = config.templateHashes?.[template.path];
     const current = readText(join(appDir, template.path));
     if (
@@ -402,6 +414,7 @@ function checkStories(
 function checkCnInstalled(
   appDir: string,
   config: DesignKitConfig,
+  packageManager: PackageManager,
   diagnostics: Diagnostic[],
 ): void {
   const manifest = readManifest(appDir);
@@ -427,7 +440,7 @@ function checkCnInstalled(
       file,
       fix: localUtils
         ? `Import cn from "${localUtils.specifier}".`
-        : formatDesignKitCommand(appDir, "init"),
+        : formatDesignKitCommand(appDir, "init", packageManager),
     });
   }
 }
@@ -506,12 +519,17 @@ const classPair = (utility: string, name: string, rival: string) =>
 async function checkCnTheme(
   appDir: string,
   config: DesignKitConfig,
+  packageManager: PackageManager,
   diagnostics: Diagnostic[],
 ): Promise<void> {
   const report = (
     message: string,
     file: string,
-    fix = formatDesignKitCommand(appDir, "init --custom-tokens on"),
+    fix = formatDesignKitCommand(
+      appDir,
+      "init --custom-tokens on",
+      packageManager,
+    ),
   ) =>
     diagnostics.push({
       id: "cn.custom-theme",
@@ -579,7 +597,7 @@ async function checkCnTheme(
   if (broken.length > 0) return;
 
   // Evaluate every distinct alias target across Vite and Vitest configs.
-  const buildTables = `${detectPackageManager(appDir)} run cn:build`;
+  const buildTables = `${packageManager} run cn:build`;
   const pairs: ClassPairs[] = [
     { utilities: ["text"], names: text, rival: "white" },
     {
@@ -800,7 +818,11 @@ function resolveSourceFile(path: string | null): string | null {
   return found ? resolve(found) : null;
 }
 
-function checkSkillShims(appDir: string, diagnostics: Diagnostic[]): void {
+function checkSkillShims(
+  appDir: string,
+  packageManager: PackageManager,
+  diagnostics: Diagnostic[],
+): void {
   for (const { path: file, template } of SKILL_SHIMS) {
     const text = readText(join(appDir, file));
     if (
@@ -815,7 +837,7 @@ function checkSkillShims(appDir: string, diagnostics: Diagnostic[]): void {
       message:
         "The frontmatter of the skill differs from the installed Design-Kit.",
       file,
-      fix: formatDesignKitCommand(appDir, "update"),
+      fix: formatDesignKitCommand(appDir, "update", packageManager),
     });
   }
 }
@@ -1885,7 +1907,9 @@ export function localCommand(
   const runner = {
     npm: ["npx", "--no", "--"],
     pnpm: ["pnpm", "--config.verify-deps-before-run=false", "exec"],
-    yarn: ["yarn", "exec"],
+    yarn: isYarnClassic(appDir)
+      ? ["yarn", "--silent", "exec", "--"]
+      : ["yarn", "exec"],
     bun: ["bun", "x", "--no-install"],
   }[detectPackageManager(appDir)];
   return { command: runner[0]!, args: [...runner.slice(1), tool, ...args] };

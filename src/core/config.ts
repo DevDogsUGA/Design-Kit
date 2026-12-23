@@ -15,7 +15,7 @@ import {
 import type { ColorScheme } from "../theme/types";
 // paths.ts also imports this module. Both use the imports only inside
 // functions, so the cycle is safe.
-import { formatDesignKitCommand } from "./paths";
+import { formatDesignKitCommand, type PackageManager } from "./paths";
 
 export const CONFIG_FILE_NAME = "design-kit.json";
 
@@ -41,6 +41,11 @@ export interface DesignKitConfig {
   upstreamComponents?: Record<string, { hash: string; shadcnVersion: string }>;
   /** True turns off Storybook telemetry in the generated .storybook/main.ts. */
   disableTelemetry?: boolean;
+  /**
+   * The choice of `init --package-manager` in a project without a lockfile or
+   * a `packageManager` field in package.json. Both of those win over it.
+   */
+  packageManager?: PackageManager;
 }
 
 /** Paths are relative to design-kit.json and use forward slashes. */
@@ -134,10 +139,12 @@ export function writeDesignKitConfig(
   const file = join(appDir, CONFIG_FILE_NAME);
   const result = validateDesignKitConfig(config);
   if (!result.ok) throw new DesignKitConfigError(file, result.errors);
-  if ("disableTelemetry" in config && config.disableTelemetry === undefined) {
-    // Leaves the key out of a new file and removes it from an existing one.
-    const { disableTelemetry: _, ...rest } = config;
-    config = rest;
+  // Leaves an undefined key out of a new file and removes it from an existing one.
+  for (const key of ["disableTelemetry", "packageManager"] as const) {
+    if (key in config && config[key] === undefined) {
+      const { [key]: _, ...rest } = config;
+      config = rest;
+    }
   }
 
   if (!existsSync(file)) {
@@ -302,6 +309,7 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
       "templateHashes",
       "upstreamComponents",
       "disableTelemetry",
+      "packageManager",
     ],
   });
 
@@ -340,6 +348,12 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
     typeof value.disableTelemetry !== "boolean"
   ) {
     errors.push("disableTelemetry must be true or false.");
+  }
+  if (
+    value.packageManager !== undefined &&
+    !["npm", "pnpm", "yarn", "bun"].includes(value.packageManager as string)
+  ) {
+    errors.push('packageManager must be "npm", "pnpm", "yarn", or "bun".');
   }
 
   return errors.length > 0

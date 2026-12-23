@@ -1925,8 +1925,10 @@ describe("checks", () => {
     ["npm@11.0.0", "npx --no --"],
     ["pnpm@12.21.0", "pnpm --config.verify-deps-before-run=false exec"],
     ["yarn@4.18.0", "yarn exec"],
-    // Yarn 1 has exec too, and `yarn storybook` would run the script.
-    ["yarn@1.22.22", "yarn exec"],
+    // `yarn storybook` would run the script. `--silent` keeps Yarn 1's banner
+    // out of the output, and `--` keeps it from reading the flags.
+    ["yarn@1.22.22", "yarn --silent exec --"],
+    ["yarn@^1.22.22", "yarn --silent exec --"],
     ["bun@1.3.0", "bunx --no-install"],
   ])(
     "runs ESLint and the story tests with %s",

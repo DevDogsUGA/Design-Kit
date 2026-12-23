@@ -61,7 +61,7 @@ export const RUNNER_CASES: readonly RunnerCase[] = [
   },
   {
     label: "a Yarn 1 lockfile",
-    prefix: "yarn",
+    prefix: "yarn --silent exec --",
     files: {
       "package.json": json({ name: "app" }),
       "yarn.lock": YARN_V1_LOCKFILE,
@@ -70,7 +70,7 @@ export const RUNNER_CASES: readonly RunnerCase[] = [
   },
   {
     label: "yarn@1.22.22",
-    prefix: "yarn",
+    prefix: "yarn --silent exec --",
     files: {
       "package.json": json({ name: "app", packageManager: "yarn@1.22.22" }),
     },

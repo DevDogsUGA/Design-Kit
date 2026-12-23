@@ -23,6 +23,8 @@ import {
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
 import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
+import { runSkill } from "../../src/cli/skill";
+import { runUpdate } from "../../src/cli/update";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
 import {
   type ColorScheme,
@@ -2103,6 +2105,80 @@ describe("skill shims and the package manager", () => {
       expectShims(prefix);
     },
   );
+
+  const doctor = () =>
+    runDoctor(
+      {
+        cwd: app,
+        yes: false,
+        json: false,
+        dryRun: false,
+        strict: false,
+        skipStorybook: true,
+      },
+      { run: createRun() },
+    );
+  const drift = (result: CommandResult) =>
+    result.diagnostics.filter(({ id }) =>
+      ["kit.update-available", "skill.outdated"].includes(id),
+    );
+
+  it("keeps --package-manager yarn in a project without a lockfile", async () => {
+    writeProject({ packageJson: { packageManager: undefined } });
+    const result = await init({
+      packageManager: "yarn",
+      install: false,
+      json: true,
+    });
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(drift(result)).toEqual([]);
+    expect(readDesignKitConfig(app).packageManager).toBe("yarn");
+    expectShims("yarn exec");
+
+    // Later commands read the choice from design-kit.json.
+    expect(drift(await doctor())).toEqual([]);
+    const skill = runSkill({ cwd: app, stdout: () => {} });
+    expect(skill.ok && skill.content).toContain("`yarn exec design-kit ");
+    expect(skill.ok && skill.content).not.toContain("`npx --no -- design-kit ");
+    const update = () =>
+      runUpdate(
+        {
+          cwd: app,
+          yes: true,
+          json: true,
+          dryRun: false,
+          onPrepare: false,
+          checkComponents: false,
+          applyComponents: false,
+        },
+        { run: createRun(), stderr: () => {} },
+      );
+    expect((await update()).updated).toEqual([]);
+    expectShims("yarn exec");
+
+    // A run without the flag keeps the choice.
+    await init({ install: false });
+    expect(readDesignKitConfig(app).packageManager).toBe("yarn");
+    expectShims("yarn exec");
+
+    // A lockfile wins. The next init removes the key, and update moves the
+    // shims to the runner of the lockfile.
+    write("package-lock.json", "{}\n");
+    await init({ install: false });
+    expect(readDesignKitConfig(app).packageManager).toBeUndefined();
+    expect(read("design-kit.json")).not.toContain("packageManager");
+    await update();
+    expectShims("npx --no --");
+  });
+
+  it("records nothing when package.json names a package manager", async () => {
+    writeProject();
+    const result = await init({ packageManager: "yarn", install: false });
+    // The doctor run in init checks the shims with the runner that init used.
+    expect(drift(result)).toEqual([]);
+    expectShims("yarn exec");
+    expect(readDesignKitConfig(app).packageManager).toBeUndefined();
+  });
 });
 
 describe("agent instructions", () => {

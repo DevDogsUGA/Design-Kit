@@ -45,9 +45,16 @@ const valid: [name: string, config: unknown][] = [
       templateHashes: { ".storybook/main.ts": HASH },
       upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
       disableTelemetry: true,
+      packageManager: "yarn",
     },
   ],
   ["telemetry turned on", { ...createConfig(), disableTelemetry: false }],
+  ...(["npm", "pnpm", "yarn", "bun"] as const).map(
+    (packageManager): [string, unknown] => [
+      `packageManager ${packageManager}`,
+      { ...createConfig(), packageManager },
+    ],
+  ),
   ["a prerelease kitVersion", { ...createConfig(), kitVersion: "0.1.0-dev.2" }],
   ["a light color scheme", { ...createConfig(), colorSchemes: ["light"] }],
   ["a dark color scheme", { ...createConfig(), colorSchemes: ["dark"] }],
@@ -162,6 +169,21 @@ const invalid: [name: string, config: unknown, error: string][] = [
     "a disableTelemetry null",
     { ...createConfig(), disableTelemetry: null },
     "disableTelemetry must be true or false",
+  ],
+  [
+    "an unknown packageManager",
+    { ...createConfig(), packageManager: "pip" },
+    "packageManager must be",
+  ],
+  [
+    "a packageManager with a version",
+    { ...createConfig(), packageManager: "yarn@4.18.0" },
+    "packageManager must be",
+  ],
+  [
+    "a packageManager null",
+    { ...createConfig(), packageManager: null },
+    "packageManager must be",
   ],
 ];
 
@@ -279,6 +301,18 @@ describe("design-kit.json on disk", () => {
 
     writeDesignKitConfig(dir, { ...config, disableTelemetry: undefined });
     expect(readFileSync(file, "utf8")).not.toContain("disableTelemetry");
+  });
+
+  it("writes packageManager only when it has a value", () => {
+    writeDesignKitConfig(dir, { ...createConfig(), packageManager: undefined });
+    expect(readFileSync(file, "utf8")).not.toContain("packageManager");
+
+    writeDesignKitConfig(dir, { ...createConfig(), packageManager: "yarn" });
+    expect(readDesignKitConfig(dir).packageManager).toBe("yarn");
+
+    writeDesignKitConfig(dir, { ...createConfig(), packageManager: undefined });
+    expect(readFileSync(file, "utf8")).not.toContain("packageManager");
+    expect(readDesignKitConfig(dir)).toEqual(createConfig());
   });
 
   it("writes the format of Prettier for a new file and a changed value", async () => {
