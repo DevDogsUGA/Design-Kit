@@ -20,7 +20,10 @@ import type {
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
   detectPackageManager,
+  formatDesignKitCommand,
+  isYarnClassic,
   type PackageManager,
+  projectFolders,
   type ResolvedProjectPaths,
 } from "../core/paths";
 import {
@@ -60,7 +63,6 @@ import {
   displayPath,
   errorDiagnostic,
   failed,
-  foldersUpToGitRoot,
   isExcluded,
   loadProject,
   PLAIN_NAME,
@@ -287,7 +289,7 @@ function selectComponents(
           `${displayPath(paths, file)} does not exist.`,
         ),
         // `add` accepts other names only for a file that exists.
-        fix: `${PLAIN_NAME.test(name) ? "Run" : "Create the file, then run"} "npx --no design-kit add ${name}".`,
+        fix: `${PLAIN_NAME.test(name) ? "Run" : "Create the file, then run"} "${formatDesignKitCommand(paths.appDir, `add ${name}`)}".`,
       });
       continue;
     }
@@ -328,7 +330,7 @@ function selectComponents(
       ),
       file: displayPath(paths, from),
       fix: dependency
-        ? `Ask for a review of ${dependency}, then run "npx --no design-kit promote ${name} --with-deps".`
+        ? `Ask for a review of ${dependency}, then run "${formatDesignKitCommand(paths.appDir, `promote ${name} --with-deps`)}".`
         : `Move ${shown} out of the draft folder. It is not a component, so this command cannot promote it.`,
     });
   }
@@ -351,7 +353,7 @@ function checkStory(
           `${name} has no story file.`,
         ),
         file,
-        fix: `Run "npx --no design-kit add ${name}".`,
+        fix: `Run "${formatDesignKitCommand(paths.appDir, `add ${name}`)}".`,
       },
     ];
   }
@@ -479,18 +481,18 @@ function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
         "promote.tests-unavailable",
         "@storybook/addon-vitest is not registered in .storybook/main.*, so the story tests cannot run. Nothing was promoted.",
       ),
-      fix: 'Run "npx --no design-kit init".',
+      fix: `Run "${formatDesignKitCommand(paths.appDir, "init")}".`,
     };
   }
   // The addon also looks for a Vitest config in the folders above the app.
-  const vitest = findVitestConfig(foldersUpToGitRoot(paths.appDir));
+  const vitest = findVitestConfig(projectFolders(paths.appDir));
   if (vitest === null || !registersStoryProject(vitest)) {
     return {
       ...errorDiagnostic(
         "promote.tests-unavailable",
         "No Vitest config has a storybook project, so the story tests cannot run. Nothing was promoted.",
       ),
-      fix: 'Run "npx --no design-kit init", or add createStorybookTestProject({ rootDir: import.meta.dirname }) from "@devdogsuga/design-kit/vitest" to test.projects in vitest.config.ts.',
+      fix: `Run "${formatDesignKitCommand(paths.appDir, "init")}", or add createStorybookTestProject({ rootDir: import.meta.dirname }) from "@devdogsuga/design-kit/vitest" to test.projects in vitest.config.ts.`,
     };
   }
   return null;
@@ -1005,7 +1007,11 @@ async function runChecks(
 ): Promise<void> {
   const run = deps.runCommand ?? runCommand;
   const log = deps.log ?? ((message: string) => console.error(message));
-  const [command, ...prefix] = localRunner(detectPackageManager(paths.appDir));
+  const manager = detectPackageManager(paths.appDir);
+  const [command, ...prefix] = localRunner(
+    manager,
+    manager === "yarn" && isYarnClassic(paths.appDir),
+  );
   const files = promoted.map((file) => displayPath(paths, file));
   for (const [label, canRetry, args] of [
     [
@@ -1047,16 +1053,21 @@ async function runChecks(
 }
 
 /** Command that runs a package that the project has installed. */
-function localRunner(manager: PackageManager): string[] {
+function localRunner(manager: PackageManager, yarnClassic: boolean): string[] {
   switch (manager) {
     case "pnpm":
       return ["pnpm", "--config.verify-deps-before-run=false", "exec"];
     case "yarn":
-      return ["yarn", "exec"];
+      // `yarn storybook` would run the "storybook" script that init adds, not
+      // the binary. In Yarn 1, `--` stops `yarn exec` from reading the flags of
+      // the binary, and `--silent` keeps the Yarn banner out of the output.
+      return yarnClassic
+        ? ["yarn", "--silent", "exec", "--"]
+        : ["yarn", "exec"];
     case "bun":
       return ["bunx", "--no-install"];
     case "npm":
-      return ["npx", "--no"];
+      return ["npx", "--no", "--"];
   }
 }
 

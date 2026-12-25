@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
@@ -9,8 +9,18 @@ import {
   type DesignKitPaths,
   type Framework,
 } from "./config";
+import {
+  type DetectionHost,
+  findPackageManager,
+  findPackageManagerMetadata,
+  findProjectFolders,
+  findYarnClassic,
+  localExecPrefix,
+} from "./version";
 
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
+
+export { localExecPrefix };
 
 /** Absolute locations of everything a command reads or writes. */
 export interface ResolvedProjectPaths extends DesignKitPaths {
@@ -42,39 +52,67 @@ export function resolveProjectPaths(
   };
 }
 
-const LOCKFILES: readonly (readonly [string, PackageManager])[] = [
-  ["pnpm-lock.yaml", "pnpm"],
-  ["yarn.lock", "yarn"],
-  ["bun.lock", "bun"],
-  ["bun.lockb", "bun"],
-  ["package-lock.json", "npm"],
-  ["npm-shrinkwrap.json", "npm"],
-];
+/** Package manager detection reads files through these functions. */
+const HOST: DetectionHost = {
+  fs: { existsSync, readFileSync, realpathSync },
+  path: { dirname, join, resolve },
+};
 
 /**
  * Finds the package manager of the project that contains `appDir`. It looks in
- * `appDir` and each parent up to the git root. A `packageManager` field in any
- * of those folders wins over every lockfile. Returns "npm" when neither exists.
+ * the folders that `projectFolders` lists. A `packageManager` field in any of
+ * them wins over every lockfile. Without both, the `packageManager` key of
+ * design-kit.json in `appDir` decides, and then npm.
  */
 export function detectPackageManager(appDir: string): PackageManager {
-  const folders = foldersUpToGitRoot(appDir);
-  for (const folder of folders) {
-    const field = readJson(join(folder, "package.json"))?.packageManager;
-    const name = typeof field === "string" ? field.split("@", 1)[0] : undefined;
-    if (
-      name === "npm" ||
-      name === "pnpm" ||
-      name === "yarn" ||
-      name === "bun"
-    ) {
-      return name;
-    }
-  }
-  for (const folder of folders) {
-    const match = LOCKFILES.find(([file]) => existsSync(join(folder, file)));
-    if (match) return match[1];
-  }
-  return "npm";
+  return findPackageManager(HOST, projectFolders(appDir));
+}
+
+/**
+ * The package manager that a `packageManager` field or a lockfile names, or
+ * null when the project has neither. design-kit.json does not count.
+ */
+export function detectPackageManagerMetadata(
+  appDir: string,
+): PackageManager | null {
+  return findPackageManagerMetadata(HOST, projectFolders(appDir));
+}
+
+/**
+ * Reports whether the Yarn of the project that contains `appDir` is Yarn 1.
+ * A `packageManager` field in any folder that `projectFolders` lists decides
+ * first, then a `.yarnrc.yml` file, then the format of `yarn.lock`. Without
+ * any of these it returns false.
+ */
+export function isYarnClassic(appDir: string): boolean {
+  return findYarnClassic(HOST, projectFolders(appDir));
+}
+
+/**
+ * The command line that runs `tool` from the project's own dependencies, such
+ * as `pnpm exec eslint`. `packageManager` defaults to the detected one. Array
+ * arguments are joined with spaces and not quoted.
+ */
+export function formatLocalCommand(
+  appDir: string,
+  tool: string,
+  args: string | readonly string[] = [],
+  packageManager: PackageManager = detectPackageManager(appDir),
+): string {
+  const prefix = localExecPrefix(packageManager, {
+    yarnClassic: packageManager === "yarn" && isYarnClassic(appDir),
+  });
+  const rest = typeof args === "string" ? args : args.join(" ");
+  return [prefix, tool, rest].filter(Boolean).join(" ");
+}
+
+/** The command line that runs the installed `design-kit` with `args`. */
+export function formatDesignKitCommand(
+  appDir: string,
+  args: string,
+  packageManager?: PackageManager,
+): string {
+  return formatLocalCommand(appDir, "design-kit", args, packageManager);
 }
 
 /**
@@ -254,7 +292,7 @@ export function readComponentsConfig(appDir: string): ComponentsConfigResult {
       ok: false,
       file,
       reason: "missing",
-      message: `${file} does not exist. Run "npx --no design-kit init" or "npx shadcn init".`,
+      message: `${file} does not exist. Run "${formatDesignKitCommand(root, "init")}" or "npx shadcn init".`,
     };
   }
 
@@ -351,21 +389,25 @@ export function readComponentsConfig(appDir: string): ComponentsConfigResult {
   };
 }
 
-function foldersUpToGitRoot(startDir: string): string[] {
-  const start = resolve(startDir);
-  const root = findGitRoot(start);
-  const folders = [start];
-  let folder = start;
-  while (root !== null && folder !== root) {
-    folder = dirname(folder);
-    folders.push(folder);
-  }
-  return folders;
+/**
+ * The physical path of `startDir` and the folders above it that belong to the
+ * same project: up to the git root, or without git up to the closest
+ * workspace root. See `findProjectFolders` in version.ts.
+ */
+export function projectFolders(startDir: string): string[] {
+  return findProjectFolders(HOST, startDir);
 }
 
+/** Returns undefined when the file is missing or cannot be read. */
 function readJson(file: string): Record<string, unknown> | undefined {
-  if (!existsSync(file)) return undefined;
-  const value: unknown = parse(readFileSync(file, "utf8"));
+  let text: string;
+  try {
+    if (!existsSync(file)) return undefined;
+    text = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  const value: unknown = parse(text);
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
     : undefined;

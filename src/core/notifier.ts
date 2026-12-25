@@ -4,7 +4,11 @@ import { dirname, isAbsolute, join } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import semver from "semver";
 import { CONFIG_FILE_NAME } from "./config";
-import { detectPackageManager, type PackageManager } from "./paths";
+import {
+  detectPackageManager,
+  formatDesignKitCommand,
+  type PackageManager,
+} from "./paths";
 import { KIT_VERSION, kitDriftNotice } from "./version";
 
 /**
@@ -59,9 +63,10 @@ export interface LocalDrift {
 }
 
 /**
- * Compares `kitVersion` in design-kit.json with the installed package. It reads
- * one file and uses no network. With DESIGN_KIT_NO_UPDATE_CHECK=1 it reads
- * nothing and reports no drift.
+ * Compares `kitVersion` in design-kit.json with the installed package. It uses
+ * no network. It reads the package manager files only when the version is
+ * behind, for the command in the notice. With DESIGN_KIT_NO_UPDATE_CHECK=1 it
+ * reads nothing and reports no drift.
  */
 export function checkLocalDrift(
   appDir: string,
@@ -70,10 +75,21 @@ export function checkLocalDrift(
   const { env = process.env, installedVersion = KIT_VERSION } = options;
   const recordedVersion =
     env.DESIGN_KIT_NO_UPDATE_CHECK === "1" ? null : readKitVersion(appDir);
-  const notice =
+  let notice =
     recordedVersion === null
       ? null
       : kitDriftNotice(recordedVersion, installedVersion);
+  if (recordedVersion !== null && notice !== null) {
+    try {
+      notice = kitDriftNotice(
+        recordedVersion,
+        installedVersion,
+        formatDesignKitCommand(appDir, "update"),
+      );
+    } catch {
+      // Keep the notice with the npm command.
+    }
+  }
   return {
     drifted: notice !== null,
     recordedVersion,

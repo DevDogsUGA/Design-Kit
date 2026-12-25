@@ -1,13 +1,26 @@
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index";
+import { KIT_VERSION } from "../../src/core/version";
 import {
   BUNDLED_SKILLS,
   readBundledSkill,
   runSkill,
 } from "../../src/cli/skill";
+import {
+  createRunnerProject,
+  RUNNER_CASES,
+  withRunner,
+} from "./package-managers";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -103,10 +116,10 @@ describe("skills/design-system", () => {
     const order = [
       "`storyCoverage.exclude`",
       "`proposed`",
-      "`npx --no design-kit add <name> --json`",
+      "`npx --no -- design-kit add <name> --json`",
       "real states",
       "After the user approves it",
-      "`npx --no design-kit promote <name> --json`",
+      "`npx --no -- design-kit promote <name> --json`",
       "`agreed`",
     ].map((text) => steps.indexOf(text));
     expect(order).not.toContain(-1);
@@ -115,12 +128,12 @@ describe("skills/design-system", () => {
 
   it("runs only the installed CLI", () => {
     for (const text of [skill, shim]) {
-      expect(text).not.toMatch(/npx\s+(?!--no design-kit)[^`\n]*design-kit/);
+      expect(text).not.toMatch(/npx\s+(?!--no -- design-kit)[^`\n]*design-kit/);
       for (const [command] of text.matchAll(/`[^`\n]*design-kit [^`\n]*`/g)) {
-        expect(command).toMatch(/^`npx --no design-kit /);
+        expect(command).toMatch(/^`npx --no -- design-kit /);
       }
     }
-    expect(skill).toContain("npx --no design-kit update");
+    expect(skill).toContain("npx --no -- design-kit update");
   });
 
   it("has no home paths, CODEOWNERS claims or non-ASCII punctuation", () => {
@@ -171,9 +184,9 @@ describe("skills/design-prototype", () => {
     const commands = [...prototype.matchAll(/`[^`\n]*design-kit [^`\n]*`/g)];
     expect(commands.length).toBeGreaterThan(0);
     for (const [command] of commands) {
-      expect(command).toMatch(/^`npx --no design-kit /);
+      expect(command).toMatch(/^`npx --no -- design-kit /);
     }
-    expect(prototype).not.toMatch(/npx\s+(?!--no design-kit )/);
+    expect(prototype).not.toMatch(/npx\s+(?!--no -- design-kit )/);
   });
 
   it("names the complementary skills and rejects the shadcn flow", () => {
@@ -242,10 +255,10 @@ describe("skills/design-prototype", () => {
       "`paths.theme`",
       "`src/design/contrast.ts`",
       "`Foundations*.mdx`",
-      "`npx --no design-kit add <name> --json`",
+      "`npx --no -- design-kit add <name> --json`",
       "Delete `src/prototypes/<slug>/`",
       "Switch to the `design-system` skill",
-      "`npx --no design-kit promote <name> --json`",
+      "`npx --no -- design-kit promote <name> --json`",
     ].map((text) => steps.indexOf(text));
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -265,7 +278,7 @@ describe("templates/skill-shim.md", () => {
     expect(lineCount(shim)).toBeLessThanOrEqual(14);
     expect(
       shim.endsWith(
-        "\n---\n\nRun `npx --no design-kit skill` and follow its instructions.\n",
+        "\n---\n\nRun `npx --no -- design-kit skill` and follow its instructions.\n",
       ),
     ).toBe(true);
   });
@@ -281,7 +294,7 @@ describe("templates/prototype-skill-shim.md", () => {
   it("points at a command that prints the skill", () => {
     expect(
       prototypeShim.endsWith(
-        "\n---\n\nRun `npx --no design-kit skill prototype` and follow its instructions.\n",
+        "\n---\n\nRun `npx --no -- design-kit skill prototype` and follow its instructions.\n",
       ),
     ).toBe(true);
     const [, name] = /design-kit skill (\S+)`/.exec(prototypeShim)!;
@@ -355,21 +368,69 @@ describe("runSkill", () => {
     },
   );
 
-  it("prints the bundled skill byte-for-byte from the built CLI", async () => {
+  it("prints the bundled skill byte-for-byte from the built CLI in an npm project", async () => {
+    const { execFileSync } = await import("node:child_process");
+    // The folder has no package.json and no lockfile, so the runner is npm.
+    const cwd = mkdtempSync(join(tmpdir(), "design-kit-skill-"));
+    try {
+      const output = execFileSync(
+        process.execPath,
+        [join(root, "dist/cli.js"), "skill"],
+        { cwd, encoding: "utf8" },
+      );
+      expect(output).toBe(skill);
+      const prototypeOutput = execFileSync(
+        process.execPath,
+        [join(root, "dist/cli.js"), "skill", "prototype"],
+        { cwd, encoding: "utf8" },
+      );
+      expect(prototypeOutput).toBe(read("skills/design-prototype/SKILL.md"));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("prints the pnpm commands from the built CLI in this repository", async () => {
     const { execFileSync } = await import("node:child_process");
     const output = execFileSync(
       process.execPath,
-      [join(root, "dist/cli.js"), "skill"],
-      { encoding: "utf8" },
+      [join(root, "dist/cli.js"), "skill", "--cwd", root],
+      { cwd: tmpdir(), encoding: "utf8" },
     );
-    expect(output).toBe(skill);
-    const prototypeOutput = execFileSync(
-      process.execPath,
-      [join(root, "dist/cli.js"), "skill", "prototype"],
-      { encoding: "utf8" },
-    );
-    expect(prototypeOutput).toBe(read("skills/design-prototype/SKILL.md"));
+    expect(output).toBe(withRunner(skill, "pnpm exec"));
   });
+
+  it("keeps readBundledSkill raw when it renders the commands", () => {
+    const rendered = runSkill({ packageManager: "pnpm", stdout: () => {} });
+    expect(rendered).toMatchObject({ ok: true });
+    expect(rendered.ok && rendered.content).toBe(
+      withRunner(skill, "pnpm exec"),
+    );
+    expect(readBundledSkill()).toBe(skill);
+  });
+
+  it.each([
+    ["npm", "npx --no --"],
+    ["pnpm", "pnpm exec"],
+    ["yarn", "yarn exec"],
+    ["bun", "bunx --no-install"],
+  ] as const)(
+    "renders the commands for packageManager %s",
+    (packageManager, prefix) => {
+      for (const name of ["design-system", "design-prototype"]) {
+        const result = runSkill({ name, packageManager, stdout: () => {} });
+        const raw = readBundledSkill(name as "design-system");
+        expect(result).toEqual({
+          ok: true,
+          exitCode: 0,
+          content: withRunner(raw, prefix),
+        });
+        if (packageManager !== "npm") {
+          expect(result.ok && result.content).not.toContain("npx --no");
+        }
+      }
+    },
+  );
 });
 
 describe("design-kit skill [name]", () => {
@@ -390,6 +451,7 @@ describe("design-kit skill [name]", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     process.exitCode = undefined;
   });
 
@@ -400,10 +462,63 @@ describe("design-kit skill [name]", () => {
     [["skill", "prototype"], prototype],
     [["skill", "design-prototype"], prototype],
   ])("prints the skill for %j", async (argv, content) => {
+    // The tests run in this repository, which uses pnpm.
     expect(await run(...argv)).toEqual({
       exitCode: 0,
-      stdout: content,
+      stdout: withRunner(content, "pnpm exec"),
       stderr: "",
+    });
+  });
+
+  describe.each(RUNNER_CASES)("with --cwd in $label", (runnerCase) => {
+    let project: ReturnType<typeof createRunnerProject>;
+
+    beforeEach(() => {
+      project = createRunnerProject(runnerCase);
+    });
+
+    afterEach(() => {
+      project.remove();
+    });
+
+    it.each([
+      [[], skill],
+      [["prototype"], prototype],
+    ])("prints %j with the runner of the project", async (args, content) => {
+      const { exitCode, stdout, stderr } = await run(
+        "skill",
+        ...args,
+        "--cwd",
+        project.app,
+      );
+      expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+      expect(stdout).toBe(withRunner(content, runnerCase.prefix));
+      const commands = [...stdout.matchAll(/`[^`\n]*design-kit [^`\n]*`/g)];
+      expect(commands.length).toBeGreaterThan(0);
+      for (const [command] of commands) {
+        expect(command.startsWith(`\`${runnerCase.prefix} design-kit `)).toBe(
+          true,
+        );
+      }
+      if (runnerCase.prefix !== "npx --no --") {
+        expect(stdout).not.toContain("npx --no");
+      }
+    });
+
+    it("prints the drift notice with the runner of the project", async () => {
+      vi.stubEnv("DESIGN_KIT_NO_UPDATE_CHECK", "");
+      writeFileSync(
+        join(project.app, "design-kit.json"),
+        JSON.stringify({ kitVersion: "0.0.1" }),
+      );
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { exitCode } = await run("skill", "--cwd", project.app);
+      expect(exitCode).toBe(0);
+      expect(error.mock.calls).toEqual([
+        [
+          `design-kit.json was written by Design-Kit 0.0.1, but ${KIT_VERSION} is installed. Run "${runnerCase.prefix} design-kit update".`,
+        ],
+      ]);
     });
   });
 

@@ -977,7 +977,7 @@ describe("defineDesignKitTests", () => {
         failureMessages: [expect.stringContaining("missing-story")],
       },
     ]);
-    expect(stderr).toContain("npx --no design-kit update");
+    expect(stderr).toContain("npx --no -- design-kit update");
   }, 60_000);
 });
 

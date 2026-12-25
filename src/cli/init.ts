@@ -50,7 +50,10 @@ import {
   type ComponentsConfig,
   detectFramework,
   detectPackageManager,
+  detectPackageManagerMetadata,
   findGitRoot,
+  formatDesignKitCommand,
+  formatLocalCommand,
   type PackageManager,
   readComponentsConfig,
   resolveTsconfigAlias,
@@ -314,16 +317,27 @@ async function initialize(
     ? COLOR_SCHEMES.filter((scheme) => chosenSchemes.includes(scheme))
     : (existingConfig?.colorSchemes ??
       detectColorSchemes(appDir, readThemePath()));
+  const { packageManager: _, ...baseConfig } = existingConfig
+    ? { ...existingConfig, colorSchemes }
+    : createConfig(
+        appDir,
+        framework,
+        components.ok ? components.config : undefined,
+        colorSchemes,
+      );
+  // Without a lockfile or a packageManager field, design-kit.json keeps the
+  // choice, so that doctor, update, and skill name the same runner as the
+  // files that init writes. Once the project has one, the key goes away.
+  const recordedPackageManager =
+    detectPackageManagerMetadata(appDir) === null
+      ? (options.packageManager ?? existingConfig?.packageManager)
+      : undefined;
   const config: DesignKitConfig = {
-    ...(existingConfig
-      ? { ...existingConfig, colorSchemes }
-      : createConfig(
-          appDir,
-          framework,
-          components.ok ? components.config : undefined,
-          colorSchemes,
-        )),
+    ...baseConfig,
     ...(options.disableTelemetry ? { disableTelemetry: true } : {}),
+    ...(recordedPackageManager
+      ? { packageManager: recordedPackageManager }
+      : {}),
   };
   files.writeConfig(config);
 
@@ -363,7 +377,7 @@ async function initialize(
     cnPlugin !== null &&
     (await configureCn(files, config, cnPlugin, packageManager, result));
 
-  const templates = renderManagedTemplates(appDir, config);
+  const templates = renderManagedTemplates(appDir, config, packageManager);
   const writeTemplates = (filter: (template: RenderedTemplate) => boolean) =>
     templates.filter(filter).forEach((template) => {
       writeTemplate(files, config, template, result);
@@ -405,7 +419,7 @@ async function initialize(
   if (starters.length > 0 && !options.install) {
     // `add` downloads shadcn and installs packages.
     result.nextSteps.push(
-      `Install starter components: npx --no design-kit add ${starters.map(quoteArgument).join(" ")}`,
+      `Install starter components: ${formatDesignKitCommand(appDir, `add ${starters.map(quoteArgument).join(" ")}`, packageManager)}`,
     );
   } else if (starters.length > 0 && options.runAdd && !dryRun) {
     added = await options.runAdd({
@@ -427,6 +441,7 @@ async function initialize(
     const changedByStorybook = await installStorybookSkills(
       files,
       options.install && !dryRun ? run : null,
+      packageManager,
       result,
     );
     writeTemplates(({ path }) => SKILL_SHIM_FILES.includes(path));
@@ -469,7 +484,12 @@ async function initialize(
   // 15. Run doctor. Its findings do not change the exit code.
   if (!dryRun) {
     const { diagnostics } = await runDoctor(
-      { ...options, strict: false, skipStorybook: !options.install },
+      {
+        ...options,
+        packageManager,
+        strict: false,
+        skipStorybook: !options.install,
+      },
       { run },
     );
     result.diagnostics.push(...diagnostics);
@@ -779,7 +799,7 @@ async function installPackages(context: {
   }
   if (devDependencies.includes("playwright")) {
     result.nextSteps.push(
-      'Run "npx --no playwright install chromium" once. Story tests need that browser.',
+      `Run "${formatLocalCommand(appDir, "playwright", "install chromium", packageManager)}" once. Story tests need that browser.`,
     );
   }
   return { ok: true };
@@ -2560,6 +2580,7 @@ const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 async function installStorybookSkills(
   files: ProjectFiles,
   run: RunCommandFn | null,
+  packageManager: PackageManager,
   result: CommandResult,
 ): Promise<string[]> {
   const { appDir } = files;
@@ -2591,7 +2612,12 @@ async function installStorybookSkills(
       result,
       undefined,
       "Storybook could not install its agent skills.",
-      "npx --no storybook automigrate skills --yes",
+      formatLocalCommand(
+        appDir,
+        "storybook",
+        "automigrate skills --yes",
+        packageManager,
+      ),
     );
   }
   return changed;

@@ -8,7 +8,7 @@ import betterTailwind from "eslint-plugin-better-tailwindcss";
 import { createConfig } from "eslint-plugin-boundaries/config";
 import storybook from "eslint-plugin-storybook";
 import { type DesignKitPaths, readDesignKitConfig } from "../core/config";
-import { readComponentsConfig } from "../core/paths";
+import { formatDesignKitCommand, readComponentsConfig } from "../core/paths";
 
 export type { DesignKitPaths };
 
@@ -447,8 +447,7 @@ function boundariesConfig(
                 element: { types: ["ui", "components", "routes", "app"] },
               },
               disallow: { to: { element: { types: "ui-draft" } } },
-              message:
-                '{{ to.file.path }} is unreviewed. Ask for a review, then run "npx --no design-kit promote {{ to.file.captured.name }}".',
+              message: `{{ to.file.path }} is unreviewed. Ask for a review, then run "${formatDesignKitCommand(rootDir, "promote {{ to.file.captured.name }}")}".`,
             },
             {
               from: { element: { types: ["ui-draft", "ui"] } },

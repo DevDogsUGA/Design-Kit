@@ -682,7 +682,7 @@ describe("createStorybookMain", () => {
     writeFileSync(join(dir, "design-kit.json"), '{ "kitVersion": "0.0.1" }');
     createStorybookMain();
     expect(stderr).toHaveBeenCalledWith(
-      expect.stringContaining("npx --no design-kit update"),
+      expect.stringContaining("npx --no -- design-kit update"),
     );
   });
 });

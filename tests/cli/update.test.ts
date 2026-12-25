@@ -17,6 +17,7 @@ import { runAdd } from "../../src/cli/add";
 import {
   renderManagedTemplates,
   type RunCommandFn,
+  runDoctor,
   sha256,
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
@@ -30,6 +31,11 @@ import {
   readDesignKitConfig,
 } from "../../src/core/config";
 import { KIT_VERSION } from "../../src/core/version";
+import {
+  withRunner,
+  writeFiles,
+  YARN_BERRY_LOCKFILE,
+} from "../unit/package-managers";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
@@ -55,6 +61,11 @@ beforeEach(() => {
     stdout: "",
     stderr: "",
   }));
+  writeApp();
+});
+
+/** The files of a small app in `app`. */
+function writeApp(): void {
   writeJson("package.json", { devDependencies: { vite: "8.4.4" } });
   writeJson("components.json", {
     style: "new-york",
@@ -66,7 +77,7 @@ beforeEach(() => {
   });
   write(paths.theme, ":root { --background: #111; }\n");
   write(`${paths.ui}/.gitkeep`, "");
-});
+}
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -154,7 +165,7 @@ describe("--on-prepare", () => {
     expect(result).toMatchObject({ exitCode: 0, updated: [] });
     expect(confirm).not.toHaveBeenCalled();
     expect(stderr).toEqual([
-      `design-kit.json was written by Design-Kit 0.0.1, but ${KIT_VERSION} is installed. Run "npx --no design-kit update".\n`,
+      `design-kit.json was written by Design-Kit 0.0.1, but ${KIT_VERSION} is installed. Run "npx --no -- design-kit update".\n`,
     ]);
     expect(snapshot()).toEqual(before);
   });
@@ -451,6 +462,116 @@ describe("templates", () => {
         { path: prototype(".claude"), reason: "modified" },
       ]);
     });
+
+    describe("from 0.4.0, whose shims ran npx --no design-kit", () => {
+      const shims = {
+        [system(".agents")]: shim,
+        [system(".claude")]: shim,
+        [prototype(".agents")]: prototypeShim,
+        [prototype(".claude")]: prototypeShim,
+      };
+      const old = (text: string) =>
+        text.replaceAll("`npx --no -- design-kit ", "`npx --no design-kit ");
+      const writeOldShims = () => {
+        for (const [path, text] of Object.entries(shims))
+          write(path, old(text));
+        writeConfig({
+          kitVersion: "0.4.0",
+          templateHashes: Object.fromEntries(
+            Object.entries(shims).map(([path, text]) => [
+              path,
+              sha256(old(text)),
+            ]),
+          ),
+        });
+      };
+      const doctor = () =>
+        runDoctor(
+          {
+            cwd: app,
+            yes: false,
+            json: false,
+            dryRun: false,
+            strict: false,
+            skipStorybook: true,
+          },
+          { run },
+        );
+      const shimFindings = async () =>
+        (await doctor()).diagnostics
+          .filter(
+            ({ id, file }) =>
+              ["kit.update-available", "skill.outdated"].includes(id) &&
+              file !== undefined &&
+              file in shims,
+          )
+          .map(({ id, file, fix }) => ({ id, file, fix }));
+
+      it.each([
+        [
+          "a Yarn 4 workspace",
+          "yarn exec",
+          (workspace: string) => {
+            writeFiles(workspace, {
+              "package.json": `${JSON.stringify({
+                private: true,
+                workspaces: ["web/*"],
+                packageManager: "yarn@4.18.0",
+              })}\n`,
+              ".yarnrc.yml": "nodeLinker: node-modules\n",
+              "yarn.lock": YARN_BERRY_LOCKFILE,
+            });
+            mkdirSync(join(workspace, ".git"));
+            return join(workspace, "web/app");
+          },
+        ],
+        [
+          "a pnpm repository",
+          "pnpm exec",
+          (workspace: string) => {
+            writeJson("package.json", {
+              devDependencies: { vite: "8.4.4" },
+              packageManager: "pnpm@12.21.0",
+            });
+            mkdirSync(join(workspace, ".git"));
+            return workspace;
+          },
+        ],
+      ])(
+        "rewrites the shims of %s, and doctor reports them first",
+        async (_label, prefix, setup) => {
+          const workspace = app;
+          app = setup(workspace);
+          if (app !== workspace) writeApp();
+          try {
+            writeOldShims();
+            expect(await shimFindings()).toEqual(
+              Object.keys(shims).map((file) => ({
+                id: "kit.update-available",
+                file,
+                fix: `${prefix} design-kit update`,
+              })),
+            );
+
+            const result = await update();
+            expect(result.updated).toEqual(
+              expect.arrayContaining(Object.keys(shims)),
+            );
+            const hashes = readDesignKitConfig(app).templateHashes;
+            for (const [path, text] of Object.entries(shims)) {
+              const expected = withRunner(text, prefix);
+              expect(read(path)).toBe(expected);
+              expect(read(path)).not.toContain("npx --no");
+              expect(hashes?.[path]).toBe(sha256(expected));
+            }
+            expect(await shimFindings()).toEqual([]);
+            expect((await update()).updated).toEqual([]);
+          } finally {
+            app = workspace;
+          }
+        },
+      );
+    });
   });
 
   it("turns off telemetry in an untouched main.ts after the config asks for it", async () => {
@@ -530,7 +651,9 @@ describe("components", () => {
     const report = await update({ checkComponents: true }, fetches(changed));
     expect(read(file)).toBe(recorded);
     expect(report.nextSteps).toEqual([
-      expect.stringContaining("npx --no design-kit update --apply-components"),
+      expect.stringContaining(
+        "npx --no -- design-kit update --apply-components",
+      ),
     ]);
 
     const before = snapshot();
@@ -1211,7 +1334,7 @@ describe("design-kit update", () => {
     const code = await new Promise((done) => child.on("close", done));
     expect({ code, out }).toEqual({ code: 0, out: "" });
     expect(err.trim()).toBe(
-      `design-kit.json was written by Design-Kit 0.0.1, but ${KIT_VERSION} is installed. Run "npx --no design-kit update".`,
+      `design-kit.json was written by Design-Kit 0.0.1, but ${KIT_VERSION} is installed. Run "npx --no -- design-kit update".`,
     );
   }, 20_000);
 });

@@ -102,6 +102,10 @@
     "disableTelemetry": {
       "description": "True turns off Storybook telemetry. `init --disable-telemetry` sets it, and .storybook/main.ts then passes disableTelemetry: true to createStorybookMain.",
       "type": "boolean"
+    },
+    "packageManager": {
+      "description": "The package manager that `init --package-manager` chose for a project without a lockfile or a `packageManager` field in package.json. Commands use it until the project has one of those.",
+      "enum": ["npm", "pnpm", "yarn", "bun"]
     }
   },
   "definitions": {
