@@ -1017,7 +1017,10 @@ const STALE_MODULE =
  * Vite may rebuild its dependency cache during the first run, and then the
  * browser asks for a file that no longer exists. A second run finds the new one.
  */
-function hasStaleModule({ stdout, stderr }: CommandOutput): boolean {
+export function hasStaleModule({
+  stdout,
+  stderr,
+}: Pick<CommandOutput, "stdout" | "stderr">): boolean {
   return STALE_MODULE.test(stripVTControlCharacters(`${stdout}\n${stderr}`));
 }
 
@@ -1029,11 +1032,7 @@ async function runChecks(
 ): Promise<void> {
   const run = deps.runCommand ?? runCommand;
   const log = deps.log ?? ((message: string) => console.error(message));
-  const manager = detectPackageManager(paths.appDir);
-  const [command, ...prefix] = localRunner(
-    manager,
-    manager === "yarn" && isYarnClassic(paths.appDir),
-  );
+  const [command, ...prefix] = findRunner(paths.appDir);
   const files = promoted.map((file) => displayPath(paths, file));
   for (const [step, label, canRetry, args] of [
     [
@@ -1058,7 +1057,7 @@ async function runChecks(
   ] as const) {
     const line = [command, ...prefix, ...args].join(" ");
     const start = () =>
-      run(command!, [...prefix, ...args], { cwd: paths.appDir });
+      run(command, [...prefix, ...args], { cwd: paths.appDir });
     deps.onStep?.(step);
     log(`Running ${line}`);
     let output = await start();
@@ -1078,8 +1077,16 @@ async function runChecks(
   }
 }
 
-/** Command that runs a package that the project has installed. */
-function localRunner(manager: PackageManager, yarnClassic: boolean): string[] {
+/** The start of a command that runs a package of the project. */
+export function findRunner(appDir: string): [string, ...string[]] {
+  const manager = detectPackageManager(appDir);
+  return localRunner(manager, manager === "yarn" && isYarnClassic(appDir));
+}
+
+function localRunner(
+  manager: PackageManager,
+  yarnClassic: boolean,
+): [string, ...string[]] {
   switch (manager) {
     case "pnpm":
       return ["pnpm", "--config.verify-deps-before-run=false", "exec"];

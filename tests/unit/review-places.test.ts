@@ -40,7 +40,12 @@ function comment(number: number, values: Partial<Comment> = {}): Comment {
     ...{ id: `c${number}`, number, item: "panel", place, element: null },
     ...{ text: "Too wide", severity: "blocking", at: 1, isSent: false },
     ...{ by: { role: "human", name: "Ada" }, replies: [], addressed: null },
-    ...{ isResolved: false, version: "1", isAboutOldCode: false },
+    ...{
+      isResolved: false,
+      version: "1",
+      isAboutOldCode: false,
+      earlierMoves: [],
+    },
     ...values,
   };
 }

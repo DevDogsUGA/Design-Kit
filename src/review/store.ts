@@ -29,6 +29,7 @@ import type {
   Waiver,
 } from "./rules";
 import { EMPTY_REVIEW } from "./rules";
+import { readPlayAnswer } from "./play-answers";
 import type { SavedComment } from "./threads";
 import {
   isRecord,
@@ -285,10 +286,6 @@ export function parseSaved(text: string): SavedReview | null {
       ...events.map(({ id }) => id),
     ),
     seen: readSeen(value.seen),
-    endedMoves:
-      readList(value.endedMoves ?? [], (key) =>
-        typeof key === "string" ? key : null,
-      ) ?? [],
   };
 }
 
@@ -350,6 +347,9 @@ function readComment(value: unknown): SavedComment | null {
   const item = value.item === null ? null : readId(value.item);
   const place = value.place === null ? null : readPlace(value.place);
   const element = value.element === null ? null : readElement(value.element);
+  const earlierMoves = readList(value.earlierMoves ?? [], (key) =>
+    typeof key === "string" ? key : null,
+  );
   const addressed =
     value.addressed === null ? null : readAddressed(value.addressed);
   if (
@@ -357,7 +357,7 @@ function readComment(value: unknown): SavedComment | null {
     (place === null && value.place !== null) ||
     (element === null && value.element !== null) ||
     (addressed === null && value.addressed !== null) ||
-    !(id && severity && by && replies) ||
+    !(id && severity && by && replies && earlierMoves) ||
     typeof number !== "number" ||
     typeof text !== "string" ||
     typeof at !== "number" ||
@@ -369,6 +369,7 @@ function readComment(value: unknown): SavedComment | null {
   return {
     ...{ id, number, item, place, element, text, severity, by, at },
     ...{ isSent, replies, addressed, isResolved, isAboutOldCode },
+    earlierMoves,
   };
 }
 
@@ -432,7 +433,11 @@ function readChecks(value: unknown): SavedChecks | null {
   const results = readRecord(value.results, (issues, key) =>
     isVariationKey(key) ? readList(issues, readIssue) : null,
   );
-  return stamp && results ? { ...stamp, results } : null;
+  // Without them, the story tests only run again.
+  const plays = readRecord(value.plays ?? {}, readPlayAnswer) ?? {};
+  return stamp && results
+    ? { ...stamp, results, ...(value.plays !== undefined && { plays }) }
+    : null;
 }
 
 function readWaived(value: unknown): SavedWaivers | null {

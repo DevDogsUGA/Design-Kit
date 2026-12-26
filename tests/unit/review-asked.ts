@@ -2,7 +2,8 @@ import type { BookAction } from "../../src/review/actions";
 import type { ReviewState } from "../../src/review/contract";
 
 /** What an action says about the state on screen. */
-type Seen = "source" | "version" | "approvedAt" | "changes" | "comments";
+type Seen =
+  "source" | "version" | "approvedAt" | "changes" | "comments" | "earlierMoves";
 
 /** An action as a test writes it. These fields are only there when they matter. */
 export type Asked<T = BookAction> = T extends unknown
@@ -59,6 +60,10 @@ export function withSeen<T extends BookAction>(
       case "add-comment":
         return {
           source: asked.item === null ? null : items[asked.item]?.source,
+          earlierMoves: [
+            asked.item,
+            asked.place.view === "library" ? asked.place.item : null,
+          ].flatMap((id) => (id && items[id]?.earlierMoves) || []),
         };
       case "edit-comment":
       case "delete-comment":

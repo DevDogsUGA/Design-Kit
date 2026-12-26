@@ -16,9 +16,15 @@ import type {
   VariationKey,
 } from "../../src/review/contract";
 import { questionOf } from "../../src/review/choices";
+import { FILE_EDIT, recordEvents, seenNow } from "../../src/review/events";
 import { createGraph } from "../../src/review/graph";
 import type { ItemVersion, ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
+import {
+  listPlayTests,
+  type PlayAnswer,
+  saveAnswers,
+} from "../../src/review/play-answers";
 import {
   createReview,
   describeReview,
@@ -138,9 +144,20 @@ function run(
     const actor = action.type === "mark-addressed" ? agent : reviewer;
     const result = send(createReview(given, before), action, actor, now);
     if (!result.ok) throw new Error(result.error);
-    return result.saved;
+    return failTests(given, result.saved);
   }, saved);
 }
+/** Every story test fails like its preview. `review-plays.test.ts` has the rest. */
+const failTests = (given: Facts, saved: SavedReview): SavedReview =>
+  listPlayTests(createReview(given, saved)).reduce((before, test) => {
+    const results = before.checks[test.item]?.results ?? {};
+    const answers = test.stories.map(({ key }): [string, PlayAnswer] => {
+      const play = results[key]?.find(({ rule }) => rule === "play");
+      return [key, { result: "failed", text: play?.text ?? "" }];
+    });
+    const review = createReview(given, before);
+    return saveAnswers(review, test, Object.fromEntries(answers));
+  }, saved);
 const errorOf = (given: Facts, action: AskedAction, saved = EMPTY_REVIEW) => {
   const result = send(
     createReview(given, saved),
@@ -822,6 +839,26 @@ describe("a file of another package that is missing", () => {
       ],
       reasons: ["files", "missing"],
     });
+  });
+
+  it("tells agents nothing new about the item", () => {
+    const built = given({ ...files });
+    const { missing: _, ...card } = built.sources.card!;
+    const before = { ...built, sources: { card } };
+    const seen = { ...EMPTY_REVIEW, seen: seenNow(before, EMPTY_REVIEW) };
+    const eventsAfter = (now: Facts) =>
+      recordEvents(
+        now,
+        seen,
+        seen,
+        { by: FILE_EDIT, isAction: false },
+        NOW,
+      ).events.map(({ type }) => type);
+    const { [PALETTE]: _palette, ...rest } = files;
+    expect(eventsAfter(given(rest))).toEqual([]);
+    expect(eventsAfter(given({ ...rest, "src/card.tsx": "2" }))).toEqual([
+      "item.outdated",
+    ]);
   });
 
   it("stops the first approval of an item", () => {
@@ -1618,6 +1655,7 @@ describe("agents", () => {
       text: "x",
       severity: "blocking",
       source: "s",
+      earlierMoves: ["button 2026-01-01"],
     },
     "edit-comment": {
       ...seen,

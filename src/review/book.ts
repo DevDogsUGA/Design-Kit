@@ -23,7 +23,7 @@ import {
   renameItem,
   type SavedAction,
 } from "./actions";
-import { followChanges } from "./approval-file";
+import { type FileChange, followChanges } from "./approval-file";
 import {
   type ApprovalOutcome,
   type ApprovalRecord,
@@ -44,6 +44,7 @@ import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
 import { recordEvents, seenNow } from "./events";
 import { listItems, type ReviewItem } from "./items";
+import { listPlayTests, saveAnswers } from "./play-answers";
 import { mergeDevices } from "./project";
 import {
   createAgentReview,
@@ -51,23 +52,22 @@ import {
   describeReview,
   type Facts,
   type ItemFacts,
+  type DesignStory,
+  listDesignFiles,
   listShownDesigns,
   recordApproval,
   type Review,
   type SavedReview,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
+import { createStoryTester, type StoryTesterOptions } from "./story-tests";
 import {
   type ApprovalLock,
   createReviewStore,
   type StoredReview,
 } from "./store";
-import { isCommentAbout, renameInComments } from "./threads";
+import { findEarlierMoves, followMoves } from "./moves";
 import { own } from "./values";
-
-/** One promotion. Another one of the same component has another time. */
-const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
-  `${item} ${approvedAt}`;
 
 const UNVERIFIED =
   "The app's files change at the moment. Try again when the approval or the command ends.";
@@ -153,6 +153,7 @@ export interface ReviewBookOptions {
   readIndex: () => Promise<unknown>;
   files?: AppFiles;
   runCommand?: RunCommand;
+  storyTests?: Pick<StoryTesterOptions, "run" | "gatherMs">;
 }
 
 /** Everything that one request read. */
@@ -237,6 +238,41 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     return reading;
   }
 
+  /** Decides about the play functions that failed in a preview. */
+  const tester = createStoryTester({
+    ...options.storyTests,
+    appDir,
+    confirm: async ({ item, code }) => {
+      const { isVerified, review } = await track(readFresh);
+      return (
+        isVerified && !!review.item(item) && review.review(item).code === code
+      );
+    },
+    save: (test, answers) =>
+      track(() =>
+        enqueue(async () => {
+          const current = await refresh();
+          if (!current.isVerified) return false;
+          const { facts, reviewer } = current.snapshot;
+          const by = authorOf(nameActor({ role: "reviewer" }, reviewer));
+          let isSaved = false;
+          const stored = await store.update((saved, approvingElsewhere) => {
+            if (approvingElsewhere !== null) return saved;
+            const next = saveAnswers(createReview(facts, saved), test, answers);
+            isSaved = next !== saved;
+            const cause = { by, isAction: true };
+            return isSaved
+              ? recordEvents(facts, saved, next, cause, Date.now())
+              : saved;
+          });
+          publish(current.snapshot, stored, current);
+          return isSaved;
+        }),
+      ),
+  });
+  /** `readCurrent` can share an answer that is older than the call. */
+  const readFresh = () => enqueue(() => refresh());
+
   // ---- Reading
 
   async function placeItems(paths: DesignKitConfig["paths"]) {
@@ -266,14 +302,48 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       readReviewer(),
     ]);
     const read = await sources.read(placed.items);
+    const built = new Set(
+      placed.items.flatMap(({ isBuilt, file }) => (isBuilt ? [file] : [])),
+    );
+    // A planned item can show the story of a component that is in the list too.
+    // Whoever uses that component does not wait for the plan.
+    const shadows = new Set(
+      placed.items.flatMap(({ id, isBuilt, file }) =>
+        !isBuilt && built.has(file) ? [id] : [],
+      ),
+    );
+    const fileOf = new Map(
+      placed.items.map(({ id, isBuilt, file }) => [id, isBuilt ? file : null]),
+    );
     const facts: Facts = {
       items: placed.items,
       designs: placed.designs,
       decisions: placed.decisions,
       sources: Object.fromEntries(
-        placed.items.map(({ id }) => [id, describeSources(read[id])]),
+        placed.items.map(({ id }) => {
+          const { files = {}, uses = [], missing } = read[id] ?? {};
+          return [
+            id,
+            {
+              uses: uses.filter((other) => !shadows.has(other)),
+              ...{ files, source: sourceOf(files) },
+              ...(missing && { missing }),
+            },
+          ];
+        }),
       ),
       approvals: found.approvals,
+      earlierMoves: findEarlierMoves(
+        placed.items,
+        Object.values(found.approvals),
+        {
+          unread: found.unread,
+          isGone: (id) => {
+            const file = fileOf.get(id);
+            return !!file && !existsSync(join(appDir, file));
+          },
+        },
+      ),
       devices: mergeDevices(current.review?.breakpoints),
       colorSchemes:
         current.colorSchemes ?? detectColorSchemes(appDir, current.paths.theme),
@@ -381,36 +451,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  /**
-   * An approval gives a draft another id, and its comments follow. The studio can
-   * stop between the two, and another page can save a comment with the old id
-   * after it. Then the comment would hold up nothing. This goes on until
-   * Storybook lists a later draft with the same id.
-   */
   function followPromotions(
     saved: SavedReview,
     { items, approvals }: Facts,
   ): SavedReview {
-    let { comments, endedMoves } = saved;
-    for (const approval of Object.values(approvals)) {
-      const { item: to, movedFrom: from } = approval;
-      const key = moveKey(approval);
-      if (from === undefined || endedMoves.includes(key)) continue;
-      const later = items.find(({ id }) => id === from);
-      if (later) {
-        // Storybook can list the old file for a moment after it moved, and a
-        // plan can name an item that has no story yet.
-        if (later.isBuilt && existsSync(join(appDir, later.file)))
-          endedMoves = [...endedMoves, key];
-      } else if (
-        items.some(({ id }) => id === to) &&
-        comments.some((comment) => isCommentAbout(comment, from))
-      )
-        comments = renameInComments(comments, from, to);
-    }
-    return comments === saved.comments && endedMoves === saved.endedMoves
-      ? saved
-      : { ...saved, comments, endedMoves };
+    const given = Object.values(approvals);
+    const comments = followMoves(saved.comments, items, given);
+    return comments === saved.comments ? saved : { ...saved, comments };
   }
 
   /** Gives the state its revision, which grows when anything changed. */
@@ -459,6 +506,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       lastFingerprint = fingerprint;
       revision++;
     }
+    // During an approval or a command, the files are half changed.
+    tester.update(isVerified && !approving ? listPlayTests(review) : []);
     return {
       snapshot,
       stored,
@@ -579,26 +628,37 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const { item, current, lock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
     const record = recordApproval(current.review, id);
-    const work = files
-      .runApproval({
+    const designs = listDesignFiles(current.review, id);
+    const run = async (): Promise<ApprovalOutcome> => {
+      const code = await readDesignCode(approvedConfig, designs);
+      return files.runApproval({
         appDir,
         config: approvedConfig,
         item,
         items: facts.items,
         record,
         reviewed: facts.sources[id]?.files ?? {},
-        confirm: (approval) =>
-          findChange(current, item, record, approval, lock),
+        confirm: async (approval, changes) => {
+          const moved = designs.map(({ design, file }) => ({
+            design,
+            file: changes.find(({ from }) => from === file)?.to ?? file,
+          }));
+          const after = await readDesignCode(approvedConfig, moved);
+          return (
+            findDesignEdit(designs, code, after, changes) ??
+            (await findChange(current, item, record, approval, lock))
+          );
+        },
         onStep: (step) => {
           approving = { item: id, step };
         },
         listItems: readBuiltItems,
-      })
-      .catch((error: unknown): ApprovalOutcome => ({
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      }));
-    const outcome = await work;
+      });
+    };
+    const outcome = await run().catch((error: unknown): ApprovalOutcome => ({
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    }));
     if (!outcome.ok) await waitForReturn(item);
     return enqueue(async (): Promise<ActionResult> => {
       approving = null;
@@ -634,6 +694,23 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         await lock.release();
       }
     });
+  }
+
+  /**
+   * The files behind each story file that shows a design. The review has no
+   * entry for a draft that is only a design, so this reads them on its own.
+   */
+  async function readDesignCode(
+    current: DesignKitConfig,
+    designs: readonly DesignStory[],
+  ): Promise<Record<string, ItemSources>> {
+    if (designs.length === 0) return {};
+    const stories = new Set(designs.map(({ file }) => file));
+    return files
+      .createSourceReader({ appDir, config: current })
+      .read(
+        [...stories].map((file) => ({ id: file, kind: "component", file })),
+      );
   }
 
   /**
@@ -776,6 +853,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         return refused(current, notReadyText(item, found.missing));
       approving = { item: id, step: "Starting" };
       frozen = snapshot;
+      tester.update([]);
       hasBegun = true;
       return { item, current, lock };
     } finally {
@@ -909,6 +987,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       }),
     close: async () => {
       isClosed = true;
+      await tester.close();
       while (pending.size > 0) await Promise.all(pending);
     },
   };
@@ -935,13 +1014,28 @@ function viewOf({ snapshot, stored, state }: Current, actor: Actor) {
   return { ...state, ...describeReview(review) };
 }
 
+/**
+ * The reviewer compared the designs before they approved. An edit of one during
+ * the checks can change their answer.
+ */
+function findDesignEdit(
+  designs: readonly DesignStory[],
+  before: Record<string, ItemSources>,
+  after: Record<string, ItemSources>,
+  changes: readonly FileChange[],
+): string | null {
+  const edited = designs.find(({ file }) => {
+    const to = changes.find(({ from }) => from === file)?.to ?? file;
+    const expected = followChanges(before[file]?.files ?? {}, changes);
+    return sourceOf(expected) !== sourceOf(after[to]?.files ?? {});
+  });
+  return edited
+    ? `The design ${edited.design} changed during the approval. Compare the designs again.`
+    : null;
+}
+
 const sourceOf = (files: ItemFacts["files"]): string =>
   sha256(JSON.stringify(Object.entries(files)));
-
-function describeSources(sources: ItemSources | undefined): ItemFacts {
-  const { files, uses, missing } = sources ?? { files: {}, uses: [] };
-  return { uses, files, source: sourceOf(files), ...(missing && { missing }) };
-}
 
 /** Reads design-kit.json again when it changed. An approval can change it. */
 function createConfigReader(appDir: string, first: DesignKitConfig) {

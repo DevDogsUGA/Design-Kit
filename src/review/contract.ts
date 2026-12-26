@@ -117,6 +117,12 @@ export type VariationKey = `${string}/${Device}/${ColorScheme}`;
  */
 export const UNCHECKED = "unchecked";
 
+/**
+ * The text of an `UNCHECKED` issue. A play function failed in a preview, where the
+ * browser gives a story no reliable focus. Its story test decides.
+ */
+export const STORY_TEST_RUNNING = "The story test is running.";
+
 /** A waiver accepts what a check found, and not that nothing was checked. */
 export const canWaive = (rule: string): boolean =>
   rule !== "error" && rule !== UNCHECKED;
@@ -190,6 +196,11 @@ export interface ItemReview {
    * loaded its page for another value may show old code.
    */
   code: string;
+  /**
+   * Approvals that moved an earlier draft with this id away, before this item
+   * came. Empty for almost every item. A comment takes them along.
+   */
+  earlierMoves: string[];
   /** Items that this one imports directly, and the reverse. */
   uses: string[];
   usedBy: string[];
@@ -289,7 +300,15 @@ export type ReviewAction =
       type: "report-checks";
       item: string;
       source: string;
-      results: { variation: VariationKey; issues: CheckIssue[] }[];
+      results: {
+        variation: VariationKey;
+        issues: CheckIssue[];
+        /**
+         * The reviewer ran the check again, so a story test that did not pass runs
+         * again too. A preview that only opens keeps its answer.
+         */
+        isAsked?: boolean;
+      }[];
     }
   /**
    * Accepts a failed rule in every variation of one story. For an approved item

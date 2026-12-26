@@ -5,6 +5,12 @@ import { pathToFileURL } from "node:url";
 import type * as BrowserPlaywright from "@vitest/browser-playwright";
 import { formatDesignKitCommand } from "../core/paths";
 import { toViteAlias } from "../storybook/vite";
+import {
+  storybookOptionsOf,
+  storyRunPlugin,
+  testOptionsOf,
+} from "./story-reporter";
+import { readStoryRun, STORY_RUN_VARIABLE } from "./story-run";
 
 /**
  * UI runtime packages that shadcn components commonly import. Pre-bundling the
@@ -56,7 +62,11 @@ export interface StorybookTestProjectOptions {
   };
 }
 
-/** Returns a ready-to-use Vitest test.projects entry for Storybook 11 browser tests (detects @tailwindcss/vite vs PostCSS automatically). */
+/**
+ * Returns a ready-to-use Vitest test.projects entry for Storybook 11 browser
+ * tests (detects @tailwindcss/vite vs PostCSS automatically). `design-kit review`
+ * runs it with a variable that sets the size, the theme and the stories.
+ */
 export function createStorybookTestProject(
   options: StorybookTestProjectOptions,
 ): Record<string, unknown> {
@@ -67,6 +77,7 @@ export function createStorybookTestProject(
     launchArgs = [],
   } = options;
   const root = resolve(options.rootDir);
+  const run = readStoryRun(process.env[STORY_RUN_VARIABLE]);
 
   // Packages load from the app, not from Design-Kit. Under pnpm, Design-Kit
   // cannot resolve packages that it does not declare.
@@ -111,12 +122,17 @@ export function createStorybookTestProject(
       ...(react ? [loadPlugin(react)] : []),
       ...(tailwind ? [loadPlugin(tailwind)] : []),
       ...plugins,
-      loadPlugin(storybook, { configDir: resolve(root, configDir) }),
+      loadPlugin(storybook, {
+        configDir: resolve(root, configDir),
+        ...(run && storybookOptionsOf(run)),
+      }),
+      ...(run ? [storyRunPlugin(run)] : []),
     ],
     resolve: { alias: Object.entries(alias).map(toViteAlias) },
     ...(optimizeDeps && { optimizeDeps }),
     test: {
       name: "storybook",
+      ...(run && testOptionsOf(run)),
       browser: {
         enabled: true,
         headless: true,

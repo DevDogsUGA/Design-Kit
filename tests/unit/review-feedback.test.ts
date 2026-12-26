@@ -26,7 +26,12 @@ function comment(number: number, values: Partial<Comment> = {}): Comment {
     ...{ id: `c${number}`, number, item: "card", place: null, element: null },
     ...{ text: `Text ${number}`, severity: "blocking", at: 1, isSent: false },
     ...{ by: { role: "human", name: "Ada" }, replies: [], addressed: null },
-    ...{ isResolved: false, version: `v${number}`, isAboutOldCode: false },
+    ...{
+      isResolved: false,
+      version: `v${number}`,
+      isAboutOldCode: false,
+      earlierMoves: [],
+    },
     ...values,
   };
 }
@@ -45,7 +50,14 @@ const agent = { role: "agent", name: "Claude" } as const;
 
 function stateWith(values: Partial<ReviewState>): ReviewState {
   const review = {
-    ...{ status: "ready", source: "s", code: "c", uses: [], usedBy: [] },
+    ...{
+      status: "ready",
+      source: "s",
+      code: "c",
+      earlierMoves: [],
+      uses: [],
+      usedBy: [],
+    },
     ...{ decisions: [], variations: [], missing: [], approval: null },
   } as const;
   return {

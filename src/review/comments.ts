@@ -68,6 +68,12 @@ export interface Comment {
   version: string;
   /** The item changed between the click on the element and the save. */
   isAboutOldCode: boolean;
+  /**
+   * Which draft it is about, when several had the same id. These approvals moved
+   * an earlier one, so the comment does not follow them. As in
+   * `ItemReview.earlierMoves`.
+   */
+  earlierMoves: string[];
 }
 
 /**
@@ -88,6 +94,11 @@ export type CommentAction =
        * the text. It sets `isAboutOldCode`.
        */
       source: string | null;
+      /**
+       * `ItemReview.earlierMoves` of `item` and of the item in the preview, from
+       * the same moment.
+       */
+      earlierMoves: string[];
     }
   | {
       type: "edit-comment";

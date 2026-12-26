@@ -363,7 +363,7 @@ describe("an approval of a draft", () => {
     });
     expect(exists("src/draft/chip.tsx")).toBe(true);
   });
-  it("never approves a planned item that shows the same story file", async () => {
+  it("approves the component, and not a planned item that shows its story", async () => {
     component("draft/chip");
     write("design-review.json", {
       ...designs([]),
@@ -374,13 +374,17 @@ describe("an approval of a draft", () => {
     expect(
       await ask(book, { type: "approve", item: "draft-chip" }),
     ).toMatchObject({
-      ok: false,
-      error: expect.stringContaining(
-        'does not show src/ui/chip.stories.tsx as "ui-chip"',
-      ),
+      ok: true,
+      item: "ui-chip",
+      state: {
+        items: {
+          "ui-chip": { status: "approved" },
+          other: { status: "building" },
+        },
+      },
     });
+    expect(exists("design-approvals/ui-chip.json")).toBe(true);
     expect(exists("design-approvals/other.json")).toBe(false);
-    expect(exists("src/draft/chip.tsx")).toBe(true);
   });
 });
 

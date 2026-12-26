@@ -1,6 +1,11 @@
 /** Places the designs of design-review.json in Storybook's list of items. */
 import type { Decision, Design, DesignFile } from "./contract";
-import { type ItemVersion, type ReviewItem, sortItems } from "./items";
+import {
+  type ItemGroup,
+  type ItemVersion,
+  type ReviewItem,
+  sortItems,
+} from "./items";
 import { own } from "./values";
 
 export interface PlacedDesigns {
@@ -17,9 +22,17 @@ export interface PlacedDesigns {
   blocked: Record<string, string[]>;
 }
 
+/** The app uses these components, so each one needs a review of its own. */
+const OWN_GROUPS: readonly ItemGroup[] = [
+  "UI components",
+  "Components",
+  "Pages",
+];
+
 /**
- * A component that shows a design of an item leaves the list, and appears in the
- * item's `versions`. An item that has only designs so far joins the list.
+ * A draft that shows a design of an item leaves the list, and appears in the
+ * item's `versions`. A component of the app can be a design too, and stays. An
+ * item that has only designs so far joins the list.
  */
 export function placeDesigns(
   listed: readonly ReviewItem[],
@@ -60,8 +73,8 @@ export function placeDesigns(
       }
       first ??= shown;
       versions.push({ design, file: shown.file, stories: shown.stories });
-      // The app's own component can be one of the designs.
-      if (!planned.has(component)) items.delete(component);
+      if (!planned.has(component) && !OWN_GROUPS.includes(shown.group))
+        items.delete(component);
     }
     const built = components.get(id);
     if (built) items.set(id, { ...built, versions });

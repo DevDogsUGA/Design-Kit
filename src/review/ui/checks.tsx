@@ -7,6 +7,7 @@ import {
   type Variation,
 } from "../contract";
 import type { ReviewItem } from "../items";
+import { isTesting } from "../play-answers";
 import { DEVICE_IDS, DEVICES } from "../project";
 import type { CheckRun, Reports } from "./check-run";
 import { count, FailureNote, listNames, useAction, useStudio } from "./context";
@@ -21,6 +22,10 @@ export const openIssues = ({ issues }: Variation) =>
 
 export const isUnchecked = ({ issues }: Variation): boolean =>
   issues === null || issues.some(({ rule }) => rule === UNCHECKED);
+
+/** A play function failed in the preview, and its story test decides. */
+export const hasRunningTest = ({ issues }: Variation): boolean =>
+  issues?.some(isTesting) ?? false;
 
 function countChecks(variations: readonly Variation[]) {
   const failed = variations.filter((variation) => openIssues(variation).length);
@@ -39,8 +44,10 @@ export function CheckSummary({
   variations: readonly Variation[];
 }) {
   const { unchecked, failed, passed } = countChecks(variations);
+  const testing = variations.filter(hasRunningTest).length;
   if (failed > 0) return <span className="failed">{failed} failed</span>;
-  if (unchecked > 0) return <span>{unchecked} not run</span>;
+  if (unchecked > testing) return <span>{unchecked - testing} not run</span>;
+  if (testing > 0) return <span>{testing} running</span>;
   return <span className="done">{passed} passed</span>;
 }
 
@@ -178,7 +185,10 @@ export function Checks({
   // The files move during an approval, so a story can fail for no reason.
   const isApproving = state?.approving != null;
   const mine = progress?.item === item.id ? progress : null;
-  const unchecked = variations.filter(isUnchecked);
+  const testing = variations.filter(hasRunningTest).length;
+  const unchecked = variations.filter(
+    (variation) => isUnchecked(variation) && !hasRunningTest(variation),
+  );
   const { failed } = countChecks(variations);
   const withoutAxe = mine
     ? 0
@@ -193,6 +203,8 @@ export function Checks({
     if (progress) return "The checks of another item are running.";
     if (unchecked.length > 0)
       return `${count(unchecked.length, "variation")} not checked`;
+    if (testing > 0)
+      return `The story test is running for ${count(testing, "variation")}.`;
     return failed === 0 ? "Every check passed." : "";
   }
   return (
@@ -201,7 +213,8 @@ export function Checks({
         Storybook runs each story and its play function at {listNames(widths)}{" "}
         pixels wide{project.colorSchemes.length > 1 && ", in both themes"}. Axe
         looks for accessibility problems. The previews that you open report
-        their results too.
+        their results too. When a play function fails in a preview, the story
+        test runs it again in a page of its own, and that result counts.
       </p>
       {mine && (
         <progress

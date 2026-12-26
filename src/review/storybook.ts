@@ -119,7 +119,8 @@ export async function startStorybook({
   }
 }
 
-async function stopTree(
+/** Ends a child that leads a process group, and everything that it started. */
+export async function stopTree(
   child: ChildProcess,
   exited: Promise<string>,
 ): Promise<void> {

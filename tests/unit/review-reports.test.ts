@@ -36,7 +36,7 @@ function start() {
     items: {
       tag: {
         status: "ready",
-        ...{ source: sourceNow(), code },
+        ...{ source: sourceNow(), code, earlierMoves: [] },
         uses: [],
         usedBy: [],
         decisions: [],

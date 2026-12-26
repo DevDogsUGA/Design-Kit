@@ -89,6 +89,13 @@ export function unlessGone<T>(read: () => T): T | null {
   }
 }
 
+/**
+ * Without design-kit.json no command works in the app. So an undo brings it
+ * back, also when someone deleted it while a command ran.
+ */
+export const isNeeded = (path: string, original: Buffer | null): boolean =>
+  original !== null && basename(path) === "design-kit.json";
+
 /** Whose content is at the path. A folder comes from someone else. */
 export function stateOf(
   path: string,

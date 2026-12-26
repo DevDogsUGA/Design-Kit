@@ -671,6 +671,7 @@ describe("parseAction", () => {
     text: "  Too small.  ",
     severity: "blocking",
     source: "s",
+    earlierMoves: ["chip 2026-01-01"],
   };
   it("reads a comment, and shortens a large element", () => {
     const result = parseAction({ ...add, by: "me", number: 9 });
@@ -680,6 +681,7 @@ describe("parseAction", () => {
     expect(rest).toEqual({
       ...{ type: "add-comment", item: "button", place: on("button") },
       ...{ text: "Too small.", severity: "blocking", source: "s" },
+      earlierMoves: ["chip 2026-01-01"],
     });
     expect(found?.html).toHaveLength(2000);
     expect(Object.keys(found ?? {})).not.toContain("rect");

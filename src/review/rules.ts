@@ -39,6 +39,7 @@ import {
 import { createGraph, type ItemGraph } from "./graph";
 import { listFileChanges, missingTexts } from "./file-changes";
 import type { ReviewItem, ReviewStory } from "./items";
+import { applyAnswer, isTesting, type PlayAnswer } from "./play-answers";
 import {
   DEVICE_IDS,
   type Device,
@@ -76,6 +77,8 @@ export interface Facts {
   sources: Record<string, ItemFacts>;
   /** By item id. */
   approvals: Record<string, ApprovalFile>;
+  /** By item id, as `ItemReview.earlierMoves`. Missing for most items. */
+  earlierMoves?: Record<string, string[]>;
   devices: Record<Device, DeviceSize>;
   colorSchemes: readonly ColorScheme[];
   /** False while design-review.json has errors. */
@@ -101,11 +104,6 @@ export interface SavedReview extends SavedThreads {
   lastEvent: number;
   /** Null until there is something to compare. */
   seen: SeenReview | null;
-  /**
-   * Promotions whose draft id belongs to a later draft now. New comments with
-   * that id are about the later one. From `moveKey`.
-   */
-  endedMoves: string[];
 }
 
 /** What agents saw when the last event was worked out. See `events.ts`. */
@@ -154,8 +152,13 @@ export interface SavedApprovals extends Stamp {
 }
 
 export interface SavedChecks extends Stamp {
-  /** By variation key. */
+  /** By variation key, as the previews reported them. */
   results: Record<string, CheckIssue[]>;
+  /**
+   * What the story tests say about failed play functions, by variation key. They
+   * count for the same source. Without one, the test still has to run.
+   */
+  plays?: Record<string, PlayAnswer>;
 }
 
 export interface Waiver {
@@ -185,7 +188,6 @@ export const EMPTY_REVIEW: SavedReview = {
   events: [],
   lastEvent: 0,
   seen: null,
-  endedMoves: [],
 };
 
 // ---- The review
@@ -446,11 +448,13 @@ function applyRules(
         theme,
         isApproved: isApproved(variation),
         issues:
-          issues?.map((issue) => ({
-            ...issue,
-            isWaived: isWaived(waivers, story, issue.rule),
-            canUndoWaiver: canUndo(waivers, kept, story, issue.rule),
-          })) ?? null,
+          (issues && applyAnswer(issues, own(checks?.plays ?? {}, key)))?.map(
+            (issue) => ({
+              ...issue,
+              isWaived: isWaived(waivers, story, issue.rule),
+              canUndoWaiver: canUndo(waivers, kept, story, issue.rule),
+            }),
+          ) ?? null,
       };
     });
   }
@@ -585,6 +589,7 @@ function applyRules(
         step: "checks" as const,
         text: `${text}.`,
       })),
+      ...runningTests(item, variations),
       ...commentTexts(comments).map((text) => ({
         step: "comments" as const,
         text,
@@ -595,6 +600,7 @@ function applyRules(
       status,
       source: found.source,
       code: found.code,
+      earlierMoves: own(facts.earlierMoves ?? {}, item.id) ?? [],
       uses: uses(item.id),
       usedBy: usedBy(item.id),
       decisions: mine.map(({ id }) => id),
@@ -717,6 +723,24 @@ export function listShownDesigns(review: Review, id: string): ShownDesigns[] {
     .filter((decision) => mine.includes(decision.id))
     .flatMap(({ items }) => items)
     .map((item) => ({ item, designs: storiesOfDesigns(review.item(item)) }));
+}
+
+/** A story file that shows a design. `design` is the name. */
+export interface DesignStory {
+  design: string;
+  file: string;
+}
+
+/** The story files behind `listShownDesigns`. */
+export function listDesignFiles(review: Review, id: string): DesignStory[] {
+  const mine = review.review(id).decisions;
+  const nameOf = (id: string) =>
+    review.facts.designs.find((design) => design.id === id)?.name ?? id;
+  return review.decisions
+    .filter((decision) => mine.includes(decision.id))
+    .flatMap(({ items }) => items)
+    .flatMap((item) => review.item(item)?.versions ?? [])
+    .map(({ design, file }) => ({ design: nameOf(design), file }));
 }
 
 // ---- Parts of the rules
@@ -989,6 +1013,23 @@ function missingChecks(
   return open > 0 ? [{ step: "checks", text: `Check ${count(open)}.` }] : [];
 }
 
+/** A running test is no failure, so it never ends an approval. */
+function runningTests(
+  { stories }: ReviewItem,
+  variations: readonly Variation[],
+): ItemReview["missing"] {
+  return stories
+    .filter(({ slug }) =>
+      variations.some(
+        ({ story, issues }) => story === slug && issues?.some(isTesting),
+      ),
+    )
+    .map(({ name }) => ({
+      step: "checks",
+      text: `The story test of ${name} is running.`,
+    }));
+}
+
 /** Each rule that fails in a story, unless the reviewer waived it. */
 function listFailures(
   { kind, stories }: ReviewItem,
@@ -999,7 +1040,7 @@ function listFailures(
       variations
         .filter(({ story }) => story === slug)
         .flatMap(({ issues }) => issues ?? [])
-        .filter((issue) => !issue.isWaived)
+        .filter((issue) => !issue.isWaived && !isTesting(issue))
         .map(({ rule }) => rule)
         // Axe does not run on an MDX page. It only has to load.
         .filter((rule) => kind !== "docs" || rule === "error"),

@@ -94,7 +94,7 @@ The Review tab lists every item that is not approved. An item goes through seven
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
 3. Dependencies. Approve the items that this one uses first.
 4. Variations. Approve each story on each device and in each theme. Approve waits until the preview has rendered the current code at the current size. When a file changes just after you approve a variation, the studio takes that approval back and asks you to look again. A story that fails to render cannot be approved.
-5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. A play function that needs the keyboard focus can fail here and pass in Storybook, because Chrome gives a story in the studio no focus. Look at the story in Storybook before you waive it. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
+5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. When a play function fails in a preview, the studio runs the story test of that story at the same size and in the same theme, and the result of the test counts. A story in the studio gets no keyboard focus from Chrome, and a story test has a page of its own. This needs `createStorybookTestProject()` from this version in the Vitest config. If the test cannot run, the failure stays and its text says why. Storybook runs a play function before `withThemeByClassName` sets the class, so a play function cannot tell the dark theme from the light one. Axe runs after it. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
 6. Comments. A blocking comment holds up its item until you resolve it. A suggestion holds up nothing. When the last comment is resolved, an earlier approval counts again if nothing else changed.
 7. Approve.
 
@@ -201,7 +201,7 @@ Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestam
 }
 ```
 
-The ids of items and versions are the component ids of Storybook. A component that is a version of an item is not in the lists on its own. To compare real components that need their own review, such as a badge and a tag that may become one, write a story for each design and name those stories as the versions.
+The ids of items and versions are the component ids of Storybook. A draft that is a version of an item is not in the lists on its own. A component in the folders `paths.ui`, `paths.components` or `paths.routes` stays in the lists, because the app uses it and it needs a review of its own.
 
 A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 
@@ -219,7 +219,7 @@ If something kills Approve, `promote`, or `add`, some files can be half changed.
 
 While another command changes files, `review`, `promote`, `add` and Approve wait up to 2 seconds and then stop with `files.busy`. An open studio keeps its last review meanwhile, and takes no marks or checks until that command ends.
 
-A file that someone else edited in the meantime stays as it is, and a file that someone deleted after Design-Kit changed it stays deleted. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. If a program saves a file that it had open before Design-Kit changed it, the command stops and the file keeps that edit. If the path has another edit too, the message names the file with the first one. When a file cannot be restored, the command stops with `recovery.failed`.
+A file that someone else edited in the meantime stays as it is, and a file that someone deleted after Design-Kit changed it stays deleted. Only `design-kit.json` comes back, because no command works without it. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. If a program saves a file that it had open before Design-Kit changed it, the command stops and the file keeps that edit. If the path has another edit too, the message names the file with the first one. When a file cannot be restored, the command stops with `recovery.failed`.
 
 ## ESLint options
 

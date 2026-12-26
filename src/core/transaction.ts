@@ -19,6 +19,7 @@ import {
   FileConflict,
   isFile,
   isFolder,
+  isNeeded,
   listTree,
   OWNER_ACCESS,
   readSaved,
@@ -304,7 +305,7 @@ const EXIT_POLL_MS = 20;
  * `write`, `remove`, and `move` save the file that they change. A rollback
  * restores it only when it still has the content that the transaction wrote. The
  * edit of someone else stays, a file that someone deleted stays deleted, and
- * `kept` names both. They also throw
+ * `kept` names both. Only design-kit.json comes back. They also throw
  * `FileConflict` when a file does not have the content that the transaction
  * saved or wrote. A program can have a file open while the transaction takes it
  * away, and save later. So the file stays under another name until the commit,
@@ -654,7 +655,9 @@ export class FileTransaction {
   #acceptsOwn(path: string): (current: Buffer | null) => boolean {
     const original = this.#files.get(path)?.bytes ?? null;
     const hashes = this.#hashes.get(path) ?? new Set();
-    return (current) => contentOf(current, original, hashes) !== "foreign";
+    return (current) =>
+      (current === null && isNeeded(path, original)) ||
+      contentOf(current, original, hashes) !== "foreign";
   }
 
   /**
@@ -665,6 +668,7 @@ export class FileTransaction {
     return (
       Boolean(this.#written.get(path)) &&
       !this.#isTracked(path) &&
+      !isNeeded(path, this.#files.get(path)?.bytes ?? null) &&
       !existsSync(path)
     );
   }

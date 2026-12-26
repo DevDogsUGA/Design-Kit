@@ -23,8 +23,8 @@ const item = (
 const listed = [
   item("ui-button", "Button", "UI components"),
   item("card", "Card"),
-  item("orbit-card", "Orbit card"),
-  item("field-card", "Field card"),
+  item("orbit-card", "Orbit card", "Drafts"),
+  item("field-card", "Field card", "Other"),
 ];
 const file = (change: Partial<DesignFile> = {}): DesignFile => ({
   schemaVersion: 1,
@@ -73,7 +73,8 @@ describe("placeDesigns", () => {
       listed.filter(({ id }) => id !== "card"),
       file(),
     );
-    expect(placed.items[1]).toMatchObject({
+    expect(ids(placed.items)).toEqual(["card", "ui-button"]);
+    expect(placed.items[0]).toMatchObject({
       id: "card",
       name: "Event card",
       isBuilt: false,
@@ -94,8 +95,18 @@ describe("placeDesigns", () => {
         ],
       }),
     );
-    expect(ids(placed.items)).toEqual(["ui-button", "card", "orbit-card"]);
-    expect(placed.items[1]?.versions).toHaveLength(2);
+    expect(ids(placed.items)).toEqual(["orbit-card", "ui-button", "card"]);
+    expect(placed.items[2]?.versions).toHaveLength(2);
+  });
+  it("keeps a component of the app that is a design of another item", () => {
+    const versions = { orbit: "ui-button", field: "field-card" };
+    const items = [{ id: "chip", name: "Chip", versions }];
+    const placed = placeDesigns(listed, file({ items, decisions: [] }));
+    expect(ids(placed.items).sort()).toEqual([
+      ...["card", "chip", "orbit-card", "ui-button"],
+    ]);
+    const chip = placed.items.find(({ id }) => id === "chip");
+    expect(chip).toMatchObject({ isBuilt: false, name: "Chip" });
   });
   it("reports ids that name nothing, and uses the rest", () => {
     const placed = placeDesigns(

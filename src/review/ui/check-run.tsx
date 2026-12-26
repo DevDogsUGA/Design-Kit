@@ -178,7 +178,10 @@ function useCheckRun(
             code={review?.code ?? null}
             variation={variation}
             onResult={(result) => {
-              report({ item, variation: variation.key, result });
+              report({
+                ...{ item, variation: variation.key, result },
+                isAsked: true,
+              });
               settle(variation.key, false);
             }}
             onMiss={() => settle(variation.key, true)}
