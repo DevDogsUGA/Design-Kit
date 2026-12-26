@@ -199,5 +199,33 @@ export function hasAll(
   words: ReadonlySet<string>,
   wanted: readonly string[],
 ): boolean {
-  return wanted.every((word) => words.has(word));
+  return wanted.every(
+    (word) =>
+      words.has(word) ||
+      splitsOf(word).some(([start, end]) => words.has(start) && words.has(end)),
+  );
+}
+
+/** Code has many names of one letter, and they would complete every word. */
+const MIN_PIECE = 2;
+const splitCache = new Map<string, readonly (readonly [string, string])[]>();
+
+/**
+ * The two pieces that code can join to a word, as in `"bg-cran" + "berry"`. The
+ * class works when another file has its whole name.
+ */
+export function splitsOf(word: string): readonly (readonly [string, string])[] {
+  let splits = splitCache.get(word);
+  if (!splits) {
+    splits = Array.from(
+      { length: Math.max(0, word.length - 2 * MIN_PIECE + 1) },
+      (_, index) => {
+        const at = index + MIN_PIECE;
+        return [word.slice(0, at), word.slice(at)] as const;
+      },
+    );
+    if (splitCache.size > MAX_CACHED_WORDS) splitCache.clear();
+    splitCache.set(word, splits);
+  }
+  return splits;
 }

@@ -71,13 +71,46 @@ export function splitTheme(css: string): ThemePart[] {
     ];
   }
   const parts: ThemePart[] = [];
+  addLayers(root, parts);
   visit(root, { text: "", gates: [], reads: [], applies: [] }, parts);
   return parts;
+}
+
+/**
+ * The first block of a layer gives it its place among the layers, also when the
+ * item uses nothing in that block. So their order counts for every item.
+ */
+function addLayers(root: Container, parts: ThemePart[]): void {
+  const order: string[] = [];
+  const visitLayers = (container: Container, around: string) => {
+    for (const node of container.nodes ?? []) {
+      if (node.type === "rule") visitLayers(node, around);
+      if (node.type !== "atrule") continue;
+      const name = node.name.toLowerCase();
+      const head = headOf(node);
+      const isLayer =
+        name === "layer" || (IMPORTS.has(name) && /\blayer\b/.test(head));
+      const place = `${around}${head};`;
+      if (isLayer && (head === "@layer" || !order.includes(place)))
+        order.push(place);
+      if (node.nodes) visitLayers(node, `${around}${head}{`);
+    }
+  };
+  visitLayers(root, "");
+  if (order.length === 0) return;
+  parts.push({
+    ...{ text: order.join(""), gates: [], token: null, isImport: false },
+    ...{ reads: [], applies: [], animates: [], paths: [] },
+  });
 }
 
 function visit(container: Container, around: Around, parts: ThemePart[]): void {
   /** What the block declares, apart from custom properties. */
   const own: string[] = [];
+  /** `@apply` can set a custom property too, and then their order decides. */
+  const hasApply = (container.nodes ?? []).some(
+    (node) => node.type === "atrule" && node.name.toLowerCase() === "apply",
+  );
   let place = parts.length;
   const add = (
     body: string,
@@ -107,8 +140,11 @@ function visit(container: Container, around: Around, parts: ThemePart[]): void {
       case "comment":
         break;
       case "decl":
-        if (node.prop.startsWith("--")) add(serialize(node), tokenOf(node));
-        else own.push(serialize(node));
+        if (!node.prop.startsWith("--")) own.push(serialize(node));
+        else {
+          add(serialize(node), tokenOf(node));
+          if (hasApply) own.push(`${node.prop}:;`);
+        }
         break;
       case "rule": {
         flush();

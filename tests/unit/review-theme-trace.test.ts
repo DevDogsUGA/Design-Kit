@@ -288,6 +288,59 @@ describe("other rules", () => {
   });
 });
 
+describe("a class that code joins from two pieces", () => {
+  it.each([
+    [".badgeLarge", '"badge" + size; size = "Large"'],
+    [".strawberry", '"straw" + kind; kind = "berry"'],
+    [".card-strawberry", '"card-straw" + kind; kind = "berry"'],
+  ])("counts for %s", (selector, code) => {
+    const css = (color: string) => `${selector} { color: ${color}; }`;
+    const others = { others: selector.slice(1) };
+    expect(reopens(css("red"), css("blue"), code, others)).toBe(true);
+    expect(reopens(css("red"), css("blue"), "straw badge", others)).toBe(false);
+  });
+  it("counts for the token of a utility", () => {
+    const css = (color: string) => `@theme { --color-cranberry: ${color}; }`;
+    const code = '"bg-cran" + kind; kind = "berry"';
+    expect(reopens(css("red"), css("blue"), code)).toBe(true);
+    expect(reopens(css("red"), css("blue"), "bg-cran")).toBe(false);
+  });
+  it("does not count for a piece of one letter", () => {
+    const css = (color: string) => `.border { color: ${color}; }`;
+    const others = { others: "border" };
+    expect(reopens(css("red"), css("blue"), "b order", others)).toBe(false);
+  });
+});
+
+describe("the order of layers", () => {
+  const rules =
+    "@layer two { .a { color: red; } } @layer one { .a { color: blue; } }";
+  const others = { others: "a b" };
+  it.each([
+    ["a block", (name: string) => `@layer ${name} { .b { top: 0; } }`],
+    ["a statement", (name: string) => `@layer ${name};`],
+    ["an import", (name: string) => `@import "./b.css" layer(${name});`],
+  ])("counts when only %s decides it", (_, first) => {
+    const [before, after] = [first("one"), first("two")];
+    expect(reopens(before + rules, after + rules, "a", others)).toBe(true);
+  });
+  it("is not what a layer has in it", () => {
+    const css = (top: number) => `@layer one { .b { top: ${top}; } } ${rules}`;
+    expect(reopens(css(0), css(1), "a", others)).toBe(false);
+    expect(reopens(css(0), css(1), "b", others)).toBe(true);
+  });
+});
+
+it("knows whether @apply comes after a custom property", () => {
+  const css = (body: string) => `.a { ${body} color: var(--tone); }`;
+  const [own, apply] = ["--tone: red;", "@apply [--tone:blue];"];
+  const options = { others: "a" };
+  for (const more of ["", "display: block; "])
+    expect(
+      reopens(css(more + own + apply), css(more + apply + own), "a", options),
+    ).toBe(true);
+});
+
 describe("the text of a part", () => {
   it("has no comments and no extra spaces", () => {
     const before = `@media (min-width:1px) and (max-width: 9px) {

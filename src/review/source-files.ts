@@ -1,6 +1,5 @@
 /** Reads the files that the items can depend on, and finds what they import. */
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire } from "node:module";
 import {
   dirname,
   join,
@@ -29,7 +28,6 @@ import {
   type FileExports,
   fileExports,
   findImportedFile,
-  loadTs,
   type ModuleSpecifier,
   type ProjectImports,
   storyComponentImport,
@@ -107,8 +105,6 @@ interface Settings {
   stamp: string;
   repository: Repository | null;
   imports: ProjectImports;
-  /** Files behind imports such as "#lib/date". */
-  packageImports: Map<string, string>;
   /** Whether Git ignores a file of the app. */
   ignored: Map<string, boolean>;
 }
@@ -171,7 +167,6 @@ export function createSourceFiles(
           paths,
           components.ok ? components.config : { aliases: {}, resolved: NONE },
         ),
-        packageImports: new Map(),
         ignored: new Map(),
       };
     }
@@ -200,12 +195,7 @@ export function createSourceFiles(
   }
 
   /** Each file is read once, so every item sees the same version of it. */
-  function openFiles({
-    repository,
-    imports,
-    packageImports,
-    ignored,
-  }: Settings): OpenFiles {
+  function openFiles({ repository, imports, ignored }: Settings): OpenFiles {
     const sources = new Map<string, SourceFile | null>();
     const found = new Map<string, string | null>();
     const outside = new Map<string, Target>();
@@ -223,15 +213,38 @@ export function createSourceFiles(
       const path = withoutQuery(specifier);
       const isStyle = STYLE_FILE.test(from);
       const wanted = findWanted(path, from);
-      const file = wanted
-        ? findFile(wanted, isStyle)
-        : path.startsWith("#")
-          ? resolvePackageImport(path, from)
-          : null;
+      const file = wanted && findFile(wanted, isStyle);
       if (file !== null) return follow(file);
+      if (path.startsWith("#")) {
+        const found = finder.findImport(path, from, isStyle);
+        if (found) return resolveMapped(found, isStyle);
+      }
       if (/^[./#]/.test(path))
         return wanted === null ? NO_TARGET : describeMissing(wanted);
+      return resolveInPackage(path, from, isStyle, wanted);
+    }
 
+    /**
+     * An import through `imports` in package.json. TypeScript would answer with
+     * the types of a compiled file, and Vite loads the file itself.
+     */
+    function resolveMapped(
+      { target, from }: { target: string; from: string },
+      isStyle: boolean,
+    ): Target {
+      if (!target.startsWith("./"))
+        return resolveInPackage(target, from, isStyle, null);
+      const wanted = join(dirname(from), target);
+      const file = findFile(wanted, isStyle);
+      return file === null ? describeMissing(wanted) : follow(file);
+    }
+
+    function resolveInPackage(
+      path: string,
+      from: string,
+      isStyle: boolean,
+      wanted: string | null,
+    ): Target {
       const entry = finder.find(path, from, isStyle);
       if (!entry) return wanted ? describeMissing(wanted) : NO_TARGET;
       const target = entry.target && findFile(entry.target, isStyle);
@@ -284,19 +297,6 @@ export function createSourceFiles(
         file = findImportedFile(path, isStyle ? STYLE_SUFFIXES : undefined);
         found.set(key, file);
       }
-      return file;
-    }
-
-    /** Package imports are slow to resolve, so they stay while the file exists. */
-    function resolvePackageImport(specifier: string, from: string) {
-      const packageFile = isInApp(from)
-        ? paths.packageFile
-        : join(finder.packageOf(from)?.folder ?? dirname(from), "package.json");
-      const key = `${packageFile}\n${specifier}`;
-      const known = packageImports.get(key);
-      if (known !== undefined && stampOf(known) !== null) return known;
-      const file = findPackageImport(specifier, packageFile);
-      if (file !== null) packageImports.set(key, file);
       return file;
     }
 
@@ -453,33 +453,6 @@ function listStorybookFiles(folder: string): string[] {
     .filter((name) => /\.([cm]?[jt]sx?|mdx|css|json|html)$/.test(name))
     .sort()
     .map((name) => join(folder, name));
-}
-
-/** Resolves an import such as "#lib/date" through `imports` in package.json. */
-function findPackageImport(
-  specifier: string,
-  packageFile: string,
-): string | null {
-  const ts = loadTs();
-  const found = ts.resolveModuleName(
-    specifier,
-    packageFile,
-    {
-      allowJs: true,
-      jsx: ts.JsxEmit.Preserve,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      resolveJsonModule: true,
-    },
-    ts.sys,
-  ).resolvedModule?.resolvedFileName;
-  if (found) return join(found);
-  try {
-    // TypeScript finds no style sheets and no images.
-    return createRequire(packageFile).resolve(specifier);
-  } catch {
-    return null;
-  }
 }
 
 /** Outside a repository, Git ignores nothing. */

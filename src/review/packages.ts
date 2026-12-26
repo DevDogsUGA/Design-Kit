@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   resolveExportsSubpath,
+  resolveImportsEntry,
   splitPackageSpecifier,
 } from "../core/theme-files";
 import { stampOf } from "./stamp";
@@ -38,6 +39,15 @@ export interface FoundPackage {
 export interface PackageFinder {
   /** Null when the package is not installed. `path` has no query. */
   find: (path: string, from: string, isStyle: boolean) => FoundPackage | null;
+  /**
+   * What an import such as "#lib/date" stands for: a path or a package, as seen
+   * from `from`. Null when the nearest `package.json` does not have it.
+   */
+  findImport: (
+    path: string,
+    from: string,
+    isStyle: boolean,
+  ) => { target: string; from: string } | null;
   /** The folder and the name of the package that a file belongs to. */
   packageOf: (file: string) => { name: string; folder: string } | null;
   /**
@@ -155,6 +165,22 @@ export function createPackageFinder(): PackageFinder {
           : null;
       answers.set(key, answer);
       return answer;
+    },
+    findImport(path, from, isStyle) {
+      let folder = dirname(from);
+      while (!readManifest(folder) && folder !== dirname(folder))
+        folder = dirname(folder);
+      const imports = readManifest(folder)?.imports;
+      const target = isRecord(imports)
+        ? resolveImportsEntry(
+            imports,
+            path,
+            isStyle ? STYLE_CONDITIONS : SCRIPT_CONDITIONS,
+          )
+        : null;
+      return target === null
+        ? null
+        : { target, from: join(folder, "package.json") };
     },
     packageOf,
     refresh() {

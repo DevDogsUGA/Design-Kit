@@ -658,6 +658,67 @@ describe("a package of the same repository", () => {
     ]);
   });
 
+  describe("with an import through its package.json", () => {
+    const TONE = "../packages/sdk/dist/tone.js";
+    const card = () => component("card", 'import { Logo } from "@acme/sdk";');
+    const useTone = (target: string) => {
+      const file = join(parent, "packages/sdk/package.json");
+      const manifest: object = JSON.parse(readFileSync(file, "utf8"));
+      const imports = { "#tone": target, "#dist/*": "./dist/*.js" };
+      write(
+        "../packages/sdk/package.json",
+        JSON.stringify({ ...manifest, imports }),
+      );
+      write(
+        "../packages/sdk/src/logo.tsx",
+        'import { tone } from "#tone";\nexport const Logo = tone;\n',
+      );
+    };
+
+    it("gives the file that Vite loads, and not its types", async () => {
+      useTone("./dist/tone.js");
+      write(TONE, "export const tone = 1;\n");
+      write("../packages/sdk/dist/tone.d.ts", "export const tone: number;\n");
+      const files = async () => (await read(card())).card!.files;
+      const before = await files();
+      expect(before).toContain(TONE);
+      expect(before).not.toContain("../packages/sdk/dist/tone.d.ts");
+      rmSync(join(dir, TONE));
+      const gone = [
+        { file: "packages/sdk/dist/tone.js", package: "@acme/sdk" },
+      ];
+      expect(await missing(card())).toEqual([gone]);
+      rmSync(join(dir, "../packages/sdk/dist/tone.d.ts"));
+      expect(await missing(card())).toEqual([gone]);
+    });
+
+    it("follows it to another package", async () => {
+      useTone("@acme/tones");
+      write("../packages/tones/package.json", '{ "name": "@acme/tones" }');
+      write("../packages/tones/index.js", "export const tone = 1;\n");
+      mkdirSync(join(parent, "packages/sdk/node_modules/@acme"), {
+        recursive: true,
+      });
+      symlinkSync(
+        join(parent, "packages/tones"),
+        join(parent, "packages/sdk/node_modules/@acme/tones"),
+      );
+      expect((await read(card())).card!.files).toContain(
+        "../packages/tones/index.js",
+      );
+    });
+
+    it("finds a file behind a star", async () => {
+      useTone("./dist/tone.js");
+      write(TONE, "");
+      write("../packages/sdk/dist/size.js", "");
+      write("../packages/sdk/src/logo.tsx", 'import "#dist/size";\n');
+      expect((await read(card())).card!.files).toContain(
+        "../packages/sdk/dist/size.js",
+      );
+    });
+  });
+
   it("gives theme files that follow the rules of the theme", async () => {
     write("src/theme.css", '@import "@acme/sdk/palette.css";\n');
     const items = [

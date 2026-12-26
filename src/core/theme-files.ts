@@ -187,7 +187,23 @@ export function resolveExportsSubpath(
   const map: Record<string, unknown> = isSubpathMap
     ? (exports as Record<string, unknown>)
     : { ".": exports };
+  return resolveInMap(map, subpath, conditions);
+}
 
+/** Resolves an import such as "#lib/date" through an `imports` map. */
+export function resolveImportsEntry(
+  imports: Record<string, unknown>,
+  specifier: string,
+  conditions: readonly string[],
+): string | null {
+  return resolveInMap(imports, specifier, conditions);
+}
+
+function resolveInMap(
+  map: Record<string, unknown>,
+  subpath: string,
+  conditions: readonly string[],
+): string | null {
   if (Object.hasOwn(map, subpath)) {
     return resolveExportTarget(map[subpath], "", conditions);
   }

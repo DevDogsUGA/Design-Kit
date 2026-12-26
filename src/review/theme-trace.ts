@@ -4,6 +4,7 @@ import {
   appliesUnnamed,
   baseToken,
   hasAll,
+  splitsOf,
   tokenWords,
   wordsOf,
 } from "./theme-names";
@@ -203,11 +204,13 @@ export function createThemeTracer({
   };
   for (const name of global.tokens) always.tokens.push(...readTokens(name));
 
-  const vocabulary = new Set([
-    ...tokens.flatMap(({ words }) => words.flat()),
-    ...gates.flatMap(({ words }) => words),
-    ...[...classes.values()].flatMap(({ words }) => words),
-  ]);
+  const vocabulary = new Set(
+    [
+      ...tokens.flatMap(({ words }) => words.flat()),
+      ...gates.flatMap(({ words }) => words),
+      ...[...classes.values()].flatMap(({ words }) => words),
+    ].flatMap((word) => [word, ...splitsOf(word).flat()]),
+  );
 
   /** What a package names of this theme. Most packages name nothing of it. */
   const found = new Map<
