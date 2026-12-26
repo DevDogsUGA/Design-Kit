@@ -1,9 +1,10 @@
 /** Sends what the previews found to the server, one request after the other. */
-import type {
-  CheckIssue,
-  ReviewState,
-  Variation,
-  VariationKey,
+import {
+  type CheckIssue,
+  type ReviewState,
+  UNCHECKED,
+  type Variation,
+  type VariationKey,
 } from "../contract";
 import { type Act, changedItem, type Failure } from "./data";
 import type { StoryResult } from "./story-frame";
@@ -23,26 +24,33 @@ export interface Report {
   again: () => void;
 }
 
-/**
- * "done" is a result. "missing" also counts, because the app has no axe. After
- * "silent" the check stays open: axe should have sent a report, and did not.
- */
-export type AxeAnswer = "done" | "missing" | "silent";
+/** The text of a check that stays open, because axe should have sent a report. */
+export const NO_AXE_REPORT = "Axe sent no report.";
 
-export function axeAnswerOf(story: {
-  /** Null when axe sent no report. */
-  issues: readonly CheckIssue[] | null;
+/** What a story that ended says about its checks. */
+export function issuesOf(story: {
+  /** Null when axe sent none. */
+  report: readonly CheckIssue[] | null;
   /** An error, or a failed play function. */
   failures: readonly CheckIssue[];
   isDocs: boolean;
   /** The story or the project turned axe off. */
   isAxeOff: boolean;
   isAxeInstalled: boolean;
-}): AxeAnswer {
-  // A story with a failure does not pass, whatever axe says.
-  if (story.issues || story.failures.length > 0) return "done";
-  if (story.isDocs || story.isAxeOff) return "done";
-  return story.isAxeInstalled ? "silent" : "missing";
+}): CheckIssue[] {
+  const { report, failures } = story;
+  const isDone =
+    report !== null ||
+    story.isDocs ||
+    story.isAxeOff ||
+    !story.isAxeInstalled ||
+    // The story shows nothing that axe could check.
+    failures.some(({ rule }) => rule === "error");
+  return [
+    ...failures,
+    ...(report ?? []),
+    ...(isDone ? [] : [{ rule: UNCHECKED, text: NO_AXE_REPORT }]),
+  ];
 }
 
 /** Results about one source of one item. The server takes them together. */

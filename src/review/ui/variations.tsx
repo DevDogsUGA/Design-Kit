@@ -13,7 +13,13 @@ import type { ItemReview, Variation } from "../contract";
 import type { ReviewItem } from "../items";
 import { DEVICES } from "../project";
 import { DEVICE_ICONS } from "./bars";
-import { Findings, openIssues, storyName, useScreenName } from "./checks";
+import {
+  Findings,
+  isUnchecked,
+  openIssues,
+  storyName,
+  useScreenName,
+} from "./checks";
 import { count, FailureNote, useStudio } from "./context";
 import { rowsOf } from "./groups";
 import { tip } from "./tooltips";
@@ -154,10 +160,10 @@ export function Variations({
 function CheckResult({ variation }: { variation: Variation }) {
   const failed = openIssues(variation).length;
   if (failed > 0) return <span className="failed">{failed} failed</span>;
-  return variation.issues ? (
-    <span className="done">Checks passed</span>
-  ) : (
+  return isUnchecked(variation) ? (
     <span>Not checked</span>
+  ) : (
+    <span className="done">Checks passed</span>
   );
 }
 
@@ -174,12 +180,16 @@ function Cell({
   isWaiting: boolean;
   onPick: () => void;
 }) {
-  const { isApproved, issues } = variation;
+  const { isApproved } = variation;
   const hasFailed = openIssues(variation).length > 0;
   const about = [
     name,
     isApproved ? "Approved" : isWaiting ? "Waits for its preview" : "Pending",
-    hasFailed ? "Checks failed" : issues ? "Checks passed" : "Checks not run",
+    hasFailed
+      ? "Checks failed"
+      : isUnchecked(variation)
+        ? "Checks not run"
+        : "Checks passed",
   ].join(" · ");
   return (
     <button

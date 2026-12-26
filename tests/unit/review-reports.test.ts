@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  CheckIssue,
-  ItemReview,
-  ReviewAction,
-  ReviewState,
-  VariationKey,
+import {
+  type CheckIssue,
+  type ItemReview,
+  type ReviewAction,
+  type ReviewState,
+  UNCHECKED,
+  type VariationKey,
 } from "../../src/review/contract";
 import { mergeDevices } from "../../src/review/project";
 import type { Outcome } from "../../src/review/ui/data";
-import { axeAnswerOf, createReportQueue } from "../../src/review/ui/reports";
+import { createReportQueue, issuesOf } from "../../src/review/ui/reports";
 
 const phone = "plain/phone/light";
 const desktop = "plain/desktop/light";
@@ -196,23 +197,34 @@ describe("the queue of check results", () => {
   });
 });
 
-describe("what counts as a result of axe", () => {
+describe("what a finished story says about its checks", () => {
   const finished = {
-    issues: null,
+    report: null,
     failures: [],
     isDocs: false,
     isAxeOff: false,
     isAxeInstalled: true,
   };
+  const play = { rule: "play", text: "Expected 1" };
+  const error = { rule: "error", text: "No such component" };
   it.each([
-    ["a report without a finding", { issues: [] }, "done"],
-    ["a report with a finding", { issues: [contrast] }, "done"],
-    ["no report, with the addon", {}, "silent"],
-    ["no report, without the addon", { isAxeInstalled: false }, "missing"],
-    ["no report, because axe is off", { isAxeOff: true }, "done"],
-    ["a story that failed before axe ran", { failures: [contrast] }, "done"],
-    ["a docs page", { isDocs: true }, "done"],
-  ])("%s", (_, story, answer) => {
-    expect(axeAnswerOf({ ...finished, ...story })).toBe(answer);
+    ["a report without a finding", { report: [] }, []],
+    ["a report with a finding", { report: [contrast] }, ["contrast"]],
+    ["no report, with the addon", {}, [UNCHECKED]],
+    ["no report, without the addon", { isAxeInstalled: false }, []],
+    ["no report, because axe is off", { isAxeOff: true }, []],
+    ["a docs page", { isDocs: true }, []],
+    // A waiver of "play" must not close the check that axe left open.
+    ["a failed play function", { failures: [play] }, ["play", UNCHECKED]],
+    [
+      "a failed play function and a report",
+      { failures: [play], report: [] },
+      ["play"],
+    ],
+    // Nothing can waive it, so the story runs again anyway.
+    ["a story that did not render", { failures: [error] }, ["error"]],
+  ])("%s", (_, story, rules) => {
+    const issues = issuesOf({ ...finished, ...story });
+    expect(issues.map(({ rule }) => rule)).toEqual(rules);
   });
 });

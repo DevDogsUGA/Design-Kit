@@ -8,12 +8,7 @@ import {
   useState,
 } from "react";
 import type { ColorScheme } from "../../theme/types";
-import type {
-  ItemReview,
-  ReviewState,
-  Variation,
-  VariationKey,
-} from "../contract";
+import type { ReviewState, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
 import type { DeviceSize, ReviewProject } from "../project";
 import type { Act, Failure } from "./data";
@@ -31,40 +26,23 @@ export interface Reports {
   failure: Failure | null;
   /** True when the Storybook has no accessibility addon. */
   isAxeMissing: boolean;
-  /** Finished variations that stay unchecked, because axe sent no report. */
-  withoutAxe: (item: string, review: ItemReview) => Variation[];
 }
 
 /** Sends the results that the server does not have yet. */
 export function useReports(act: Act, state: ReviewState | null): Reports {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [isAxeMissing, setAxeMissing] = useState(false);
-  /** The source of the last render without a report, by item and variation. */
-  const [silent, setSilent] = useState<Readonly<Record<string, string>>>({});
   const [queue] = useState(() => createReportQueue(act, setFailure));
   useLayoutEffect(() => queue.update(state), [queue, state]);
   useEffect(() => queue.stop, [queue]);
   const report = useCallback<Reports["report"]>(
     (found) => {
-      const { item, variation, result } = found;
-      if (result.axe === "silent") {
-        const name = `${item} ${variation}`;
-        setSilent((before) => ({ ...before, [name]: result.source }));
-        return;
-      }
-      if (result.axe === "missing") setAxeMissing(true);
+      if (found.result.isAxeMissing) setAxeMissing(true);
       queue.add(found);
     },
     [queue],
   );
-  return {
-    ...{ report, failure, isAxeMissing },
-    withoutAxe: (item, { source, variations }) =>
-      variations.filter(
-        ({ key, issues }) =>
-          issues === null && silent[`${item} ${key}`] === source,
-      ),
-  };
+  return { report, failure, isAxeMissing };
 }
 
 export interface CheckRun {

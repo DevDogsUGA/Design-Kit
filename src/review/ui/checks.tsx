@@ -1,21 +1,37 @@
 import { Play, Undo2 } from "lucide-react";
-import type { CheckIssue, ItemReview, Variation } from "../contract";
+import {
+  canWaive,
+  type CheckIssue,
+  type ItemReview,
+  UNCHECKED,
+  type Variation,
+} from "../contract";
 import type { ReviewItem } from "../items";
 import { DEVICE_IDS, DEVICES } from "../project";
 import type { CheckRun, Reports } from "./check-run";
 import { count, FailureNote, listNames, useAction, useStudio } from "./context";
+import { NO_AXE_REPORT } from "./reports";
 import { isCovered } from "./status";
 import { cls } from "./ui";
 
+/** What the checks found, and nobody accepted. */
 export const openIssues = ({ issues }: Variation) =>
-  (issues ?? []).filter(({ isWaived }) => !isWaived);
+  (issues ?? []).filter(
+    ({ isWaived, rule }) => !isWaived && rule !== UNCHECKED,
+  );
+
+export const isUnchecked = ({ issues }: Variation): boolean =>
+  issues === null || issues.some(({ rule }) => rule === UNCHECKED);
 
 function countChecks(variations: readonly Variation[]) {
-  const unchecked = variations.filter(({ issues }) => issues === null).length;
-  const failed = variations.filter(
-    (variation) => openIssues(variation).length > 0,
-  ).length;
-  return { unchecked, failed, passed: variations.length - unchecked - failed };
+  const failed = variations.filter((variation) => openIssues(variation).length);
+  const unchecked = variations.filter(isUnchecked);
+  const open = new Set([...failed, ...unchecked]).size;
+  return {
+    failed: failed.length,
+    unchecked: unchecked.length,
+    passed: variations.length - open,
+  };
 }
 
 export function CheckSummary({
@@ -41,6 +57,8 @@ function findingsIn(variations: readonly Variation[]): Finding[] {
   const found = new Map<string, Finding>();
   for (const variation of variations)
     for (const issue of variation.issues ?? []) {
+      // The step says it in its own words.
+      if (issue.rule === UNCHECKED) continue;
       const { story } = variation;
       const key = `${story} ${issue.rule}`;
       const known = found.get(key);
@@ -104,7 +122,7 @@ export function Findings({
               </div>
               {/* The approval file has the waiver. A check that failed later
                   has none yet. A story that did not render needs a fix. */}
-              {!(hasApproval && isWaived) && (isWaived || rule !== "error") && (
+              {!(hasApproval && isWaived) && (isWaived || canWaive(rule)) && (
                 <button
                   type="button"
                   className="link"
@@ -155,9 +173,13 @@ export function Checks({
   // The files move during an approval, so a story can fail for no reason.
   const isApproving = state?.approving != null;
   const mine = progress?.item === item.id ? progress : null;
-  const unchecked = variations.filter(({ issues }) => issues === null);
+  const unchecked = variations.filter(isUnchecked);
   const { failed } = countChecks(variations);
-  const withoutAxe = mine ? 0 : reports.withoutAxe(item.id, review).length;
+  const withoutAxe = mine
+    ? 0
+    : variations.filter(({ issues }) =>
+        issues?.some(({ text }) => text === NO_AXE_REPORT),
+      ).length;
   const hasMissed = missed?.item === item.id && !mine;
   const widths = DEVICE_IDS.map((id) => String(project.devices[id].width));
   function statusText() {

@@ -11,7 +11,7 @@ import {
 import type { CheckIssue } from "../contract";
 import type { ReviewRect } from "../frame-messages";
 import type { PropValue } from "../props";
-import { type AxeAnswer, axeAnswerOf } from "./reports";
+import { issuesOf } from "./reports";
 
 /** Space around the content, for focus rings and shadows. */
 const MARGIN = 24;
@@ -56,12 +56,8 @@ export interface StoryResult {
   /** `ItemReview.source` when the story began to render. */
   source: string;
   issues: CheckIssue[];
-  /**
-   * "missing" when the Storybook has no accessibility addon. "silent" when it
-   * has one, the story did not turn it off, and no report came. The story can
-   * then have problems that nobody saw.
-   */
-  axe: AxeAnswer;
+  /** The Storybook has no accessibility addon. */
+  isAxeMissing: boolean;
 }
 
 /** A failed play function also shows as an error of the story. */
@@ -201,7 +197,7 @@ export function StoryFrame({
   const isEdited = () =>
     edited.current.has(storyId) || Object.keys(props).length > 0;
   /** Axe and the play function did not see the original props after an edit. */
-  function report(issues: CheckIssue[] | null) {
+  function finish(report: CheckIssue[] | null) {
     if (isEdited()) return;
     // The code changed while the story ran, so nobody knows what this is about.
     if (renderedSource.current !== source) {
@@ -210,13 +206,13 @@ export function StoryFrame({
     }
     reported.current = storyId;
     if (source === null) return;
-    const found = [...failures.current, ...(issues ?? [])];
-    const axe = axeAnswerOf({
-      ...{ issues, failures: failures.current, isDocs: viewMode === "docs" },
+    const isAxeMissing = addon.current?.isInstalled === false;
+    const issues = issuesOf({
+      ...{ report, failures: failures.current, isDocs: viewMode === "docs" },
       isAxeOff: skipsAxe.current || addon.current?.isOff === true,
-      isAxeInstalled: addon.current?.isInstalled !== false,
+      isAxeInstalled: !isAxeMissing,
     });
-    onResult({ storyId, source, issues: found, axe });
+    onResult({ storyId, source, issues, isAxeMissing });
   }
   function markRendered() {
     clearTimeout(retry.current);
@@ -260,13 +256,13 @@ export function StoryFrame({
         if (message.storyId !== null && message.storyId !== storyId) break;
         markRendered();
         // A docs page runs no play function and no axe.
-        if (viewMode === "docs") report(null);
+        if (viewMode === "docs") finish(null);
         break;
       case "failed":
         // Storybook does not say which story, and only one is on the page.
         failures.current = addFailure(failures.current, message.issue);
         markRendered();
-        if (message.isLast || viewMode === "docs") report(null);
+        if (message.isLast || viewMode === "docs") finish(null);
         break;
       case "aborted":
         if (message.storyId === storyId) ask({ type: "forceRemount", storyId });
@@ -280,7 +276,7 @@ export function StoryFrame({
         break;
       case "finished":
         if (viewMode === "story" && message.storyId === storyId)
-          report(message.issues);
+          finish(message.issues);
         break;
       case "ready":
         if (rendered === storyId) post(watchContent);
