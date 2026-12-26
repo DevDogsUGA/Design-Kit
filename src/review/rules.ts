@@ -178,24 +178,6 @@ export const EMPTY_REVIEW: SavedReview = {
   seen: null,
 };
 
-/**
- * What agents may know. An unsent comment is not there. A decision with an unsent
- * choice looks open, so agents stop work on the old choice and see no new one.
- * The rules run on this, so no status and no sentence tells more.
- */
-export const withoutDrafts = (saved: SavedReview): SavedReview => ({
-  ...saved,
-  comments: saved.comments.filter(({ isSent }) => isSent),
-  decisions: Object.fromEntries(
-    Object.entries(saved.decisions).map(([id, progress]) => [
-      id,
-      progress.isSent || progress.isDone
-        ? progress
-        : { ...progress, choice: null },
-    ]),
-  ),
-});
-
 // ---- The review
 
 export interface Review {
@@ -231,7 +213,31 @@ const NO_PROGRESS: Progress = {
 };
 
 /** Works out everything that follows from the facts and the saved review. */
-export function createReview(facts: Facts, saved: SavedReview): Review {
+export const createReview = (facts: Facts, saved: SavedReview): Review =>
+  applyRules(facts, saved, (progress) => progress);
+
+/**
+ * What agents may know. An unsent comment is not there. A decision with an unsent
+ * choice looks open, so agents stop work on the old choice and see no new one. A
+ * sent choice can become unsent without an action, when the decision gets another
+ * item. So this looks at what the rules make of it. They run on the result, so no
+ * status and no sentence tells more.
+ */
+export const createAgentReview = (facts: Facts, saved: SavedReview): Review =>
+  applyRules(
+    facts,
+    { ...saved, comments: saved.comments.filter(({ isSent }) => isSent) },
+    (progress) =>
+      progress.isSent || progress.isDone
+        ? progress
+        : { ...progress, choice: null },
+  );
+
+function applyRules(
+  facts: Facts,
+  saved: SavedReview,
+  show: (progress: Progress) => Progress,
+): Review {
   const items = new Map(facts.items.map((item) => [item.id, item]));
   const graph = createGraph(
     [...items.keys()],
@@ -241,7 +247,9 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
   const progress = new Map(
     facts.decisions.map((decision) => [
       decision.id,
-      progressOf(decision, saved, recorded.get(decision.id), facts.designs),
+      show(
+        progressOf(decision, saved, recorded.get(decision.id), facts.designs),
+      ),
     ]),
   );
   const progressFor = (decision: Decision) =>
@@ -770,6 +778,14 @@ function progressOf(
     ? { ...found, choice }
     : { ...NO_PROGRESS, question: found.question, choice, at: found.at };
 }
+
+/** Changes when the reviewer asks for another change. */
+export const requestOf = ({
+  name,
+  items,
+  steps,
+}: Pick<RequestedChange, "name" | "items" | "steps">): string =>
+  sha256(JSON.stringify([name, items, steps])).slice(0, 16);
 
 function stateOf({
   isSent,

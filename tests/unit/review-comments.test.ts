@@ -19,6 +19,7 @@ import {
   type SavedReview,
 } from "../../src/review/rules";
 import { parseSaved } from "../../src/review/store";
+import { askedIn } from "../../src/review/threads";
 import { type Asked, withSeen } from "./review-asked";
 
 type AskedAction = Asked<SavedAction>;
@@ -567,6 +568,45 @@ describe("an agent", () => {
       new Set(["There is no comment with this id."]),
     );
   });
+  it("does not get a reply to a comment that was private", () => {
+    const reply = { type: "reply", comment: id, text: "Private." } as const;
+    const answer = (saved: SavedReview, isSent: boolean) =>
+      send(facts(), saved, { ...reply, isSent });
+    expect(answer(unsent, false).ok).toBe(true);
+    expect(answer(sent, true).ok).toBe(true);
+    expect(answer(sent, false)).toMatchObject({
+      error: expect.stringContaining("changed after you opened it"),
+    });
+  });
+  it("cannot fix what the reviewer asked before", () => {
+    const comments = (saved: SavedReview) => saved.comments[0]!;
+    const version = askedIn(comments(sent));
+    const answer = (saved: SavedReview) =>
+      send(facts(), saved, { ...fix, version }, agent);
+    expect(answer(sent).ok).toBe(true);
+    // Its own reply asks for nothing.
+    const asked = send(
+      facts(),
+      sent,
+      { type: "reply", comment: id, text: "How large?" },
+      agent,
+    );
+    if (!asked.ok) throw new Error(asked.error);
+    expect(answer(asked.saved).ok).toBe(true);
+    const edited = run(
+      facts(),
+      [
+        {
+          ...{ type: "edit-comment", comment: id, text: "Too dark." },
+          severity: "blocking",
+        },
+      ],
+      sent,
+    );
+    expect(answer(edited)).toMatchObject({
+      error: expect.stringContaining("changed after you read it"),
+    });
+  });
   it("cannot fix a resolved comment", () => {
     const resolved = run(facts(), [resolve(sent)], sent);
     expect(send(facts(), resolved, fix, agent)).toMatchObject({
@@ -687,7 +727,7 @@ describe("parseAction", () => {
         comments: [seen],
         changes: [{ decision: "d", version: "v" }],
       },
-      { type: "reply", comment: "c", text: "x" },
+      { type: "reply", comment: "c", text: "x", isSent: true },
     ];
     for (const action of actions)
       expect(parseAction(action)).toEqual({ ok: true, action });
@@ -695,5 +735,8 @@ describe("parseAction", () => {
       version: string;
     }[])
       expect(parseAction(action)).toMatchObject({ ok: false });
+    expect(
+      parseAction({ type: "reply", comment: "c", text: "x" }),
+    ).toMatchObject({ ok: false });
   });
 });

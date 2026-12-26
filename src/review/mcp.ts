@@ -67,7 +67,11 @@ function createRunner({ book, origin }: Studio, closed: AbortSignal): CallTool {
     name: string,
     describe: (work: Work) => unknown,
   ): Promise<CallToolResult> {
-    const result = await book.act(action, { role: "agent", name });
+    const result = await book.act(action, {
+      role: "agent",
+      // A name with several lines would look like more than a name.
+      name: name.replace(/\s+/g, " "),
+    });
     return result.ok
       ? answer(describe({ state: result.state, origin }))
       : failure(result.error);
@@ -91,10 +95,11 @@ function createRunner({ book, origin }: Studio, closed: AbortSignal): CallTool {
       }
       case "get_item": {
         const { item, includeResolved } = TOOLS[name].input.parse(given);
-        const { cursor, ...work } = await read();
+        const work = await read();
         const found = describeItem(work, item, includeResolved);
+        // No cursor. It would skip the events of every other item.
         return found
-          ? answer({ ...found, cursor })
+          ? answer(found)
           : failure(
               `There is no item "${item}". Call list_work with all to get every id.`,
             );
@@ -120,17 +125,19 @@ function createRunner({ book, origin }: Studio, closed: AbortSignal): CallTool {
         );
       }
       case "mark_addressed": {
-        const { comment, summary, author } = TOOLS[name].input.parse(given);
+        const { comment, version, summary, author } =
+          TOOLS[name].input.parse(given);
         return act(
-          { type: "address-comment", comment, text: summary },
+          { type: "address-comment", comment, version, text: summary },
           author,
           showComment(comment),
         );
       }
       case "mark_change_addressed": {
-        const { change, summary, author } = TOOLS[name].input.parse(given);
+        const { change, version, summary, author } =
+          TOOLS[name].input.parse(given);
         return act(
-          { type: "mark-addressed", decision: change, text: summary },
+          { type: "mark-addressed", decision: change, version, text: summary },
           author,
           (work) => {
             const found = work.state.changes.find(

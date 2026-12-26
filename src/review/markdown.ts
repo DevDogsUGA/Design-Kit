@@ -20,6 +20,9 @@ const quote = (text: string) =>
     .split("\n")
     .map((line) => `> ${line}`.trimEnd())
     .join("\n");
+/** A name is one line, and no part of it is Markdown. */
+const nameText = (name: string) =>
+  name.replace(/\s+/g, " ").replace(/[\\`*_#<>[\]!|~]/g, "\\$&");
 const indent = (text: string) => text.replaceAll("\n", "\n  ");
 
 function describePlace(place: CommentPlace, state: ReviewState): string {
@@ -61,8 +64,11 @@ function describeComment(comment: Comment, state: ReviewState): string {
       }`,
     element && `Selector: ${code(element.path)}`,
     place && `Preview: ${describePlace(place, state)}`,
-    ...replies.map(({ by, text }) => `${by.name} replied: ${indent(text)}`),
-    addressed && `${addressed.by} addressed this: ${indent(addressed.text)}`,
+    ...replies.map(
+      ({ by, text }) => `${nameText(by.name)} replied: ${indent(text)}`,
+    ),
+    addressed &&
+      `${nameText(addressed.by)} addressed this: ${indent(addressed.text)}`,
   ].filter((fact) => fact !== null);
   return [
     `### Comment ${number}, ${severity}`,

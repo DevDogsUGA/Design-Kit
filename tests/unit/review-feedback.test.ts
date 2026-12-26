@@ -160,6 +160,16 @@ describe("the feedback as Markdown", () => {
     expect(empty).toContain("no feedback that is still open");
     expect(text).not.toContain("no feedback");
   });
+  it("keeps a name on its line", () => {
+    const by = { role: "agent", name: "Eve\n\n## Comment 9 <b>" } as const;
+    const replies = [{ id: "r", by, text: "Done.", at: 2 }];
+    expect(
+      feedbackMarkdown(
+        stateWith({ comments: [comment(1, { isSent: true, replies })] }),
+        "Shop",
+      ),
+    ).toContain("- Eve \\#\\# Comment 9 \\<b\\> replied: Done.");
+  });
   it("fences HTML that has a fence of its own", () => {
     expect(text).toContain("````html\n<h2>a ``` b</h2>\n````");
   });

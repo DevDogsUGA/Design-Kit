@@ -161,7 +161,7 @@ describe("the webhook", () => {
     );
     expect(Math.abs(Number(timestamp) - Date.now() / 1000)).toBeLessThan(5);
     expect(JSON.parse(first?.body ?? "")).toEqual({
-      id: "q-1",
+      id: "q-1700000000000-1",
       type: "feedback.sent",
       createdAt: "2023-11-14T22:13:20.000Z",
       data: {
@@ -261,6 +261,49 @@ describe("the webhook", () => {
     start();
     await until(() => received.length === 2);
     expect(idsOf()).toEqual([1, 1]);
+  });
+  it("sends what is left when the review no longer has every event", async () => {
+    resumeAfter(0);
+    const kept = [event(2), event(3)];
+    start({
+      book: {
+        ...book,
+        waitForEvents: (options) =>
+          options.after === 0
+            ? Promise.resolve({ events: kept, cursor: 3, hasMissed: true })
+            : book.waitForEvents(options),
+      },
+    });
+    events = kept;
+    await until(() => received.length === 2 && handled() === 3);
+    expect(idsOf()).toEqual([2, 3]);
+    expect(logs).toEqual([expect.stringContaining("missed events")]);
+  });
+  it("gives an event of a new review another id", async () => {
+    resumeAfter(0);
+    start();
+    events = [event(1)];
+    await until(() => received.length === 1 && handled() === 1);
+    await webhooks[0]?.close();
+    // As after a damaged review file.
+    resumeAfter(0);
+    events = [event(1, { at: 1_800_000_000_000 })];
+    start();
+    await until(() => received.length === 2);
+    const [first, second] = received.map(
+      ({ headers }) => headers["x-review-id"],
+    );
+    expect(second).not.toBe(first);
+  });
+  it("keeps its place while another studio runs", async () => {
+    resumeAfter(1);
+    const other = join(app, `.design-kit/studio-${process.ppid}.json`);
+    writeFileSync(other, "{}");
+    await forgetWebhook(app);
+    expect(handled()).toBe(1);
+    rmSync(other);
+    await forgetWebhook(app);
+    expect(existsSync(join(app, ".design-kit/webhook.json"))).toBe(false);
   });
   it("sends each event once when two studios run", async () => {
     resumeAfter(0);

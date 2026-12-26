@@ -37,16 +37,37 @@ export async function startAgent(app) {
     clientInfo: { name: "browser-check", version: "1.0.0" },
   });
   write({ method: "notifications/initialized" });
+  async function call(name, input) {
+    const result = await ask("tools/call", {
+      name,
+      arguments: { author: "Claude", ...input },
+    });
+    const text = result.content.map((part) => part.text).join("\n");
+    if (result.isError) throw new Error(`${name}: ${text}`);
+    return text;
+  }
+  /** What an agent has read before it says that something is fixed. */
+  async function versionOf({ comment, change }) {
+    const { items } = JSON.parse(await call("list_work", { all: true }));
+    for (const { id: item } of items) {
+      const { comments, requestedChanges } = JSON.parse(
+        await call("get_item", { item }),
+      );
+      const found = [...comments, ...requestedChanges].find(
+        ({ id }) => id === (comment ?? change),
+      );
+      if (found) return found.version;
+    }
+    throw new Error(`No item has ${comment ?? change}.`);
+  }
   return {
-    async call(name, input) {
-      const result = await ask("tools/call", {
+    call: async (name, input) =>
+      call(
         name,
-        arguments: { author: "Claude", ...input },
-      });
-      const text = result.content.map((part) => part.text).join("\n");
-      if (result.isError) throw new Error(`${name}: ${text}`);
-      return text;
-    },
+        name.startsWith("mark_")
+          ? { version: await versionOf(input), ...input }
+          : input,
+      ),
     async stop() {
       child.stdin.end();
       await exited;

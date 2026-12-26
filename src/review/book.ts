@@ -3,11 +3,12 @@
  * the studio. The tools of `mcp.ts` use the same book as an agent.
  */
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { detectColorSchemes } from "../cli/doctor";
 import { describeRunning, recoverProject } from "../cli/recover";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
+import { hasAbandonedChanges } from "../core/recovery";
 import { type RunCommand, runCommand, sha256 } from "../core/transaction";
 import {
   type Actor,
@@ -40,11 +41,13 @@ import type {
 } from "./contract";
 import type { ReviewEvent } from "./comments";
 import { createDesignFileReader } from "./design-file";
+import { idAfterMove } from "./design-ids";
 import { placeDesigns } from "./designs";
-import { recordEvents } from "./events";
+import { recordEvents, seenNow } from "./events";
 import { listItems, type ReviewItem } from "./items";
 import { mergeDevices } from "./project";
 import {
+  createAgentReview,
   createReview,
   describeReview,
   type Facts,
@@ -53,7 +56,7 @@ import {
   recordApproval,
   type Review,
   type SavedReview,
-  withoutDrafts,
+  type SeenReview,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
 import {
@@ -61,6 +64,7 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
+import { renameInComments } from "./threads";
 import { own } from "./values";
 
 const REVIEWER_AGE_MS = 10_000;
@@ -69,6 +73,8 @@ const RETURN_TIMEOUT_MS = 10_000;
 const RETURN_POLL_MS = 100;
 /** How often a waiting agent looks for a file edit or another studio. */
 const EVENT_POLL_MS = 1000;
+/** How often one request reads the app again after a killed command. */
+const MAX_READS = 3;
 
 export type { Actor } from "./actions";
 
@@ -79,7 +85,7 @@ export interface ReviewBook {
   act: (action: BookAction, actor: Actor) => Promise<ActionResult>;
   /** An agent says that a sent change is in the code. */
   markAddressed: (
-    change: { decision: string; text: string },
+    change: { decision: string; text: string; version?: string },
     agent: string,
   ) => Promise<ActionResult>;
   /**
@@ -107,7 +113,10 @@ export interface EventAnswer {
   events: ReviewEvent[];
   /** Pass it as `after` the next time. */
   cursor: number;
-  /** The review no longer has every event after `after`. */
+  /**
+   * The review no longer has every event after `after`. The list then has all
+   * that it still has.
+   */
   hasMissed: boolean;
 }
 
@@ -185,6 +194,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   let frozen: Snapshot | null = null;
   /** The last snapshot from before another studio or command began. */
   let last: Snapshot | null = null;
+  /** What agents saw first, while the review has nothing to save. */
+  let firstSeen: SeenReview | null = null;
 
   // ---- One job at a time
 
@@ -211,7 +222,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   let reading: Promise<Current> | null = null;
   /** Requests that arrive together share one answer. */
   function readCurrent(): Promise<Current> {
-    reading ??= enqueue(refresh).finally(() => {
+    reading ??= enqueue(() => refresh()).finally(() => {
       reading = null;
     });
     return reading;
@@ -295,7 +306,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   const findRunning = async (stored: StoredReview): Promise<string | null> =>
     stored.approvingElsewhere === null ? describeRunning(appDir) : null;
 
-  async function refresh(): Promise<Current> {
+  async function refresh(attempt = 1): Promise<Current> {
     if (frozen) return publish(frozen, await store.read());
     // The files of another studio or command move at any moment, so this asks
     // before and after it reads them.
@@ -314,21 +325,31 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const running = (await findRunning(stored)) ?? runsBefore;
     if (isBusy || stored.approvingElsewhere !== null || running !== null)
       return publish(last ?? snapshot, stored, { running });
+    // A command can start after the first look and be killed before the second.
+    // What it left is not true yet, so the files go back and are read again.
+    if (hasAbandonedChanges(appDir)) {
+      if (attempt < MAX_READS) return refresh(attempt + 1);
+      return publish(last ?? snapshot, stored);
+    }
     last = snapshot;
     return publish(snapshot, await noteChanges(snapshot, stored));
   }
 
   /** Saves the events of a file edit, or of an approval that ended. */
   async function noteChanges(
-    { facts, reviewer }: Snapshot,
+    snapshot: Snapshot,
     stored: StoredReview,
   ): Promise<StoredReview> {
+    const { facts, reviewer } = snapshot;
     const cause = {
       by: authorOf(nameActor({ role: "reviewer" }, reviewer)),
       isAction: false,
     };
-    const note = (saved: SavedReview) =>
-      recordEvents(facts, saved, saved, cause, Date.now());
+    if (stored.saved.seen === null) firstSeen ??= seenNow(facts, stored.saved);
+    const note = (before: SavedReview) => {
+      const saved = followPromotions(before, snapshot);
+      return recordEvents(facts, saved, saved, cause, Date.now(), firstSeen);
+    };
     if (note(stored.saved) === stored.saved) return stored;
     try {
       return await store.update((saved, approvingElsewhere) =>
@@ -338,6 +359,34 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       // Reading works without the lock. The next request tries again.
       return stored;
     }
+  }
+
+  /**
+   * An approval gives a draft another id, and its comments follow. The studio can
+   * stop between the two, and another page can save a comment with the old id
+   * after it. Then the comment would hold up nothing.
+   */
+  function followPromotions(
+    saved: SavedReview,
+    { facts, config: { paths } }: Snapshot,
+  ): SavedReview {
+    const ids = new Set(
+      saved.comments.flatMap(({ item, place }) => [
+        ...(item === null ? [] : [item]),
+        ...(place?.view === "library" ? [place.item] : []),
+      ]),
+    );
+    let { comments } = saved;
+    for (const from of ids) {
+      if (facts.items.some(({ id }) => id === from)) continue;
+      const to = idAfterMove(from, paths);
+      const item = facts.items.find(({ id }) => id === to);
+      if (!item || !own(facts.approvals, to)) continue;
+      // Storybook can leave out a draft for a moment, while someone edits it.
+      const draft = join(appDir, paths.draft, posix.basename(item.file));
+      if (!existsSync(draft)) comments = renameInComments(comments, from, to);
+    }
+    return comments === saved.comments ? saved : { ...saved, comments };
   }
 
   /** Gives the state its revision, which grows when anything changed. */
@@ -461,7 +510,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         const cause = { by: authorOf(named), isAction: true };
         return change.saved === saved
           ? saved
-          : recordEvents(facts, saved, change.saved, cause, now);
+          : recordEvents(facts, saved, change.saved, cause, now, firstSeen);
       }
       error = change.error;
       return saved;
@@ -757,7 +806,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       const oldest = events[0]?.id ?? lastEvent + 1;
       // A new review counts from 1 again.
       if (from > lastEvent || from < oldest - 1)
-        return { events: [], cursor: lastEvent, hasMissed: true };
+        return {
+          events: events.filter(accept),
+          cursor: lastEvent,
+          hasMissed: true,
+        };
       const since = from;
       const found = events.filter((event) => event.id > since && accept(event));
       const left = deadline - Date.now();
@@ -779,8 +832,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     noteAgent: () => {
       hasAgent = true;
     },
-    markAddressed: ({ decision, text }, name) =>
-      act({ type: "mark-addressed", decision, text }, { role: "agent", name }),
+    markAddressed: (change, name) =>
+      act({ type: "mark-addressed", ...change }, { role: "agent", name }),
     planApproval: (id) =>
       track(async () => {
         const current = await readCurrent();
@@ -820,7 +873,7 @@ const notReadyText = (
 
 function viewOf({ snapshot, stored, state }: Current, actor: Actor) {
   if (actor.role === "reviewer") return state;
-  const review = createReview(snapshot.facts, withoutDrafts(stored.saved));
+  const review = createAgentReview(snapshot.facts, stored.saved);
   return { ...state, ...describeReview(review) };
 }
 

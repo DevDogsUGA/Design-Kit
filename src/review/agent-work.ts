@@ -11,6 +11,8 @@ import {
   type Variation,
 } from "./contract";
 import type { ReviewItem } from "./items";
+import { requestOf } from "./rules";
+import { askedIn } from "./threads";
 
 /** `origin` is the address of the studio. */
 export interface Work {
@@ -31,6 +33,7 @@ export function describeComment({ state, origin }: Work, comment: Comment) {
   const [source] = element?.sources ?? [];
   return {
     id: comment.id,
+    version: askedIn(comment),
     number: comment.number,
     item: comment.item,
     status: comment.isResolved ? "resolved" : addressed ? "addressed" : "open",
@@ -118,6 +121,7 @@ export function describeChange(
   const { decision, name, steps, addressed } = change;
   return {
     id: decision,
+    version: requestOf(change),
     name,
     status: change.state,
     steps,

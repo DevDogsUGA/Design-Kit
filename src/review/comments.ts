@@ -97,7 +97,12 @@ export type CommentAction =
       severity: Severity;
     }
   | { type: "delete-comment"; comment: string; version: string }
-  | { type: "reply"; comment: string; text: string }
+  /**
+   * `isSent` is what the reviewer saw. The server refuses a reply to a comment
+   * that went to agents meanwhile, because the text could be private. An agent
+   * sees only sent ones and leaves it out.
+   */
+  | { type: "reply"; comment: string; text: string; isSent?: boolean }
   | {
       type: "resolve-comment";
       comment: string;

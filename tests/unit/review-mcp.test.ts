@@ -34,6 +34,7 @@ import type {
   StudioAction,
 } from "../../src/review/contract";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
+import { startOf } from "../../src/core/recovery";
 import { findStudios, writeStudioFile } from "../../src/review/studio-file";
 import { type Asked, withSeen } from "./review-asked";
 
@@ -216,10 +217,9 @@ interface Events {
 }
 interface Item {
   comments: Record<string, unknown>[];
-  requestedChanges: { status: string; steps: string[] }[];
+  requestedChanges: { status: string; steps: string[]; version: string }[];
   failedChecks: unknown[];
   blockedBy: { step: string; text: string }[];
-  cursor: number;
 }
 
 describe("the address for agents", () => {
@@ -357,13 +357,15 @@ describe("an agent with the MCP client", () => {
     });
     expect(
       await call(client, "mark_addressed", {
-        ...{ comment: id, summary: "Larger.", author: "Codex" },
+        ...{ comment: id, version: item.comments[0]?.version },
+        ...{ summary: "Larger.", author: "Co\n\n## dex" },
       }),
     ).toMatchObject({ status: "addressed", replies: [{ text: "How large?" }] });
     const [found] = (await readState()).comments;
     expect(found).toMatchObject({
       replies: [{ by: { role: "agent", name: "Codex" } }],
-      addressed: { by: "Codex", text: "Larger." },
+      // A name is one line.
+      addressed: { by: "Co ## dex", text: "Larger." },
       isResolved: false,
     });
     await review({
@@ -391,8 +393,14 @@ describe("an agent with the MCP client", () => {
       choice: { keep: ["orbit"], as: null, split: {} },
     });
     const get = () => call<Item>(client, "get_item", { item: "ui-button" });
-    expect((await get()).requestedChanges).toEqual([]);
-    const input = { change: "shape", summary: "Round now.", author: "Codex" };
+    const empty = await get();
+    expect(empty.requestedChanges).toEqual([]);
+    // It would skip the events of the other items.
+    expect(empty).not.toHaveProperty("cursor");
+    const input = {
+      ...{ change: "shape", version: "old" },
+      ...{ summary: "Round now.", author: "Codex" },
+    };
     expect(
       await callText(client, "mark_change_addressed", input),
     ).toMatchObject({ isError: true });
@@ -400,7 +408,16 @@ describe("an agent with the MCP client", () => {
     const [change] = (await get()).requestedChanges;
     expect(change?.status).toBe("sent");
     expect(change?.steps.length).toBeGreaterThan(0);
-    expect(await call(client, "mark_change_addressed", input)).toMatchObject({
+    expect(await callText(client, "mark_change_addressed", input)).toEqual({
+      isError: true,
+      text: expect.stringContaining("is another one now"),
+    });
+    expect(
+      await call(client, "mark_change_addressed", {
+        ...input,
+        version: change?.version,
+      }),
+    ).toMatchObject({
       status: "addressed",
       items: [{ id: "ui-button", storyFile: "src/ui/button.stories.tsx" }],
     });
@@ -622,7 +639,12 @@ describe("design-kit mcp", () => {
     expect(event).toMatchObject({ type: "feedback.sent" });
     const input = { comment: event?.comment, author: "Codex" };
     await call(client, "reply_to_comment", { ...input, text: "How large?" });
-    await call(client, "mark_addressed", { ...input, summary: "Larger." });
+    const { comments } = await call<Item>(client, "get_item", {
+      item: "ui-button",
+    });
+    await call(client, "mark_addressed", {
+      ...{ ...input, version: comments[0]?.version, summary: "Larger." },
+    });
     const id = event?.comment ?? "";
     const state = await review({
       ...{ type: "resolve-comment", comment: id, isResolved: true },
@@ -664,16 +686,19 @@ describe("design-kit mcp", () => {
     await new Promise((done) => closed.close(done));
     await announce();
     const later = Date.now() + 60_000;
-    const stale = (url: string) => ({ url, token: "x", startedAt: later });
+    const stale = (url: string, pid: number | null = null) => ({
+      ...{ url, token: "x", startedAt: later },
+      process: pid && startOf(pid),
+    });
     // Two processes that run, and are not a studio.
     const [first, second] = [process.ppid, 1];
-    putFile(first, stale(`http://127.0.0.1:${free.port}/mcp`));
-    putFile(second, stale(`http://127.0.0.1:${address.port}/mcp`));
+    putFile(first, stale(`http://127.0.0.1:${free.port}/mcp`, first));
+    putFile(second, stale(`http://127.0.0.1:${address.port}/mcp`, second));
     expect(await findStudios(app)).toHaveLength(3);
     const { client } = await connectChild();
     expect((await callText(client, "list_work")).isError).toBe(false);
     expect(asked).toBeGreaterThan(0);
-    putFile(first, stale("http://evil.example/mcp"));
+    putFile(first, stale("http://evil.example/mcp", first));
     putFile(second, "{");
     expect(await findStudios(app)).toHaveLength(1);
 
@@ -682,6 +707,12 @@ describe("design-kit mcp", () => {
     asked = 0;
     expect((await callText(client, "list_work")).isError).toBe(false);
     expect(asked).toBe(0);
+    // Also when another program has its process id.
+    if (startOf(first) !== null) {
+      putFile(first, stale(`http://127.0.0.1:${address.port}/mcp`));
+      expect((await callText(client, "list_work")).isError).toBe(false);
+      expect(asked).toBe(0);
+    }
     other.close();
     // The next studio removes what a dead process left.
     await announce();

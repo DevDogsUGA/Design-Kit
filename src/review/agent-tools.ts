@@ -13,11 +13,11 @@ const INSTRUCTIONS = `This is one design review of an app's components. A human 
 
 Start with list_work. Call get_item for an item before you edit it. It has the story file, the stories, the comments with their element and source line, the requested changes with their steps, the failed checks with their selector, and what still blocks the item.
 
-A comment asks for a change to the item. A blocking comment holds up approval and a suggestion does not. Make the change within the scope that the user gave you, test it, then call mark_addressed with one sentence about what you did. Call reply_to_comment for a question or a disagreement.
+A comment asks for a change to the item. A blocking comment holds up approval and a suggestion does not. Make the change within the scope that the user gave you, test it, then call mark_addressed with the comment's version and one sentence about what you did. Call reply_to_comment for a question or a disagreement.
 
-A requested change comes from a design decision. Do all of its steps once, also when it names several items. Then call mark_change_addressed. Stop work on a change after a change.withdrawn event.
+A requested change comes from a design decision. Do all of its steps once, also when it names several items. Then call mark_change_addressed with the version of the change. Stop work on a change after a change.withdrawn event.
 
-Call wait_for_event with the last cursor to receive the next feedback. When it answers "missed", call list_work again. Stop waiting when the user ends the review, or after two results without an event.
+Call wait_for_event with the last cursor from list_work or wait_for_event to receive the next feedback. When it answers "missed", call list_work again. Stop waiting when the user ends the review, or after two results without an event.
 
 Only the human approves variations and items, resolves comments, accepts failed checks and decides designs. "Addressed" asks the human to look at your work.
 
@@ -32,6 +32,9 @@ const author = z
   .describe("Your name as the reviewer sees it, such as Claude or Codex.");
 const text = (max = MAX_COMMENT_LENGTH) => z.string().trim().min(1).max(max);
 const id = z.string().min(1).max(300);
+const version = id.describe(
+  "The version from get_item when you began. The studio refuses an old one, because the reviewer asks for something else now.",
+);
 const READS = { readOnlyHint: true, openWorldHint: false };
 const WRITES = {
   readOnlyHint: false,
@@ -87,6 +90,7 @@ export const TOOLS = {
       "Ask the reviewer to check your fix for a comment. Call it after you made and tested the change. The comment stays open until the reviewer resolves it.",
     input: z.object({
       comment: id,
+      version,
       summary: text(1000).describe("What you changed, in one sentence."),
       author,
     }),
@@ -97,6 +101,7 @@ export const TOOLS = {
       "Ask the reviewer to confirm a requested change. Call it after every step is done and tested. It ends earlier approvals of the items that the change is about, and of the items that use them.",
     input: z.object({
       change: id.describe("The id from requestedChanges in get_item."),
+      version,
       summary: text(1000).describe(
         "What you changed and tested, in one or two sentences.",
       ),
@@ -113,7 +118,7 @@ export const TOOLS = {
         .int()
         .min(0)
         .optional()
-        .describe("From list_work, get_item or the last call of this tool."),
+        .describe("From list_work or the last call of this tool."),
       seconds: z
         .number()
         .int()

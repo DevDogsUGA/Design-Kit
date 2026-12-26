@@ -31,6 +31,15 @@ export const versionOf = ({
     JSON.stringify([isSent, text, severity, replies, addressed, isResolved]),
   );
 
+/** Changes when the reviewer asks for something else, or answers. */
+export const askedIn = ({ text, severity, replies }: SavedComment): string =>
+  sha256(
+    JSON.stringify([
+      ...[text, severity],
+      replies.filter(({ by }) => by.role === "human").map(({ id }) => id),
+    ]),
+  ).slice(0, 16);
+
 /** The comments that hold up an item. */
 export const openComments = (
   comments: readonly SavedComment[],

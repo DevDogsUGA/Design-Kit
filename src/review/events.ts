@@ -10,13 +10,12 @@ import { sha256 } from "../core/transaction";
 import type { Author, Comment, ReviewEvent } from "./comments";
 import type { RequestedChange } from "./contract";
 import {
-  createReview,
+  createAgentReview,
   type Facts,
   type SavedReview,
   type SeenComment,
   type SeenItem,
   type SeenReview,
-  withoutDrafts,
 } from "./rules";
 import { own } from "./values";
 
@@ -33,7 +32,8 @@ export interface Cause {
 
 /**
  * Adds the events between two saved reviews. Returns `after` itself when there
- * is nothing to save.
+ * is nothing to save. `first` is from `seenNow`, for a review that has saved
+ * nothing yet.
  */
 export function recordEvents(
   facts: Facts,
@@ -41,8 +41,9 @@ export function recordEvents(
   after: SavedReview,
   cause: Cause,
   now: number,
+  first: SeenReview | null = null,
 ): SavedReview {
-  const last = before.seen ?? describe(facts, before, null).seen;
+  const last = before.seen ?? first ?? seenNow(facts, before);
   const { seen, comments, changes } = describe(facts, after, last);
   const found = [
     ...commentEvents(comments, last.comments, cause.by),
@@ -67,6 +68,10 @@ export function recordEvents(
   };
 }
 
+/** What agents see now. */
+export const seenNow = (facts: Facts, saved: SavedReview): SeenReview =>
+  describe(facts, saved, null).seen;
+
 type News = Omit<ReviewEvent, "id" | "at">;
 
 function isEmpty({ comments, changes, items }: SeenReview): boolean {
@@ -77,7 +82,7 @@ function isEmpty({ comments, changes, items }: SeenReview): boolean {
 }
 
 function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
-  const review = createReview(facts, withoutDrafts(saved));
+  const review = createAgentReview(facts, saved);
   const { comments } = review.saved;
   const { changes } = review;
   const items = facts.items.map(({ id }): [string, SeenItem] => {

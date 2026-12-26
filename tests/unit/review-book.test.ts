@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -7,6 +7,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
   writeSync,
@@ -17,7 +18,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
 import type { BookAction } from "../../src/review/actions";
 import type { CommentPlace } from "../../src/review/comments";
-import { type RunCommand, runCommand } from "../../src/core/transaction";
+import {
+  FileTransaction,
+  type RunCommand,
+  runCommand,
+} from "../../src/core/transaction";
 import { type FileChange, hashSource } from "../../src/review/approval-file";
 import * as appFunctions from "../../src/review/approvals";
 import {
@@ -157,6 +162,14 @@ const writeApproval: AppFiles["runApproval"] = async ({
   write(`design-approvals/${item.id}.json`, JSON.stringify(approval));
   return { ok: true, item: item.id, approval, changes: [] };
 };
+
+/** An approval that covers everything, as someone else would commit it. */
+const approvalOf = (item: string): ApprovalFile => ({
+  ...{ schemaVersion: 1, item, name: item, approvedBy: "Ada" },
+  approvedAt: "2026-01-10T10:00:00.000Z",
+  ...{ decisions: [], variations: keys, devices: mergeDevices(), waived: [] },
+  files: readPair(`src/ui/${item}.stories.tsx`),
+});
 
 function open(appFiles: AppFiles | undefined = files): ReviewBook {
   const book = createReviewBook({
@@ -1760,6 +1773,51 @@ describe("events", () => {
     const again = { after: start.cursor, milliseconds: 0 };
     expect((await book.waitForEvents(again)).events).toEqual(found.events);
   });
+  it("tell about the first approval that comes with a file", async () => {
+    const book = open();
+    const { cursor } = await book.waitForEvents({
+      ...{ after: null, milliseconds: 0 },
+    });
+    expect(existsSync(join(app, ".design-kit/review.json"))).toBe(false);
+    // As after a pull.
+    write("design-approvals/button.json", JSON.stringify(approvalOf("button")));
+    const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
+    expect(next.events).toMatchObject([
+      { type: "item.approved", item: "button", by: { name: "Ada" } },
+    ]);
+  });
+  it("say nothing about an approval of a command that was killed", async () => {
+    let reads = 0;
+    const book = open({
+      ...files,
+      readApprovals: (...given) => {
+        reads++;
+        if (reads === 3) {
+          const file = join(app, "design-approvals/button.json");
+          new FileTransaction({
+            journal: { appDir: app, command: "review" },
+          }).write(file, JSON.stringify(approvalOf("button")));
+          // As if the process that wrote it had died now.
+          const { pid } = spawnSync(process.execPath, ["--version"]);
+          const root = join(app, ".design-kit/recovery");
+          const [name = ""] = readdirSync(root);
+          renameSync(
+            join(root, name),
+            join(root, name.replace(/_\d+_/, `_${pid}_`)),
+          );
+        }
+        return files.readApprovals(...given);
+      },
+    });
+    await act(book, comment());
+    const { cursor } = await book.waitForEvents({
+      ...{ after: null, milliseconds: 0 },
+    });
+    while (reads < 5) await book.readState();
+    const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
+    expect(next.events).toEqual([]);
+    expect(existsSync(join(app, "design-approvals/button.json"))).toBe(false);
+  });
   it("say when a cursor is too old, or from another review", async () => {
     const book = open();
     await act(book, comment());
@@ -1775,7 +1833,10 @@ describe("events", () => {
     );
     const at = (after: number) =>
       book.waitForEvents({ after, milliseconds: 0 });
-    expect(await at(3)).toMatchObject({ hasMissed: true, cursor: 700 });
+    // The webhook sends what is left.
+    expect(await at(3)).toMatchObject({
+      ...{ hasMissed: true, cursor: 700, events: [{ id: 700 }] },
+    });
     expect(await at(900)).toMatchObject({ hasMissed: true, cursor: 700 });
     expect(await at(699)).toMatchObject({ hasMissed: false });
   });
@@ -1805,6 +1866,46 @@ describe("events", () => {
     const events = parseSaved(savedText())?.events ?? [];
     expect([events.length, events[0]?.id, events.at(-1)?.id]).toEqual([
       500, 1, 500,
+    ]);
+  });
+});
+
+describe("a comment on a draft that got another id", () => {
+  const add = (book: ReviewBook) =>
+    act(book, {
+      ...{ type: "add-comment", item: "draft-chip", source: "old" },
+      place: {
+        ...{ view: "library", item: "draft-chip", story: "default" },
+        ...{ design: null, device: "phone", theme: "light", props: {} },
+      },
+      ...{ element: null, text: "Too small.", severity: "blocking" },
+    });
+  beforeEach(() => {
+    const file = "src/ui/chip.stories.tsx";
+    write(file, "1");
+    write("src/ui/chip.tsx", "1");
+    index = { ...index, ...entry("ui-chip", "Chip", `./${file}`) };
+    write(
+      "design-approvals/ui-chip.json",
+      JSON.stringify({ ...approvalOf("ui-chip"), files: readPair(file) }),
+    );
+  });
+  it("holds up the approved item, also when it comes late", async () => {
+    const book = open();
+    expect(statusOf(await book.readState(), "ui-chip")).not.toBe("feedback");
+    await add(book);
+    const state = await book.readState();
+    expect(state.comments).toMatchObject([
+      { item: "ui-chip", place: { item: "ui-chip" }, text: "Too small." },
+    ]);
+    expect(statusOf(state, "ui-chip")).toBe("feedback");
+  });
+  it("stays while the draft is still there", async () => {
+    write("src/draft/chip.stories.tsx", "1");
+    const book = open();
+    await add(book);
+    expect((await book.readState()).comments).toMatchObject([
+      { item: "draft-chip" },
     ]);
   });
 });
@@ -1907,6 +2008,32 @@ describe("an agent", () => {
         ],
       },
     });
+  });
+  it("does not see a sent change that got another item", async () => {
+    const book = open();
+    await act(book, {
+      ...{ type: "decide", decision: "shape" },
+      choice: { keep: ["orbit"], as: null, split: {} },
+    });
+    await act(book, { type: "send-feedback" });
+    expect((await book.readState(agent)).changes).toHaveLength(1);
+    const { cursor } = await book.waitForEvents({
+      ...{ after: null, milliseconds: 0 },
+    });
+    write(
+      "design-review.json",
+      read("design-review.json").replace('["button"]', '["button","card"]'),
+    );
+    expect((await book.readState()).changes).toMatchObject([
+      { state: "draft" },
+    ]);
+    const state = await book.readState(agent);
+    expect(state.changes).toEqual([]);
+    expect(state.decisions).toMatchObject([{ choice: null }]);
+    const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
+    expect(next.events).toMatchObject([
+      { type: "change.withdrawn", change: "shape" },
+    ]);
   });
   it("cannot judge", async () => {
     const book = open();

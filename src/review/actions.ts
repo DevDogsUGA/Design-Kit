@@ -25,6 +25,7 @@ import {
   type Progress,
   type Review,
   type SavedReview,
+  requestOf,
   type Stamp,
   timeOf,
 } from "./rules";
@@ -32,6 +33,7 @@ import {
   addComment,
   addressComment,
   addReply,
+  askedIn,
   deleteComment,
   editComment,
   nameComments,
@@ -63,12 +65,20 @@ export interface AddressAction {
   decision: string;
   /** What the agent did, for the reviewer. */
   text: string;
+  /** From `requestOf`, when the agent read the change. An old one is refused. */
+  version?: string;
 }
 
 /** What only agents do. No route of the studio accepts these. */
 export type AgentAction =
   | AddressAction
-  | { type: "address-comment"; comment: string; text: string }
+  | {
+      type: "address-comment";
+      comment: string;
+      text: string;
+      /** From `askedIn`, when the agent read the comment. */
+      version?: string;
+    }
   /** About the whole item, because an agent has no preview to point at. */
   | {
       type: "report-comment";
@@ -183,7 +193,11 @@ export function applyAction(
     if (item && action.source !== review.review(item.id).source)
       return refuse(changedText(item));
   }
-  if ("version" in action && "decision" in action) {
+  if (
+    "version" in action &&
+    "decision" in action &&
+    action.type !== "mark-addressed"
+  ) {
     const now = review.decisions.find(({ id }) => id === action.decision);
     if (now && action.version !== now.version) return refuse(changedText(now));
   }
@@ -251,8 +265,18 @@ function changeComments(
   // An unsent one is private, so an agent gets the same answer as for a wrong id.
   if (!comment || (by.role === "agent" && !comment.isSent))
     return refuse(NO_COMMENT);
-  if ("version" in action && action.version !== versionOf(comment))
-    return refuse(changedCommentText(comment));
+  const isOld =
+    action.type === "address-comment"
+      ? action.version !== undefined && action.version !== askedIn(comment)
+      : action.type === "reply"
+        ? action.isSent === false && comment.isSent
+        : action.version !== versionOf(comment);
+  if (isOld)
+    return refuse(
+      by.role === "agent"
+        ? `Comment ${comment.number} changed after you read it. Call get_item again.`
+        : changedCommentText(comment),
+    );
   switch (action.type) {
     case "edit-comment":
       return answer(editComment(saved, comment, action));
@@ -389,7 +413,7 @@ function confirmChange(
 
 function markAddressed(
   review: Review,
-  { decision: id, text }: AddressAction,
+  { decision: id, text, version }: AddressAction,
   actor: Actor,
   now: number,
 ): ActionChange {
@@ -400,6 +424,10 @@ function markAddressed(
   const { state, name, items, progress, about } = change;
   if (state === "done")
     return refuse(`The reviewer already confirmed the change for ${name}.`);
+  if (version !== undefined && version !== requestOf(change))
+    return refuse(
+      `The change for ${name} is another one now. Call get_item again.`,
+    );
   const by = actor.role === "agent" ? actor.name : "Reviewer";
   // A second report changes only the text. Changed source drops approvals.
   const saved =
@@ -851,7 +879,12 @@ function readAction(body: unknown): StudioAction {
         version: seen(),
       };
     case "reply":
-      return { type: "reply", comment: id("comment"), text: text() };
+      return {
+        type: "reply",
+        comment: id("comment"),
+        text: text(),
+        isSent: flag("isSent"),
+      };
     case "resolve-comment":
       return {
         type: "resolve-comment",

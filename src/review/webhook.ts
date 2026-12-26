@@ -18,7 +18,7 @@ import type { ReviewEvent } from "./comments";
 import type { ReviewState } from "./contract";
 import { readLock, readText, takeLock } from "./lock";
 import { STATE_FOLDER } from "./store";
-import { writePrivate } from "./studio-file";
+import { hasOtherStudio, writePrivate } from "./studio-file";
 import { isRecord, readId } from "./values";
 
 const URL_VARIABLE = "DESIGN_KIT_WEBHOOK_URL";
@@ -61,10 +61,14 @@ export interface Webhook {
   close: () => Promise<void>;
 }
 
-/** Turning the webhook on later must not send everything since it was off. */
+/**
+ * Turning the webhook on later must not send everything since it was off. Another
+ * studio can be about to go on with the queue, so it stays while one runs.
+ */
 export async function forgetWebhook(appDir: string): Promise<void> {
   const folder = join(appDir, STATE_FOLDER);
-  if ((await readLock(join(folder, LOCK_FOLDER))) === null)
+  const isSending = (await readLock(join(folder, LOCK_FOLDER))) !== null;
+  if (!isSending && !(await hasOtherStudio(appDir)))
     await rm(join(folder, FILE), { force: true });
 }
 
@@ -109,18 +113,21 @@ export function startWebhook(options: WebhookOptions): Webhook {
       const { events, cursor, hasMissed } = await book.waitForEvents({
         ...{ after: handled, milliseconds: 60_000, signal },
       });
-      if (hasMissed)
+      if (hasMissed) {
         log(
           "The webhook missed events, because the review no longer has them.",
         );
-      if (hasMissed) {
-        handled = cursor;
+        // It goes on with the oldest one that is left. A new review counts from
+        // 1 again, so the place can also go back.
+        handled = events[0] ? events[0].id - 1 : cursor;
         await save(queue, handled);
       }
       if (events.length === 0) continue;
       const state = await book.readState({ role: "agent", name: "Webhook" });
       for (const event of events) {
-        await deliver(options, `${queue}-${event.id}`, event, state, signal);
+        // A new review uses the same numbers again, but not at the same time.
+        const id = `${queue}-${event.at}-${event.id}`;
+        await deliver(options, id, event, state, signal);
         if (signal.aborted) return;
         handled = event.id;
         await save(queue, handled);
