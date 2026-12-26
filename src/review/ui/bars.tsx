@@ -1,10 +1,10 @@
 import {
+  Check,
   CopyPlus,
+  Hammer,
   type LucideIcon,
   Monitor,
   Moon,
-  PanelLeft,
-  PanelRight,
   Smartphone,
   Sun,
   Tablet,
@@ -17,74 +17,19 @@ import {
   useState,
 } from "react";
 import type { ColorScheme } from "../../theme/types";
-import type { View } from "../address";
+import {
+  BUILT,
+  showsOnlyBuilt,
+  storiesOf,
+  versionsOf,
+  type View,
+} from "../address";
+import type { Variation } from "../contract";
 import type { ReviewItem, ReviewStory } from "../items";
 import { DEVICE_IDS, type Device, DEVICES } from "../project";
+import { BUILT_NAME, Swatch, useDesigns, useStudio } from "./context";
 import { tip } from "./tooltips";
 import { cls, Icon, Switch } from "./ui";
-
-export function Header({
-  name,
-  item,
-  panels,
-  isDark,
-  setDark,
-}: {
-  name: string;
-  item: ReviewItem | null;
-  panels: Record<"left" | "right", { open: boolean; toggle: () => void }>;
-  isDark: boolean;
-  setDark: (dark: boolean) => void;
-}) {
-  return (
-    <header className="head">
-      <div className="row">
-        <Icon
-          icon={PanelLeft}
-          title="Item list"
-          hint="Show or hide the list of items."
-          active={panels.left.open}
-          onClick={panels.left.toggle}
-        />
-        <span className="brand">
-          <svg
-            width="24"
-            height="24"
-            viewBox="0 0 32 32"
-            fill="currentColor"
-            aria-hidden="true"
-          >
-            <path d="M2 9 16 1l14 8-14 8z" />
-            <path d="m2 16 5-3 9 5.1 9-5.1 5 3-14 8z" opacity=".76" />
-            <path d="m2 23 5-3 9 5.1 9-5.1 5 3-14 8z" opacity=".5" />
-          </svg>
-          <b>{name}</b>
-        </span>
-        {item && (
-          <div className="crumb">
-            <span>{item.group}</span>
-            <h1>{item.name}</h1>
-          </div>
-        )}
-      </div>
-      <div className="row actions">
-        <Icon
-          icon={isDark ? Sun : Moon}
-          title={isDark ? "Light studio" : "Dark studio"}
-          hint="Change the colors of the studio. The previews keep theirs."
-          onClick={() => setDark(!isDark)}
-        />
-        <Icon
-          icon={PanelRight}
-          title="Details"
-          hint="Show or hide the stories and props of this item."
-          active={panels.right.open}
-          onClick={panels.right.toggle}
-        />
-      </div>
-    </header>
-  );
-}
 
 function Labelled({
   label,
@@ -131,14 +76,60 @@ function Choices<T extends string>({
   );
 }
 
+function DesignSwitch({
+  item,
+  view,
+  onPick,
+}: {
+  item: ReviewItem;
+  view: View;
+  onPick: Pick<string>;
+}) {
+  const { nameOf, aboutOf } = useDesigns();
+  if (showsOnlyBuilt(item, view.step))
+    return (
+      <strong
+        className="builtLabel"
+        {...tip(
+          BUILT_NAME,
+          "The app's code with the requested changes. You approve this and not a design.",
+        )}
+      >
+        <Hammer />
+        {BUILT_NAME}
+      </strong>
+    );
+  return (
+    <div className="seg designSwitch" role="group" aria-label="Design">
+      {versionsOf(item).map(({ design }) => (
+        <button
+          key={design}
+          type="button"
+          aria-label={nameOf(design)}
+          aria-pressed={view.designs.includes(design)}
+          className={cls(view.designs.includes(design) && "active")}
+          {...tip(nameOf(design), aboutOf(design))}
+          onClick={(event) => onPick(design, event)}
+        >
+          {design === BUILT ? <Hammer /> : <Swatch design={design} />}
+          <span>{nameOf(design)}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** The stories scroll when they do not fit. A shadow marks a side with more. */
 function StoryChips({
   stories,
   selected,
+  variations,
   onPick,
 }: {
   stories: readonly ReviewStory[];
   selected: readonly string[];
+  /** Set while the reviewer approves them. */
+  variations: readonly Variation[] | null;
   onPick: Pick<string>;
 }) {
   const list = useRef<HTMLDivElement>(null);
@@ -187,6 +178,16 @@ function StoryChips({
       node.scrollLeft = right - node.clientWidth;
     measure();
   }, [last, stories]);
+  function progressOf(slug: string) {
+    const own = variations?.filter(({ story }) => story === slug) ?? [];
+    const approved = own.filter(({ isApproved }) => isApproved).length;
+    return {
+      isDone: own.length > 0 && approved === own.length,
+      about: variations
+        ? `${approved} of ${own.length} variations approved.`
+        : "Show this story in the preview.",
+    };
+  }
   return (
     <div
       className={cls(
@@ -196,31 +197,37 @@ function StoryChips({
       )}
     >
       <div ref={list} role="group" aria-label="Story" onScroll={measure}>
-        {stories.map(({ slug, name }) => (
-          <button
-            key={slug}
-            type="button"
-            data-story={slug}
-            aria-pressed={selected.includes(slug)}
-            className={cls(selected.includes(slug) && "active")}
-            {...tip(name, "Show this story in the preview.")}
-            onClick={(event) => onPick(slug, event)}
-          >
-            {name}
-          </button>
-        ))}
+        {stories.map(({ slug, name }) => {
+          const { isDone, about } = progressOf(slug);
+          return (
+            <button
+              key={slug}
+              type="button"
+              data-story={slug}
+              aria-pressed={selected.includes(slug)}
+              className={cls(selected.includes(slug) && "active")}
+              {...tip(name, about)}
+              onClick={(event) => onPick(slug, event)}
+            >
+              {isDone && (
+                <Check className="done" role="img" aria-label="Approved" />
+              )}
+              {name}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
 }
 
-const DEVICE_ICONS = {
+export const DEVICE_ICONS = {
   desktop: Monitor,
   tablet: Tablet,
   phone: Smartphone,
 } as const satisfies Record<Device, LucideIcon>;
 
-const THEMES = {
+export const THEMES = {
   light: {
     title: "Light theme",
     hint: "Show the previews in light colors.",
@@ -236,24 +243,35 @@ const THEMES = {
 export function ViewBar({
   view,
   item,
-  colorSchemes,
+  variations,
   isMulti,
   setMulti,
+  onDesign,
   onDevice,
   onTheme,
   onStory,
 }: {
   view: View;
   item: ReviewItem;
-  colorSchemes: readonly ColorScheme[];
+  variations: readonly Variation[] | null;
   isMulti: boolean;
   setMulti: (multi: boolean) => void;
+  onDesign: Pick<string>;
   onDevice: Pick<Device>;
   onTheme: Pick<ColorScheme>;
   onStory: Pick<string>;
 }) {
+  const { colorSchemes, devices } = useStudio().project;
+  const stories = storiesOf(
+    versionsOf(item).filter(({ design }) => view.designs.includes(design)),
+  );
   return (
     <div className="bar" role="toolbar" aria-label="Preview">
+      {item.versions.length > 0 && (
+        <Labelled label="Design">
+          <DesignSwitch item={item} view={view} onPick={onDesign} />
+        </Labelled>
+      )}
       <Labelled label="Device">
         <Choices
           label="Device"
@@ -262,7 +280,7 @@ export function ViewBar({
           options={DEVICE_IDS.map((id) => ({
             id,
             title: DEVICES[id].name,
-            hint: `${DEVICES[id].width} by ${DEVICES[id].height} pixels.`,
+            hint: `${devices[id].width} by ${devices[id].height} pixels.`,
             icon: DEVICE_ICONS[id],
           }))}
         />
@@ -277,11 +295,12 @@ export function ViewBar({
           />
         </Labelled>
       )}
-      {item.stories.length > 1 && (
+      {stories.length > 1 && (
         <Labelled label="Story" className="storyGroup">
           <StoryChips
-            stories={item.stories}
+            stories={stories}
             selected={view.stories}
+            variations={variations}
             onPick={onStory}
           />
         </Labelled>
@@ -290,7 +309,7 @@ export function ViewBar({
         <Switch
           icon={CopyPlus}
           label="Multi-select"
-          hint="Select several devices, themes and stories. Or hold Ctrl or Command and click."
+          hint="Select several designs, devices, themes and stories. Or hold Ctrl or Command and click."
           checked={isMulti}
           onChange={setMulti}
         />

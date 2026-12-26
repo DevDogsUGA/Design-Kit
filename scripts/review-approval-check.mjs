@@ -1,0 +1,946 @@
+/* global document, fetch, history, innerWidth, location, window */
+// Reviews and approves components in a real app, and checks the studio's Review
+// in a browser:
+//
+//   node scripts/review-approval-check.mjs <app directory> [--screenshots <folder>]
+//
+// The app needs a design-kit.json, an installed Storybook with its story tests,
+// a Git repository and this build of the kit. The script writes three drafts, one
+// component, designs and a design-review.json. Three approvals move files. At the
+// end every file of the app is as it was before.
+//
+// The server is the real one. `refuseNext` answers one action with an error that
+// is hard to cause. `agentAddresses` writes what an agent would report, because
+// no command does that yet.
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, posix, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const app = resolve(process.argv[2]);
+const flag = process.argv.indexOf("--screenshots");
+const shots = flag === -1 ? null : resolve(process.argv[flag + 1]);
+if (shots) mkdirSync(shots, { recursive: true });
+
+const configText = readFileSync(join(app, "design-kit.json"), "utf8");
+const config = JSON.parse(configText);
+const { draft, ui, components } = config.paths;
+const folder = posix.join(components, "approval-check");
+const designFile = join(app, "design-review.json");
+const stateFolder = join(app, ".design-kit");
+const approvals = join(app, "design-approvals");
+for (const path of [join(app, folder), designFile, stateFolder, approvals])
+  if (existsSync(path)) throw new Error(`${path} exists. Remove it first.`);
+
+/** Every file that Git does not ignore. */
+function listFiles() {
+  const { status, stdout, stderr } = spawnSync(
+    "git",
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    { cwd: app, encoding: "utf8" },
+  );
+  if (status !== 0) throw new Error(stderr);
+  return stdout
+    .split("\0")
+    .filter((path) => path && existsSync(join(app, path)));
+}
+const before = new Map(
+  listFiles().map((path) => [path, readFileSync(join(app, path))]),
+);
+/** Puts back what the steps and the approvals changed. */
+function restore() {
+  rmSync(stateFolder, { recursive: true, force: true });
+  for (const path of listFiles())
+    if (!before.has(path)) rmSync(join(app, path));
+  for (const [path, content] of before) {
+    const file = join(app, path);
+    if (existsSync(file) && readFileSync(file).equals(content)) continue;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  for (const path of [join(app, folder), approvals])
+    if (existsSync(path) && readdirSync(path).length === 0) rmdirSync(path);
+}
+
+/** What agents would write for the reviewer. */
+const plan = {
+  schemaVersion: 1,
+  designs: [
+    { id: "field", name: "Fieldwork", description: "Calm, with thin lines." },
+    { id: "orbit", name: "Orbit", description: "Round and bold." },
+  ],
+  items: [
+    {
+      id: "approval-panel",
+      name: "Panel",
+      versions: {
+        field: "designs-panel-fieldwork",
+        orbit: "designs-panel-orbit",
+      },
+    },
+  ],
+  decisions: [
+    {
+      id: "layout",
+      name: "Layout",
+      description: "Where the title goes.",
+      items: ["approval-panel"],
+      options: {
+        field: "Title above the text",
+        orbit: "Title beside the text",
+      },
+    },
+    {
+      id: "corners",
+      name: "Corners",
+      items: ["approval-panel", "approval-sidebar"],
+      options: { field: "Square corners", orbit: "Round corners" },
+    },
+  ],
+};
+const toDraft = posix.relative(folder, draft);
+const files = {
+  // Storybook makes its id from the folder, so an approval changes it.
+  [`${draft}/approval-chip.tsx`]: `export function Chip({ label, isStrong = false }: { label: string; isStrong?: boolean }) {
+  return <span className={isStrong ? "p-2 font-bold" : "p-2"}>{label}</span>;
+}
+`,
+  [`${draft}/approval-chip.stories.tsx`]: `import { Chip } from "./approval-chip";
+export default { component: Chip, tags: ["proposed"] };
+export const Plain = { args: { label: "Chip" } };
+export const Strong = { args: { label: "Strong chip", isStrong: true } };
+`,
+  [`${draft}/approval-tag.tsx`]: `export function Tag() {
+  return <span className="p-2">Tag</span>;
+}
+`,
+  [`${draft}/approval-tag.stories.tsx`]: `import { Tag } from "./approval-tag";
+export default { component: Tag, tags: ["proposed"] };
+export const Plain = {};
+`,
+  [`${draft}/approval-panel.tsx`]: `import type { ReactNode } from "react";
+import { Chip } from "./approval-chip";
+
+export function Panel({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <section className="w-72 border p-4">
+      <h2>{title}</h2>
+      <Chip label="New" />
+      {children}
+    </section>
+  );
+}
+`,
+  [`${draft}/approval-panel.stories.tsx`]: `import { Panel } from "./approval-panel";
+export default { title: "Approval/Panel", component: Panel, tags: ["proposed"] };
+export const Plain = { args: { title: "Panel" } };
+export const WithText = { args: { title: "Panel", children: <p>Some text</p> } };
+`,
+  [`${folder}/sidebar.tsx`]: `import type { ReactNode } from "react";
+import { Panel } from "${toDraft}/approval-panel";
+
+export function Sidebar({ title = "Sidebar", children }: { title?: string; children?: ReactNode }) {
+  return <Panel title={title}>{children}</Panel>;
+}
+`,
+  [`${folder}/sidebar.stories.tsx`]: `import { Sidebar } from "./sidebar";
+export default { title: "Approval/Sidebar", component: Sidebar };
+export const Plain = {};
+export const PaleText = {
+  args: {
+    children: <p style={{ background: "#ffffff", color: "#bbbbbb" }}>Hard to read</p>,
+  },
+};
+export const FailingPlay = {
+  play: () => {
+    throw new Error("The menu did not open.");
+  },
+};
+export const Broken = {
+  render: () => {
+    throw new Error("Broken on purpose.");
+  },
+};
+export const TakesFocus = {
+  args: { children: <input aria-label="Name" /> },
+  play: ({ canvasElement }: { canvasElement: HTMLElement }) =>
+    canvasElement.querySelector("input")?.focus(),
+};
+export const SlowPlay = {
+  play: () => new Promise((done) => setTimeout(done, 5000)),
+};
+export const Last = {};
+`,
+  [`${folder}/panel-fieldwork.stories.tsx`]: `import { Panel } from "${toDraft}/approval-panel";
+export default { title: "Designs/Panel Fieldwork", component: Panel };
+export const Plain = { args: { title: "Fieldwork panel" } };
+export const Wide = { args: { title: "Wide fieldwork panel" } };
+`,
+  [`${folder}/panel-orbit.stories.tsx`]: `import { Panel } from "${toDraft}/approval-panel";
+export default { title: "Designs/Panel Orbit", component: Panel };
+export const Plain = { args: { title: "Orbit panel" } };
+`,
+};
+
+const results = [];
+function check(name, ok, detail = "") {
+  results.push(Boolean(ok));
+  console.log(`${ok ? "pass" : "FAIL"}  ${name}${detail ? `  ${detail}` : ""}`);
+}
+
+/** What a later agent command does. The studio reads the file at each request. */
+async function agentAddresses(decision, text) {
+  const lock = join(stateFolder, "review.lock");
+  const file = join(stateFolder, "review.json");
+  for (;;) {
+    try {
+      writeFileSync(lock, `${process.pid} check`, { flag: "wx" });
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      await sleep(10);
+    }
+  }
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  saved.decisions[decision].addressed = { by: "Claude", text, at: Date.now() };
+  writeFileSync(file, JSON.stringify(saved));
+  rmSync(lock);
+}
+
+// ---- The steps
+
+let studio;
+let output = "";
+let exited;
+let browser;
+let page;
+try {
+  mkdirSync(join(app, folder));
+  for (const [path, text] of Object.entries(files))
+    writeFileSync(join(app, path), text, { flag: "wx" });
+  writeFileSync(designFile, `${JSON.stringify(plan, null, 2)}\n`);
+  writeFileSync(
+    join(app, "design-kit.json"),
+    JSON.stringify({
+      ...config,
+      review: { breakpoints: { tablet: { width: 800, height: 1000 } } },
+    }),
+  );
+
+  const kit = join(app, "node_modules/@devdogsuga/design-kit/dist/cli.js");
+  studio = spawn(process.execPath, [kit, "review", "--no-open"], {
+    cwd: app,
+    env: {
+      ...process.env,
+      STORYBOOK_DISABLE_TELEMETRY: "1",
+      // The approval files name this reviewer, whatever the computer's Git says.
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "user.name",
+      GIT_CONFIG_VALUE_0: "Grace Hopper",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  studio.stdout.on("data", (text) => (output += text));
+  studio.stderr.on("data", (text) => (output += text));
+  exited = new Promise((done) => studio.once("exit", done));
+  // An error in an event handler ends the process without `finally`.
+  process.once("uncaughtException", (error) => {
+    console.error(error);
+    studio.kill("SIGTERM");
+    void exited.then(() => {
+      restore();
+      process.exit(1);
+    });
+  });
+  // A stopped check must not leave Storybook or its files behind.
+  for (const name of ["SIGINT", "SIGTERM"])
+    process.once(name, () => studio.kill("SIGTERM"));
+
+  async function link() {
+    while (studio.exitCode === null) {
+      const found = /Review studio: (\S+)/.exec(output)?.[1];
+      if (found) return found;
+      await sleep(100);
+    }
+    throw new Error("The command stopped.");
+  }
+  const url = await link();
+  const { origin } = new URL(url);
+  browser = await chromium.launch();
+  const context = await browser.newContext({
+    viewport: { width: 1500, height: 900 },
+    colorScheme: "light",
+    // A color in the middle of a transition has the wrong contrast.
+    reducedMotion: "reduce",
+  });
+  page = await context.newPage();
+  page.setDefaultTimeout(12_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    const { url } = message.location();
+    // The next listener says more about a request that failed.
+    if (
+      message.type() === "error" &&
+      url.startsWith(origin) &&
+      !message.text().startsWith("Failed to load resource")
+    )
+      errors.push(message.text());
+  });
+  page.on("response", async (response) => {
+    if (response.status() < 400 || !response.url().startsWith(origin)) return;
+    const text = await response.text().catch(() => "");
+    errors.push(`${response.status()} ${response.url()} ${text}`);
+  });
+  const posted = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url() === `${origin}/api/review`)
+      posted.push(request.postDataJSON());
+  });
+  const readState = () =>
+    page.evaluate(() => fetch("/api/review").then((answer) => answer.json()));
+  /** Answers the next action of this type with an error. */
+  async function refuseNext(type, error, details) {
+    const state = await readState();
+    const address = `${origin}/api/review`;
+    let isDone = false;
+    async function refuse(route) {
+      const request = route.request();
+      const isWanted =
+        !isDone &&
+        request.method() === "POST" &&
+        request.postDataJSON().type === type;
+      if (!isWanted) return route.fallback();
+      isDone = true;
+      return route.fulfill({ json: { ok: false, error, details, state } });
+    }
+    await page.route(address, refuse);
+  }
+
+  const axe = readFileSync(
+    createRequire(
+      // pnpm links the folder, and axe is next to the real one.
+      realpathSync(
+        join(app, "node_modules/@storybook/addon-a11y/package.json"),
+      ),
+    ).resolve("axe-core/axe.min.js"),
+    "utf8",
+  );
+  const found = [];
+  /** A picture in both themes and three widths, with what axe finds in each. */
+  async function look(name, widths = [1500]) {
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: width < 500 ? 800 : 900 });
+      await page.waitForTimeout(100);
+      const extra = await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      );
+      if (extra > 0) found.push(`${name} at ${width}: ${extra} px too wide`);
+      for (const theme of ["light", "dark"]) {
+        await page
+          .locator(".studioApp")
+          .evaluate((node, theme) => (node.dataset.ui = theme), theme);
+        await page.evaluate(axe);
+        const violations = await page.evaluate(async () => {
+          const { violations } = await window.axe.run(
+            { exclude: [["iframe"]] },
+            { iframes: false, resultTypes: ["violations"] },
+          );
+          return violations.map(
+            ({ id, nodes }) => `${id} ${nodes[0].target.join(" ")}`,
+          );
+        });
+        found.push(
+          ...violations.map((text) => `${name} ${theme} ${width}: ${text}`),
+        );
+        if (shots)
+          await page.screenshot({
+            path: join(shots, `${name}-${width}-${theme}.png`),
+          });
+      }
+      await page
+        .locator(".studioApp")
+        .evaluate((node) => (node.dataset.ui = "light"));
+    }
+    await page.setViewportSize({ width: 1500, height: 900 });
+  }
+  const path = () => page.evaluate(() => location.pathname + location.search);
+  const entries = () => page.evaluate(() => history.length);
+  const at = (part, timeout = 12_000) =>
+    page.waitForURL((url) => (url.pathname + url.search).startsWith(part), {
+      timeout,
+    });
+  const settled = async (count) => {
+    await page.waitForFunction(
+      (count) =>
+        document.querySelectorAll(".frame .preview").length === count &&
+        !document.querySelector(".frame .preview[data-loading]"),
+      count,
+      { timeout: 45_000 },
+    );
+  };
+  const panel = page.getByRole("complementary", { name: "Review panel" });
+  const list = page.getByRole("complementary", { name: "Items" });
+  const strip = page.getByRole("toolbar", { name: "Variation review" });
+  const bar = page.getByRole("toolbar", { name: "Preview" });
+  const dialog = page.getByRole("dialog");
+  const step = (name) =>
+    panel.getByRole("link", { name: new RegExp(`^(Done|\\d) ?${name}`) });
+  const button = (name) =>
+    panel.getByRole("button", { name, exact: typeof name === "string" });
+  const perStory = 3 * config.colorSchemes.length;
+  /** Approving moves a draft and runs the app's checks. */
+  const APPROVAL_MS = 90_000;
+  async function openNextOf(item) {
+    await page
+      .getByText(`${item} is approved.`)
+      .waitFor({ timeout: APPROVAL_MS });
+    await page.waitForURL(
+      (url) =>
+        url.pathname.startsWith("/review/") &&
+        !url.pathname.endsWith("/approve"),
+    );
+  }
+  const countOpen = ({ items }) =>
+    Object.values(items).filter(({ status }) => status !== "approved").length;
+
+  // The first item of the list.
+  await page.goto(`${url}/review/`);
+  const first = list.getByRole("navigation").getByRole("link").first();
+  await first.waitFor();
+  const wanted = new URL(await first.getAttribute("href"), origin).pathname;
+  await at(wanted);
+  check(
+    "Review opens the first item of its list",
+    (await entries()) <= 2,
+    await path(),
+  );
+  const { items: known } = await page.evaluate(() =>
+    fetch("/api/project").then((answer) => answer.json()),
+  );
+  const chip = known.find(({ file }) =>
+    file.endsWith("approval-chip.stories.tsx"),
+  );
+  const open = countOpen(await readState());
+  await page.getByRole("link", { name: `Review ${open} open` }).waitFor();
+  check("The Review link counts the items that are not approved", open >= 3);
+
+  // The first draft. Nothing decides about it, so its variations come first.
+  await list.getByRole("link", { name: chip.name, exact: true }).click();
+  await at(`/review/${chip.id}/variations?story=plain`);
+  await settled(perStory);
+  const heads = await panel.locator("thead tr").first().innerText();
+  check(
+    "The devices have the sizes of the project",
+    /800/.test(heads),
+    heads.replace(/\s+/g, " "),
+  );
+  await look("variations", [1500, 900, 375]);
+  const one = page.getByRole("checkbox", { name: /^Approve Desktop/ }).first();
+  const total = perStory * 2;
+  await one.click();
+  await strip.getByText(`${total - 1} of ${total} pending`).waitFor();
+  check("One preview of a group can be approved by itself", true);
+  const length = await entries();
+  await strip.getByRole("button", { name: /Approve & Next/ }).click();
+  await at(`/review/${chip.id}/variations?story=strong`);
+  check(
+    "Approve & Next approves the group and opens the next one",
+    (await entries()) === length + 1,
+  );
+  await settled(perStory);
+  await page.goBack();
+  await at(`/review/${chip.id}/variations?story=plain`);
+  await strip.getByText("Approved", { exact: false }).first().waitFor();
+  await page.keyboard.press("u");
+  await strip.getByText(`${total} of ${total} pending`).waitFor();
+  await page.keyboard.press("a");
+  await at(`/review/${chip.id}/variations?story=strong`);
+  check("Back returns to a group, and the keys U and A work", true);
+  await panel.getByText(`${total} passed`).waitFor({ timeout: 30_000 });
+  check("Previews report their checks while the user reviews", true);
+  await page.keyboard.press("a");
+  await at(`/review/${chip.id}/approve`);
+  check("After the last variation, the next unfinished step opens", true);
+
+  // Its approval. The first try fails, and during the second the user looks at
+  // the item in the Library.
+  await look("approve", [1500, 375]);
+  await refuseNext(
+    "approve",
+    "The app's checks failed, so nothing changed.",
+    "src/pages/home.tsx(3,1): error TS2307: Cannot find module.",
+  );
+  await button("Approve").click();
+  await dialog.getByText(`${ui}/approval-chip.tsx`, { exact: true }).waitFor();
+  const changes = await dialog.locator(".fileChanges").innerText();
+  await look("approve-dialog", [1500, 375]);
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await panel.getByText("error TS2307").waitFor();
+  check(
+    "The dialog shows the file changes, and a failure its output",
+    changes.includes(`${draft}/approval-panel.tsx`) &&
+      changes.includes("design-approvals/"),
+  );
+  await look("approve-failed");
+  await button("Approve").click();
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await panel
+    .getByText(/^(Moving the files|Running|Waiting for Storybook)/)
+    .waitFor();
+  check("The page shows each step while an approval runs", true);
+  await page.getByRole("link", { name: "Library", exact: true }).click();
+  await at(`/library/${chip.id}`);
+  await page
+    .getByText(`${chip.name} is approved.`)
+    .waitFor({ timeout: APPROVAL_MS });
+  await page.waitForURL((url) => !url.pathname.includes(chip.id));
+  const moved = new URL(page.url()).pathname.split("/").at(-1);
+  await page.getByRole("heading", { name: chip.name, level: 1 }).waitFor();
+  await settled(1);
+  const [approvalFile] = readdirSync(approvals);
+  const approval = JSON.parse(
+    readFileSync(join(approvals, approvalFile), "utf8"),
+  );
+  check(
+    "An approved draft moves, and the page follows its new id",
+    approval.item === moved &&
+      approval.approvedBy === "Grace Hopper" &&
+      approval.variations.length === total &&
+      existsSync(join(app, ui, "approval-chip.tsx")) &&
+      !existsSync(join(app, draft, "approval-chip.tsx")),
+    `${chip.id} is now ${moved}`,
+  );
+  await page.getByRole("link", { name: `Review ${open - 1} open` }).waitFor();
+
+  // Another studio in the same app reviews and approves the second draft.
+  const tag = known.find(({ file }) =>
+    file.endsWith("approval-tag.stories.tsx"),
+  );
+  const variations = (await readState()).items[tag.id].variations.map(
+    ({ key }) => key,
+  );
+  const send = async (action) => {
+    const answer = await context.request.post(`${origin}/api/review`, {
+      headers: { origin },
+      data: { item: tag.id, ...action },
+      timeout: APPROVAL_MS,
+    });
+    const { ok, error } = await answer.json();
+    if (!ok) throw new Error(error);
+  };
+  await page.goto(`${origin}/review/${tag.id}/approve`);
+  await settled(1);
+  await send({ type: "mark-variations", variations, isApproved: true });
+  await send({
+    type: "report-checks",
+    results: variations.map((variation) => ({ variation, issues: [] })),
+  });
+  const other = send({ type: "approve" });
+  await panel
+    .getByText(/^(Moving the files|Running|Waiting for Storybook)/)
+    .waitFor();
+  const isWaiting = await button("Approve").isDisabled();
+  await openNextOf(tag.name);
+  await other;
+  check(
+    "The page follows an approval that another studio runs",
+    isWaiting && !(await path()).includes("approval-tag"),
+    await path(),
+  );
+
+  // The third draft goes through every step. From here to its approval, the
+  // user only clicks.
+  await page.getByRole("link", { name: /^Review \d+ open$/ }).click();
+  await list.getByRole("link", { name: "Panel", exact: true }).click();
+  await at("/review/approval-panel/decisions");
+  await settled(2);
+  const names = await page.locator(".frameLabel").allInnerTexts();
+  check(
+    "An open decision shows the designs side by side",
+    names.join() === "Fieldwork,Orbit",
+    names.join(),
+  );
+  await look("decisions", [1500, 900, 375]);
+  await bar.getByRole("button", { name: "Wide" }).click();
+  await page.getByRole("button", { name: "Orbit, Plain" }).waitFor();
+  check("A design without the story shows its first one and says so", true);
+  await refuseNext("decide", "The review file is locked. Try again.");
+  const layout = panel.getByRole("group", { name: /^Layout/ }).first();
+  const option = (group, name) => group.getByRole("checkbox", { name });
+  await option(layout, /Fieldwork/).click();
+  await layout.getByText("The review file is locked.").waitFor();
+  check(
+    "A failed action shows its error where the user acted",
+    (await layout.getByRole("alert").count()) === 1,
+  );
+  await option(layout, /Fieldwork/).click();
+  await layout.getByText("One design").waitFor();
+  await option(layout, /Orbit/).click();
+  await layout.getByText("Choose how to ship").waitFor();
+  await layout.getByRole("button", { name: "A/B test" }).click();
+  const share = layout.getByRole("slider", { name: /Fieldwork/ });
+  await share.waitFor();
+  await share.focus();
+  for (let i = 0; i < 5; i += 1) await page.keyboard.press("ArrowRight");
+  await layout.getByText("55%").waitFor();
+  await layout.getByText("45%").waitFor();
+  await page.waitForTimeout(600);
+  const { decisions } = await readState();
+  const split = decisions.find(({ id }) => id === "layout").choice?.split;
+  check(
+    "An A/B test has shares that add up to 100",
+    split?.field === 55 && split.orbit === 45,
+    JSON.stringify(split),
+  );
+  const fill = panel.getByRole("group", { name: "Set unresolved" });
+  await fill.getByRole("button", { name: "Orbit" }).click();
+  await panel.getByText("2 / 2").waitFor();
+  await look("decided");
+
+  // Changes.
+  await button(/Send 2 changes/).click();
+  await step("Requested changes").click();
+  await at("/review/approval-panel/changes");
+  await panel.getByText("With agents").first().waitFor();
+  await agentAddresses("layout", "The title has a new prop.");
+  await agentAddresses("corners", "The corners are round.");
+  await panel.getByText("Claude reports this done.").nth(1).waitFor();
+  check("A change that an agent reports waits for the reviewer", true);
+  await look("changes", [1500, 375]);
+  const change = (name) =>
+    panel.locator("details", { has: page.getByText(name, { exact: true }) });
+  await change("Layout")
+    .getByRole("button", { name: "Needs more work" })
+    .click();
+  await change("Layout").getByText("With agents").waitFor();
+  await agentAddresses("layout", "The title now has the prop.");
+  await change("Layout").getByRole("button", { name: "Confirm" }).click();
+  await change("Corners").getByRole("button", { name: "Confirm" }).click();
+  await panel.getByText("2 / 2 done").waitFor();
+  check("The reviewer confirms a change or sends it back", true);
+  await step("Dependencies").click();
+  await at("/review/approval-panel/dependencies");
+  await panel.getByText("1 / 1").waitFor();
+  await look("dependencies");
+  await panel.getByRole("link", { name: "Review variations" }).click();
+  for (const story of ["plain", "with-text"]) {
+    await at(`/review/approval-panel/variations?story=${story}`);
+    await settled(perStory);
+    await panel
+      .getByRole("group", { name: "On screen" })
+      .getByText("Checks passed")
+      .nth(perStory - 1)
+      .waitFor({ timeout: 30_000 });
+    await strip.getByRole("button", { name: /Approve & Next/ }).click();
+  }
+  await at("/review/approval-panel/approve");
+  await button("Approve").click();
+  await dialog.getByText("design-approvals/approval-panel.json").waitFor();
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await openNextOf("Panel");
+  const approved = (await readState()).items["approval-panel"];
+  check(
+    "A draft goes through every step to Approved with clicks",
+    approved.status === "approved" &&
+      existsSync(join(app, ui, "approval-panel.tsx")) &&
+      existsSync(join(approvals, "approval-panel.json")),
+  );
+  const next = list.getByRole("link").and(page.locator("[aria-current=page]"));
+  check(
+    "After an approval, the first item of the list opens",
+    (await first.innerText()) === (await next.innerText()),
+    await path(),
+  );
+
+  // Checks, in frames that nobody sees.
+  await list.getByRole("link", { name: "Sidebar", exact: true }).click();
+  await at("/review/approval-sidebar/variations?story=plain");
+  await step("Checks").click();
+  await at("/review/approval-sidebar/checks");
+  await settled(1);
+  await button("Run checks").click();
+  const search = page.getByRole("searchbox", { name: "Find an item" });
+  await search.focus();
+  let most = 0;
+  let lostFocus = 0;
+  while (await panel.getByRole("progressbar").isVisible()) {
+    const [frames, isFocused] = await page.evaluate(() => [
+      document.querySelectorAll(".checkFrames iframe").length,
+      document.activeElement?.matches(".search input"),
+    ]);
+    most = Math.max(most, frames);
+    if (!isFocused) lostFocus += 1;
+    await page.waitForTimeout(40);
+  }
+  const all = perStory * 7;
+  await page.waitForTimeout(500);
+  const left = (await readState()).items["approval-sidebar"].variations
+    .filter(({ issues }) => issues === null)
+    .map(({ key }) => key);
+  check("A run leaves no variation unchecked", left.length === 0, left.join());
+  await panel.getByText(`${perStory * 3} failed`).waitFor();
+  const issues = await panel.locator(".findings li").allInnerTexts();
+  check(
+    "A run checks every variation with at most four pages",
+    most > 0 && most <= 4,
+    `${all} variations, ${most} pages`,
+  );
+  check(
+    "A play function does not keep the focus",
+    lostFocus <= 2 &&
+      (await search.evaluate((node) => node === document.activeElement)),
+    `${lostFocus} times without it`,
+  );
+  check(
+    "Axe, a failed play function and an error are three findings",
+    issues.length === 3 &&
+      issues.some((text) => text.includes("color-contrast")) &&
+      issues.some((text) => text.includes("The menu did not open.")) &&
+      issues.some((text) => text.includes("Broken on purpose.")),
+    issues.join(" | ").replace(/\s+/g, " "),
+  );
+  await look("checks", [1500, 375]);
+  for (const rule of ["color-contrast", "play", "error"])
+    await button(new RegExp(`^Waive ${rule}`)).click();
+  await panel.getByText(`${all} passed`).waitFor();
+  await button(/^Undo the waiver of play/).click();
+  await panel.getByText(`${perStory} failed`).waitFor();
+  await button(/^Waive play/).click();
+  await panel.getByText(`${all} passed`).waitFor();
+  check("A rule can be waived and the waiver undone", true);
+
+  // A larger group. The next one has the same size.
+  await step("Variations").click();
+  await at("/review/approval-sidebar/variations?story=plain");
+  await bar
+    .getByRole("button", { name: "Pale Text" })
+    .click({ modifiers: ["Control"] });
+  await settled(perStory * 2);
+  await look("batch");
+  const approveNext = strip.getByRole("button", { name: /Approve & Next/ });
+  await approveNext.click();
+  await at("/review/approval-sidebar/variations?story=failing-play,broken");
+  await strip.getByRole("button", { name: "Next Pending Variation" }).click();
+  for (const stories of [
+    "takes-focus,slow-play",
+    "last",
+    "failing-play,broken",
+  ]) {
+    await at(`/review/approval-sidebar/variations?story=${stories}`);
+    await approveNext.click();
+  }
+  await at("/review/approval-sidebar/approve");
+  check("A larger selection stays for the next group", true);
+  await button("Approve").click();
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await openNextOf("Sidebar");
+
+  // An approved item refuses changes to its review until it is withdrawn.
+  await page.goto(
+    `${origin}/review/approval-sidebar/variations?story=pale-text`,
+  );
+  await settled(perStory);
+  await panel.getByText("Sidebar is approved", { exact: false }).waitFor();
+  const posts = posted.length;
+  await page.keyboard.press("u");
+  await page.keyboard.press("a");
+  await panel.locator(".cellButton[aria-current=true]").first().click();
+  const isStripOff = await approveNext.isDisabled();
+  const offers = await page
+    .getByRole("button", { name: /^(Undo|Waive)/ })
+    .count();
+  await look("covered");
+  check(
+    "An approved item offers nothing that the server refuses",
+    offers === 0 &&
+      isStripOff &&
+      (await one.isDisabled()) &&
+      posted.length === posts,
+    `${offers} buttons`,
+  );
+
+  // The Library.
+  const [tab] = await Promise.all([
+    context.waitForEvent("page"),
+    page
+      .getByRole("link", { name: "Library", exact: true })
+      .click({ modifiers: ["Control"] }),
+  ]);
+  await tab.waitForURL(/\/library\/approval-sidebar/);
+  await tab.close();
+  check("Control and click on a view opens a tab", true);
+  await page.goto(`${origin}/library/approval-panel`);
+  await settled(1);
+  const details = page.getByRole("complementary", { name: "Details" });
+  await details.getByText("by Grace Hopper").waitFor();
+  await details.getByRole("link", { name: /^Sidebar/ }).waitFor();
+  await look("library", [1500, 900, 375]);
+  await bar.getByRole("button", { name: "Orbit" }).click();
+  await bar
+    .getByRole("button", { name: "Fieldwork" })
+    .click({ modifiers: ["Control"] });
+  await settled(2);
+  check(
+    "The Library compares the designs of an item",
+    (await path()) === "/library/approval-panel?design=field,orbit",
+    await path(),
+  );
+  await look("designs");
+
+  // Storybook reloads a page whose story changes during a render.
+  await page.goto(`${origin}/library/approval-sidebar?story=slow-play`);
+  await settled(1);
+  const loads = [];
+  page.on("frameattached", (frame) => loads.push(frame));
+  for (const name of ["Last", "Slow Play", "Plain"])
+    await bar.getByRole("button", { name }).click();
+  await page.waitForTimeout(1500);
+  await settled(1);
+  const source = await page
+    .locator(".frame iframe")
+    .contentFrame()
+    .locator("html")
+    .evaluate(() => location.search);
+  check(
+    "A story that changes during a play function opens once",
+    loads.length <= 4,
+    `${loads.length} pages, ${source}`,
+  );
+
+  // New source drops results. A preview on screen checks it again, but not with
+  // edited props.
+  await page.goto(`${origin}/library/${moved}`);
+  await settled(1);
+  const chipFile = `${ui}/approval-chip.tsx`;
+  const chipText = readFileSync(join(app, chipFile), "utf8");
+  const edit = (text) =>
+    writeFileSync(join(app, chipFile), `${chipText}// ${text}\n`);
+  const checked = async () =>
+    (await readState()).items[moved].variations.filter(({ issues }) => issues)
+      .length;
+  edit("One");
+  await details.getByText("Changed since approval").waitFor();
+  await page.waitForTimeout(4000);
+  const again = await checked();
+  await details.getByLabel("label").fill("Edited");
+  edit("Two");
+  await page.waitForTimeout(5000);
+  const edited = await checked();
+  check(
+    "New source is checked again, and edited props are not",
+    again === 1 && edited === 0,
+    `${again} and ${edited} results`,
+  );
+  await page.goto(`${origin}/review/${moved}/approve`);
+  await panel.getByText(`${chipFile} changed`).first().waitFor();
+  check("An outdated approval says what changed", true);
+  await look("outdated");
+
+  // A check that fails later is handled in the Checks step of the same item.
+  await send({
+    type: "report-checks",
+    item: moved,
+    results: (await readState()).items[moved].variations.map(({ key }) => ({
+      variation: key,
+      issues: [{ rule: "late-rule", text: "This failed later." }],
+    })),
+  });
+  await step("Checks").click();
+  await button("Waive late-rule in Plain").click();
+  await button("Undo the waiver of late-rule in Plain").waitFor();
+  check("A rule of an outdated approval can be waived", true);
+  await page.goto(`${origin}/review/${moved}/approve`);
+
+  // Withdraw.
+  await button("Withdraw approval").click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  check(
+    "The focus returns after a dialog",
+    await button("Withdraw approval").evaluate(
+      (node) => node === document.activeElement,
+    ),
+  );
+  await button("Withdraw approval").click();
+  await look("withdraw");
+  await dialog.getByRole("button", { name: "Withdraw approval" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await button("Withdraw approval").waitFor({ state: "detached" });
+  check(
+    "An approval can be withdrawn",
+    !existsSync(join(approvals, approvalFile)),
+  );
+
+  // The command palette.
+  await page.keyboard.press("Control+k");
+  const field = page.getByRole("combobox");
+  await field.waitFor();
+  await look("palette", [1500, 375]);
+  await field.fill("@");
+  await page.getByRole("button", { name: "Remove filter Items" }).waitFor();
+  await field.fill("sidebar");
+  await page.keyboard.press("Enter");
+  await at("/review/approval-sidebar/");
+  await field.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+k");
+  await field.fill("/");
+  await field.fill("depend");
+  await page.keyboard.press("Alt+1");
+  await at("/review/approval-sidebar/dependencies");
+  await field.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+k");
+  await field.fill("show phone");
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => location.search.includes("desktop,phone"));
+  check("The palette opens items and steps, and adds to the canvas", true);
+  await button(/^Show \d+ more/).click();
+  await page.getByRole("toolbar", { name: "Hierarchy zoom" }).waitFor();
+  await look("hierarchy");
+
+  // Problems.
+  const wrong = { id: "approval-old", name: "Old", versions: {} };
+  writeFileSync(
+    designFile,
+    JSON.stringify({ ...plan, items: [...plan.items, wrong] }),
+  );
+  const problem = page.getByText('the item "approval-old" has no stories');
+  await problem.waitFor();
+  await look("problem", [1500, 375]);
+  await page.getByRole("button", { name: "Close problems" }).click();
+  await page.waitForTimeout(2500);
+  check(
+    "A problem shows until the user closes it",
+    !(await problem.isVisible()),
+  );
+
+  const words = await page.locator("body").innerText();
+  check("The interface says only Approve", !/promot/i.test(words));
+  check(
+    "Axe finds nothing in the studio, and every width fits",
+    found.length === 0,
+    [...new Set(found)].join("\n      "),
+  );
+  check("No errors in the studio", errors.length === 0, errors.join(" | "));
+} catch (error) {
+  check("The check ran to the end", false, error.stack);
+  if (shots) await page?.screenshot({ path: join(shots, "failure.png") });
+  console.log(output);
+} finally {
+  await browser?.close();
+  studio?.kill("SIGINT");
+  await exited;
+  restore();
+}
+process.exit(results.length > 0 && results.every(Boolean) ? 0 : 1);

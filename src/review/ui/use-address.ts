@@ -11,12 +11,11 @@ function subscribe(notify: () => void): () => void {
   };
 }
 
+export const currentAddress = () => location.pathname + location.search;
+
 /** The current path and query. The component renders again when it changes. */
 export function useAddress(): string {
-  return useSyncExternalStore(
-    subscribe,
-    () => location.pathname + location.search,
-  );
+  return useSyncExternalStore(subscribe, currentAddress);
 }
 
 /**
@@ -24,7 +23,7 @@ export function useAddress(): string {
  * how the same thing is shown.
  */
 export function navigate(address: string, how: "push" | "replace"): void {
-  if (address === location.pathname + location.search) return;
+  if (address === currentAddress()) return;
   if (how === "push") history.pushState(null, "", address);
   else history.replaceState(null, "", address);
   window.dispatchEvent(new Event(CHANGED));

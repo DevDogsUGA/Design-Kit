@@ -84,7 +84,9 @@ export function Resizer({
       "pointermove",
       (move: globalThis.PointerEvent) => {
         value = panels.fit(side, first + (move.clientX - start) * sign);
-        line.parentElement?.style.setProperty(`--${side}`, `${value}px`);
+        line
+          .closest<HTMLElement>(".shell")
+          ?.style.setProperty(`--${side}`, `${value}px`);
       },
       { signal: stop.signal },
     );

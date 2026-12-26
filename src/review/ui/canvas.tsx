@@ -10,7 +10,6 @@ import { tip } from "./tooltips";
 import { cls, Icon } from "./ui";
 
 const LIMITS = [0.05, 4] as const;
-const PADDING = 38;
 const clamp = (n: number, low: number, high: number) =>
   Math.max(low, Math.min(high, n));
 
@@ -38,15 +37,26 @@ type Drag =
  * content until the user moves it. A new `fitKey` fits the content again.
  */
 export function Canvas({
+  label,
   children,
   fitKey,
-  isFull,
-  setFull,
+  full,
+  className,
+  padding = 38,
+  smallest = LIMITS[0],
 }: {
+  label: string;
   children: ReactNode;
   fitKey: string;
-  isFull: boolean;
-  setFull: (full: boolean) => void;
+  /**
+   * Only the canvas of the previews has it. It also takes the keys and the
+   * plain wheel, which a small canvas leaves to the panel around it.
+   */
+  full?: { isOn: boolean; set: (full: boolean) => void };
+  className?: string;
+  padding?: number;
+  /** Fitting never makes the content smaller than this. */
+  smallest?: number;
 }) {
   const view = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -69,11 +79,20 @@ export function Canvas({
     const { offsetWidth: cw, offsetHeight: ch } = content.current;
     const { clientWidth: w, clientHeight: h } = view.current;
     if (!cw || !ch || !w || !h) return;
-    const z = clamp(
-      Math.min((w - PADDING * 2) / cw, (h - PADDING * 2) / ch, 1),
-      ...LIMITS,
-    );
-    place({ x: (w - cw * z) / 2, y: (h - ch * z) / 2, z });
+    const wanted = Math.min((w - padding * 2) / cw, (h - padding * 2) / ch, 1);
+    const z = clamp(Math.max(smallest, wanted), ...LIMITS);
+    const start = { x: (w - cw * z) / 2, y: (h - ch * z) / 2, z };
+    // Content that is larger than the area opens on its main part.
+    const main = content.current.querySelector("[data-focus-node]");
+    if (main instanceof HTMLElement) {
+      const x = main.offsetLeft + main.offsetWidth / 2;
+      const y = main.offsetTop + main.offsetHeight / 2;
+      if (cw * z > w)
+        start.x = clamp(w / 2 - x * z, w - cw * z - padding, padding);
+      if (ch * z > h)
+        start.y = clamp(h / 2 - y * z, h - ch * z - padding, padding);
+    }
+    place(start);
   }
   function pan(dx: number, dy: number) {
     const { x, y, z } = camera.current;
@@ -94,6 +113,7 @@ export function Canvas({
       z: next,
     });
   }
+  const isMain = full !== undefined;
   const step = (by: number) => zoomTo(camera.current.z * by);
 
   useLayoutEffect(fit, [fitKey]);
@@ -111,6 +131,7 @@ export function Canvas({
     const touches = new Map<number, { x: number; y: number }>();
     let drag: Drag | null = null;
     function wheel(event: WheelEvent) {
+      if (!isMain && !event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       const scale = event.deltaMode ? 16 : 1;
       const [dx, dy] = [event.deltaX * scale, event.deltaY * scale];
@@ -140,7 +161,7 @@ export function Canvas({
         drag = { kind: "pinch", ...pinch };
         return;
       }
-      const isBackground = !isInside(event, "button");
+      const isBackground = !isInside(event, "button, a");
       if (event.button !== 1 && (event.button !== 0 || !isBackground)) return;
       drag = { kind: "pan", x, y, id, started: false };
     }
@@ -174,6 +195,7 @@ export function Canvas({
     }
     const stop = new AbortController();
     const options = { signal: stop.signal };
+    node.addEventListener("fit", fit, options);
     node.addEventListener("wheel", wheel, { ...options, passive: false });
     node.addEventListener("pointerdown", down, options);
     node.addEventListener("mousedown", preventAutoscroll, options);
@@ -186,8 +208,16 @@ export function Canvas({
     };
   }, []);
   useEffect(() => {
+    if (!full) return;
+    const { isOn, set } = full;
     function key(event: KeyboardEvent) {
-      if (event.defaultPrevented || isTyping(event)) return;
+      if (event.defaultPrevented || document.querySelector("dialog[open]"))
+        return;
+      if (isOn && event.key === "Escape") {
+        set(false);
+        return;
+      }
+      if (isTyping(event)) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       const actions: Record<string, () => void> = {
         "+": () => step(1.25),
@@ -195,7 +225,7 @@ export function Canvas({
         "-": () => step(0.8),
         0: fit,
         1: () => zoomTo(1),
-        f: () => setFull(!isFull),
+        f: () => set(!isOn),
       };
       const action = Object.hasOwn(actions, event.key)
         ? actions[event.key]
@@ -207,12 +237,18 @@ export function Canvas({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+  const percent = Math.round((zoom ?? 1) * 100);
   return (
     <div
-      className={cls("canvas dots", isDragging && "dragging")}
+      className={cls(
+        "canvas dots",
+        isMain && "main",
+        isDragging && "dragging",
+        className,
+      )}
       ref={view}
       role="group"
-      aria-label="Previews"
+      aria-label={label}
     >
       <div
         className="canvasContent"
@@ -221,40 +257,62 @@ export function Canvas({
       >
         {children}
       </div>
-      <div className="canvasControls row" role="toolbar" aria-label="Zoom">
+      <div
+        className="canvasControls row"
+        role="toolbar"
+        aria-label={`${label} zoom`}
+      >
         <Icon
           icon={Minus}
           title="Zoom out"
-          keys="-"
+          keys={isMain ? "-" : undefined}
           onClick={() => step(0.8)}
         />
         <button
           type="button"
           className="zoomLevel"
-          aria-label="Zoom to 100%"
-          {...tip("Zoom to 100%", "Show the actual size.", "1")}
+          aria-label={`${percent}%, zoom to 100%`}
+          {...tip(
+            "Zoom to 100%",
+            "Show the actual size.",
+            isMain ? "1" : undefined,
+          )}
           onClick={() => zoomTo(1)}
         >
-          {Math.round((zoom ?? 1) * 100)}%
+          {percent}%
         </button>
-        <Icon icon={Plus} title="Zoom in" keys="+" onClick={() => step(1.25)} />
+        <Icon
+          icon={Plus}
+          title="Zoom in"
+          keys={isMain ? "+" : undefined}
+          onClick={() => step(1.25)}
+        />
         <Icon
           icon={Maximize}
           title="Fit to view"
           hint="Fit everything in the canvas."
-          keys="0"
+          keys={isMain ? "0" : undefined}
           onClick={fit}
         />
-        <Icon
-          icon={isFull ? Shrink : Expand}
-          title={isFull ? "Exit full screen" : "Full screen"}
-          hint={
-            isFull ? "Show the bars and panels." : "Hide the bars and panels."
-          }
-          keys="F"
-          onClick={() => setFull(!isFull)}
-        />
+        {full && (
+          <Icon
+            icon={full.isOn ? Shrink : Expand}
+            title={full.isOn ? "Exit full screen" : "Full screen"}
+            hint={
+              full.isOn
+                ? "Show the bars and panels."
+                : "Hide the bars and panels."
+            }
+            keys="F"
+            onClick={() => full.set(!full.isOn)}
+          />
+        )}
       </div>
     </div>
   );
+}
+
+/** Fits the previews, for a command that has no canvas of its own. */
+export function fitPreviews() {
+  document.querySelector(".canvas.main")?.dispatchEvent(new Event("fit"));
 }

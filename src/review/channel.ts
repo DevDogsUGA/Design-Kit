@@ -1,4 +1,5 @@
 /** Messages between the studio and a preview frame. */
+import type { CheckIssue } from "./contract";
 import { REVIEW_CHANNEL, type ReviewRect } from "./frame-messages";
 import type { PropValue } from "./props";
 
@@ -14,9 +15,27 @@ export type FrameMessage =
       storyId: string;
       initialArgs: unknown;
       argTypes: unknown;
+      /** The story asks axe not to run. */
+      skipsAxe: boolean;
     }
-  /** Also sent for an error, which Storybook shows inside the frame. */
+  /** A story starts to render, for the first time or again. */
+  | { kind: "loading"; storyId: string }
   | { kind: "rendered"; storyId: string | null }
+  /**
+   * Vite replaced a file while the play function ran, so Storybook stopped the
+   * story. It sends no "finished" for it.
+   */
+  | { kind: "aborted"; storyId: string }
+  /**
+   * The story or its play function failed. Storybook shows an error inside the
+   * frame. Only a failure that `isLast` has no "finished" after it.
+   */
+  | { kind: "failed"; issue: CheckIssue; isLast: boolean }
+  /**
+   * The play function and axe are done. `issues` has only what axe found, and
+   * is null when axe did not run.
+   */
+  | { kind: "finished"; storyId: string; issues: CheckIssue[] | null }
   | { kind: "content"; rect: ReviewRect }
   | {
       kind: "wheel";
@@ -63,28 +82,127 @@ export function readMessage(data: unknown): FrameMessage | null {
             storyId: first.id,
             initialArgs: first.initialArgs,
             argTypes: first.argTypes,
+            skipsAxe: skipsAxe(first.parameters),
           }
         : null;
-    case "storyRenderPhaseChanged":
+    case "storyRenderPhaseChanged": {
+      if (!isRecord(first) || typeof first.storyId !== "string") return null;
+      const { newPhase, storyId } = first;
+      if (newPhase === "loading" || newPhase === "aborted")
+        return { kind: newPhase, storyId };
       // The story shows before its play function, which can take long.
-      return isRecord(first) &&
-        first.newPhase === "playing" &&
-        typeof first.storyId === "string"
-        ? { kind: "rendered", storyId: first.storyId }
-        : null;
+      return newPhase === "playing" ? { kind: "rendered", storyId } : null;
+    }
     case "storyRendered":
     case "docsRendered":
       return {
         kind: "rendered",
         storyId: typeof first === "string" ? first : null,
       };
+    // Its own status can be "success" after an error, so only the failures
+    // before it and the reports count.
+    case "storyFinished":
+      return isRecord(first) && typeof first.storyId === "string"
+        ? {
+            kind: "finished",
+            storyId: first.storyId,
+            issues: readReports(first.reporters),
+          }
+        : null;
+    case "playFunctionThrewException":
+      return failed("play", first, "The play function failed.");
+    case "unhandledErrorsWhilePlaying":
+      return failed(
+        "play",
+        Array.isArray(first) ? first[0] : null,
+        "The story threw an error while its play function ran.",
+      );
     case "storyErrored":
     case "storyThrewException":
+      return failed("error", first, "The story threw an error.");
     case "storyMissing":
-      return { kind: "rendered", storyId: null };
+    case "configError":
+      return {
+        ...failed("error", null, "Storybook could not load this story."),
+        isLast: true,
+      };
     default:
       return null;
   }
+}
+
+function skipsAxe(parameters: unknown): boolean {
+  if (!isRecord(parameters) || !isRecord(parameters.a11y)) return false;
+  const { test, disable } = parameters.a11y;
+  return test === "off" || disable === true;
+}
+
+/** Storybook colors its messages for a terminal. */
+const COLORS = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+const LONGEST = 600;
+
+function failed(
+  rule: "play" | "error",
+  error: unknown,
+  fallback: string,
+): FrameMessage & { kind: "failed" } {
+  const said = isRecord(error) ? (error.message ?? error.title) : null;
+  const text = typeof said === "string" ? said.replace(COLORS, "").trim() : "";
+  return {
+    kind: "failed",
+    issue: { rule, text: text.slice(0, LONGEST) || fallback },
+    isLast: false,
+  };
+}
+
+/**
+ * What the accessibility addon found, with one issue for each rule. Storybook
+ * replaces a value that it already sent with a marker text, so every field can
+ * be missing.
+ */
+function readReports(reporters: unknown): CheckIssue[] | null {
+  const reports = Array.isArray(reporters) ? reporters : [];
+  const report = reports.find(
+    (value: unknown) => isRecord(value) && value.type === "a11y",
+  );
+  if (!isRecord(report) || !isRecord(report.result)) return null;
+  const { violations, error } = report.result;
+  if (!Array.isArray(violations))
+    return error === undefined
+      ? null
+      : [{ rule: "error", text: "axe could not check this story." }];
+  return violations.flatMap((violation: unknown): CheckIssue[] => {
+    if (!isRecord(violation) || typeof violation.id !== "string") return [];
+    const { id, help } = violation;
+    const nodes = Array.isArray(violation.nodes) ? violation.nodes : [];
+    const node = nodes.find(isRecord);
+    const text =
+      contrastOf(node) ?? (typeof help === "string" ? help : `axe rule ${id}`);
+    // The last selector is inside a shadow root when there are several.
+    const target: unknown = Array.isArray(node?.target)
+      ? node.target.flat().at(-1)
+      : undefined;
+    return [
+      {
+        rule: id,
+        text: nodes.length > 1 ? `${text} (${nodes.length} elements)` : text,
+        ...(typeof target === "string" ? { target } : {}),
+      },
+    ];
+  });
+}
+
+function contrastOf(node: Record<string, unknown> | undefined): string | null {
+  const checks = Array.isArray(node?.any) ? node.any : [];
+  const check = checks.find(
+    (value: unknown) => isRecord(value) && value.id === "color-contrast",
+  );
+  if (!isRecord(check) || !isRecord(check.data)) return null;
+  const { contrastRatio, expectedContrastRatio } = check.data;
+  return typeof contrastRatio === "number" &&
+    typeof expectedContrastRatio === "string"
+    ? `Text contrast is ${contrastRatio}:1 and needs ${expectedContrastRatio}`
+    : null;
 }
 
 function readFrame(data: Record<string, unknown>): FrameMessage | null {
@@ -123,7 +241,9 @@ export type StorybookRequest =
       storyId: string;
       updatedArgs: Record<string, PropValue>;
     }
-  | { type: "resetStoryArgs"; storyId: string; argNames: string[] };
+  | { type: "resetStoryArgs"; storyId: string; argNames: string[] }
+  /** Renders the story again, with its play function and axe. */
+  | { type: "forceRemount"; storyId: string };
 
 /** Storybook reads its messages as JSON text. */
 export function storybookMessage({ type, ...arg }: StorybookRequest): string {

@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { choose, formatAddress, readAddress } from "../../src/review/address";
+import {
+  BUILT,
+  choose,
+  formatAddress,
+  readAddress,
+  storiesOf,
+  versionsOf,
+} from "../../src/review/address";
 import { arrange, bestColumns, labelOf } from "../../src/review/arrange";
 import { readMessage, storybookMessage } from "../../src/review/channel";
-import { listItems } from "../../src/review/items";
+import {
+  listItems,
+  type ReviewItem,
+  type ReviewStory,
+} from "../../src/review/items";
 import { listFields, unionOptions } from "../../src/review/props";
 
 const paths = {
@@ -187,6 +198,150 @@ describe("the address", () => {
   });
 });
 
+describe("the address of the review", () => {
+  const story = (component: string, slug: string) => ({
+    id: `${component}--${slug}`,
+    slug,
+    name: slug,
+  });
+  const versions = [
+    {
+      design: "orbit",
+      file: "orbit.stories.tsx",
+      stories: [story("orbit-button", "default")] as [ReviewStory],
+    },
+    {
+      design: "field",
+      file: "field.stories.tsx",
+      stories: [
+        story("field-button", "wide"),
+        story("field-button", "default"),
+      ] as [ReviewStory, ReviewStory],
+    },
+  ];
+  const designed: ReviewItem = { ...button, versions };
+  const planned: ReviewItem = { ...designed, id: "planned", isBuilt: false };
+  const designProject = { ...project, items: [designed, planned] };
+  const read = (address: string) => {
+    const { pathname, search } = new URL(address, "http://127.0.0.1");
+    return readAddress({ pathname, search }, designProject);
+  };
+  it("reads the area, the item and the step", () => {
+    expect(read("/review/")).toMatchObject({
+      area: "review",
+      item: null,
+      requested: null,
+      step: null,
+    });
+    expect(read("/review/ui-button")).toMatchObject({
+      area: "review",
+      item: designed,
+      step: null,
+    });
+    expect(read("/review/ui-button/nope").step).toBeNull();
+    expect(read("/library/ui-button")).toMatchObject({
+      area: "library",
+      step: null,
+      designs: [BUILT],
+    });
+  });
+  it("compares every design while a decision is made", () => {
+    expect(read("/review/ui-button/decisions").designs).toEqual([
+      "orbit",
+      "field",
+    ]);
+    expect(read("/review/ui-button/changes").designs).toEqual([BUILT]);
+    expect(read("/review/planned/changes").designs).toEqual(["orbit", "field"]);
+    expect(read("/library/planned").designs).toEqual(["orbit"]);
+  });
+  it("shows only the built version where the reviewer approves it", () => {
+    expect(read("/review/ui-button/variations?design=field").designs).toEqual([
+      BUILT,
+    ]);
+    expect(
+      formatAddress(
+        {
+          area: "review",
+          step: "checks",
+          item: designed,
+          designs: ["field"],
+        },
+        designProject,
+      ),
+    ).toBe("/review/ui-button/checks");
+  });
+  it("shows a variation on every device and theme, and names its story", () => {
+    const bare = read("/review/ui-button/variations");
+    expect(bare).toMatchObject({
+      namesStory: false,
+      devices: ["desktop", "tablet", "phone"],
+      themes: ["light", "dark"],
+    });
+    const target = {
+      area: "review",
+      step: "variations",
+      item: designed,
+      stories: ["default"],
+      devices: bare.devices,
+      themes: ["dark"],
+    } as const;
+    const address = formatAddress(target, designProject);
+    expect(address).toBe(
+      "/review/ui-button/variations?story=default&theme=dark",
+    );
+    expect(read(address)).toMatchObject({
+      namesStory: true,
+      stories: ["default"],
+      themes: ["dark"],
+    });
+  });
+  it.each([
+    "/review/ui-button/decisions?story=default&design=field",
+    "/library/ui-button?design=orbit,field&screen=phone",
+    "/library/ui-button?story=wide&design=_built,field",
+    "/review/planned/changes?design=orbit",
+  ])("writes back %s", (address) => {
+    const view = read(address);
+    expect(formatAddress({ ...view, item: view.item! }, designProject)).toBe(
+      address,
+    );
+  });
+  it("has one address for a selection, whatever the order of the clicks", () => {
+    const target = {
+      area: "library",
+      item: designed,
+      designs: ["field", BUILT],
+      devices: ["phone", "desktop"],
+      themes: ["dark", "light"],
+    } as const;
+    expect(formatAddress(target, designProject)).toBe(
+      "/library/ui-button?design=_built,field&screen=desktop,phone&theme=light,dark",
+    );
+    expect(
+      formatAddress(
+        {
+          area: "review",
+          step: "decisions",
+          item: designed,
+          designs: ["field", "orbit"],
+        },
+        designProject,
+      ),
+    ).toBe("/review/ui-button/decisions");
+  });
+  it("lists the stories of several versions once", () => {
+    expect(storiesOf(versionsOf(designed)).map(({ id }) => id)).toEqual([
+      "ui-button--default",
+      "ui-button--outline",
+      "field-button--wide",
+    ]);
+    expect(versionsOf(planned).map(({ design }) => design)).toEqual([
+      "orbit",
+      "field",
+    ]);
+  });
+});
+
 it("choose replaces, adds, and keeps the last value", () => {
   expect(choose(["a", "b"], "c", false)).toEqual(["c"]);
   expect(choose(["a"], "b", true)).toEqual(["a", "b"]);
@@ -195,28 +350,62 @@ it("choose replaces, adds, and keeps the last value", () => {
 });
 
 describe("arrange", () => {
+  const versions = versionsOf(button);
+  const slugs = button.stories.map(({ slug }) => slug);
+  const nameOf = (design: string) => `Design ${design}`;
   const layout = arrange({
-    stories: button.stories,
+    versions,
+    stories: slugs,
     devices: ["phone", "desktop"],
     themes: ["dark", "light"],
   });
   it("makes every combination and labels what differs", () => {
     expect(layout.frames).toHaveLength(8);
     expect(layout.columns).toEqual([1, 2, 4, 8]);
-    expect(labelOf(layout.frames[0]!, layout.varying)).toBe(
+    expect(labelOf(layout.frames[0]!, layout.varying, nameOf)).toBe(
       "Desktop, Light, Default",
     );
-    expect(labelOf(layout.frames[7]!, layout.varying)).toBe(
+    expect(labelOf(layout.frames[7]!, layout.varying, nameOf)).toBe(
       "Phone, Dark, Outline",
     );
   });
   it("keeps the id of a frame when its story changes", () => {
-    const ids = button.stories.map(
-      (story) =>
-        arrange({ stories: [story], devices: ["phone"], themes: ["light"] })
-          .frames[0]!.id,
+    const ids = slugs.map(
+      (slug) =>
+        arrange({
+          versions,
+          stories: [slug],
+          devices: ["phone"],
+          themes: ["light"],
+        }).frames[0]!.id,
     );
     expect(new Set(ids).size).toBe(1);
+  });
+  it("puts designs side by side, and leaves the place of a missing story", () => {
+    const [built] = versions;
+    const sketch = {
+      design: "sketch",
+      file: "sketch.stories.tsx",
+      stories: [{ id: "sketch--default", slug: "default", name: "Default" }],
+    } as const;
+    const show = (stories: string[]) =>
+      arrange({
+        versions: [built!, sketch],
+        stories,
+        devices: ["desktop"],
+        themes: ["light"],
+      });
+    const both = show(["default", "outline"]);
+    expect(both.frames.map(({ at, story }) => [at, story.id])).toEqual([
+      [0, "ui-button--default"],
+      [1, "sketch--default"],
+      [2, "ui-button--outline"],
+    ]);
+    expect(both).toMatchObject({ places: 4, columns: [1, 2, 4] });
+    const one = show(["outline"]);
+    expect(
+      one.frames.map((frame) => labelOf(frame, one.varying, nameOf)),
+    ).toEqual(["Design _built", "Design sketch, Default"]);
   });
   it("picks the columns that show the frames largest", () => {
     const size = () => ({ width: 400, height: 100 });
@@ -309,6 +498,7 @@ describe("readMessage", () => {
           id: "a--b",
           initialArgs: {},
           argTypes: {},
+          parameters: { a11y: { test: "off" } },
         }),
       ),
     ).toEqual({
@@ -316,6 +506,7 @@ describe("readMessage", () => {
       storyId: "a--b",
       initialArgs: {},
       argTypes: {},
+      skipsAxe: true,
     });
     expect(readMessage(storybook("storyRendered", "a--b"))).toEqual({
       kind: "rendered",
@@ -326,10 +517,85 @@ describe("readMessage", () => {
         storybook("storyRenderPhaseChanged", { storyId: "a--b", newPhase }),
       );
     expect(phase("playing")).toEqual({ kind: "rendered", storyId: "a--b" });
-    expect(phase("loading")).toBeNull();
-    expect(readMessage(storybook("storyMissing", "a--b"))).toEqual({
-      kind: "rendered",
-      storyId: null,
+    expect(phase("loading")).toEqual({ kind: "loading", storyId: "a--b" });
+    expect(phase("aborted")).toEqual({ kind: "aborted", storyId: "a--b" });
+    expect(phase("completed")).toBeNull();
+  });
+  it("reads a failure, without the colors of a terminal", () => {
+    const red = String.fromCharCode(27) + "[31m";
+    expect(
+      readMessage(
+        storybook("playFunctionThrewException", { message: `${red}No button` }),
+      ),
+    ).toEqual({
+      kind: "failed",
+      issue: { rule: "play", text: "No button" },
+      isLast: false,
+    });
+    expect(
+      readMessage(storybook("storyErrored", { title: "No element" })),
+    ).toMatchObject({ issue: { rule: "error", text: "No element" } });
+    expect(
+      readMessage(storybook("unhandledErrorsWhilePlaying", [{ message: "x" }])),
+    ).toMatchObject({ issue: { rule: "play", text: "x" } });
+    expect(readMessage(storybook("storyThrewException", 4))).toMatchObject({
+      issue: { rule: "error", text: "The story threw an error." },
+    });
+    expect(readMessage(storybook("storyMissing", "a--b"))).toMatchObject({
+      kind: "failed",
+      isLast: true,
+    });
+  });
+  it("reads what axe found, with one issue for each rule", () => {
+    const finish = (reporters: unknown) =>
+      readMessage(
+        storybook("storyFinished", {
+          storyId: "a--b",
+          status: "success",
+          reporters,
+        }),
+      );
+    const contrast = {
+      id: "color-contrast",
+      help: "Elements must meet contrast",
+      nodes: [
+        {
+          target: ["p"],
+          any: [
+            {
+              id: "color-contrast",
+              data: { contrastRatio: 3.2, expectedContrastRatio: "4.5:1" },
+            },
+          ],
+        },
+        { target: ["b"] },
+      ],
+    };
+    const label = { id: "label", nodes: "_duplicate_" };
+    expect(
+      finish([
+        { type: "other" },
+        { type: "a11y", result: { violations: [contrast, label, "x"] } },
+      ]),
+    ).toEqual({
+      kind: "finished",
+      storyId: "a--b",
+      issues: [
+        {
+          rule: "color-contrast",
+          text: "Text contrast is 3.2:1 and needs 4.5:1 (2 elements)",
+          target: "p",
+        },
+        { rule: "label", text: "axe rule label" },
+      ],
+    });
+    expect(
+      finish([{ type: "a11y", result: { violations: [] } }]),
+    ).toMatchObject({ issues: [] });
+    expect(finish([])).toMatchObject({ issues: null });
+    expect(finish("_undefined_")).toMatchObject({ issues: null });
+    expect(finish([{ type: "a11y", result: { error: {} } }])).toMatchObject({
+      issues: [{ rule: "error" }],
     });
   });
   it("reads the frame script's messages", () => {

@@ -1,89 +1,153 @@
-import { useState } from "react";
+import { Check } from "lucide-react";
+import { useMemo, useState } from "react";
 import {
-  type Arrangement,
+  arrange,
   bestColumns,
   type Frame,
   labelOf,
   type Size,
 } from "../arrange";
+import { BUILT, versionsOf, type View } from "../address";
+import type { ItemReview, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
-import { DEVICES, type ReviewProject } from "../project";
-import { Canvas } from "./canvas";
+import { DEVICES } from "../project";
 import type { Edits, Prepared } from "./app";
+import { Canvas } from "./canvas";
+import type { Reports } from "./check-run";
+import { useDesigns, useStudio } from "./context";
 import { StoryFrame } from "./story-frame";
-import { useSize } from "./ui";
+import { cls, useSize } from "./ui";
+import type { VariationReview } from "./variation-review";
 
 const NO_ARGS = {};
 
+/** Every selected preview of an item, on one canvas. */
 export function Stage({
-  project,
+  view,
   item,
-  layout,
+  review,
+  current,
   edits,
+  report,
   onPrepared,
   onIsolate,
-  isFull,
-  setFull,
+  full,
 }: {
-  project: ReviewProject;
+  view: View;
   item: ReviewItem;
-  layout: Arrangement;
+  review: ItemReview | undefined;
+  /** Set while the reviewer approves variations. */
+  current: VariationReview | null;
   edits: Edits;
+  report: Reports["report"];
   onPrepared: (storyId: string, prepared: Prepared) => void;
   onIsolate: (frame: Frame) => void;
-  isFull: boolean;
-  setFull: (full: boolean) => void;
+  full: { isOn: boolean; set: (full: boolean) => void };
 }) {
+  const { project, state } = useStudio();
+  const isApproving = state?.approving != null;
+  const { nameOf } = useDesigns();
   const [host, area] = useSize();
   const [sizes, setSizes] = useState<Readonly<Record<string, Size>>>({});
+  const layout = useMemo(
+    () =>
+      arrange({
+        versions: versionsOf(item).filter(({ design }) =>
+          view.designs.includes(design),
+        ),
+        stories: view.stories,
+        devices: view.devices,
+        themes: view.themes,
+      }),
+    [item, view],
+  );
   const { frames, varying } = layout;
   const columns = bestColumns(
     layout,
-    ({ id, device }) => sizes[id] ?? DEVICES[device],
+    ({ id, device }) => sizes[id] ?? project.devices[device],
     area,
   );
   const fitKey = [item.id, columns, ...frames.map(({ id }) => id)].join(" ");
+  const hasThemes = project.colorSchemes.length > 1;
+
+  /** The variation that a frame shows. A design has none. */
+  function variationOf(frame: Frame): Variation | undefined {
+    const key: VariationKey = `${frame.story.slug}/${frame.device}/${frame.theme}`;
+    return frame.design === BUILT
+      ? review?.variations.find((variation) => variation.key === key)
+      : undefined;
+  }
   return (
     <div className="canvasHost" ref={host}>
-      <Canvas fitKey={fitKey} isFull={isFull} setFull={setFull}>
+      <Canvas label="Previews" fitKey={fitKey} full={full}>
         <div
           className="frames"
           style={{ gridTemplateColumns: `repeat(${columns}, max-content)` }}
         >
           {frames.map((frame) => {
-            const { id, story, device, theme } = frame;
-            const label = labelOf(frame, varying);
+            const { id, at, design, story, device, theme } = frame;
+            const label = labelOf(frame, varying, nameOf);
+            const variation = variationOf(frame);
             return (
-              <section className="frame" key={`${item.id} ${id}`}>
+              <section
+                className="frame"
+                // Each design is another component, so it has its own page.
+                key={`${item.id} ${design} ${id}`}
+                style={{
+                  gridColumn: (at % columns) + 1,
+                  gridRow: Math.floor(at / columns) + 1,
+                }}
+              >
                 {label && (
-                  <button
-                    type="button"
-                    className="frameLabel"
-                    title={`Show only ${label}`}
-                    onClick={() => onIsolate(frame)}
-                  >
-                    <span>{label}</span>
-                  </button>
+                  <div className="frameHead">
+                    {current && variation && (
+                      <ApproveToggle
+                        label={label}
+                        isApproved={variation.isApproved}
+                        isDisabled={current.isRunning || current.isCovered}
+                        onChange={(isApproved) =>
+                          current.mark([variation], isApproved)
+                        }
+                      />
+                    )}
+                    <button
+                      type="button"
+                      className="frameLabel"
+                      title={`Show only ${label}`}
+                      onClick={() => onIsolate(frame)}
+                    >
+                      <span>{label}</span>
+                    </button>
+                  </div>
                 )}
                 <StoryFrame
                   storybook={project.storybook}
                   storyId={story.id}
                   viewMode={item.kind === "docs" ? "docs" : "story"}
-                  theme={project.colorSchemes.length > 1 ? theme : null}
-                  device={DEVICES[device]}
+                  theme={hasThemes ? theme : null}
+                  device={project.devices[device]}
                   title={[
                     item.name,
+                    design !== BUILT && nameOf(design),
                     story.name,
                     DEVICES[device].name,
                     theme,
-                  ].join(", ")}
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
                   args={edits[story.id] ?? NO_ARGS}
+                  // An approval moves files, so a story renders again after it.
+                  needsCheck={variation?.issues === null && !isApproving}
                   onPrepared={({ storyId, ...rest }) =>
                     onPrepared(storyId, rest)
                   }
                   onSize={(size) =>
                     setSizes((before) => ({ ...before, [id]: size }))
                   }
+                  onResult={(result) => {
+                    if (variation && result.storyId === story.id)
+                      report(item.id, variation.key, result);
+                  }}
                 />
               </section>
             );
@@ -91,5 +155,33 @@ export function Stage({
         </div>
       </Canvas>
     </div>
+  );
+}
+
+/** Approves one of several previews, or takes that back. */
+function ApproveToggle({
+  label,
+  isApproved,
+  isDisabled,
+  onChange,
+}: {
+  label: string;
+  isApproved: boolean;
+  isDisabled: boolean;
+  onChange: (isApproved: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      className={cls("approveToggle", isApproved && "approved")}
+      aria-checked={isApproved}
+      aria-label={`Approve ${label}`}
+      title={isApproved ? "Undo this approval" : "Approve only this preview"}
+      disabled={isDisabled}
+      onClick={() => onChange(!isApproved)}
+    >
+      <i className="tick">{isApproved && <Check />}</i>
+    </button>
   );
 }
