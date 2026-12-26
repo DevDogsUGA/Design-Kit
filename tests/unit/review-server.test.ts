@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { DesignKitConfig } from "../../src/core/config";
+import type { ReviewState } from "../../src/review/contract";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
 import { REVIEW_PROPS_PATH } from "../../src/storybook/review-plugin";
 
@@ -18,6 +20,21 @@ const index = {
     },
   },
 };
+const config: DesignKitConfig = {
+  schemaVersion: 1,
+  kitVersion: "0.4.1",
+  framework: "vite",
+  paths: {
+    draft: "src/draft",
+    ui: "src/ui",
+    components: "src/components",
+    routes: "src/routes",
+    hooks: "src/hooks",
+    theme: "src/app.css",
+    foundations: "src/design",
+  },
+};
+let app: string;
 let assets: string;
 let server: ReviewServer;
 let storybook: Server;
@@ -27,18 +44,18 @@ let cookie = "";
 const options = (port: number) => ({
   port,
   assets,
+  appDir: app,
+  config,
   project: { name: "app", colorSchemes: ["dark" as const] },
-  paths: {
-    draft: "src/draft",
-    ui: "src/ui",
-    components: "src/components",
-    routes: "src/routes",
-    foundations: "src/design",
-  },
+  runCommand: () => ({ status: 0, signal: null, stdout: "Ada\n", stderr: "" }),
 });
 
 beforeAll(async () => {
   assets = mkdtempSync(join(tmpdir(), "design-kit-review-"));
+  app = mkdtempSync(join(tmpdir(), "design-kit-app-"));
+  writeFileSync(join(app, "design-kit.json"), JSON.stringify(config));
+  mkdirSync(join(app, "src/ui"), { recursive: true });
+  writeFileSync(join(app, "src/ui/button.stories.tsx"), "export default {};");
   writeFileSync(join(assets, "studio.js"), "// studio");
   writeFileSync(join(assets, "secret.txt"), "secret");
   storybook = createServer((incoming, response) => {
@@ -58,10 +75,19 @@ afterAll(async () => {
   await server.close();
   storybook.close();
   rmSync(assets, { recursive: true });
+  rmSync(app, { recursive: true, maxRetries: 5 });
 });
 
 const get = (path: string, headers: Record<string, string> = { cookie }) =>
   fetch(server.origin + path, { headers, redirect: "manual" });
+
+const studio = () => ({ cookie, origin: server.origin });
+const post = (action: unknown, headers: Record<string, string> = {}) =>
+  fetch(`${server.origin}/api/review`, {
+    method: "POST",
+    headers: { ...studio(), "content-type": "application/json", ...headers },
+    body: JSON.stringify(action),
+  });
 
 /** fetch cannot send another Host header. */
 function statusForHost(host: string): Promise<number | undefined> {
@@ -143,12 +169,109 @@ describe("the review server", () => {
     expect(await (await get("/api/project")).json()).toMatchObject({
       name: "app",
       colorSchemes: ["dark"],
+      devices: { phone: { width: 375, height: 812 } },
       items: [{ id: "ui-button", group: "UI components" }],
     });
     // The id is one value, so it cannot add a parameter.
     const props = await get("/api/props?id=ui-button%26x");
     expect(await props.json()).toEqual({ argTypes: {} });
     expect((await get("/api/props?id=other")).status).toBe(502);
+  });
+  it("gives the review, and nothing when it did not change", async () => {
+    const response = await get("/api/review");
+    expect(response.status).toBe(200);
+    const state = (await response.json()) as ReviewState;
+    expect(state).toMatchObject({
+      reviewer: "Ada",
+      items: { "ui-button": { status: "ready" } },
+      problems: [],
+    });
+    const same = await get(`/api/review?revision=${state.revision}`);
+    expect([same.status, await same.text()]).toEqual([204, ""]);
+    writeFileSync(join(app, "src/ui/button.stories.tsx"), "export default 1;");
+    const next = await get(`/api/review?revision=${state.revision}`);
+    expect(((await next.json()) as ReviewState).revision).toBeGreaterThan(
+      state.revision,
+    );
+  });
+  it("runs an action from the studio", async () => {
+    const action = {
+      type: "mark-variations",
+      item: "ui-button",
+      variations: ["default/phone/dark"],
+      isApproved: true,
+    };
+    const response = await post(action);
+    expect(response.status).toBe(200);
+    const result = (await response.json()) as {
+      ok: boolean;
+      state: ReviewState;
+    };
+    expect(result.ok).toBe(true);
+    expect(
+      result.state.items["ui-button"]?.variations
+        .filter(({ isApproved }) => isApproved)
+        .map(({ key }) => key),
+    ).toEqual(["default/phone/dark"]);
+    // A refusal by the rules is an answer, not an HTTP error.
+    const refused = await post({ ...action, item: "x" });
+    expect(refused.status).toBe(200);
+    expect(await refused.json()).toMatchObject({
+      ok: false,
+      error: 'There is no item "x".',
+      state: { reviewer: "Ada" },
+    });
+  });
+  it("refuses an action from another page or without the cookie", async () => {
+    const action = { type: "send-changes" };
+    expect((await post(action)).status).toBe(200);
+    expect((await post(action, { cookie: "" })).status).toBe(401);
+    for (const origin of ["http://127.0.0.1:1", "null", ""])
+      expect((await post(action, { origin })).status).toBe(403);
+    expect((await post(action, { "content-type": "text/plain" })).status).toBe(
+      415,
+    );
+    expect(
+      (
+        await post(action, {
+          "content-type": "application/json; charset=utf-8",
+        })
+      ).status,
+    ).toBe(200);
+    for (const method of ["PUT", "DELETE"])
+      expect(
+        (
+          await fetch(`${server.origin}/api/review`, {
+            method,
+            headers: { cookie, origin: server.origin },
+          })
+        ).status,
+      ).toBe(405);
+  });
+  it("refuses a body that is too large or is no action", async () => {
+    const large = await post({ type: "x".repeat(1024 * 1024) });
+    expect(large.status).toBe(413);
+    expect(await large.json()).toEqual({
+      error: "The action must be smaller than 1 MB.",
+    });
+    const almost = await post({ type: "x".repeat(1024 * 1024 - 100) });
+    expect(almost.status).toBe(400);
+    const broken = await fetch(`${server.origin}/api/review`, {
+      method: "POST",
+      headers: { ...studio(), "content-type": "application/json" },
+      body: "{",
+    });
+    expect(broken.status).toBe(400);
+    const wrong = await post({ type: "approve", item: 4 });
+    expect(wrong.status).toBe(400);
+    expect(await wrong.json()).toEqual({ error: '"item" must be an id.' });
+  });
+  it("shows what an approval would do", async () => {
+    expect(
+      await (await get("/api/review/approval?item=ui-button")).json(),
+    ).toHaveProperty("files");
+    expect((await get("/api/review/approval?item=x")).status).toBe(404);
+    expect((await get("/api/review/approval")).status).toBe(404);
   });
   it("passes on Storybook's error", async () => {
     broken = true;

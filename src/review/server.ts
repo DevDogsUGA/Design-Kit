@@ -7,15 +7,19 @@ import {
 } from "node:http";
 import { join } from "node:path";
 import { REVIEW_PROPS_PATH } from "../storybook/review-plugin";
+import type { DesignKitConfig } from "../core/config";
+import type { RunCommand } from "../core/transaction";
+import { parseAction } from "./actions";
 import { PAGE_PATHS } from "./address";
-import { listItems } from "./items";
-import { DEVICES, type ReviewProject } from "./project";
+import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
+import type { ReviewProject } from "./project";
 
 const ASSETS: Readonly<Record<string, string>> = {
   "studio.js": "text/javascript; charset=utf-8",
   "studio.css": "text/css; charset=utf-8",
 };
 const STORYBOOK_TIMEOUT_MS = 60_000;
+const MAX_BODY_BYTES = 1024 * 1024;
 
 class HttpError extends Error {
   constructor(
@@ -31,16 +35,24 @@ export interface ReviewServerOptions {
   port: number;
   /** Folder with the built studio.js and studio.css. */
   assets: string;
+  /** Folder of the app, with design-kit.json. */
+  appDir: string;
+  config: DesignKitConfig;
   project: Pick<ReviewProject, "name" | "colorSchemes">;
-  paths: Parameters<typeof listItems>[1];
+  /** Replacements for the app's files and for Git in tests. */
+  files?: AppFiles;
+  runCommand?: RunCommand;
 }
 
 export interface ReviewServer {
   origin: string;
   /** Private link. It signs the browser in with a cookie. */
   url: string;
+  /** The review, for a server of agent tools in this process. */
+  book: ReviewBook;
   /** Until this call, the server answers no request for the project. */
   setStorybook: (origin: string) => void;
+  /** Waits for a running approval, so its files are complete or restored. */
   close: () => Promise<void>;
 }
 
@@ -76,6 +88,15 @@ export async function startReviewServer(
     }
   }
 
+  const book = createReviewBook({
+    appDir: options.appDir,
+    config: options.config,
+    colorSchemes: options.project.colorSchemes,
+    readIndex: () => ask("/index.json"),
+    ...(options.files && { files: options.files }),
+    ...(options.runCommand && { runCommand: options.runCommand }),
+  });
+
   async function route(
     request: IncomingMessage,
     response: ServerResponse,
@@ -83,10 +104,11 @@ export async function startReviewServer(
     // Another site can point its own name at this address.
     if (request.headers.host !== host)
       throw new HttpError(403, "Unknown host.");
-    if (request.method !== "GET")
-      throw new HttpError(405, "Only GET is allowed.");
     const url = new URL(request.url ?? "/", origin);
     const { pathname } = url;
+    const isAction = request.method === "POST" && pathname === "/api/review";
+    if (request.method !== "GET" && !isAction)
+      throw new HttpError(405, "Only GET is allowed.");
     const cookie = `design_kit_review_${new URL(origin).port}`;
 
     if (pathname.startsWith("/open/")) {
@@ -118,6 +140,20 @@ export async function startReviewServer(
       send(response, 401, "text/html; charset=utf-8", CLOSED_PAGE);
       return;
     }
+    if (isAction) {
+      // A cookie has no port, so a page on another port of this computer also
+      // sends it. The browser adds this header, and no page can change it.
+      if (request.headers.origin !== origin)
+        throw new HttpError(403, "Only the studio can send an action.");
+      const action = parseAction(await readJson(request, response));
+      if (!action.ok) throw new HttpError(400, action.error);
+      sendJson(
+        response,
+        200,
+        await book.act(action.action, { role: "reviewer" }),
+      );
+      return;
+    }
     if (isPage) {
       response.setHeader(
         "Content-Security-Policy",
@@ -135,13 +171,27 @@ export async function startReviewServer(
       return;
     }
     if (pathname === "/api/project") {
-      const index = await ask("/index.json");
+      const { items, devices } = await book.readProject();
       sendJson(response, 200, {
         ...options.project,
         storybook: storybook ?? "",
-        devices: DEVICES,
-        items: listItems(index, options.paths),
+        devices,
+        items,
       } satisfies ReviewProject);
+      return;
+    }
+    if (pathname === "/api/review") {
+      const state = await book.readState();
+      if (url.searchParams.get("revision") === String(state.revision)) {
+        response.writeHead(204);
+        response.end();
+      } else sendJson(response, 200, state);
+      return;
+    }
+    if (pathname === "/api/review/approval") {
+      const plan = await book.planApproval(url.searchParams.get("item") ?? "");
+      if (!plan) throw new HttpError(404, "There is no such item.");
+      sendJson(response, 200, plan);
       return;
     }
     if (pathname === "/api/props") {
@@ -180,15 +230,45 @@ export async function startReviewServer(
   return {
     origin,
     url: `${origin}/open/${token}`,
+    book,
     setStorybook: (next) => {
       storybook = next;
     },
-    close: () =>
-      new Promise((resolve) => {
+    close: async () => {
+      await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
-      }),
+      });
+      await book.close();
+    },
   };
+}
+
+/** Reads a JSON body and stops as soon as it is too large. */
+async function readJson(
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<unknown> {
+  const type = request.headers["content-type"] ?? "";
+  if (type.split(";")[0]?.trim().toLowerCase() !== "application/json")
+    throw new HttpError(415, "Send the action as application/json.");
+  const chunks: Buffer[] = [];
+  let length = 0;
+  // Without this option, an error closes the connection before the answer.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    const bytes = Buffer.from(chunk);
+    length += bytes.length;
+    if (length >= MAX_BODY_BYTES) {
+      response.setHeader("Connection", "close");
+      throw new HttpError(413, "The action must be smaller than 1 MB.");
+    }
+    chunks.push(bytes);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "The action is not valid JSON.");
+  }
 }
 
 function isPagePath(path: string): boolean {
