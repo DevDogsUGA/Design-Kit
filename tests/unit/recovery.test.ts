@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type * as Fs from "node:fs";
 import {
+  existsSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -84,6 +85,17 @@ describe("when another process ends the recovery meanwhile", () => {
       expect(ended).toHaveBeenCalledOnce();
     },
   );
+
+  it("does not fail without a file of the app", () => {
+    const file = join(dir, "package.json");
+    other.beforeRead = (path) => {
+      if (path !== file) return;
+      other.beforeRead = undefined;
+      rmSync(file);
+    };
+    expect(() => findOpenRecoveries(dir)).not.toThrow();
+    expect(existsSync(file)).toBe(false);
+  });
 
   it("does not fail without the copy of an original", () => {
     const ended = endBeforeReadOf(join("originals", "package.json"));

@@ -44,7 +44,6 @@ import {
   dropForGood,
   findAside,
   type FoundAside,
-  hasCode,
   isFile,
   isFolder,
   listTree,
@@ -54,6 +53,7 @@ import {
   type SavedFile,
   sha256,
   stateOf,
+  unlessGone,
   writeDurably,
 } from "./files";
 
@@ -308,7 +308,10 @@ export function hasAbandonedChanges(appDir: string): boolean {
   );
 }
 
-/** Lists what a killed command left behind. Changes nothing. */
+/**
+ * Lists what a killed command left behind. Changes nothing. It takes no lock, so
+ * another process can restore the files at any moment.
+ */
 export function findOpenRecoveries(appDir: string): OpenRecovery[] {
   return listAbandoned(appDir).flatMap(({ folder, journal }) => {
     if (journal === null || (journal !== "damaged" && journal.isDone))
@@ -330,7 +333,7 @@ export function findOpenRecoveries(appDir: string): OpenRecovery[] {
           return stateOf(path, bytes, written) !== "original";
         })
         .map(([path]) => path),
-      ...unknownFiles(journal),
+      ...(unlessGone(() => unknownFiles(journal)) ?? []),
     ];
     return files.length > 0 ? [{ command, startedAt, folder, files }] : [];
   });
@@ -555,20 +558,6 @@ function listAbandoned(
           : null;
       return isOwned(name, pid, start) ? [] : [{ folder, journal }];
     });
-}
-
-/**
- * Null for a file or folder that is gone. A studio looks for killed commands
- * without the lock, so another process can end a recovery between a check and a
- * read.
- */
-function unlessGone<T>(read: () => T): T | null {
-  try {
-    return read();
-  } catch (error) {
-    if (hasCode(error, "ENOENT")) return null;
-    throw error;
-  }
 }
 
 /** Null when there is no journal. */

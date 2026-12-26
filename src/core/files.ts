@@ -76,7 +76,17 @@ export function contentOf(
 
 /** Null when there is nothing. Throws for a folder. */
 export function readCurrent(path: string): Buffer | null {
-  return existsSync(path) ? readFileSync(path) : null;
+  return existsSync(path) ? unlessGone(() => readFileSync(path)) : null;
+}
+
+/** Null for a file or folder that another process takes away before the read. */
+export function unlessGone<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch (error) {
+    if (hasCode(error, "ENOENT")) return null;
+    throw error;
+  }
 }
 
 /** Whose content is at the path. A folder comes from someone else. */
@@ -400,7 +410,7 @@ function place(from: string, to: string): void {
 
 const isTaken = (error: unknown): boolean => hasCode(error, "EEXIST");
 
-export function hasCode(error: unknown, code: string): boolean {
+function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
