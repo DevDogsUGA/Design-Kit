@@ -48,6 +48,8 @@ export function normalizeChoice(
   );
   if (unknown !== undefined)
     return { error: `${decision.name} has no option "${unknown}".` };
+  if (new Set(choice.keep).size !== choice.keep.length)
+    return { error: `Name each design of ${decision.name} only once.` };
   const keep = designs
     .map(({ id }) => id)
     .filter((id) => choice.keep.includes(id));
@@ -63,6 +65,24 @@ export function normalizeChoice(
       error: `Give each design of ${decision.name} a whole number above 0. The numbers must add up to 100.`,
     };
   return { choice: { keep, as, split } };
+}
+
+/**
+ * A saved choice came from `normalizeChoice`. When it says anything else now,
+ * someone edited the file, and nobody knows what the reviewer chose. The order
+ * of the designs can change.
+ */
+export function readSavedChoice(
+  choice: Choice,
+  decision: Decision,
+  designs: readonly Design[],
+): Choice | null {
+  const result = normalizeChoice(choice, decision, designs);
+  return !("error" in result) &&
+    isSameChoice(choice, result.choice) &&
+    Object.keys(choice.split).length === Object.keys(result.choice.split).length
+    ? result.choice
+    : null;
 }
 
 /**

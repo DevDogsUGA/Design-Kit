@@ -13,8 +13,8 @@ import {
   isSameQuestion,
   isSettled,
   listSteps,
-  normalizeChoice,
   type Question,
+  readSavedChoice,
 } from "./choices";
 import type {
   ApprovalFile,
@@ -569,11 +569,8 @@ function progressOf(
   if (!found?.choice) return found ?? NO_PROGRESS;
   if (!isSameQuestion(found.question, decision))
     return { ...NO_PROGRESS, at: found.at };
-  // The designs can change after the choice, and people edit approval files.
-  const result = normalizeChoice(found.choice, decision, designs);
-  return "error" in result
-    ? { ...NO_PROGRESS, at: found.at }
-    : { ...found, choice: result.choice };
+  const choice = readSavedChoice(found.choice, decision, designs);
+  return choice ? { ...found, choice } : { ...NO_PROGRESS, at: found.at };
 }
 
 function stateOf({

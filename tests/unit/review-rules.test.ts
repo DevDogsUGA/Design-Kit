@@ -950,6 +950,31 @@ describe("a decision", () => {
       "wrong shares",
       { keep: ["orbit", "field"], as: "test", split: { orbit: 1, field: 1 } },
     ],
+    [
+      "the same design twice",
+      { keep: ["orbit", "orbit"], as: null, split: {} },
+    ],
+    [
+      "one design twice in a test",
+      {
+        keep: ["orbit", "field", "field"],
+        as: "test",
+        split: { orbit: 50, field: 50 },
+      },
+    ],
+    ["a way to ship one design", { keep: ["orbit"], as: "prop", split: {} }],
+    [
+      "shares for one design",
+      { keep: ["orbit"], as: null, split: { orbit: 100 } },
+    ],
+    [
+      "a share for a removed design",
+      {
+        keep: ["orbit", "field"],
+        as: "test",
+        split: { orbit: 50, field: 50, broad: 0 },
+      },
+    ],
   ])("is not settled by a saved choice with %s", (_, choice) => {
     const progress = {
       question: banner,
@@ -980,6 +1005,15 @@ describe("a decision", () => {
         isSettled: false,
       });
     }
+  });
+  it("keeps a saved choice when the designs get another order", () => {
+    const both: Choice = { keep: ["orbit", "field"], as: null, split: {} };
+    const saved = run(given, [decide(both)]);
+    const turned = { ...given, designs: given.designs.toReversed() };
+    expect(createReview(turned, saved).decisions[0]?.choice).toEqual({
+      ...both,
+      keep: ["field", "orbit"],
+    });
   });
   it("opens again when the kept design is gone", () => {
     const saved = run(given, [decide(orbit)]);
@@ -1058,6 +1092,11 @@ describe("a decision", () => {
       "no option",
     ],
     ["no design", { keep: [], as: null, split: {} }, "at least one"],
+    [
+      "a design twice",
+      { keep: ["orbit", "orbit"], as: null, split: {} },
+      "only once",
+    ],
     [
       "shares below 100",
       { keep: ["orbit", "field"], as: "test", split: { orbit: 1, field: 2 } },
