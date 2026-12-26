@@ -234,7 +234,11 @@ export function startInspector(
  * Storybook puts the story in the address of the page. Null when a router of the
  * app has replaced that.
  */
-const currentStory = () => new URLSearchParams(location.search).get("id");
+function currentStory(): string | null {
+  const query = new URLSearchParams(location.search);
+  // Storybook writes both. An "id" alone belongs to the app.
+  return query.has("viewMode") ? query.get("id") : null;
+}
 
 /** Adds a style with this id, or removes it. */
 function setStyle(id: string, text: string | false) {
