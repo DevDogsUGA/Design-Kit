@@ -5,7 +5,7 @@
 //     [--port <number>]
 //
 // The app needs a design-kit.json, an installed Storybook and this build of the
-// kit. The script writes one story file and edits .storybook/preview and
+// kit. The script writes two story files and edits .storybook/preview and
 // design-kit.json, and undoes all of it at the end.
 import { spawn } from "node:child_process";
 import {
@@ -37,6 +37,14 @@ const stateFolder = join(app, ".design-kit");
 const hadState = existsSync(stateFolder);
 const component = join(app, config.paths.components, "review-check.tsx");
 const stories = join(app, config.paths.components, "review-check.stories.tsx");
+// The history checks need a second component, and a new app has none.
+const second = join(app, config.paths.components, "review-other.stories.tsx");
+writeFileSync(
+  second,
+  `export default { title: "Check/Second", tags: ["proposed"] };
+export const Only = { render: () => <p>Second component</p> };
+`,
+);
 writeFileSync(
   component,
   `import type { ReactNode } from "react";
@@ -483,9 +491,8 @@ try {
 
   // History.
   const list = page.getByRole("navigation", { name: "Library" });
-  const others = project.items.filter(({ id }) => id !== "check-notice");
-  const [docs] = others.filter(({ kind }) => kind === "docs");
-  const [other] = others.filter(({ kind }) => kind !== "docs");
+  const docs = project.items.find(({ kind }) => kind === "docs");
+  const other = project.items.find(({ id }) => id === "check-second");
   const open = (item) =>
     list.getByRole("link", { name: item.name, exact: true }).first().click();
   const heading = (item) =>
@@ -736,6 +743,7 @@ try {
   if (!hadState) rmSync(stateFolder, { recursive: true, force: true });
   rmSync(component);
   rmSync(stories);
+  rmSync(second);
   writeFileSync(previewFile, previewText);
   writeFileSync(configFile, configText);
 }
