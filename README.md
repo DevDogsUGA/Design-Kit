@@ -14,6 +14,7 @@ The package is published on npm as [`@devdogsuga/design-kit`](https://www.npmjs.
 | `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages  |
 | `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side        |
 | `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app         |
+| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from       |
 
 The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
@@ -84,6 +85,83 @@ Each preview is a page of Storybook at the real width and height of the device, 
 The studio uses port 4400, or a free port when 4400 is in use. `--port <number>` picks another one. `--no-open` leaves the browser closed. Only this computer can open the studio, and only with the private link of the current run.
 
 In the studio's previews, a link to another page does nothing, and the Agentation toolbar stays off.
+
+### Review and approve
+
+The Review tab lists every item that is not approved. An item goes through six steps:
+
+1. Design decisions. Choose one design, or keep several as a prop or an A/B test.
+2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
+3. Dependencies. Approve the items that this one uses first.
+4. Variations. Approve each story on each device and in each theme.
+5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. An MDX page only has to load.
+6. Approve.
+
+Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
+
+| Path                 | Contents                                                              | Git                                          |
+| :------------------- | :-------------------------------------------------------------------- | :------------------------------------------- |
+| `design-approvals/`  | One approval file for each approved item                              | Commit it                                    |
+| `design-review.json` | The designs, and the decisions for the reviewer. The file is optional | Commit it                                    |
+| `.design-kit/`       | The review so far on this computer, and the files for a recovery      | Ignored. The folder has its own `.gitignore` |
+
+These changes open an approved item again:
+
+- An edit to the component or to a file that it imports at any depth. An edit to a button also opens every item that uses the button.
+- A new story. An edit to an approved story only drops the check results of the item. Before the approval, an edit to the story file asks for every variation again.
+- An edit to the theme. It opens every item, because every preview loads the theme. `design-kit add` can write tokens into the theme, and that also opens every item.
+- Another size for a device in `design-kit.json`.
+- Another choice for one of its decisions.
+- A check that fails later. Fix it or waive it, and the same approval counts again.
+
+The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. A change there does not open an item again.
+
+`design-review.json` is next to `design-kit.json`. Its `$schema` can point to the schema in the package:
+
+```json
+{
+  "$schema": "./node_modules/@devdogsuga/design-kit/design-review.schema.json",
+  "schemaVersion": 1,
+  "designs": [
+    { "id": "calm", "name": "Calm" },
+    { "id": "bold", "name": "Bold" }
+  ],
+  "items": [
+    {
+      "id": "ui-banner",
+      "name": "Banner",
+      "versions": {
+        "calm": "designs-banner-calm",
+        "bold": "designs-banner-bold"
+      }
+    }
+  ],
+  "decisions": [
+    {
+      "id": "banner",
+      "name": "Banner",
+      "items": ["ui-banner"],
+      "options": { "calm": "A thin line", "bold": "A filled block" }
+    }
+  ]
+}
+```
+
+The ids of items and versions are the component ids of Storybook.
+
+`review.breakpoints` in `design-kit.json` sets the preview sizes in CSS pixels. A device that is missing keeps its default size: 1280 by 800 for `desktop`, 768 by 1024 for `tablet`, and 375 by 812 for `phone`.
+
+```json
+{
+  "review": { "breakpoints": { "tablet": { "width": 820, "height": 1180 } } }
+}
+```
+
+### After a killed command
+
+If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`.
+
+A file that someone else edited in the meantime stays as it is. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. When a file cannot be restored, the command stops with `recovery.failed`.
 
 ## ESLint options
 
@@ -219,7 +297,7 @@ pnpm fixture vinext-cloudflare test
 
 If a step fails, the command prints the folder and leaves it in place. Run one fixture at a time, because each run rebuilds `dist`.
 
-`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews.
+`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 
