@@ -58,9 +58,10 @@ export function countOpen(state: ReviewState): number {
 }
 
 export function isStepDone(review: ItemReview, step: ReviewStep): boolean {
-  return step === "approve"
-    ? review.status === "approved"
-    : review.missing.every((missing) => missing.step !== step);
+  if (step === "approve") return review.status === "approved";
+  // An open decision has not asked for its change yet.
+  if (step === "changes" && !isStepDone(review, "decisions")) return false;
+  return review.missing.every((missing) => missing.step !== step);
 }
 
 /** Approve comes last, so it opens when nothing else is missing. */

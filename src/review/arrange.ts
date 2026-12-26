@@ -95,8 +95,9 @@ export function bestColumns(
     const height = (places / count) * (tallest + 70);
     return Math.min(area.width / width, area.height / height, 1);
   }
-  // A different count must be clearly better, so small changes move nothing.
-  return columns.reduce(
+  // Fewer columns must be clearly better, so small changes move nothing and the
+  // devices of one theme share a row where they fit.
+  return columns.reduceRight(
     (best, count) => (scale(count) > scale(best) * 1.05 ? count : best),
     columns.at(-1) ?? 1,
   );

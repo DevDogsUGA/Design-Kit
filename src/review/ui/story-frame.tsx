@@ -55,7 +55,7 @@ function addFailure(before: CheckIssue[], issue: CheckIssue): CheckIssue[] {
 
 /**
  * One story in a page of the app's Storybook, at the real size of a device. The
- * address of the page is set once: a new `src` would add an entry to the
+ * address of an element is set once: a new `src` would add an entry to the
  * browser's history, so another story is sent as a message.
  */
 export function StoryFrame({
@@ -93,16 +93,16 @@ export function StoryFrame({
   onResult: (result: StoryResult) => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [src] = useState(() => {
+  function addressNow(): string {
     const url = new URL("/iframe.html", storybook);
     url.searchParams.set("viewMode", viewMode);
     url.searchParams.set("id", storyId);
     if (theme) url.searchParams.set("globals", `theme:${theme}`);
     return url.href;
-  });
-  const [hasStarted, setStarted] = useState(false);
+  }
   /** Each page is a new element, so it adds no entry to the history. */
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(() => ({ number: 0, src: addressNow() }));
+  const [hasStarted, setStarted] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const retry = useRef(0);
   /** The element whose page has loaded. */
@@ -247,10 +247,12 @@ export function StoryFrame({
     edited.current.clear();
     failures.current = [];
     reported.current = null;
-    shown.current = new URL(src).searchParams.get("id") ?? storyId;
+    // Storybook reloads its page when another story interrupts a render. A page
+    // that opened at the first story again would be interrupted again.
+    shown.current = storyId;
     setStarted(false);
     setRendered(null);
-    setPage((count) => count + 1);
+    setPage({ number: page.number + 1, src: addressNow() });
   }
   function handleLoad() {
     clearTimeout(retry.current);
@@ -301,10 +303,10 @@ export function StoryFrame({
       data-loading={rendered === storyId || attempt >= RETRIES ? undefined : ""}
     >
       <iframe
-        key={page}
+        key={page.number}
         ref={frame}
         onLoad={handleLoad}
-        src={src}
+        src={page.src}
         title={title}
         tabIndex={isHidden ? -1 : undefined}
         // Without "allow-top-navigation", no link in a story replaces the studio.

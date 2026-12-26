@@ -170,6 +170,8 @@ export function useReview(): {
   const revision = useRef<number | null>(null);
   /** Counts finished actions. */
   const finished = useRef(0);
+  /** Two quick actions must reach the server in their order. */
+  const last = useRef<Promise<unknown>>(Promise.resolve());
   const take = useCallback((next: ReviewState) => {
     revision.current = next.revision;
     setState(next);
@@ -193,7 +195,13 @@ export function useReview(): {
   const refresh = usePolling(load, REVIEW_MS);
   const act = useCallback<Act>(
     async (action) => {
-      const { outcome, state: next } = await post(action);
+      // An approval can take a minute, so nothing waits for it.
+      const answer =
+        action.type === "approve"
+          ? post(action)
+          : last.current.then(() => post(action));
+      if (action.type !== "approve") last.current = answer;
+      const { outcome, state: next } = await answer;
       finished.current += 1;
       // Of two actions at once, the older state can arrive last.
       if (next && next.revision >= (revision.current ?? 0)) take(next);

@@ -197,6 +197,9 @@ export function formatAddress(
   const usual = defaultDesigns(item, place);
   const picked = showsOnlyBuilt(item, step) ? [] : (lists.designs ?? []);
   const designs = picked.length > 0 ? picked : usual;
+  // One selection has one address, whatever the order of the clicks.
+  const inOrder = <T>(known: readonly T[], list: readonly T[] = []) =>
+    known.filter((value) => list.includes(value));
   const values: [name: string, list: readonly string[], usual: string][] = [
     [
       "story",
@@ -204,9 +207,16 @@ export function formatAddress(
       // Without a story, the variations open at the first one that is pending.
       step === "variations" ? "" : firstStory(item, designs).slug,
     ],
-    ["design", designs, usual.join()],
-    ["screen", lists.devices ?? [], screens.devices.join()],
-    ["theme", lists.themes ?? [], screens.themes.join()],
+    [
+      "design",
+      inOrder(
+        versionsOf(item).map(({ design }) => design),
+        designs,
+      ),
+      usual.join(),
+    ],
+    ["screen", inOrder(DEVICE_IDS, lists.devices), screens.devices.join()],
+    ["theme", inOrder(colorSchemes, lists.themes), screens.themes.join()],
   ];
   const query = values
     .filter(([, list, usual]) => list.length > 0 && list.join() !== usual)

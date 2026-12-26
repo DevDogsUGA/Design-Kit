@@ -1208,7 +1208,7 @@ body {
   .stepBody {
     padding: 2px 16px 18px;
   }
-  .details > footer :is(button, .button) {
+  .details > footer > :is(button, .button) {
     width: 100%;
     min-height: 38px;
   }
@@ -1674,6 +1674,8 @@ body {
     background: var(--fill);
   }
   .checkDetails .row {
+    flex-wrap: wrap;
+    row-gap: 0;
     font-size: 12.5px;
     line-height: 1.7;
   }

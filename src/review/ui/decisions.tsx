@@ -177,9 +177,9 @@ function Decision({
   useEffect(() => {
     if (!isRunning) latest.current = choice;
   }, [choice, isRunning]);
-  function change(next: Choice | null) {
+  async function change(next: Choice | null) {
     latest.current = next;
-    void run({ type: "decide", decision: id, choice: next });
+    await run({ type: "decide", decision: id, choice: next });
   }
   const others = itemNames(decision.items.filter((other) => other !== item.id));
   const approved = itemNames(reopenedBy(decision.items, state));
@@ -204,7 +204,7 @@ function Decision({
                 aria-checked={isKept}
                 aria-label={[name, design.name, options[design.id]].join(", ")}
                 onClick={() =>
-                  change(toggleDesign(latest.current, design.id, designs))
+                  void change(toggleDesign(latest.current, design.id, designs))
                 }
               >
                 <i className="tick">{isKept && <Check />}</i>
@@ -231,7 +231,9 @@ function Decision({
                 type="button"
                 className={cls(choice.as === as && "active")}
                 aria-pressed={choice.as === as}
-                onClick={() => change(keepDesigns(choice.keep, as, designs))}
+                onClick={() =>
+                  void change(keepDesigns(choice.keep, as, designs))
+                }
               >
                 {label}
               </button>
@@ -273,15 +275,19 @@ function Shares({
 }: {
   name: string;
   choice: Choice;
-  onChange: (split: Record<string, number>) => void;
+  onChange: (split: Record<string, number>) => Promise<void>;
 }) {
   const { nameOf, colorOf } = useDesigns();
-  /** Null unless the user is moving a share. It is sent when they let go. */
+  /** Set from the first move until the server has answered the last one. */
   const [draft, setDraft] = useState<Record<string, number> | null>(null);
+  const sent = useRef<Record<string, number> | null>(null);
   const split = draft ?? choice.split;
-  function commit() {
-    if (draft) onChange(draft);
-    setDraft(null);
+  async function commit() {
+    if (!draft || draft === sent.current) return;
+    sent.current = draft;
+    await onChange(draft);
+    // The user can move on before the answer comes.
+    setDraft((now) => (now === draft ? null : now));
   }
   return (
     <div className="shares">
@@ -308,9 +314,9 @@ function Shares({
             onChange={(event) =>
               setDraft(withShare(split, design, event.target.valueAsNumber))
             }
-            onPointerUp={commit}
-            onKeyUp={commit}
-            onBlur={commit}
+            onPointerUp={() => void commit()}
+            onKeyUp={() => void commit()}
+            onBlur={() => void commit()}
           />
           <output>{split[design]}%</output>
         </label>
@@ -318,7 +324,7 @@ function Shares({
       <button
         type="button"
         className="link"
-        onClick={() => onChange(evenSplit(choice.keep))}
+        onClick={() => void onChange(evenSplit(choice.keep))}
       >
         <RotateCcw />
         Split evenly

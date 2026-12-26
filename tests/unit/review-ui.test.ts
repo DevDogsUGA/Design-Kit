@@ -23,6 +23,7 @@ import {
 import {
   firstOpenStep,
   firstToReview,
+  isStepDone,
   nextDependency,
   reopenedBy,
   reviewSections,
@@ -226,6 +227,15 @@ describe("the review list", () => {
       ),
     ).toBe("variations");
     expect(firstOpenStep(review("ready"))).toBe("approve");
+  });
+  it("keeps the changes open until every decision is settled", () => {
+    const undecided = review("decide", {
+      missing: [{ step: "decisions", text: "Decide Layout." }],
+    });
+    expect(isStepDone(undecided, "changes")).toBe(false);
+    expect(isStepDone(undecided, "dependencies")).toBe(true);
+    expect(isStepDone(review("ready"), "changes")).toBe(true);
+    expect(isStepDone(review("ready"), "approve")).toBe(false);
   });
   it("finds the approved items that a change reaches", () => {
     const linked = state({

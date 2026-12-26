@@ -306,6 +306,29 @@ describe("the address of the review", () => {
       address,
     );
   });
+  it("has one address for a selection, whatever the order of the clicks", () => {
+    const target = {
+      area: "library",
+      item: designed,
+      designs: ["field", BUILT],
+      devices: ["phone", "desktop"],
+      themes: ["dark", "light"],
+    } as const;
+    expect(formatAddress(target, designProject)).toBe(
+      "/library/ui-button?design=_built,field&screen=desktop,phone&theme=light,dark",
+    );
+    expect(
+      formatAddress(
+        {
+          area: "review",
+          step: "decisions",
+          item: designed,
+          designs: ["field", "orbit"],
+        },
+        designProject,
+      ),
+    ).toBe("/review/ui-button/decisions");
+  });
   it("lists the stories of several versions once", () => {
     expect(storiesOf(versionsOf(designed)).map(({ id }) => id)).toEqual([
       "ui-button--default",

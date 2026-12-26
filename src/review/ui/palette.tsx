@@ -50,6 +50,11 @@ export function Palette({
       ?.scrollIntoView({ block: "nearest" });
   }, [id, active, query, filters]);
 
+  function close() {
+    dialog.current?.close();
+    // The dialog's own event comes later, and Ctrl+K can come before it.
+    onClose();
+  }
   function type(text: string) {
     setActive(0);
     const short = filterFor(text[0]);
@@ -73,7 +78,7 @@ export function Palette({
     const { command } = result;
     // Adding keeps the palette open, so several results can join the canvas.
     const adds = command.canAdd === true && (event.ctrlKey || event.metaKey);
-    if (!adds) dialog.current?.close();
+    if (!adds) close();
     command.run(adds ? event : undefined);
   }
   function press(event: KeyboardEvent) {
@@ -99,9 +104,7 @@ export function Palette({
       className="palette"
       aria-label="Command palette"
       onClose={onClose}
-      onClick={(event) =>
-        event.target === dialog.current && dialog.current.close()
-      }
+      onClick={(event) => event.target === dialog.current && close()}
     >
       <div className="paletteField row">
         <Search />

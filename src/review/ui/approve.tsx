@@ -67,6 +67,7 @@ export function ApproveStep({
   const running = state?.approving ?? null;
   const mine = approval?.item === item.id ? approval : null;
   const isApproved = review.status === "approved";
+  const isRunning = running?.item === item.id || mine?.isRunning === true;
   return (
     <div className="approve">
       {review.approval && <ApprovalNote approval={review.approval} />}
@@ -88,16 +89,17 @@ export function ApproveStep({
           </ul>
         </>
       )}
-      {!isApproved && review.missing.length === 0 && !running && (
+      {!isApproved && review.missing.length === 0 && !isRunning && (
         <p>
           Everything is reviewed. Approve writes the approval file. A draft also
           moves to its final folder.
         </p>
       )}
-      {running?.item === item.id && (
+      {isRunning && (
         <p role="status" className="running">
           <LoaderCircle />
-          {running.step}
+          {/* The server names a step at the next poll. */}
+          {running?.step ?? "Starting the approval"}
         </p>
       )}
       {running && running.item !== item.id && (

@@ -37,11 +37,13 @@ export function Variations({
 }) {
   const { colorSchemes, devices } = useStudio().project;
   const nameOf = useVariationName(item);
+  const screenOf = useScreenName();
   const rows = rowsOf(review.variations);
   const screens = [
     ...new Set(review.variations.map(({ device }) => device)),
   ] as const;
   const { shown } = current;
+  const isOneStory = new Set(shown.map(({ story }) => story)).size === 1;
   const table = useRef<HTMLTableElement>(null);
   const visible = shown.map(({ key }) => key).join();
   useEffect(() => {
@@ -122,7 +124,9 @@ export function Variations({
           <ul>
             {shown.map((variation) => (
               <li key={variation.key} className="row">
-                <strong>{nameOf(variation)}</strong>
+                <strong>
+                  {isOneStory ? screenOf(variation) : nameOf(variation)}
+                </strong>
                 <span className={cls(variation.isApproved && "done")}>
                   {variation.isApproved ? "Approved" : "Not approved"}
                 </span>
