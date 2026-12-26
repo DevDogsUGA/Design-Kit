@@ -108,6 +108,20 @@ export const threadsOf = (
 export const countOpenThreads = (comments: readonly Comment[]): number =>
   comments.filter(({ isResolved }) => !isResolved).length;
 
+/** The open comments that have a pin in this preview. */
+export const pinsIn = (
+  preview: LibraryPlace,
+  comments: readonly Comment[],
+): Pinned[] =>
+  comments.filter(
+    (comment): comment is Pinned =>
+      !comment.isResolved &&
+      comment.element !== null &&
+      comment.place?.view === "library" &&
+      isSamePlace(comment.place, preview),
+  );
+export type Pinned = Comment & { element: NonNullable<Comment["element"]> };
+
 export const isBlocking = ({
   severity,
   isResolved,

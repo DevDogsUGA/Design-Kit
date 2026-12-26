@@ -1,4 +1,4 @@
-/* global document, innerWidth, location, window */
+/* global document, getComputedStyle, innerWidth, location, window */
 // Points at elements in the previews of a real app and comments on them:
 //
 //   node scripts/review-comments-check.mjs <app directory> [--screenshots <folder>]
@@ -524,6 +524,126 @@ try {
   fake.agent.address(3, "It has one word now.");
   await thread(3).getByText("Claude addressed this.").waitFor();
   check("The panel says what an agent did about a comment", true);
+
+  // ---- Pins. 3 is on the heading of Plays, and 2 is in a dialog of Plain.
+
+  await open("/library/comments-board?story=plays");
+  const pin = (number) =>
+    page.locator(".frame").getByRole("button", { name: `comment ${number}` });
+  await pin(3).waitFor();
+  /** How far the tip of a pin is from the upper right of its element. */
+  async function offset(number, element) {
+    const [a, b] = [
+      await pin(number).boundingBox(),
+      await element.boundingBox(),
+    ];
+    return Math.max(
+      Math.abs(a.x - b.x - b.width),
+      Math.abs(a.y + a.height - b.y),
+    );
+  }
+  /** The frame reports a new place in its next animation frame. */
+  async function isAt(number, element) {
+    let distance = Infinity;
+    for (let i = 0; i < 40 && distance > 3; i += 1) {
+      distance = await offset(number, element).catch(() => Infinity);
+      if (distance > 3) await page.waitForTimeout(50);
+    }
+    return distance;
+  }
+  const rows = preview.locator(".list");
+  await preview.getByText("Two badge").click();
+  await field.fill("Wrong color");
+  await box.getByRole("button", { name: /Suggestion/ }).click();
+  await field.press("Enter");
+  await box.waitFor({ state: "detached" });
+  const inList = fake.comments.at(-1).number;
+  const places = [
+    await isAt(3, title),
+    await isAt(inList, preview.getByText("Two badge")),
+  ];
+  check("Each pin is at its element", Math.max(...places) <= 3, places.join());
+  await look("pins", [1500, 900, 375]);
+  await rows.evaluate((node) => (node.scrollTop = 20));
+  const afterScroll = await isAt(inList, preview.getByText("Two badge"));
+  await rows.evaluate((node) => (node.scrollTop = 200));
+  await pin(inList).waitFor({ state: "detached" });
+  check(
+    "A pin moves with the scroll box, which can also hide it",
+    afterScroll <= 3 && (await pin(3).count()) === 1,
+    `${afterScroll} px`,
+  );
+  await thread(inList).locator(".locate").click();
+  await pin(inList).waitFor();
+  check(
+    "The place of a comment scrolls the page inside to its element",
+    (await rows.evaluate((node) => node.scrollTop)) < 150 &&
+      (await isAt(inList, preview.getByText("Two badge"))) <= 3,
+  );
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.waitForTimeout(300);
+  const zoomed = await isAt(3, title);
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await page.waitForTimeout(300);
+  const resized = await isAt(3, title);
+  await page.setViewportSize({ width: 1500, height: 900 });
+  check(
+    "A pin stays at its element after a zoom and a resize",
+    Math.max(zoomed, resized) <= 3,
+    `${zoomed}, ${resized}`,
+  );
+  const rightPanel = page.getByRole("button", { name: "Details", exact: true });
+  await rightPanel.click();
+  await thread(3).waitFor({ state: "detached" });
+  await pin(3).focus();
+  await page.keyboard.press("Enter");
+  await thread(3).waitFor();
+  check(
+    "A pin opens its thread, also with the keyboard and a closed panel",
+    ((await thread(3).getAttribute("class")) ?? "").includes("focused"),
+  );
+  const pins = page.getByRole("switch", { name: "Pins" });
+  await pins.click();
+  await pin(3).waitFor({ state: "detached" });
+  await pins.click();
+  await pin(3).waitFor();
+  check("The switch hides the pins", true);
+  // Someone edits the component while its preview is open.
+  const boardFile = join(app, folder, "board.tsx");
+  writeFileSync(
+    boardFile,
+    board.replace("padding: 20, width", "padding: 45, width"),
+  );
+  await page.waitForFunction(
+    () => !document.querySelector(".frame .preview[data-loading]"),
+  );
+  for (let i = 0; i < 60; i += 1) {
+    const padding = await preview
+      .locator("section")
+      .evaluate((node) => getComputedStyle(node).paddingTop)
+      .catch(() => "");
+    if (padding === "45px") break;
+    await page.waitForTimeout(200);
+  }
+  const edited = await isAt(3, title);
+  writeFileSync(
+    boardFile,
+    board.replace("<h2 ", "<h4 ").replace("</h2>", "</h4>"),
+  );
+  const lost = page.locator(".pin.lost");
+  await lost.waitFor({ timeout: 20_000 });
+  check(
+    "A pin follows an edit, and is gray when its element is gone",
+    edited <= 3 &&
+      ((await lost.getAttribute("aria-label")) ?? "").includes(
+        "element not found",
+      ),
+    `${edited} px, ${await lost.getAttribute("aria-label")}`,
+  );
+  await look("pin-lost");
+  writeFileSync(boardFile, board);
+  await lost.waitFor({ state: "detached", timeout: 20_000 });
+  check("The pin finds its element again", (await isAt(3, title)) <= 3);
 
   // In the Review, comment 3 is on another story than this one.
   await open("/review/comments-board/variations?story=plain", null);

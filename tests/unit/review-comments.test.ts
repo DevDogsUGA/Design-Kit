@@ -10,6 +10,7 @@ import {
   isSamePlace,
   type LibraryPlace,
   partsAt,
+  pinsIn,
 } from "../../src/review/places";
 
 const item = (id: string, file: string): ReviewItem => ({
@@ -42,6 +43,27 @@ function comment(number: number, values: Partial<Comment> = {}): Comment {
     ...values,
   };
 }
+
+describe("the pins of a preview", () => {
+  const element = {
+    ...{ path: "#title", name: "h2", text: "", html: "", sources: [] },
+  };
+  const numbers = (preview: LibraryPlace, comments: Comment[]) =>
+    pinsIn(preview, comments).map(({ number }) => number);
+  it("shows a comment only in the preview where someone wrote it", () => {
+    const list = [
+      comment(1, { element }),
+      comment(2, { element, item: "card" }),
+    ];
+    expect(numbers(place, list)).toEqual([1, 2]);
+    expect(numbers({ ...place, theme: "light" }, list)).toEqual([]);
+    expect(numbers({ ...place, props: { a: 1 } }, list)).toEqual([]);
+  });
+  it("leaves out resolved comments and those without an element", () => {
+    const list = [comment(1, { element, isResolved: true }), comment(2)];
+    expect(numbers(place, list)).toEqual([]);
+  });
+});
 
 describe("the preview of a comment", () => {
   it("finds the story of the built version", () => {

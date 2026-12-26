@@ -63,6 +63,15 @@ export interface Annotations {
   failure: Failure | null;
   /** Throws the draft away. */
   cancel: () => void;
+  hasPins: boolean;
+  setPins: (hasPins: boolean) => void;
+  /** The comment whose pin has to move into view, when its preview has it. */
+  revealing: RefObject<{
+    comment: string;
+    until: number;
+    /** The page inside the frame got the request to scroll. */
+    isAsked: boolean;
+  } | null>;
   /** The comment whose thread or pin the reviewer chose last. */
   focused: string | null;
   /** Counts up each time that the reviewer asks for a thread. */
@@ -75,6 +84,9 @@ export interface Annotations {
   /** Closes the box, or turns Inspect off when no box is open. */
   escape: () => void;
 }
+
+/** Time for the preview of a comment to open and find its element. */
+const REVEAL_MS = 10_000;
 
 /** "Card · h2", or only the tag for an element without a component. */
 export const labelOf = ({
@@ -113,6 +125,8 @@ export function useAnnotations({
   const [draft, setDraft] = useState(BLANK);
   const { run, isRunning: isSaving, failure } = useAction();
   const anchor = useRef<HTMLElement>(null);
+  const [hasPins, setPins] = useState(true);
+  const revealing: Annotations["revealing"] = useRef(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [opened, setOpened] = useState(0);
 
@@ -175,6 +189,9 @@ export function useAnnotations({
       project,
     );
     setFocused(comment.id);
+    setPins(true);
+    const until = Date.now() + REVEAL_MS;
+    revealing.current = { comment: comment.id, until, isAsked: false };
     onShow({ address, storyId: story.id, props: place.props });
     navigate(address, "push");
   }
@@ -203,6 +220,7 @@ export function useAnnotations({
   return {
     ...{ isInspecting, isPaused, setPaused, picked, anchor, draft, setDraft },
     ...{ isSaving, failure, escape, focused, opened, show },
+    ...{ hasPins, setPins, revealing },
     open: (comment) => openThread(comment, true),
     canShow: ({ place }) => findPreview(place, project.items) !== null,
     setInspecting(isOn) {
