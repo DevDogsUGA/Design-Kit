@@ -18,6 +18,7 @@ import {
   REVIEW_CHANNEL,
   type ReviewRect,
 } from "../review/frame-messages";
+import { keepFocus } from "./review-focus";
 
 export { REVIEW_CHANNEL, type ReviewRect };
 
@@ -66,6 +67,7 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
   document.documentElement.dataset.designKitReview = "";
   const send = (message: Record<string, unknown>) =>
     window.parent.postMessage({ channel: REVIEW_CHANNEL, ...message }, origin);
+  const keepFocusAgain = keepFocus(() => send({ type: "focused" }));
 
   let inspecting = false;
   let hovered: Element | null = null;
@@ -175,6 +177,12 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
     window.addEventListener(type, press, true);
   window.addEventListener("message", (event) => {
     if (event.origin !== origin || event.source !== window.parent) return;
+    // Storybook reads these. Each one starts a story, with its play function.
+    if (typeof event.data === "string") {
+      if (/"type":"(setCurrentStory|forceRemount)"/.test(event.data))
+        keepFocusAgain();
+      return;
+    }
     const request = event.data as Request & { channel?: string };
     if (request?.channel !== REVIEW_CHANNEL) return;
     if (request.type === "inspect") {

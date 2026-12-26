@@ -11,6 +11,7 @@ import {
 import type { CheckIssue } from "../contract";
 import type { ReviewRect } from "../frame-messages";
 import type { PropValue } from "../props";
+import { returnFocus } from "./focus";
 import { issuesOf } from "./reports";
 import { cls } from "./ui";
 
@@ -282,6 +283,9 @@ export function StoryFrame({
       case "content":
         if (rendered === storyId) setContent({ storyId, rect: message.rect });
         break;
+      case "focused":
+        returnFocus(node);
+        break;
       case "wheel": {
         // The canvas handles it as if the pointer were over the canvas.
         const box = node.getBoundingClientRect();
@@ -416,7 +420,8 @@ export function StoryFrame({
           tabIndex={isHidden ? -1 : undefined}
           // Without "allow-top-navigation", no link in a story replaces the studio.
           sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
-          allow="clipboard-read; clipboard-write; fullscreen"
+          // Chrome lets a play function focus an element only with the last one.
+          allow="clipboard-read; clipboard-write; fullscreen; focus-without-user-activation"
           // Storybook sends its messages to the origin of the referrer.
           referrerPolicy="origin"
           style={{

@@ -167,7 +167,7 @@ function useCheckRun(
     },
     // The files move during an approval. The run then loads its stories again.
     frames: item && !state?.approving && (
-      <CheckFrames>
+      <div className="checkFrames" aria-hidden="true">
         {[...lanes].slice(0, LANES).map(([lane, variation]) => (
           <CheckLane
             key={`${item.id} ${lane}`}
@@ -185,7 +185,7 @@ function useCheckRun(
             onStale={() => takeBack(item)}
           />
         ))}
-      </CheckFrames>
+      </div>
     ),
   };
 }
@@ -196,35 +196,6 @@ function startOf(
   left: readonly Variation[],
 ): Running {
   return { item, code, left, total: left.length, missed: 0 };
-}
-
-/** A play function can move the focus into its page. The user gets it back. */
-function CheckFrames({ children }: { children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    let last = document.activeElement;
-    const remember = ({ target }: FocusEvent) => {
-      if (target instanceof Element && !box.current?.contains(target))
-        last = target;
-    };
-    const giveBack = () =>
-      setTimeout(() => {
-        if (!box.current?.contains(document.activeElement)) return;
-        if (last instanceof HTMLElement && last !== document.body) last.focus();
-        else window.focus();
-      });
-    document.addEventListener("focusin", remember);
-    window.addEventListener("blur", giveBack);
-    return () => {
-      document.removeEventListener("focusin", remember);
-      window.removeEventListener("blur", giveBack);
-    };
-  }, []);
-  return (
-    <div ref={box} className="checkFrames" aria-hidden="true">
-      {children}
-    </div>
-  );
 }
 
 function CheckLane({
