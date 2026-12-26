@@ -1,7 +1,7 @@
 /** The approval files, and what Approve does to the app. */
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   CommandFailure,
@@ -20,7 +20,9 @@ import {
 } from "../cli/promote";
 import type { CommandResult } from "../core/cli-types";
 import type { DesignKitConfig } from "../core/config";
+import { toPosixPath } from "../core/stories";
 import {
+  FileConflict,
   type FileTransaction,
   type RunCommand,
   runCommand,
@@ -177,6 +179,8 @@ export async function runApproval(
     const start = await prepare(appDir, item, deps.runCommand);
     if (!start.ok) return start;
     const { component, approvedBy, project } = start;
+    // An edit of the approval file during the checks must stay.
+    const { contents } = await readApprovalFiles(appDir);
 
     const reader = createSourceReader({ appDir, config: project.config });
     /** The item is at `file`, and every other item stays where it is. */
@@ -223,8 +227,17 @@ export async function runApproval(
       if (path === null) throw new Error(badId(id));
       const designs = renameInDesigns(appDir, item.id, id);
       if (designs !== null)
-        transaction.write(join(appDir, DESIGN_FILE_NAME), designs);
-      transaction.write(join(appDir, path), formatApproval(approval));
+        transaction.write(
+          join(appDir, DESIGN_FILE_NAME),
+          designs.text,
+          designs.before,
+        );
+      const file = join(appDir, path);
+      transaction.write(
+        file,
+        formatApproval(approval),
+        transaction.written(file) ?? contents.get(path) ?? null,
+      );
       return approval;
     };
 
@@ -295,7 +308,13 @@ export async function runApproval(
     }
     return { ok: true, item: approval.item, approval };
   } catch (error) {
-    return { ok: false, error: messageOf(error) };
+    return {
+      ok: false,
+      error:
+        error instanceof FileConflict
+          ? `${toPosixPath(relative(appDir, error.path))} changed during the approval, so nothing was approved. Try again.`
+          : messageOf(error),
+    };
   }
 }
 
@@ -511,17 +530,18 @@ async function findMovedItem(
 }
 
 /**
- * The text of design-review.json with the new id of a moved item. Null when the
- * file does not name the old id.
+ * The text of design-review.json with the new id of a moved item, and the bytes
+ * that it replaces. Null when the file does not name the old id.
  */
 function renameInDesigns(
   appDir: string,
   from: string,
   to: string,
-): string | null {
+): { text: string; before: Buffer } | null {
   const file = join(appDir, DESIGN_FILE_NAME);
   if (from === to || !existsSync(file)) return null;
-  const text = readFileSync(file, "utf8");
+  const before = readFileSync(file);
+  const text = before.toString("utf8");
   if (!text.includes(JSON.stringify(from))) return null;
   const result = renameInDesignFile(text, from, to);
   if (!result.ok) {
@@ -530,7 +550,7 @@ function renameInDesigns(
       errorDiagnostic("approve.design-id", result.error),
     );
   }
-  return result.text === text ? null : result.text;
+  return result.text === text ? null : { text: result.text, before };
 }
 
 /** Splits a refusal into sentences for the reviewer and a command's output. */

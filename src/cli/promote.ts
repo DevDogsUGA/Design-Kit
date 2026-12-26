@@ -52,6 +52,7 @@ import {
 } from "../core/story-tests";
 import {
   type CommandOutput,
+  FileConflict,
   FileTransaction,
   type FileTransactionOptions,
   type RunCommand,
@@ -243,8 +244,6 @@ export async function runPromote(
     }
 
     await deps.beforeMove?.();
-    // Nothing else runs between this check and the last write.
-    assertUnchanged(plan, paths);
     transaction.prepare(
       new Map<string, string | Buffer | null>([
         ...plan.moves.flatMap(
@@ -257,6 +256,7 @@ export async function runPromote(
         ...plan.updates,
       ]),
     );
+    assertUnchanged(plan, transaction, paths);
     for (const { from, to, content } of plan.moves) {
       transaction.move(from, to, content);
     }
@@ -287,11 +287,23 @@ export async function runPromote(
       `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
     );
     await deps.beforeCommit?.(change);
+    const saved = plan.moves.filter(({ from }) => existsSync(from));
+    if (saved.length > 0) {
+      throw filesChanged(
+        saved.map(({ from }) => from),
+        "during the checks, so nothing was promoted",
+        paths,
+      );
+    }
     result.diagnostics.push(...checkDesignIds(moved, paths));
     transaction.commit();
     return result;
   } catch (error) {
-    return rollBack(result, transaction, paths, error, {
+    const failure =
+      error instanceof FileConflict
+        ? filesChanged([error.path], NOTHING_MOVED, paths)
+        : error;
+    return rollBack(result, transaction, paths, failure, {
       exitCode: 1,
       id: "promote.failed",
     });
@@ -629,9 +641,13 @@ async function planPromotion(
   });
 
   const updates = new Map<string, string>();
-  /** Applies one more change to a file. */
-  const update = (file: string, change: (content: string) => string): void => {
-    const bytes = sources.get(file) ?? readFileSync(file);
+  /** Applies one more change to a file. `read` is what an earlier read found. */
+  const update = (
+    file: string,
+    change: (content: string) => string,
+    read?: Buffer,
+  ): void => {
+    const bytes = sources.get(file) ?? read ?? readFileSync(file);
     const content = updates.get(file) ?? bytes.toString("utf8");
     const next = change(content);
     if (next === content) return;
@@ -676,14 +692,16 @@ async function planPromotion(
     });
   for (const { from, to, content } of moves) addChange(from, to, content);
   for (const [file, content] of updates) addChange(file, file, content);
-  const { approvals } = await readApprovalFiles(paths.appDir);
+  const { approvals, contents } = await readApprovalFiles(paths.appDir);
   for (const approval of Object.values(approvals)) {
     const files = followChanges(approval.files, changes);
     // Null for a file that a person gave a name that is no item id.
     const path = approvalPath(approval.item);
     if (files === null || path === null) continue;
-    update(join(paths.appDir, path), () =>
-      formatApproval({ ...approval, files }),
+    update(
+      join(paths.appDir, path),
+      () => formatApproval({ ...approval, files }),
+      contents.get(path),
     );
   }
 
@@ -741,21 +759,34 @@ function followChanges(
 
 /**
  * The plan takes a while, and it lets other work run. A file that someone saved
- * since then would lose that change.
+ * since then would lose that change. The transaction stops for later edits.
  */
 function assertUnchanged(
   { moves, sources }: PromotionPlan,
+  transaction: FileTransaction,
   paths: ResolvedProjectPaths,
 ): void {
   const changed = [...sources].flatMap(([file, bytes]) =>
-    existsSync(file) && readFileSync(file).equals(bytes) ? [] : [file],
+    transaction.original(file)?.equals(bytes) ? [] : [file],
   );
-  const created = moves.flatMap(({ to }) => (existsSync(to) ? [to] : []));
-  if (changed.length + created.length === 0) return;
-  throw new CommandFailure(1, {
+  const created = moves.flatMap(({ to }) =>
+    transaction.original(to) === null ? [] : [to],
+  );
+  if (changed.length + created.length > 0)
+    throw filesChanged([...changed, ...created], NOTHING_MOVED, paths);
+}
+
+const NOTHING_MOVED = "while Design-Kit prepared the move, so nothing moved";
+
+function filesChanged(
+  files: readonly string[],
+  when: string,
+  paths: ResolvedProjectPaths,
+): CommandFailure {
+  return new CommandFailure(1, {
     ...errorDiagnostic(
       "promote.files-changed",
-      `${[...changed, ...created].map((file) => displayPath(paths, file)).join(", ")} changed while Design-Kit prepared the move, so nothing moved.`,
+      `${files.map((file) => displayPath(paths, file)).join(", ")} changed ${when}.`,
     ),
     fix: "Try again.",
   });

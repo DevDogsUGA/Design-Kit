@@ -24,6 +24,8 @@ import {
 export interface ApprovalFiles {
   /** By item id. */
   approvals: Record<string, ApprovalFile>;
+  /** The bytes of every file as they were read, by path. */
+  contents: Map<string, Buffer>;
   damaged: { file: string; message: string }[];
 }
 
@@ -80,6 +82,7 @@ export async function readApprovalFiles(
       throw error;
     },
   );
+  const contents = new Map<string, Buffer>();
   const read = await Promise.all(
     names
       .filter((name) => name.endsWith(".json") && !name.startsWith("."))
@@ -87,8 +90,12 @@ export async function readApprovalFiles(
       .map(async (name) => {
         const file = `${APPROVALS_FOLDER}/${name}`;
         try {
-          const text = await readFile(join(appDir, file), "utf8");
-          return { file, ...parseApproval(text, name.slice(0, -5)) };
+          const bytes = await readFile(join(appDir, file));
+          contents.set(file, bytes);
+          return {
+            file,
+            ...parseApproval(bytes.toString("utf8"), name.slice(0, -5)),
+          };
         } catch (error) {
           // Someone may delete a file after the folder was read.
           if (isMissing(error)) return null;
@@ -99,6 +106,7 @@ export async function readApprovalFiles(
   );
   const found = read.filter((entry) => entry !== null);
   return {
+    contents,
     approvals: Object.fromEntries(
       found.flatMap((entry) =>
         entry.ok ? [[entry.approval.item, entry.approval]] : [],

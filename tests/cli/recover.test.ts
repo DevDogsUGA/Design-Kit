@@ -309,6 +309,69 @@ describe("a promote that was killed", () => {
   }, 30_000);
 });
 
+describe("a promote that was killed in the middle of a move", () => {
+  const ASIDE = `${DRAFT}/.button.tsx.design-kit-old.tmp`;
+
+  /** The draft is under another name, and nothing is at the new place yet. */
+  async function killMove(): Promise<void> {
+    const kill = await startCommand(
+      "promote",
+      `
+        const { writeSync } = await import("node:fs");
+        const transaction = {
+          beforeChange(path) {
+            if (!path.replaceAll("\\\\", "/").endsWith("${UI}/button.tsx")) return;
+            writeSync(1, "waiting");
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+          },
+        };
+        await module.runPromote({ ...options, withDeps: false, skipChecks: false }, { log() {}, transaction });
+      `,
+    );
+    await kill();
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(false);
+    expect(exists(ASIDE)).toBe(true);
+  }
+
+  it("gets the draft back", async () => {
+    await killMove();
+    const { diagnostics } = await promote();
+    expect(diagnostics[0]).toMatchObject({
+      id: "recovery.restored",
+      message: expect.stringContaining(`${DRAFT}/button.tsx`),
+    });
+    expect(readTree()).toEqual(before);
+  }, 30_000);
+
+  it("keeps an edit that the kill left under the other name", async () => {
+    await killMove();
+    write(ASIDE, "// edited\n");
+    const { diagnostics } = await promote();
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "recovery.file-kept",
+        file: `${DRAFT}/button.tsx`,
+      }),
+    );
+    expect(read(`${DRAFT}/button.tsx`)).toBe("// edited\n");
+    expect(exists(ASIDE)).toBe(false);
+  }, 30_000);
+});
+
+it("deletes the temporary file of a write that never ended", async () => {
+  await killPromote();
+  write("src/routes/.index.tsx.design-kit-new.tmp", 'import "~/comp');
+  await promote();
+  expect(readTree()).toEqual(before);
+}, 30_000);
+
+it("keeps a file that someone emptied after the kill", async () => {
+  await killPromote();
+  write(ROUTE, "");
+  await promote();
+  expect(read(ROUTE)).toBe("");
+}, 30_000);
+
 it("leaves the files of a command that still runs", async () => {
   await startPromote();
   const running = readTree();

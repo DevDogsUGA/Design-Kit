@@ -356,6 +356,29 @@ describe("a draft", () => {
     expect(failure.error).toBe("Disk full.");
   });
 
+  it.each([
+    ["is edited", "// old\n"],
+    ["appears", null],
+  ])(
+    "stops when its approval file %s during the checks",
+    async (_name, old) => {
+      const file = "design-approvals/ui-button.json";
+      if (old !== null) write(file, old);
+      const { outcome } = await approve(component(DRAFT, "button"), undefined, {
+        runCommand: runner(() => {
+          write(file, "// new\n");
+          return OK;
+        }),
+      });
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(`${file} changed`),
+      });
+      expect(read(file)).toBe("// new\n");
+      expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+    },
+  );
+
   it("goes back when a file changes during the checks", async () => {
     write("src/lib/a.ts", "// reviewed\n");
     const draft = component(DRAFT, "button", {
@@ -669,6 +692,36 @@ describe("design-review.json", () => {
     });
     expect(outcome).toMatchObject({ ok: true, item: "ui-button" });
     expect(read("design-review.json")).toBe(designs("ui-button"));
+  });
+
+  it("keeps an edit from the time of the checks", async () => {
+    write("design-review.json", designs(OLD));
+    const draft = component(DRAFT, "button");
+    await approve(draft, undefined, {
+      runCommand: runner(() => {
+        write("design-review.json", designs(OLD).replace("A pill", "A circle"));
+        return OK;
+      }),
+    });
+    expect(read("design-review.json")).toBe(
+      designs("ui-button").replace("A pill", "A circle"),
+    );
+  });
+
+  it("stops when the file changes right before it is written", async () => {
+    write("design-review.json", designs(OLD));
+    const edited = designs(OLD).replace("A pill", "A circle");
+    const { outcome } = await approve(component(DRAFT, "button"), undefined, {
+      transaction: {
+        beforeChange: (path) => {
+          if (path.endsWith("design-review.json"))
+            write("design-review.json", edited);
+        },
+      },
+    });
+    expect(outcome).toMatchObject({ ok: false });
+    expect(read("design-review.json")).toBe(edited);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
   });
 
   it("goes back when the approval fails after it", async () => {

@@ -37,14 +37,17 @@ import {
 } from "node:path";
 import {
   contentOf,
+  finishChange,
   isFile,
   isFolder,
   listTree,
+  readCurrent,
   removeIfEmpty,
   removeTree,
   restoreFile,
   type SavedFile,
   sha256,
+  writeDurably,
 } from "./files";
 
 export const STATE_FOLDER = ".design-kit";
@@ -53,6 +56,7 @@ const JOURNAL_FILE = "journal.jsonl";
 const KEPT_FILE = "kept.json";
 const ORIGINALS_FOLDER = "originals";
 const GITIGNORE = "*\n";
+const OWNER_ONLY = 0o600;
 
 /** A file that has the edit of someone else, so nobody restored it. */
 export interface KeptFile {
@@ -183,7 +187,7 @@ export class Journal {
       .replace(":", "")}`;
     const file = join(folder, copy);
     mkdirSync(dirname(file), { recursive: true });
-    writeDurably(file, saved.bytes);
+    writeDurably(file, saved.bytes, OWNER_ONLY);
     this.#copies.set(path, copy);
     return copy;
   }
@@ -197,7 +201,7 @@ export class Journal {
     const folder = join(root, name);
     mkdirSync(folder, { recursive: true });
     this.#folder = folder;
-    this.#file = openSync(join(folder, JOURNAL_FILE), "ax", 0o600);
+    this.#file = openSync(join(folder, JOURNAL_FILE), "ax", OWNER_ONLY);
     this.#append([
       { type: "start", schemaVersion: 1, command, startedAt: now },
       thisProcess(),
@@ -261,7 +265,7 @@ export function findOpenRecoveries(appDir: string): OpenRecovery[] {
           // The recovery reports a copy that is gone.
           if (copy !== null && !isFile(copy)) return true;
           const bytes = copy === null ? null : readFileSync(copy);
-          return contentOf(path, bytes, written) !== "original";
+          return stateOf(path, bytes, written) !== "original";
         })
         .map(([path]) => path),
       ...unknownFiles(journal),
@@ -333,13 +337,18 @@ function restoreAll(
         problems.push(`The saved original of ${path} is damaged.`);
         continue;
       }
-      switch (contentOf(path, bytes, written)) {
+      const wasMissing = !existsSync(path);
+      finishChange(path);
+      switch (stateOf(path, bytes, written)) {
         case "original":
+          // The kill came right before the deletion was final.
+          if (wasMissing && bytes !== null) restored.push(path);
           break;
         case "written":
           restoreFile(
             path,
             bytes && original ? { bytes, mode: original.mode } : null,
+            (current) => contentOf(current, bytes, written) !== "foreign",
           );
           restored.push(path);
           break;
@@ -371,6 +380,13 @@ function restoreAll(
     attempt(() => tidy(folder));
   }
   return { restored, kept, problems };
+}
+
+/** Whose content a path holds. A folder comes from someone else. */
+function stateOf(path: string, ...known: [Buffer | null, Set<string | null>]) {
+  return existsSync(path) && !isFile(path)
+    ? "foreign"
+    : contentOf(readCurrent(path), ...known);
 }
 
 /** New files where a command could write. The journal does not know them. */
@@ -609,6 +625,7 @@ function writeKept(folder: string, kept: readonly KeptFile[]): void {
   writeDurably(
     join(folder, KEPT_FILE),
     `${JSON.stringify({ files }, null, 2)}\n`,
+    OWNER_ONLY,
   );
 }
 
@@ -646,16 +663,6 @@ function appendTo(folder: string, line: Line): void {
 function appendLines(file: number, lines: readonly Line[]): void {
   writeSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
   fsyncSync(file);
-}
-
-function writeDurably(path: string, content: string | Buffer): void {
-  const file = openSync(path, "w", 0o600);
-  try {
-    writeFileSync(file, content);
-    fsyncSync(file);
-  } finally {
-    closeSync(file);
-  }
 }
 
 /** With forward slashes, so that the messages and files look the same everywhere. */

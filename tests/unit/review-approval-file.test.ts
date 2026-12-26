@@ -147,6 +147,7 @@ describe("readApprovalFiles", () => {
   it("finds nothing without a folder", async () => {
     expect(await readApprovalFiles(dir)).toEqual({
       approvals: {},
+      contents: new Map(),
       damaged: [],
     });
   });
