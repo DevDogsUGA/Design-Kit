@@ -1534,6 +1534,8 @@ try {
   await at(`/review/${moved}/variations?story=strong`);
   await settled(perStory);
   const strongTexts = await currentTexts();
+  // The checks end after the render, and their results travel together later.
+  await allPassed();
   const current = await stateWith(
     ({ items }) =>
       items[moved].variations.filter(({ isApproved }) => isApproved).length ===
@@ -1551,15 +1553,26 @@ try {
   const sources = sentAfter
     .filter(({ type }) => type === "mark-variations")
     .map(({ source }) => source);
+  const isNew = (text) => text?.includes("in blue");
+  const { source: newSource, variations } = current.items[moved];
+  const conditions = {
+    "the next group is new": strongTexts.every(isNew),
+    "the approved group is new": plainTexts.every(isNew),
+    "the new code got the approval": sources.pop() === newSource,
+    "only old code was refused": sources.every(
+      (source) => source === oldSource,
+    ),
+    "the new code has results": variations.every(
+      ({ story, issues }) => story !== "strong" || issues,
+    ),
+  };
+  const broken = Object.keys(conditions).filter((name) => !conditions[name]);
   check(
     "While hot updates are late, only a page with the new code counts",
-    [...strongTexts, ...plainTexts].every((text) =>
-      text?.includes("in blue"),
-    ) &&
-      sources.pop() === current.items[moved].source &&
-      sources.every((source) => source === oldSource) &&
-      sentAfter.some(({ type }) => type === "report-checks"),
-    `${plainTexts.join()}, ${sources.length} refused, ${heldUpdates.length} messages held`,
+    broken.length === 0,
+    broken.length > 0
+      ? `Not true: ${broken.join(", ")}`
+      : `${sources.length} refused, ${heldUpdates.length} messages held`,
   );
   check(
     "The old picture stays until the new page has rendered",
