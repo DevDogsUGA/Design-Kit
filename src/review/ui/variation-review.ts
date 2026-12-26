@@ -140,7 +140,8 @@ export function useVariationReview(
     sent.current = sent.current.filter((mark) => !late.includes(mark));
     const source = state?.items[id]?.source;
     if (late.length === 0 || source === undefined) return false;
-    // The server refuses it for a new source, which has no marks yet.
+    // Not the source of the mark. A mark of an older source would come back with
+    // that source, and this writes over it.
     const outcome = await act({
       type: "mark-variations",
       item: id,
@@ -189,12 +190,13 @@ export function useVariationReview(
   }
   function pick(variation: Variation) {
     if (!item || !review) return;
+    const { code, source } = review;
     setDropped(null);
     cover.close();
     if (!variation.isApproved)
       setPicks((before) => [
         ...before.filter(({ key }) => key !== variation.key),
-        { item: item.id, key: variation.key, code: review.code },
+        { item: item.id, key: variation.key, code, source },
       ]);
     if (shown.includes(variation)) return;
     navigate(

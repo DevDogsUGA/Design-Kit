@@ -1,5 +1,5 @@
 import { Check, RotateCcw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Choice, DecisionState, ReviewState } from "../contract";
 import type { ReviewItem } from "../items";
 import { evenSplit, keepDesigns, toggleDesign, withShare } from "./choice";
@@ -186,7 +186,8 @@ function Decision({
   const latest = useRef(choice);
   const version = useRef(decision.version);
   const queue = useRef<Promise<void>>(Promise.resolve());
-  useEffect(() => {
+  // Before the next click, so that a click is about what is on screen.
+  useLayoutEffect(() => {
     if (sending > 0) return;
     latest.current = choice;
     version.current = decision.version;

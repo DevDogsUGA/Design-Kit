@@ -51,12 +51,13 @@ export function sightOf(
   return found.hasRendered ? "seen" : "failed";
 }
 
-/** A click on a variation that waits for its preview. */
-export interface Picked {
+/**
+ * A click on a variation that waits for its preview, with the code and the
+ * source of its moment. Either can change before the preview shows.
+ */
+export interface Picked extends Pick<ItemReview, "code" | "source"> {
   item: string;
   key: VariationKey;
-  /** What the reviewer clicked on. A newer code needs a new look. */
-  code: string;
 }
 
 /**
@@ -86,6 +87,10 @@ export function settlePicks({
     if (pick.item !== item.id || !found || found.isApproved) continue;
     if (review.code !== pick.code) {
       reason = `${item.name} changed before its preview showed. Look at it, then click again.`;
+      continue;
+    }
+    if (review.source !== pick.source) {
+      reason = `A decision about ${item.name} changed before its preview showed. Look at the decision, then click again.`;
       continue;
     }
     if (!shown.includes(found)) {

@@ -237,15 +237,15 @@ describe("what the previews show", () => {
   };
   function settle({
     code = "now",
+    source = "later",
     isShown = true,
     isApproved = false,
     found = [preview()],
   }) {
     const mine = { ...variation, isApproved };
     const { waiting, ready, reason } = settlePicks({
-      picks: [{ item: "tag", key, code }],
+      picks: [{ item: "tag", key, code, source }],
       item: { id: "tag", name: "Tag" },
-      // A decision gives the item another source, and the same code.
       review: review("ready", { source: "later", variations: [mine] }),
       shown: isShown ? [mine] : [],
       previews: new Map(found.map((one, index) => [String(index), one])),
@@ -262,8 +262,16 @@ describe("what the previews show", () => {
     expect(settle({ found: [preview({ hasRendered: false })] })).toEqual(
       dropped("did not render"),
     );
-    expect(settle({ code: "before" })).toEqual(dropped("Tag changed"));
+    expect(settle({ code: "before", source: "before" })).toEqual(
+      dropped("Tag changed"),
+    );
     expect(settle({ isShown: false })).toEqual(dropped("left the screen"));
+  });
+  it("drops a click when a decision changed after it", () => {
+    // The decision gives the item another source and the same code.
+    const dropped = [0, 0, expect.stringContaining("A decision about Tag")];
+    expect(settle({ source: "before" })).toEqual(dropped);
+    expect(settle({ source: "before", found: [] })).toEqual(dropped);
   });
 });
 
