@@ -748,7 +748,15 @@ try {
     board.replace("<h2 ", "<h4 ").replace("</h2>", "</h4>"),
   );
   const lost = page.locator(".pin.lost");
-  await lost.waitFor({ timeout: 20_000 });
+  // Every element is gone for a moment while the page takes the edit.
+  await page.waitForFunction(
+    () => {
+      const pins = [...document.querySelectorAll(".pin.lost")];
+      return pins.length === 1 && pins[0].textContent === "3";
+    },
+    undefined,
+    { timeout: 20_000 },
+  );
   check(
     "A pin follows an edit, and is gray when its element is gone",
     edited <= 3 &&
@@ -759,7 +767,11 @@ try {
   );
   await look("pin-lost");
   writeFileSync(boardFile, board);
-  await lost.waitFor({ state: "detached", timeout: 20_000 });
+  await page.waitForFunction(
+    () => !document.querySelector(".pin.lost"),
+    undefined,
+    { timeout: 20_000 },
+  );
   check("The pin finds its element again", (await isAt(3, title)) <= 3);
 
   // Without comment 3, only the new comment holds up a story.
