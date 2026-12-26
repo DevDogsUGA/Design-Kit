@@ -21,6 +21,7 @@ import {
   it,
   vi,
 } from "vitest";
+import type { Reporter } from "vitest/node";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import { KIT_VERSION } from "../../src/core/version";
 import {
@@ -35,6 +36,7 @@ import {
   reportApca,
 } from "../../src/vitest";
 import { readMetaTags } from "../../src/vitest/story-meta";
+import { readStoryRunReport, type StoryRun } from "../../src/vitest/story-run";
 
 const REPOSITORY = resolve(import.meta.dirname, "../..");
 const UI = DEFAULT_PATHS.ui;
@@ -1075,6 +1077,100 @@ describe("createStorybookTestProject", () => {
         options: { configDir: join(dir, ".storybook") },
       },
     ]);
+  });
+
+  describe("in a run of design-kit review", () => {
+    const run: StoryRun = {
+      ...{ stories: ["ui-box--default"], width: 375, height: 812 },
+      theme: "dark",
+      report: "",
+    };
+    const start = (value: unknown) => {
+      vi.stubEnv("DESIGN_KIT_STORY_RUN", JSON.stringify(value));
+      return createStorybookTestProject({ rootDir: dir });
+    };
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("passes the size, the theme and the stories on, and turns axe off", async () => {
+      const project = start(run);
+      expect(project.test).toMatchObject({
+        name: "storybook",
+        setupFiles: [expect.stringMatching(/vitest-story-setup\.js$/)],
+        provide: {
+          "design-kit:story-run": run,
+          "storybook/test-provided": { a11y: false },
+        },
+      });
+      expect(await pluginsOf(project)).toMatchObject([
+        { name: "@vitejs/plugin-react" },
+        {
+          options: {
+            initialGlobals: { theme: "dark", designKitTheme: "dark" },
+          },
+        },
+        { name: "design-kit:story-run" },
+      ]);
+    });
+
+    it("sets no theme in an app that has one", async () => {
+      const plugins = await pluginsOf(start({ ...run, theme: null }));
+      expect(plugins[1]).toHaveProperty("options.initialGlobals", {
+        designKitTheme: "none",
+      });
+    });
+
+    it.each([{}, { ...run, width: "375" }, { ...run, theme: "blue" }, []])(
+      "refuses the wrong value %j",
+      (value) => {
+        expect(() => start(value)).toThrow(/DESIGN_KIT_STORY_RUN/);
+      },
+    );
+
+    it("writes the results, also an error outside of the tests", async () => {
+      const report = join(dir, "report.json");
+      const plugins = await pluginsOf(start({ ...run, report }));
+      const reporters: Reporter[] = [];
+      const { configureVitest } = plugins[2] as {
+        configureVitest: (context: unknown) => void;
+      };
+      const context = { vitest: { config: { reporters } } };
+      configureVitest(context);
+      configureVitest(context);
+      expect(reporters).toHaveLength(1);
+      const applied = { width: 375, height: 812, theme: "dark" };
+      const tests = [
+        {
+          meta: () => ({ storyId: "ui-box--default", designKit: applied }),
+          result: () => ({ state: "failed", errors: [{ message: "No" }] }),
+        },
+        {
+          meta: () => ({ storyId: "ui-box--open" }),
+          result: () => ({ state: "skipped" }),
+        },
+        { meta: () => ({}), result: () => ({ state: "passed" }) },
+      ];
+      const modules = [
+        { children: { allTests: () => tests }, errors: () => [] },
+      ] as unknown as Parameters<NonNullable<Reporter["onTestRunEnd"]>>[0];
+      await reporters[0]?.onTestRunEnd?.(
+        modules,
+        [{ name: "Error", message: "Late" }],
+        "failed",
+      );
+      expect(readStoryRunReport(readFileSync(report, "utf8"))).toEqual({
+        stories: [
+          {
+            ...{ id: "ui-box--default", state: "failed", errors: ["No"] },
+            applied,
+          },
+          {
+            ...{ id: "ui-box--open", state: "skipped", errors: [] },
+            applied: null,
+          },
+        ],
+        ...{ fileErrors: [], otherErrors: ["Late"], reason: "failed" },
+      });
+    });
   });
 
   it("adds @tailwindcss/vite when it is installed, then extra plugins", async () => {

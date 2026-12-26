@@ -90,6 +90,14 @@ export default defineConfig([
     },
   },
   {
+    // Runs in the browser, in the story tests that `design-kit review` starts.
+    ...shared,
+    name: "story-setup",
+    platform: "browser",
+    entry: { "vitest-story-setup": "src/vitest/story-setup.ts" },
+    dts: false,
+  },
+  {
     // The studio page of `design-kit review`. The review server sends it to the
     // browser as it is, so the file holds React and the icons.
     ...shared,
