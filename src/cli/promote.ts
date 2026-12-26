@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, sep } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import {
   applyEdits,
@@ -85,12 +86,26 @@ export interface PromoteOptions extends SharedCliOptions {
   skipChecks: boolean;
 }
 
-/** Replacements for child processes in tests. */
+export type PromoteStep = "move" | "eslint" | "story-tests";
+
+/** Replacements for child processes in tests, and hooks for Approve. */
 export interface PromoteDeps {
   runCommand?: RunCommand;
   /** Progress messages. Default: stderr. */
   log?: (message: string) => void;
   transaction?: FileTransactionOptions;
+  /** Runs at the start of each step. */
+  onStep?: (step: PromoteStep) => void;
+  /** Runs when every file is in its new place, before the checks. */
+  afterMove?: (change: PromotedChange) => Promise<void>;
+  /** Runs after the checks. An error here restores every file too. */
+  beforeCommit?: (change: PromotedChange) => Promise<void>;
+}
+
+export interface PromotedChange {
+  /** Takes further changes, which a failure then also restores. */
+  transaction: FileTransaction;
+  moved: CommandResult["moved"];
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
@@ -186,7 +201,8 @@ export async function runPromote(
 
   const transaction = new FileTransaction(deps.transaction);
   try {
-    const plan = planPromotion(selection, paths, imports);
+    deps.onStep?.("move");
+    const plan = await planPromotion(selection, paths, imports);
     result.moved = plan.moves.map(({ from, to }) => ({
       from: displayPath(paths, from),
       to: displayPath(paths, to),
@@ -211,6 +227,8 @@ export async function runPromote(
     for (const [file, content] of plan.updates) {
       transaction.write(file, content);
     }
+    const change = { transaction, moved: result.moved };
+    await deps.afterMove?.(change);
 
     if (runsChecks) {
       await runChecks(
@@ -232,6 +250,7 @@ export async function runPromote(
     result.nextSteps.push(
       `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
     );
+    await deps.beforeCommit?.(change);
     transaction.commit();
     return result;
   } catch (error) {
@@ -467,7 +486,9 @@ function draftFile(paths: ResolvedProjectPaths, name: string): string {
  * `storybook tools test run` needs the addon in .storybook/main.* and its
  * project in a Vitest config. Returns an error for the part that is missing.
  */
-function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
+export function findMissingTestSetup(
+  paths: ResolvedProjectPaths,
+): Diagnostic | null {
   const storybook = join(paths.appDir, ".storybook");
   if (
     !existsSync(storybook) ||
@@ -507,11 +528,14 @@ interface PromotionPlan {
   updates: Map<string, string>;
 }
 
-function planPromotion(
+/** How long the plan may keep the review server from other requests. */
+const MAX_TURN_MS = 25;
+
+async function planPromotion(
   selection: Selection,
   paths: ResolvedProjectPaths,
   imports: ProjectImports,
-): PromotionPlan {
+): Promise<PromotionPlan> {
   const targets = new Map(
     [...selection.files.values()]
       .flat()
@@ -539,7 +563,12 @@ function planPromotion(
     ...sourceFiles(paths.draft),
     ...sourceFiles(paths.ui),
   ]);
+  let turn = performance.now();
   for (const file of files) {
+    if (performance.now() - turn > MAX_TURN_MS) {
+      await nextTurn();
+      turn = performance.now();
+    }
     if (targets.has(file)) continue;
     const content = readFileSync(file, "utf8");
     const next = rewrite(content, file, file);
@@ -895,13 +924,15 @@ async function runChecks(
     manager === "yarn" && isYarnClassic(paths.appDir),
   );
   const files = promoted.map((file) => displayPath(paths, file));
-  for (const [label, canRetry, args] of [
+  for (const [step, label, canRetry, args] of [
     [
+      "eslint",
       "ESLint",
       false,
       ["eslint", ...files.filter((file) => SCRIPT_FILE.test(file))],
     ],
     [
+      "story-tests",
       "The story tests",
       true,
       [
@@ -916,6 +947,7 @@ async function runChecks(
     const line = [command, ...prefix, ...args].join(" ");
     const start = () =>
       run(command!, [...prefix, ...args], { cwd: paths.appDir });
+    deps.onStep?.(step);
     log(`Running ${line}`);
     let output = await start();
     if (canRetry && failed(output) && hasStaleModule(output)) {
