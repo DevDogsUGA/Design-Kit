@@ -472,7 +472,7 @@ describe("a check", () => {
     const review = createReview(facts(), waived);
     expect(review.review("button").missing).toEqual([]);
     expect(review.review("button").variations.at(-1)?.issues).toEqual([
-      { ...issue, isWaived: true, canUndoWaiver: false },
+      { ...issue, isWaived: true, canUndoWaiver: true },
     ]);
     expect(recordApproval(review, "button").waived).toEqual([
       { story: "default", rule: "color-contrast" },
@@ -553,8 +553,12 @@ describe("a check that fails after the approval", () => {
   ]);
   it("suspends it, and the items that use it wait", () => {
     expect(show(given, "button", failed)).toMatchObject({
-      status: "outdated",
-      approval: { outdated: ["The play function of Default fails"] },
+      // The item did not change, so it is not listed as changed.
+      status: "ready",
+      approval: {
+        outdated: ["The play function of Default fails"],
+        reasons: ["checks"],
+      },
       // Only the failure is open. The other checks did not run here.
       missing: [
         { step: "checks", text: "The play function of Default fails." },
@@ -581,7 +585,52 @@ describe("a check that fails after the approval", () => {
       approval: { outdated: [] },
     });
     const undone = run(given, [waive(false)], waived);
-    expect(show(given, "button", undone).status).toBe("outdated");
+    expect(show(given, "button", undone).status).toBe("ready");
+  });
+  it("says which waiver can go again, as the action does", () => {
+    const own = { story: "default", rule: "play" };
+    const issues = [{ rule: "play", text: "x" }];
+    const withFile = (files: Record<string, string>) =>
+      facts({
+        approvals: { button: approval("button", { waived: [own], files }) },
+      });
+    const counts = withFile({ "src/button.tsx": "1" });
+    const changed = withFile({ "src/button.tsx": "0" });
+    const cases: [Facts, AskedAction[], boolean][] = [
+      [given, [report("button", issues)], false],
+      [given, [report("button", issues), waive(true)], true],
+      // The approval file has it, so it ends with the approval.
+      [counts, [report("button", issues)], false],
+      [changed, [report("button", issues)], true],
+    ];
+    for (const [each, actions, expected] of cases) {
+      const saved = run(each, actions);
+      const found = show(each, "button", saved).variations[0]?.issues?.[0];
+      expect(found?.canUndoWaiver).toBe(expected);
+      if (found?.isWaived)
+        expect(errorOf(each, waive(false), saved) === null).toBe(expected);
+    }
+  });
+  it("names each kind of reason once", () => {
+    const kinds = (change: Partial<ApprovalFile>, more: Partial<Facts> = {}) =>
+      show(
+        facts({ approvals: { button: approval("button", change) }, ...more }),
+        "button",
+      ).approval?.reasons;
+    expect(kinds({})).toEqual([]);
+    expect(kinds({ files: { "src/a.tsx": "1", "src/b.tsx": "1" } })).toEqual([
+      "files",
+    ]);
+    expect(kinds({ decisions: [answered(orbit)] })).toEqual(["decision"]);
+    expect(
+      kinds({
+        devices: { ...mergeDevices(), phone: { width: 300, height: 600 } },
+      }),
+    ).toEqual(["size"]);
+    expect(kinds({ variations: keys.slice(0, 2) })).toEqual(["variations"]);
+    expect(kinds({}, { blocked: { button: ["Fix it."] } })).toEqual([
+      "blocked",
+    ]);
   });
   it("says nothing for another source, or when it did not run", () => {
     expect(show(given, "button").status).toBe("approved");
@@ -1399,7 +1448,7 @@ describe("a waiver of a story that did not render", () => {
     const approved = facts({
       approvals: { button: approval("button", { waived: [waiver] }) },
     });
-    expect(show(approved, "button", failed).status).toBe("outdated");
+    expect(show(approved, "button", failed).status).toBe("ready");
   });
 });
 
@@ -1467,9 +1516,9 @@ describe("a result that is not complete", () => {
           issues.map((found) => report("button", found)),
         ),
       ).status;
-    expect(status([unchecked])).toBe("outdated");
+    expect(status([unchecked])).toBe("ready");
     // It must not hide what an earlier run found.
-    expect(status([play], [unchecked])).toBe("outdated");
+    expect(status([play], [unchecked])).toBe("ready");
     expect(status([unchecked], [])).toBe("approved");
   });
 });

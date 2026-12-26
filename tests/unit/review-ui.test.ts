@@ -400,7 +400,7 @@ describe("the review list", () => {
           },
         },
       ).review("ui-tag");
-    expect(reviewAt("1")).toMatchObject({ status: "outdated" });
+    expect(reviewAt("1")).toMatchObject({ status: "ready" });
     expect(isCovered(reviewAt("1"))).toBe(true);
     expect(isCovered(reviewAt("2"))).toBe(false);
   });

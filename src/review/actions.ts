@@ -453,12 +453,7 @@ function waive(
    * approval file does not have this waiver, so it can go again.
    */
   function canWaiveAfterApproval(): boolean {
-    if (!isAccepted)
-      return !isWaived(
-        own(review.facts.approvals, id)?.waived ?? [],
-        story,
-        rule,
-      );
+    if (!isAccepted) return review.canUndoWaiver(id, story, rule);
     return review
       .review(id)
       .variations.some(
