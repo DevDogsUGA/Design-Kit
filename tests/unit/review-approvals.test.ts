@@ -1,12 +1,15 @@
 import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1149,7 +1152,62 @@ describe("the reviewer", () => {
   });
 });
 
+/** A program opens the file now, and saves through that handle later. */
+function openEarly(path: string) {
+  const descriptor = openSync(join(dir, path), "r+");
+  return () => {
+    writeSync(descriptor, "// ed", 0);
+    closeSync(descriptor);
+  };
+}
+
+it("stops when a program saves the open draft during the checks", async () => {
+  const draft = component(DRAFT, "button");
+  const file = `${DRAFT}/button.tsx`;
+  const save = openEarly(file);
+  let isSaved = false;
+  const { outcome } = await approve(draft, undefined, {
+    runCommand: runner(() => {
+      if (!isSaved) save();
+      isSaved = true;
+      return OK;
+    }),
+  });
+  expect(outcome).toMatchObject({
+    ok: false,
+    error: expect.stringContaining(file),
+  });
+  expect(read(file)).toMatch(/^\/\/ ed/);
+  expect(exists(`${UI}/button.tsx`)).toBe(false);
+  expect(exists("design-approvals/ui-button.json")).toBe(false);
+});
+
 describe("removeApproval", () => {
+  it("keeps an approval that a program saves until the last step", async () => {
+    await approve(component("src/routes", "home"));
+    const { "routes-home": home } = (await readApprovals(dir)).approvals;
+    const file = "design-approvals/routes-home.json";
+    const save = openEarly(file);
+    expect(await removeApproval(dir, home!, async () => save())).toContain(
+      `${file} changed`,
+    );
+    expect(read(file)).toMatch(/^\/\/ ed/);
+  });
+
+  it("names the file with an edit that has no other place", async () => {
+    await approve(component("src/routes", "home"));
+    const { "routes-home": home } = (await readApprovals(dir)).approvals;
+    const file = "design-approvals/routes-home.json";
+    const save = openEarly(file);
+    const text = await removeApproval(dir, home!, async () => {
+      save();
+      write(file, "saved");
+    });
+    const copy = /The file with that change is (\S+)\. Try/.exec(text!)?.[1];
+    expect(read(copy!)).toMatch(/^\/\/ ed/);
+    expect(read(file)).toBe("saved");
+  });
+
   it("deletes one file, and only in design-approvals", async () => {
     await approve(component("src/routes", "home"));
     await approve(component("src/routes", "about"));

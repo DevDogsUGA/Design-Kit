@@ -108,7 +108,12 @@ async function lockFiles(
           isHeld: lock.isHeld,
           release: async () => {
             await lock.release();
-            if (existsSync(state)) removeStateFolder(state);
+            try {
+              if (existsSync(state)) removeStateFolder(state);
+            } catch {
+              // Someone else changes the folder. The work is done, so an empty
+              // folder that stays is no failure.
+            }
           },
         };
       }

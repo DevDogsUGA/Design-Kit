@@ -113,6 +113,18 @@ export interface ChangeOptions {
   /** A random part of the temporary names. A recovery finds them with it. */
   id: string;
   accepts?: Accepts;
+  /** For a file that stays until the commit. Default: a name beside the path. */
+  aside?: AsidePlace;
+}
+
+export interface AsidePlace {
+  /** Counts up, because one path can change more than once. */
+  turn: number;
+  /**
+   * A path that no tool of the app reads. Null when there is none. On another
+   * disk than the file, the file stays beside its old path.
+   */
+  path: string | null;
 }
 
 /**
@@ -121,14 +133,14 @@ export interface ChangeOptions {
  * file first gets another name, and the new one never replaces anything, so an
  * edit at any moment stays. A missing mode keeps the one of the present file.
  * Throws `FileConflict` when `accepts` refuses what is there, and when someone
- * edits the file meanwhile. Without a `copy` in the error, the path keeps the
- * edit. With one, the path can have the new content.
+ * edits the file meanwhile. The path keeps the edit. The caller drops the old
+ * file that it returns, or puts it back.
  */
 export function replaceFile(
   path: string,
   { bytes, mode }: { bytes: Buffer; mode?: number },
   options: ChangeOptions,
-): void {
+): SetAside {
   const file = linkTarget(path);
   const temporary = temporaryName(file, options.id, "new");
   mkdirSync(dirname(file), { recursive: true });
@@ -143,7 +155,7 @@ export function replaceFile(
       const copy = old.putBack();
       throw isTaken(error) ? new FileConflict(path, copy) : error;
     }
-    old.drop();
+    return old;
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -151,7 +163,11 @@ export function replaceFile(
 
 /** A file under another name, until its deletion is final. */
 export interface SetAside {
-  /** Throws `FileConflict` when someone wrote into the file in the meantime. */
+  /** The other name. Null when there was no file. */
+  file: string | null;
+  /** Whether someone wrote into the file since then. */
+  isChanged: () => boolean;
+  /** Deletes the file. Throws `FileConflict` when it changed. */
   drop: () => void;
   /** Returns the `copy` of a `FileConflict`. */
   putBack: () => string | null;
@@ -164,14 +180,18 @@ export interface SetAside {
  */
 export function setAside(
   path: string,
-  { id, accepts }: ChangeOptions,
+  { id, accepts, aside: place }: ChangeOptions,
 ): SetAside {
   if (!existsSync(path)) {
     if (accepts?.(null) === false) throw new FileConflict(path);
-    return { drop: () => {}, putBack: () => null };
+    return {
+      file: null,
+      isChanged: () => false,
+      drop: () => {},
+      putBack: () => null,
+    };
   }
-  const aside = temporaryName(path, id, "old");
-  renameBusy(path, aside);
+  const aside = takeAway(path, id, place);
   // Without a check, nobody has to be able to read the file.
   let known: Buffer | null = null;
   if (accepts) {
@@ -189,9 +209,13 @@ export function setAside(
       );
   }
   const isKnown = (bytes: Buffer) => known === null || known.equals(bytes);
+  // Someone can delete the folder of Design-Kit. Then no edit is left to find.
+  const isChanged = () => existsSync(aside) && !isKnown(readFileSync(aside));
   return {
+    file: aside,
+    isChanged,
     drop: () => {
-      if (known !== null && !known.equals(readFileSync(aside)))
+      if (known !== null && isChanged())
         throw new FileConflict(
           path,
           giveBack(aside, path, () => false),
@@ -200,6 +224,23 @@ export function setAside(
     },
     putBack: () => giveBack(aside, path, isKnown),
   };
+}
+
+/** Gives a file its other name, and returns that. */
+function takeAway(path: string, id: string, place?: AsidePlace): string {
+  const beside = temporaryName(path, id, `old${place?.turn ?? ""}`);
+  // A relative link only works in its own folder.
+  if (place?.path && !lstatSync(path).isSymbolicLink()) {
+    mkdirSync(dirname(place.path), { recursive: true });
+    try {
+      renameBusy(path, place.path);
+      return place.path;
+    } catch (error) {
+      if (!hasCode(error, "EXDEV")) throw error;
+    }
+  }
+  renameBusy(path, beside);
+  return beside;
 }
 
 /**
@@ -212,6 +253,7 @@ function giveBack(
   path: string,
   isKnown: (bytes: Buffer) => boolean,
 ): string | null {
+  mkdirSync(dirname(path), { recursive: true });
   try {
     place(aside, path);
   } catch (error) {
@@ -220,7 +262,7 @@ function giveBack(
     const isSaved =
       isKnown(bytes) || (isFile(path) && readFileSync(path).equals(bytes));
     if (!isSaved) {
-      const copy = temporaryName(path, randomBytes(6).toString("hex"), "edit");
+      const copy = copyName(path);
       renameBusy(aside, copy);
       return copy;
     }
@@ -229,28 +271,107 @@ function giveBack(
   return null;
 }
 
+/** `accepts` tells the content of Design-Kit from an edit. */
+export type UndoOptions = Required<Pick<ChangeOptions, "id" | "accepts">>;
+
 /**
- * Cleans up after a kill in the middle of a change of this file. `isKnown` tells
- * the content of Design-Kit from an edit. Returns the file with an edit that
- * could not go back to the path.
+ * Undoes one change: the file that was set aside replaces what Design-Kit wrote.
+ * It stays the same file on the disk, so a program that has it open can go on.
+ * Returns the files with an edit that could not be at the path.
  */
-export function finishChange(
+export function bringBack(
+  aside: string,
+  path: string,
+  options: UndoOptions,
+): string[] {
+  const file = linkTarget(path);
+  const copies: (string | null)[] = [];
+  const catchEdit = <T>(action: () => T): T | null => {
+    try {
+      return action();
+    } catch (error) {
+      if (!(error instanceof FileConflict)) throw error;
+      copies.push(error.copy);
+      return null;
+    }
+  };
+  const isOurs = isFile(file) && options.accepts(readFileSync(file));
+  const ours = isOurs ? catchEdit(() => setAside(file, options)) : null;
+  try {
+    copies.push(giveBack(aside, file, options.accepts));
+  } catch (error) {
+    ours?.putBack();
+    throw error;
+  }
+  catchEdit(() => ours?.drop());
+  return copies.filter((copy) => copy !== null);
+}
+
+/**
+ * Deletes a file that was set aside, now that the change is final. An edit gets
+ * a file of its own beside the path, even when it comes right before the
+ * deletion. Returns that file.
+ */
+export function dropForGood(
+  aside: string,
+  path: string,
+  accepts: Accepts,
+): string | null {
+  if (!existsSync(aside)) return null;
+  const copy = copyName(linkTarget(path));
+  if (!accepts(readFileSync(aside))) {
+    renameBusy(aside, copy);
+    return copy;
+  }
+  const open = openSync(aside, "r");
+  try {
+    rmSync(aside, { force: true });
+    // The open file still shows what came between the check and the deletion.
+    const bytes = readFileSync(open);
+    if (accepts(bytes)) return null;
+    writeDurably(copy, bytes, { flag: "wx" });
+    return copy;
+  } finally {
+    closeSync(open);
+  }
+}
+
+/**
+ * Lists the files that a killed transaction set aside for this path, the newest
+ * first. `places` are those that are not beside it. Deletes a new file that did
+ * not get to the path.
+ */
+export function findAside(
   path: string,
   id: string,
-  isKnown: (bytes: Buffer) => boolean,
-): string | null {
+  places: readonly string[],
+): string[] {
   const file = linkTarget(path);
+  const folder = dirname(file);
+  if (!isFolder(folder)) return places.filter((place) => existsSync(place));
   rmSync(temporaryName(file, id, "new"), { force: true });
-  const aside = temporaryName(file, id, "old");
-  return existsSync(aside) ? giveBack(aside, file, isKnown) : null;
+  const start = `.${basename(file)}.${id}-old`;
+  // The one without a number is of a change that was undone.
+  const turnOf = (name: string) =>
+    Number.parseInt(name.slice(start.length), 10) || Infinity;
+  return [
+    ...readdirSync(folder)
+      .filter((name) => name.startsWith(start) && name.endsWith(".tmp"))
+      .sort((a, b) => (turnOf(a) < turnOf(b) ? 1 : -1))
+      .map((name) => join(folder, name)),
+    ...places.filter((place) => existsSync(place)),
+  ];
 }
 
 /** No program takes a hidden file with this ending for a source file. */
 const temporaryName = (
   file: string,
   id: string,
-  kind: "new" | "old" | "edit",
+  kind: "new" | "edit" | `old${number | ""}`,
 ): string => join(dirname(file), `.${basename(file)}.${id}-${kind}.tmp`);
+
+const copyName = (file: string): string =>
+  temporaryName(file, randomBytes(6).toString("hex"), "edit");
 
 /** Puts a file at a second path. Fails when something is there. */
 function place(from: string, to: string): void {
@@ -267,8 +388,10 @@ function place(from: string, to: string): void {
   }
 }
 
-function isTaken(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "EEXIST";
+const isTaken = (error: unknown): boolean => hasCode(error, "EEXIST");
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
 }
 
 /** A rename would replace a link. The file behind the link has to change. */
@@ -341,7 +464,7 @@ export function restoreFile(
     copyMode(path, saved.mode);
     if (readFileSync(path).equals(saved.bytes)) return;
   }
-  replaceFile(path, saved, options);
+  replaceFile(path, saved, options).drop();
 }
 
 /** Sets the mode after a write, because the umask limits the mode of a new file. */

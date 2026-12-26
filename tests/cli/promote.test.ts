@@ -1,12 +1,15 @@
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2315,6 +2318,31 @@ describe("checks", () => {
     );
     expect(ids(result)).toEqual(["promote.files-changed", "promote.file-kept"]);
     expect(read(`${DRAFT}/button.tsx`)).toBe("// edited\n");
+    expect(exists(`${UI}/button.tsx`)).toBe(false);
+  });
+
+  it("stops when a program saves the open draft during the checks", async () => {
+    draft("button");
+    const file = `${DRAFT}/button.tsx`;
+    const descriptor = openSync(join(dir, file), "r+");
+    let isSaved = false;
+    const result = await promote(
+      "button",
+      {},
+      {
+        runCommand: () => {
+          if (!isSaved) writeSync(descriptor, "// ed", 0);
+          isSaved = true;
+          return OK;
+        },
+      },
+    );
+    closeSync(descriptor);
+    expect(ids(result)).toEqual(["promote.files-changed", "promote.file-kept"]);
+    expect(result.diagnostics[0]?.message).toBe(
+      `${file} changed during the checks, so nothing was promoted.`,
+    );
+    expect(read(file)).toMatch(/^\/\/ ed/);
     expect(exists(`${UI}/button.tsx`)).toBe(false);
   });
 

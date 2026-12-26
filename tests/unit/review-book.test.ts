@@ -1,12 +1,15 @@
 import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -1018,13 +1021,19 @@ describe("with the app's real files", () => {
   });
   describe("a withdrawal", () => {
     const file = "design-approvals/button.json";
-    /** Runs `meanwhile` when the withdrawal has read the review. */
-    async function withdraw(meanwhile: () => void) {
+    /**
+     * Runs `meanwhile` when the withdrawal has read the review, and `atEnd`
+     * when it has saved the marks.
+     */
+    async function withdraw(meanwhile: () => void, atEnd = () => {}) {
       const book = open({
         ...real,
-        removeApproval: (...args) => {
+        removeApproval: (appDir, approval, beforeCommit) => {
           meanwhile();
-          return real.removeApproval(...args);
+          return real.removeApproval(appDir, approval, async () => {
+            await beforeCommit();
+            atEnd();
+          });
         },
       });
       await finish(book, "button");
@@ -1066,6 +1075,27 @@ describe("with the app's real files", () => {
       });
       expect(read(file)).toBe(approval);
       expect(hasMarks()).toBe(false);
+    });
+
+    it("stays approved when a program saves the open approval at the end", async () => {
+      let newer = "";
+      let descriptor = 0;
+      const { result, book } = await withdraw(
+        () => {
+          newer = read(file).replace('"Ada Lovelace"', '"Grace Hopper"');
+          descriptor = openSync(join(app, file), "r+");
+        },
+        () => {
+          writeSync(descriptor, newer, 0);
+          closeSync(descriptor);
+        },
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(`${file} changed`),
+      });
+      expect(read(file)).toContain('"Grace Hopper"');
+      expect(statusOf(await book.readState(), "button")).toBe("approved");
     });
 
     it("waits for a command that changes the files", async () => {

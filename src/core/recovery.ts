@@ -5,8 +5,11 @@
  * its process is gone belongs to a command that stopped half way.
  *
  * `journal.jsonl` holds one JSON object per line, and `originals/` holds the
- * files from before the command. `kept.json` replaces the journal when a file
- * had the edit of someone else, so its original has to stay on disk.
+ * files from before the command. `aside/` holds the files that the command took
+ * away. They are the same files on the disk as before, so they get the edit of a
+ * program that still has one open. Each one stays until the end of the
+ * transaction, which looks for such an edit. `kept.json` replaces the journal
+ * when a file had the edit of someone else, so its original has to stay on disk.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -36,8 +39,10 @@ import {
   sep,
 } from "node:path";
 import {
+  bringBack,
   contentOf,
-  finishChange,
+  dropForGood,
+  findAside,
   isFile,
   isFolder,
   listTree,
@@ -55,6 +60,7 @@ const RECOVERY_FOLDER = "recovery";
 const JOURNAL_FILE = "journal.jsonl";
 const KEPT_FILE = "kept.json";
 const ORIGINALS_FOLDER = "originals";
+const ASIDE_FOLDER = "aside";
 const GITIGNORE = "*\n";
 const OWNER_ONLY = 0o600;
 
@@ -159,15 +165,26 @@ export class Journal {
   }
 
   /**
-   * Marks the changes as final, so that no recovery undoes them. Throws when
-   * the disk does not take the mark.
+   * Where a file can wait for the end of the transaction. A recovery finds it
+   * there from its path. Null without a journal.
    */
-  finish(): void {
-    if (this.#folder === null) return;
+  asidePath(path: string, turn: number): string | null {
+    return this.#folder === null || !this.#options
+      ? null
+      : asidePath(this.#folder, turn, this.#options.appDir, path);
+  }
+
+  /**
+   * Marks the changes as final, so that no recovery undoes them. Throws when
+   * the disk does not take the mark. `dropAside` runs after the mark, and
+   * returns false when a file is left for the next recovery.
+   */
+  finish(dropAside: () => boolean = () => true): void {
     if (this.#file !== null) this.#append([{ type: "done" }]);
     this.#close();
+    const isEmpty = dropAside();
     // The mark counts. The next recovery deletes a folder that stays.
-    attempt(() => tidy(this.#folder!));
+    if (this.#folder !== null && isEmpty) attempt(() => tidy(this.#folder!));
   }
 
   /** Ends the journal, but its folder keeps the originals of these files. */
@@ -193,12 +210,10 @@ export class Journal {
   #copy(folder: string, path: string, saved: SavedFile): string {
     const known = this.#copies.get(path);
     if (known !== undefined) return known;
-    const copy = `${ORIGINALS_FOLDER}/${relativePath(
+    const copy = `${ORIGINALS_FOLDER}/${innerPath(
       this.#options?.appDir ?? parse(path).root,
       path,
-    )
-      .replaceAll("../", "_parent/")
-      .replace(":", "")}`;
+    )}`;
     const file = join(folder, copy);
     mkdirSync(dirname(file), { recursive: true });
     writeDurably(file, saved.bytes, { mode: OWNER_ONLY });
@@ -313,7 +328,7 @@ export function findOpenRecoveries(appDir: string): OpenRecovery[] {
 export function recoverFiles(appDir: string): Recovery[] {
   const found: Recovery[] = [];
   for (const { folder: abandoned, journal } of listAbandoned(appDir)) {
-    if (journal === null || (journal !== "damaged" && journal.isDone)) {
+    if (journal === null) {
       attempt(() => tidy(abandoned));
       continue;
     }
@@ -339,7 +354,9 @@ export function recoverFiles(appDir: string): Recovery[] {
         command: journal.command,
         startedAt: journal.startedAt,
         folder,
-        ...restoreAll(folder, journal),
+        ...(journal.isDone
+          ? { restored: [], problems: [], kept: endCommit(folder, journal) }
+          : restoreAll(folder, journal)),
       });
     } finally {
       openJournals.delete(basename(folder));
@@ -352,6 +369,46 @@ export function recoverFiles(appDir: string): Recovery[] {
 }
 
 const UNKNOWN = { command: "", startedAt: "" } as const;
+
+/** Deletes what a finished transaction could not. Returns the edits in it. */
+function endCommit(folder: string, journal: JournalContent): KeptFile[] {
+  const kept: KeptFile[] = [];
+  let isEmpty = true;
+  for (const [path, { original, written }] of journal.files) {
+    // The hash is enough, because the original may be gone already.
+    const isKnown = (current: Buffer | null) => {
+      const hash = current && sha256(current);
+      return hash === original?.hash || written.has(hash);
+    };
+    try {
+      for (const aside of listAside(folder, journal, path)) {
+        const copy = dropForGood(aside, path, isKnown);
+        if (copy !== null) kept.push({ path, original: null, copy });
+      }
+    } catch {
+      isEmpty = false;
+    }
+  }
+  if (isEmpty) attempt(() => tidy(folder));
+  return kept;
+}
+
+/** The files that the transaction set aside for a path, the newest first. */
+function listAside(
+  folder: string,
+  { id, appDir }: JournalContent,
+  path: string,
+): string[] {
+  const root = join(folder, ASIDE_FOLDER);
+  const turns = isFolder(root) ? readdirSync(root).map(Number) : [];
+  return findAside(
+    path,
+    id,
+    turns
+      .sort((a, b) => b - a)
+      .map((turn) => asidePath(folder, turn, appDir, path)),
+  );
+}
 
 function restoreAll(
   folder: string,
@@ -368,15 +425,17 @@ function restoreAll(
         problems.push(`The saved original of ${path} is damaged.`);
         continue;
       }
-      const wasMissing = !existsSync(path);
+      const before = stateOf(path, bytes, written);
       const accepts = (current: Buffer | null) =>
         contentOf(current, bytes, written) !== "foreign";
-      const edit = finishChange(path, journal.id, accepts);
-      if (edit !== null) kept.push({ path, original: null, copy: edit });
+      for (const aside of listAside(folder, journal, path)) {
+        for (const edit of bringBack(aside, path, { id: journal.id, accepts }))
+          kept.push({ path, original: null, copy: edit });
+      }
       switch (stateOf(path, bytes, written)) {
         case "original":
-          // The kill came right before the deletion was final.
-          if (wasMissing && bytes !== null) restored.push(path);
+          // The file that was set aside is back.
+          if (before !== "original") restored.push(path);
           break;
         case "written":
           restoreFile(
@@ -429,6 +488,7 @@ function unknownFiles({ files, tracked }: JournalContent): string[] {
 }
 
 interface JournalContent {
+  appDir: string;
   id: string;
   command: string;
   startedAt: string;
@@ -472,6 +532,7 @@ function readJournal(
   const file = join(folder, JOURNAL_FILE);
   if (!isFile(file)) return null;
   const content: JournalContent = {
+    appDir,
     id: "",
     command: "",
     startedAt: "",
@@ -603,7 +664,11 @@ function claim(folder: string): string | null {
     return claimed;
   } catch {
     openJournals.delete(name);
-    return null;
+    if (!isFolder(folder)) return null;
+    // Windows refuses it while a program has a file in the folder open. The
+    // caller has the lock of the files, so nobody else can take the folder.
+    openJournals.add(basename(folder));
+    return folder;
   }
 }
 
@@ -612,6 +677,7 @@ function tidy(folder: string): void {
   const kept = readKept(folder);
   if (kept === null) removeTree(folder);
   else {
+    removeTree(join(folder, ASIDE_FOLDER));
     rmSync(join(folder, JOURNAL_FILE), { force: true });
     const { files, folders } = listTree(join(folder, ORIGINALS_FOLDER));
     for (const file of files) {
@@ -704,6 +770,24 @@ function appendTo(folder: string, line: Line): void {
 function appendLines(file: number, lines: readonly Line[]): void {
   writeSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
   fsyncSync(file);
+}
+
+/** The path of an app file inside a folder of the journal. */
+function innerPath(appDir: string, path: string): string {
+  return relativePath(appDir, path)
+    .replaceAll("../", "_parent/")
+    .replace(":", "");
+}
+
+/** No tool takes a file with this ending for a source file. */
+function asidePath(
+  folder: string,
+  turn: number,
+  appDir: string,
+  path: string,
+): string {
+  const name = `${innerPath(appDir, path)}.tmp`;
+  return join(folder, ASIDE_FOLDER, String(turn), name);
 }
 
 /** With forward slashes, so that the messages and files look the same everywhere. */

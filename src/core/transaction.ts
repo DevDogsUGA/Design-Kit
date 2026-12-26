@@ -12,8 +12,10 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import spawn from "cross-spawn";
 import {
+  bringBack,
   type ChangeOptions,
   contentOf,
+  dropForGood,
   FileConflict,
   isFile,
   isFolder,
@@ -24,6 +26,7 @@ import {
   replaceFile,
   restoreFile,
   type SavedFile,
+  type SetAside,
   setAside,
   sha256,
   stateOf,
@@ -262,7 +265,7 @@ export interface FileTransactionOptions {
   /**
    * Whether this process still has the lock of the app's files. Someone can
    * delete it by hand. Then another command may change the same files, so
-   * `assertHeld` and `commit` throw.
+   * `assertReady` and `commit` throw.
    */
   isHeld?: () => boolean;
   /**
@@ -302,7 +305,9 @@ const EXIT_POLL_MS = 20;
  * restores it only when it still has the content that the transaction wrote. The
  * edit of someone else stays, and `kept` names the file. They also throw
  * `FileConflict` when a file does not have the content that the transaction
- * saved or wrote.
+ * saved or wrote. A program can have a file open while the transaction takes it
+ * away, and save later. So the file stays under another name until the commit,
+ * which stops when it has an edit.
  *
  * Call `snapshot` for every file or folder that a command changes on behalf of
  * the transaction, such as the files that `shadcn` writes. Nobody knows what
@@ -328,6 +333,11 @@ export class FileTransaction {
   readonly #tracked = new Set<string>();
   /** What the transaction wrote last. Null for a file that it deleted. */
   readonly #written = new Map<string, Buffer | null>();
+  /** The hash of everything that it wrote to a path. Null for a deletion. */
+  readonly #hashes = new Map<string, Set<string | null>>();
+  /** Files that it took away. Their deletion waits for the commit. */
+  readonly #aside = new Set<{ path: string; old: SetAside; file: string }>();
+  #turn = 0;
   /** Part of the names of its temporary files. */
   readonly #id = randomBytes(6).toString("hex");
   readonly #journal: Journal;
@@ -395,7 +405,8 @@ export class FileTransaction {
 
   /**
    * After a rollback, the files that keep the edit of someone else, and where
-   * the saved originals are.
+   * the saved originals are. After a commit, the edits that came too late to
+   * stop it.
    */
   get kept(): readonly KeptFile[] {
     return this.#kept;
@@ -427,8 +438,10 @@ export class FileTransaction {
   /** `expected` works as in `write`. */
   remove(path: string, expected?: Buffer): void {
     const file = this.#prepare(path, null);
-    this.#change(() => setAside(file, this.#checkOf(file, expected)).drop());
-    this.#written.set(file, null);
+    this.#change(() =>
+      this.#dropLater(file, setAside(file, this.#checkOf(file, expected))),
+    );
+    this.#setWritten(file, null);
   }
 
   /** Moves a file with its mode. `content` replaces its text at the new path. */
@@ -448,9 +461,9 @@ export class FileTransaction {
         const copy = old.putBack();
         throw copy === null ? error : new FileConflict(source, copy);
       }
-      old.drop();
+      this.#dropLater(source, old);
     });
-    this.#written.set(source, null);
+    this.#setWritten(source, null);
   }
 
   /** Puts one file back to its original state, and keeps the rest. */
@@ -492,12 +505,24 @@ export class FileTransaction {
     };
   }
 
-  /** Ask directly before a change that must not come after a lost lock. */
-  assertHeld(): void {
+  /** Files that someone changed after the transaction took them away. */
+  lateEdits(): string[] {
+    return [...this.#aside]
+      .filter(({ old }) => old.isChanged())
+      .map(({ path }) => path);
+  }
+
+  /**
+   * Ask directly before a step that nobody can undo. Throws when the lock is
+   * gone, or when someone changed a file that the transaction took away.
+   */
+  assertReady(): void {
     if (this.#options.isHeld?.() === false)
       throw new Error(
         `Someone deleted ${STATE_FOLDER}/files-lock, so another command may change the same files. Every file is back to its old state. Try again.`,
       );
+    const [path] = this.lateEdits();
+    if (path !== undefined) throw new FileConflict(path);
   }
 
   /** Keeps every change. Throws after a signal, because the files are back. */
@@ -506,8 +531,9 @@ export class FileTransaction {
       throw new Error("A signal stopped the transaction.");
     }
     this.#assertActive();
-    this.assertHeld();
-    this.#journal.finish();
+    this.assertReady();
+    this.#journal.finish(() => this.#dropAside());
+    this.#kept = [...this.#edits];
     this.#state = "committed";
     this.#detach();
     for (const running of [...runningChildren]) {
@@ -565,13 +591,7 @@ export class FileTransaction {
       // The process ends next, so nothing else can report this.
       console.error(error instanceof Error ? error.message : error);
     }
-    for (const { path, original, copy } of this.#kept) {
-      console.error(
-        copy !== undefined
-          ? `${path} changed while Design-Kit replaced it. The file with that change is ${copy}.`
-          : `${path} changed while the command ran, so it keeps its new content.${original === null ? "" : ` The version from before the command is in ${original}.`}`,
-      );
-    }
+    reportKept(this.#kept);
     (this.#options.raise ?? raiseSignal)(signal);
   }
 
@@ -594,17 +614,47 @@ export class FileTransaction {
     expected?: Buffer | null,
   ): void {
     const file = this.#prepare(path, content.bytes);
-    this.#change(() => {
+    this.#change(() =>
+      this.#dropLater(
+        file,
+        replaceFile(file, content, this.#checkOf(file, expected)),
+      ),
+    );
+    this.#setWritten(file, content.bytes);
+  }
+
+  #setWritten(file: string, content: Buffer | null): void {
+    this.#written.set(file, content);
+    const hashes = this.#hashes.get(file) ?? new Set();
+    this.#hashes.set(file, hashes.add(content && sha256(content)));
+  }
+
+  /** Nobody compares a file in a snapshot, so it does not have to wait. */
+  #dropLater(path: string, old: SetAside): void {
+    if (this.#isTracked(path)) old.drop();
+    else if (old.file !== null) this.#aside.add({ path, old, file: old.file });
+  }
+
+  /** False when a file is still there. */
+  #dropAside(): boolean {
+    let isEmpty = true;
+    for (const { path, file } of this.#aside) {
       try {
-        replaceFile(file, content, this.#checkOf(file, expected));
-      } catch (error) {
-        // The new content is there, and a rollback must know it.
-        if (error instanceof FileConflict && error.copy !== null)
-          this.#written.set(file, content.bytes);
-        throw error;
+        const copy = dropForGood(file, path, this.#acceptsOwn(path));
+        if (copy !== null) this.#edits.push({ path, original: null, copy });
+      } catch {
+        // The change is final, so this must not look like a failure.
+        isEmpty = false;
       }
-    });
-    this.#written.set(file, content.bytes);
+    }
+    return isEmpty;
+  }
+
+  /** Tells the original and what the transaction wrote from an edit. */
+  #acceptsOwn(path: string): (current: Buffer | null) => boolean {
+    const original = this.#files.get(path)?.bytes ?? null;
+    const hashes = this.#hashes.get(path) ?? new Set();
+    return (current) => contentOf(current, original, hashes) !== "foreign";
   }
 
   /** Remembers where an edit is that could not stay at its path. */
@@ -630,8 +680,13 @@ export class FileTransaction {
       : (this.#files.get(file)?.bytes ?? null),
   ): ChangeOptions {
     if (this.#isTracked(file)) return { id: this.#id };
+    this.#turn += 1;
     return {
       id: this.#id,
+      aside: {
+        turn: this.#turn,
+        path: this.#journal.asidePath(file, this.#turn),
+      },
       accepts: (current) =>
         expected === null
           ? current === null
@@ -777,21 +832,26 @@ export class FileTransaction {
         }
       });
     }
+    // The newest first, because each one replaces what came after it.
+    for (const entry of [...this.#aside].reverse()) {
+      const { path, file } = entry;
+      attempt(() => {
+        const options = { id: this.#id, accepts: this.#acceptsOwn(path) };
+        const copies = existsSync(file) ? bringBack(file, path, options) : [];
+        for (const copy of copies)
+          this.#edits.push({ path, original: null, copy });
+        this.#aside.delete(entry);
+      });
+    }
     const kept: [string, SavedFile | null][] = [];
     for (const [path, saved] of this.#files) {
       attempt(() => {
         const original = saved?.bytes ?? null;
-        const written = this.#written.get(path);
-        const hashes = new Set(
-          written === undefined ? [] : [written && sha256(written)],
-        );
         try {
           restoreFile(path, saved, {
             id: this.#id,
             // The edit of someone else stays in a file that no snapshot covers.
-            accepts: this.#isTracked(path)
-              ? undefined
-              : (current) => contentOf(current, original, hashes) !== "foreign",
+            accepts: this.#isTracked(path) ? undefined : this.#acceptsOwn(path),
           });
         } catch (error) {
           if (!(error instanceof FileConflict)) throw error;
@@ -858,10 +918,29 @@ export async function withFileTransaction<T>(
     transaction.snapshot(...paths);
     const value = await action(transaction);
     transaction.commit();
+    reportKept(transaction.kept);
     return value;
   } catch (error) {
     transaction.rollback();
+    if (error instanceof FileConflict && error.copy === null) {
+      // The rollback decides where the edit goes.
+      const copy = transaction.kept.find(
+        (kept) => kept.path === error.path && kept.copy !== undefined,
+      )?.copy;
+      if (copy !== undefined) throw new FileConflict(error.path, copy);
+    }
     throw error;
+  }
+}
+
+/** For a transaction whose caller cannot say it. */
+function reportKept(files: readonly KeptFile[]): void {
+  for (const { path, original, copy } of files) {
+    console.error(
+      copy !== undefined
+        ? `${path} changed while Design-Kit replaced it. The file with that change is ${copy}.`
+        : `${path} changed while the command ran, so it keeps its new content.${original === null ? "" : ` The version from before the command is in ${original}.`}`,
+    );
   }
 }
 
