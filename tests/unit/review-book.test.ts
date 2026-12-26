@@ -496,6 +496,11 @@ describe("two studios of one app", () => {
     const { begun, release } = holdApproval();
     const running = ask(one, { type: "approve", item: "button" });
     await begun;
+    // A real approval runs the code of promote.
+    const lock = await takeLock(
+      join(app, ".design-kit/files-lock"),
+      "\npromote",
+    );
     // The files move, and the other studio keeps what it showed before.
     write("src/ui/button.tsx", "moving");
     const during = await two.readState();
@@ -503,6 +508,7 @@ describe("two studios of one app", () => {
       item: "button",
       step: "Running in another studio",
     });
+    expect(during.problems).toEqual([]);
     expect(textsOf(during, "button")).toEqual([]);
     const refused: Asked<ReviewAction>[] = [
       {
@@ -545,6 +551,7 @@ describe("two studios of one app", () => {
       isApproved: true,
     });
     write("src/ui/button.tsx", "1");
+    await lock?.release();
     release();
     const { ok, state } = await running;
     expect([ok, statusOf(state, "button")]).toEqual([true, "approved"]);

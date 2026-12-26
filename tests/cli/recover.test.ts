@@ -22,6 +22,8 @@ import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { toPosixPath } from "../../src/core/stories";
 import type { CommandOutput } from "../../src/core/transaction";
 import { runApproval } from "../../src/review/approvals";
+import { createReviewBook } from "../../src/review/book";
+import type { ReviewAction } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import { takeLock } from "../../src/review/lock";
 import { mergeDevices } from "../../src/review/project";
@@ -520,6 +522,124 @@ describe("while another process works", () => {
     expect(exists(".design-kit")).toBe(false);
   });
 });
+
+describe("the studio while another process promotes", () => {
+  const SENTENCE = '"design-kit promote" is changing the files of this app.';
+  const reviewer = { role: "reviewer" } as const;
+  const ITEM = "ui-draft-button";
+
+  /** Storybook lists the story where it is at the moment. */
+  function openBook() {
+    return createReviewBook({
+      appDir: dir,
+      config: readDesignKitConfig(dir),
+      readIndex: async () => {
+        const isMoved = !exists(`${DRAFT}/button.stories.tsx`);
+        const id = isMoved ? "ui-button" : ITEM;
+        return {
+          entries: {
+            [`${id}--default`]: {
+              id: `${id}--default`,
+              type: "story",
+              title: id,
+              name: "Default",
+              importPath: `./${isMoved ? UI : DRAFT}/button.stories.tsx`,
+              tags: ["proposed"],
+            },
+          },
+        };
+      },
+    });
+  }
+  const answers = ({ source }: { source: string }): ReviewAction[] => {
+    const variation = "default/phone/light";
+    return [
+      {
+        type: "mark-variations",
+        item: ITEM,
+        source,
+        variations: [variation],
+        isApproved: true,
+      },
+      {
+        type: "report-checks",
+        item: ITEM,
+        source,
+        results: [{ variation, issues: [] }],
+      },
+    ];
+  };
+
+  it("keeps the last review, refuses answers, and goes on after a kill", async () => {
+    const book = openBook();
+    const { items } = await book.readState();
+    const item = items[ITEM]!;
+    const kill = await startPromote();
+
+    const state = await book.readState();
+    expect(state.items).toEqual(items);
+    expect(state.problems).toEqual([expect.stringContaining(SENTENCE)]);
+    const refused: ReviewAction[] = [
+      ...answers(item),
+      { type: "approve", item: ITEM, source: item.source },
+    ];
+    for (const answer of refused)
+      expect(await book.act(answer, reviewer)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(SENTENCE),
+      });
+    expect((await book.planApproval(ITEM))?.problem).toContain(SENTENCE);
+
+    await kill();
+    for (const answer of answers(item))
+      expect(await book.act(answer, reviewer)).toMatchObject({ ok: true });
+    const after = await book.readState();
+    expect(after.problems).toEqual([
+      expect.stringContaining("are back to their state"),
+    ]);
+    expect(readTree()).toMatchObject(before);
+    await book.close();
+  }, 30_000);
+
+  it("does not keep a review that it began to read during the command", async () => {
+    const lock = await lockAs("promote");
+    const book = openBook();
+    expect((await book.readState()).problems).toEqual([
+      expect.stringContaining(SENTENCE),
+    ]);
+    for (const name of ["button.tsx", "button.stories.tsx"])
+      renameSync(join(dir, DRAFT, name), join(dir, UI, name));
+    await lock.release();
+    const { items, problems } = await book.readState();
+    expect(Object.keys(items)).toEqual(["ui-button"]);
+    expect(problems).toEqual([]);
+    await book.close();
+  });
+
+  it("does not start, and says so after two seconds", async () => {
+    await startPromote();
+    const start = Date.now();
+    const result = await runReview({
+      cwd: dir,
+      yes: true,
+      json: true,
+      dryRun: false,
+      port: undefined,
+      open: false,
+    });
+    expect(ids(result)).toEqual(["files.busy"]);
+    expect(result.exitCode).toBe(1);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(2000);
+  }, 30_000);
+});
+
+/** Holds the lock as a command of this process does. */
+async function lockAs(command: string) {
+  mkdirSync(join(dir, ".design-kit"), { recursive: true });
+  const lock = await takeLock(join(dir, LOCK), `\n${command}`);
+  if (!lock) throw new Error("The files have a lock already.");
+  return lock;
+}
 
 /** Approves an item that stays in its place. */
 async function approve(

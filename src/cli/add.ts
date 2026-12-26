@@ -21,7 +21,6 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import {
-  CONFIG_FILE_NAME,
   type DesignKitConfig,
   DesignKitConfigError,
   readDesignKitConfig,
@@ -77,6 +76,7 @@ import {
   replaceModuleSpecifier,
 } from "./doctor";
 import {
+  canLock,
   describeKeptFiles,
   describeOpenRecoveries,
   withFilesLock,
@@ -1439,8 +1439,8 @@ export async function changeProject(
     return change();
   }
   // The command refuses a folder that is no app, and leaves nothing in it.
-  if (!existsSync(join(cwd, CONFIG_FILE_NAME))) return change();
-  return withFilesLock(cwd, async (recovery, isHeld) => {
+  if (!canLock(cwd)) return change();
+  return withFilesLock(cwd, result.command, async (recovery, isHeld) => {
     result.diagnostics.push(...recovery);
     return recovery.some(({ severity }) => severity === "error")
       ? refuse(result, 1)

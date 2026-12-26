@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Diagnostic } from "../core/cli-types";
+import { CONFIG_FILE_NAME } from "../core/config";
 import {
   findOpenRecoveries,
   hasAbandonedChanges,
@@ -32,8 +33,27 @@ const LOCK_POLL_MS = 25;
  */
 export async function recoverProject(appDir: string): Promise<Diagnostic[]> {
   return hasAbandonedChanges(appDir)
-    ? withFilesLock(appDir, async (recovery) => recovery)
+    ? withFilesLock(appDir, "review", async (recovery) => recovery)
     : [];
+}
+
+/**
+ * Says which command of another process changes the files of the app now. Null
+ * when none does. It takes no lock, and nobody waits for it.
+ */
+export async function describeRunning(appDir: string): Promise<string | null> {
+  const found = await readLock(join(appDir, STATE_FOLDER, LOCK_FOLDER));
+  if (found === null || isReused(found)) return null;
+  const command = found.note.split("\n")[1];
+  return `${command ? `"design-kit ${command}"` : "Another Design-Kit command"} is changing the files of this app.`;
+}
+
+/** False for a folder that is no app. A lock would leave files in it. */
+export function canLock(appDir: string): boolean {
+  // A kill can come at the moment when design-kit.json has another name.
+  return (
+    existsSync(join(appDir, CONFIG_FILE_NAME)) || hasAbandonedChanges(appDir)
+  );
 }
 
 /**
@@ -41,12 +61,14 @@ export async function recoverProject(appDir: string): Promise<Diagnostic[]> {
  * Design-Kit. It first restores the files of a killed command. `change` gets
  * what `recoverProject` returns, and it must stop when that has an error. A lock
  * that another process keeps is such an error. `isHeld` is for the transaction.
+ * The other processes see the name of the command.
  */
 export async function withFilesLock<T>(
   appDir: string,
+  command: string,
   change: (recovery: Diagnostic[], isHeld: () => boolean) => Promise<T>,
 ): Promise<T> {
-  const lock = await lockFiles(appDir);
+  const lock = await lockFiles(appDir, command);
   if (lock === null) {
     const busy: Diagnostic[] = [
       {
@@ -69,6 +91,7 @@ export async function withFilesLock<T>(
 /** Null when another process keeps the lock. */
 async function lockFiles(
   appDir: string,
+  command: string,
 ): Promise<Pick<Lock, "isHeld" | "release"> | null> {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
@@ -76,7 +99,10 @@ async function lockFiles(
       const state = prepareStateFolder(appDir);
       const path = join(state, LOCK_FOLDER);
       await removeReusedLock(path);
-      const lock = await takeLock(path, startOf(process.pid) ?? "");
+      const lock = await takeLock(
+        path,
+        `${startOf(process.pid) ?? ""}\n${command}`,
+      );
       if (lock) {
         return {
           isHeld: lock.isHeld,
@@ -95,12 +121,18 @@ async function lockFiles(
   }
 }
 
+type Owner = NonNullable<Awaited<ReturnType<typeof readLock>>>;
+
 /** The system can give the id of a dead owner to another program. */
+function isReused({ owner, note }: Owner): boolean {
+  const known = note.split("\n")[0];
+  const start = known ? startOf(Number.parseInt(owner, 10)) : null;
+  return start !== null && start !== known;
+}
+
 async function removeReusedLock(path: string): Promise<void> {
   const found = await readLock(path);
-  if (!found?.note) return;
-  const start = startOf(Number.parseInt(found.owner, 10));
-  if (start !== null && start !== found.note)
+  if (found && isReused(found))
     await rm(join(path, found.owner), { force: true });
 }
 

@@ -269,7 +269,7 @@ export async function runApproval(
 
     if (component === null) {
       onStep("write");
-      return await withFilesLock(appDir, async (recovery, isHeld) => {
+      return await withFilesLock(appDir, "review", async (recovery, isHeld) => {
         const problem = describeFailure(recovery);
         if (problem !== null) return { ok: false, error: problem };
         return await withFileTransaction(
@@ -418,7 +418,7 @@ export async function removeApproval(
   if (path === null) throw new Error(badId(approval.item));
   const file = join(appDir, path);
   try {
-    return await withFilesLock(appDir, async (recovery, isHeld) => {
+    return await withFilesLock(appDir, "review", async (recovery, isHeld) => {
       const problem = describeFailure(recovery);
       if (problem !== null) return problem;
       const bytes = existsSync(file) ? readFileSync(file) : null;
