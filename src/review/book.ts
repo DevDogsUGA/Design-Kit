@@ -15,6 +15,7 @@ import {
   applyAction,
   type BookAction,
   keepApproval,
+  moveSources,
   refuseActor,
   renameItem,
   type SavedAction,
@@ -37,6 +38,7 @@ import type {
 import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
 import { listItems, type ReviewItem } from "./items";
+import { hashWithoutFolders, type MovedSource } from "./moves";
 import { type Device, type DeviceSize, mergeDevices } from "./project";
 import {
   createReview,
@@ -307,7 +309,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   async function approve(id: string): Promise<ActionResult> {
     const begun = await enqueue(() => beginApproval(id));
     if ("result" in begun) return begun.result;
-    const { item, current, unlock } = begun;
+    const { item, current, users, unlock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
     const work = files
       .runApproval({
@@ -334,7 +336,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           await store.update((saved) => renameItem(saved, id, outcome.item));
         // Storybook can still have an error after the files moved. The reviewer
         // must hear how the approval ended, and not about Storybook.
-        const next = await refresh().catch(async () =>
+        const next = await refreshAfterMove(current, users).catch(async () =>
           publish(
             outcome.ok
               ? {
@@ -373,11 +375,62 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  async function beginApproval(
+  /** Every item that uses this one, with a hash that a move does not change. */
+  async function hashUsers(
+    { review: { facts, graph } }: Current,
     id: string,
-  ): Promise<
+  ): Promise<Map<string, string>> {
+    const using = graph.withUsers([id]);
+    const hashes = await Promise.all(
+      facts.items.map(async (item) => {
+        const source = facts.sources[item.id];
+        return item.id === id || !source || !using.has(item.id)
+          ? null
+          : ([
+              item.id,
+              await hashWithoutFolders(appDir, item, source),
+            ] as const);
+      }),
+    );
+    return new Map(
+      hashes.flatMap((entry) =>
+        entry?.[1] ? [[entry[0], entry[1]] as const] : [],
+      ),
+    );
+  }
+
+  /** Reads the app, and keeps the review of items that only got a new import. */
+  async function refreshAfterMove(
+    before: Current,
+    users: Map<string, string>,
+  ): Promise<Current> {
+    const next = await refresh();
+    const { items, sources: now } = next.snapshot.facts;
+    const moved: Record<string, MovedSource> = {};
+    for (const item of items) {
+      const from = before.snapshot.facts.sources[item.id];
+      const to = now[item.id];
+      const hash = users.get(item.id);
+      if (!hash || !from || !to || from.checkedSource === to.checkedSource)
+        continue;
+      if ((await hashWithoutFolders(appDir, item, to)) === hash)
+        moved[item.id] = { from, to };
+    }
+    if (Object.keys(moved).length === 0) return next;
+    return publish(
+      next.snapshot,
+      await store.update((saved) => moveSources(saved, moved)),
+    );
+  }
+
+  async function beginApproval(id: string): Promise<
     | { result: ActionResult }
-    | { item: ReviewItem; current: Current; unlock: () => Promise<void> }
+    | {
+        item: ReviewItem;
+        current: Current;
+        users: Map<string, string>;
+        unlock: () => Promise<void>;
+      }
   > {
     const current = await refresh();
     const { review } = current;
@@ -400,6 +453,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           `${item.name} is not ready. ${missing.map(({ text }) => text).join(" ")}`,
         ),
       };
+    const users = await hashUsers(current, id);
     const unlock = await store.lockApproval();
     if (!unlock)
       return {
@@ -410,7 +464,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       };
     approving = { item: id, step: "Starting" };
     frozen = current.snapshot;
-    return { item, current, unlock };
+    return { item, current, users, unlock };
   }
 
   async function withdraw(id: string): Promise<ActionResult> {

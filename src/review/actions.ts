@@ -10,6 +10,7 @@ import type {
   VariationKey,
 } from "./contract";
 import type { ReviewItem } from "./items";
+import type { MovedSource } from "./moves";
 import { DEVICE_IDS, type Device } from "./project";
 import {
   type Facts,
@@ -498,6 +499,30 @@ export function renameItem(
     checks: move(saved.checks),
     waived: move(saved.waived),
     ended: move(saved.ended),
+  };
+}
+
+/** Lets the entries of an item count for its source after a move. */
+export function moveSources(
+  saved: SavedReview,
+  moved: Record<string, MovedSource>,
+): SavedReview {
+  const move = <T extends Stamp>(
+    record: Record<string, T>,
+    kind: keyof MovedSource["from"],
+  ): Record<string, T> =>
+    Object.fromEntries(
+      Object.entries(record).map(([id, entry]) => {
+        const change = own(moved, id);
+        return change && entry.source === change.from[kind]
+          ? [id, { ...entry, source: change.to[kind] }]
+          : [id, entry];
+      }),
+    );
+  return {
+    ...saved,
+    approved: move(saved.approved, "source"),
+    checks: move(saved.checks, "checkedSource"),
   };
 }
 

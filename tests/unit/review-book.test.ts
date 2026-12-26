@@ -652,6 +652,84 @@ describe("with the app's real files", () => {
     const { state } = await act(book, { type: "withdraw", item: "button" });
     expect(state.items.button?.approval).toBeNull();
   });
+  describe("when a draft moves", () => {
+    /** Moves the Button to another folder, as an approval of a draft does. */
+    const moveButton = (alsoChange = () => {}): AppFiles => ({
+      ...real,
+      runApproval: async (options) => {
+        for (const name of ["button.tsx", "button.stories.tsx"]) {
+          write(`src/ui/${name}`, read(`src/components/${name}`));
+          rmSync(join(app, `src/components/${name}`));
+        }
+        for (const name of ["card.tsx", "card.stories.tsx"]) {
+          const path = `src/components/${name}`;
+          write(path, read(path).replace('"./button"', '"../ui/button"'));
+        }
+        alsoChange();
+        index = {
+          ...index,
+          ...entry("button", "Button", "./src/ui/button.stories.tsx"),
+        };
+        return real.runApproval({
+          ...options,
+          item: { ...options.item, file: "src/ui/button.stories.tsx" },
+        });
+      },
+    });
+    beforeEach(() => {
+      write(
+        "src/components/card.stories.tsx",
+        'import { Button } from "./button";\nimport { Card } from "./card";\nexport default { component: Card, subcomponents: { Button } };\nexport const Default = {};\n',
+      );
+    });
+    it("keeps the review of an item that only got a new import path", async () => {
+      const book = open(moveButton());
+      await finish(book, "button");
+      await finish(book, "card");
+      const { state } = await act(book, { type: "approve", item: "button" });
+      expect(statusOf(state, "button")).toBe("approved");
+      expect(read("src/components/card.tsx")).toContain("../ui/button");
+      expect(state.items.card).toMatchObject({ status: "ready", missing: [] });
+      expect((await open(real).readState()).items.card?.missing).toEqual([]);
+    });
+    it.each([
+      [
+        "the component",
+        () => write("src/components/card.tsx", "export const Card = 1;\n"),
+      ],
+      [
+        "the story file",
+        () =>
+          write(
+            "src/components/card.stories.tsx",
+            read("src/components/card.stories.tsx") + "// Another story.\n",
+          ),
+      ],
+      [
+        "an import of another module",
+        () =>
+          write(
+            "src/components/card.tsx",
+            read("src/components/card.tsx").replace(
+              "../ui/button",
+              "../shared",
+            ),
+          ),
+      ],
+    ])(
+      "asks for a new review when an agent also changed %s",
+      async (_, change) => {
+        const book = open(moveButton(change));
+        await finish(book, "button");
+        await finish(book, "card");
+        const { state } = await act(book, { type: "approve", item: "button" });
+        expect(state.items.card?.missing.map(({ step }) => step)).toEqual([
+          "variations",
+          "checks",
+        ]);
+      },
+    );
+  });
   it("shows a damaged approval file as a problem", async () => {
     write("design-approvals/button.json", "{");
     const { problems, items } = await open(real).readState();
