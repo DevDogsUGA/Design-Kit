@@ -68,7 +68,7 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
-import { findEarlierMoves, followMoves } from "./moves";
+import { findEarlierMoves, followMoves, waitingComments } from "./moves";
 import { own } from "./values";
 
 const UNVERIFIED =
@@ -827,7 +827,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   /**
    * Marks count for one source. This gives them the source that an item has when
    * the approval accounts for every difference in its files. After any other
-   * edit the item has another source, and needs a new review.
+   * edit the item has another source, and needs a new review. The comments of an
+   * earlier draft with the same id stay, and wait for the approval of that one.
    */
   function followMove(
     saved: SavedReview,
@@ -841,7 +842,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         { from: source, to: sourceOf(followChanges(files, changes)) },
       ]),
     );
-    return moveSources(renameItem(saved, id, item), moved);
+    const waiting = waitingComments(saved.comments, id, facts);
+    return moveSources(renameItem(saved, id, item, waiting), moved);
   }
 
   async function beginApproval(

@@ -269,16 +269,22 @@ function itemEvents(
   });
 }
 
-/** An approval can give a draft another id. */
+/**
+ * An approval can give a draft another id. The events of the comments in
+ * `waiting` keep the old one, as those comments do.
+ */
 export function renameInEvents(
   { events, seen }: Pick<SavedReview, "events" | "seen">,
   from: string,
   to: string,
+  waiting: ReadonlySet<string>,
 ): Pick<SavedReview, "events" | "seen"> {
   const rename = (id: string) => (id === from ? to : id);
   return {
     events: events.map((event) =>
-      event.item === undefined ? event : { ...event, item: rename(event.item) },
+      event.item === undefined || waiting.has(event.comment ?? "")
+        ? event
+        : { ...event, item: rename(event.item) },
     ),
     seen: seen && {
       ...seen,
