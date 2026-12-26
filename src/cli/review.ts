@@ -4,13 +4,18 @@ import spawn from "cross-spawn";
 import type { CommandResult, SharedCliOptions } from "../core/cli-types";
 import { isInteractive } from "../core/notifier";
 import { packageRoot } from "../core/package-root";
-import { type ReviewServer, startReviewServer } from "../review/server";
+import {
+  MCP_PATH,
+  type ReviewServer,
+  startReviewServer,
+} from "../review/server";
 import {
   findStorybook,
   type RunningStorybook,
   startStorybook,
   StorybookError,
 } from "../review/storybook";
+import { writeStudioFile } from "../review/studio-file";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
 import { canLock, withFilesLock } from "./recover";
 
@@ -86,7 +91,15 @@ export async function runReview(
   const stop = () => stopping.abort();
   for (const name of STOP_SIGNALS) process.on(name, stop);
   let storybook: RunningStorybook | null = null;
+  let removeStudioFile = async () => {};
   try {
+    removeStudioFile = await writeStudioFile(options.cwd, {
+      url: server.origin + MCP_PATH,
+      token: server.agentToken,
+    }).catch((error: unknown) => {
+      console.error(`Agents cannot find this studio. ${String(error)}`);
+      return removeStudioFile;
+    });
     console.error("Starting Storybook. The first start can take a minute.");
     storybook = await startStorybook({
       appDir: options.cwd,
@@ -125,7 +138,7 @@ export async function runReview(
       errorDiagnostic("review.storybook-failed", error.message),
     );
   } finally {
-    await Promise.all([storybook?.stop(), server.close()]);
+    await Promise.all([storybook?.stop(), server.close(), removeStudioFile()]);
     for (const name of STOP_SIGNALS) process.off(name, stop);
   }
 }

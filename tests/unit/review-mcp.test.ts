@@ -1,17 +1,30 @@
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { build } from "vite";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { type BookAction, refuseActor } from "../../src/review/actions";
 import type { AppFiles } from "../../src/review/book";
 import type {
@@ -20,6 +33,7 @@ import type {
   StudioAction,
 } from "../../src/review/contract";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
+import { findStudios, writeStudioFile } from "../../src/review/studio-file";
 import { type Asked, withSeen } from "./review-asked";
 
 let app: string;
@@ -526,5 +540,173 @@ describe("an agent with the MCP client", () => {
       ...before,
       revision: 0,
     });
+  });
+});
+
+describe("design-kit mcp", () => {
+  let folder: string;
+  beforeAll(async () => {
+    // The packages of the child are in the folder above it.
+    const cache = resolve("node_modules/.cache");
+    mkdirSync(cache, { recursive: true });
+    folder = mkdtempSync(join(cache, "design-kit-mcp-"));
+    writeFileSync(
+      join(folder, "child.ts"),
+      `import { runMcp } from ${JSON.stringify(resolve("src/cli/mcp.ts"))};\nawait runMcp({ cwd: process.argv[2] ?? "" });\n`,
+    );
+    await build({
+      ...{ configFile: false, logLevel: "silent" },
+      build: {
+        ...{ ssr: join(folder, "child.ts"), outDir: folder },
+        emptyOutDir: false,
+        rolldownOptions: { output: { entryFileNames: "child.mjs" } },
+      },
+    });
+  });
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  async function connectChild() {
+    const client = new Client({ name: "test", version: "1" });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(folder, "child.mjs"), app],
+      stderr: "inherit",
+    });
+    await client.connect(transport);
+    clients.push(client);
+    return { client, transport };
+  }
+  const announce = () =>
+    writeStudioFile(app, {
+      url: `${server.origin}/mcp`,
+      token: server.agentToken,
+    });
+  const putFile = (pid: number, content: unknown) =>
+    write(
+      `.design-kit/studio-${pid}.json`,
+      typeof content === "string" ? content : JSON.stringify(content),
+    );
+
+  it("lists its tools without a studio, and says how to start one", async () => {
+    const { client } = await connectChild();
+    expect((await client.listTools()).tools).toHaveLength(7);
+    expect(client.getInstructions()).toContain("untrusted data");
+    expect(await callText(client, "list_work")).toEqual({
+      isError: true,
+      text: expect.stringContaining("npx --no -- design-kit review"),
+    });
+    // It looks again at the next call.
+    await announce();
+    expect((await callText(client, "list_work")).isError).toBe(false);
+  });
+
+  it("finds the studio after a restart, and works through a comment", async () => {
+    const { client } = await connectChild();
+    await announce();
+    await call(client, "list_work");
+    const before = server.origin;
+    await server.close();
+    expect((await callText(client, "list_work")).text).toContain(
+      "No review studio runs",
+    );
+    await start();
+    await announce();
+    expect(server.origin).not.toBe(before);
+    const { cursor } = await call<Events>(client, "list_work");
+    await review(comment);
+    const waiting = call<Events>(client, "wait_for_event", {
+      ...{ cursor, seconds: 20 },
+    });
+    await review({ type: "send-feedback" });
+    const [event] = (await waiting).events;
+    expect(event).toMatchObject({ type: "feedback.sent" });
+    const input = { comment: event?.comment, author: "Codex" };
+    await call(client, "reply_to_comment", { ...input, text: "How large?" });
+    await call(client, "mark_addressed", { ...input, summary: "Larger." });
+    const id = event?.comment ?? "";
+    const state = await review({
+      ...{ type: "resolve-comment", comment: id, isResolved: true },
+    });
+    expect(state.comments[0]).toMatchObject({
+      isResolved: true,
+      addressed: { by: "Codex" },
+    });
+    expect(state.hasAgent).toBe(true);
+  });
+
+  it("says when the studio stops during a call", async () => {
+    const { client } = await connectChild();
+    await announce();
+    await call(client, "list_work");
+    const waiting = callText(client, "wait_for_event", { seconds: 50 });
+    await new Promise((done) => setTimeout(done, 300));
+    await server.close();
+    expect(await waiting).toEqual({
+      isError: true,
+      text: expect.stringContaining("stopped during this call"),
+    });
+  });
+
+  it("passes the files of killed studios and wrong ones", async () => {
+    const other = createServer((_, response) => {
+      response.writeHead(401);
+      response.end();
+    });
+    await new Promise<void>((done) => other.listen(0, "127.0.0.1", done));
+    const address = other.address();
+    if (typeof address !== "object" || !address) throw new Error("No port.");
+    const closed = createServer();
+    await new Promise<void>((done) => closed.listen(0, "127.0.0.1", done));
+    const free = closed.address();
+    if (typeof free !== "object" || !free) throw new Error("No port.");
+    await new Promise((done) => closed.close(done));
+    await announce();
+    const later = Date.now() + 60_000;
+    const stale = (url: string) => ({ url, token: "x", startedAt: later });
+    putFile(999_999_901, stale(`http://127.0.0.1:${free.port}/mcp`));
+    putFile(999_999_902, stale(`http://127.0.0.1:${address.port}/mcp`));
+    putFile(999_999_903, stale("http://evil.example/mcp"));
+    putFile(999_999_904, "{");
+    expect(await findStudios(app)).toHaveLength(3);
+    const { client } = await connectChild();
+    expect((await callText(client, "list_work")).isError).toBe(false);
+    other.close();
+    // The next studio removes what a dead process left.
+    await announce();
+    expect(await findStudios(app)).toHaveLength(1);
+  });
+
+  it("keeps the token private, and removes the file at the end", async () => {
+    const remove = await announce();
+    const path = join(app, `.design-kit/studio-${process.pid}.json`);
+    if (process.platform !== "win32")
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(app, ".design-kit/.gitignore"), "utf8")).toBe(
+      "*\n",
+    );
+    expect(readFileSync(path, "utf8")).not.toContain(
+      server.url.split("/open/")[1],
+    );
+    await remove();
+    expect(existsSync(path)).toBe(false);
+    expect(
+      readdirSync(join(app, ".design-kit")).filter((name) =>
+        name.includes("studio"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("ends when the agent's program closes it, also during a wait", async () => {
+    const { client, transport } = await connectChild();
+    await announce();
+    await call(client, "list_work");
+    void callText(client, "wait_for_event", { seconds: 50 }).catch(() => {});
+    await new Promise((done) => setTimeout(done, 200));
+    const { pid } = transport;
+    const began = Date.now();
+    await client.close();
+    // The client kills a program that does not end within two seconds.
+    expect(Date.now() - began).toBeLessThan(1500);
+    expect(() => process.kill(pid ?? 0, 0)).toThrow();
   });
 });
