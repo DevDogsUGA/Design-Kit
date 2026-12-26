@@ -63,22 +63,26 @@ export function isPackagePath(path: string, place: string): boolean {
 }
 
 /**
- * The file behind a path of an approval, or null when there is none. A link
- * may not lead out of the repository.
+ * The file behind a path of an approval, or null when there is none. A link may
+ * not lead out of the repository, or out of an app that is in none.
  */
 export function fileAt(appDir: string, path: string): string | null {
-  const isFile = (file: string) =>
-    statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
-  if (!leavesApp(path)) {
-    const file = join(appDir, path);
-    return isFile(file) ? file : null;
-  }
   const repository = findRepository(appDir);
-  if (!repository || !isPackagePath(path, repository.place)) return null;
-  const file = join(repository.app, path);
-  if (!isFile(file)) return null;
+  const app = repository?.app ?? realpathSync.native(appDir);
+  const isInside = leavesApp(path)
+    ? repository !== null && isPackagePath(path, repository.place)
+    : PROJECT_PATH.test(path) && !FOREIGN.test(path);
+  if (!isInside) return null;
+  const file = join(app, path);
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return null;
   const real = realpathSync.native(file);
-  return isPackageFile(real, repository) ? real : null;
+  if (leavesApp(path))
+    return repository && isPackageFile(real, repository) ? real : null;
+  const root = repository?.root ?? app;
+  return real.startsWith(root + sep) &&
+    !FOREIGN.test(toPosixPath(real.slice(root.length)))
+    ? file
+    : null;
 }
 
 /** An import into a package of the repository that leads to no file. */

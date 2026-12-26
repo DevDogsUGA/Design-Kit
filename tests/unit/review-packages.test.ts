@@ -103,6 +103,34 @@ describe("a path that leads out of the app", () => {
     rmSync(outside, { recursive: true });
   });
 
+  it("leads out of the repository through no link of the app", () => {
+    const outside = mkdtempSync(join(tmpdir(), "design-kit-outside-"));
+    writeFileSync(join(outside, "other.css"), "");
+    write("apps/web/src/app.css");
+    write("apps/web/node_modules/x/a.css");
+    write("apps/web/src/.git/config");
+    write("packages/sdk/palette.css");
+    symlinkSync(outside, join(app, "src/linked"));
+    link("apps/web/node_modules/x", "apps/web/src/x");
+    link("packages/sdk", "apps/web/src/sdk");
+
+    for (const path of [
+      "src/linked/other.css",
+      "src/x/a.css",
+      "node_modules/x/a.css",
+      "src/.git/config",
+      "/etc/hosts",
+    ])
+      expect(fileAt(app, path)).toBeNull();
+    const inside = join(app, "src/sdk/palette.css");
+    expect(fileAt(app, "src/sdk/palette.css")).toBe(inside);
+    // Without Git, the app is the limit.
+    rmSync(join(root, ".git"), { recursive: true });
+    expect(fileAt(app, "src/sdk/palette.css")).toBeNull();
+    expect(fileAt(app, "src/app.css")).toBe(join(app, "src/app.css"));
+    rmSync(outside, { recursive: true });
+  });
+
   it("belongs to no repository without Git", () => {
     rmSync(join(root, ".git"), { recursive: true });
     write("packages/sdk/palette.css");
