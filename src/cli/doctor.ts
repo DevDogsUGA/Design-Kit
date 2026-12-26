@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
   basename,
@@ -47,6 +47,11 @@ import {
 } from "../core/stories";
 import { readThemeCssFiles } from "../core/theme-files";
 import { kitDriftNotice } from "../core/version";
+import {
+  approvalPath,
+  hashSource,
+  readApprovalFiles,
+} from "../review/approval-file";
 import { parseTheme } from "../theme/parse";
 import { checkStoryCoverage } from "../vitest/story-coverage";
 import { renderSkillCommands } from "./skill";
@@ -101,6 +106,7 @@ export async function runDoctor(
     checkCnInstalled(appDir, config, packageManager, diagnostics);
     await checkCnTheme(appDir, config, packageManager, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
+    await checkApprovals(appDir, packageManager, diagnostics);
   }
 
   const failed = diagnostics.some(
@@ -840,6 +846,71 @@ function checkSkillShims(
       fix: formatDesignKitCommand(appDir, "update", packageManager),
     });
   }
+}
+
+/** How many files one warning names. */
+const MAX_NAMED_FILES = 5;
+
+/**
+ * Compares the files in design-approvals with the app. It needs no Storybook,
+ * because each approval holds the hashes of the files that it covers.
+ */
+async function checkApprovals(
+  appDir: string,
+  packageManager: PackageManager,
+  diagnostics: Diagnostic[],
+): Promise<void> {
+  const { approvals, damaged } = await readApprovalFiles(appDir);
+  const warn = (id: string, warning: Omit<Diagnostic, "id" | "severity">) =>
+    diagnostics.push({ id, severity: "warning", ...warning });
+  for (const { file, message } of damaged) {
+    warn("approvals.invalid", { message, file });
+  }
+
+  const command = formatDesignKitCommand(appDir, "review", packageManager);
+  const hashes = new Map<string, string | null>();
+  const hashOf = (path: string): string | null => {
+    let hash = hashes.get(path);
+    if (hash === undefined) {
+      const file = join(appDir, path);
+      hash = isFile(file) ? hashSource(readFileSync(file)) : null;
+      hashes.set(path, hash);
+    }
+    return hash;
+  };
+  for (const approval of Object.values(approvals)) {
+    const { item, name, approvedBy, storyFile, files } = approval;
+    const file = approvalPath(item) ?? undefined;
+    const covered = Object.entries(files);
+    const missing = covered.filter(([path]) => hashOf(path) === null);
+    const isGone =
+      (storyFile !== undefined && !isFile(join(appDir, storyFile))) ||
+      (covered.length > 0 && missing.length === covered.length);
+    if (isGone) {
+      warn("approvals.orphaned", {
+        message: `The approval of ${name} is for a component that no longer exists at ${storyFile ?? covered[0]?.[0]}.`,
+        file,
+        fix: `Delete ${file}. If the component moved, review it again with "${command}".`,
+      });
+      continue;
+    }
+    const changes = covered.flatMap(([path, hash]) => {
+      const current = hashOf(path);
+      if (current === hash) return [];
+      return [`${path} ${current === null ? "is gone" : "changed"}`];
+    });
+    if (changes.length === 0) continue;
+    const more = changes.length - MAX_NAMED_FILES;
+    warn("approvals.outdated", {
+      message: `${name} is not the version that ${approvedBy} approved: ${changes.slice(0, MAX_NAMED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
+      file,
+      fix: `Review it again with "${command}".`,
+    });
+  }
+}
+
+function isFile(file: string): boolean {
+  return statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 function frontmatter(text: string): string | null {

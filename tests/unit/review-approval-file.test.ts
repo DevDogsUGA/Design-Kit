@@ -1,0 +1,122 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { check } from "prettier";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  approvalPath,
+  formatApproval,
+  parseApproval,
+  readApprovalFiles,
+} from "../../src/review/approval-file";
+import type { ApprovalFile } from "../../src/review/contract";
+
+const approval: ApprovalFile = {
+  schemaVersion: 1,
+  item: "ui-button",
+  name: "Button",
+  approvedBy: "Ada",
+  approvedAt: "2026-12-25T10:00:00.000Z",
+  decisions: [
+    {
+      id: "shape",
+      name: "Shape",
+      choice: { keep: ["round", "square"], as: "test", split: { round: 50 } },
+    },
+  ],
+  variations: ["default/desktop/light", "outline/phone/dark"],
+  waived: [{ story: "default", rule: "color-contrast" }],
+  storyFile: "src/ui/button.stories.tsx",
+  files: { "src/ui/button.tsx": "a".repeat(64) },
+};
+
+describe("approvalPath", () => {
+  it.each(["ui-button", "foundations--docs", "größe-1", "日本"])(
+    "accepts %s",
+    (id) => expect(approvalPath(id)).toBe(`design-approvals/${id}.json`),
+  );
+  it.each([
+    "",
+    ".",
+    "..",
+    "../a",
+    "a/b",
+    "a\\b",
+    "C:a",
+    "a.json",
+    "a\0",
+    "a b",
+  ])("refuses %j", (id) => expect(approvalPath(id)).toBeNull());
+});
+
+describe("parseApproval", () => {
+  it("reads back what formatApproval writes, in Prettier's format", async () => {
+    const text = formatApproval(approval);
+    expect(parseApproval(text, "ui-button")).toEqual({ ok: true, approval });
+    expect(await check(text, { filepath: "a.json" })).toBe(true);
+  });
+
+  it("accepts a file without storyFile, and drops unknown keys", () => {
+    const { storyFile: _, ...rest } = approval;
+    expect(
+      parseApproval(JSON.stringify({ ...rest, extra: 1 }), "ui-button"),
+    ).toEqual({ ok: true, approval: rest });
+  });
+
+  it.each<[string, unknown]>([
+    ["schemaVersion", 2],
+    ["item", "ui-card"],
+    ["name", ""],
+    ["approvedBy", null],
+    ["approvedAt", "yesterday"],
+    ["decisions", [{ id: "a", name: "A" }]],
+    ["decisions", [{ id: "a", name: "A", choice: { keep: [], as: "x" } }]],
+    ["variations", ["default/watch/light"]],
+    ["variations", {}],
+    ["waived", [{ story: "a" }]],
+    ["storyFile", "/etc/passwd"],
+    ["files", { "../secret": "a".repeat(64) }],
+    ["files", { "a.ts": "abc" }],
+    ["files", undefined],
+  ])("refuses the %s %j", (key, value) => {
+    const result = parseApproval(
+      JSON.stringify({ ...approval, [key]: value }),
+      "ui-button",
+    );
+    expect(result).toEqual({
+      ok: false,
+      reason: expect.stringMatching(new RegExp(`^${key} must be `)),
+    });
+  });
+});
+
+describe("readApprovalFiles", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "design-kit-approvals-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("finds nothing without a folder", async () => {
+    expect(await readApprovalFiles(dir)).toEqual({
+      approvals: {},
+      damaged: [],
+    });
+  });
+
+  it("keeps the good files beside a damaged one", async () => {
+    mkdirSync(join(dir, "design-approvals/old.json"), { recursive: true });
+    const write = (name: string, text: string) =>
+      writeFileSync(join(dir, "design-approvals", name), text);
+    write("ui-button.json", formatApproval(approval));
+    write("ui-card.json", "<<<<<<< HEAD\n{}");
+    write("README.md", "notes");
+    const { approvals, damaged } = await readApprovalFiles(dir);
+    expect(approvals).toEqual({ "ui-button": approval });
+    expect(damaged.map(({ file }) => file)).toEqual([
+      "design-approvals/old.json",
+      "design-approvals/ui-card.json",
+    ]);
+    expect(damaged[1]?.message).toContain("It is not valid JSON.");
+  });
+});
