@@ -8,7 +8,7 @@ import {
   questionOf,
   renameInQuestion,
 } from "./choices";
-import type { Author, CommentAction } from "./comments";
+import type { Author, CommentAction, Severity } from "./comments";
 import {
   canWaive,
   type Choice,
@@ -29,6 +29,7 @@ import {
 } from "./rules";
 import {
   addComment,
+  addressComment,
   addReply,
   deleteComment,
   editComment,
@@ -55,7 +56,7 @@ import {
   readVariationKey,
 } from "./values";
 
-/** An agent says that a sent change is in the code. No route accepts it yet. */
+/** An agent says that a sent change is in the code. */
 export interface AddressAction {
   type: "mark-addressed";
   decision: string;
@@ -63,7 +64,19 @@ export interface AddressAction {
   text: string;
 }
 
-export type BookAction = StudioAction | AddressAction;
+/** What only agents do. No route of the studio accepts these. */
+export type AgentAction =
+  | AddressAction
+  | { type: "address-comment"; comment: string; text: string }
+  /** About the whole item, because an agent has no preview to point at. */
+  | {
+      type: "report-comment";
+      item: string;
+      text: string;
+      severity: Severity;
+    };
+
+export type BookAction = StudioAction | AgentAction;
 export type SavedAction = Exclude<BookAction, { type: "approve" | "withdraw" }>;
 
 export type Actor =
@@ -81,8 +94,9 @@ const authorOf = (actor: Actor): Author => ({
 
 /**
  * The only place that decides who may do what. Returns the reason for a refusal.
- * An agent can only say that a change is built. It cannot report checks, because
- * an empty report would hide a failure as a waiver does.
+ * An agent can write and answer comments, and say that something is fixed. It
+ * cannot report checks, because an empty report would hide a failure as a waiver
+ * does.
  */
 export function refuseActor(actor: Actor, action: BookAction): string | null {
   switch (action.type) {
@@ -90,6 +104,16 @@ export function refuseActor(actor: Actor, action: BookAction): string | null {
       return actor.role === "agent"
         ? null
         : "Only an agent reports a change. The reviewer confirms it.";
+    case "address-comment":
+      return actor.role === "agent"
+        ? null
+        : "Only an agent reports a fix. The reviewer resolves the comment.";
+    case "report-comment":
+      return actor.role === "agent"
+        ? null
+        : "Only an agent uses this. The reviewer comments in the studio.";
+    case "reply":
+      return null;
     case "decide":
     case "send-changes":
     case "confirm-change":
@@ -101,7 +125,6 @@ export function refuseActor(actor: Actor, action: BookAction): string | null {
     case "add-comment":
     case "edit-comment":
     case "delete-comment":
-    case "reply":
     case "resolve-comment":
     case "send-feedback":
       return actor.role === "reviewer"
@@ -139,6 +162,8 @@ export function affectedItems(
     case "reply":
     case "resolve-comment":
     case "send-feedback":
+    case "address-comment":
+    case "report-comment":
       // A comment is never lost. The last check of the approval finds it, or it
       // opens the item again right after the approval.
       return new Set();
@@ -185,6 +210,8 @@ export function applyAction(
     case "delete-comment":
     case "reply":
     case "resolve-comment":
+    case "address-comment":
+    case "report-comment":
       return changeComments(review, action, authorOf(actor), now);
   }
 }
@@ -193,7 +220,9 @@ export function applyAction(
 
 function changeComments(
   review: Review,
-  action: Exclude<CommentAction, { type: "send-feedback" }>,
+  action:
+    | Exclude<CommentAction, { type: "send-feedback" }>
+    | Exclude<AgentAction, AddressAction>,
   by: Author,
   now: number,
 ): ActionChange {
@@ -213,8 +242,18 @@ function changeComments(
       ),
     );
   }
+  if (action.type === "report-comment") {
+    const { item, text, severity } = action;
+    if (!review.item(item)) return refuse(`There is no item "${item}".`);
+    const about = { place: null, element: null, isAboutOldCode: false };
+    return answer(
+      addComment(saved, { item, text, severity, ...about }, by, now),
+    );
+  }
   const comment = findComment(saved, action.comment);
-  if (!comment) return refuse(NO_COMMENT);
+  // An unsent one is private, so an agent gets the same answer as for a wrong id.
+  if (!comment || (by.role === "agent" && !comment.isSent))
+    return refuse(NO_COMMENT);
   if ("version" in action && action.version !== versionOf(comment))
     return refuse(changedCommentText(comment));
   switch (action.type) {
@@ -224,6 +263,8 @@ function changeComments(
       return accept(deleteComment(saved, comment.id));
     case "reply":
       return answer(addReply(saved, comment, action.text, by, now));
+    case "address-comment":
+      return answer(addressComment(saved, comment, action.text, by, now));
     case "resolve-comment":
       return accept(resolveComment(saved, comment, action.isResolved));
   }

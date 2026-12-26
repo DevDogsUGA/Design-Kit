@@ -1577,13 +1577,23 @@ describe("agents", () => {
     reply: { type: "reply", comment: "x", text: "x" },
     "resolve-comment": { ...seen, type: "resolve-comment", isResolved: true },
     "send-feedback": { type: "send-feedback", comments: [], changes: [] },
+    "address-comment": { type: "address-comment", comment: "x", text: "x" },
+    "report-comment": {
+      ...{ type: "report-comment", item: "x", text: "x" },
+      severity: "blocking",
+    },
   };
-  it("can only say that a change is built", () => {
+  it("can only write and answer comments, and report what is fixed", () => {
     const allowed = (actor: Actor) =>
       Object.values(actions)
         .filter((action) => refuseActor(actor, action) === null)
         .map(({ type }) => type);
-    expect(allowed(agent)).toEqual(["mark-addressed"]);
+    expect(allowed(agent)).toEqual([
+      "mark-addressed",
+      "reply",
+      "address-comment",
+      "report-comment",
+    ]);
     expect(allowed(reviewer)).toHaveLength(14);
   });
   it("cannot see or finish a draft", () => {

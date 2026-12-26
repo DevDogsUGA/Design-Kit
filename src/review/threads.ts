@@ -28,6 +28,12 @@ export const versionOf = ({
 }: SavedComment): string =>
   sha256(JSON.stringify([text, severity, replies, addressed, isResolved]));
 
+/** What agents may know: only what the reviewer sent, and what agents wrote. */
+export const withoutUnsent = <T extends SavedThreads>(saved: T): T => ({
+  ...saved,
+  comments: saved.comments.filter(({ isSent }) => isSent),
+});
+
 /** The comments that hold up an item. */
 export const openComments = (
   comments: readonly SavedComment[],

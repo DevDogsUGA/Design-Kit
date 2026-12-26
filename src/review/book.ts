@@ -36,7 +36,6 @@ import type {
   ApprovalFile,
   ApprovalPlan,
   ReviewState,
-  StudioAction,
 } from "./contract";
 import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
@@ -58,6 +57,7 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
+import { withoutUnsent } from "./threads";
 import { own } from "./values";
 
 const REVIEWER_AGE_MS = 10_000;
@@ -68,10 +68,10 @@ const RETURN_POLL_MS = 100;
 export type { Actor } from "./actions";
 
 export interface ReviewBook {
-  /** An agent does not see the drafts of the reviewer. */
+  /** An agent does not see the drafts and unsent comments of the reviewer. */
   readState: (actor?: Actor) => Promise<ReviewState>;
   /** Resolves when the action is saved. An approval can take minutes. */
-  act: (action: StudioAction, actor: Actor) => Promise<ActionResult>;
+  act: (action: BookAction, actor: Actor) => Promise<ActionResult>;
   /** An agent says that a sent change is in the code. */
   markAddressed: (
     change: { decision: string; text: string },
@@ -360,9 +360,19 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     state,
   });
 
+  /** An answer that an agent can get too. */
+  const answer = (
+    current: Current,
+    actor: Actor,
+    error: string | null,
+  ): ActionResult => {
+    const state = viewOf(current, actor);
+    return error === null ? { ok: true, state } : { ok: false, error, state };
+  };
+
   async function run(action: BookAction, actor: Actor): Promise<ActionResult> {
     const refusal = refuseActor(actor, action);
-    if (refusal !== null) return fail(await readCurrent(), refusal);
+    if (refusal !== null) return answer(await readCurrent(), actor, refusal);
     switch (action.type) {
       case "approve":
         return approve(action.item, action.source);
@@ -381,7 +391,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const isJudgment =
       action.type === "mark-variations" || action.type === "report-checks";
     const blocked = isJudgment ? blockedText(current) : current.unrecovered;
-    if (blocked !== null) return fail(current, blocked);
+    if (blocked !== null) return answer(current, actor, blocked);
     let error: string | null = null;
     const stored = await store.update((saved, approvingElsewhere) => {
       // Another studio may have written since the state was read, or may have
@@ -402,7 +412,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return saved;
     });
     const next = publish(current.snapshot, stored, current);
-    return error === null ? { ok: true, state: next.state } : fail(next, error);
+    return answer(next, actor, error);
   }
 
   function refuseDuringApproval(
@@ -673,13 +683,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  const act = async (action: BookAction, actor: Actor) =>
-    hideDrafts(await track(() => run(action, actor)), actor);
+  const act = (action: BookAction, actor: Actor) =>
+    track(() => run(action, actor));
   return {
-    readState: async (actor = { role: "reviewer" }) => {
-      const { state } = await track(readCurrent);
-      return actor.role === "agent" ? withoutDrafts(state) : state;
-    },
+    readState: async (actor = { role: "reviewer" }) =>
+      viewOf(await track(readCurrent), actor),
     act,
     markAddressed: ({ decision, text }, name) =>
       act({ type: "mark-addressed", decision, text }, { role: "agent", name }),
@@ -720,6 +728,16 @@ const notReadyText = (
 ): string =>
   `${name} is not ready. ${missing.map(({ text }) => text).join(" ")}`;
 
+/**
+ * What the actor may see. The rules run again without the unsent comments, so no
+ * status and no sentence tells an agent about one.
+ */
+function viewOf({ snapshot, stored, state }: Current, actor: Actor) {
+  if (actor.role === "reviewer") return state;
+  const review = createReview(snapshot.facts, withoutUnsent(stored.saved));
+  return withoutDrafts({ ...state, ...describeReview(review) });
+}
+
 /** Only the reviewer sees a choice and its change before the change is sent. */
 function withoutDrafts(state: ReviewState): ReviewState {
   const changes = state.changes.filter((change) => change.state !== "draft");
@@ -740,12 +758,6 @@ function withoutDrafts(state: ReviewState): ReviewState {
       ]),
     ),
   };
-}
-
-function hideDrafts(result: ActionResult, actor: Actor): ActionResult {
-  return actor.role === "agent"
-    ? { ...result, state: withoutDrafts(result.state) }
-    : result;
 }
 
 const sourceOf = (files: ItemFacts["files"]): string =>

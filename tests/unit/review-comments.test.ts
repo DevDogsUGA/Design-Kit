@@ -514,6 +514,68 @@ describe("the text of an agent's comment", () => {
   });
 });
 
+describe("an agent", () => {
+  const agent: Actor = { role: "agent", name: "Codex" };
+  const unsent = run(facts(), [comment()]);
+  const sent = run(facts(), [{ type: "send-feedback" }], unsent);
+  const id = first(sent);
+  const fix: AskedAction = {
+    ...{ type: "address-comment", comment: id, text: "Larger." },
+  };
+  it("replies to a sent comment, and says that it is fixed", () => {
+    const actions: AskedAction[] = [
+      { type: "reply", comment: id, text: "How large?" },
+      fix,
+      { type: "reply", comment: id, text: "Look at the phone." },
+    ];
+    let saved = sent;
+    for (const action of actions) {
+      const result = send(facts(), saved, action, agent);
+      if (!result.ok) throw new Error(result.error);
+      saved = result.saved;
+    }
+    expect(shown(saved)).toMatchObject({
+      isResolved: false,
+      replies: [{ by: { role: "agent", name: "Codex" } }, {}],
+      // Its own reply does not take the fix back.
+      addressed: { by: "Codex", text: "Larger.", at: NOW },
+    });
+    expect(show(facts(), saved, "button").status).toBe("feedback");
+  });
+  it("gets the same answer for an unsent comment and a wrong id", () => {
+    const errors = [id, "no"].flatMap((each) =>
+      (["reply", "address-comment"] as const).map((type) => {
+        const action = { type, comment: each, text: "x" };
+        const result = send(facts(), unsent, action, agent);
+        return result.ok ? null : result.error;
+      }),
+    );
+    expect(new Set(errors)).toEqual(
+      new Set(["There is no comment with this id."]),
+    );
+  });
+  it("cannot fix a resolved comment", () => {
+    const resolved = run(facts(), [resolve(sent)], sent);
+    expect(send(facts(), resolved, fix, agent)).toMatchObject({
+      error: "The reviewer already resolved comment 1.",
+    });
+  });
+  it("comments on an item, and the comment counts at once", () => {
+    const report = (about: string): AskedAction => ({
+      ...{ type: "report-comment", item: about, text: "No focus ring." },
+      severity: "blocking",
+    });
+    const result = send(facts(), EMPTY_REVIEW, report("button"), agent);
+    if (!result.ok) throw new Error(result.error);
+    expect(shown(result.saved)).toMatchObject({
+      ...{ item: "button", place: null, isSent: true },
+      by: { role: "agent", name: "Codex" },
+    });
+    expect(show(facts(), result.saved, "button").status).toBe("feedback");
+    expect(send(facts(), EMPTY_REVIEW, report("no"), agent).ok).toBe(false);
+  });
+});
+
 describe("a saved review", () => {
   it("from before comments still counts", () => {
     const {

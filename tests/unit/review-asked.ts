@@ -71,6 +71,8 @@ export function withSeen<T extends BookAction>(
             "unknown",
         };
       case "reply":
+      case "address-comment":
+      case "report-comment":
       case "mark-addressed":
         return {};
     }

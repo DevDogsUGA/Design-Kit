@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
+import type { BookAction } from "../../src/review/actions";
+import type { CommentPlace } from "../../src/review/comments";
 import { type RunCommand, runCommand } from "../../src/core/transaction";
 import { type FileChange, hashSource } from "../../src/review/approval-file";
 import * as appFunctions from "../../src/review/approvals";
@@ -26,7 +28,6 @@ import {
 } from "../../src/review/book";
 import type {
   ApprovalFile,
-  ReviewAction,
   ReviewState,
   VariationKey,
 } from "../../src/review/contract";
@@ -172,15 +173,12 @@ function open(appFiles: AppFiles | undefined = files): ReviewBook {
 }
 async function ask(
   book: ReviewBook,
-  action: Asked<ReviewAction>,
+  action: Asked<BookAction>,
   actor: Actor = reviewer,
 ) {
-  return book.act(
-    withSeen<ReviewAction>(action, await book.readState()),
-    actor,
-  );
+  return book.act(withSeen<BookAction>(action, await book.readState()), actor);
 }
-async function act(book: ReviewBook, action: Asked<ReviewAction>) {
+async function act(book: ReviewBook, action: Asked<BookAction>) {
   const result = await ask(book, action);
   if (!result.ok) throw new Error(result.error);
   return result;
@@ -513,7 +511,7 @@ describe("two studios of one app", () => {
     });
     expect(during.problems).toEqual([]);
     expect(textsOf(during, "button")).toEqual([]);
-    const refused: Asked<ReviewAction>[] = [
+    const refused: Asked<BookAction>[] = [
       {
         type: "mark-variations",
         item: "button",
@@ -690,7 +688,7 @@ describe("an answer about something that changed since then", () => {
     const before = savedText();
     write("src/ui/button.tsx", "22");
     approve = () => Promise.reject(new Error("It must not run."));
-    const late: ReviewAction[] = [
+    const late: BookAction[] = [
       {
         type: "mark-variations",
         item: "button",
@@ -836,7 +834,7 @@ describe("approve", () => {
     expect(state.items.card?.missing.map(({ text }) => text)).toContain(
       "Approve 2 more variations.",
     );
-    const refused: Asked<ReviewAction>[] = [
+    const refused: Asked<BookAction>[] = [
       { type: "approve", item: "card" },
       { type: "withdraw", item: "button" },
       { type: "report-checks", item: "card", results: [] },
@@ -1583,6 +1581,53 @@ describe("an agent", () => {
       }),
     ),
   );
+  it("sees a comment once it is sent, and its answers at once", async () => {
+    const book = open();
+    const button: CommentPlace = {
+      ...{ view: "library", item: "button", story: "default" },
+      ...{ design: null, device: "phone", theme: "light", props: {} },
+    };
+    const before = await book.readState(agent);
+    await act(book, {
+      ...{ type: "add-comment", item: "button", place: button },
+      ...{ element: null, text: "Too small.", severity: "blocking" },
+    });
+    const { state: reviewed } = await act(book, {
+      ...{ type: "add-comment", item: "button", place: button },
+      ...{ element: null, text: "A later idea.", severity: "suggestion" },
+    });
+    expect(reviewed.items.button?.status).toBe("feedback");
+    // No status and no sentence says that there is something to send.
+    expect(await book.readState(agent)).toEqual({
+      ...before,
+      revision: reviewed.revision,
+    });
+    const [comment] = reviewed.comments;
+    if (!comment) throw new Error("There is no comment.");
+    const { id, version } = comment;
+    const { state: sent } = await act(book, {
+      type: "send-feedback",
+      comments: [{ comment: id, version }],
+      changes: [],
+    });
+    const seen = await book.readState(agent);
+    expect(seen.comments).toEqual(sent.comments.slice(0, 1));
+    expect(seen.items.button?.status).toBe("feedback");
+    await act(book, { type: "reply", comment: id, text: "On a phone." });
+    const { state } = await book.act(
+      { type: "address-comment", comment: id, text: "Larger." },
+      agent,
+    );
+    expect(state.comments).toMatchObject([
+      { replies: [{ text: "On a phone." }], addressed: { by: "Codex" } },
+    ]);
+    const refused = await book.act(
+      { type: "resolve-comment", comment: id, version, isResolved: true },
+      agent,
+    );
+    expect(refused).toMatchObject({ ok: false });
+    expect(refused.state.comments).toHaveLength(1);
+  });
   it("sees a change once it is sent, and says when it is built", async () => {
     const book = open();
     await act(book, {
@@ -1622,7 +1667,7 @@ describe("an agent", () => {
       { type: "report-checks", item: "button", results: [] },
       { type: "confirm-change", decision: "shape", isDone: true },
       { type: "decide", decision: "shape", choice: null },
-    ] satisfies Asked<ReviewAction>[])
+    ] satisfies Asked<BookAction>[])
       expect(await ask(book, action, agent), action.type).toMatchObject({
         ok: false,
         error: expect.stringContaining("Only the reviewer"),
