@@ -149,6 +149,7 @@ const load = () => import("../lib/lazy");`,
     );
     expect((await read(card)).card).toEqual({
       files: [
+        "package.json",
         "src/lib/a.ts",
         "src/lib/b.ts",
         "src/lib/date.ts",
@@ -214,6 +215,104 @@ const load = () => import("../lib/lazy");`,
     expect(
       (await read(component("card", 'import "./card.css";'))).card!.files,
     ).toEqual(["src/ui/base.css", "src/ui/card.css", "src/ui/card.tsx"]);
+  });
+
+  describe("with an import through the app's package.json", () => {
+    const setMap = (imports: object, more: object = {}) =>
+      write("package.json", JSON.stringify({ ...more, imports }));
+    const files = async (one: ReviewItem) =>
+      (await reader.read([one]))[one.id]!.files;
+
+    it("prefers it to an alias with the same name", async () => {
+      setMap({ "#tone": "./src/live.js" });
+      write(
+        "tsconfig.json",
+        '{ "compilerOptions": { "paths": { "#*": ["./src/*.d.ts"] } } }',
+      );
+      write("src/live.js", "export const tone = 1;\n");
+      write("src/tone.d.ts", "export const tone: number;\n");
+      write("src/size.d.ts", "export const size: number;\n");
+      const card = component("card", 'import { tone } from "#tone";');
+      const found = Object.keys(await files(card));
+      expect(found).toContain("src/live.js");
+      expect(found).not.toContain("src/tone.d.ts");
+      // The alias still counts for what package.json does not have.
+      const tabs = component("tabs", 'import type { size } from "#size";');
+      expect(Object.keys(await files(tabs))).toContain("src/size.d.ts");
+    });
+
+    it("gives what a style sheet imports, and no element of the page", async () => {
+      setMap({ "#sheet": "./src/styles/pal.css", "#photo": "./src/a.png" });
+      write("src/styles/pal.css", ".demo { color: red; }\n");
+      write("src/a.png", "image");
+      write(
+        "src/main.css",
+        '@import "#sheet";\n.a { fill: url(#gradient); background: url("#photo"); }\n',
+      );
+      const found = await files(component("card", 'import "../main.css";'));
+      expect(Object.keys(found)).toEqual([
+        "package.json",
+        "src/a.png",
+        "src/main.css",
+        "src/styles/pal.css",
+        "src/ui/card.stories.tsx",
+        "src/ui/card.tsx",
+      ]);
+    });
+
+    it("notices when two targets change places, and no other edit", async () => {
+      write("src/red.ts", "export const color = 'red';\n");
+      write("src/blue.ts", "export const color = 'blue';\n");
+      const card = component(
+        "card",
+        'import { color as text } from "#text";\nimport { color as fill } from "#fill";',
+      );
+      const map = { "#text": "./src/red.ts", "#fill": "./src/blue.ts" };
+      setMap(map);
+      const before = await files(card);
+      setMap({ "#new": "./src/new.ts", ...map }, { version: "2.0.0" });
+      expect(await files(card)).toEqual(before);
+      setMap({ "#text": "./src/blue.ts", "#fill": "./src/red.ts" });
+      const after = await files(card);
+      expect(after).not.toEqual(before);
+      expect({ ...after, "package.json": "" }).toEqual({
+        ...before,
+        "package.json": "",
+      });
+    });
+
+    it("keeps its hash when a promotion moves the file and the import", async () => {
+      const draft = `${DEFAULT_PATHS.draft}/card.tsx`;
+      setMap({
+        "#drafts/*": `./${DEFAULT_PATHS.draft}/*.tsx`,
+        "#ui/*": "./src/ui/*.tsx",
+      });
+      write(draft, "export const Card = 1;\n");
+      const usePage = (path: string) =>
+        component("page", `import { Card } from "${path}";`, "src/routes");
+      const before = await files(usePage("#drafts/card"));
+      renameSync(join(dir, draft), join(dir, "src/card.tsx"));
+      mkdirSync(join(dir, "src/ui"), { recursive: true });
+      renameSync(join(dir, "src/card.tsx"), join(dir, "src/ui/card.tsx"));
+      const after = await files(usePage("#ui/card"));
+      expect(before["package.json"]).toMatch(/^[0-9a-f]{64}$/);
+      expect(after["package.json"]).toBe(before["package.json"]);
+    });
+
+    it("covers every byte when the item imports package.json too", async () => {
+      const map = { "#text": "./src/red.ts" };
+      write("src/red.ts", "export const color = 'red';\n");
+      const card = component(
+        "card",
+        'import "#text";\nimport { version } from "../../package.json";',
+      );
+      setMap(map, { version: "1.0.0" });
+      const before = await files(card);
+      setMap(map, { version: "2.0.0" });
+      expect((await files(card))["package.json"]).not.toBe(
+        before["package.json"],
+      );
+    });
   });
 
   it("takes the first target of an alias that has a file", async () => {
@@ -585,6 +684,7 @@ describe("a package of the same repository", () => {
     );
     expect((await read(card)).card!.files).toEqual([
       "../packages/sdk/dist/palette.css",
+      "../packages/sdk/package.json",
       "../packages/sdk/src/index.ts",
       "../packages/sdk/src/logo.tsx",
       "src/ui/card.tsx",
@@ -664,7 +764,11 @@ describe("a package of the same repository", () => {
     const useTone = (target: string) => {
       const file = join(parent, "packages/sdk/package.json");
       const manifest: object = JSON.parse(readFileSync(file, "utf8"));
-      const imports = { "#tone": target, "#dist/*": "./dist/*.js" };
+      const imports = {
+        "#tone": target,
+        "#dist/*": "./dist/*.js",
+        "#tones": "tones",
+      };
       write(
         "../packages/sdk/package.json",
         JSON.stringify({ ...manifest, imports }),
@@ -708,6 +812,25 @@ describe("a package of the same repository", () => {
       );
     });
 
+    it("follows it to another entry, and from there to another package", async () => {
+      useTone("#dist/tone");
+      write(TONE, "export const tone = 1;\n");
+      expect((await read(card())).card!.files).toContain(TONE);
+      write("../packages/tones/package.json", '{ "name": "@acme/tones" }');
+      write("../packages/tones/index.js", "export const tone = 1;\n");
+      mkdirSync(join(parent, "packages/sdk/node_modules"));
+      symlinkSync(
+        join(parent, "packages/tones"),
+        join(parent, "packages/sdk/node_modules/tones"),
+      );
+      useTone("#tones");
+      expect((await read(card())).card!.files).toContain(
+        "../packages/tones/index.js",
+      );
+      useTone("#tone");
+      expect((await read(card())).card!.files).not.toContain(TONE);
+    });
+
     it("finds a file behind a star", async () => {
       useTone("./dist/tone.js");
       write(TONE, "");
@@ -717,6 +840,28 @@ describe("a package of the same repository", () => {
         "../packages/sdk/dist/size.js",
       );
     });
+  });
+
+  it("notices when two exports change places", async () => {
+    write("../packages/sdk/src/red.ts", "export const color = 'red';\n");
+    write("../packages/sdk/src/blue.ts", "export const color = 'blue';\n");
+    const card = component(
+      "card",
+      'import { color as text } from "@acme/sdk/text";\nimport { color as fill } from "@acme/sdk/fill";',
+    );
+    const filesWith = async (text: string, fill: string) => {
+      const exports = { "./text": text, "./fill": fill };
+      write(
+        "../packages/sdk/package.json",
+        JSON.stringify({ name: "@acme/sdk", exports }),
+      );
+      return (await reader.read([card])).card!.files;
+    };
+    const before = await filesWith("./src/red.ts", "./src/blue.ts");
+    expect(await filesWith("./src/blue.ts", "./src/red.ts")).not.toEqual(
+      before,
+    );
+    expect(await filesWith("./src/red.ts", "./src/blue.ts")).toEqual(before);
   });
 
   it("gives theme files that follow the rules of the theme", async () => {

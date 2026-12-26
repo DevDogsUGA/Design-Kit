@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createServer, defaultClientConditions } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createPackageScanner } from "../../src/review/package-names";
 import { createPackageFinder } from "../../src/review/packages";
@@ -223,6 +224,164 @@ describe("the package finder", () => {
     expect(
       createPackageFinder().packageOf(join(root, "packages/sdk/dist/a.js")),
     ).toEqual({ name: "@acme/sdk", folder: join(root, "packages/sdk") });
+  });
+});
+
+/** The value of `imports` or `exports`, what the code imports, and the file. */
+type MapCase = [name: string, map: object, path: string, file: string];
+
+describe("a map in package.json leads to the file that Vite loads", () => {
+  const FILES = ["a", "b", "dist/a", "dist/lib/a", "src/a", "dist/$&", "up/a"];
+  /** Asks Vite with the conditions that Storybook sets, and then the finder. */
+  async function compare(
+    [, map, path, file]: MapCase,
+    kind: "imports" | "exports",
+    isStyle: boolean,
+  ) {
+    const extension = isStyle ? ".css" : ".js";
+    const manifest = JSON.stringify({ name: "x", [kind]: map });
+    write("node_modules/x/package.json", manifest);
+    for (const name of FILES) write(`node_modules/x/${name}${extension}`);
+    const from =
+      kind === "imports"
+        ? join(root, "node_modules/x/index.js")
+        : join(app, "a.js");
+    const vite = await createServer({
+      root: app,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      optimizeDeps: { noDiscovery: true },
+      resolve: {
+        conditions: [
+          "storybook",
+          "stories",
+          "test",
+          ...defaultClientConditions,
+        ],
+      },
+    });
+    try {
+      const { client } = vite.environments;
+      // As Vite does for `@import`.
+      const resolveStyle = vite.config.createResolver({
+        extensions: [".css"],
+        mainFields: ["style"],
+        conditions: ["style", "development|production"],
+        tryIndex: false,
+        preferRelative: true,
+      });
+      const loaded = isStyle
+        ? await resolveStyle(path, from)
+        : (await client.pluginContainer.resolveId(path, from))?.id;
+      const wanted = join(root, "node_modules/x", file);
+      expect(loaded).toBe(wanted);
+      const finder = createPackageFinder();
+      if (kind === "exports")
+        expect(finder.find(path, from, isStyle)?.target).toBe(wanted);
+      else {
+        const found = finder.findImport(path, from, isStyle);
+        expect(found && join(dirname(found.from), found.target)).toBe(wanted);
+      }
+    } finally {
+      await vite.close();
+    }
+  }
+
+  it.each<MapCase>([
+    [
+      "stories",
+      { "#p": { stories: "./a.js", default: "./b.js" } },
+      "#p",
+      "a.js",
+    ],
+    ["test", { "#p": { test: "./a.js", default: "./b.js" } }, "#p", "a.js"],
+    [
+      "the longest pattern",
+      { "#lib/*": "./b.js", "#*.m.js": "./dist/*.js" },
+      "#lib/a.m.js",
+      "dist/lib/a.js",
+    ],
+    [
+      "a pattern with a longer end",
+      { "#lib/*": "./dist/*", "#lib/*.js": "./src/*.js" },
+      "#lib/a.js",
+      "src/a.js",
+    ],
+    [
+      "no empty match",
+      { "#palette*": "./b.js", "#pal*": "./a.js" },
+      "#palette",
+      "a.js",
+    ],
+    ["a dollar sign", { "#*": "./dist/*.js" }, "#$&", "dist/$&.js"],
+    [
+      "a blocked condition in a list",
+      { "#p": [{ browser: null, default: "./b.js" }, "./a.js"] },
+      "#p",
+      "a.js",
+    ],
+    ["a second entry", { "#p": "#q", "#q": "./a.js" }, "#p", "a.js"],
+    [
+      "the pattern for a second entry",
+      { "#p": "#lib/a.m.js", "#*.m.js": "./b.js", "#lib/*": "./a.js" },
+      "#p",
+      "a.js",
+    ],
+  ])("for an import with %s", async (...entry) => {
+    await compare(entry, "imports", false);
+  });
+
+  it.each<MapCase>([
+    ["stories", { ".": { stories: "./a.js", default: "./b.js" } }, "x", "a.js"],
+    [
+      "a pattern with a longer end",
+      { "./lib/*": "./dist/*", "./lib/*.js": "./src/*.js" },
+      "x/lib/a.js",
+      "src/a.js",
+    ],
+    [
+      "the longest start",
+      { "./*.m.js": "./b.js", "./lib/*": "./a.js" },
+      "x/lib/a.m.js",
+      "a.js",
+    ],
+    ["an empty match", { "./lib*": "./a.js" }, "x/lib", "a.js"],
+    [
+      "a blocked condition",
+      { ".": { browser: null, default: "./a.js" } },
+      "x",
+      "a.js",
+    ],
+  ])("for an export with %s", async (...entry) => {
+    await compare(entry, "exports", false);
+  });
+
+  it.each<MapCase>([
+    [
+      "browser, stories and style",
+      {
+        "#p": { browser: "./b.css", stories: "./b.css", style: "./a.css" },
+      },
+      "#p",
+      "a.css",
+    ],
+    ["a second entry", { "#p": "#q", "#q": "./a.css" }, "#p", "a.css"],
+  ])("for a style sheet with %s", async (...entry) => {
+    await compare(entry, "imports", true);
+  });
+
+  it("and ends at a loop, as in Vite", () => {
+    const imports = { "#p": "#q", "#q": "#p", "#self": "#self" };
+    write("node_modules/x/package.json", JSON.stringify({ imports }));
+    write("node_modules/x/index.js");
+    const from = join(root, "node_modules/x/index.js");
+    const finder = createPackageFinder();
+    for (const path of ["#p", "#self"]) {
+      const target = finder.findImport(path, from, false)?.target;
+      expect(target).toMatch(/^#/);
+      expect(finder.find(target ?? "", from, false)).toBeNull();
+    }
   });
 });
 

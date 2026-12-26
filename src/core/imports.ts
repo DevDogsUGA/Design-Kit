@@ -29,8 +29,9 @@ export function fileSpecifiers(
   return [...content.matchAll(CSS_PATH)].flatMap((match) => {
     const [, before = "", quote = "", quoted, plain] = match;
     const text = quoted ?? plain ?? "";
-    // An address, an element of the page, or a data URL is no file.
-    if (/^(#|\/\/|[a-z][a-z\d+.-]*:)/i.test(text)) return [];
+    // An address or a data URL is no file. `#x` can be an element of the page,
+    // or an import through package.json.
+    if (/^(\/\/|[a-z][a-z\d+.-]*:)/i.test(text)) return [];
     const start = match.index + before.length + quote.length;
     const end = start + text.length;
     return before.startsWith("@source")
