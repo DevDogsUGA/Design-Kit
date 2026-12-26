@@ -134,6 +134,18 @@ export async function runApproval(
     onStep: (step: string) => void;
     /** The items after the move, from Storybook's new index. */
     listItems: () => Promise<ReviewItem[]>;
+    /** Every item, because who owns a file depends on all of them. */
+    items?: readonly ReviewItem[];
+    /**
+     * What the reviewer looked at: `ApprovalFile.files` of the item, and
+     * `hashSource` of its story file. The approval stops when a file differs.
+     */
+    reviewed?: { files: Record<string, string>; story: string };
+    /**
+     * Runs after the checks and before anything is final. A sentence for the
+     * reviewer stops the approval.
+     */
+    confirm?: () => Promise<string | null>;
   },
   deps: ApprovalDeps = {},
 ): Promise<ApprovalOutcome> {
