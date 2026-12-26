@@ -1,10 +1,17 @@
-import { ExternalLink, RotateCcw, Shapes, X } from "lucide-react";
+import { ChevronRight, ExternalLink, RotateCcw, Shapes } from "lucide-react";
 import type { MouseEvent } from "react";
+import { ITEM_STATUSES, type ItemReview, type ReviewState } from "../contract";
 import type { ReviewItem, ReviewStory } from "../items";
 import { listFields, type PropField, type PropValue } from "../props";
 import type { Prepared } from "./app";
+import { ApprovalNote } from "./approve";
+import { Checks, CheckSummary } from "./checks";
+import type { CheckRun, Reports } from "./check-run";
+import { useStudio } from "./context";
 import { type Loaded, useProps } from "./data";
-import { Icon, Section } from "./ui";
+import { DecisionSummary } from "./decisions";
+import { Hierarchy } from "./hierarchy";
+import { Section, StudioLink } from "./ui";
 
 type Args = Record<string, PropValue>;
 
@@ -15,85 +22,156 @@ const STATUS_NAMES = {
 } as const;
 
 export function Details({
-  storybook,
   item,
+  stories,
   selected,
   story,
   prepared,
   args,
+  checks,
+  reports,
   onStory,
   onArgs,
-  onClose,
 }: {
-  storybook: string;
   item: ReviewItem;
+  /** The stories of the designs on screen. */
+  stories: readonly ReviewStory[];
   /** Slugs of the stories on screen. */
   selected: readonly string[];
   /** The story whose props the fields edit. */
   story: ReviewStory;
   prepared: Prepared | undefined;
   args: Args;
+  checks: CheckRun;
+  reports: Reports;
   onStory: (slug: string, event: MouseEvent) => void;
   onArgs: (args: Args) => void;
-  onClose?: () => void;
 }) {
-  const docgen = useProps(item.kind === "component" ? item.id : null);
+  const { project, state } = useStudio();
+  // A design of the item is another component of the app's Storybook.
+  const component = story.id.slice(0, story.id.lastIndexOf("--"));
+  const docgen = useProps(item.kind === "component" ? component : null);
+  const review = state?.items[item.id];
   const page = item.kind === "docs" ? "docs" : "story";
   return (
-    <aside className="details" aria-label="Details">
-      {onClose && (
-        <div className="panelTitle row">
-          <b>Details</b>
-          <Icon icon={X} title="Close details" onClick={onClose} />
-        </div>
-      )}
-      <div className="scroll">
-        <section className="about">
-          {item.status && <strong>{STATUS_NAMES[item.status]}</strong>}
-          <code>{item.file}</code>
-          <a
-            href={`${storybook}/?path=/${page}/${story.id}`}
-            target="_blank"
-            rel="noreferrer"
+    <div className="scroll">
+      <section className="about">
+        {item.status && <strong>{STATUS_NAMES[item.status]}</strong>}
+        <code>{item.file}</code>
+        <a
+          href={`${project.storybook}/?path=/${page}/${story.id}`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Open in Storybook
+          <ExternalLink />
+        </a>
+        {review && <ReviewStatus item={item} review={review} />}
+      </section>
+      {item.kind === "component" && (
+        <>
+          <Section
+            id="details.stories"
+            title="Stories"
+            meta={<small>{stories.length}</small>}
           >
-            Open in Storybook
-            <ExternalLink />
-          </a>
-        </section>
-        {item.kind === "component" && (
-          <>
-            <Section
-              id="details.stories"
-              title="Stories"
-              meta={<small>{item.stories.length}</small>}
-            >
-              <ul className="storyList">
-                {item.stories.map(({ slug, name }) => (
-                  <li key={slug}>
-                    <button
-                      type="button"
-                      aria-pressed={selected.includes(slug)}
-                      onClick={(event) => onStory(slug, event)}
-                    >
-                      <Shapes />
-                      <span>{name}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </Section>
-            <Props
-              key={story.id}
-              story={story}
-              docgen={docgen}
-              prepared={prepared}
-              args={args}
-              onArgs={onArgs}
-            />
-          </>
-        )}
-      </div>
-    </aside>
+            <ul className="storyList">
+              {stories.map(({ slug, name }) => (
+                <li key={slug}>
+                  <button
+                    type="button"
+                    aria-pressed={selected.includes(slug)}
+                    onClick={(event) => onStory(slug, event)}
+                  >
+                    <Shapes />
+                    <span>{name}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </Section>
+          <Props
+            key={story.id}
+            story={story}
+            docgen={docgen}
+            prepared={prepared}
+            args={args}
+            onArgs={onArgs}
+          />
+        </>
+      )}
+      {state && review && (
+        <ReviewDetails {...{ item, state, review, checks, reports }} />
+      )}
+    </div>
+  );
+}
+
+function ReviewStatus({
+  item,
+  review,
+}: {
+  item: ReviewItem;
+  review: ItemReview;
+}) {
+  const { links } = useStudio();
+  const isApproved = review.status === "approved";
+  return (
+    <div className="itemStatus">
+      {isApproved && review.approval ? (
+        <ApprovalNote approval={review.approval} />
+      ) : (
+        <strong>{ITEM_STATUSES[review.status]}</strong>
+      )}
+      <StudioLink
+        className={isApproved ? "button" : "button primary"}
+        href={links.review(item)}
+      >
+        Open review
+        <ChevronRight />
+      </StudioLink>
+    </div>
+  );
+}
+
+/** What the review knows about the item. The Review changes it. */
+function ReviewDetails({
+  item,
+  state,
+  review,
+  checks,
+  reports,
+}: {
+  item: ReviewItem;
+  state: ReviewState;
+  review: ItemReview;
+  checks: CheckRun;
+  reports: Reports;
+}) {
+  return (
+    <>
+      {review.decisions.length > 0 && (
+        <Section id="details.design" title="Design">
+          <DecisionSummary item={item} state={state} />
+        </Section>
+      )}
+      <Section id="details.hierarchy" title="Hierarchy">
+        <Hierarchy key={item.id} area="library" item={item} state={state} />
+      </Section>
+      {review.variations.length > 0 && (
+        <Section
+          id="details.checks"
+          title="Checks"
+          meta={
+            <small>
+              <CheckSummary variations={review.variations} />
+            </small>
+          }
+        >
+          <Checks {...{ item, review, checks, reports }} />
+        </Section>
+      )}
+    </>
   );
 }
 

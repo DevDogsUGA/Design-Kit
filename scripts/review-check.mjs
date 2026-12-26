@@ -164,6 +164,18 @@ try {
     if (message.type() === "error" && message.location().url.startsWith(origin))
       errors.push(message.text());
   });
+  // The studio also polls the review. A server without one answers 404, and the
+  // Library then works without statuses.
+  await context.route(`${origin}/api/review*`, async (route) => {
+    const response = await route.fetch();
+    if (response.status() !== 404) return route.fulfill({ response });
+    return route.fulfill({
+      json: {
+        ...{ revision: 1, reviewer: null, approving: null, items: {} },
+        ...{ designs: [], decisions: [], changes: [], problems: [] },
+      },
+    });
+  });
   const shot = (name) =>
     shots && page.screenshot({ path: join(shots, `${name}.png`) });
   const path = () => page.evaluate(() => location.pathname + location.search);

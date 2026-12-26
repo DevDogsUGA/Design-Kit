@@ -1,33 +1,57 @@
 import { Search, X } from "lucide-react";
 import { useState } from "react";
+import type { Area } from "../address";
+import { ITEM_STATUSES } from "../contract";
 import { ITEM_GROUPS, type ReviewItem } from "../items";
+import { useStudio } from "./context";
+import { Mark, StatusBar } from "./marks";
+import { emphasisOf, type ListSection, reviewSections } from "./status";
 import { cls, Icon, Section, StudioLink } from "./ui";
 
+/** The item list. The Library groups by folder, and the Review by status. */
 export function Library({
-  items,
+  area,
   current,
-  hrefOf,
   onClose,
 }: {
-  items: readonly ReviewItem[];
+  area: Area;
   current: ReviewItem | null;
-  hrefOf: (item: ReviewItem) => string;
   /** Set when the list covers the workspace in a narrow window. */
   onClose?: () => void;
 }) {
+  const { project, state } = useStudio();
+  const { items } = project;
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLowerCase();
-  const groups = ITEM_GROUPS.map((name) => ({
-    name,
-    found: items.filter(
-      (item) => item.group === name && item.name.toLowerCase().includes(wanted),
-    ),
-  })).filter(({ found }) => found.length > 0);
+  const title = area === "library" ? "Library" : "Review";
+  const all: ListSection[] =
+    area === "library"
+      ? ITEM_GROUPS.map((name) => ({
+          title: name,
+          items: items.filter(({ group }) => group === name),
+        }))
+      : state
+        ? reviewSections(items, state)
+        : [];
+  const sections = all
+    .map((section) => ({
+      ...section,
+      items: section.items.filter(({ name }) =>
+        name.toLowerCase().includes(wanted),
+      ),
+    }))
+    .filter((section) => section.items.length > 0);
+  function emptyText() {
+    if (area === "review" && !state) return "Loading the review.";
+    if (items.length === 0) return "Storybook has no stories yet.";
+    if (all.length === 0) return "Every item is approved.";
+    return "No matching items.";
+  }
   return (
     <aside className="library" aria-label="Items">
       {onClose && (
         <div className="panelTitle row">
-          <b>Library</b>
+          <b>{title}</b>
           <Icon icon={X} title="Close item list" onClick={onClose} />
         </div>
       )}
@@ -41,36 +65,54 @@ export function Library({
           onChange={(event) => setQuery(event.target.value)}
         />
       </label>
-      <nav className="scroll" aria-label="Library">
-        {groups.map(({ name, found }) => (
+      <nav className="scroll" aria-label={title}>
+        {sections.map((section) => (
           <Section
-            key={name}
-            id={`list.${name}`}
-            title={name}
-            meta={<small>{found.length}</small>}
+            key={section.title}
+            id={`list.${section.title}`}
+            title={section.title}
+            meta={<small>{section.items.length}</small>}
             // A search shows its results in closed sections too.
             forced={wanted !== ""}
           >
-            {found.map((item) => (
-              <StudioLink
+            {section.items.map((item) => (
+              <Node
                 key={item.id}
-                className={cls("node", item.id === current?.id && "here")}
-                href={hrefOf(item)}
-                aria-current={item.id === current?.id ? "page" : undefined}
-              >
-                {item.name}
-              </StudioLink>
+                item={item}
+                area={area}
+                isCurrent={item.id === current?.id}
+              />
             ))}
           </Section>
         ))}
-        {groups.length === 0 && (
-          <p>
-            {items.length === 0
-              ? "Storybook has no stories yet."
-              : "No matching items."}
-          </p>
-        )}
+        {sections.length === 0 && <p>{emptyText()}</p>}
       </nav>
+      {area === "library" && state && <StatusBar items={items} state={state} />}
     </aside>
+  );
+}
+
+function Node({
+  item,
+  area,
+  isCurrent,
+}: {
+  item: ReviewItem;
+  area: Area;
+  isCurrent: boolean;
+}) {
+  const { state, links } = useStudio();
+  const status = state?.items[item.id]?.status;
+  return (
+    <StudioLink
+      className={cls("node", status && emphasisOf(status), isCurrent && "here")}
+      href={links[area](item)}
+      title={status && `${item.name} · ${ITEM_STATUSES[status]}`}
+      aria-current={isCurrent ? "page" : undefined}
+    >
+      <span>{item.name}</span>
+      {/* An approved item needs nothing, so it has no icon. */}
+      {status && status !== "approved" && <Mark status={status} />}
+    </StudioLink>
   );
 }

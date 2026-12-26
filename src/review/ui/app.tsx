@@ -1,19 +1,56 @@
-import { type MouseEvent, useEffect, useMemo, useState } from "react";
-import { choose, formatAddress, readAddress, type View } from "../address";
-import { arrange, type Frame } from "../arrange";
+import { X } from "lucide-react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  choose,
+  formatAddress,
+  readAddress,
+  REVIEW_PATH,
+  storiesOf,
+  type Target,
+  versionsOf,
+  type View,
+} from "../address";
+import type { Frame } from "../arrange";
+import type { ReviewState } from "../contract";
 import type { ReviewItem } from "../items";
 import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
-import { Header, ViewBar } from "./bars";
-import { useProject } from "./data";
+import type { Approval } from "./approve";
+import { ViewBar } from "./bars";
+import { useCheckRun, useReports } from "./check-run";
+import { listCommands } from "./commands";
+import {
+  type Studio,
+  StudioContext,
+  type StudioLinks,
+  useDesigns,
+  useStudio,
+} from "./context";
+import { type Act, useProject, useReview } from "./data";
 import { Details } from "./details";
+import { Header } from "./header";
 import { Library } from "./library";
+import { Palette } from "./palette";
+import type { PickEvent } from "./palette-search";
 import { Resizer, usePanels } from "./panels";
+import { ReviewPanel } from "./review-panel";
 import { readSaved, save } from "./saved";
 import { Stage } from "./stage";
+import { firstOpenStep, firstToReview } from "./status";
 import { Tooltips } from "./tooltips";
-import { cls, StudioLink, useSize } from "./ui";
-import { navigate, useAddress } from "./use-address";
+import { cls, Icon, StudioLink, useSize } from "./ui";
+import { currentAddress, navigate, useAddress } from "./use-address";
+import { useVariationReview } from "./variation-review";
+import { ReviewStrip } from "./variations";
 
 /** Changed props by Storybook id. They last until a reload. */
 export type Edits = Readonly<Record<string, Record<string, PropValue>>>;
@@ -24,39 +61,160 @@ export interface Prepared {
 }
 
 const COMPACT_WIDTH = 900;
+const TOAST_MS = 6000;
 
 export function App() {
-  const { project, error } = useProject();
-  if (project) return <Studio project={project} error={error} />;
-  return (
-    <main className="message">
-      {error ? <p role="alert">{error}</p> : <p>Loading the stories.</p>}
-    </main>
-  );
-}
-
-function Studio({
-  project,
-  error,
-}: {
-  project: ReviewProject;
-  error: string | null;
-}) {
+  const { project, error, refresh } = useProject();
+  const review = useReview();
   const address = useAddress();
   const view = useMemo(() => {
     const { pathname, search } = new URL(address, location.origin);
-    return readAddress({ pathname, search }, project);
+    return project && readAddress({ pathname, search }, project);
   }, [address, project]);
-  const { item } = view;
+  const { state, act } = review;
+  const studio = useMemo<Studio | null>(
+    () =>
+      project &&
+      view && { project, state, act, links: linksFrom(view, project, state) },
+    [project, view, state, act],
+  );
+  if (!studio || !view)
+    return (
+      <main className="message">
+        {error ? <p role="alert">{error}</p> : <p>Loading the stories.</p>}
+      </main>
+    );
+  return (
+    <StudioContext value={studio}>
+      <Workspace
+        view={view}
+        // A stopped server gives both the same error.
+        error={error ?? review.error}
+        refreshProject={refresh}
+      />
+    </StudioContext>
+  );
+}
 
+/** Where the lists, the header and the steps lead from this view. */
+function linksFrom(
+  view: View,
+  project: ReviewProject,
+  state: ReviewState | null,
+): StudioLinks {
+  function link(
+    target: Pick<Target, "area" | "step"> & { item: ReviewItem },
+  ): string {
+    // The variations have their own selection, which no other view wants.
+    const keepsScreens =
+      view.step !== "variations" && target.step !== "variations";
+    const keepsStories =
+      view.namesStory &&
+      target.item.id === view.item?.id &&
+      target.step !== "variations";
+    return formatAddress(
+      {
+        ...target,
+        ...(keepsScreens
+          ? { devices: view.devices, themes: view.themes }
+          : undefined),
+        ...(keepsStories ? { stories: view.stories } : undefined),
+      },
+      project,
+    );
+  }
+  return {
+    library: (item) => link({ area: "library", item }),
+    review(item, step) {
+      const review = state?.items[item.id];
+      const first = step ?? (review ? firstOpenStep(review) : null);
+      return link({ area: "review", item, step: first });
+    },
+  };
+}
+
+function useDark(): [isDark: boolean, setDark: (isDark: boolean) => void] {
   const [isDark, setDark] = useState(() => {
     const saved = readSaved("dark");
     return typeof saved === "boolean"
       ? saved
       : matchMedia("(prefers-color-scheme: dark)").matches;
   });
+  return [
+    isDark,
+    (dark) => {
+      save("dark", dark);
+      setDark(dark);
+    },
+  ];
+}
+
+/** Completes an address that does not name an item, or a step in Review. */
+function useRedirects(view: View) {
+  const { project, state, links } = useStudio();
+  useLayoutEffect(() => {
+    const { area, step, item, requested } = view;
+    if (item) {
+      if (area === "review" && !step && state?.items[item.id])
+        navigate(links.review(item), "replace");
+      return;
+    }
+    if (requested !== null) return;
+    const first =
+      area === "library"
+        ? project.items[0]
+        : state && firstToReview(project.items, state);
+    // Back must not stop at an address that only leads here.
+    if (first) navigate(links[area](first), "replace");
+  }, [view, project, state, links]);
+}
+
+/** Runs an approval, which can take a minute, whatever the page shows. */
+function useApproval({
+  act,
+  onDone,
+}: {
+  act: Act;
+  onDone: (item: ReviewItem, state: ReviewState, newId: string) => void;
+}): { approval: Approval | null; approve: (item: ReviewItem) => void } {
+  const [approval, setApproval] = useState<Approval | null>(null);
+  const done = useRef(onDone);
+  useLayoutEffect(() => {
+    done.current = onDone;
+  });
+  async function approve(item: ReviewItem) {
+    setApproval({ item: item.id, isRunning: true, failure: null });
+    const outcome = await act({ type: "approve", item: item.id });
+    if (!outcome.ok) {
+      setApproval({ item: item.id, isRunning: false, failure: outcome });
+      return;
+    }
+    setApproval(null);
+    done.current(item, outcome.state, outcome.item ?? item.id);
+  }
+  return { approval, approve: (item) => void approve(item) };
+}
+
+function Workspace({
+  view,
+  error,
+  refreshProject,
+}: {
+  view: View;
+  error: string | null;
+  refreshProject: () => void;
+}) {
+  const studio = useStudio();
+  const { project, state, act, links } = studio;
+  const { area, item, step } = view;
+  const review = item ? state?.items[item.id] : undefined;
+  const { nameOf } = useDesigns();
+
+  const [isDark, setDark] = useDark();
   const [isMulti, setMulti] = useState(false);
   const [isFull, setFull] = useState(false);
+  const [isSearching, setSearching] = useState(false);
+  const [toast, setToast] = useState("");
   const [edits, setEdits] = useState<Edits>({});
   const [prepared, setPrepared] = useState<Readonly<Record<string, Prepared>>>(
     {},
@@ -75,50 +233,146 @@ function Studio({
     else setWide({ ...wide, [side]: !wide[side] });
   };
 
-  const first = project.items[0];
+  useRedirects(view);
+  const current = useVariationReview(view, state);
+  const reports = useReports(act, state);
+  const { frames: checkFrames, ...checks } = useCheckRun(
+    project,
+    reports.report,
+  );
+  const { approval, approve } = useApproval({
+    act,
+    onDone(approved, next, newId) {
+      setToast(`${approved.name} is approved.`);
+      refreshProject();
+      if (view.item?.id !== approved.id) return;
+      if (area === "review" && step === "approve") {
+        const following = firstToReview(project.items, next);
+        const its = following && next.items[following.id];
+        navigate(
+          following && its
+            ? links.review(following, firstOpenStep(its))
+            : REVIEW_PATH,
+          "push",
+        );
+      } else if (newId !== approved.id)
+        navigate(
+          currentAddress().replace(
+            `/${encodeURIComponent(approved.id)}`,
+            `/${encodeURIComponent(newId)}`,
+          ),
+          "replace",
+        );
+    },
+  });
   useEffect(() => {
-    // "/" is not a place of its own, so Back must not stop there.
-    if (view.requested === null && first)
-      navigate(
-        formatAddress({ ...view, item: first, stories: [] }, project),
-        "replace",
-      );
-  }, [view, first, project]);
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(""), TOAST_MS);
+    return () => clearTimeout(timer);
+  }, [toast]);
   useEffect(() => {
     document.title = [item?.name, `${project.name} review`]
       .filter(Boolean)
       .join(" · ");
   }, [item, project.name]);
-  useEffect(() => setDrawer(null), [item?.id]);
-
-  const stories = useMemo(
-    () =>
-      view.stories.flatMap(
-        (slug) => item?.stories.find((story) => story.slug === slug) ?? [],
-      ),
-    [view.stories, item],
-  );
-  const layout = useMemo(
-    () => arrange({ stories, devices: view.devices, themes: view.themes }),
-    [stories, view.devices, view.themes],
-  );
+  useEffect(() => {
+    // In a narrow window, the reviewer needs the panel for every other step.
+    const needsPanel = area === "review" && step && step !== "variations";
+    setDrawer(needsPanel ? "right" : null);
+  }, [item?.id, area, step]);
+  useEffect(() => {
+    function press(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey)
+        return;
+      if (event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      if (!document.querySelector("dialog[open]")) setSearching(true);
+    }
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  }, []);
 
   /** Another way to look at the same item, so it replaces the history entry. */
-  function show(change: Partial<Pick<View, "stories" | "devices" | "themes">>) {
-    if (item)
-      navigate(formatAddress({ ...view, ...change, item }, project), "replace");
+  function show(
+    change: Partial<
+      Record<"stories" | "designs", readonly string[]> &
+        Pick<Target, "devices" | "themes">
+    >,
+  ) {
+    if (!item) return;
+    // A default story belongs to its design, so another design has its own.
+    const stories = view.namesStory || !change.designs ? view.stories : [];
+    navigate(
+      formatAddress({ ...view, stories, ...change, item }, project),
+      "replace",
+    );
   }
-  const adds = (event: MouseEvent) => isMulti || event.ctrlKey || event.metaKey;
-  const pickStory = (slug: string, event: MouseEvent) =>
-    show({ stories: choose(view.stories, slug, adds(event)) });
-  function isolate({ story, device, theme }: Frame) {
-    show({ stories: [story.slug], devices: [device], themes: [theme] });
+  const adds = (event?: PickEvent) =>
+    isMulti || event?.ctrlKey === true || event?.metaKey === true;
+  const picks = {
+    story: (slug: string, event?: PickEvent) =>
+      show({ stories: choose(view.stories, slug, adds(event)) }),
+    design: (id: string, event?: PickEvent) =>
+      show({ designs: choose(view.designs, id, adds(event)) }),
+    device: (id: View["devices"][0], event?: PickEvent) =>
+      show({ devices: choose(view.devices, id, adds(event)) }),
+    theme: (id: View["themes"][0], event?: PickEvent) =>
+      show({ themes: choose(view.themes, id, adds(event)) }),
+  };
+  function isolate({ design, story, device, theme }: Frame) {
+    show({
+      designs: [design],
+      stories: [story.slug],
+      devices: [device],
+      themes: [theme],
+    });
   }
-  const hrefOf = (target: ReviewItem) =>
-    formatAddress({ ...view, item: target, stories: [] }, project);
 
-  const story = stories.at(-1);
+  const versions = item
+    ? versionsOf(item).filter(({ design }) => view.designs.includes(design))
+    : [];
+  const stories = storiesOf(versions);
+  // With no such story in the design on screen, its first story shows.
+  const story =
+    stories.findLast(({ slug }) => slug === view.stories.at(-1)) ?? stories[0];
   const bars = !isFull;
+  const rightTitle = area === "review" ? "Review panel" : "Details";
+  const closeDrawer = isCompact ? () => setDrawer(null) : undefined;
+
+  function rightPanel(): ReactNode {
+    if (!item || !story) return null;
+    if (area === "library")
+      return (
+        <Details
+          item={item}
+          stories={stories}
+          selected={view.stories}
+          story={story}
+          prepared={prepared[story.id]}
+          args={edits[story.id] ?? {}}
+          checks={checks}
+          reports={reports}
+          onStory={(slug: string, event: MouseEvent) =>
+            picks.story(slug, event)
+          }
+          onArgs={(args) => setEdits({ ...edits, [story.id]: args })}
+        />
+      );
+    if (!state || !review)
+      return (
+        <div className="message">
+          <p>Loading the review.</p>
+        </div>
+      );
+    return (
+      <ReviewPanel
+        {...{ item, step, review, state, checks, reports, approval }}
+        variations={current}
+        onApprove={() => approve(item)}
+      />
+    );
+  }
+
   return (
     <div
       className={cls("studioApp", isCompact && "compact")}
@@ -126,13 +380,11 @@ function Studio({
     >
       {bars && (
         <Header
-          name={project.name}
+          area={area}
           item={item}
           isDark={isDark}
-          setDark={(dark) => {
-            save("dark", dark);
-            setDark(dark);
-          }}
+          setDark={setDark}
+          onSearch={() => setSearching(true)}
           panels={{
             left: { open: open.left, toggle: toggle("left") },
             right: { open: open.right, toggle: toggle("right") },
@@ -140,10 +392,11 @@ function Studio({
         />
       )}
       {error && (
-        <p className="notice" role="alert">
+        <p className="banner" role="alert">
           {error}
         </p>
       )}
+      <Problems list={state?.problems ?? []} />
       <div
         className="shell"
         ref={shell}
@@ -153,12 +406,7 @@ function Studio({
         }}
       >
         {bars && open.left && (
-          <Library
-            items={project.items}
-            current={item}
-            hrefOf={hrefOf}
-            onClose={isCompact ? () => setDrawer(null) : undefined}
-          />
+          <Library area={area} current={item} onClose={closeDrawer} />
         )}
         {bars && open.left && !isCompact && (
           <Resizer panels={panels} side="left" label="Width of the item list" />
@@ -168,76 +416,129 @@ function Studio({
             <ViewBar
               view={view}
               item={item}
-              colorSchemes={project.colorSchemes}
+              variations={current && (review?.variations ?? null)}
               isMulti={isMulti}
               setMulti={setMulti}
-              onStory={pickStory}
-              onDevice={(id, event) =>
-                show({
-                  devices: atLeastOne(
-                    choose(view.devices, id, adds(event)),
-                    id,
-                  ),
-                })
-              }
-              onTheme={(id, event) =>
-                show({
-                  themes: atLeastOne(choose(view.themes, id, adds(event)), id),
-                })
-              }
+              onDesign={picks.design}
+              onStory={picks.story}
+              onDevice={picks.device}
+              onTheme={picks.theme}
             />
           )}
           {item ? (
             <Stage
-              project={project}
-              item={item}
-              layout={layout}
-              edits={edits}
-              isFull={isFull}
-              setFull={setFull}
+              {...{ view, item, review, current, edits }}
+              report={reports.report}
+              full={{ isOn: isFull, set: setFull }}
               onIsolate={isolate}
               onPrepared={(id, next) =>
                 setPrepared((before) => ({ ...before, [id]: next }))
               }
             />
           ) : (
-            view.requested !== null && (
-              <div className="message">
-                <p>
-                  This project has no item named "{view.requested}". Its story
-                  file may have a new title.
-                </p>
-                {first && (
-                  <StudioLink href={hrefOf(first)}>
-                    Open {first.name}
-                  </StudioLink>
-                )}
-              </div>
-            )
+            <NoItem view={view} />
+          )}
+          {item && review && current && (
+            <ReviewStrip
+              item={item}
+              total={review.variations.length}
+              current={current}
+            />
           )}
         </main>
-        {bars && item && story && open.right && !isCompact && (
-          <Resizer panels={panels} side="right" label="Width of the details" />
-        )}
-        {bars && item && story && open.right && (
-          <Details
-            storybook={project.storybook}
-            item={item}
-            selected={view.stories}
-            story={story}
-            prepared={prepared[story.id]}
-            args={edits[story.id] ?? {}}
-            onStory={pickStory}
-            onArgs={(args) => setEdits({ ...edits, [story.id]: args })}
-            onClose={isCompact ? () => setDrawer(null) : undefined}
+        {bars && item && open.right && !isCompact && (
+          <Resizer
+            panels={panels}
+            side="right"
+            label={`Width of the ${rightTitle.toLowerCase()}`}
           />
         )}
+        {bars && item && open.right && (
+          <aside className="details" aria-label={rightTitle}>
+            {closeDrawer && (
+              <div className="panelTitle row">
+                <b>{rightTitle}</b>
+                <Icon
+                  icon={X}
+                  title={`Close ${rightTitle.toLowerCase()}`}
+                  onClick={closeDrawer}
+                />
+              </div>
+            )}
+            {rightPanel()}
+          </aside>
+        )}
       </div>
+      <div role="status" className={cls("toast", !toast && "empty")}>
+        {toast}
+      </div>
+      {checkFrames}
+      {isSearching && (
+        <Palette
+          commands={listCommands({
+            studio,
+            view,
+            picks,
+            nameOf,
+            toggles: {
+              multi: { name: "Multi-select", isOn: isMulti, set: setMulti },
+              full: { name: "Full screen", isOn: isFull, set: setFull },
+              left: {
+                name: "Item list",
+                isOn: bars && open.left,
+                set: () => (isFull ? setFull(false) : toggle("left")()),
+              },
+              right: {
+                name: rightTitle,
+                isOn: bars && open.right,
+                set: () => (isFull ? setFull(false) : toggle("right")()),
+              },
+              dark: { name: "Dark studio", isOn: isDark, set: setDark },
+            },
+          })}
+          onClose={() => setSearching(false)}
+        />
+      )}
       <Tooltips />
     </div>
   );
 }
 
-function atLeastOne<T>([first, ...rest]: T[], fallback: T): [T, ...T[]] {
-  return [first ?? fallback, ...rest];
+function NoItem({ view: { area, requested } }: { view: View }) {
+  const { project, state, links } = useStudio();
+  const [first] = project.items;
+  function text() {
+    if (requested !== null)
+      return `This project has no item named "${requested}". Its story file may have a new title.`;
+    if (!first) return "Storybook has no stories yet.";
+    if (area === "review")
+      return state ? "Every item is approved." : "Loading the review.";
+    return "";
+  }
+  return (
+    <div className="message">
+      <p>{text()}</p>
+      {first && (requested !== null || state) && (
+        <StudioLink href={links.library(first)}>Open {first.name}</StudioLink>
+      )}
+    </div>
+  );
+}
+
+/** Problems with files that people edit. New ones show again after a close. */
+function Problems({ list }: { list: readonly string[] }) {
+  const [closed, setClosed] = useState("");
+  const text = list.join("\n");
+  const close = useCallback(() => setClosed(text), [text]);
+  if (list.length === 0 || text === closed) return null;
+  return (
+    <div className="banner row" role="alert">
+      <ul>
+        {list.map((problem) => (
+          <li key={problem}>{problem}</li>
+        ))}
+      </ul>
+      <Icon icon={X} title="Close problems" onClick={close} />
+    </div>
+  );
 }

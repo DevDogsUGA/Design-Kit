@@ -1,0 +1,209 @@
+import { Play, Undo2 } from "lucide-react";
+import type { CheckIssue, ItemReview, Variation } from "../contract";
+import type { ReviewItem } from "../items";
+import { DEVICE_IDS, DEVICES } from "../project";
+import type { CheckRun, Reports } from "./check-run";
+import { count, FailureNote, listNames, useAction, useStudio } from "./context";
+import { cls } from "./ui";
+
+export const openIssues = ({ issues }: Variation) =>
+  (issues ?? []).filter(({ isWaived }) => !isWaived);
+
+function countChecks(variations: readonly Variation[]) {
+  const unchecked = variations.filter(({ issues }) => issues === null).length;
+  const failed = variations.filter(
+    (variation) => openIssues(variation).length > 0,
+  ).length;
+  return { unchecked, failed, passed: variations.length - unchecked - failed };
+}
+
+export function CheckSummary({
+  variations,
+}: {
+  variations: readonly Variation[];
+}) {
+  const { unchecked, failed, passed } = countChecks(variations);
+  if (failed > 0) return <span className="failed">{failed} failed</span>;
+  if (unchecked > 0) return <span>{unchecked} not run</span>;
+  return <span className="done">{passed} passed</span>;
+}
+
+/** One rule in one story. Its variations often fail in the same way. */
+interface Finding {
+  story: string;
+  isWaived: boolean;
+  issue: CheckIssue;
+  variations: Variation[];
+}
+
+function findingsIn(variations: readonly Variation[]): Finding[] {
+  const found = new Map<string, Finding>();
+  for (const variation of variations)
+    for (const issue of variation.issues ?? []) {
+      const { story } = variation;
+      const key = `${story} ${issue.rule}`;
+      const known = found.get(key);
+      if (!known)
+        found.set(key, {
+          ...{ story, issue },
+          isWaived: issue.isWaived,
+          variations: [variation],
+        });
+      else if (!known.variations.includes(variation))
+        known.variations.push(variation);
+    }
+  return [...found.values()].sort(
+    (a, b) => Number(a.isWaived) - Number(b.isWaived),
+  );
+}
+
+export const storyName = (item: ReviewItem, story: string): string =>
+  item.stories.find(({ slug }) => slug === story)?.name ?? story;
+
+/** The device of a variation, and its theme when the app has two. */
+export function useScreenName(): (variation: Variation) => string {
+  const hasThemes = useStudio().project.colorSchemes.length > 1;
+  return ({ device, theme }) =>
+    hasThemes
+      ? `${DEVICES[device].name} · ${theme === "dark" ? "Dark" : "Light"}`
+      : DEVICES[device].name;
+}
+
+export function Findings({
+  item,
+  variations,
+  isReadOnly = false,
+}: {
+  item: ReviewItem;
+  variations: readonly Variation[];
+  isReadOnly?: boolean;
+}) {
+  const { run, isRunning, failure } = useAction();
+  const screenOf = useScreenName();
+  const findings = findingsIn(variations);
+  if (findings.length === 0) return null;
+  return (
+    <>
+      <ul className="findings">
+        {findings.map(({ story, issue, isWaived, variations: where }) => {
+          const { rule, text, target } = issue;
+          const name = storyName(item, story);
+          return (
+            <li key={`${story} ${rule}`} className={cls(isWaived && "waived")}>
+              <div>
+                <strong>{name}</strong>
+                <p>{text}</p>
+                {target && <code>{target}</code>}
+                <small>
+                  {isWaived && "Waived. "}
+                  {rule} on {listNames(where.map(screenOf))}
+                </small>
+              </div>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  className="link"
+                  disabled={isRunning}
+                  aria-label={`${isWaived ? "Undo the waiver of" : "Waive"} ${rule} in ${name}`}
+                  title={
+                    isWaived
+                      ? "Count this rule in the story again."
+                      : "Accept this rule in every variation of the story."
+                  }
+                  onClick={() =>
+                    void run({
+                      type: "waive",
+                      item: item.id,
+                      ...{ story, rule },
+                      isWaived: !isWaived,
+                    })
+                  }
+                >
+                  {isWaived && <Undo2 />}
+                  {isWaived ? "Undo" : "Waive"}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <FailureNote failure={failure} />
+    </>
+  );
+}
+
+export function Checks({
+  item,
+  review: { variations },
+  checks,
+  reports,
+}: {
+  item: ReviewItem;
+  review: ItemReview;
+  checks: CheckRun;
+  reports: Reports;
+}) {
+  const { project } = useStudio();
+  const { progress, missed } = checks;
+  const mine = progress?.item === item.id ? progress : null;
+  const unchecked = variations.filter(({ issues }) => issues === null);
+  const { failed } = countChecks(variations);
+  const widths = DEVICE_IDS.map((id) => String(project.devices[id].width));
+  function statusText() {
+    if (mine) return "";
+    if (progress) return "The checks of another item are running.";
+    if (unchecked.length > 0)
+      return `${count(unchecked.length, "variation")} not checked`;
+    return failed === 0 ? "Every check passed." : "";
+  }
+  return (
+    <div className="checks">
+      <p>
+        Storybook runs each story and its play function at {listNames(widths)}{" "}
+        pixels wide{project.colorSchemes.length > 1 && ", in both themes"}. Axe
+        looks for accessibility problems. The previews that you open report
+        their results too.
+      </p>
+      {mine && (
+        <progress
+          aria-label="Checked variations"
+          max={mine.total}
+          value={mine.done}
+        />
+      )}
+      <div className="row">
+        <button
+          type="button"
+          disabled={progress !== null}
+          onClick={() =>
+            checks.start(item, unchecked.length > 0 ? unchecked : variations)
+          }
+        >
+          <Play />
+          {mine
+            ? `Checking ${mine.done} of ${mine.total}`
+            : unchecked.length > 0
+              ? "Run checks"
+              : "Run again"}
+        </button>
+        <small role="status">{statusText()}</small>
+      </div>
+      {missed?.item === item.id && !mine && (
+        <p className="warning">
+          {missed.count === 1
+            ? "One variation gave no result within a minute, so it stays unchecked."
+            : `${missed.count} variations gave no result within a minute, so they stay unchecked.`}{" "}
+          The preview of the story shows what it waits for.
+        </p>
+      )}
+      {reports.isAxeMissing && (
+        <p className="warning">
+          Axe is not installed in this Storybook, so nothing checks
+          accessibility. Add @storybook/addon-a11y to include it.
+        </p>
+      )}
+      <FailureNote failure={reports.failure} />
+      <Findings item={item} variations={variations} />
+    </div>
+  );
+}
