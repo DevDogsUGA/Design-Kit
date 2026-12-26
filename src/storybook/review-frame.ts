@@ -43,6 +43,10 @@ type Request =
 
 export function startReviewFrame(origin: string): void {
   if (window.parent === window) return;
+  // "Open in Storybook" shows the same page inside Storybook's own one.
+  if (!document.referrer || new URL(document.referrer).origin !== origin)
+    return;
+  keepHistory();
   // The studio has its own comments, so the Agentation decorator stays off.
   document.documentElement.dataset.designKitReview = "";
   const send = (message: Record<string, unknown>) =>
@@ -176,6 +180,27 @@ export function startReviewFrame(origin: string): void {
     }
   });
   send({ type: "ready" });
+}
+
+/**
+ * The history of a frame is part of the tab's history. A link or a router in a
+ * story would take the place of the studio's last item in the Back button.
+ */
+function keepHistory() {
+  history.pushState = history.replaceState.bind(history);
+  // These run last, so a story's own handlers still work.
+  window.addEventListener("click", (event) => {
+    if (event.defaultPrevented || !(event.target instanceof Element)) return;
+    const link = event.target.closest("a[href]");
+    if (!(link instanceof HTMLAnchorElement)) return;
+    if (link.target && link.target !== "_self") return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    const [page] = location.href.split("#");
+    if (link.hash && link.href.startsWith(`${page}#`))
+      location.replace(link.href);
+  });
+  window.addEventListener("submit", (event) => event.preventDefault());
 }
 
 /** The story's root, and what it renders into the body, such as a dialog. */

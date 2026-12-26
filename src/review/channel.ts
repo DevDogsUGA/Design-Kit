@@ -65,6 +65,13 @@ export function readMessage(data: unknown): FrameMessage | null {
             argTypes: first.argTypes,
           }
         : null;
+    case "storyRenderPhaseChanged":
+      // The story shows before its play function, which can take long.
+      return isRecord(first) &&
+        first.newPhase === "playing" &&
+        typeof first.storyId === "string"
+        ? { kind: "rendered", storyId: first.storyId }
+        : null;
     case "storyRendered":
     case "docsRendered":
       return {

@@ -297,6 +297,12 @@ describe("readMessage", () => {
       kind: "rendered",
       storyId: "a--b",
     });
+    const phase = (newPhase: string) =>
+      readMessage(
+        storybook("storyRenderPhaseChanged", { storyId: "a--b", newPhase }),
+      );
+    expect(phase("playing")).toEqual({ kind: "rendered", storyId: "a--b" });
+    expect(phase("loading")).toBeNull();
     expect(readMessage(storybook("storyMissing", "a--b"))).toEqual({
       kind: "rendered",
       storyId: null,

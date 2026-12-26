@@ -83,7 +83,7 @@ Each preview is a page of Storybook at the real width and height of the device, 
 
 The studio uses port 4400, or a free port when 4400 is in use. `--port <number>` picks another one. `--no-open` leaves the browser closed. Only this computer can open the studio, and only with the private link of the current run.
 
-The Agentation toolbar stays off in the studio's previews.
+In the studio's previews, a link to another page does nothing, and the Agentation toolbar stays off.
 
 ## ESLint options
 

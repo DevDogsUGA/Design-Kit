@@ -1,4 +1,4 @@
-/* global document, fetch, history, innerWidth, location */
+/* global document, fetch, history, innerWidth, location, WheelEvent */
 // Runs "design-kit review" in a real app and checks the studio in a browser:
 //
 //   node scripts/review-check.mjs <app directory> [--screenshots <folder>]
@@ -42,6 +42,20 @@ export function Notice({ tone = "calm", title, count, closable, children }: Prop
     </section>
   );
 }
+export function Links() {
+  return (
+    <nav>
+      <a href="/somewhere">Page link</a> <a href="#part">Part link</a>{" "}
+      <button type="button" onClick={() => history.pushState(null, "", "?moved=1")}>
+        Router
+      </button>
+      <form>
+        <button>Send</button>
+      </form>
+      <p id="part">Part</p>
+    </nav>
+  );
+}
 export function Tall() {
   return <div style={{ height: 3000 }}>Tall page</div>;
 }
@@ -49,11 +63,16 @@ export function Tall() {
 );
 writeFileSync(
   stories,
-  `import { Notice, Tall } from "./review-check";
+  `import { Links, Notice, Tall } from "./review-check";
 export default { title: "Check/Notice", component: Notice, tags: ["proposed"] };
 export const Plain = { args: { title: "Hello" } };
 export const Loud = { args: { title: "Watch out", tone: "loud", count: 3 } };
 export const WithElement = { args: { title: "Element", children: <b>Bold</b> } };
+export const WithLinks = { render: () => <Links />, args: { title: "" } };
+export const SlowPlay = {
+  args: { title: "Slow" },
+  play: () => new Promise((done) => setTimeout(done, 20000)),
+};
 export const LongPage = { render: () => <Tall />, args: { title: "" } };
 `,
 );
@@ -149,7 +168,7 @@ try {
     "The list has components and written docs pages, without autodocs",
     notice.group === "Components" &&
       notice.status === "proposed" &&
-      notice.stories.length === 4 &&
+      notice.stories.length === 6 &&
       project.items.some(({ kind }) => kind === "docs") &&
       project.items.every(({ stories }) =>
         stories.every(({ id }) => id !== "check-notice--docs"),
@@ -287,6 +306,33 @@ try {
     `${scrolled} px, ${first} to ${await zoom()}`,
   );
 
+  await bar.getByRole("button", { name: "With Links" }).click();
+  await preview().getByText("Page link").waitFor();
+  // The zoomed preview can lie under the panel, which would take the clicks.
+  await page.getByRole("button", { name: "Fit to view" }).click();
+  await page.waitForTimeout(300);
+  const count = await entries();
+  for (const name of ["Router", "Send"])
+    await preview().getByRole("button", { name }).click();
+  for (const name of ["Page link", "Part link"])
+    await preview().getByRole("link", { name }).click();
+  await page.waitForTimeout(500);
+  const hash = await preview()
+    .locator("html")
+    .evaluate(() => location.hash);
+  check(
+    "Links, routers and forms in a story add no history",
+    (await entries()) === count &&
+      hash === "#part" &&
+      (await preview().getByText("Page link").count()) === 1,
+    `${count} and ${await entries()}`,
+  );
+  await page.goto(`${origin}/library/check-notice?story=slow-play`);
+  await page.locator(".preview:not([data-loading])").waitFor({ timeout: 6000 });
+  check("A story shows while its play function runs", true);
+  await page.goto(`${origin}/library/check-notice?story=long-page`);
+  await settled(1);
+
   // History.
   const list = page.getByRole("navigation", { name: "Library" });
   const others = project.items.filter(({ id }) => id !== "check-notice");
@@ -297,6 +343,7 @@ try {
   const heading = (item) =>
     page.getByRole("heading", { level: 1, name: item.name }).waitFor();
   const from = await path();
+  const start = await entries();
   await open(other);
   await heading(other);
   await settled(1);
@@ -305,7 +352,7 @@ try {
   await heading(docs);
   await settled(1);
   await shot("docs");
-  check("Each item adds one entry", (await entries()) === before + 2);
+  check("Each item adds one entry", (await entries()) === start + 2);
   await page.goBack();
   await heading(other);
   await page.goBack();
@@ -345,6 +392,23 @@ try {
   await preview().getByRole("heading", { name: "New" }).waitFor();
   check("A new story appears by itself", true);
 
+  // "Open in Storybook" leads to the same pages without the studio.
+  const alone = await context.newPage();
+  await alone.goto(`${storybook}/?path=/story/check-notice--loud`);
+  const inner = alone.frameLocator("#storybook-preview-iframe");
+  await inner.getByRole("heading", { name: "Watch out" }).waitFor();
+  const taken = await inner.locator("body").evaluate((body) => {
+    const zoom = new WheelEvent("wheel", {
+      ctrlKey: true,
+      deltaY: 9,
+      cancelable: true,
+      bubbles: true,
+    });
+    return !body.dispatchEvent(zoom);
+  });
+  check("The preview script stays off in Storybook itself", !taken);
+  await alone.close();
+
   await page.setViewportSize({ width: 390, height: 800 });
   await button("Item list").click();
   await list.waitFor();
@@ -360,7 +424,7 @@ try {
   console.log(output);
 } finally {
   await browser?.close();
-  const start = Date.now();
+  const stopped = Date.now();
   studio.kill("SIGINT");
   const code = await exited;
   const alive = storybook
@@ -373,7 +437,7 @@ try {
     check(
       "Ctrl+C stops the command and Storybook",
       code === 0 && !alive,
-      `exit ${code}, ${Date.now() - start} ms`,
+      `exit ${code}, ${Date.now() - stopped} ms`,
     );
   rmSync(component);
   rmSync(stories);

@@ -118,6 +118,8 @@ export function StoryFrame({
         }
         break;
       case "prepared":
+        // The page works, so a slow story needs time and not another load.
+        clearTimeout(retry.current);
         if (message.storyId !== storyId) break;
         onPrepared(message);
         sendArgs();
