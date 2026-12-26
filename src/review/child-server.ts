@@ -59,7 +59,11 @@ export async function startChildServer({
       resolve(text);
     };
     child.once("error", (error) => finish(error.message));
-    child.once("exit", () => finish(lastLines()));
+    child.once("exit", () => {
+      // What it started can outlive a crash, and nobody else would end it.
+      signalGroup(child, "SIGKILL");
+      finish(lastLines());
+    });
   });
   const stop = () => stopTree(child, exited);
 
@@ -88,6 +92,16 @@ export async function startChildServer({
   }
 }
 
+/** Reaches a child that leads a process group, and everything it started. */
+function signalGroup({ pid }: ChildProcess, name: NodeJS.Signals): void {
+  if (pid === undefined || process.platform === "win32") return;
+  try {
+    process.kill(-pid, name);
+  } catch {
+    // Every process of the group has ended.
+  }
+}
+
 /** Ends a child that leads a process group, and everything that it started. */
 export async function stopTree(
   child: ChildProcess,
@@ -95,13 +109,6 @@ export async function stopTree(
 ): Promise<void> {
   const { pid } = child;
   if (pid === undefined) return;
-  const signalTree = (name: NodeJS.Signals) => {
-    try {
-      process.kill(-pid, name);
-    } catch {
-      // Every process of the group has ended.
-    }
-  };
   if (process.platform === "win32") {
     if (child.exitCode === null)
       spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
@@ -116,10 +123,10 @@ export async function stopTree(
     if (!isDone) child.kill();
     return;
   }
-  signalTree("SIGTERM");
+  signalGroup(child, "SIGTERM");
   await Promise.race([exited, sleep(3000, undefined, { ref: false })]);
   // Also ends a process that outlived the first one.
-  signalTree("SIGKILL");
+  signalGroup(child, "SIGKILL");
   await exited;
 }
 

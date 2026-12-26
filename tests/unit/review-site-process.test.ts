@@ -2,20 +2,23 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createSiteProcess,
   type SiteProcess,
 } from "../../src/review/site-process";
 
 /** Stands in for the program that runs the app's Vite. */
-const PROGRAM = `import { createServer } from "node:http";
+const PROGRAM = `import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 const { port, appDir } = JSON.parse(process.argv[2]);
 if (appDir.endsWith("broken")) {
   console.error("The config has an error.");
   process.exit(1);
 }
+const helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
 createServer((request, response) => {
+  if (request.url === "/helper") return response.end(String(helper.pid));
   response.end(process.env.FROM_THE_COMMAND);
   if (request.url === "/crash") process.exit(1);
 }).listen(port, "127.0.0.1");
@@ -46,6 +49,13 @@ async function settled() {
   while (site.state().status === "starting")
     await new Promise((resolve) => setTimeout(resolve, 20));
   return site.state();
+}
+function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
 }
 function isFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -88,10 +98,12 @@ it("shows the last output of a server that failed, and starts again", async () =
   expect(site.state()).toMatchObject({ status: "starting", error: null });
 });
 
-it("notices a server that stops by itself", async () => {
+it("notices a server that stops by itself, and ends what it started", async () => {
   const { origin } = await create();
   site.start();
   await settled();
+  const helper = Number(await (await fetch(`${origin}/helper`)).text());
+  expect(isRunning(helper)).toBe(true);
   await fetch(`${origin}/crash`).then(
     (response) => response.text(),
     () => {},
@@ -99,4 +111,5 @@ it("notices a server that stops by itself", async () => {
   while (site.state().status === "ready")
     await new Promise((resolve) => setTimeout(resolve, 20));
   expect(site.state().status).toBe("failed");
+  await vi.waitFor(() => expect(isRunning(helper)).toBe(false));
 });
