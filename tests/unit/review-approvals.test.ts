@@ -567,6 +567,19 @@ it("ends every approval when a color of the theme changes", async () => {
   ]);
 });
 
+it("approves a draft whose stylesheet the theme imports by its path", async () => {
+  write("src/app.css", '@import "./components/ui-draft/button.css";\n');
+  const target = component(DRAFT, "button");
+  write(`${DRAFT}/button.css`, ".button { color: red; }\n");
+  const { outcome } = await approve(target);
+  expect(outcome).toMatchObject({ ok: true });
+  const theme = '@import "./components/ui/button.css";\n';
+  expect(read("src/app.css")).toBe(theme);
+  const { files } = (await readApprovals(dir)).approvals["ui-button"]!;
+  expect(files["src/app.css"]).toBe(sha256(theme));
+  expect(Object.keys(files)).toContain(`${UI}/button.css`);
+});
+
 it("covers the same files as the studio, which knows every item", async () => {
   // Its path is between the old and the new folder of the draft.
   write("src/components/ui-old.ts", "");
