@@ -56,7 +56,11 @@ import {
   type SavedReview,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
-import { createReviewStore, type StoredReview } from "./store";
+import {
+  type ApprovalLock,
+  createReviewStore,
+  type StoredReview,
+} from "./store";
 
 const REVIEWER_AGE_MS = 10_000;
 /** How long Storybook may take to list a story file that a failure put back. */
@@ -356,7 +360,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   async function approve(id: string, source: string): Promise<ActionResult> {
     const begun = await enqueue(() => beginApproval(id, source));
     if ("result" in begun) return begun.result;
-    const { item, current, unlock } = begun;
+    const { item, current, lock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
     const record = recordApproval(current.review, id);
     const work = files
@@ -367,7 +371,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         items: facts.items,
         record,
         reviewed: facts.sources[id]?.files ?? {},
-        confirm: (approval) => findChange(current, item, record, approval),
+        confirm: (approval) =>
+          findChange(current, item, record, approval, lock),
         onStep: (step) => {
           approving = { item: id, step };
         },
@@ -410,7 +415,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           ? { ok: true, state: next.state, item: outcome.item }
           : fail(next, outcome.error, outcome.details);
       } finally {
-        await unlock();
+        await lock.release();
       }
     });
   }
@@ -424,6 +429,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     item: ReviewItem,
     record: ApprovalRecord,
     approval: ApprovalFile,
+    lock: ApprovalLock,
   ): Promise<string | null> {
     const { facts } = await takeSnapshot();
     const { saved } = await store.update((same) => same);
@@ -449,7 +455,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       { ...facts, approvals: { ...others, [id]: approval } },
       moved,
     ).review(id);
-    if (after.status === "approved") return null;
+    // The last step before the write.
+    if (after.status === "approved") return lock.isHeld() ? null : LOST_LOCK;
     return notReadyText(
       item,
       after.missing.length > 0
@@ -496,7 +503,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     | {
         item: ReviewItem;
         current: Current;
-        unlock: () => Promise<void>;
+        lock: ApprovalLock;
       }
   > {
     const refused = (current: Current, error: string) => ({
@@ -504,8 +511,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     });
     // From here on, every studio refuses an action that changes the review of
     // this item. `update` waits for the ones that were accepted before.
-    const unlock = approving ? null : await store.lockApproval(id);
-    if (!unlock) {
+    const lock = approving ? null : await store.lockApproval(id);
+    if (!lock) {
       const current = await refresh();
       return refused(current, busyText(current));
     }
@@ -525,15 +532,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       approving = { item: id, step: "Starting" };
       frozen = snapshot;
       hasBegun = true;
-      return { item, current, unlock };
+      return { item, current, lock };
     } finally {
-      if (!hasBegun) await unlock();
+      if (!hasBegun) await lock.release();
     }
   }
 
   async function withdraw(id: string): Promise<ActionResult> {
-    const unlock = approving ? null : await store.lockApproval(null);
-    if (!unlock) {
+    const lock = approving ? null : await store.lockApproval(null);
+    if (!lock) {
       const current = await refresh();
       return fail(current, busyText(current));
     }
@@ -548,10 +555,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       await store.update((saved) =>
         keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
       );
+      if (!lock.isHeld()) return fail(current, LOST_LOCK);
       await files.removeApproval(appDir, id);
       return { ok: true, state: (await refresh()).state };
     } finally {
-      await unlock();
+      await lock.release();
     }
   }
 
@@ -583,6 +591,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     },
   };
 }
+
+const LOST_LOCK =
+  "Someone deleted .design-kit/approval-lock, so another studio may change the same files. Nothing was approved or withdrawn. Try again.";
 
 const notReadyText = (
   { name }: ReviewItem,

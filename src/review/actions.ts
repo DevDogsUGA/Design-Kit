@@ -86,9 +86,11 @@ export function affectedItems(
     case "confirm-change":
     case "mark-addressed":
       return graph.withUsers(decision(action.decision)?.items ?? []);
+    case "waive":
+      // It can end or bring back the approval of the item.
+      return graph.withUsers([action.item]);
     case "mark-variations":
     case "report-checks":
-    case "waive":
       return new Set([action.item]);
     case "send-changes":
       return new Set();

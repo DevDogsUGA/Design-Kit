@@ -56,6 +56,8 @@ export interface StoredReview {
   approvingElsewhere: string | null;
 }
 
+export type ApprovalLock = Pick<Lock, "isHeld" | "release">;
+
 export interface ReviewStore {
   read: () => Promise<StoredReview>;
   /**
@@ -75,7 +77,7 @@ export interface ReviewStore {
    * before is part of the next `update`, so a caller that reads the review with
    * `update` after it has this lock misses no accepted change.
    */
-  lockApproval: (item: string | null) => Promise<(() => Promise<void>) | null>;
+  lockApproval: (item: string | null) => Promise<ApprovalLock | null>;
 }
 
 export function createReviewStore(appDir: string): ReviewStore {
@@ -186,9 +188,12 @@ export function createReviewStore(appDir: string): ReviewStore {
       );
       if (!lock) return null;
       approvalLock = lock;
-      return async () => {
-        await lock.release();
-        approvalLock = null;
+      return {
+        isHeld: lock.isHeld,
+        release: async () => {
+          await lock.release();
+          approvalLock = null;
+        },
       };
     },
   };

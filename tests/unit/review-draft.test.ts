@@ -276,6 +276,21 @@ describe("an approval of a draft", () => {
     expect(exists("src/ui/chip.tsx")).toBe(false);
     expect(exists("design-approvals/ui-chip.json")).toBe(false);
   });
+  it("stops when someone deletes its lock during the checks", async () => {
+    component("draft/chip");
+    const book = open();
+    await finish(book, "draft-chip");
+    duringChecks = () =>
+      rmSync(join(app, ".design-kit/approval-lock"), { recursive: true });
+    const result = await ask(book, { type: "approve", item: "draft-chip" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(".design-kit/approval-lock"),
+    });
+    expect(exists("src/draft/chip.tsx")).toBe(true);
+    expect(exists("src/ui/chip.tsx")).toBe(false);
+    expect(exists("design-approvals/ui-chip.json")).toBe(false);
+  });
   it("stops when a decision waits for it under its new id", async () => {
     component("draft/chip");
     write("design-review.json", designs(["ui-chip"]));

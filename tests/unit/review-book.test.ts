@@ -1340,6 +1340,30 @@ describe("withdraw", () => {
   });
 });
 
+describe("a lock that someone deletes", () => {
+  it("stops a withdrawal", async () => {
+    let isDeleted = false;
+    const book = open({
+      ...files,
+      readApprovals: (folder) => {
+        if (isDeleted)
+          rmSync(join(app, ".design-kit/approval-lock"), {
+            recursive: true,
+            force: true,
+          });
+        return files.readApprovals(folder);
+      },
+    });
+    await finish(book, "button");
+    await act(book, { type: "approve", item: "button" });
+    isDeleted = true;
+    expect(await ask(book, { type: "withdraw", item: "button" })).toMatchObject(
+      { ok: false, error: expect.stringContaining("approval-lock") },
+    );
+    expect(existsSync(join(app, "design-approvals/button.json"))).toBe(true);
+  });
+});
+
 describe("an agent", () => {
   const agent = { role: "agent", name: "Codex" } as const;
   beforeEach(() =>

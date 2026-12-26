@@ -1298,5 +1298,13 @@ describe("affectedItems", () => {
     expect([...affectedItems(review, saved(markAll("card")))]).toEqual([
       "card",
     ]);
+    const waiver: AskedAction = {
+      type: "waive",
+      item: "card",
+      story: "default",
+      rule: "x",
+      isWaived: false,
+    };
+    expect([...affectedItems(review, saved(waiver))]).toEqual(["card", "page"]);
   });
 });
