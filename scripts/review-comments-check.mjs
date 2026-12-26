@@ -19,8 +19,7 @@ import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
-// FAKE
-import { fakeComments } from "./review-comments-fake.mjs";
+import { startAgent } from "./review-agent.mjs";
 
 const app = resolve(process.argv[2]);
 const flag = process.argv.indexOf("--screenshots");
@@ -117,6 +116,7 @@ let output = "";
 let exited;
 let browser;
 let page;
+let agent;
 try {
   mkdirSync(join(app, folder));
   for (const [name, text] of Object.entries(files))
@@ -174,8 +174,16 @@ try {
   });
   const lastPosted = (type) =>
     posted.findLast((action) => action.type === type);
-  // FAKE
-  const fake = await fakeComments(page);
+  const readComments = async () => {
+    const review = await context.request.get(`${origin}/_design-kit/review`);
+    return (await review.json()).comments;
+  };
+  const idOf = async (number) =>
+    (await readComments()).find((comment) => comment.number === number).id;
+  const agentReplies = async (number, text) =>
+    agent.call("reply_to_comment", { comment: await idOf(number), text });
+  const agentAddresses = async (number, summary) =>
+    agent.call("mark_addressed", { comment: await idOf(number), summary });
 
   const axe = readFileSync(
     createRequire(
@@ -486,6 +494,58 @@ try {
   await preview.getByRole("heading", { name: "Edited" }).waitFor();
   check("The place of a comment restores its props", true);
 
+  // ---- Send feedback
+
+  await open("/library/comments-board");
+  const send = page.getByRole("button", { name: /^Send feedback/ });
+  const unsent = Number((await send.innerText()).match(/\d+/)[0]);
+  const waiting = await readComments();
+  await send.click();
+  const connect = page.getByRole("dialog", { name: "Connect an agent" });
+  await connect.waitFor();
+  const sending = lastPosted("send-feedback");
+  check(
+    "Send feedback sends the unsent comments with the versions on screen",
+    unsent === 4 &&
+      sending.changes.length === 0 &&
+      sending.comments.length === unsent &&
+      sending.comments.every(({ comment, version }) =>
+        waiting.some(
+          (known) => known.id === comment && known.version === version,
+        ),
+      ) &&
+      (await readComments()).every(({ isSent }) => isSent) &&
+      (await connect.innerText()).includes(`You sent ${unsent} comments.`),
+    `${unsent} on the button, ${sending.comments.length} sent`,
+  );
+  await look("connect", [1500, 375]);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await connect.getByRole("button", { name: "Copy settings" }).click();
+  await connect.getByText("Copied").waitFor();
+  const settings = JSON.parse(await clipboard());
+  await connect.getByRole("button", { name: "Copy as Markdown" }).click();
+  await page.waitForFunction(async () =>
+    (await navigator.clipboard.readText()).startsWith("# Review of"),
+  );
+  const markdown = await clipboard();
+  check(
+    "The dialog copies the settings of the server, and the feedback",
+    settings.mcpServers["design-kit"].args.at(-1) === "mcp" &&
+      markdown.includes("## Badge") &&
+      markdown.includes("> Too small") &&
+      markdown.includes("comments-check/badge.tsx:2"),
+  );
+  await page.keyboard.press("Escape");
+  await connect.waitFor({ state: "detached" });
+  check(
+    "The button goes when everything is sent",
+    (await send.count()) === 0 && (await thread(2).count()) === 1,
+  );
+  agent = await startAgent(app);
+
+  // ---- Changes to a thread
+
+  await act(2, "Reply").waitFor();
   await act(2, "Reply").click();
   const reply = thread(2).getByRole("textbox", { name: "Reply" });
   await reply.fill("At most three words");
@@ -495,7 +555,7 @@ try {
   const edit = thread(2).getByRole("textbox", { name: "Edit comment" });
   await edit.fill("Much shorter");
   // The thread changes while the reviewer writes.
-  fake.agent.reply(2, "Which words?");
+  await agentReplies(2, "Which words?");
   await thread(2).getByText("Which words?").waitFor();
   await edit.press("Enter");
   await thread(2).getByRole("alert").waitFor();
@@ -531,7 +591,7 @@ try {
   await act(4, "Delete comment").click();
   await thread(4).waitFor({ state: "detached" });
   check("A comment can be deleted after a second click", true);
-  fake.agent.address(3, "It has one word now.");
+  await agentAddresses(3, "It has one word now.");
   await thread(3).getByText("Claude addressed this.").waitFor();
   check("The panel says what an agent did about a comment", true);
 
@@ -567,7 +627,7 @@ try {
   await box.getByRole("button", { name: /Suggestion/ }).click();
   await field.press("Enter");
   await box.waitFor({ state: "detached" });
-  const inList = fake.comments.at(-1).number;
+  const inList = (await readComments()).at(-1).number;
   const places = [
     await isAt(3, title),
     await isAt(inList, preview.getByText("Two badge")),
@@ -655,7 +715,9 @@ try {
   await lost.waitFor({ state: "detached", timeout: 20_000 });
   check("The pin finds its element again", (await isAt(3, title)) <= 3);
 
-  // In the Review, comment 3 is on another story than this one.
+  // Without comment 3, only the new comment holds up a story.
+  await act(3, "Resolve").click();
+  await page.getByText("1 resolved").waitFor();
   await open("/review/comments-board/variations?story=plain", null);
   await page.getByRole("switch", { name: "Inspect" }).waitFor();
   const strip = page.locator(".reviewStrip");
@@ -672,14 +734,14 @@ try {
     .getByText("with feedback")
     .or(strip.getByText("Has feedback"))
     .waitFor();
-  const number = lastPosted("add-comment") && fake.comments.at(-1).number;
+  const number = (await readComments()).at(-1).number;
   check(
-    "A blocking comment flags its variation, and the page stays there",
+    "A blocking comment flags its story, and the page stays there",
     page.url().includes("/variations") &&
       (await row
         .first()
         .getByRole("button", { name: /Has feedback/ })
-        .count()) === 1 &&
+        .count()) === cells &&
       (await act(number, "Resolve").count()) === 1,
     page.url(),
   );
@@ -702,84 +764,27 @@ try {
   const marked = posted
     .filter(({ type }) => type === "mark-variations")
     .flatMap(({ variations }) => variations);
-  const flagged = fake.comments
-    .filter(
-      ({ item, severity, isResolved, place }) =>
-        item === "comments-board" &&
-        severity === "blocking" &&
-        !isResolved &&
-        place,
-    )
-    .map(({ place }) => `${place.story}/${place.device}/${place.theme}`);
   check(
-    "Approve & Next skips the variations with feedback, then opens another step",
+    "Approve & Next skips the story with feedback, then opens another step",
     !page.url().includes("/variations") &&
-      cells > 0 &&
-      marked.length === total - new Set(flagged).size &&
-      !marked.some((key) => flagged.includes(key)),
-    `${marked.length} of ${total} marked, ${flagged.join()} flagged, ${page.url()}`,
+      marked.length === total - cells &&
+      !marked.some((key) => key.startsWith("plain/")),
+    `${marked.length} of ${total} marked, ${page.url()}`,
   );
-
-  // ---- Send feedback
 
   await open("/library/comments-board");
-  const send = page.getByRole("button", { name: /^Send feedback/ });
-  const unsent = Number((await send.innerText()).match(/\d+/)[0]);
-  const waiting = fake.comments.filter(({ isResolved }) => !isResolved);
-  await send.click();
-  const connect = page.getByRole("dialog", { name: "Connect an agent" });
-  await connect.waitFor();
-  const sending = lastPosted("send-feedback");
-  check(
-    "Send feedback sends the unsent comments with the versions on screen",
-    unsent === waiting.length &&
-      sending.changes.length === 0 &&
-      sending.comments.length === unsent &&
-      sending.comments.every(({ comment, version }) =>
-        waiting.some(
-          (known) => known.id === comment && known.version === version,
-        ),
-      ) &&
-      fake.comments.every(({ isSent }) => isSent) &&
-      (await connect.innerText()).includes(`You sent ${unsent} comments.`),
-    `${unsent} on the button, ${sending.comments.length} sent`,
-  );
-  await look("connect", [1500, 375]);
-  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
-  await connect.getByRole("button", { name: "Copy settings" }).click();
-  await connect.getByText("Copied").waitFor();
-  const settings = JSON.parse(await clipboard());
-  await connect.getByRole("button", { name: "Copy as Markdown" }).click();
-  await page.waitForFunction(async () =>
-    (await navigator.clipboard.readText()).startsWith("# Review of"),
-  );
-  const markdown = await clipboard();
-  check(
-    "The dialog copies the settings of the server, and the feedback",
-    settings.mcpServers["design-kit"].args.at(-1) === "mcp" &&
-      markdown.includes("## Badge") &&
-      markdown.includes("> Too small") &&
-      markdown.includes("comments-check/badge.tsx:2"),
-  );
-  await page.keyboard.press("Escape");
-  await connect.waitFor({ state: "detached" });
-  check(
-    "The button goes when everything is sent",
-    (await send.count()) === 0 && (await thread(2).count()) === 1,
-  );
-  fake.agent.connect();
-  await title.click();
-  await field.fill("One more");
-  await field.press("Enter");
-  await box.waitFor({ state: "detached" });
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(500);
+  const drafts = (await readComments()).filter(({ isSent }) => !isSent).length;
   await page.keyboard.press("Control+k");
   await page.keyboard.type("Send all");
   await page.keyboard.press("Enter");
-  await toast.getByText("Agents now see 1 comment from you.").waitFor();
+  await toast
+    .getByText(`Agents now see ${drafts} comments from you.`)
+    .waitFor();
   check(
     "The palette sends everything, and a message says what agents see",
-    lastPosted("send-feedback").comments.length === 1,
+    drafts > 1 && lastPosted("send-feedback").comments.length === drafts,
+    `${drafts} comments`,
   );
 
   // ---- Statuses
@@ -811,13 +816,13 @@ try {
   // ---- News from agents. The page asks the server every two seconds.
 
   const isQuiet = (await toast.innerText()) === "";
-  fake.agent.address(3, "The heading is shorter.");
-  await toast.getByText("Claude addressed comment 3.").waitFor();
+  await agentAddresses(number, "The heading has more space.");
+  await toast.getByText(`Claude addressed comment ${number}.`).waitFor();
   await look("news", [1500, 375]);
   await toast.getByRole("button", { name: "Open comment" }).click();
   await page.waitForURL(/\/review\/comments-board\/comments/);
-  await thread(3).waitFor();
-  const hasFocus = await thread(3).evaluate(
+  await thread(number).waitFor();
+  const hasFocus = await thread(number).evaluate(
     (node) => node === document.activeElement,
   );
   check(
@@ -825,7 +830,7 @@ try {
     isQuiet && hasFocus && (await toast.innerText()) === "",
     `${isQuiet}, ${hasFocus}`,
   );
-  fake.agent.reply(1, "Is 12 px right?");
+  await agentReplies(1, "Is 12 px right?");
   await toast.getByText("Claude replied to comment 1.").waitFor();
   await toast.getByRole("button", { name: "Open comment" }).click();
   await thread(1).getByText("Is 12 px right?").waitFor();
@@ -833,13 +838,29 @@ try {
     "News about a component inside stays on the page that lists it",
     page.url().includes("/comments-board/comments"),
   );
+  await agent.call("add_comment", {
+    ...{ item: "comments-board", text: "Check the dialog too." },
+    severity: "suggestion",
+  });
+  const own = (await readComments()).at(-1).number;
+  await toast.getByText(`Claude wrote comment ${own}.`).waitFor();
+  await toast.getByRole("button", { name: "Open comment" }).click();
+  await act(own, "Change severity").click();
+  await thread(own).getByRole("button", { name: "Blocking" }).click();
+  await thread(own).getByRole("button", { name: "Save" }).click();
+  await act(own, "Change severity").waitFor();
+  check(
+    "The reviewer changes only the severity of an agent's comment",
+    (await readComments()).at(-1).severity === "blocking" &&
+      (await act(own, "Edit").count()) === 0,
+  );
   await page.setViewportSize({ width: 375, height: 800 });
-  await open("/library/comments-board?story=plays");
-  await pin(3).click();
-  await thread(3).waitFor();
-  await thread(3).locator(".locate").click();
-  await thread(3).waitFor({ state: "detached" });
-  await pin(3).waitFor();
+  await open("/library/comments-board");
+  await pin(number).click();
+  await thread(number).waitFor();
+  await thread(number).locator(".locate").click();
+  await thread(number).waitFor({ state: "detached" });
+  await pin(number).waitFor();
   check(
     "In a narrow window a pin opens the panel, and a place closes it",
     true,
@@ -852,7 +873,6 @@ try {
     errors.length === 0,
     [...new Set(errors)].join("\n      "),
   );
-  console.log(`${fake.comments.length} comments in the fake`);
 } catch (error) {
   check("The check ran to the end", false, error.stack);
   console.log(output.slice(-1500));
@@ -862,6 +882,7 @@ try {
     console.log(await page.evaluate(() => location.href).catch(() => ""));
 } finally {
   await browser?.close();
+  await agent?.stop();
   if (studio?.exitCode === null) studio.kill("SIGTERM");
   await exited;
   restore();

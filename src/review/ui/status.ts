@@ -70,14 +70,10 @@ export function isStepDone(review: ItemReview, step: ReviewStep): boolean {
  * to take back a variation. An item that waits for another one is covered too,
  * and so is one with a check that failed after the approval. A waiver ends that.
  */
-export function isCovered({ approval, missing }: ItemReview): boolean {
-  if (!approval) return false;
-  const failures = missing.flatMap(({ step, text }) =>
-    step === "checks" ? [text] : [],
-  );
-  // The server gives a failed check in both lists, and other reasons in one.
-  return approval.outdated.every((reason) => failures.includes(`${reason}.`));
-}
+export const isCovered = ({
+  approval,
+}: Pick<ItemReview, "approval">): boolean =>
+  approval?.reasons.every((reason) => reason === "checks") ?? false;
 
 /**
  * What else the code needs, such as a second file with the same component id.

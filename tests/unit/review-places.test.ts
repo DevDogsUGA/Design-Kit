@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readMessage } from "../../src/review/channel";
 import type { Comment, CommentPlace } from "../../src/review/comments";
+import type { Variation } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import {
   commentsInside,
@@ -148,12 +149,23 @@ describe("the place of a comment", () => {
   });
 });
 
-describe("a variation with a blocking comment", () => {
+describe("a story with a blocking comment", () => {
+  const variations = (
+    ["plain/phone/dark", "plain/desktop/light", "wide/phone/dark"] as const
+  ).map((key): Variation => {
+    const [story = ""] = key.split("/");
+    const screen = { device: "phone", theme: "dark" } as const;
+    return { key, story, ...screen, isApproved: false, issues: null };
+  });
   const flagged = (values: Partial<Comment>) => [
-    ...flaggedVariations("panel", [comment(1, values)]),
+    ...flaggedVariations("panel", { variations }, [comment(1, values)]),
   ];
   it("is flagged until the comment is resolved", () => {
-    expect(flagged({})).toEqual(["plain/phone/dark"]);
+    const story = ["plain/phone/dark", "plain/desktop/light"];
+    expect(flagged({})).toEqual(story);
+    expect(flagged({ place: { ...place, props: { wide: true } } })).toEqual(
+      story,
+    );
     expect(flagged({ isResolved: true })).toEqual([]);
     expect(flagged({ severity: "suggestion" })).toEqual([]);
   });
@@ -161,7 +173,6 @@ describe("a variation with a blocking comment", () => {
     // It belongs to the inner component, and holds up only that one.
     expect(flagged({ item: "card" })).toEqual([]);
     expect(flagged({ place: { ...place, design: "orbit" } })).toEqual([]);
-    expect(flagged({ place: { ...place, props: { wide: true } } })).toEqual([]);
     expect(flagged({ place: null })).toEqual([]);
   });
 });

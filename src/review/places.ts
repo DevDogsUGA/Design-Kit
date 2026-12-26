@@ -128,21 +128,27 @@ export const isBlocking = ({
 }: Pick<Comment, "severity" | "isResolved">): boolean =>
   severity === "blocking" && !isResolved;
 
-/** Variations that wait for a comment, so nobody approves them until then. */
+/**
+ * Variations that wait for a comment, so nobody approves them until then. A
+ * comment holds up its whole story, as the server's `storyOf` says.
+ */
 export function flaggedVariations(
   item: string,
+  { variations }: Pick<ItemReview, "variations">,
   comments: readonly Comment[],
 ): Set<VariationKey> {
-  return new Set(
+  const stories = new Set(
     commentsOn(item, comments)
       .filter(isBlocking)
-      .flatMap(({ place }): VariationKey[] =>
+      .flatMap(({ place }) =>
         place?.view === "library" &&
         place.item === item &&
-        place.design === null &&
-        Object.keys(place.props).length === 0
-          ? [`${place.story}/${place.device}/${place.theme}`]
+        place.design === null
+          ? [place.story]
           : [],
       ),
+  );
+  return new Set(
+    variations.filter(({ story }) => stories.has(story)).map(({ key }) => key),
   );
 }

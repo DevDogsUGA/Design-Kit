@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+  ApprovalState,
   ItemReview,
   ItemStatus,
   ReviewState,
@@ -363,10 +364,12 @@ describe("the review list", () => {
     expect(isCovered(review("ready"))).toBe(false);
     expect(isCovered(review("approved", { approval }))).toBe(true);
     expect(isCovered(review("waiting", { approval }))).toBe(true);
-    const outdated = ["src/ui/tag.tsx changed"];
-    expect(
-      isCovered(review("outdated", { approval: { ...approval, outdated } })),
-    ).toBe(false);
+    const changed: ApprovalState = {
+      ...approval,
+      outdated: ["src/ui/tag.tsx changed", "a check failed"],
+      reasons: ["files", "checks"],
+    };
+    expect(isCovered(review("outdated", { approval: changed }))).toBe(false);
   });
   it("knows an approval that only waits for a waiver", () => {
     const tag: ReviewItem = {
@@ -378,7 +381,7 @@ describe("the review list", () => {
       (device): VariationKey => `default/${device}/light`,
     );
     const issues = [{ rule: "play", text: "The menu did not open." }];
-    /** The server's own rules, because the page compares their sentences. */
+    /** The server's own rules, because the page reads their reasons. */
     const reviewAt = (hash: string) =>
       createReview(
         {

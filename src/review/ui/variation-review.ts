@@ -84,7 +84,11 @@ export function useVariationReview(
   const { item } = view;
   const review = item ? state?.items[item.id] : undefined;
   const variations = review?.variations ?? [];
-  const flagged = flaggedVariations(item?.id ?? "", state?.comments ?? []);
+  const flagged = flaggedVariations(
+    item?.id ?? "",
+    { variations },
+    state?.comments ?? [],
+  );
   const hasApproval = review !== undefined && isCovered(review);
   const isOpen =
     view.area === "review" &&
@@ -197,7 +201,7 @@ export function useVariationReview(
       now.variations,
       shown,
       size.current,
-      flaggedVariations(item.id, outcome.state.comments),
+      flaggedVariations(item.id, now, outcome.state.comments),
     );
     if (following) {
       open(item, following, "push");

@@ -187,12 +187,9 @@ function CommentCard({
           <button type="button" onClick={() => setMode("reply")}>
             Reply
           </button>
-          {/* An agent's words stay its own. */}
-          {isOwn && (
-            <button type="button" onClick={() => setMode("edit")}>
-              Edit
-            </button>
-          )}
+          <button type="button" onClick={() => setMode("edit")}>
+            {isOwn ? "Edit" : "Change severity"}
+          </button>
           <button type="button" onClick={() => setMode("delete")}>
             Delete
           </button>
@@ -302,11 +299,13 @@ function Editor({
   );
   /** Another studio changed the text that this editor hides. */
   const isOld = isEdit && draft.from.text !== comment.text;
+  /** An agent's words stay its own. */
+  const hasText = !isEdit || comment.by.role === "human";
   const { run, isRunning, failure } = useAction();
   const form = useRef<HTMLFormElement>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    field.current?.focus();
+    const first = form.current?.querySelector<HTMLElement>("textarea, button");
+    first?.focus();
     form.current?.scrollIntoView({ block: "nearest" });
   }, []);
   function change(next: typeof draft) {
@@ -348,26 +347,30 @@ function Editor({
         event.preventDefault();
         void save();
       }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        // The panel around it also closes with Escape. The text stays for the
+        // next time, and Cancel throws it away.
+        event.preventDefault();
+        onClose();
+      }}
     >
-      <textarea
-        ref={field}
-        aria-label={isEdit ? "Edit comment" : "Reply"}
-        rows={3}
-        value={draft.text}
-        onChange={({ target }) => change({ ...draft, text: target.value })}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === "Escape") {
-            // The panel around it also closes with Escape. The text stays for
-            // the next time, and Cancel throws it away.
+      {hasText ? (
+        <textarea
+          aria-label={isEdit ? "Edit comment" : "Reply"}
+          rows={3}
+          value={draft.text}
+          onChange={({ target }) => change({ ...draft, text: target.value })}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.shiftKey) return;
+            if (event.nativeEvent.isComposing) return;
             event.preventDefault();
-            onClose();
-          }
-          if (event.key !== "Enter" || event.shiftKey) return;
-          event.preventDefault();
-          void save();
-        }}
-      />
+            void save();
+          }}
+        />
+      ) : (
+        <p>{comment.text}</p>
+      )}
       {isOld && <small>The comment is now: {comment.text}</small>}
       {isEdit && (
         <SeverityChoice
