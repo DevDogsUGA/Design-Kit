@@ -1494,11 +1494,26 @@ try {
   const pages = [];
   const count = (frame) => pages.push(frame);
   page.on("frameattached", count);
-  // Right after the edit. A preview that has the new code reports a result, and
-  // from the answer the page learns the new version.
+  // A preview that has the new code reports a result, and from the answer the
+  // page learns the new version. Then the click would count, so the results wait.
+  const reviewActions = "**/_design-kit/review";
+  let sendResults;
+  const isRefused = new Promise((done) => (sendResults = done));
+  const holdResults = async (route) => {
+    const request = route.request();
+    if (
+      request.method() === "POST" &&
+      request.postDataJSON().type === "report-checks"
+    )
+      await isRefused;
+    return route.fallback();
+  };
+  await page.route(reviewActions, holdResults);
   edit("Three");
   await one.click();
   await strip.getByText("changed after you opened it").waitFor();
+  sendResults();
+  await page.unroute(reviewActions, holdResults);
   const refused = (await readState()).items[moved];
   await settled(perStory);
   page.off("frameattached", count);
@@ -1853,7 +1868,8 @@ try {
   await at("/review/approval-sidebar/");
   await field.waitFor({ state: "detached" });
   await page.keyboard.press("Control+k");
-  await field.fill("/");
+  await field.fill("!");
+  await page.getByRole("button", { name: "Remove filter" }).waitFor();
   await field.fill("depend");
   await page.keyboard.press("Alt+1");
   await at("/review/approval-sidebar/dependencies");
