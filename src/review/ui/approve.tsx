@@ -76,7 +76,12 @@ export function ApproveStep({
   approval: Approval | null;
 }) {
   const { state, links } = useStudio();
-  const [isWithdrawing, setWithdrawing] = useState(false);
+  /**
+   * The approval that the reviewer wants to withdraw. A newer one can arrive
+   * while the dialog is open.
+   */
+  const [withdrawn, setWithdrawn] = useState<string | null>(null);
+  const { run, isRunning: isSending, failure } = useAction();
   const running = state?.approving ?? null;
   const mine = approval?.item === item.id ? approval : null;
   const isApproved = review.status === "approved";
@@ -125,21 +130,28 @@ export function ApproveStep({
         <p role="status">Another approval is running.</p>
       )}
       <FailureNote failure={mine?.failure ?? null} />
+      <FailureNote failure={failure} />
       {review.approval && (
         <button
           type="button"
-          disabled={running !== null}
-          onClick={() => setWithdrawing(true)}
+          disabled={running !== null || isSending}
+          onClick={() => setWithdrawn(review.approval?.at ?? null)}
         >
           <Undo2 />
           Withdraw approval
         </button>
       )}
-      {isWithdrawing && (
+      {withdrawn !== null && (
         <WithdrawDialog
           item={item}
-          at={review.approval?.at ?? ""}
-          onClose={() => setWithdrawing(false)}
+          onClose={() => setWithdrawn(null)}
+          onWithdraw={() =>
+            void run({
+              type: "withdraw",
+              item: item.id,
+              approvedAt: withdrawn,
+            })
+          }
         />
       )}
     </div>
@@ -148,16 +160,13 @@ export function ApproveStep({
 
 function WithdrawDialog({
   item,
-  at,
   onClose,
+  onWithdraw,
 }: {
   item: ReviewItem;
-  at: string;
   onClose: () => void;
+  onWithdraw: () => void;
 }) {
-  const { run, isRunning, failure } = useAction();
-  // A newer approval can arrive while the dialog is open.
-  const [approvedAt] = useState(at);
   return (
     <Dialog title={`Withdraw the approval of ${item.name}?`} onClose={onClose}>
       {(close) => (
@@ -166,7 +175,6 @@ function WithdrawDialog({
             This deletes the approval file. The component stays where it is, and
             items that use it wait for a new approval.
           </p>
-          <FailureNote failure={failure} />
           <footer>
             <button type="button" onClick={close}>
               Cancel
@@ -174,14 +182,11 @@ function WithdrawDialog({
             <button
               type="button"
               className="danger"
-              disabled={isRunning}
-              onClick={() =>
-                void run({
-                  type: "withdraw",
-                  item: item.id,
-                  approvedAt,
-                }).then(({ ok }) => ok && close())
-              }
+              onClick={() => {
+                // An error shows next to the approval that is there now.
+                close();
+                onWithdraw();
+              }}
             >
               Withdraw approval
             </button>

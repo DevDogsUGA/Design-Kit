@@ -78,6 +78,20 @@ export function isCovered({ approval, missing }: ItemReview): boolean {
   return approval.outdated.every((reason) => failures.includes(`${reason}.`));
 }
 
+/**
+ * What else the code needs, such as a second file with the same component id.
+ * The server lists these after one sentence for each of the `open` changes.
+ */
+export function otherChanges(
+  { missing }: Pick<ItemReview, "missing">,
+  open: number,
+): string[] {
+  return missing
+    .filter(({ step }) => step === "changes")
+    .slice(open)
+    .map(({ text }) => text);
+}
+
 /** Approve comes last, so it opens when nothing else is missing. */
 export function firstOpenStep(review: ItemReview): ReviewStep {
   return (

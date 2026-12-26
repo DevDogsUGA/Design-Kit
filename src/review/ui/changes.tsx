@@ -7,11 +7,13 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { RequestedChange, ReviewState } from "../contract";
 import type { ReviewItem } from "../items";
 import { count, FailureNote, listNames, useAction } from "./context";
+import type { Failure } from "./data";
 import { useItemNames, versionOf } from "./decisions";
+import { otherChanges } from "./status";
 import { cls } from "./ui";
 
 const STATES = {
@@ -29,6 +31,15 @@ export function changesOf(
   return state.changes.filter(({ decision }) => decisions.includes(decision));
 }
 
+const isOpenChange = ({ state }: RequestedChange) => state !== "done";
+
+/** Sentences about the code that no decision explains. */
+export function otherChangesOf(item: ReviewItem, state: ReviewState): string[] {
+  const review = state.items[item.id];
+  const open = changesOf(item, state).filter(isOpenChange).length;
+  return review ? otherChanges(review, open) : [];
+}
+
 export function RequestedChanges({
   item,
   state,
@@ -37,46 +48,76 @@ export function RequestedChanges({
   state: ReviewState;
 }) {
   const changes = changesOf(item, state);
-  const open = changes.filter((change) => change.state !== "done");
+  const open = changes.filter(isOpenChange);
+  const others = otherChangesOf(item, state);
+  // A refused answer can remove its change from the list, so the list keeps the
+  // error.
   const { run, isRunning, failure } = useAction();
-  if (state.items[item.id]?.decisions.length === 0)
-    return <p>This item needs no change to its code.</p>;
-  if (changes.length === 0)
-    return <p>Each decision adds the change that agents need to make.</p>;
-  async function markAll() {
-    for (const { decision } of open) {
+  const [target, setTarget] = useState<string | null>(null);
+  const hasTarget = changes.some(({ decision }) => decision === target);
+  async function confirm(
+    decisions: readonly string[],
+    isDone: boolean,
+    place: string | null,
+  ) {
+    setTarget(place);
+    for (const decision of decisions) {
       const outcome = await run({
         type: "confirm-change",
         decision,
         version: versionOf(state, decision),
-        isDone: true,
+        isDone,
       });
       if (!outcome.ok) return;
     }
   }
+  function introduction() {
+    if (changes.length > 0)
+      return "Agents build these changes and report back. You then review the built version. Approval also waits until you confirm each change.";
+    if ((state.items[item.id]?.decisions.length ?? 0) > 0)
+      return "Each decision adds the change that agents need to make.";
+    return others.length > 0
+      ? "No decision asks for a change, but the files of this item need one."
+      : "This item needs no change to its code.";
+  }
   return (
     <div className="changes">
-      <p>
-        Agents build these changes and report back. You then review the built
-        version. Approval also waits until you confirm each change.
-      </p>
+      <p>{introduction()}</p>
+      {others.length > 0 && (
+        <ul className="missing">
+          {others.map((text) => (
+            <li key={text}>{text}</li>
+          ))}
+        </ul>
+      )}
       {open.length > 1 && (
         <button
           type="button"
           disabled={isRunning}
-          onClick={() => void markAll()}
+          onClick={() =>
+            void confirm(
+              open.map(({ decision }) => decision),
+              true,
+              null,
+            )
+          }
         >
           <Check />
           Mark all done
         </button>
       )}
-      <FailureNote failure={failure} />
+      {!hasTarget && <FailureNote failure={failure} />}
       {changes.map((change) => (
         <Change
-          key={change.decision + change.state}
+          key={change.decision}
           item={item}
           change={change}
           state={state}
+          isRunning={isRunning}
+          failure={target === change.decision ? failure : null}
+          onConfirm={(isDone) =>
+            void confirm([change.decision], isDone, change.decision)
+          }
         />
       ))}
     </div>
@@ -108,24 +149,25 @@ function Change({
   item,
   change,
   state,
+  isRunning,
+  failure,
+  onConfirm,
 }: {
   item: ReviewItem;
   change: RequestedChange;
   state: ReviewState;
+  isRunning: boolean;
+  failure: Failure | null;
+  onConfirm: (isDone: boolean) => void;
 }) {
-  const [isOpen, setOpen] = useState(change.state !== "done");
-  const { run, isRunning, failure } = useAction();
+  const isDone = change.state === "done";
+  const [isOpen, setOpen] = useState(!isDone);
+  // A confirmed change closes, and one that goes back to agents opens.
+  useEffect(() => setOpen(!isDone), [isDone]);
   const itemNames = useItemNames();
   const [label, Glyph] = kindOf(change, state);
   const others = itemNames(change.items.filter((id) => id !== item.id));
   const { addressed } = change;
-  const mark = (isDone: boolean) =>
-    void run({
-      type: "confirm-change",
-      decision: change.decision,
-      version: versionOf(state, change.decision),
-      isDone,
-    });
   return (
     <details
       className={cls("change", change.state)}
@@ -155,11 +197,11 @@ function Change({
         </p>
       )}
       <div className="row">
-        {change.state === "done" ? (
+        {isDone ? (
           <button
             type="button"
             disabled={isRunning}
-            onClick={() => mark(false)}
+            onClick={() => onConfirm(false)}
           >
             Reopen
           </button>
@@ -168,7 +210,7 @@ function Change({
             <button
               type="button"
               disabled={isRunning}
-              onClick={() => mark(true)}
+              onClick={() => onConfirm(true)}
             >
               <Check />
               {change.state === "addressed" ? "Confirm" : "Mark done"}
@@ -177,7 +219,7 @@ function Change({
               <button
                 type="button"
                 disabled={isRunning}
-                onClick={() => mark(false)}
+                onClick={() => onConfirm(false)}
               >
                 Needs more work
               </button>

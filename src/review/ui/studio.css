@@ -1425,6 +1425,9 @@ body {
   .changes > button {
     margin-top: 9px;
   }
+  .changes > .missing {
+    margin-top: 6px;
+  }
   .change {
     margin-top: 9px;
     padding: 8px 11px;

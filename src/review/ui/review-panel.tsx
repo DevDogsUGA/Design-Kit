@@ -8,7 +8,12 @@ import {
 } from "../contract";
 import type { ReviewItem } from "../items";
 import { type Approval, ApproveButton, ApproveStep } from "./approve";
-import { changesOf, RequestedChanges, SendChanges } from "./changes";
+import {
+  changesOf,
+  otherChangesOf,
+  RequestedChanges,
+  SendChanges,
+} from "./changes";
 import type { CheckRun, Reports } from "./check-run";
 import { Checks, CheckSummary } from "./checks";
 import { count, useStudio } from "./context";
@@ -145,7 +150,8 @@ function Meta({
     case "changes": {
       const all = changesOf(item, state);
       const done = all.filter((change) => change.state === "done").length;
-      return all.length > 0 ? `${done} / ${all.length} done` : "None";
+      if (all.length > 0) return `${done} / ${all.length} done`;
+      return otherChangesOf(item, state).length > 0 ? "Fix the files" : "None";
     }
     case "dependencies": {
       const approved = uses.filter(

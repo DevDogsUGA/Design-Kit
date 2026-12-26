@@ -36,6 +36,7 @@ import {
   isCovered,
   isStepDone,
   nextDependency,
+  otherChanges,
   reopenedBy,
   reviewSections,
 } from "../../src/review/ui/status";
@@ -386,6 +387,38 @@ describe("the review list", () => {
     expect(reviewAt("1")).toMatchObject({ status: "outdated" });
     expect(isCovered(reviewAt("1"))).toBe(true);
     expect(isCovered(reviewAt("2"))).toBe(false);
+  });
+  it("finds what the code needs without a decision", () => {
+    const tag = { ...item("tag"), otherFiles: ["other.stories.tsx"] };
+    const question = { name: "Layout", options: { field: "Above" } };
+    /** The server's own rules, because the page relies on their order. */
+    const { missing } = createReview(
+      {
+        items: [tag],
+        designs: [{ id: "field", name: "Field" }],
+        decisions: [{ id: "layout", items: ["tag"], ...question }],
+        sources: {},
+        approvals: {},
+        devices: mergeDevices(),
+        colorSchemes: ["light"],
+        hasValidDesigns: true,
+        blocked: {},
+      },
+      {
+        ...EMPTY_REVIEW,
+        decisions: {
+          layout: {
+            question,
+            choice: { keep: ["field"], as: null, split: {} },
+            ...{ isSent: true, addressed: null, isDone: false, at: 1 },
+          },
+        },
+      },
+    ).review("tag");
+    expect(missing.filter(({ step }) => step === "changes")).toHaveLength(2);
+    expect(otherChanges({ missing }, 1)).toEqual([
+      expect.stringContaining('have the same component id "tag"'),
+    ]);
   });
   it("finds the item of a refused action that has changed since", () => {
     const refusal = {
