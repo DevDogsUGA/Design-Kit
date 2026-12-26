@@ -33,6 +33,10 @@
       "types": "./dist/storybook-next-navigation.d.ts",
       "default": "./dist/storybook-next-navigation.js"
     },
+    "./storybook/review-frame": {
+      "types": "./dist/storybook-review-frame.d.ts",
+      "default": "./dist/storybook-review-frame.js"
+    },
     "./prototype": {
       "types": "./dist/prototype.d.ts",
       "default": "./dist/prototype.js"
@@ -172,6 +176,7 @@
     "@vitejs/plugin-react": "6.3.1",
     "@vitest/browser-playwright": "5.1.2",
     "ajv": "8.20.0",
+    "bippy": "0.6.1",
     "cn": "0.5.2",
     "colorjs.io": "0.7.1",
     "eslint": "10.17.0",
@@ -181,6 +186,7 @@
     "prettier": "3.10.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-grab": "0.2.0",
     "storybook": "11.0.7",
     "storybook-addon-tag-badges": "4.1.2",
     "tailwindcss": "4.3.5",

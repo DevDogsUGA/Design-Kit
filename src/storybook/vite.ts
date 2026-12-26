@@ -1,4 +1,5 @@
 import type { InlineConfig, Plugin, PluginOption } from "vite";
+import { REVIEW_ORIGIN_VARIABLE, reviewFramePlugin } from "./review-plugin";
 
 export interface FilterPluginsOptions {
   /** More plugin names to remove. A string must match the whole name. */
@@ -46,6 +47,8 @@ export function createStorybookViteConfig(
   return async (config) => {
     const plugins = await filterCloudflarePlugins(config.plugins, options);
     if (options.alias) plugins.push(aliasPlugin(options.alias));
+    const reviewOrigin = process.env[REVIEW_ORIGIN_VARIABLE];
+    if (reviewOrigin) plugins.push(reviewFramePlugin(reviewOrigin));
     return { ...config, plugins };
   };
 }

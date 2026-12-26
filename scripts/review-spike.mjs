@@ -1,0 +1,327 @@
+/* global addEventListener, document, fetch, window */
+// Phase 0 spike. Checks the review frame script in a real app:
+//
+//   node scripts/review-spike.mjs <app directory> <folder for the test component>
+//
+// The app needs Storybook and this build of the kit. The script writes a test
+// component, starts Storybook, and acts as the studio from another port.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const app = resolve(process.argv[2]);
+const folder = process.argv[3];
+const file = `${folder}/spike.tsx`;
+mkdirSync(join(app, folder), { recursive: true });
+const component = `import { useState } from "react";
+import { createPortal } from "react-dom";
+
+function Heading({ children }: { children: string }) {
+  return <h2 data-line="5">{children}</h2>;
+}
+export function EventRow() {
+  const [count, setCount] = useState(0);
+  return (
+    <section style={{ padding: 20 }}>
+      <Heading>Hack night</Heading>
+      <ul>
+        {["One", "Two"].map((name) => (
+          <li key={name}>{name}</li>
+        ))}
+      </ul>
+      <button type="button" onClick={() => setCount(count + 1)}>
+        Clicked {count}
+      </button>
+      {createPortal(<p role="note">In a portal</p>, document.body)}
+    </section>
+  );
+}
+export function Faint() {
+  return <p style={{ color: "#ccc", background: "#fff", width: 900 }}>Hard to read</p>;
+}
+`;
+writeFileSync(join(app, file), component);
+writeFileSync(
+  join(app, `${folder}/spike.stories.tsx`),
+  `import { EventRow, Faint } from "./spike";
+export default { title: "Spike", tags: ["proposed"] };
+export const Row = { render: () => <EventRow /> };
+export const LowContrast = { render: () => <Faint /> };
+`,
+);
+const lineOf = (text, source = component) =>
+  source.slice(0, source.indexOf(text)).split("\n").length;
+
+const results = [];
+function check(name, ok, detail = "") {
+  results.push(ok);
+  console.log(`${ok ? "pass" : "FAIL"}  ${name}${detail ? `  ${detail}` : ""}`);
+}
+
+async function host() {
+  const server = createServer((_, response) => {
+    response.setHeader("content-type", "text/html");
+    response.end("<!doctype html><body style='margin:0'></body>");
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, origin: `http://127.0.0.1:${server.address().port}` };
+}
+async function storybook(port, origin) {
+  const env = { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1" };
+  if (origin) env.DESIGN_KIT_REVIEW_ORIGIN = origin;
+  const child = spawn(
+    process.execPath,
+    [
+      "node_modules/storybook/dist/bin/dispatcher.js",
+      ...["dev", "--ci", "--exact-port", "--host", "127.0.0.1", "-p", port],
+    ],
+    { cwd: app, env, detached: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let output = "";
+  for (const stream of [child.stdout, child.stderr])
+    stream.on("data", (text) => (output += text));
+  const url = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 200; i += 1) {
+    if (child.exitCode !== null) throw new Error(output);
+    if ((await fetch(url + "/index.json").catch(() => null))?.ok)
+      return {
+        url,
+        stop: () => child.exitCode ?? process.kill(-child.pid, "SIGKILL"),
+      };
+    await sleep(250);
+  }
+  child.kill();
+  throw new Error(`Storybook did not start.\n${output}`);
+}
+
+const studio = await host();
+const stranger = await host();
+async function freePort() {
+  const { server, origin } = await host();
+  server.close();
+  await once(server, "close");
+  return new URL(origin).port;
+}
+const ports = [await freePort(), await freePort()];
+const browser = await chromium.launch();
+const cleanup = [];
+try {
+  const [linked, plain] = await Promise.all([
+    storybook(ports[0], studio.origin),
+    storybook(ports[1]).catch((error) => error),
+  ]);
+  cleanup.push(linked.stop);
+  if (plain.stop) cleanup.push(plain.stop);
+
+  async function open(origin, url, story, { scale = 1, width = 700 } = {}) {
+    const page = await browser.newPage({
+      viewport: { width: 1300, height: 900 },
+    });
+    page.setDefaultTimeout(30_000);
+    await page.goto(origin);
+    await page.evaluate(
+      ({ src, scale, width }) => {
+        window.messages = [];
+        window.events = [];
+        addEventListener("message", (event) => {
+          if (event.data?.channel === "design-kit-review") {
+            window.messages.push(event.data);
+            return;
+          }
+          let data = event.data;
+          try {
+            if (typeof data === "string") data = JSON.parse(data);
+          } catch {
+            return;
+          }
+          if (data?.event) window.events.push(data.event);
+        });
+        const frame = document.createElement("iframe");
+        frame.id = "frame";
+        frame.style.cssText = `width:${width}px;height:600px;border:0;transform-origin:0 0;transform:scale(${scale})`;
+        frame.src = src;
+        document.body.append(frame);
+      },
+      { src: `${url}/iframe.html?viewMode=story&id=${story}`, scale, width },
+    );
+    const frame = page.frameLocator("#frame");
+    const send = (message) =>
+      page.evaluate(
+        (message) =>
+          document
+            .getElementById("frame")
+            .contentWindow.postMessage(
+              { channel: "design-kit-review", ...message },
+              "*",
+            ),
+        message,
+      );
+    const next = async (type, act) => {
+      const from = await page.evaluate(() => window.messages.length);
+      await act();
+      const handle = await page.waitForFunction(
+        ({ type, from }) =>
+          window.messages.slice(from).findLast((m) => m.type === type),
+        { type, from },
+      );
+      return handle.jsonValue();
+    };
+    return { page, frame, send, next };
+  }
+
+  const row = await open(studio.origin, linked.url, "spike--row", {
+    scale: 0.5,
+  });
+  await row.frame.getByText("Hack night").waitFor();
+  const count = row.frame.getByRole("button", { name: /Clicked/ });
+  await row.page.waitForFunction(() =>
+    window.messages.some((m) => m.type === "ready"),
+  );
+  check("The frame reports to the studio on another port", true);
+
+  await row.send({ type: "inspect", active: true });
+  await sleep(100);
+  const pick = async (locator) =>
+    (await row.next("pick", () => locator.click())).element;
+  const heading = await pick(row.frame.getByText("Hack night"));
+  console.log("      raw sources:", JSON.stringify(heading.sources));
+  const at = (element, name, line) =>
+    element.sources.some(
+      (s) => s.file?.endsWith(file) && s.component === name && s.line === line,
+    );
+  check(
+    "Component names and lines, in a scaled frame",
+    heading.name === "h2" &&
+      at(heading, "Heading", lineOf("<h2")) &&
+      at(heading, "EventRow", lineOf("<Heading>")),
+  );
+  const second = await pick(row.frame.getByText("Two"));
+  check(
+    "A repeated element has its own path",
+    (await row.frame.locator(second.path).count()) === 1 &&
+      (await row.frame.locator(second.path).innerText()) === "Two",
+    second.path,
+  );
+  const note = await pick(row.frame.getByRole("note"));
+  check("An element in a portal", at(note, "EventRow", lineOf("<p role")));
+  await pick(count);
+  check(
+    "Inspect keeps the click from the app",
+    (await count.innerText()) === "Clicked 0",
+  );
+  await row.send({ type: "inspect", active: false });
+  await count.click();
+  check(
+    "The app works with Inspect off",
+    (await count.innerText()) === "Clicked 1",
+  );
+
+  // The pin must match the element's real place after its frame changes size.
+  const first = await row.next("pins", () =>
+    row.send({ type: "track", pins: [{ id: "a", path: second.path }] }),
+  );
+  const moved = await row.next("pins", () =>
+    row.frame
+      .locator("section")
+      .evaluate((node) => (node.style.paddingTop = "90px")),
+  );
+  const box = await row.frame.locator(second.path).boundingBox();
+  check(
+    "A pin follows its element",
+    moved.pins[0].rect.y - first.pins[0].rect.y === 70 &&
+      Math.abs(moved.pins[0].rect.y * 0.5 - box.y) < 1,
+  );
+
+  // Move the code down two lines. The reported line must move too.
+  const later = `// one\n// two\n${component}`;
+  writeFileSync(join(app, file), later);
+  await sleep(2500);
+  await row.send({ type: "inspect", active: true });
+  await sleep(100);
+  const edited = await pick(row.frame.getByText("Hack night"));
+  check(
+    "Lines are right after an edit with hot reload",
+    at(edited, "Heading", lineOf("<h2", later)),
+    JSON.stringify(edited.sources[0]),
+  );
+  writeFileSync(join(app, file), component);
+
+  const axe = async (story) => {
+    const { page, send, next } = await open(studio.origin, linked.url, story, {
+      width: 375,
+    });
+    const event = await page.waitForFunction(() =>
+      window.events.find((e) => e.type === "storyFinished"),
+    );
+    const { reporters } = (await event.jsonValue()).args[0];
+    const report = reporters?.find((r) => r.type === "a11y");
+    await page.waitForFunction(() =>
+      window.messages.some((m) => m.type === "ready"),
+    );
+    const { overflow } = await next("measured", () =>
+      send({ type: "measure" }),
+    );
+    return { report, overflow };
+  };
+  const [good, bad] = await Promise.all([
+    axe("spike--row"),
+    axe("spike--low-contrast"),
+  ]);
+  check(
+    "Storybook sends axe results to the studio",
+    Boolean(good.report?.result) &&
+      Boolean(
+        bad.report?.result?.violations.some((v) => v.id === "color-contrast"),
+      ),
+    JSON.stringify({
+      good: good.report?.status,
+      bad: bad.report?.status,
+      rules: bad.report?.result?.violations.map((v) => v.id),
+    }),
+  );
+  check(
+    "Overflow at the real width",
+    good.overflow === 0 && bad.overflow > 400,
+    `${good.overflow} and ${bad.overflow} px`,
+  );
+
+  // A page on any other port gets nothing, even if it asks.
+  const other = await open(stranger.origin, linked.url, "spike--row");
+  await other.frame.getByText("Hack night").waitFor();
+  await sleep(1500);
+  await other.send({ type: "inspect", active: true });
+  await sleep(200);
+  await other.frame.getByRole("button", { name: /Clicked/ }).click();
+  await sleep(300);
+  check(
+    "Another origin gets no answer",
+    (await other.page.evaluate(() => window.messages.length)) === 0 &&
+      (await other.frame.getByRole("button", { name: "Clicked 1" }).count()) ===
+        1,
+  );
+  if (plain.stop) {
+    const html = await (await fetch(plain.url + "/iframe.html")).text();
+    check(
+      "No script without the variable",
+      !html.includes("design-kit-review"),
+    );
+  } else
+    check(
+      "Storybook without the variable starts",
+      false,
+      plain.message.slice(0, 300),
+    );
+} catch (error) {
+  check("The spike ran to the end", false, error.stack);
+} finally {
+  await browser.close();
+  for (const stop of cleanup) stop();
+  studio.server.close();
+  stranger.server.close();
+  writeFileSync(join(app, file), component);
+}
+process.exit(results.every(Boolean) ? 0 : 1);

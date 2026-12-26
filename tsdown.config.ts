@@ -59,4 +59,18 @@ export default defineConfig([
       prototype: "src/prototype/index.ts",
     },
   },
+  {
+    // The script for preview frames. It bundles React Grab's element functions,
+    // so an app installs nothing extra.
+    ...shared,
+    name: "review-frame",
+    platform: "browser",
+    entry: {
+      "storybook-review-frame": "src/storybook/review-frame.ts",
+    },
+    deps: {
+      onlyBundle: ["react-grab", "bippy"],
+      onlyImport: declaredPackages,
+    },
+  },
 ]);
