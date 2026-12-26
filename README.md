@@ -1,8 +1,40 @@
 # Design-Kit
 
-Design-Kit is a component workflow for sites that use shadcn/ui, Tailwind CSS v4, and Storybook 11. Base components start as drafts. A person reviews them in Storybook, and a command moves the approved ones into the folder that pages may import.
+Design-Kit is a component workflow for sites that use shadcn/ui, Tailwind CSS v4, and Storybook 11. Base components start as drafts. A person reviews them in the review studio, and an approval moves them into the folder that pages may import.
 
 The package is published on npm as [`@devdogsuga/design-kit`](https://www.npmjs.com/package/@devdogsuga/design-kit).
+
+## Get started
+
+You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Node 22.20, 24, or 26 and later. The commands use npm. [Package managers](#package-managers) has the ones for pnpm, Yarn and Bun.
+
+1. **Set up the app.** Run this in the app directory:
+
+   ```sh
+   npx @devdogsuga/design-kit init
+   npx --no -- playwright install chromium
+   ```
+
+   `init` installs the packages, writes the config files, and adds starter components as drafts. The second command installs the browser for the story tests. Commit the result.
+
+2. **Start the review studio.** It shows every story of the app, and runs until you press Ctrl+C:
+
+   ```sh
+   npm run review
+   ```
+
+3. **Approve a first component.** Open the Review tab and choose a draft. Go through its steps, approve each variation, run the checks, and click Approve. The studio moves the component from the draft folder to the `ui` folder. Approve needs your `user.name` in Git.
+
+4. **Commit the approval file** with the files that moved:
+
+   ```sh
+   git add design-approvals design-kit.json src
+   git commit -m "Approve the button"
+   ```
+
+5. **Connect a coding agent.** It reads the comments that you send, and changes the code. Add the server in [Work with agents](#work-with-agents) to the MCP config of the agent. Then write a comment in the studio and click Send feedback.
+
+[Review studio](#review-studio) describes each step, and what opens an approved component again.
 
 ## What the package contains
 
@@ -18,17 +50,9 @@ The package is published on npm as [`@devdogsuga/design-kit`](https://www.npmjs.
 
 The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
-It supports Vite 8 apps and [vinext](https://vinext.dev) apps on React 19. It needs Node 22.20, 24, or 26 and later.
+## Setup
 
-## Set up an app
-
-Run this in the app directory:
-
-```sh
-npx @devdogsuga/design-kit init
-```
-
-`init` adds `design-kit update --on-prepare` to the `prepare` script in `package.json`. After an install, that script offers to update the generated files when the package is newer than they are. Pass `--no-prepare` to leave the script out. Pass `--disable-telemetry` to persist `disableTelemetry: true` in `design-kit.json` so `.storybook/main.ts` stays managed by `design-kit update`.
+`init` adds the script `review`, which starts the review studio, unless `package.json` has a script with that name. It also adds `design-kit update --on-prepare` to the `prepare` script in `package.json`. After an install, that script offers to update the generated files when the package is newer than they are. Pass `--no-prepare` to leave the script out. Pass `--disable-telemetry` to persist `disableTelemetry: true` in `design-kit.json` so `.storybook/main.ts` stays managed by `design-kit update`.
 
 In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.
 
@@ -36,13 +60,27 @@ When `paths.theme` uses unconditional `@import` rules for local or package `.css
 
 When `components.json` points `aliases.utils` at an existing local helper file that exports `cn` and does not import `cn`, and `package.json` does not declare `cn`, `init` skips installing the `cn` package. `add` and `update --apply-components` then rewrite bare `cn` imports in drafts, hooks, and downloaded registry stories to `aliases.utils`. Every name that a file imports from `cn` must be exported by the helper. Otherwise `add` rolls back with `add.unsupported-utils-import`, and `update` skips the component with `update.unsupported-utils-import`.
 
-The `design-kit` commands in this README use npm. `npx --no --` runs the `design-kit` that the app installed, and the `--` passes every later flag, such as `--json`, to `design-kit`. Yarn 2 and later projects use `yarn exec design-kit`, Yarn 1 projects use `yarn --silent exec -- design-kit`, pnpm projects use `pnpm exec design-kit`, and Bun projects use `bunx --no-install design-kit`. In Yarn 1, `--silent` keeps the Yarn banner out of stdout, so `--json` output still parses, and `--` passes every later flag to `design-kit`. `init`, `update`, and `design-kit skill` write the commands in the skills with the runner of the project.
+### Package managers
+
+The `design-kit` commands in this README use npm. Replace the start of each command with the one of your package manager. `init`, `update`, and `design-kit skill` write the commands in the skills with the runner of the project.
+
+| Project          | Start of each command   |
+| :--------------- | :---------------------- |
+| npm              | `npx --no --`           |
+| pnpm             | `pnpm exec`             |
+| Yarn 2 and later | `yarn exec`             |
+| Yarn 1           | `yarn --silent exec --` |
+| Bun              | `bunx --no-install`     |
+
+`npx --no --` runs the `design-kit` that the app installed, and the `--` passes every later flag, such as `--json`, to `design-kit`. In Yarn 1, `--silent` keeps the Yarn banner out of stdout, so `--json` output still parses, and `--` passes every later flag to `design-kit`.
 
 Design-Kit finds the package manager in the app directory and the folders above it, up to the git root. Without a `.git` entry, as in an archive or a Docker build, it looks up to the closest workspace root, which has `pnpm-workspace.yaml` or a `package.json` with `workspaces`. A `packageManager` field in `package.json` wins over a lockfile. In a project with neither, `init --package-manager <name>` writes `packageManager` to `design-kit.json`, and later commands use that name until a lockfile or a `packageManager` field exists.
 
 Yarn 4 never runs `prepare` when you install a workspace. It runs only `preinstall`, `install`, and `postinstall`, whatever the value of `enableScripts`. In a Yarn 4 repository, the other `design-kit` commands, Storybook, and the Vitest tests still report an outdated version.
 
-To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in `renovate.json` or a workflow step that runs `npx --no -- design-kit update --yes` when `@devdogsuga/design-kit` is bumped. In a Yarn, pnpm, or Bun project, replace `npx --no --` with `yarn exec`, `pnpm exec`, or `bunx --no-install`:
+### Automatic updates
+
+To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in `renovate.json` or a workflow step that runs `npx --no -- design-kit update --yes` when `@devdogsuga/design-kit` is bumped. This example is for npm:
 
 ```json
 {
@@ -59,13 +97,30 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
 }
 ```
 
+### Check the setup
+
+`npx --no -- design-kit doctor` checks the config and the generated files, and writes nothing. It exits with 1 for an error. With `--strict`, a warning counts too. These checks are about the review and the deprecated options, and need no running Storybook:
+
+| ID                                 | Severity | Meaning                                                                                                 |
+| :--------------------------------- | :------- | :------------------------------------------------------------------------------------------------------ |
+| `review.designs-invalid`           | Error    | `design-review.json` has a mistake, and the studio approves nothing until you fix it. One line for each |
+| `review.state-linked`              | Error    | `.design-kit` is a link, so `review` refuses to start                                                   |
+| `review.not-ignored`               | Warning  | Git has or would add a file in `.design-kit/`, which holds the private review and the token for agents  |
+| `approvals.outdated`               | Warning  | An approved component has changed                                                                       |
+| `approvals.orphaned`               | Warning  | The component of an approval no longer exists                                                           |
+| `approvals.unbuilt`                | Warning  | A generated file of another package is missing, so an approval cannot be checked                        |
+| `approvals.invalid`                | Warning  | An approval file is damaged                                                                             |
+| `recovery.open`                    | Warning  | [A killed command](#after-a-killed-command) left files half changed                                     |
+| `storybook.annotations-deprecated` | Warning  | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)             |
+| `prototype.canvas-deprecated`      | Warning  | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                  |
+
 ## Adopt existing components
 
 A component that was in the `ui` folder before Design-Kit can stay there. While `storyCoverage.exclude` in `design-kit.json` lists it, its story may be missing, `proposed`, or `open`. `promote` requires `proposed`, so settle the questions in an `open` story and change its tag to `proposed` first. Pass `design-kit doctor --strict --allow-baseline` in CI to fail on errors and other warnings while still allowing the adoption exclusion list.
 
 1. Run `npx --no -- design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
 2. Edit the story to show the component's real states, and have a person review it.
-3. Run `npx --no -- design-kit promote <name>`. It leaves the component in place, changes the story's tag to `agreed`, and removes the component from `storyCoverage.exclude`.
+3. Approve it in the [review studio](#review-studio), or run `npx --no -- design-kit promote <name>` after the review. Both do the same: the command leaves the component in place, changes the story's tag to `agreed`, and removes the component from `storyCoverage.exclude`.
 
 ## Review studio
 
@@ -75,14 +130,14 @@ A component that was in the `ui` folder before Design-Kit can stay there. While 
 npx --no -- design-kit review
 ```
 
+The studio uses port 4400, or a free port when 4400 is in use. `--port <number>` picks another one. `--no-open` leaves the browser closed. Only this computer can open the studio, and it shows the app only with the private link of the current run.
+
 - The list on the left has each component and each MDX page. The folders in `design-kit.json` decide the groups.
 - The bar above the previews picks the device, the theme, and the story. To see several side by side, turn on Compare in the upper left corner of the canvas, or hold Ctrl or Command and click. Each frame shows the size of its device.
 - The panel on the right edits the props of a story. An edit changes the preview and not the code.
 - The address keeps the item, its stories, devices, and themes. The Back and Forward buttons of the browser move between items, and a link opens the same view while the studio runs.
 
 Each preview is a page of Storybook at the real width and height of the device, so media queries work as they do in the app. The studio hides the empty space around a small component.
-
-The studio uses port 4400, or a free port when 4400 is in use. `--port <number>` picks another one. `--no-open` leaves the browser closed. Only this computer can open the studio, and it shows the app only with the private link of the current run.
 
 In the studio's previews, a link to another page does nothing, and the Agentation toolbar stays off.
 
@@ -92,11 +147,11 @@ The Settings button sets the theme of the studio in this browser, and edits `des
 
 The Review tab lists every item that is not approved. An item goes through seven steps:
 
-1. Design decisions. Choose one design, or keep several as a prop or an A/B test.
+1. Design decisions. Choose one design, or keep several as a prop or an A/B test. [Designs to choose from](#designs-to-choose-from) says how to list them.
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
 3. Dependencies. Approve the items that this one uses first.
 4. Variations. Approve each story on each device and in each theme. Approve waits until the preview has rendered the current code at the current size. When a file changes just after you approve a variation, the studio takes that approval back and asks you to look again. A story that fails to render cannot be approved.
-5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. When a play function fails in a preview, the studio runs the story test of that story at the same size and in the same theme, and the result of the test counts. A failed play function stays open until its story test passes or you run the checks again. A preview that you open later does not clear it. Check results that an earlier version saved do not say which theme they had, so those checks run again. A story in the studio gets no keyboard focus from Chrome, and a story test has a page of its own. This needs `createStorybookTestProject()` from this version in the Vitest config. If the test cannot run, the failure stays and its text says why. Storybook runs a play function before `withThemeByClassName` sets the class, so a play function cannot tell the dark theme from the light one. Axe runs after it. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
+5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. [Checks](#checks) has the details.
 6. Comments. A blocking comment holds up its item until you resolve it. A suggestion holds up nothing. When the last comment is resolved, an earlier approval counts again if nothing else changed.
 7. Approve.
 
@@ -112,7 +167,18 @@ A move can change the Storybook id of a component. Approve then writes the new i
 | `design-review.json` | The designs, and the decisions for the reviewer. The file is optional                                          | Commit it                                    |
 | `.design-kit/`       | The review so far on this computer, the address of the running studio for agents, and the files for a recovery | Ignored. The folder has its own `.gitignore` |
 
-These changes open an approved item again:
+### Checks
+
+When a play function fails in a preview, the studio runs the story test of that story at the same size and in the same theme, and the result of the test counts. A story in the studio gets no keyboard focus from Chrome, and a story test has a page of its own. This needs `createStorybookTestProject()` from this version in the Vitest config. If the test cannot run, the failure stays and its text says why.
+
+- A failed play function stays open until its story test passes or you run the checks again. A preview that you open later does not clear it.
+- Storybook runs a play function before `withThemeByClassName` sets the class, so a play function cannot tell the dark theme from the light one. Axe runs after it.
+- When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
+- Check results that an earlier version saved do not say which theme they had, so those checks run again.
+
+### What opens an approved item again
+
+These changes open an approved item again. `design-kit doctor` reports a changed file as `approvals.outdated`.
 
 - An edit to the component, to its stories, or to a file that it imports at any depth. An edit to a button also opens every item that uses the button.
 - An edit to a part of the theme that the item depends on: a token or class that its files name, whatever those read, and every rule that applies to all elements. A page of documentation depends on the whole theme. An edit that changes the order of the CSS layers opens every component. So does a new `@layer` block without a name. A rule that moves from one such block to another opens the items that use it. A comment, or a new token that nothing names, opens no component. The studio also finds a class name that code joins from two pieces, but not one from three pieces, from single letters, or with a piece that ends in the middle of a word, as in `"mulberr" + "yRibbon"`. Tailwind does not find such a class either. When Design-Kit cannot tell, the edit opens every item.
@@ -138,42 +204,6 @@ Inspect works as in the developer tools of a browser. Click Inspect in the upper
 Agents see a comment only after you click Send feedback. The button sends the comments that the item's panel lists, and the item's requested changes. Send all feedback, in the search with Ctrl+K, sends those of every item. When the app loses an item, the item list gets a button that opens its comments, and Send all feedback leaves them out. The studio shows a message when an agent replies or says that it addressed a comment. You still resolve the comment yourself.
 
 When Approve gives a draft a new id, its comments follow. In two cases a comment can end up at the wrong draft. A comment that someone saves after you approved the draft and withdrew that approval stays under the old id. And while Storybook still lists a draft that is gone, a comment on a new draft with the same id can go to the first one.
-
-### Work with agents
-
-`design-kit mcp` connects a coding agent to the studio that runs for this app. Add it to the MCP config of the agent. The config has no token and no port, so you can commit it:
-
-```json
-{
-  "mcpServers": {
-    "design-kit": {
-      "command": "npx",
-      "args": ["--no", "--", "design-kit", "mcp"]
-    }
-  }
-}
-```
-
-Start the agent in the folder that has `design-kit.json`. It can start before the studio. Until `design-kit review` runs, each tool call says to start it.
-
-An agent sees a comment or a requested change after you press Send feedback. It can list its work, reply, add a comment, and say that a comment or a change is addressed. When you change the comment after the agent read it, the agent has to read it again before it can say so. It cannot approve, resolve, waive or decide. When you delete a sent comment, the agent hears that it is resolved. While an approval file is damaged, agents and the webhook hear nothing about its item.
-
-The studio also answers MCP over HTTP at `/mcp`. The address and the token for agents are in `.design-kit/studio-<process id>.json`. Only your user can read that file, and the studio removes it when it stops.
-
-For an agent without MCP, open Connect an agent in the search with Ctrl+K, and choose Copy as Markdown.
-
-### Webhook
-
-Set both variables before `design-kit review` to send each event of the review to an address:
-
-| Variable                    | Contents                                            |
-| :-------------------------- | :-------------------------------------------------- |
-| `DESIGN_KIT_WEBHOOK_URL`    | An address that starts with `http://` or `https://` |
-| `DESIGN_KIT_WEBHOOK_SECRET` | The key for the signature                           |
-
-A webhook can leave this computer. Its body has the ids and names of the item, comment or change, and the role and name of the person or agent. It never has the text of a comment.
-
-Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have. When the studio starts again after its saved review was damaged, the webhook can miss the first event.
 
 ### Designs to choose from
 
@@ -214,6 +244,8 @@ The stories of a design have to be in one file. Otherwise nobody can approve the
 
 A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 
+### Device sizes
+
 `review.breakpoints` in `design-kit.json` sets the preview sizes in CSS pixels. You can also change them in the settings of the studio, which say how many approved variations and items the new sizes open again. A device that is missing keeps its default size: 1280 by 800 for `desktop`, 768 by 1024 for `tablet`, and 375 by 812 for `phone`.
 
 ```json
@@ -221,6 +253,46 @@ A new name, description or option text opens a decision again, and so does a new
   "review": { "breakpoints": { "tablet": { "width": 820, "height": 1180 } } }
 }
 ```
+
+### Work with agents
+
+`design-kit mcp` connects a coding agent to the studio that runs for this app. Add it to the MCP config of the agent. The config has no token and no port, so you can commit it:
+
+```json
+{
+  "mcpServers": {
+    "design-kit": {
+      "command": "npx",
+      "args": ["--no", "--", "design-kit", "mcp"]
+    }
+  }
+}
+```
+
+In a project with another package manager, take the command and its arguments from [Package managers](#package-managers). In a pnpm project, for example, `command` is `pnpm` and `args` is `["exec", "design-kit", "mcp"]`.
+
+Start the agent in the folder that has `design-kit.json`. It can start before the studio. Until `design-kit review` runs, each tool call says to start it.
+
+An agent can list its work, reply, add a comment, and say that a comment or a change is addressed. When you change the comment after the agent read it, the agent has to read it again before it can say so. It cannot approve, resolve, waive or decide. When you delete a sent comment, the agent hears that it is resolved. While an approval file is damaged, agents and the webhook hear nothing about its item.
+
+`npx --no -- design-kit skill` prints the `design-system` skill, which tells an agent how to write the stories, list the designs, and answer the feedback. `init` installs it for agents that read `.agents/skills` or `.claude/skills`.
+
+The studio also answers MCP over HTTP at `/mcp`. The address and the token for agents are in `.design-kit/studio-<process id>.json`. Only your user can read that file, and the studio removes it when it stops.
+
+For an agent without MCP, open Connect an agent in the search with Ctrl+K, and choose Copy as Markdown.
+
+### Webhook
+
+Set both variables before `design-kit review` to send each event of the review to an address:
+
+| Variable                    | Contents                                            |
+| :-------------------------- | :-------------------------------------------------- |
+| `DESIGN_KIT_WEBHOOK_URL`    | An address that starts with `http://` or `https://` |
+| `DESIGN_KIT_WEBHOOK_SECRET` | The key for the signature                           |
+
+A webhook can leave this computer. Its body has the ids and names of the item, comment or change, and the role and name of the person or agent. It never has the text of a comment.
+
+Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have. When the studio starts again after its saved review was damaged, the webhook can miss the first event.
 
 ### After a killed command
 
@@ -296,6 +368,8 @@ Pass the same aliases to `createStorybookTestProject()` in the Vitest config, so
 
 ## Prototype comparison and annotations
 
+`PrototypeCanvas` and the option `annotations` are deprecated since 0.5.0. Use the [review studio](#review-studio) instead: write the stories of each variant, list the variants in [`design-review.json`](#designs-to-choose-from), and comment on them there. Both keep working in 0.5.x. Storybook prints one warning for each when it starts in development and the app uses it, and `design-kit doctor` names the files.
+
 Use these tools to compare design directions before the tokens and base components are settled.
 
 `<PrototypeCanvas />` shows variants side by side, each in an `<iframe>` at a mobile and a desktop width. Give each variant its own development route on the same origin, and mount the canvas on another one:
@@ -338,13 +412,24 @@ export default createStorybookPreview({ annotations: true });
 
 The Agentation toolbar loads only in Storybook's dev server, and only in the canvas view of a story. It needs the `agentation` package too. Each story keeps its own pins.
 
-The `design-prototype` agent skill describes the whole process: build variants, annotate them, combine the parts that the reviewer keeps, and move the result into Design-Kit. `init` installs shims for both `design-system` and `design-prototype` by default (pass `--no-skills` to skip them). To install `design-prototype` separately in another repo, run:
+The `design-prototype` agent skill describes the whole process: build variants as stories, compare them in the studio, combine the parts that the reviewer keeps, and move the result into Design-Kit. `init` installs shims for both `design-system` and `design-prototype` by default (pass `--no-skills` to skip them). To install `design-prototype` separately in another repo, run:
 
 ```sh
 npx skills add DevDogsUGA/Design-Kit --skill design-prototype
 ```
 
 To print it from the installed package instead, run `npx --no -- design-kit skill prototype`. Without a name, `design-kit skill` prints the `design-system` skill.
+
+## Upgrade from 0.4
+
+Install the new version, then run `npx --no -- design-kit update`. To add the script `review` to `package.json`, run `npx --no -- design-kit init --yes --components none`, or add it yourself. These parts of the public API are new in 0.5.0:
+
+- The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
+- The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.
+- The key `review.breakpoints` in `design-kit.json`.
+- The variables `DESIGN_KIT_WEBHOOK_URL` and `DESIGN_KIT_WEBHOOK_SECRET`.
+- The checks of `doctor` in [Check the setup](#check-the-setup). An app that uses a deprecated option now gets a warning, which fails `doctor --strict`.
+- A killed `promote` or `add` no longer leaves files half changed. See [After a killed command](#after-a-killed-command) for its new diagnostics.
 
 ## Development
 
@@ -364,7 +449,9 @@ pnpm fixture vinext-cloudflare test
 
 If a step fails, the command prints the folder and leaves it in place. Run one fixture at a time, because each run rebuilds `dist`.
 
-`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. Pass `--port` to choose the port of the studio. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
+`node scripts/browser-checks.mjs <fixture>` sets up a copy of a fixture with `init` and runs the browser checks of the studio in it, as CI does. It takes about six minutes. Names of checks after the fixture, such as `studio frame`, run only those. Chromium comes from `pnpm exec playwright install --only-shell chromium`. To add a check, add its script to the list in that file.
+
+Each check is also a script of its own. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. All four take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 
