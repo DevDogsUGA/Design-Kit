@@ -30,10 +30,10 @@ export interface Report {
 /** The text of a check that stays open, because axe should have sent a report. */
 export const NO_AXE_REPORT = "Axe sent no report.";
 
-const RUNS_AGAIN: Failure = {
-  error:
-    "The result of a check could not be saved, so the check runs again. Approve when it has ended.",
-};
+/** Why no approval can start while a check has no saved result. */
+const runsAgain = ({ item }: Report): Failure => ({
+  error: `A check result of ${item.id} could not be saved, so the check runs again. Approve when it has ended.`,
+});
 
 /** What a story that ended says about its checks. */
 export function issuesOf(story: {
@@ -192,7 +192,8 @@ export function createReportQueue(
       for (const [name, report] of unsaved)
         if (report.runsAgain && state && isOther(state, report))
           unsaved.delete(name);
-      return failure ?? (unsaved.size > 0 ? RUNS_AGAIN : null);
+      const [first] = unsaved.values();
+      return failure ?? (first ? runsAgain(first) : null);
     });
     return running;
   }

@@ -218,7 +218,7 @@ describe("the queue of check results", () => {
     page.refuse(null);
     page.change();
     page.read();
-    expect(await approve()).toContain("runs again");
+    expect(await approve()).toContain("result of tag could not be saved");
     page.add([], desktop);
     expect(await approve()).toContain("runs again");
     page.add([]);
