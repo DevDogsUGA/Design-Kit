@@ -32,6 +32,7 @@ import { runCli } from "../../src/cli/index";
 import { type DesignKitConfig } from "../../src/core/config";
 import { KIT_VERSION } from "../../src/core/version";
 import { designKit } from "../../src/eslint/index";
+import { mergeDevices } from "../../src/review/project";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -511,6 +512,7 @@ describe("approvals", () => {
     approvedAt: "2026-12-25T10:00:00.000Z",
     decisions: [],
     variations: ["default/desktop/light"],
+    devices: mergeDevices(),
     waived: [],
     storyFile: `${paths.ui}/button.stories.tsx`,
   };
