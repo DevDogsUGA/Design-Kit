@@ -155,4 +155,26 @@ describe("mergeDevices", () => {
       phone: { width: 400, height: 900 },
     });
   });
+  it.each<[string, Record<string, string>, number]>([
+    ["its only option", { red: "Red" }, 0],
+    ["one of its options", { orbit: "Red", red: "Red" }, 1],
+  ])(
+    "blocks the items of a decision when %s names no design",
+    (_, options, decisions) => {
+      const [banner] = file().decisions;
+      const placed = placeDesigns(
+        listed,
+        file({
+          decisions: [{ ...banner!, items: ["card", "gone"], options }],
+        }),
+      );
+      expect(placed.decisions).toHaveLength(decisions);
+      expect(placed.blocked).toEqual({
+        card: [
+          'In design-review.json, the decision "banner" has an option for "red", which is not in designs. Add the design or remove the option.',
+        ],
+      });
+      expect(placed.problems).toHaveLength(2);
+    },
+  );
 });

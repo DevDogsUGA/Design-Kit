@@ -11,9 +11,8 @@ import type {
 } from "./contract";
 import type { ReviewItem } from "./items";
 import type { MovedSource } from "./moves";
-import { DEVICE_IDS, type Device } from "./project";
+import { DEVICE_IDS, isSameSize } from "./project";
 import {
-  type Facts,
   isWaived,
   type Progress,
   type Review,
@@ -102,6 +101,13 @@ export function applyAction(
   actor: Actor,
   now: number,
 ): ActionChange {
+  // A file can still change after the review was read. Then the answer is saved
+  // for the old source, and does not count for the new one.
+  if ("source" in action) {
+    const item = review.item(action.item);
+    if (item && action.source !== review.review(item.id).source)
+      return refuse(changedText(item));
+  }
   switch (action.type) {
     case "decide":
       return decide(review, action.decision, action.choice, now);
@@ -309,7 +315,7 @@ function markVariations(
 ): ActionChange {
   const found = findVariations(review, id, variations);
   if ("error" in found) return refuse(found.error);
-  if (review.hasCurrentApproval(id))
+  if (review.isCovered(id))
     return isApproved ? accept(review.saved) : refuse(lockedText(found.item));
   const approved = new Set(review.approvedVariations(id));
   for (const key of variations) {
@@ -322,7 +328,7 @@ function markVariations(
       ...review.saved.approved,
       [id]: {
         source: own(review.facts.sources, id)?.source ?? "",
-        widths: widthsOf(review.facts),
+        devices: review.facts.devices,
         variations: [...approved],
         at: after(review, id, now),
       },
@@ -341,7 +347,7 @@ function reportChecks(
   );
   if ("error" in found) return refuse(found.error);
   const source = own(review.facts.sources, id)?.checkedSource ?? "";
-  const widths = widthsOf(review.facts);
+  const { devices } = review.facts;
   const before = own(review.saved.checks, id);
   return accept({
     ...review.saved,
@@ -349,9 +355,9 @@ function reportChecks(
       ...review.saved.checks,
       [id]: {
         source,
-        widths,
+        devices,
         results: {
-          ...(before?.source === source ? keepWidths(before, widths) : {}),
+          ...(before?.source === source ? keepSizes(before, devices) : {}),
           ...Object.fromEntries(
             results.map(({ variation, issues }) => [variation, issues]),
           ),
@@ -361,15 +367,17 @@ function reportChecks(
   });
 }
 
-/** The results of devices whose preview still has the same width. */
-function keepWidths<T>(
+/** The results of devices whose preview still has the same size. */
+function keepSizes<T>(
   before: Stamp & { results: Record<string, T> },
-  widths: Record<Device, number>,
+  devices: Stamp["devices"],
 ): Record<string, T> {
   return Object.fromEntries(
     Object.entries(before.results).filter(([key]) => {
       const device = key.split("/")[1];
-      return isDevice(device) && before.widths[device] === widths[device];
+      return (
+        isDevice(device) && isSameSize(before.devices[device], devices[device])
+      );
     }),
   );
 }
@@ -390,7 +398,8 @@ function waive(
     return refuse(`${item.name} has no story "${story}".`);
   const rules = review.waivers(id);
   if (isWaived(rules, story, rule) === isAccepted) return accept(review.saved);
-  if (review.hasCurrentApproval(id)) return refuse(lockedText(item));
+  if (review.isCovered(id) && !canWaiveAfterApproval())
+    return refuse(lockedText(item));
   return accept({
     ...review.saved,
     waived: {
@@ -405,6 +414,26 @@ function waive(
       },
     },
   });
+
+  /**
+   * A check that fails later suspends the approval, and a waiver ends that. The
+   * approval file does not have this waiver, so it can go again.
+   */
+  function canWaiveAfterApproval(): boolean {
+    if (!isAccepted)
+      return !isWaived(
+        own(review.facts.approvals, id)?.waived ?? [],
+        story,
+        rule,
+      );
+    return review
+      .review(id)
+      .variations.some(
+        (variation) =>
+          variation.story === story &&
+          variation.issues?.some((issue) => issue.rule === rule),
+      );
+  }
 }
 
 function findVariations(
@@ -427,16 +456,11 @@ function findVariations(
     : { error: `${item.name} has no variation "${unknown}".` };
 }
 
+export const changedText = ({ name }: ReviewItem) =>
+  `${name} changed after you opened it. Look at it again.`;
+
 const lockedText = ({ name }: ReviewItem) =>
   `${name} is approved. Withdraw the approval before you change its review.`;
-
-function widthsOf({ devices }: Facts): Record<Device, number> {
-  return {
-    desktop: devices.desktop.width,
-    tablet: devices.tablet.width,
-    phone: devices.phone.width,
-  };
-}
 
 /** A time that is later than the item's approval file. */
 function after({ facts }: Review, id: string, now: number): number {
@@ -469,7 +493,7 @@ export function keepApproval(
       ...saved.approved,
       [id]: {
         source: own(review.facts.sources, id)?.source ?? "",
-        widths: widthsOf(review.facts),
+        devices: review.facts.devices,
         variations: review.approvedVariations(id),
         at: time,
       },
@@ -568,6 +592,9 @@ function readAction(body: unknown): ReviewAction {
       "true or false",
     );
 
+  const source = () =>
+    field("source", readId, "the source of the item on screen");
+
   switch (body.type) {
     case "decide":
       return {
@@ -599,6 +626,7 @@ function readAction(body: unknown): ReviewAction {
       return {
         type: "mark-variations",
         item: id("item"),
+        source: source(),
         variations: field(
           "variations",
           (value) => atMost(readList(value, readVariationKey), MAX_VARIATIONS),
@@ -610,6 +638,7 @@ function readAction(body: unknown): ReviewAction {
       return {
         type: "report-checks",
         item: id("item"),
+        source: source(),
         results: field(
           "results",
           (value) => atMost(readList(value, readResult), MAX_VARIATIONS),
@@ -620,12 +649,13 @@ function readAction(body: unknown): ReviewAction {
       return {
         type: "waive",
         item: id("item"),
+        source: source(),
         story: id("story"),
         rule: id("rule"),
         isWaived: flag("isWaived"),
       };
     case "approve":
-      return { type: "approve", item: id("item") };
+      return { type: "approve", item: id("item"), source: source() };
     case "withdraw":
       return { type: "withdraw", item: id("item") };
     default:

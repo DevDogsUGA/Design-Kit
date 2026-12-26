@@ -31,6 +31,7 @@ import {
   isRecord,
   isVariationKey,
   readChoice,
+  readDevices,
   readId,
   readIssue,
   readList,
@@ -283,12 +284,9 @@ function readAddressed(value: unknown): Progress["addressed"] {
 }
 
 function readStamp(value: Record<string, unknown>): Stamp | null {
-  if (typeof value.source !== "string" || !isRecord(value.widths)) return null;
-  const { desktop, tablet, phone } = value.widths;
-  return typeof desktop === "number" &&
-    typeof tablet === "number" &&
-    typeof phone === "number"
-    ? { source: value.source, widths: { desktop, tablet, phone } }
+  const devices = readDevices(value.devices);
+  return typeof value.source === "string" && devices
+    ? { source: value.source, devices }
     : null;
 }
 

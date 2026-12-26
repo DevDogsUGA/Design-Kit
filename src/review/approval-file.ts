@@ -11,12 +11,15 @@ import {
   SHA_256,
 } from "../core/config";
 import { sha256 } from "../core/transaction";
+import { isComplete } from "./choices";
+import { type ApprovalFile, APPROVALS_FOLDER } from "./contract";
 import {
-  type ApprovalFile,
-  APPROVALS_FOLDER,
-  type Choice,
-  type VariationKey,
-} from "./contract";
+  isRecord,
+  isVariationKey,
+  readChoice,
+  readDevices,
+  readId,
+} from "./values";
 
 export interface ApprovalFiles {
   /** By item id. */
@@ -53,9 +56,18 @@ function isItemId(value: string): boolean {
   return value.length <= 200 && /^[\p{L}\p{M}\p{N}_-]+$/u.test(value);
 }
 
-/** The text that Prettier would also write. */
+/**
+ * The text that Prettier would also write. Throws for an approval that nobody
+ * could read again, because its item would never count as approved.
+ */
 export function formatApproval(approval: ApprovalFile): string {
-  return `${joinShortArrays(JSON.stringify(approval, null, 2))}\n`;
+  const text = `${joinShortArrays(JSON.stringify(approval, null, 2))}\n`;
+  const parsed = parseApproval(text, approval.item);
+  if (!parsed.ok)
+    throw new Error(
+      `Design-Kit cannot write the approval of ${approval.name}. ${parsed.reason}`,
+    );
+  return text;
 }
 
 /** Reads every approval. A missing folder holds none. */
@@ -131,6 +143,7 @@ export function parseApproval(text: string, item: string): Parsed {
   });
   const { schemaVersion, name, approvedBy, approvedAt, storyFile } = value;
   const { decisions, variations, waived, files } = value;
+  const devices = readDevices(value.devices);
   if (schemaVersion !== 1) return wrong("schemaVersion", "1");
   if (value.item !== item) {
     return wrong("item", `"${item}", as in the file name`);
@@ -141,17 +154,20 @@ export function parseApproval(text: string, item: string): Parsed {
     return wrong("approvedAt", "an ISO 8601 time");
   }
   if (!isListOf(decisions, isDecision)) {
-    return wrong("decisions", "a list of decisions with a choice");
+    return wrong("decisions", "a list of decisions with a settled choice");
   }
   if (!isListOf(variations, isVariationKey)) {
     return wrong("variations", 'a list of keys such as "outline/phone/dark"');
+  }
+  if (!devices) {
+    return wrong("devices", "a width and a height for each device");
   }
   if (!isListOf(waived, isWaiver)) {
     return wrong("waived", "a list of stories and rules");
   }
   if (
     storyFile !== undefined &&
-    !(isText(storyFile) && RELATIVE_PATH.test(storyFile))
+    !(isText(storyFile) && isPath(storyFile, RELATIVE_PATH))
   ) {
     return wrong("storyFile", "a relative path");
   }
@@ -168,15 +184,12 @@ export function parseApproval(text: string, item: string): Parsed {
       approvedAt,
       decisions,
       variations,
+      devices,
       waived,
       ...(storyFile !== undefined && { storyFile }),
       files,
     },
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isText(value: unknown): value is string {
@@ -195,31 +208,28 @@ function isDecision(
 ): value is ApprovalFile["decisions"][number] {
   return (
     isRecord(value) &&
-    isText(value.id) &&
+    readId(value.id) !== null &&
     isText(value.name) &&
     isChoice(value.choice)
   );
 }
 
-function isChoice(value: unknown): value is Choice {
-  return (
-    isRecord(value) &&
-    isListOf(value.keep, isText) &&
-    (value.as === null || value.as === "prop" || value.as === "test") &&
-    isRecord(value.split) &&
-    Object.values(value.split).every((part) => typeof part === "number")
-  );
-}
-
-function isVariationKey(value: unknown): value is VariationKey {
-  return (
-    typeof value === "string" &&
-    /^[^/]+\/(desktop|tablet|phone)\/(light|dark)$/.test(value)
-  );
+function isChoice(value: unknown): boolean {
+  const choice = readChoice(value);
+  return choice !== null && isComplete(choice);
 }
 
 function isWaiver(value: unknown): value is ApprovalFile["waived"][number] {
-  return isRecord(value) && isText(value.story) && isText(value.rule);
+  return (
+    isRecord(value) &&
+    readId(value.story) !== null &&
+    readId(value.rule) !== null
+  );
+}
+
+/** Node throws for a path with a null byte. */
+function isPath(path: string, pattern: RegExp): boolean {
+  return pattern.test(path) && !path.includes("\0");
 }
 
 function isHashes(value: unknown): value is Record<string, string> {
@@ -227,7 +237,7 @@ function isHashes(value: unknown): value is Record<string, string> {
     isRecord(value) &&
     Object.entries(value).every(
       ([path, hash]) =>
-        PROJECT_PATH.test(path) &&
+        isPath(path, PROJECT_PATH) &&
         typeof hash === "string" &&
         SHA_256.test(hash),
     )

@@ -10,6 +10,11 @@ export interface PlacedDesigns {
   decisions: Decision[];
   /** Ids in the file that name nothing. */
   problems: string[];
+  /**
+   * By item id. The problems with an option of a decision about the item. The
+   * reviewer cannot answer it as it was asked, so nobody can approve the item.
+   */
+  blocked: Record<string, string[]>;
 }
 
 /**
@@ -21,8 +26,12 @@ export function placeDesigns(
   file: DesignFile,
 ): PlacedDesigns {
   const problems: string[] = [];
-  const report = (where: string, text: string) =>
-    problems.push(`In design-review.json, ${where} ${text}`);
+  const blocked: Record<string, string[]> = {};
+  const report = (where: string, text: string): string => {
+    const problem = `In design-review.json, ${where} ${text}`;
+    problems.push(problem);
+    return problem;
+  };
   const components = new Map(listed.map((item) => [item.id, item]));
   const designIds = new Set(file.designs.map(({ id }) => id));
   const planned = new Set(file.items.map(({ id }) => id));
@@ -67,19 +76,21 @@ export function placeDesigns(
 
   const decisions = file.decisions.flatMap((decision): Decision[] => {
     const where = `the decision "${decision.id}"`;
-    const [firstItem, ...otherItems] = decision.items.filter((id) => {
+    const named = decision.items.filter((id) => {
       if (items.has(id)) return true;
       report(where, `names the item "${id}", which does not exist.`);
       return false;
     });
     const options = Object.entries(decision.options).filter(([design]) => {
       if (designIds.has(design)) return true;
-      report(
+      const problem = report(
         where,
         `has an option for "${design}", which is not in designs. Add the design or remove the option.`,
       );
+      for (const id of named) (blocked[id] ??= []).push(problem);
       return false;
     });
+    const [firstItem, ...otherItems] = named;
     if (firstItem === undefined || options.length === 0) return [];
     return [
       {
@@ -95,5 +106,6 @@ export function placeDesigns(
     designs: file.designs,
     decisions,
     problems,
+    blocked,
   };
 }

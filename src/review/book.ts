@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { detectColorSchemes } from "../cli/doctor";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { type RunCommand, runCommand, sha256 } from "../core/transaction";
 import type { ColorScheme } from "../theme/types";
@@ -14,6 +15,7 @@ import {
   affectedItems,
   applyAction,
   type BookAction,
+  changedText,
   keepApproval,
   moveSources,
   refuseActor,
@@ -32,6 +34,7 @@ import {
 import type {
   ActionResult,
   ApprovalPlan,
+  ItemReview,
   ReviewAction,
   ReviewState,
 } from "./contract";
@@ -63,6 +66,7 @@ export interface ReviewBook {
   readProject: () => Promise<{
     items: ReviewItem[];
     devices: Record<Device, DeviceSize>;
+    colorSchemes: ColorScheme[];
   }>;
   /** An agent does not see the drafts of the reviewer. */
   readState: (actor?: Actor) => Promise<ReviewState>;
@@ -75,7 +79,7 @@ export interface ReviewBook {
   ) => Promise<ActionResult>;
   /** Null for an item that does not exist. */
   planApproval: (item: string) => Promise<ApprovalPlan | null>;
-  /** Waits for the action or approval that is running. */
+  /** Refuses new requests, and waits for every one that it has. */
   close: () => Promise<void>;
 }
 
@@ -99,7 +103,6 @@ const APP_FILES: AppFiles = {
 export interface ReviewBookOptions {
   appDir: string;
   config: DesignKitConfig;
-  colorSchemes: readonly ColorScheme[];
   /** Storybook's index.json. */
   readIndex: () => Promise<unknown>;
   files?: AppFiles;
@@ -124,7 +127,7 @@ interface Current {
 }
 
 export function createReviewBook(options: ReviewBookOptions): ReviewBook {
-  const { appDir, colorSchemes, readIndex, files = APP_FILES } = options;
+  const { appDir, readIndex, files = APP_FILES } = options;
   const store = createReviewStore(appDir);
   const readDesigns = createDesignFileReader(appDir);
   const readReviewer = createReviewerReader(
@@ -145,9 +148,24 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
    * it ends the app is in a state that means nothing for a review.
    */
   let frozen: Snapshot | null = null;
-  let approval: Promise<unknown> = Promise.resolve();
+  /** The last snapshot from before another studio began an approval. */
+  let last: Snapshot | null = null;
 
   // ---- One job at a time
+
+  const pending = new Set<Promise<unknown>>();
+  let isClosed = false;
+  /** Knows every request from its first moment, so `close` misses none. */
+  function track<T>(job: () => Promise<T>): Promise<T> {
+    if (isClosed) return Promise.reject(new Error("The studio is closing."));
+    const result = job();
+    const ended: Promise<unknown> = result.then(
+      () => pending.delete(ended),
+      () => pending.delete(ended),
+    );
+    pending.add(ended);
+    return result;
+  }
 
   let queue: Promise<unknown> = Promise.resolve();
   function enqueue<T>(job: () => Promise<T>): Promise<T> {
@@ -203,8 +221,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       ),
       approvals: found.approvals,
       devices: mergeDevices(current.review?.breakpoints),
-      colorSchemes,
+      colorSchemes:
+        current.colorSchemes ?? detectColorSchemes(appDir, current.paths.theme),
       hasValidDesigns: placed.designProblem === null,
+      blocked: placed.blocked,
     };
     return {
       facts,
@@ -221,8 +241,16 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   async function refresh(): Promise<Current> {
-    const snapshot = frozen ?? (await takeSnapshot());
-    return publish(snapshot, await store.read());
+    if (frozen) return publish(frozen, await store.read());
+    // The files of an approval in another studio move at any moment, so this
+    // asks before and after it reads them.
+    const before = await store.read();
+    if (before.approvingElsewhere !== null && last)
+      return publish(last, before);
+    const snapshot = await takeSnapshot();
+    const stored = await store.read();
+    if (stored.approvingElsewhere === null) last = snapshot;
+    return publish(last ?? snapshot, stored);
   }
 
   /** Gives the state its revision, which grows when anything changed. */
@@ -231,7 +259,14 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const content: Omit<ReviewState, "revision"> = {
       reviewer: snapshot.reviewer,
       ...describeReview(review),
-      approving,
+      approving:
+        approving ??
+        (stored.approvingElsewhere === null
+          ? null
+          : {
+              item: stored.approvingElsewhere,
+              step: "Running in another studio",
+            }),
       problems: [...snapshot.problems, ...stored.problems],
     };
     const fingerprint = JSON.stringify(content) + snapshot.fingerprint;
@@ -260,7 +295,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     if (refusal !== null) return fail(await readCurrent(), refusal);
     switch (action.type) {
       case "approve":
-        return approve(action.item);
+        return approve(action.item, action.source);
       case "withdraw":
         return enqueue(() => withdraw(action.item));
       default:
@@ -273,17 +308,16 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     actor: Actor,
   ): Promise<ActionResult> {
     const current = await refresh();
-    const busy = refuseDuringApproval(current.review, action);
-    if (busy !== null) return fail(current, busy);
     let error: string | null = null;
-    const stored = await store.update((saved) => {
-      // Another studio may have written since the state was read.
-      const change = applyAction(
-        createReview(current.snapshot.facts, saved),
-        action,
-        actor,
-        Date.now(),
-      );
+    const stored = await store.update((saved, approvingElsewhere) => {
+      // Another studio may have written since the state was read, or may have
+      // begun an approval. No approval can begin during this function.
+      const review = createReview(current.snapshot.facts, saved);
+      const running = approving?.item ?? approvingElsewhere;
+      error =
+        running === null ? null : refuseDuringApproval(review, action, running);
+      if (error !== null) return saved;
+      const change = applyAction(review, action, actor, Date.now());
       if (change.ok) return change.saved;
       error = change.error;
       return saved;
@@ -295,28 +329,50 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   function refuseDuringApproval(
     review: Review,
     action: SavedAction,
+    running: string,
   ): string | null {
-    if (!approving) return null;
-    const name = review.item(approving.item)?.name ?? approving.item;
+    const name = review.item(running)?.name ?? running;
     // The files are moving, so a preview can fail for no reason of its own.
     if (action.type === "report-checks")
       return `The approval of ${name} is running. Report the checks again after it.`;
-    return affectedItems(review, action).has(approving.item)
+    return affectedItems(review, action).has(running)
       ? `The approval of ${name} is running. Try again after it.`
       : null;
   }
 
-  async function approve(id: string): Promise<ActionResult> {
-    const begun = await enqueue(() => beginApproval(id));
+  /** Why nobody can change an approval file now. */
+  function busyText({ review, state }: Current): string {
+    if (!state.approving)
+      return "Another studio changes an approval. Try again. If no other studio runs, delete the folder .design-kit/approval-lock.";
+    const { item } = state.approving;
+    return `The approval of ${review.item(item)?.name ?? item} is running${approving ? "" : " in another studio"}. Only one approval can run at a time.${approving ? "" : " If no other studio runs, delete the folder .design-kit/approval-lock."}`;
+  }
+
+  async function approve(id: string, source: string): Promise<ActionResult> {
+    const begun = await enqueue(() => beginApproval(id, source));
     if ("result" in begun) return begun.result;
     const { item, current, users, unlock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
+    const record = recordApproval(current.review, id);
+    const { files: reviewedFiles = {}, story = "" } = facts.sources[id] ?? {};
     const work = files
       .runApproval({
         appDir,
         config: approvedConfig,
         item,
-        record: recordApproval(current.review, id),
+        items: facts.items,
+        record,
+        reviewed: { files: reviewedFiles, story },
+        confirm: async () => {
+          const { saved } = await store.update((same) => same);
+          const now = createReview(facts, saved);
+          const { missing } = now.review(id);
+          if (missing.length > 0) return notReadyText(item, missing);
+          return JSON.stringify(recordApproval(now, id)) ===
+            JSON.stringify(record)
+            ? null
+            : `The review of ${item.name} changed during the approval. Look at it again.`;
+        },
         onStep: (step) => {
           approving = { item: id, step };
         },
@@ -326,12 +382,12 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         ok: false,
         error: error instanceof Error ? error.message : String(error),
       }));
-    const finished = work.then(async (outcome) => {
-      if (!outcome.ok) await waitForReturn(item);
-      return enqueue(async (): Promise<ActionResult> => {
-        approving = null;
-        frozen = null;
-        await unlock();
+    const outcome = await work;
+    if (!outcome.ok) await waitForReturn(item);
+    return enqueue(async (): Promise<ActionResult> => {
+      approving = null;
+      frozen = null;
+      try {
         if (outcome.ok && outcome.item !== id)
           await store.update((saved) => renameItem(saved, id, outcome.item));
         // Storybook can still have an error after the files moved. The reviewer
@@ -356,10 +412,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         return outcome.ok
           ? { ok: true, state: next.state, item: outcome.item }
           : fail(next, outcome.error, outcome.details);
-      });
+      } finally {
+        await unlock();
+      }
     });
-    approval = finished.catch(() => {});
-    return finished;
   }
 
   /**
@@ -423,7 +479,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     );
   }
 
-  async function beginApproval(id: string): Promise<
+  async function beginApproval(
+    id: string,
+    source: string,
+  ): Promise<
     | { result: ActionResult }
     | {
         item: ReviewItem;
@@ -432,92 +491,105 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         unlock: () => Promise<void>;
       }
   > {
-    const current = await refresh();
-    const { review } = current;
-    const item = review.item(id);
-    if (!item) return { result: fail(current, `There is no item "${id}".`) };
-    if (approving)
-      return {
-        result: fail(
-          current,
-          `The approval of ${review.item(approving.item)?.name ?? approving.item} is running. Only one approval can run at a time.`,
-        ),
-      };
-    const { status, missing } = review.review(id);
-    if (status === "approved")
-      return { result: fail(current, `${item.name} is already approved.`) };
-    if (missing.length > 0)
-      return {
-        result: fail(
-          current,
-          `${item.name} is not ready. ${missing.map(({ text }) => text).join(" ")}`,
-        ),
-      };
-    const users = await hashUsers(current, id);
-    const unlock = await store.lockApproval(id);
-    if (!unlock)
-      return {
-        result: fail(
-          current,
-          "Another studio runs an approval in this app. Wait until it ends. If no other studio runs, delete the folder .design-kit/approval-lock.",
-        ),
-      };
-    approving = { item: id, step: "Starting" };
-    frozen = current.snapshot;
-    return { item, current, users, unlock };
+    const refused = (current: Current, error: string) => ({
+      result: fail(current, error),
+    });
+    // From here on, every studio refuses an action that changes the review of
+    // this item. `update` waits for the ones that were accepted before.
+    const unlock = approving ? null : await store.lockApproval(id);
+    if (!unlock) {
+      const current = await refresh();
+      return refused(current, busyText(current));
+    }
+    let hasBegun = false;
+    try {
+      const snapshot = await takeSnapshot();
+      const current = publish(snapshot, await store.update((same) => same));
+      const { review } = current;
+      const item = review.item(id);
+      if (!item) return refused(current, `There is no item "${id}".`);
+      const found = review.review(id);
+      if (found.status === "approved")
+        return refused(current, `${item.name} is already approved.`);
+      if (found.source !== source) return refused(current, changedText(item));
+      if (found.missing.length > 0)
+        return refused(current, notReadyText(item, found.missing));
+      const users = await hashUsers(current, id);
+      approving = { item: id, step: "Starting" };
+      frozen = snapshot;
+      hasBegun = true;
+      return { item, current, users, unlock };
+    } finally {
+      if (!hasBegun) await unlock();
+    }
   }
 
   async function withdraw(id: string): Promise<ActionResult> {
-    const current = await refresh();
-    const { review, snapshot } = current;
-    const item = review.item(id);
-    if (!item) return fail(current, `There is no item "${id}".`);
-    if (approving)
-      return fail(current, "An approval is running. Try again after it.");
-    if (!Object.hasOwn(snapshot.facts.approvals, id))
-      return fail(current, `${item.name} has no approval to withdraw.`);
-    // First, so that a failure loses nothing.
-    await store.update((saved) =>
-      keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
-    );
-    await files.removeApproval(appDir, id);
-    return { ok: true, state: (await refresh()).state };
+    const unlock = approving ? null : await store.lockApproval(null);
+    if (!unlock) {
+      const current = await refresh();
+      return fail(current, busyText(current));
+    }
+    try {
+      const current = await refresh();
+      const { review, snapshot } = current;
+      const item = review.item(id);
+      if (!item) return fail(current, `There is no item "${id}".`);
+      if (!Object.hasOwn(snapshot.facts.approvals, id))
+        return fail(current, `${item.name} has no approval to withdraw.`);
+      // First, so that a failure loses nothing.
+      await store.update((saved) =>
+        keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
+      );
+      await files.removeApproval(appDir, id);
+      return { ok: true, state: (await refresh()).state };
+    } finally {
+      await unlock();
+    }
   }
 
+  const act = async (action: BookAction, actor: Actor) =>
+    hideDrafts(await track(() => run(action, actor)), actor);
   return {
     readProject: async () => {
-      const { facts } = (await readCurrent()).snapshot;
-      return { items: [...facts.items], devices: facts.devices };
+      const { facts } = (await track(readCurrent)).snapshot;
+      return {
+        items: [...facts.items],
+        devices: facts.devices,
+        colorSchemes: [...facts.colorSchemes],
+      };
     },
     readState: async (actor = { role: "reviewer" }) => {
-      const { state } = await readCurrent();
+      const { state } = await track(readCurrent);
       return actor.role === "agent" ? withoutDrafts(state) : state;
     },
-    act: async (action, actor) => hideDrafts(await run(action, actor), actor),
-    markAddressed: async ({ decision, text }, name) => {
-      const actor: Actor = { role: "agent", name };
-      return hideDrafts(
-        await run({ type: "mark-addressed", decision, text }, actor),
-        actor,
-      );
-    },
-    planApproval: async (id) => {
-      const { review, snapshot } = await readCurrent();
-      const item = review.item(id);
-      if (!item) return null;
-      if (approving)
-        return {
-          files: [],
-          problem: "An approval is running. Try again after it.",
-        };
-      return files.planApproval({ appDir, config: snapshot.config }, item);
-    },
+    act,
+    markAddressed: ({ decision, text }, name) =>
+      act({ type: "mark-addressed", decision, text }, { role: "agent", name }),
+    planApproval: (id) =>
+      track(async () => {
+        const { review, snapshot, state } = await readCurrent();
+        const item = review.item(id);
+        if (!item) return null;
+        if (state.approving)
+          return {
+            files: [],
+            problem: "An approval is running. Try again after it.",
+          };
+        return files.planApproval({ appDir, config: snapshot.config }, item);
+      }),
     close: async () => {
-      await approval;
-      await queue;
+      isClosed = true;
+      while (pending.size > 0) await Promise.all(pending);
     },
   };
 }
+
+const notReadyText = (
+  { name }: ReviewItem,
+  missing: ItemReview["missing"],
+): string =>
+  `${name} is not ready. ${missing.map(({ text }) => text).join(" ")}`;
 
 /** Only the reviewer sees a choice and its change before the change is sent. */
 function withoutDrafts(state: ReviewState): ReviewState {
@@ -559,6 +631,7 @@ function describeSources(
   return {
     uses,
     files,
+    story,
     source: sha256(JSON.stringify(entries)),
     checkedSource: sha256(JSON.stringify([entries, story])),
   };

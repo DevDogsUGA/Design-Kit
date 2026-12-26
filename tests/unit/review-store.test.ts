@@ -23,6 +23,7 @@ import {
   it,
 } from "vitest";
 import { takeLock } from "../../src/review/lock";
+import { mergeDevices } from "../../src/review/project";
 import { EMPTY_REVIEW, type SavedReview } from "../../src/review/rules";
 import { createReviewStore } from "../../src/review/store";
 
@@ -65,7 +66,7 @@ const full: SavedReview = {
   approved: {
     button: {
       source: "s",
-      widths: { desktop: 1280, tablet: 768, phone: 375 },
+      devices: mergeDevices(),
       variations: ["default/phone/dark"],
       at: 2,
     },
@@ -73,7 +74,7 @@ const full: SavedReview = {
   checks: {
     button: {
       source: "s",
-      widths: { desktop: 1280, tablet: 768, phone: 375 },
+      devices: mergeDevices(),
       results: {
         "default/phone/dark": [{ rule: "region", text: "x", target: "h1" }],
       },

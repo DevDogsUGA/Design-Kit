@@ -15,12 +15,14 @@ const actions: ReviewAction[] = [
   {
     type: "mark-variations",
     item: "button",
+    source: "s",
     variations: ["default/phone/dark"],
     isApproved: true,
   },
   {
     type: "report-checks",
     item: "button",
+    source: "s",
     results: [
       {
         variation: "default/tablet/light",
@@ -31,11 +33,12 @@ const actions: ReviewAction[] = [
   {
     type: "waive",
     item: "button",
+    source: "s",
     story: "default",
     rule: "region",
     isWaived: true,
   },
-  { type: "approve", item: "button" },
+  { type: "approve", item: "button", source: "s" },
   { type: "withdraw", item: "button" },
 ];
 
@@ -70,8 +73,10 @@ describe("parseAction", () => {
       { type: "mark-addressed", decision: "x", text: "" },
     ],
     ["an inherited name", { type: "constructor" }],
-    ["an empty id", { type: "approve", item: "" }],
-    ["a long id", { type: "approve", item: "x".repeat(301) }],
+    ["an empty id", { type: "approve", item: "", source: "s" }],
+    ["a long id", { type: "approve", item: "x".repeat(301), source: "s" }],
+    ["a blank rule", { ...actions[7], rule: " " }],
+    ["a blank source", { ...actions[8], source: "\t" }],
     [
       "an unknown device",
       { ...actions[5], variations: ["default/watch/dark"] },
@@ -101,6 +106,7 @@ describe("parseAction", () => {
       {
         type: "report-checks",
         item: "x",
+        source: "s",
         results: [{ variation: "a/phone/dark", issues: [{ rule: "r" }] }],
       },
     ],
@@ -115,6 +121,7 @@ describe("parseAction", () => {
     const result = parseAction({
       type: "report-checks",
       item: "x",
+      source: "s",
       results: [
         {
           variation: "a/phone/dark",

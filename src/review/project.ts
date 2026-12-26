@@ -29,6 +29,10 @@ export const DEVICE_IDS = [
   "phone",
 ] as const satisfies readonly Device[];
 
+export function isSameSize(a: DeviceSize, b: DeviceSize): boolean {
+  return a.width === b.width && a.height === b.height;
+}
+
 /** The preview sizes, with the ones that design-kit.json sets. */
 export function mergeDevices(
   sizes: Partial<Record<Device, DeviceSize>> = {},
