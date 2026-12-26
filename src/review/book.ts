@@ -665,7 +665,8 @@ function withoutDrafts(state: ReviewState): ReviewState {
     decisions: state.decisions.map((decision) =>
       sent.has(decision.id)
         ? decision
-        : { ...decision, choice: null, isSettled: false },
+        : // The version is a hash of the choice, and there are few choices.
+          { ...decision, choice: null, isSettled: false, version: "" },
     ),
     changes,
     items: Object.fromEntries(

@@ -1410,6 +1410,7 @@ describe("an agent", () => {
     expect(hidden.decisions[0]).toMatchObject({
       choice: null,
       isSettled: false,
+      version: "",
     });
     expect(hidden.items.button?.changes).toEqual([]);
     expect((await book.readState()).changes).toHaveLength(1);
