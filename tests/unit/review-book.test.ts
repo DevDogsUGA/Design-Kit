@@ -159,7 +159,7 @@ const writeApproval: AppFiles["runApproval"] = async ({
     storyFile: item.file,
     files: readPair(item.file),
   };
-  const problem = await confirm(approval);
+  const problem = await confirm(approval, []);
   if (problem) return { ok: false, error: problem };
   write(`design-approvals/${item.id}.json`, JSON.stringify(approval));
   return { ok: true, item: item.id, approval, changes: [] };
@@ -692,6 +692,74 @@ describe("a change to the designs at the end", () => {
     expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
       ok: true,
     });
+  });
+  it("refuses the approval when someone edits a compared design", async () => {
+    index = {
+      ...index,
+      ...entry("bold", "Bold", "./src/draft/bold.stories.tsx"),
+    };
+    write("src/draft/bold.stories.tsx", "1");
+    show({ button: { a: "button", b: "bold" }, card: {} });
+    const book = open();
+    expect((await book.readState()).items.bold).toBeUndefined();
+    await act(book, {
+      type: "decide",
+      decision: "shape",
+      choice: { keep: ["a"], as: null, split: {} },
+    });
+    await act(book, {
+      type: "confirm-change",
+      decision: "shape",
+      isDone: true,
+    });
+    await finish(book, "button");
+    approve = (options) => {
+      write("src/draft/bold.stories.tsx", "2");
+      return writeApproval(options);
+    };
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+      ok: false,
+      error:
+        "The design B changed during the approval. Compare the designs again.",
+    });
+    approve = writeApproval;
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+      ok: true,
+    });
+  });
+  it("lets nobody wait for a plan that shows a component of the app", async () => {
+    write(
+      "design-review.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        designs: [{ id: "a", name: "A" }],
+        items: [{ id: "chip", name: "Chip", versions: { a: "button" } }],
+        decisions: [],
+      }),
+    );
+    const book = open({
+      ...files,
+      createSourceReader: () => ({
+        // As the reader does for two items with one story file.
+        read: (items) =>
+          Promise.resolve(
+            Object.fromEntries(
+              items.map(({ id, file }) => [
+                id,
+                {
+                  files: readPair(file),
+                  uses: id === "card" ? ["button", "chip"] : [],
+                },
+              ]),
+            ),
+          ),
+      }),
+    });
+    const { project, items } = await book.readState();
+    expect(project.items.map(({ id }) => id).sort()).toEqual([
+      ...["button", "card", "chip"],
+    ]);
+    expect(items.card?.uses).toEqual(["button"]);
   });
 });
 

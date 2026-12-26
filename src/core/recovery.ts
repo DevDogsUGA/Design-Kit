@@ -46,6 +46,7 @@ import {
   type FoundAside,
   isFile,
   isFolder,
+  isNeeded,
   listTree,
   removeIfEmpty,
   removeTree,
@@ -446,12 +447,17 @@ function restoreAll(
         continue;
       }
       const before = stateOf(path, bytes, written);
+      const mustReturn = isNeeded(path, bytes);
       const accepts = (current: Buffer | null) =>
+        (current === null && mustReturn) ||
         contentOf(current, bytes, written) !== "foreign";
       const aside = listAside(folder, journal, path);
       // The transaction itself took the file away when that was a later turn.
       const isDeleted =
-        !existsSync(path) && placed !== null && placed >= (aside[0]?.turn ?? 0);
+        !mustReturn &&
+        !existsSync(path) &&
+        placed !== null &&
+        placed >= (aside[0]?.turn ?? 0);
       for (const { file } of aside) {
         const edits = isDeleted
           ? [dropForGood(file, path, accepts)]
@@ -463,7 +469,11 @@ function restoreAll(
         if (bytes !== null) kept.push({ path, original: copy });
         continue;
       }
-      switch (stateOf(path, bytes, written)) {
+      switch (
+        mustReturn && !existsSync(path)
+          ? "written"
+          : stateOf(path, bytes, written)
+      ) {
         case "original":
           // The file that was set aside is back.
           if (before !== "original") restored.push(path);

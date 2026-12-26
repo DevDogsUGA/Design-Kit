@@ -23,7 +23,7 @@ import {
   renameItem,
   type SavedAction,
 } from "./actions";
-import { followChanges } from "./approval-file";
+import { type FileChange, followChanges } from "./approval-file";
 import {
   type ApprovalOutcome,
   type ApprovalRecord,
@@ -51,6 +51,8 @@ import {
   describeReview,
   type Facts,
   type ItemFacts,
+  type DesignStory,
+  listDesignFiles,
   listShownDesigns,
   recordApproval,
   type Review,
@@ -266,12 +268,31 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       readReviewer(),
     ]);
     const read = await sources.read(placed.items);
+    const built = new Set(
+      placed.items.flatMap(({ isBuilt, file }) => (isBuilt ? [file] : [])),
+    );
+    // A planned item can show the story of a component that is in the list too.
+    // Whoever uses that component does not wait for the plan.
+    const shadows = new Set(
+      placed.items.flatMap(({ id, isBuilt, file }) =>
+        !isBuilt && built.has(file) ? [id] : [],
+      ),
+    );
     const facts: Facts = {
       items: placed.items,
       designs: placed.designs,
       decisions: placed.decisions,
       sources: Object.fromEntries(
-        placed.items.map(({ id }) => [id, describeSources(read[id])]),
+        placed.items.map(({ id }) => {
+          const { files = {}, uses = [] } = read[id] ?? {};
+          return [
+            id,
+            {
+              uses: uses.filter((other) => !shadows.has(other)),
+              ...{ files, source: sourceOf(files) },
+            },
+          ];
+        }),
       ),
       approvals: found.approvals,
       devices: mergeDevices(current.review?.breakpoints),
@@ -579,26 +600,37 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const { item, current, lock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
     const record = recordApproval(current.review, id);
-    const work = files
-      .runApproval({
+    const designs = listDesignFiles(current.review, id);
+    const run = async (): Promise<ApprovalOutcome> => {
+      const code = await readDesignCode(approvedConfig, designs);
+      return files.runApproval({
         appDir,
         config: approvedConfig,
         item,
         items: facts.items,
         record,
         reviewed: facts.sources[id]?.files ?? {},
-        confirm: (approval) =>
-          findChange(current, item, record, approval, lock),
+        confirm: async (approval, changes) => {
+          const moved = designs.map(({ design, file }) => ({
+            design,
+            file: changes.find(({ from }) => from === file)?.to ?? file,
+          }));
+          const after = await readDesignCode(approvedConfig, moved);
+          return (
+            findDesignEdit(designs, code, after, changes) ??
+            (await findChange(current, item, record, approval, lock))
+          );
+        },
         onStep: (step) => {
           approving = { item: id, step };
         },
         listItems: readBuiltItems,
-      })
-      .catch((error: unknown): ApprovalOutcome => ({
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      }));
-    const outcome = await work;
+      });
+    };
+    const outcome = await run().catch((error: unknown): ApprovalOutcome => ({
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    }));
     if (!outcome.ok) await waitForReturn(item);
     return enqueue(async (): Promise<ActionResult> => {
       approving = null;
@@ -634,6 +666,23 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         await lock.release();
       }
     });
+  }
+
+  /**
+   * The files behind each story file that shows a design. The review has no
+   * entry for a draft that is only a design, so this reads them on its own.
+   */
+  async function readDesignCode(
+    current: DesignKitConfig,
+    designs: readonly DesignStory[],
+  ): Promise<Record<string, ItemSources>> {
+    if (designs.length === 0) return {};
+    const stories = new Set(designs.map(({ file }) => file));
+    return files
+      .createSourceReader({ appDir, config: current })
+      .read(
+        [...stories].map((file) => ({ id: file, kind: "component", file })),
+      );
   }
 
   /**
@@ -935,13 +984,28 @@ function viewOf({ snapshot, stored, state }: Current, actor: Actor) {
   return { ...state, ...describeReview(review) };
 }
 
+/**
+ * The reviewer compared the designs before they approved. An edit of one during
+ * the checks can change their answer.
+ */
+function findDesignEdit(
+  designs: readonly DesignStory[],
+  before: Record<string, ItemSources>,
+  after: Record<string, ItemSources>,
+  changes: readonly FileChange[],
+): string | null {
+  const edited = designs.find(({ file }) => {
+    const to = changes.find(({ from }) => from === file)?.to ?? file;
+    const expected = followChanges(before[file]?.files ?? {}, changes);
+    return sourceOf(expected) !== sourceOf(after[to]?.files ?? {});
+  });
+  return edited
+    ? `The design ${edited.design} changed during the approval. Compare the designs again.`
+    : null;
+}
+
 const sourceOf = (files: ItemFacts["files"]): string =>
   sha256(JSON.stringify(Object.entries(files)));
-
-function describeSources(sources: ItemSources | undefined): ItemFacts {
-  const { files, uses } = sources ?? { files: {}, uses: [] };
-  return { uses, files, source: sourceOf(files) };
-}
 
 /** Reads design-kit.json again when it changed. An approval can change it. */
 function createConfigReader(appDir: string, first: DesignKitConfig) {

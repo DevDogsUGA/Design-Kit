@@ -201,7 +201,7 @@ Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestam
 }
 ```
 
-The ids of items and versions are the component ids of Storybook. A component that is a version of an item is not in the lists on its own. To compare real components that need their own review, such as a badge and a tag that may become one, write a story for each design and name those stories as the versions.
+The ids of items and versions are the component ids of Storybook. A draft that is a version of an item is not in the lists on its own. A component in the folders `paths.ui`, `paths.components` or `paths.routes` stays in the lists, because the app uses it and it needs a review of its own.
 
 A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 
@@ -219,7 +219,7 @@ If something kills Approve, `promote`, or `add`, some files can be half changed.
 
 While another command changes files, `review`, `promote`, `add` and Approve wait up to 2 seconds and then stop with `files.busy`. An open studio keeps its last review meanwhile, and takes no marks or checks until that command ends.
 
-A file that someone else edited in the meantime stays as it is, and a file that someone deleted after Design-Kit changed it stays deleted. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. If a program saves a file that it had open before Design-Kit changed it, the command stops and the file keeps that edit. If the path has another edit too, the message names the file with the first one. When a file cannot be restored, the command stops with `recovery.failed`.
+A file that someone else edited in the meantime stays as it is, and a file that someone deleted after Design-Kit changed it stays deleted. Only `design-kit.json` comes back, because no command works without it. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. If a program saves a file that it had open before Design-Kit changed it, the command stops and the file keeps that edit. If the path has another edit too, the message names the file with the first one. When a file cannot be restored, the command stops with `recovery.failed`.
 
 ## ESLint options
 

@@ -186,9 +186,13 @@ export async function runApproval(
     reviewed: Record<string, string>;
     /**
      * Runs when every other file is in place, directly before the write of this
-     * approval. A sentence for the reviewer stops it.
+     * approval. `changes` has every file that the approval wrote or moved so
+     * far. A sentence for the reviewer stops it.
      */
-    confirm: (approval: ApprovalFile) => Promise<string | null>;
+    confirm: (
+      approval: ApprovalFile,
+      changes: readonly FileChange[],
+    ) => Promise<string | null>;
   },
   deps: ApprovalDeps = {},
 ): Promise<ApprovalOutcome> {
@@ -238,6 +242,7 @@ export async function runApproval(
       storyFile: string,
       files: Hashes,
       when: string,
+      moved: PromotedChange["moved"] = [],
     ): Promise<ApprovalFile> => {
       // The hash of an index file is not the one of its bytes.
       const seen = hashBytes(appDir, Object.keys(files));
@@ -264,7 +269,10 @@ export async function runApproval(
         id,
       ))
         transaction.write(join(appDir, path), text, before);
-      const problem = await options.confirm(approval);
+      const problem = await options.confirm(
+        approval,
+        listChanges({ transaction, moved }, appDir),
+      );
       if (problem) {
         throw new CommandFailure(
           1,
@@ -358,6 +366,7 @@ export async function runApproval(
             storyFile,
             expected,
             "during the approval",
+            change.moved,
           );
           changes = listChanges(change, appDir);
         },

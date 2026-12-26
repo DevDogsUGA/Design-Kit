@@ -50,7 +50,8 @@ vi.mock("node:fs", async (importOriginal) => {
       fault.beforePlace?.(to);
       if (fault.cannotRenameFolders && actual.statSync(from).isDirectory())
         throw Object.assign(new Error("in use"), { code: "EPERM" });
-      const isInState = (path: string) => path.includes(".design-kit");
+      const isInState = (path: string) =>
+        path.split(/[\\/]/).includes(".design-kit");
       if (fault.isOtherDisk && isInState(from) !== isInState(to))
         throw Object.assign(new Error("another disk"), { code: "EXDEV" });
       actual.renameSync(from, to);
@@ -793,6 +794,10 @@ describe("FileTransaction", () => {
         { root: killed, kept: recoverFiles(killed).flatMap((r) => r.kept) },
       ];
     }
+    const listed = () =>
+      readdirSync(dir, { recursive: true, encoding: "utf8" }).map((path) =>
+        join(dir, path),
+      );
     const contentIn = (root: string, path: string) =>
       existsSync(join(root, path))
         ? readFileSync(join(root, path), "utf8")
@@ -841,6 +846,31 @@ describe("FileTransaction", () => {
         expect(readFileSync(kept[0]!.original!, "utf8")).toBe(original);
         expect(contentIn(root, DRAFT)).toBe("button\n");
       }
+    });
+
+    it.each([
+      ["and its old one stays", false],
+      ["also without the old one", true],
+    ])("comes back when it is design-kit.json, %s", (_way, isOldGone) => {
+      const CONFIG = "design-kit.json";
+      write(CONFIG, "config\n");
+      const transaction = begin();
+      transaction.write(at(CONFIG), "written");
+      rmSync(at(CONFIG));
+      if (isOldGone)
+        for (const path of listed())
+          if (/aside|-old/.test(path) && statSync(path).isFile()) rmSync(path);
+      for (const { root, kept } of undo(transaction)) {
+        expect(contentIn(root, CONFIG)).toBe("config\n");
+        expect(kept).toEqual([]);
+      }
+    });
+    it("stays deleted when it is a new design-kit.json", () => {
+      const transaction = begin();
+      transaction.write(at("design-kit.json"), "written");
+      rmSync(at("design-kit.json"));
+      for (const { root } of undo(transaction))
+        expect(contentIn(root, "design-kit.json")).toBeNull();
     });
 
     const own: [string, string, (t: FileTransaction) => void][] = [

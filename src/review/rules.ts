@@ -703,6 +703,24 @@ export function listShownDesigns(review: Review, id: string): ShownDesigns[] {
     .map((item) => ({ item, designs: storiesOfDesigns(review.item(item)) }));
 }
 
+/** A story file that shows a design. `design` is the name. */
+export interface DesignStory {
+  design: string;
+  file: string;
+}
+
+/** The story files behind `listShownDesigns`. */
+export function listDesignFiles(review: Review, id: string): DesignStory[] {
+  const mine = review.review(id).decisions;
+  const nameOf = (id: string) =>
+    review.facts.designs.find((design) => design.id === id)?.name ?? id;
+  return review.decisions
+    .filter((decision) => mine.includes(decision.id))
+    .flatMap(({ items }) => items)
+    .flatMap((item) => review.item(item)?.versions ?? [])
+    .map(({ design, file }) => ({ design: nameOf(design), file }));
+}
+
 // ---- Parts of the rules
 
 /** In the order in which a reviewer works. */
