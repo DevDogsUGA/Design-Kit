@@ -17,13 +17,16 @@ export type Loaded<T> =
 const PROJECT_MS = 2000;
 const REVIEW_MS = 2000;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Null when the server has nothing new. */
-async function getJson(path: string, signal: AbortSignal): Promise<unknown> {
-  const response = await fetch(path, { signal });
+export async function getJson(
+  path: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const response = await fetch(path, signal && { signal });
   if (response.status === 204) return null;
   const body: unknown = await response.json();
   if (response.ok) return body;
@@ -36,7 +39,29 @@ function errorIn(body: unknown, status: number): string {
     : `The review server returned HTTP ${status}.`;
 }
 
-function messageOf(error: unknown): string {
+async function sendJson(
+  path: string,
+  content: unknown,
+): Promise<{ status: number; body: unknown }> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(content),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+/** The answer of the server. Throws when it refuses the request. */
+export async function postJson(
+  path: string,
+  content: unknown,
+): Promise<unknown> {
+  const { status, body } = await sendJson(path, content);
+  if (status === 200) return body;
+  throw new Error(errorIn(body, status));
+}
+
+export function messageOf(error: unknown): string {
   // fetch reports a stopped server as a TypeError.
   if (error instanceof TypeError)
     return 'The review server does not answer. Run "design-kit review" again.';
@@ -144,13 +169,7 @@ async function post(action: StudioAction): Promise<{
   let body: unknown;
   let status: number;
   try {
-    const response = await fetch(`${PRIVATE_FOLDER}/review`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(action),
-    });
-    ({ status } = response);
-    body = await response.json();
+    ({ status, body } = await sendJson(`${PRIVATE_FOLDER}/review`, action));
   } catch (error) {
     return { outcome: { ok: false, error: messageOf(error) }, state: null };
   }

@@ -30,6 +30,7 @@ import {
   type ShownPreview,
   sightOf,
 } from "../../src/review/ui/previews";
+import { describeReopened } from "../../src/review/ui/settings";
 import {
   findAfterMove,
   firstOpenStep,
@@ -630,5 +631,20 @@ describe("the command palette", () => {
     // A group of the item list shows only when the text matches it.
     expect(names("pages", [])).toEqual(["Pages"]);
     expect(filterFor("b")).toBeUndefined();
+  });
+});
+
+describe("the text about new preview sizes", () => {
+  it("has a number only when the server gave one", () => {
+    expect(describeReopened({ variations: 1, items: 0 })).toBe(
+      "Saving opens 1 approved variation again.",
+    );
+    expect(describeReopened({ variations: 6, items: 2 })).toBe(
+      "Saving opens 6 approved variations and 2 approved items again.",
+    );
+    expect(describeReopened({ variations: 0, items: 0 })).toBe(
+      "Saving opens no approved variation again.",
+    );
+    expect(describeReopened(null)).not.toMatch(/\d/);
   });
 });

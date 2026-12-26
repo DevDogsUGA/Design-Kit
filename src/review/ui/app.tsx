@@ -57,7 +57,7 @@ import type { PickEvent } from "./palette-search";
 import { Resizer, usePanels } from "./panels";
 import { usePreviews } from "./previews";
 import { ReviewPanel } from "./review-panel";
-import { readSaved, save } from "./saved";
+import { SettingsDialog, useStudioTheme } from "./settings";
 import { Stage } from "./stage";
 import { findAfterMove, firstOpenStep, firstToReview } from "./status";
 import { StrayComments, useStrayCount } from "./strays";
@@ -154,22 +154,6 @@ function linksFrom(
       return link({ area: "review", item, step: first });
     },
   };
-}
-
-function useDark(): [isDark: boolean, setDark: (isDark: boolean) => void] {
-  const [isDark, setDark] = useState(() => {
-    const saved = readSaved("dark");
-    return typeof saved === "boolean"
-      ? saved
-      : matchMedia("(prefers-color-scheme: dark)").matches;
-  });
-  return [
-    isDark,
-    (dark) => {
-      save("dark", dark);
-      setDark(dark);
-    },
-  ];
 }
 
 /** Completes an address that does not name an item, or a step in Review. */
@@ -278,7 +262,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   const review = item ? state?.items[item.id] : undefined;
   const { nameOf } = useDesigns();
 
-  const [isDark, setDark] = useDark();
+  const theme = useStudioTheme();
+  const { isDark } = theme;
+  const [hasSettings, setSettings] = useState(false);
   const [isMulti, setMulti] = useState(false);
   const [isFull, setFull] = useState(false);
   const [isSearching, setSearching] = useState(false);
@@ -542,9 +528,8 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           inert={isCovered}
           area={area}
           item={item}
-          isDark={isDark}
-          setDark={setDark}
           onSearch={() => setSearching(true)}
+          onSettings={() => setSettings(true)}
           panels={{
             left: { open: open.left, toggle: toggle("left") },
             right: { open: open.right, toggle: toggle("right") },
@@ -664,6 +649,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
             view,
             picks,
             nameOf,
+            openSettings: () => setSettings(true),
             feedback: {
               unsent: state ? countFeedback(unsentFeedback(state, null)) : 0,
               send: () => void sendAll(),
@@ -683,11 +669,18 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
                 isOn: bars && open.right,
                 set: () => (isFull ? setFull(false) : toggle("right")()),
               },
-              dark: { name: "Dark studio", isOn: isDark, set: setDark },
+              dark: {
+                name: "Dark studio",
+                isOn: isDark,
+                set: (isOn) => theme.choose(isOn ? "dark" : "light"),
+              },
             },
           })}
           onClose={() => setSearching(false)}
         />
+      )}
+      {hasSettings && (
+        <SettingsDialog theme={theme} onClose={() => setSettings(false)} />
       )}
       {hasStrays && (
         <StrayComments {...{ tool, onSent }} onClose={() => setStrays(false)} />
