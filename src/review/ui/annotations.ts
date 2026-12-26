@@ -76,6 +76,8 @@ export interface Annotations {
   focused: string | null;
   /** Counts up each time that the reviewer asks for a thread. */
   opened: number;
+  /** The next thread that shows takes the focus, because someone asked for it. */
+  takesFocus: RefObject<boolean>;
   /** Shows the thread of a comment. */
   open: (comment: string) => void;
   canShow: (comment: Comment) => boolean;
@@ -129,6 +131,7 @@ export function useAnnotations({
   const revealing: Annotations["revealing"] = useRef(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [opened, setOpened] = useState(0);
+  const takesFocus = useRef(false);
 
   // Library and Review both open with Inspect on.
   useEffect(() => setInspecting(true), [area]);
@@ -166,6 +169,7 @@ export function useAnnotations({
   }
   function openThread(comment: string, isAsked: boolean) {
     setFocused(comment);
+    takesFocus.current = isAsked;
     setOpened((count) => count + 1);
     openPanel(isAsked);
   }
@@ -220,7 +224,7 @@ export function useAnnotations({
   return {
     ...{ isInspecting, isPaused, setPaused, picked, anchor, draft, setDraft },
     ...{ isSaving, failure, escape, focused, opened, show },
-    ...{ hasPins, setPins, revealing },
+    ...{ hasPins, setPins, revealing, takesFocus },
     open: (comment) => openThread(comment, true),
     canShow: ({ place }) => findPreview(place, project.items) !== null,
     setInspecting(isOn) {

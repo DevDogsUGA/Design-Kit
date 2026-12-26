@@ -326,6 +326,10 @@ describe("the review list", () => {
     ]);
     expect(firstToReview(items, current)?.id).toBe("c");
     expect(firstToReview(items, state({ a: review("approved") }))).toBeNull();
+    // Open feedback is the reviewer's own, so it comes before all else.
+    const feedback = state({ ...current.items, new: review("feedback") });
+    expect(reviewSections(items, feedback)[0]?.title).toBe("With feedback");
+    expect(firstToReview(items, feedback)?.id).toBe("new");
   });
   it("opens the first step that misses something, and then Approve", () => {
     expect(

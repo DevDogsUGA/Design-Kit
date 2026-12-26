@@ -89,14 +89,23 @@ function CommentCard({
   const card = useRef<HTMLElement>(null);
   const isFocused = tool.focused === id;
   useEffect(() => {
-    if (isFocused) card.current?.scrollIntoView({ block: "nearest" });
-  }, [isFocused, tool.opened]);
+    if (!isFocused) return;
+    card.current?.scrollIntoView({ block: "nearest" });
+    if (tool.takesFocus.current) card.current?.focus();
+    tool.takesFocus.current = false;
+  }, [isFocused, tool.opened, tool.takesFocus]);
+  /** The button that had the focus is gone. */
+  function closeEditor() {
+    setMode(null);
+    card.current?.focus();
+  }
   const source = comment.element?.sources[0];
   const isOwn = by.role === "human";
   return (
     <article
       ref={card}
       className={cls("comment", isFocused && "focusedComment")}
+      tabIndex={-1}
       aria-label={`Comment ${number}`}
     >
       <div className="row">
@@ -117,7 +126,7 @@ function CommentCard({
       </div>
       {!isOwn && <By {...{ by, at }} />}
       {mode === "edit" ? (
-        <Editor comment={comment} kind="edit" onClose={() => setMode(null)} />
+        <Editor comment={comment} kind="edit" onClose={closeEditor} />
       ) : (
         <p>
           <SeverityTag severity={severity} />
@@ -154,7 +163,7 @@ function CommentCard({
         </p>
       )}
       {mode === "reply" && (
-        <Editor comment={comment} kind="reply" onClose={() => setMode(null)} />
+        <Editor comment={comment} kind="reply" onClose={closeEditor} />
       )}
       {mode === "delete" && (
         <div className="row commentActions">
@@ -168,7 +177,7 @@ function CommentCard({
           >
             Delete comment
           </button>
-          <button type="button" onClick={() => setMode(null)}>
+          <button type="button" onClick={closeEditor}>
             Keep
           </button>
         </div>

@@ -338,6 +338,23 @@ body {
     font-size: 13px;
     transform: translateX(-50%);
     pointer-events: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 14px;
+  }
+  .toast button {
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: #a5b4ff;
+    font-size: inherit;
+    pointer-events: auto;
+  }
+  .toast button:hover {
+    background: none;
+    text-decoration: underline;
   }
   .toast.empty {
     padding: 0;
@@ -1288,6 +1305,17 @@ body {
   }
   .commentActions small {
     width: 100%;
+  }
+  .dialog > .settings {
+    flex: none;
+    padding: 10px 12px;
+    overflow-x: auto;
+    border-radius: 8px;
+    background: var(--fill);
+    font-size: 12px;
+  }
+  .dialog > footer {
+    flex-wrap: wrap;
   }
   .section > .sendFeedback {
     width: 100%;

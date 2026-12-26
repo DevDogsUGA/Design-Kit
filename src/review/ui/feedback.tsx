@@ -53,18 +53,14 @@ export function SendFeedback({
   );
 }
 
-const MCP_CONFIG = JSON.stringify(
-  {
-    mcpServers: {
-      "design-kit": {
-        command: "npx",
-        args: ["--no", "--", "design-kit", "mcp"],
-      },
-    },
-  },
-  null,
-  2,
-);
+const MCP_CONFIG = `{
+  "mcpServers": {
+    "design-kit": {
+      "command": "npx",
+      "args": ["--no", "--", "design-kit", "mcp"]
+    }
+  }
+}`;
 
 /** `sent` is null when the reviewer only asks how to connect. */
 export function ConnectDialog({
@@ -90,7 +86,9 @@ export function ConnectDialog({
             in the folder of design-kit.json. The agent then sees the text of
             each comment, its element and the line in the source file.
           </p>
-          <pre tabIndex={0}>{MCP_CONFIG}</pre>
+          <pre className="settings" tabIndex={0}>
+            {MCP_CONFIG}
+          </pre>
           <p>
             You can also copy the open feedback that you sent, and paste it into
             your agent. Mark a change as done, or resolve a comment, when it is

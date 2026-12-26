@@ -772,6 +772,70 @@ try {
     lastPosted("send-feedback").comments.length === 1,
   );
 
+  // ---- Statuses
+
+  await open("/library/comments-row", null);
+  const bar = page.getByRole("list", { name: "Items by status" });
+  await bar.getByRole("listitem", { name: "Open feedback, 2" }).waitFor();
+  await open("/review/comments-row", null);
+  await page.getByRole("button", { name: /^With feedback/ }).waitFor();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Open feedb");
+  await page
+    .getByRole("option", { name: /Open feedback/ })
+    .first()
+    .click();
+  const options = page.getByRole("option");
+  const narrowed = await options.allInnerTexts();
+  check(
+    "The list, the bar and the palette have the items with open feedback",
+    narrowed.some((text) => text.includes("Board")) &&
+      narrowed.some((text) => text.includes("Badge")) &&
+      !narrowed.some((text) => text.includes("Foundations")),
+    narrowed.join("|").replaceAll("\n", " "),
+  );
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.locator(".palette").waitFor({ state: "detached" });
+
+  // ---- News from agents. The page asks the server every two seconds.
+
+  const isQuiet = (await toast.innerText()) === "";
+  fake.agent.address(3, "The heading is shorter.");
+  await toast.getByText("Claude addressed comment 3.").waitFor();
+  await look("news", [1500, 375]);
+  await toast.getByRole("button", { name: "Open comment" }).click();
+  await page.waitForURL(/\/review\/comments-board\/comments/);
+  await thread(3).waitFor();
+  const hasFocus = await thread(3).evaluate(
+    (node) => node === document.activeElement,
+  );
+  check(
+    "News from an agent opens the thread, also on another item",
+    isQuiet && hasFocus && (await toast.innerText()) === "",
+    `${isQuiet}, ${hasFocus}`,
+  );
+  fake.agent.reply(1, "Is 12 px right?");
+  await toast.getByText("Claude replied to comment 1.").waitFor();
+  await toast.getByRole("button", { name: "Open comment" }).click();
+  await thread(1).getByText("Is 12 px right?").waitFor();
+  check(
+    "News about a component inside stays on the page that lists it",
+    page.url().includes("/comments-board/comments"),
+  );
+  await page.setViewportSize({ width: 375, height: 800 });
+  await open("/library/comments-board?story=plays");
+  await pin(3).click();
+  await thread(3).waitFor();
+  await thread(3).locator(".locate").click();
+  await thread(3).waitFor({ state: "detached" });
+  await pin(3).waitFor();
+  check(
+    "In a narrow window a pin opens the panel, and a place closes it",
+    true,
+  );
+  await page.setViewportSize({ width: 1500, height: 900 });
+
   check("axe finds nothing", found.length === 0, found.join("\n      "));
   check(
     "No error in the page",

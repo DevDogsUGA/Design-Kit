@@ -1297,6 +1297,25 @@ try {
   await details.getByText("by Grace Hopper").waitFor();
   await details.getByRole("link", { name: /^Sidebar/ }).waitFor();
   await look("library", [1500, 900, 375]);
+  await page
+    .frameLocator(".frame iframe:not(.old)")
+    .first()
+    .getByRole("heading", { name: "Panel" })
+    .first()
+    .click();
+  const box = page.locator(".commentBox");
+  await box.waitFor();
+  const blocking = await box.innerText();
+  await box.getByRole("button", { name: /Suggestion/ }).click();
+  const suggestion = await box.innerText();
+  await box.getByRole("button", { name: "Cancel" }).click();
+  check(
+    "The popover says which approved items a blocking comment opens again",
+    /This reopens Panel and \d+ approved items? that uses? it\./.test(
+      blocking,
+    ) && !suggestion.includes("reopens"),
+    blocking.replaceAll("\n", " "),
+  );
   await bar.getByRole("button", { name: "Orbit" }).click();
   await bar
     .getByRole("button", { name: "Fieldwork" })
