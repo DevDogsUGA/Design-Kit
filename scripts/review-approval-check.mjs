@@ -875,14 +875,18 @@ try {
     issues.join(" | ").replace(/\s+/g, " "),
   );
   await look("checks", [1500, 375]);
-  for (const rule of ["color-contrast", "play", "error"])
+  for (const rule of ["color-contrast", "play"])
     await button(new RegExp(`^Waive ${rule}`)).click();
-  await panel.getByText(`${all} passed`).waitFor();
-  await button(/^Undo the waiver of play/).click();
   await panel.getByText(`${perStory} failed`).waitFor();
+  await button(/^Undo the waiver of play/).click();
+  await panel.getByText(`${perStory * 2} failed`).waitFor();
   await button(/^Waive play/).click();
-  await panel.getByText(`${all} passed`).waitFor();
+  await panel.getByText(`${perStory} failed`).waitFor();
   check("A rule can be waived and the waiver undone", true);
+  check(
+    "A story that fails to render has no waiver",
+    (await panel.getByRole("button", { name: /^Waive/ }).count()) === 0,
+  );
 
   // A story that fails to render gets no approval, so an agent repairs it.
   await step("Variations").click();
@@ -944,7 +948,7 @@ try {
   writeFileSync(join(app, sidebarStories), files[sidebarStories]);
   await step("Checks").click();
   // The old result stays on the page until it knows about the edit.
-  await panel.getByText(`${all} passed`).waitFor({ state: "detached" });
+  await panel.getByText(`${perStory} failed`).waitFor({ state: "detached" });
   await button(/^Run (checks|again)$/).click();
   await panel.getByText(`${all} passed`).waitFor({ timeout: 60_000 });
 

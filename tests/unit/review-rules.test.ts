@@ -489,13 +489,31 @@ describe("a check", () => {
       markAll("button"),
       report("button", [
         { rule: "play", text: "x" },
+        { rule: "axe", text: "x" },
         { rule: "error", text: "x" },
       ]),
     ]);
     expect(texts(facts(), "button", saved)).toEqual([
       "checks: The play function of Default fails.",
+      "checks: axe could not check Default.",
       "checks: Default shows an error.",
     ]);
+  });
+  it.each([
+    ["error", false],
+    ["axe", true],
+  ])("with the rule %s takes a waiver: %s", (rule, isAccepted) => {
+    const saved = run(facts(), [report("button", [{ rule, text: "x" }])]);
+    const review = createReview(facts(), saved);
+    const waiver: AskedAction = {
+      ...{ type: "waive", item: "button", story: "default", rule },
+      isWaived: true,
+    };
+    expect(send(review, waiver, reviewer, NOW)).toMatchObject(
+      isAccepted
+        ? { ok: true }
+        : { ok: false, error: expect.stringContaining("Fix the story") },
+    );
   });
   it("only has to load a docs page, in every variation", () => {
     const docs = facts({

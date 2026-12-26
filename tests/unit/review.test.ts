@@ -643,7 +643,7 @@ describe("readMessage", () => {
     expect(finish([])).toMatchObject({ issues: null });
     expect(finish("_undefined_")).toMatchObject({ issues: null });
     expect(finish([{ type: "a11y", result: { error: {} } }])).toMatchObject({
-      issues: [{ rule: "error" }],
+      issues: [{ rule: "axe" }],
     });
   });
   it("reads the frame script's messages", () => {

@@ -109,7 +109,10 @@ export interface RequestedChange {
 export type VariationKey = `${string}/${Device}/${ColorScheme}`;
 
 export interface CheckIssue {
-  /** An axe rule, "play" for a failed play function, or "error". */
+  /**
+   * An axe rule, "play" for a failed play function, "axe" when axe could not
+   * run, or "error" when the story did not render. No waiver covers "error".
+   */
   rule: string;
   text: string;
   /** CSS selector. */

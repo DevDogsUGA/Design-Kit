@@ -413,6 +413,10 @@ function waive(
   if (!item) return refuse(`There is no item "${id}".`);
   if (!item.stories.some(({ slug }) => slug === story))
     return refuse(`${item.name} has no story "${story}".`);
+  if (isAccepted && rule === "error")
+    return refuse(
+      "A story that did not render shows nothing to approve. Fix the story, then run its checks again.",
+    );
   const rules = review.waivers(id);
   if (isWaived(rules, story, rule) === isAccepted) return accept(review.saved);
   if (review.isCovered(id) && !canWaiveAfterApproval())

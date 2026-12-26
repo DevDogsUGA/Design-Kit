@@ -103,8 +103,8 @@ export function Findings({
                 </small>
               </div>
               {/* The approval file has the waiver. A check that failed later
-                  has none yet. */}
-              {!(hasApproval && isWaived) && (
+                  has none yet. A story that did not render needs a fix. */}
+              {!(hasApproval && isWaived) && (isWaived || rule !== "error") && (
                 <button
                   type="button"
                   className="link"

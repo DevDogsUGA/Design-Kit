@@ -94,7 +94,7 @@ The Review tab lists every item that is not approved. An item goes through six s
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
 3. Dependencies. Approve the items that this one uses first.
 4. Variations. Approve each story on each device and in each theme. Approve waits until the preview has rendered the current code at the current size. A story that fails to render cannot be approved.
-5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. An MDX page only has to load. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed.
+5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed.
 6. Approve.
 
 Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.

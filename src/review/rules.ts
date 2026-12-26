@@ -784,6 +784,8 @@ function failureText(rule: string, story: string): string {
       return `${story} shows an error`;
     case "play":
       return `The play function of ${story} fails`;
+    case "axe":
+      return `axe could not check ${story}`;
     default:
       return `${story} fails the check ${rule}`;
   }

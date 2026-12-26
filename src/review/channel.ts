@@ -195,7 +195,7 @@ function readReports(reporters: unknown): CheckIssue[] | null {
   if (!Array.isArray(violations))
     return error === undefined
       ? null
-      : [{ rule: "error", text: "axe could not check this story." }];
+      : [{ rule: "axe", text: "axe could not check this story." }];
   return violations.flatMap((violation: unknown): CheckIssue[] => {
     if (!isRecord(violation) || typeof violation.id !== "string") return [];
     const { id, help } = violation;
