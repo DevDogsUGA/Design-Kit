@@ -2223,6 +2223,23 @@ describe("a comment on a draft that got another id", () => {
       ["library-tag", "library-tag"],
     ]);
   });
+  it("follows the earlier approval when the times have different zones", async () => {
+    list(from, draft);
+    const book = open();
+    const first = await book.readState();
+    // Nine o'clock in UTC, although the text is greater than the next one.
+    promoteDraft("2026-01-01T12:00:00+03:00");
+    list("library-tag", "src/ui/tag.stories.tsx");
+    write(
+      "design-approvals/library-tag.json",
+      JSON.stringify({
+        ...approvalOf("library-tag"),
+        ...{ movedFrom: from, approvedAt: "2026-01-01T10:00:00.000Z" },
+      }),
+    );
+    await add(book, first);
+    expect(await about(open())).toEqual([[to, to]]);
+  });
   it.each<[string, (file: string) => () => void]>([
     [
       "Storybook does not list the first item",

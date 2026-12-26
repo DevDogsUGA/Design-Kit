@@ -5,7 +5,7 @@
  */
 import type { ApprovalFile } from "./contract";
 import type { ReviewItem } from "./items";
-import type { Facts } from "./rules";
+import { type Facts, timeOf } from "./rules";
 import { isCommentAbout, renameInComment, type SavedComment } from "./threads";
 
 const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
@@ -58,12 +58,13 @@ export function followMoves(
   const listed = new Set(items.map(({ id }) => id));
   const moves = Object.values(approvals)
     .flatMap((approval) => {
-      const { item: to, movedFrom: from, approvedAt } = approval;
+      const { item: to, movedFrom: from } = approval;
       return from === undefined
         ? []
-        : [{ from, to, approvedAt, key: moveKey(approval) }];
+        : [{ from, to, at: timeOf(approval), key: moveKey(approval) }];
     })
-    .toSorted((a, b) => (a.approvedAt < b.approvedAt ? -1 : 1));
+    // As times, because an approval from Git can have a time zone.
+    .toSorted((a, b) => a.at - b.at);
 
   const follow = (first: SavedComment): SavedComment => {
     const { earlierMoves } = first;
