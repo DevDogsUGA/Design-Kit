@@ -3,13 +3,14 @@
  * answers the review studio, which is a page on another port. The server that
  * adds this script lets only the studio put the page into a frame.
  */
-import { elementsOf } from "../storybook/frame-elements";
+import { canChange, elementsOf } from "../storybook/frame-elements";
 import { startInspector } from "../storybook/frame-inspect";
 import { sendKeys } from "../storybook/frame-keys";
 import { sendWheel } from "../storybook/frame-wheel";
 import type { ColorScheme } from "../theme/types";
 import {
   type FrameRequest,
+  type PageChange,
   REVIEW_CHANNEL,
   type SiteReport,
 } from "./frame-messages";
@@ -18,6 +19,8 @@ import { isComponentOf } from "./story-file";
 
 /** A page that opens this long after a click still belongs to the click. */
 const CLICK_MS = 5000;
+/** The studio answers sooner than this, unless its tab is busy. */
+const ANSWER_MS = 500;
 const FIND_MS = 500;
 /** Outlines of a component that a page shows many times. */
 const FOUND = 40;
@@ -65,14 +68,20 @@ export function startSiteFrame({ origin, theme }: SiteFrameOptions): void {
         goTo(request.path);
         break;
       case "theme":
-        if (theme) showTheme(theme, request.theme);
+        if (theme) setTheme(theme, request.theme);
         break;
       case "find":
         finder.find(request.file);
         break;
     }
   });
-  report({ type: "arrived", path: currentPath() });
+  const [entry] = performance.getEntriesByType("navigation");
+  report({
+    ...{ type: "arrived", path: currentPath() },
+    isRestored:
+      entry instanceof PerformanceNavigationTiming &&
+      entry.type === "back_forward",
+  });
 }
 
 /** Only the studio sends these, so the fields need no check of their own. */
@@ -111,15 +120,27 @@ function followLinks(report: (message: SiteReport) => void) {
       true,
     );
 
-  function tell(path: string, how: "push" | "replace") {
+  function tell(path: string, how: PageChange) {
     if (path === last) return;
     last = path;
     report({ type: "navigated", path, how });
   }
-  /** Loads a page. A hash of the open page only moves it. */
+  let leaving = 0;
+  /**
+   * Loads a page. A hash of the open page only moves it. The studio adds its
+   * history entry first, so the entry before it keeps the address of this page.
+   * A message of a page that is gone also has no source, so nobody could tell
+   * which frame sent it.
+   */
   function load(url: URL) {
-    tell(pathOf(url), isClicked() ? "push" : "replace");
-    location.replace(url);
+    const path = pathOf(url);
+    clearTimeout(leaving);
+    if (path === last) {
+      location.replace(url);
+      return;
+    }
+    tell(path, isClicked() ? "push" : "replace");
+    leaving = window.setTimeout(() => location.replace(url), ANSWER_MS);
   }
   const leave = (url: URL) => report({ type: "outside", url: url.href });
   const isWeb = ({ protocol }: URL) => /^https?:$/.test(protocol);
@@ -137,12 +158,19 @@ function followLinks(report: (message: SiteReport) => void) {
     tell(currentPath(), isClicked() ? "push" : "replace"),
   );
 
+  let isRestoring = false;
+  window.addEventListener("popstate", () => {
+    if (isRestoring) tell(currentPath(), "restore");
+    isRestoring = false;
+  });
+
   // Sees every way to open a page, such as `location.href = "/login"`. A browser
   // without this API has only the listener for clicks.
   const hasNavigation = "navigation" in window;
   if (hasNavigation)
     window.navigation.addEventListener("navigate", (event) => {
       const { navigationType: type, destination } = event;
+      isRestoring = type === "traverse";
       if (!event.cancelable || event.downloadRequest !== null) return;
       if (type !== "push" && type !== "replace") return;
       const url = new URL(destination.url);
@@ -187,11 +215,32 @@ function followLinks(report: (message: SiteReport) => void) {
 
   return {
     goTo(path: string) {
-      if (!SITE_PAGE.test(path) || path === currentPath()) return;
+      if (!SITE_PAGE.test(path)) return;
+      clearTimeout(leaving);
+      if (path === currentPath()) return;
       last = path;
       location.replace(location.origin + path);
     },
   };
+}
+
+const LOOK_MS = 50;
+/** A page without React has no better sign. */
+const NO_REACT_MS = 1000;
+let themeTimer = 0;
+
+function setTheme(themes: ThemeSwitch, theme: ColorScheme) {
+  clearTimeout(themeTimer);
+  const start = performance.now();
+  function look() {
+    const element = document.querySelector(themes.parent);
+    const isLate =
+      document.readyState === "complete" &&
+      performance.now() - start > NO_REACT_MS;
+    if (element && (canChange(element) || isLate)) showTheme(themes, theme);
+    else themeTimer = window.setTimeout(look, LOOK_MS);
+  }
+  look();
 }
 
 function showTheme(
@@ -211,8 +260,10 @@ function showTheme(
     const others = Object.values(values)
       .flatMap(classesOf)
       .filter((name) => !own.includes(name));
-    element.classList.remove(...others);
-    element.classList.add(...own);
+    // An empty attribute would be a change too.
+    for (const name of others)
+      if (element.classList.contains(name)) element.classList.remove(name);
+    for (const name of own) element.classList.add(name);
   }
 }
 

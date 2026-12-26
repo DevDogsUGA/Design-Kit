@@ -6,6 +6,7 @@ import {
   type FramePart,
   type FrameReport,
   type FrameRequest,
+  type PageChange,
   REVIEW_CHANNEL,
   type ReviewRect,
 } from "./frame-messages";
@@ -66,8 +67,8 @@ export type FrameMessage =
 
 /** From a page of the site. A path always belongs to the site itself. */
 export type SiteMessage =
-  | { kind: "arrived"; path: string }
-  | { kind: "navigated"; path: string; how: "push" | "replace" }
+  | { kind: "arrived"; path: string; isRestored: boolean }
+  | { kind: "navigated"; path: string; how: PageChange }
   /** `url` is only a text to show. */
   | { kind: "outside"; url: string }
   | { kind: "found"; elements: { path: string; name: string }[] };
@@ -276,11 +277,13 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
     }
     case "arrived": {
       const path = readPath(data.path);
-      return path === null ? null : { kind: "arrived", path };
+      const isRestored = data.isRestored === true;
+      return path === null ? null : { kind: "arrived", path, isRestored };
     }
     case "navigated": {
       const path = readPath(data.path);
-      const how = data.how === "push" ? "push" : "replace";
+      const how =
+        data.how === "push" || data.how === "restore" ? data.how : "replace";
       return path === null ? null : { kind: "navigated", path, how };
     }
     case "outside": {

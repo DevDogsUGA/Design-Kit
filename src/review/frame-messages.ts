@@ -61,7 +61,10 @@ export type FrameRequest =
   /** Reports the area that the content covers, now and after each change. */
   | { type: "watch-content" }
   // Only a page of the site takes these.
-  /** Opens another page in place of this one, without a history entry. */
+  /**
+   * Opens another page in place of this one, without a history entry. It is also
+   * the answer to "navigated", because a page waits for it before it loads.
+   */
   | { type: "visit"; path: string }
   | { type: "theme"; theme: ColorScheme }
   /**
@@ -70,12 +73,20 @@ export type FrameRequest =
    */
   | { type: "find"; file: string | null };
 
+export type PageChange = "push" | "replace" | "restore";
+
 /** What a page of the site says about where it is. */
 export type SiteReport =
-  /** A page has loaded. */
-  | { type: "arrived"; path: string }
-  /** "push" when a click or a key of the reviewer led there. */
-  | { type: "navigated"; path: string; how: "push" | "replace" }
+  /**
+   * A page has loaded. Back and Forward also restore each frame, to the address
+   * that it had in that history entry. Only the studio knows the right one.
+   */
+  | { type: "arrived"; path: string; isRestored: boolean }
+  /**
+   * "push" when a click or a key of the reviewer led there. "restore" when Back
+   * or Forward did, inside one loaded page.
+   */
+  | { type: "navigated"; path: string; how: PageChange }
   /** The page wanted to open another site. It did not. */
   | { type: "outside"; url: string }
   | { type: "found"; elements: Required<Omit<TrackedElement, "id">>[] };

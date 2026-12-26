@@ -123,8 +123,14 @@ describe("the messages of a page", () => {
 
   it("name a path of the site", () => {
     expect(send({ type: "arrived", path: "/events?tab=map#a" })).toEqual({
-      ...{ kind: "arrived", path: "/events?tab=map#a" },
+      ...{ kind: "arrived", path: "/events?tab=map#a", isRestored: false },
     });
+    expect(
+      send({ type: "arrived", path: "/a", isRestored: true }),
+    ).toMatchObject({ isRestored: true });
+    expect(
+      send({ type: "navigated", path: "/a", how: "restore" }),
+    ).toMatchObject({ how: "restore" });
     expect(send({ type: "navigated", path: "/a", how: "push" })).toEqual({
       ...{ kind: "navigated", path: "/a", how: "push" },
     });
