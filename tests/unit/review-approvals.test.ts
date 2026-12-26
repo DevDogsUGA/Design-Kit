@@ -751,6 +751,43 @@ describe("the approval of another item", () => {
     );
   });
 
+  it("stays valid when both import through the app's package.json", async () => {
+    write(
+      "package.json",
+      JSON.stringify({
+        name: "app",
+        packageManager: "pnpm@12.21.0",
+        imports: {
+          "#components/*": "./src/components/*.tsx",
+          "#tone": "./src/lib/tone.ts",
+        },
+      }),
+    );
+    write(
+      "components.json",
+      '{ "tailwind": { "css": "src/app.css" }, "aliases": { "components": "#components", "ui": "#components/ui" } }',
+    );
+    write("src/lib/tone.ts", "export const tone = 1;\n");
+    const draft = component(DRAFT, "button", { code: 'import "#tone";\n' });
+    const page = component("src/routes", "home", {
+      code: 'import "#components/ui-draft/button";\n',
+    });
+    const items = [draft, page];
+    const filesOf = async () =>
+      (await readApprovals(dir)).approvals["routes-home"]?.files;
+    const first = await approve(page, undefined, {}, { items });
+    expect(first.outcome).toMatchObject({ ok: true });
+    const before = await filesOf();
+    expect(before).toHaveProperty(["package.json"]);
+    const second = await approve(draft, undefined, {}, { items });
+    expect(second.outcome).toMatchObject({ ok: true });
+    expect(read("src/routes/home.tsx")).toContain("#components/ui/button");
+    const after = await filesOf();
+    expect(after?.["package.json"]).toBe(before?.["package.json"]);
+    expect(after).toEqual(await reviewOf(page));
+    expect(await warnings()).toEqual([]);
+  });
+
   it("stops when an index file changes during the last question", async () => {
     write("src/lib/index.ts", 'export { a } from "./values";\n');
     write("src/lib/values.ts", "export const a = 1, b = 2;\n");
