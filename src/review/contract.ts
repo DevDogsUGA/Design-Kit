@@ -310,10 +310,15 @@ export interface ApprovalFile {
    * SHA-256 of the story file or MDX page, of everything in the app that it
    * imports, and of the theme stylesheet with the local files that it imports.
    * The preview loads the theme (`paths.theme` in design-kit.json) for every
-   * item. The hashes are for LF line ends. Three kinds of files are left out:
-   * those that Git ignores, because another checkout does not have them, those in
-   * `.storybook`, and index files that only export from other files, because
-   * `design-kit promote` adds lines to one.
+   * item. The hashes are for LF line ends. Two kinds of files are left out:
+   * those that Git ignores, because another checkout does not have them, and
+   * those in `.storybook`.
+   * An index file that only exports from other files has no hash of its bytes,
+   * because `design-kit promote` adds lines to it. Its value is the SHA-256 of
+   * the names that the item takes through it: for each name, the name in the next
+   * file and the path of that file, one per line and sorted. A file in the draft
+   * folder counts as if it were in the `ui` folder. An index file with its own
+   * story has the hash of its bytes.
    * Paths are relative to design-kit.json and sorted. When `design-kit promote`
    * moves or edits an approved file, it updates the path and the hash here.
    */

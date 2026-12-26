@@ -1,7 +1,7 @@
 /** The approval files, and what Approve does to the app. */
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, posix, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   CommandFailure,
@@ -102,7 +102,7 @@ export async function readApprovals(appDir: string): Promise<{
 
 /** Changes nothing. */
 export async function planApproval(
-  { appDir }: ApprovalOptions,
+  { appDir, config }: ApprovalOptions,
   item: ReviewItem,
   deps: ApprovalDeps = {},
 ): Promise<ApprovalPlan> {
@@ -113,6 +113,9 @@ export async function planApproval(
   const files: ApprovalPlan["files"] = [];
   let id = item.id;
   if (component !== null) {
+    const sources = await createSourceReader({ appDir, config }).read([item]);
+    const unseen = describeUnseen(item, component, sources[item.id]?.files);
+    if (unseen) return { files: [], problem: unseen };
     const result = await promote(appDir, component, { dryRun: true }, deps);
     if (!result.ok) return { files: [], problem: describe(result).error };
     // A dry run does not look for the test setup.
@@ -223,7 +226,11 @@ export async function runApproval(
       id: string,
       storyFile: string,
       files: Hashes,
+      when: string,
     ): Promise<ApprovalFile> => {
+      // The hash of an index file is not the one of its bytes.
+      const seen = hashBytes(appDir, Object.keys(files));
+      assertSame(files, await readFiles(storyFile), when);
       const approval = createApproval(id, storyFile, files);
       const path = approvalPath(id);
       if (path === null) throw new Error(badId(id));
@@ -241,7 +248,11 @@ export async function runApproval(
           errorDiagnostic("approve.stopped", problem),
         );
       }
-      assertSame(files, rehash(appDir, files), "during the approval");
+      assertSame(
+        seen,
+        hashBytes(appDir, Object.keys(files)),
+        "during the approval",
+      );
       const file = join(appDir, path);
       transaction.write(
         file,
@@ -258,14 +269,20 @@ export async function runApproval(
       onStep("write");
       return await withFilesLock(appDir, async (recovery) => {
         const problem = recovery.find(({ severity }) => severity === "error");
-        if (problem) throw new CommandFailure(1, problem);
-        assertSame(reviewed, await readFiles(item.file), "after the review");
+        if (problem)
+          return { ok: false, error: `${problem.message} ${problem.fix}` };
         return await withFileTransaction(
           [],
           async (transaction): Promise<ApprovalOutcome> => ({
             ok: true,
             item: item.id,
-            approval: await finish(transaction, item.id, item.file, reviewed),
+            approval: await finish(
+              transaction,
+              item.id,
+              item.file,
+              reviewed,
+              "after the review",
+            ),
             changes: listChanges({ transaction, moved: [] }, appDir),
           }),
           {
@@ -276,6 +293,8 @@ export async function runApproval(
       });
     }
 
+    const unseen = describeUnseen(item, component, reviewed);
+    if (unseen) return { ok: false, error: unseen };
     let expected = reviewed;
     let storyFile = item.file;
     let approval: ApprovalFile | undefined;
@@ -309,12 +328,13 @@ export async function runApproval(
           }
           onStep("write");
           // The checks take a while, and an agent may edit a file meanwhile.
-          assertSame(
+          approval = await finish(
+            change.transaction,
+            id,
+            storyFile,
             expected,
-            await readFiles(storyFile),
             "during the approval",
           );
-          approval = await finish(change.transaction, id, storyFile, expected);
           changes = listChanges(change, appDir);
         },
       },
@@ -345,10 +365,25 @@ type Hashes = Record<string, string>;
 const movedPath = (from: string, { moved }: PromotedChange): string =>
   moved.find((move) => move.from === from)?.to ?? from;
 
-/** Reads the same files again, without a look at what they import. */
-function rehash(appDir: string, files: Hashes): Hashes {
+/**
+ * A story can show something else than the component beside it. Then nobody has
+ * seen the file that the approval would move.
+ */
+function describeUnseen(
+  { file }: ReviewItem,
+  component: string,
+  files: Hashes = {},
+): string | null {
+  const path = posix.join(posix.dirname(file), `${component}.tsx`);
+  return Object.hasOwn(files, path)
+    ? null
+    : `${file} does not import ${path}, so the review does not show the component that Approve would move. Import it in the story, and review the item again.`;
+}
+
+/** Reads files without a look at what they import. */
+function hashBytes(appDir: string, files: readonly string[]): Hashes {
   return Object.fromEntries(
-    Object.keys(files).flatMap((path) => {
+    files.flatMap((path) => {
       const file = join(appDir, path);
       return existsSync(file) ? [[path, hashSource(readFileSync(file))]] : [];
     }),
@@ -439,6 +474,12 @@ async function prepare(
   if (path === null) return { ok: false, error: badId(item.id) };
   if (!item.isBuilt) {
     return { ok: false, error: `${item.name} is not built yet.` };
+  }
+  if (item.otherFiles.length > 0) {
+    return {
+      ok: false,
+      error: `${[item.file, ...item.otherFiles].join(" and ")} have stories with the same component id, and an approval covers only one story file. Put the stories in one file, or give the second file its own title.`,
+    };
   }
   const project = loadProject(appDir);
   if ("diagnostic" in project) {
@@ -542,7 +583,6 @@ function renameInDesigns(
   if (from === to || !existsSync(file)) return null;
   const before = readFileSync(file);
   const text = before.toString("utf8");
-  if (!text.includes(JSON.stringify(from))) return null;
   const result = renameInDesignFile(text, from, to);
   if (!result.ok) {
     throw new CommandFailure(

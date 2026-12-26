@@ -35,6 +35,7 @@ import {
 import {
   applyTextEdits,
   createProjectImports,
+  fileExports,
   findImportedFile,
   isFallbackStory,
   openStories,
@@ -334,7 +335,11 @@ async function promoteLocked(
   } catch (error) {
     const failure =
       error instanceof FileConflict
-        ? filesChanged([error.path], NOTHING_MOVED, paths)
+        ? filesChanged(
+            [error.path],
+            "right before Design-Kit changed it, so nothing was promoted",
+            paths,
+          )
         : error;
     return rollBack(result, transaction, paths, failure, {
       exitCode: 1,
@@ -729,10 +734,19 @@ async function planPromotion(
     before: hashSource(sources.get(from)!),
     after: hashSource(Buffer.from(content)),
   }));
+  const isIndex = (path: string) =>
+    SCRIPT_FILE.test(path) &&
+    fileExports(sources.get(join(paths.appDir, path))!.toString("utf8"), path)
+      .isIndex;
   const { approvals, contents } = await readApprovalFiles(paths.appDir);
   for (const approval of Object.values(approvals)) {
-    const touched = changes.filter(({ from }) =>
-      Object.hasOwn(approval.files, from),
+    const isApproved = ({ from, before }: FileChange) =>
+      approval.files[from] === before;
+    // The hash of an index file is not the one of its bytes, and it stays.
+    const touched = changes.filter(
+      (change) =>
+        Object.hasOwn(approval.files, change.from) &&
+        (isApproved(change) || !isIndex(change.from)),
     );
     // Null for a file that a person gave a name that is no item id.
     const path = approvalPath(approval.item);
@@ -740,7 +754,7 @@ async function planPromotion(
       path === null ||
       touched.length === 0 ||
       // Someone changed the file after the approval, so it does not count.
-      touched.some(({ from, before }) => approval.files[from] !== before)
+      !touched.every(isApproved)
     ) {
       continue;
     }
@@ -786,10 +800,12 @@ function assertUnchanged(
     transaction.original(to) === null ? [] : [to],
   );
   if (changed.length + created.length > 0)
-    throw filesChanged([...changed, ...created], NOTHING_MOVED, paths);
+    throw filesChanged(
+      [...changed, ...created],
+      "while Design-Kit prepared the move, so nothing moved",
+      paths,
+    );
 }
-
-const NOTHING_MOVED = "while Design-Kit prepared the move, so nothing moved";
 
 function filesChanged(
   files: readonly string[],

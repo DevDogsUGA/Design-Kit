@@ -40,7 +40,6 @@ import {
 } from "../core/paths";
 import {
   applyTextEdits,
-  fileExports,
   findImportedFile,
   moduleSpecifiers,
   parseSource,
@@ -928,13 +927,11 @@ async function checkApprovals(
       .flatMap((path) => {
         const current = hashOf(path);
         if (current === null) return [`${path} is gone`];
-        if (!Object.hasOwn(files, path)) {
-          return isIndexFile(join(appDir, path)) ? [] : [`${path} is new`];
-        }
-        if (current !== files[path]) return [`${path} changed`];
-        return now === undefined ||
-          Object.hasOwn(now, path) ||
-          isIndexFile(join(appDir, path))
+        if (!Object.hasOwn(files, path)) return [`${path} is new`];
+        // For an index file, only the reader knows the hash of the used names.
+        if (files[path] !== current && files[path] !== now?.[path])
+          return [`${path} changed`];
+        return now === undefined || Object.hasOwn(now, path)
           ? []
           : [`${path} is not used any more`];
       });
@@ -965,18 +962,6 @@ function readApprovedFiles(
       file,
       kind: file.endsWith(".mdx") ? "docs" : "component",
     })),
-  );
-}
-
-/**
- * True for a file that only exports from other files. An approval lists such a
- * file only when it belongs to a story, and doctor does not know which story
- * files Storybook loads. The files behind it are in the list in any case.
- */
-function isIndexFile(file: string): boolean {
-  return (
-    /\.[cm]?[jt]sx?$/.test(file) &&
-    fileExports(readFileSync(file, "utf8"), file).isIndex
   );
 }
 
