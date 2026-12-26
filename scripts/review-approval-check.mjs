@@ -318,12 +318,15 @@ try {
   });
   const posted = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && request.url() === `${origin}/api/review`)
+    if (
+      request.method() === "POST" &&
+      request.url() === `${origin}/_design-kit/review`
+    )
       posted.push(request.postDataJSON());
   });
   /** Not through the page, because one step holds back its requests. */
   const readState = async () =>
-    (await context.request.get(`${origin}/api/review`)).json();
+    (await context.request.get(`${origin}/_design-kit/review`)).json();
   /** Waits until the server's state passes a test. */
   async function stateWith(test, timeout = 20_000) {
     const end = Date.now() + timeout;
@@ -337,7 +340,7 @@ try {
   /** Answers the next action of this type with an error. */
   async function refuseNext(type, error, details) {
     const state = await readState();
-    const address = `${origin}/api/review`;
+    const address = `${origin}/_design-kit/review`;
     let isDone = false;
     async function refuse(route) {
       const request = route.request();
@@ -513,7 +516,7 @@ try {
       items: [...plan.items, { id: chip.id, name: chip.name, versions: {} }],
     }),
   );
-  const planAddress = /\/api\/review\/approval\?/;
+  const planAddress = /\/_design-kit\/review\/approval\?/;
   const problemText = "The name Panel is in two entries.";
   await page.route(
     planAddress,
@@ -605,7 +608,7 @@ try {
   const send = async (action) => {
     const item = action.item ?? tag.id;
     const { source } = (await readState()).items[item];
-    const answer = await context.request.post(`${origin}/api/review`, {
+    const answer = await context.request.post(`${origin}/_design-kit/review`, {
       headers: { origin },
       data: { item, source, ...action },
       timeout: APPROVAL_MS,
@@ -1022,7 +1025,7 @@ try {
   const old = (await readState()).items[moved].source;
   let release;
   const held = new Promise((done) => (release = done));
-  const stateAddress = /\/api\/review(\?.*)?$/;
+  const stateAddress = /\/_design-kit\/review(\?.*)?$/;
   async function hold(route) {
     if (route.request().method() === "GET") await held;
     return route.fallback();

@@ -1,7 +1,7 @@
 import type { ColorScheme } from "../theme/types";
 import type { ReviewItem } from "./items";
 
-/** What `GET /api/project` returns. It never changes while the studio runs. */
+/** What `GET /_design-kit/project` returns. It never changes while the studio runs. */
 export interface StudioProject {
   name: string;
   /** Origin of the Storybook that renders the previews. */

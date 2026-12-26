@@ -185,11 +185,13 @@ try {
     page.locator(".preview iframe").nth(index).contentFrame();
 
   // Access.
-  const closed = await fetch(`${origin}/library/check-notice`);
-  const api = await fetch(`${origin}/api/project`);
+  const closed = await fetch(`${origin}/_design-kit/project`);
+  await page.goto(`${origin}/library/check-notice`);
+  const refusal = await page.getByRole("alert").textContent();
   check(
-    "Nothing opens without the private link",
-    closed.status === 401 && api.status === 401,
+    "Without the private link, the page only asks for it",
+    closed.status === 401 && refusal.startsWith("Open the private link first."),
+    refusal,
   );
   await page.goto(`${url}/library/check-notice?story=loud`);
   // The first start also prepares the app's packages for the browser.
@@ -204,8 +206,8 @@ try {
   );
   const project = await page.evaluate(async () => {
     const read = async (path) => (await fetch(path)).json();
-    const { project: shown } = await read("/api/review");
-    return { ...(await read("/api/project")), ...shown };
+    const { project: shown } = await read("/_design-kit/review");
+    return { ...(await read("/_design-kit/project")), ...shown };
   });
   storybook = project.storybook;
   const notice = project.items.find(({ id }) => id === "check-notice");

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  ActionResult,
-  ApprovalPlan,
-  ReviewAction,
-  ReviewState,
+import {
+  type ActionResult,
+  type ApprovalPlan,
+  PRIVATE_FOLDER,
+  type ReviewAction,
+  type ReviewState,
 } from "../contract";
 import type { ReviewProject, StudioProject } from "../project";
 
@@ -89,7 +90,9 @@ export function useProject(state: ReviewState | null): {
       if (studio) return;
       try {
         // The studio's own server wrote it.
-        setStudio((await getJson("/api/project", signal)) as StudioProject);
+        setStudio(
+          (await getJson(`${PRIVATE_FOLDER}/project`, signal)) as StudioProject,
+        );
         setError(null);
       } catch (failure) {
         if (!signal.aborted) setError(messageOf(failure));
@@ -141,7 +144,7 @@ async function post(action: ReviewAction): Promise<{
   let body: unknown;
   let status: number;
   try {
-    const response = await fetch("/api/review", {
+    const response = await fetch(`${PRIVATE_FOLDER}/review`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(action),
@@ -215,7 +218,7 @@ export function useReview(): {
       const query =
         revision.current === null ? "" : `?revision=${revision.current}`;
       try {
-        const next = await getJson(`/api/review${query}`, signal);
+        const next = await getJson(`${PRIVATE_FOLDER}/review${query}`, signal);
         // An action has finished since, and its state is newer.
         if (before === finished.current && isState(next)) take(next);
         setError(null);
@@ -256,7 +259,7 @@ export function useProps(componentId: string | null): Loaded<unknown> {
   const { result } = useAnswer(
     componentId === null
       ? null
-      : `/api/props?id=${encodeURIComponent(componentId)}`,
+      : `${PRIVATE_FOLDER}/props?id=${encodeURIComponent(componentId)}`,
   );
   return result.status === "ready"
     ? {
@@ -269,7 +272,7 @@ export function useProps(componentId: string | null): Loaded<unknown> {
 /** What Approve would do to the app's files. */
 export function useApprovalPlan(itemId: string): Loaded<ApprovalPlan> {
   const { result } = useAnswer(
-    `/api/review/approval?item=${encodeURIComponent(itemId)}`,
+    `${PRIVATE_FOLDER}/review/approval?item=${encodeURIComponent(itemId)}`,
   );
   return result.status === "ready"
     ? // The studio's own server wrote it.

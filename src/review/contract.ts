@@ -5,15 +5,23 @@
  * time, and it works out every status. The studio shows those and decides
  * nothing itself.
  *
- *   GET  /api/project                    StudioProject
- *   GET  /api/review?revision=<n>        ReviewState, or 204 when <n> is current
- *   POST /api/review                     ReviewAction in, ActionResult out
- *   GET  /api/review/approval?item=<id>  ApprovalPlan
+ *   GET  /_design-kit/project                    StudioProject
+ *   GET  /_design-kit/review?revision=<n>        ReviewState, or 204 when <n> is
+ *                                                current
+ *   POST /_design-kit/review                     ReviewAction in, ActionResult out
+ *   GET  /_design-kit/review/approval?item=<id>  ApprovalPlan
  *
  * This file is safe to load in a browser.
  */
 import type { ColorScheme } from "../theme/types";
 import type { Device, DeviceSize, ShownProject } from "./project";
+
+/**
+ * The folder of every private address, and the path of the studio's cookie. A
+ * cookie has no port, so the browser also sends it to the other servers on this
+ * computer, but only for an address in this folder. No app uses it.
+ */
+export const PRIVATE_FOLDER = "/_design-kit";
 
 // ---- design-review.json, which agents write and people commit
 

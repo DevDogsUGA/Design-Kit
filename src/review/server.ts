@@ -12,6 +12,7 @@ import type { RunCommand } from "../core/transaction";
 import { parseAction } from "./actions";
 import { PAGE_PATHS } from "./address";
 import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
+import { PRIVATE_FOLDER } from "./contract";
 import type { StudioProject } from "./project";
 
 const ASSETS: Readonly<Record<string, string>> = {
@@ -106,7 +107,8 @@ export async function startReviewServer(
       throw new HttpError(403, "Unknown host.");
     const url = new URL(request.url ?? "/", origin);
     const { pathname } = url;
-    const isAction = request.method === "POST" && pathname === "/api/review";
+    const isAction =
+      request.method === "POST" && pathname === `${PRIVATE_FOLDER}/review`;
     if (request.method !== "GET" && !isAction)
       throw new HttpError(405, "Only GET is allowed.");
     const cookie = `design_kit_review_${new URL(origin).port}`;
@@ -121,40 +123,15 @@ export async function startReviewServer(
       const target = isPagePath(path) ? path + url.search : "/";
       response.writeHead(303, {
         Location: target,
-        "Set-Cookie": `${cookie}=${token}; HttpOnly; SameSite=Lax; Path=/`,
+        "Set-Cookie": `${cookie}=${token}; HttpOnly; SameSite=Lax; Path=${PRIVATE_FOLDER}/`,
       });
       response.end();
       return;
     }
 
-    const signedIn = (request.headers.cookie ?? "")
-      .split("; ")
-      .some(
-        (part) =>
-          part.startsWith(`${cookie}=`) &&
-          isSame(part.slice(cookie.length + 1), token),
-      );
-    const isPage = pathname === "/" || isPagePath(pathname);
-    if (!signedIn) {
-      if (!isPage) throw new HttpError(401, "Open the private link first.");
-      send(response, 401, "text/html; charset=utf-8", CLOSED_PAGE);
-      return;
-    }
-    if (isAction) {
-      // A cookie has no port, so a page on another port of this computer also
-      // sends it. The browser adds this header, and no page can change it.
-      if (request.headers.origin !== origin)
-        throw new HttpError(403, "Only the studio can send an action.");
-      const action = parseAction(await readJson(request, response));
-      if (!action.ok) throw new HttpError(400, action.error);
-      sendJson(
-        response,
-        200,
-        await book.act(action.action, { role: "reviewer" }),
-      );
-      return;
-    }
-    if (isPage) {
+    // The page and its two files hold nothing private. The page shows the 401
+    // of its first request.
+    if (pathname === "/" || isPagePath(pathname)) {
       response.setHeader(
         "Content-Security-Policy",
         `default-src 'self'; img-src 'self' data:; frame-src ${storybook ?? "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
@@ -170,7 +147,35 @@ export async function startReviewServer(
       send(response, 200, type, await readFile(join(options.assets, asset)));
       return;
     }
-    if (pathname === "/api/project") {
+    const signedIn = (request.headers.cookie ?? "")
+      .split("; ")
+      .some(
+        (part) =>
+          part.startsWith(`${cookie}=`) &&
+          isSame(part.slice(cookie.length + 1), token),
+      );
+    if (!pathname.startsWith(`${PRIVATE_FOLDER}/`))
+      throw new HttpError(404, "Not found.");
+    if (!signedIn)
+      throw new HttpError(
+        401,
+        'Open the private link first. The terminal that runs "design-kit review" shows it. Each run has a new one.',
+      );
+    if (isAction) {
+      // A cookie has no port, so a page on another port of this computer also
+      // sends it. The browser adds this header, and no page can change it.
+      if (request.headers.origin !== origin)
+        throw new HttpError(403, "Only the studio can send an action.");
+      const action = parseAction(await readJson(request, response));
+      if (!action.ok) throw new HttpError(400, action.error);
+      sendJson(
+        response,
+        200,
+        await book.act(action.action, { role: "reviewer" }),
+      );
+      return;
+    }
+    if (pathname === `${PRIVATE_FOLDER}/project`) {
       if (!storybook) throw new HttpError(503, STARTING);
       sendJson(response, 200, {
         ...options.project,
@@ -178,7 +183,7 @@ export async function startReviewServer(
       } satisfies StudioProject);
       return;
     }
-    if (pathname === "/api/review") {
+    if (pathname === `${PRIVATE_FOLDER}/review`) {
       const state = await book.readState();
       if (url.searchParams.get("revision") === String(state.revision)) {
         response.writeHead(204);
@@ -186,13 +191,13 @@ export async function startReviewServer(
       } else sendJson(response, 200, state);
       return;
     }
-    if (pathname === "/api/review/approval") {
+    if (pathname === `${PRIVATE_FOLDER}/review/approval`) {
       const plan = await book.planApproval(url.searchParams.get("item") ?? "");
       if (!plan) throw new HttpError(404, "There is no such item.");
       sendJson(response, 200, plan);
       return;
     }
-    if (pathname === "/api/props") {
+    if (pathname === `${PRIVATE_FOLDER}/props`) {
       const id = encodeURIComponent(url.searchParams.get("id") ?? "");
       sendJson(response, 200, await ask(`${REVIEW_PROPS_PATH}?id=${id}`));
       return;
@@ -312,15 +317,5 @@ const STUDIO_PAGE = `<!doctype html>
     <script type="module" src="/assets/studio.js"></script>
   </head>
   <body><div id="studio"></div></body>
-</html>
-`;
-
-const CLOSED_PAGE = `<!doctype html>
-<html lang="en">
-  <head><meta charset="utf-8" /><title>Design-Kit review</title></head>
-  <body>
-    <h1>Open the private link first</h1>
-    <p>The terminal that runs "design-kit review" shows the link. Each run has a new one.</p>
-  </body>
 </html>
 `;
