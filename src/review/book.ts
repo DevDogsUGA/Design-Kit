@@ -69,6 +69,8 @@ import { own } from "./values";
 const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
   `${item} ${approvedAt}`;
 
+const UNVERIFIED =
+  "The app's files change at the moment. Try again when the approval or the command ends.";
 const NOT_READY =
   "The app's files change at the moment, so agents cannot begin. Try again when the approval or the command ends.";
 
@@ -98,6 +100,8 @@ export interface ReviewBook {
    * list means that the time is over, the caller left, or the studio closes.
    */
   waitForEvents: (options: EventWait) => Promise<EventAnswer>;
+  /** The id of the last saved event. It works before the app can be read. */
+  readLastEvent: () => Promise<number>;
   /** An agent has connected. The studio shows that from now on. */
   noteAgent: () => void;
   /** Null for an item that does not exist. */
@@ -515,6 +519,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       action.type === "mark-variations" || action.type === "report-checks";
     const blocked = isJudgment ? blockedText(current) : current.unrecovered;
     if (blocked !== null) return answer(current, actor, blocked);
+    // What this studio read can still go back, and an event would tell about it.
+    if (last === null && !current.isVerified)
+      return answer(current, actor, blockedText(current) ?? UNVERIFIED);
     let error: string | null = null;
     const stored = await store.update((saved, approvingElsewhere) => {
       // Another studio may have written since the state was read, or may have
@@ -879,6 +886,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       viewOf(await track(readCurrent), actor),
     act,
     waitForEvents,
+    readLastEvent: async () => (await store.read()).saved.lastEvent,
     noteAgent: () => {
       hasAgent = true;
     },

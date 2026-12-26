@@ -50,6 +50,7 @@ const state = {
 /** A book that only has events. */
 const book: WebhookOptions["book"] = {
   readState: () => Promise.resolve(state),
+  readLastEvent: () => Promise.resolve(events.at(-1)?.id ?? 0),
   waitForEvents: async ({ after, milliseconds, signal }) => {
     const deadline = Date.now() + milliseconds;
     const last = () => events.at(-1)?.id ?? 0;
@@ -261,6 +262,23 @@ describe("the webhook", () => {
     start();
     await until(() => received.length === 2);
     expect(idsOf()).toEqual([1, 1]);
+  });
+  it("sends an event from between a failed first wait and the next", async () => {
+    let isFirst = true;
+    start({
+      book: {
+        ...book,
+        waitForEvents: (options) => {
+          if (!isFirst) return book.waitForEvents(options);
+          isFirst = false;
+          events = [event(1)];
+          return Promise.reject(new Error("Storybook returned HTTP 500."));
+        },
+      },
+    });
+    await until(() => received.length === 1 && handled() === 1);
+    expect(idsOf()).toEqual([1]);
+    expect(logs).toEqual([expect.stringContaining("stopped for a moment")]);
   });
   it("sends what is left when the review no longer has every event", async () => {
     resumeAfter(0);

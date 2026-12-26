@@ -48,7 +48,7 @@ export const sign = (secret: string, timestamp: string, body: string) =>
 
 export interface WebhookOptions extends WebhookConfig {
   appDir: string;
-  book: Pick<ReviewBook, "waitForEvents" | "readState">;
+  book: Pick<ReviewBook, "waitForEvents" | "readLastEvent" | "readState">;
   log: (message: string) => void;
   attempts?: number;
   timeoutMs?: number;
@@ -101,12 +101,9 @@ export function startWebhook(options: WebhookOptions): Webhook {
     const queue = saved?.queue ?? randomUUID();
     let handled = saved?.handled ?? null;
     if (handled === null) {
-      // It starts with the next event. The place is saved before the first wait,
-      // so a stop during the first request sends that event again.
-      const { cursor } = await book.waitForEvents({
-        ...{ after: null, milliseconds: 0, signal },
-      });
-      handled = cursor;
+      // It starts with the next event. The place is saved before the first wait.
+      // So a first wait that fails, or a stop during it, skips no event.
+      handled = await book.readLastEvent();
       await save(queue, handled);
     }
     while (!signal.aborted) {

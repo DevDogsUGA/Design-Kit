@@ -1834,6 +1834,22 @@ describe("events", () => {
       { type: "item.approved", item: "button" },
     ]);
   });
+  it("say nothing about an approval that went back after a save", async () => {
+    const lock = await createReviewStore(app).lockApproval("card");
+    const file = "design-approvals/card.json";
+    write(file, JSON.stringify(approvalOf("card")));
+    const book = open();
+    const during = await ask(book, comment());
+    expect(during).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Try again"),
+    });
+    rmSync(join(app, file));
+    await lock?.release();
+    await act(book, comment());
+    await act(book, { type: "send-feedback" });
+    expect(eventsOf()).toEqual([["feedback.sent", "Ada Lovelace"]]);
+  });
   it.each([
     ["is still there", false],
     ["was put back by another studio meanwhile", true],
