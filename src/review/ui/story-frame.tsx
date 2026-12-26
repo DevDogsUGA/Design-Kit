@@ -73,9 +73,12 @@ export function StoryFrame({
     return url.href;
   });
   const [hasStarted, setStarted] = useState(false);
-  /** A new attempt is a new element, so it adds no entry to the history. */
+  /** Each page is a new element, so it adds no entry to the history. */
+  const [page, setPage] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const retry = useRef(0);
+  /** The element whose page has loaded. */
+  const loaded = useRef<HTMLIFrameElement | null>(null);
   /** The story whose content `rect` describes. */
   const [content, setContent] = useState<{
     storyId: string;
@@ -108,9 +111,6 @@ export function StoryFrame({
     const message = readMessage(event.data);
     switch (message?.kind) {
       case "started":
-        // The page loaded again, for example after an edit to its config.
-        sent.current.clear();
-        shown.current = new URL(src).searchParams.get("id") ?? storyId;
         setStarted(true);
         if (shown.current !== storyId) {
           shown.current = storyId;
@@ -166,12 +166,31 @@ export function StoryFrame({
     return () => window.removeEventListener("message", listen);
   }, []);
 
-  // On a first start Vite can replace its files while the page loads them. The
-  // page then stays empty, and Storybook sends no message about it.
-  function waitForStory() {
+  function openAgain() {
     clearTimeout(retry.current);
+    sent.current.clear();
+    shown.current = new URL(src).searchParams.get("id") ?? storyId;
+    setStarted(false);
+    setRendered(null);
+    setPage((count) => count + 1);
+  }
+  function handleLoad() {
+    clearTimeout(retry.current);
+    // Vite reloads a page after an edit to Storybook's config, and a story can
+    // open another page. The new page has another referrer, so neither its
+    // script nor Storybook would find the studio.
+    if (loaded.current === frame.current) {
+      openAgain();
+      return;
+    }
+    loaded.current = frame.current;
+    // On a first start Vite can replace its files while the page loads them. The
+    // page then stays empty, and Storybook sends no message about it.
     if (rendered !== null || attempt >= RETRIES) return;
-    retry.current = window.setTimeout(() => setAttempt(attempt + 1), RETRY_MS);
+    retry.current = window.setTimeout(() => {
+      setAttempt(attempt + 1);
+      openAgain();
+    }, RETRY_MS);
   }
   useEffect(() => () => clearTimeout(retry.current), []);
 
@@ -199,11 +218,14 @@ export function StoryFrame({
       data-loading={rendered === storyId || attempt >= RETRIES ? undefined : ""}
     >
       <iframe
-        key={attempt}
+        key={page}
         ref={frame}
-        onLoad={waitForStory}
+        onLoad={handleLoad}
         src={src}
         title={title}
+        // Without "allow-top-navigation", no link in a story replaces the studio.
+        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
+        allow="clipboard-read; clipboard-write; fullscreen"
         // Storybook sends its messages to the origin of the referrer.
         referrerPolicy="origin"
         style={{
