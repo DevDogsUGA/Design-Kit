@@ -49,7 +49,11 @@ afterEach(() => rmSync(app, { recursive: true, force: true, maxRetries: 5 }));
 const full: SavedReview = {
   decisions: {
     banner: {
-      question: { name: "Banner", options: { a: "Red", b: "Blue" } },
+      question: {
+        name: "Banner",
+        items: ["button"],
+        options: { a: "Red", b: "Blue" },
+      },
       choice: { keep: ["a", "b"], as: "test", split: { a: 40, b: 60 } },
       isSent: true,
       addressed: { by: "Codex", text: "Built.", at: 4 },
@@ -57,7 +61,7 @@ const full: SavedReview = {
       at: 3,
     },
     icon: {
-      question: { name: "Icon", options: { a: "Star" } },
+      question: { name: "Icon", items: ["button"], options: { a: "Star" } },
       choice: null,
       isSent: false,
       addressed: null,

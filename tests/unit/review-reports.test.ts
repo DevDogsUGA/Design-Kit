@@ -31,6 +31,7 @@ function start() {
       tag: {
         status: "ready",
         source,
+        code: source,
         uses: [],
         usedBy: [],
         decisions: [],

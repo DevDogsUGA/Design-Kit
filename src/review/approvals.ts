@@ -37,8 +37,10 @@ import {
   followChanges,
   formatApproval,
   hashSource,
+  parseApproval,
   readApprovalFiles,
 } from "./approval-file";
+import { renameInQuestion } from "./choices";
 import {
   type ApprovalFile,
   type ApprovalPlan,
@@ -146,6 +148,10 @@ export async function planApproval(
     } catch (error) {
       return { files: [], problem: messageOf(error) };
     }
+    const { contents } = await readApprovalFiles(appDir);
+    for (const { path } of renameInApprovals(contents, item.id, id))
+      if (!files.some((file) => file.path === path))
+        files.push({ path, change: "update" });
   }
   const path = approvalPath(id) ?? start.path;
   // An earlier approval of the same item may be in the list already.
@@ -214,6 +220,9 @@ export async function runApproval(
       approvedBy,
       approvedAt: new Date().toISOString(),
       ...record,
+      decisions: record.decisions.map((decision) =>
+        renameInQuestion(decision, item.id, id),
+      ),
       storyFile,
       files,
     });
@@ -241,6 +250,18 @@ export async function runApproval(
           designs.text,
           designs.before,
         );
+      const current = new Map(
+        [...contents].map(([path, read]) => [
+          path,
+          transaction.writes.get(join(appDir, path)) ?? read,
+        ]),
+      );
+      for (const { path, text, before } of renameInApprovals(
+        current,
+        item.id,
+        id,
+      ))
+        transaction.write(join(appDir, path), text, before);
       const problem = await options.confirm(approval);
       if (problem) {
         throw new CommandFailure(
@@ -591,6 +612,35 @@ function renameInDesigns(
     );
   }
   return result.text === text ? null : { text: result.text, before };
+}
+
+/**
+ * The approvals of other items also name the items of each decision. Without the
+ * new id, the change would count as not built in the moved item.
+ */
+function renameInApprovals(
+  contents: ReadonlyMap<string, Buffer>,
+  from: string,
+  to: string,
+): { path: string; text: string; before: Buffer }[] {
+  if (from === to) return [];
+  return [...contents].flatMap(([path, before]) => {
+    const parsed = parseApproval(
+      before.toString("utf8"),
+      posix.basename(path, ".json"),
+    );
+    if (
+      !parsed.ok ||
+      parsed.approval.item === from ||
+      !parsed.approval.decisions.some(({ items }) => items.includes(from))
+    )
+      return [];
+    const decisions = parsed.approval.decisions.map((decision) =>
+      renameInQuestion(decision, from, to),
+    );
+    const text = formatApproval({ ...parsed.approval, decisions });
+    return [{ path, text, before }];
+  });
 }
 
 /** Splits a refusal into sentences for the reviewer and a command's output. */

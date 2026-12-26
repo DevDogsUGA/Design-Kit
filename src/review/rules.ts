@@ -14,6 +14,7 @@ import {
   isSettled,
   listSteps,
   type Question,
+  questionOf,
   readSavedChoice,
 } from "./choices";
 import type {
@@ -154,7 +155,7 @@ export interface Review {
 }
 
 const NO_PROGRESS: Progress = {
-  question: { name: "", options: {} },
+  question: { name: "", items: [], options: {} },
   choice: null,
   isSent: false,
   addressed: null,
@@ -187,7 +188,12 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       choice,
       isSettled: isSettled(choice),
       version: sha256(
-        JSON.stringify([decision, choice, isSent, addressed, isDone]),
+        JSON.stringify([
+          decision,
+          // The steps of the change name the designs.
+          facts.designs.map(({ id, name }) => [id, name]),
+          ...[choice, isSent, addressed, isDone],
+        ]),
       ),
     };
   });
@@ -282,6 +288,12 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       isCovered,
       approved,
       waivers,
+      code: sha256(
+        JSON.stringify([
+          source?.source ?? "",
+          DEVICE_IDS.map((device) => facts.devices[device]),
+        ]),
+      ),
       source: sha256(
         JSON.stringify([
           source?.source ?? "",
@@ -353,9 +365,12 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
 
   function waiversOf(id: string, approval: ApprovalFile | undefined): Waiver[] {
     const entry = own(saved.waived, id);
-    if (approval && !(entry && entry.at >= timeOf(approval)))
-      return approval.waived;
-    return entry?.rules ?? [];
+    const rules =
+      approval && !(entry && entry.at >= timeOf(approval))
+        ? approval.waived
+        : (entry?.rules ?? []);
+    // A person can add one to a file. The story still shows nothing.
+    return rules.filter(({ rule }) => rule !== "error");
   }
 
   function reviewItem(
@@ -434,6 +449,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     return {
       status,
       source: found.source,
+      code: found.code,
       uses: uses(item.id),
       usedBy: usedBy(item.id),
       decisions: mine.map(({ id }) => id),
@@ -500,11 +516,10 @@ export function recordApproval(review: Review, id: string): ApprovalRecord {
   const { decisions, variations } = review.review(id);
   const stories = new Set(variations.map(({ story }) => story));
   return {
-    decisions: review.decisions.flatMap(
-      ({ id: decision, name, options, choice }) =>
-        choice && decisions.includes(decision)
-          ? [{ id: decision, name, options, choice }]
-          : [],
+    decisions: review.decisions.flatMap(({ choice, ...decision }) =>
+      choice && decisions.includes(decision.id)
+        ? [{ id: decision.id, ...questionOf(decision), choice }]
+        : [],
     ),
     variations: variations.map(({ key }) => key),
     devices: review.facts.devices,
@@ -558,9 +573,9 @@ function newestChoices(
   const newest = new Map<string, RecordedChoice>();
   for (const approval of Object.values(approvals)) {
     const at = timeOf(approval);
-    for (const { id, name, options, choice } of approval.decisions)
+    for (const { id, choice, ...question } of approval.decisions)
       if (at > (newest.get(id)?.at ?? -1))
-        newest.set(id, { question: { name, options }, choice, at });
+        newest.set(id, { question, choice, at });
   }
   return newest;
 }
@@ -581,7 +596,11 @@ function progressOf(
   if (!isSameQuestion(found.question, decision))
     return { ...NO_PROGRESS, at: found.at };
   const choice = readSavedChoice(found.choice, decision, designs);
-  return choice ? { ...found, choice } : { ...NO_PROGRESS, at: found.at };
+  if (!choice) return { ...NO_PROGRESS, at: found.at };
+  const isBuiltFor = (id: string) => found.question.items.includes(id);
+  return decision.items.every(isBuiltFor)
+    ? { ...found, choice }
+    : { ...NO_PROGRESS, question: found.question, choice, at: found.at };
 }
 
 function stateOf({

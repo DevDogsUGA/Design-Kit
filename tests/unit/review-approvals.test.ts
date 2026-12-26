@@ -42,6 +42,7 @@ const record: ApprovalRecord = {
     {
       id: "shape",
       name: "Shape",
+      items: ["ui-draft-button"],
       options: { round: "A pill" },
       choice: { keep: ["round"], as: null, split: {} },
     },
@@ -632,6 +633,8 @@ describe("the approval of another item", () => {
   const STORY = "src/routes/home.stories.tsx";
 
   /** Only the story of the page imports the draft. */
+  const withNewId = (text: string) =>
+    text.replace('"items": ["ui-draft-button"]', '"items": ["ui-button"]');
   async function approvePage() {
     const draft = component(DRAFT, "button");
     write(
@@ -668,7 +671,12 @@ describe("the approval of another item", () => {
     expect(outcome).toMatchObject({ ok: true });
     expect(read(STORY)).toContain("~/components/ui/button");
     const after = JSON.parse(read(FILE)) as ApprovalFile;
-    expect(after).toEqual({ ...before, files: await reviewOf(page) });
+    expect(after).toEqual({
+      ...before,
+      // The decision was about the draft too.
+      decisions: [{ ...before.decisions[0], items: ["ui-button"] }],
+      files: await reviewOf(page),
+    });
     expect(Object.keys(after.files)).toContain(`${UI}/button.tsx`);
     expect(await warnings()).toEqual([]);
     if (!outcome.ok) return;
@@ -743,7 +751,7 @@ describe("the approval of another item", () => {
     write("design-approvals/routes.home.json", text);
     const { outcome } = await approve(draft);
     expect(outcome).toMatchObject({ ok: true });
-    expect(read("design-approvals/routes.home.json")).toBe(text);
+    expect(read("design-approvals/routes.home.json")).toBe(withNewId(text));
   });
 
   it("goes back when a check fails", async () => {
@@ -761,7 +769,7 @@ describe("the approval of another item", () => {
       const before = read(FILE);
       const { outcome } = await approve(draft);
       expect(outcome).toMatchObject({ ok: true });
-      expect(read(FILE)).toBe(before);
+      expect(read(FILE)).toBe(withNewId(before));
       expect(await warnings()).toEqual([expect.stringContaining(STORY)]);
     },
   );
@@ -795,6 +803,20 @@ describe("design-review.json", () => {
     });
     expect(outcome).toMatchObject({ ok: true, item: "ui-button" });
     expect(read("design-review.json")).toBe(designs("ui-button"));
+  });
+  it("gives the new id to an approval that only shares the decision", async () => {
+    const card = component(UI, "card");
+    expect((await approve(card)).outcome).toMatchObject({ ok: true });
+    const path = "design-approvals/ui-card.json";
+    const before = JSON.parse(read(path)) as ApprovalFile;
+    const draft = component(DRAFT, "button");
+    const plan = await planApproval(options(), draft, { runCommand: runner() });
+    expect(plan.files).toContainEqual({ path, change: "update" });
+    expect((await approve(draft)).outcome).toMatchObject({ ok: true });
+    expect(JSON.parse(read(path))).toEqual({
+      ...before,
+      decisions: [{ ...before.decisions[0], items: ["ui-button"] }],
+    });
   });
 
   it("gets the new id when the old one has an escape", async () => {

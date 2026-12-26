@@ -99,7 +99,7 @@ The Review tab lists every item that is not approved. An item goes through six s
 
 Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
 
-A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
+A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`, and to the approvals of other items that share a decision with it. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
 
 | Path                 | Contents                                                              | Git                                          |
 | :------------------- | :-------------------------------------------------------------------- | :------------------------------------------- |
@@ -116,6 +116,8 @@ These changes open an approved item again:
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 
 The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
+
+A new name, description or option text opens a decision again. A new item keeps the choice, and its change has to be sent and built again.
 
 `design-review.json` is next to `design-kit.json`. Its `$schema` can point to the schema in the package:
 

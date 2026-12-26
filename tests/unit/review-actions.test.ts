@@ -10,8 +10,7 @@ const actions: ReviewAction[] = [
     version: "v",
     choice: { keep: ["a", "b"], as: "test", split: { a: 50, b: 50 } },
   },
-  { type: "send-changes" },
-  { type: "send-changes", decisions: ["banner"] },
+  { type: "send-changes", changes: [{ decision: "banner", version: "v" }] },
   { type: "confirm-change", decision: "banner", version: "v", isDone: false },
   {
     type: "mark-variations",
@@ -51,14 +50,11 @@ describe("parseAction", () => {
   });
   it.each(
     actions.flatMap((action) =>
-      Object.keys(action)
-        // The list of a "send-changes" is optional.
-        .filter((key) => key !== "decisions")
-        .map((key): [string, string, object] => [
-          action.type,
-          key,
-          { ...action, [key]: undefined },
-        ]),
+      Object.keys(action).map((key): [string, string, object] => [
+        action.type,
+        key,
+        { ...action, [key]: undefined },
+      ]),
     ),
   )("refuses %s without %s", (_, key, action) => {
     const result = parseAction(action);
@@ -76,15 +72,15 @@ describe("parseAction", () => {
     ["an inherited name", { type: "constructor" }],
     ["an empty id", { type: "approve", item: "", source: "s" }],
     ["a long id", { type: "approve", item: "x".repeat(301), source: "s" }],
-    ["a blank rule", { ...actions[7], rule: " " }],
-    ["a blank source", { ...actions[8], source: "\t" }],
+    ["a blank rule", { ...actions[6], rule: " " }],
+    ["a blank source", { ...actions[7], source: "\t" }],
     [
       "an unknown device",
-      { ...actions[5], variations: ["default/watch/dark"] },
+      { ...actions[4], variations: ["default/watch/dark"] },
     ],
     [
       "a variation with too many parts",
-      { ...actions[5], variations: ["a/b/phone/dark"] },
+      { ...actions[4], variations: ["a/b/phone/dark"] },
     ],
     [
       "a share that is no number",
@@ -115,7 +111,10 @@ describe("parseAction", () => {
     ],
     [
       "too many decisions",
-      { type: "send-changes", decisions: Array(1001).fill("x") },
+      {
+        type: "send-changes",
+        changes: Array(1001).fill({ decision: "x", version: "v" }),
+      },
     ],
   ])("refuses %s", (_, action) => {
     expect(parseAction(action).ok).toBe(false);

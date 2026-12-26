@@ -175,6 +175,7 @@ const review = (
 ): ItemReview => ({
   status,
   source: "now",
+  code: "now",
   uses: [],
   usedBy: [],
   decisions: [],
@@ -390,13 +391,17 @@ describe("the review list", () => {
   });
   it("finds what the code needs without a decision", () => {
     const tag = { ...item("tag"), otherFiles: ["other.stories.tsx"] };
-    const question = { name: "Layout", options: { field: "Above" } };
+    const question = {
+      name: "Layout",
+      items: ["tag"],
+      options: { field: "Above" },
+    };
     /** The server's own rules, because the page relies on their order. */
     const { missing } = createReview(
       {
         items: [tag],
         designs: [{ id: "field", name: "Field" }],
-        decisions: [{ id: "layout", items: ["tag"], ...question }],
+        decisions: [{ id: "layout", ...question, items: ["tag"] }],
         sources: {},
         approvals: {},
         devices: mergeDevices(),

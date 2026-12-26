@@ -161,6 +161,11 @@ export interface ItemReview {
    * and its decisions with their texts and choices.
    */
   source: string;
+  /**
+   * Changes with the item's files and the device sizes only. A preview that
+   * loaded its page for another value may show old code.
+   */
+  code: string;
   /** Items that this one imports directly, and the reverse. */
   uses: string[];
   usedBy: string[];
@@ -220,8 +225,11 @@ export interface ReviewState {
 export type ReviewAction =
   /** Null opens the decision again. */
   | { type: "decide"; decision: string; version: string; choice: Choice | null }
-  /** Sends every draft, or the listed ones. */
-  | { type: "send-changes"; decisions?: string[] }
+  /** Sends the drafts that the reviewer saw. All of them, or none. */
+  | {
+      type: "send-changes";
+      changes: { decision: string; version: string }[];
+    }
   /** Only for the reviewer. False sends the change back to agents. */
   | {
       type: "confirm-change";
@@ -293,10 +301,15 @@ export interface ApprovalFile {
   approvedBy: string;
   /** ISO 8601. */
   approvedAt: string;
-  /** With the texts that the reviewer read. The choice counts only for them. */
+  /**
+   * With the texts that the reviewer read. The choice counts only for them. The
+   * change counts as built only for the listed items.
+   */
   decisions: {
     id: string;
     name: string;
+    description?: string;
+    items: string[];
     options: Record<string, string>;
     choice: Choice;
   }[];

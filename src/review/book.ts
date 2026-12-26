@@ -486,7 +486,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const review = createReview({ ...facts, approvals }, moved);
     const { missing } = review.review(id);
     if (missing.length > 0) return notReadyText(item, missing);
-    if (JSON.stringify(recordApproval(review, id)) !== JSON.stringify(record))
+    // The decisions in the approval already name the item by its new id.
+    const expected = { ...record, decisions: approval.decisions };
+    if (JSON.stringify(recordApproval(review, id)) !== JSON.stringify(expected))
       return `The review of ${item.name} changed during the approval. Look at it again.`;
     const after = createReview(
       { ...facts, approvals: { ...others, [id]: approval } },

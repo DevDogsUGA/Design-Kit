@@ -2,7 +2,12 @@
  * What an action changes. Every function returns a new saved review and reads no
  * file. `approve` and `withdraw` are not here, because they change files.
  */
-import { isSameChoice, normalizeChoice } from "./choices";
+import {
+  isSameChoice,
+  normalizeChoice,
+  questionOf,
+  renameInQuestion,
+} from "./choices";
 import type {
   Choice,
   Decision,
@@ -118,7 +123,7 @@ export function applyAction(
     case "decide":
       return decide(review, action.decision, action.choice, now);
     case "send-changes":
-      return sendChanges(review, action.decisions, now);
+      return sendChanges(review, action.changes, now);
     case "confirm-change":
       return confirmChange(review, action.decision, action.isDone, now);
     case "mark-addressed":
@@ -167,13 +172,15 @@ function decide(
 
 function sendChanges(
   review: Review,
-  ids: string[] | undefined,
+  changes: Extract<SavedAction, { type: "send-changes" }>["changes"],
   now: number,
 ): ActionChange {
   let { saved } = review;
-  for (const id of ids ?? review.changes.map(({ decision }) => decision)) {
+  for (const { decision: id, version } of changes) {
     const change = findChange(review, id);
     if ("error" in change) return refuse(change.error);
+    if (review.decisions.find((other) => other.id === id)?.version !== version)
+      return refuse(changedText(change));
     if (change.state === "draft")
       saved = withProgress(review, saved, change.about, now, {
         ...change.progress,
@@ -268,21 +275,23 @@ type Answer = Omit<Progress, "question" | "at">;
 function withProgress(
   { facts }: Review,
   saved: SavedReview,
-  { id, name, options }: Decision,
+  decision: Decision,
   now: number,
   { choice, isSent, addressed, isDone }: Answer,
 ): SavedReview {
   // A clock can be behind the one that wrote an approval file. The newer answer
   // counts, and this one is newer.
   const recorded = Object.values(facts.approvals)
-    .filter(({ decisions }) => decisions.some((other) => other.id === id))
+    .filter(({ decisions }) =>
+      decisions.some((other) => other.id === decision.id),
+    )
     .map(timeOf);
   return {
     ...saved,
     decisions: {
       ...saved.decisions,
-      [id]: {
-        question: { name, options },
+      [decision.id]: {
+        question: questionOf(decision),
         choice,
         isSent,
         addressed,
@@ -539,7 +548,12 @@ export function renameItem(
     return { ...rest, [to]: entry };
   };
   return {
-    decisions: saved.decisions,
+    decisions: Object.fromEntries(
+      Object.entries(saved.decisions).map(([id, { question, ...progress }]) => [
+        id,
+        { ...progress, question: renameInQuestion(question, from, to) },
+      ]),
+    ),
     approved: move(saved.approved),
     checks: move(saved.checks),
     waived: move(saved.waived),
@@ -634,17 +648,15 @@ function readAction(body: unknown): ReviewAction {
             ? null
             : field("choice", readChoice, "a choice or null"),
       };
-    case "send-changes": {
-      if (body.decisions === undefined) return { type: "send-changes" };
+    case "send-changes":
       return {
         type: "send-changes",
-        decisions: field(
-          "decisions",
-          (value) => atMost(readList(value, readId), MAX_DECISIONS),
-          "a list of decision ids",
+        changes: field(
+          "changes",
+          (value) => atMost(readList(value, readSeenChange), MAX_DECISIONS),
+          "a list of decisions with the version on screen",
         ),
       };
-    }
     case "confirm-change":
       return {
         type: "confirm-change",
@@ -699,6 +711,13 @@ function readAction(body: unknown): ReviewAction {
     default:
       throw new InvalidAction("The action has an unknown type.");
   }
+}
+
+function readSeenChange(value: unknown) {
+  if (!isRecord(value)) return null;
+  const decision = readId(value.decision);
+  const version = readId(value.version);
+  return decision !== null && version !== null ? { decision, version } : null;
 }
 
 function readResult(value: unknown) {

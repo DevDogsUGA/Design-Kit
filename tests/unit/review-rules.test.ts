@@ -112,6 +112,7 @@ const field: Choice = { keep: ["field"], as: null, split: {} };
 const answered = (choice: Choice): ApprovalFile["decisions"][number] => ({
   id: banner.id,
   name: banner.name,
+  items: banner.items,
   options: banner.options,
   choice,
 });
@@ -929,24 +930,36 @@ describe("a decision", () => {
     });
     expect(back.approved).toEqual({});
   });
-  it("sends only the listed drafts", () => {
+  const sendOne = (decision: string, version = "unknown"): AskedAction => ({
+    type: "send-changes",
+    changes: [{ decision, version }],
+  });
+  it("sends only the listed drafts, as the reviewer saw them", () => {
     const two = facts({
       decisions: [banner, { ...banner, id: "icon", name: "Icon" }],
     });
-    const saved = run(two, [
-      decide(orbit),
-      decide(orbit, "icon"),
-      { type: "send-changes", decisions: ["icon"] },
-    ]);
+    const before = run(two, [decide(orbit), decide(orbit, "icon")]);
+    const { version } = createReview(two, before).decisions[1]!;
+    const saved = run(two, [sendOne("icon", version)], before);
     expect(
       createReview(two, saved).changes.map(({ state: found }) => found),
     ).toEqual(["draft", "sent"]);
-    expect(errorOf(given, { type: "send-changes", decisions: ["x"] })).toBe(
-      'There is no decision "x".',
+    expect(errorOf(given, sendOne("x"))).toBe('There is no decision "x".');
+    expect(errorOf(given, sendOne("banner"))).toBe(
+      "Settle the decision Banner first.",
     );
-    expect(
-      errorOf(given, { type: "send-changes", decisions: ["banner"] }),
-    ).toBe("Settle the decision Banner first.");
+    // Another studio chose something else, and nobody asked to send that.
+    const other = run(two, [decide(field, "icon")], before);
+    const result = send(
+      createReview(two, other),
+      sendOne("icon", version),
+      reviewer,
+      NOW,
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Icon"),
+    });
   });
   it("ends the approvals of its items and their users, also when it goes back", () => {
     const recorded = [answered(orbit)];
@@ -1230,7 +1243,7 @@ describe("an approved item", () => {
       decisions: [{ ...banner, items: ["button"] }],
       approvals: {
         button: approval("button", {
-          decisions: [answered(orbit)],
+          decisions: [{ ...answered(orbit), items: ["button"] }],
           waived: [{ story: "default", rule: "region" }],
         }),
       },
@@ -1275,10 +1288,77 @@ describe("an unknown id", () => {
   });
 });
 
+describe("a decision that changes after its answer", () => {
+  const given = facts({ decisions: [banner] });
+  const built = run(given, [
+    decide(orbit),
+    sendAll,
+    { type: "confirm-change", decision: "banner", isDone: true },
+  ]);
+  const shown = (change: Partial<Decision>, saved = built, approvals = {}) => {
+    const review = createReview(
+      facts({ decisions: [{ ...banner, ...change }], approvals }),
+      saved,
+    );
+    return [review.decisions[0]!.choice, review.changes[0]?.state];
+  };
+  it("is open again after another description", () => {
+    expect(shown({})).toEqual([orbit, "done"]);
+    expect(shown({ description: "In the dark theme" })).toEqual([
+      null,
+      undefined,
+    ]);
+  });
+  it("needs its change again in an item that was added", () => {
+    expect(shown({ items: ["card", "page"] })).toEqual([orbit, "draft"]);
+    const approvals = {
+      card: approval("card", { decisions: [answered(orbit)] }),
+    };
+    expect(shown({}, EMPTY_REVIEW, approvals)).toEqual([orbit, "done"]);
+    expect(shown({ items: ["card", "page"] }, EMPTY_REVIEW, approvals)).toEqual(
+      [orbit, "draft"],
+    );
+  });
+  it("follows an item that gets another id", () => {
+    expect(
+      shown({ items: ["ui-card"] }, renameItem(built, "card", "ui-card")),
+    ).toEqual([orbit, "done"]);
+  });
+  it("has another version after a design got another name", () => {
+    const names = ["Orbit", "Comet"].map(
+      (name) =>
+        createReview(
+          { ...given, designs: [{ id: "orbit", name }, given.designs[1]!] },
+          built,
+        ).decisions[0]!.version,
+    );
+    expect(names[0]).not.toBe(names[1]);
+  });
+});
+
+describe("a waiver of a story that did not render", () => {
+  const error = [{ rule: "error", text: "x" }];
+  const waiver = { story: "default", rule: "error" };
+  it("does not count in the saved review or in an approval file", () => {
+    const failed = run(facts(), [markAll("button"), report("button", error)]);
+    const saved = {
+      ...failed,
+      waived: { button: { rules: [waiver], at: NOW } },
+    };
+    expect(texts(facts(), "button", saved)).toEqual([
+      "checks: Default shows an error.",
+    ]);
+    const approved = facts({
+      approvals: { button: approval("button", { waived: [waiver] }) },
+    });
+    expect(show(approved, "button", failed).status).toBe("outdated");
+  });
+});
+
 describe("agents", () => {
   const actions: Record<BookAction["type"], BookAction> = {
     decide: { type: "decide", decision: "x", version: "v", choice: null },
-    "send-changes": { type: "send-changes" },
+    "send-changes": { type: "send-changes", changes: [] },
     "confirm-change": {
       type: "confirm-change",
       decision: "x",

@@ -253,7 +253,12 @@ export function SendChanges({
         onClick={() =>
           void run({
             type: "send-changes",
-            decisions: drafts.map(({ decision }) => decision),
+            changes: drafts.map(({ decision }) => ({
+              decision,
+              version:
+                state.decisions.find(({ id }) => id === decision)?.version ??
+                "",
+            })),
           })
         }
       >

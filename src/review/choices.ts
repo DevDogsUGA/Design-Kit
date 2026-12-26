@@ -2,17 +2,54 @@
 import type { Choice, Decision, Design } from "./contract";
 import { own } from "./values";
 
-/** The texts of a decision that a reviewer answers. */
-export type Question = Pick<Decision, "name" | "options">;
+/** What a reviewer answers: the texts of a decision, and its items. */
+export interface Question extends Pick<
+  Decision,
+  "name" | "description" | "options"
+> {
+  items: string[];
+}
 
-/** A choice counts only for the texts that it answered. */
+export function questionOf({
+  name,
+  description,
+  items,
+  options,
+}: Question): Question {
+  return {
+    name,
+    ...(description !== undefined && { description }),
+    items,
+    options,
+  };
+}
+
+/**
+ * A choice counts only for the texts that it answered. More items do not change
+ * the choice, but nobody built it in them yet.
+ */
 export function isSameQuestion(a: Question, b: Question): boolean {
   const ids = Object.keys(a.options);
   return (
     a.name === b.name &&
+    a.description === b.description &&
     ids.length === Object.keys(b.options).length &&
     ids.every((id) => own(a.options, id) === own(b.options, id))
   );
+}
+
+/** A promoted draft can get another id. */
+export function renameInQuestion<T extends Pick<Question, "items">>(
+  question: T,
+  from: string,
+  to: string,
+): T {
+  return {
+    ...question,
+    items: [
+      ...new Set(question.items.map((item) => (item === from ? to : item))),
+    ],
+  };
 }
 
 /** One design is enough. Several also need a way to ship them. */

@@ -919,9 +919,9 @@ describe("approve", () => {
     release();
     expect((await running).ok).toBe(true);
     await closing;
-    await expect(book.act({ type: "send-changes" }, reviewer)).rejects.toThrow(
-      "The studio is closing.",
-    );
+    await expect(
+      book.act({ type: "send-changes", changes: [] }, reviewer),
+    ).rejects.toThrow("The studio is closing.");
   });
   it("ends before the book closes", async () => {
     const book = open();
