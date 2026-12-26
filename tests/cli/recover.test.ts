@@ -20,7 +20,10 @@ import { runReview } from "../../src/cli/review";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { toPosixPath } from "../../src/core/stories";
+import type { CommandOutput } from "../../src/core/transaction";
 import { runApproval } from "../../src/review/approvals";
+import { createReviewBook } from "../../src/review/book";
+import type { ReviewAction } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import { takeLock } from "../../src/review/lock";
 import { mergeDevices } from "../../src/review/project";
@@ -172,7 +175,16 @@ async function killPromote(): Promise<void> {
   expect(read(ROUTE)).toContain("~/components/ui/button");
 }
 
-function promote(options: Partial<PromoteOptions> = {}, tools: string[] = []) {
+function promote(
+  options: Partial<PromoteOptions> = {},
+  tools: string[] = [],
+  answer = (): CommandOutput => ({
+    status: 1,
+    signal: null,
+    stdout: "",
+    stderr: "",
+  }),
+) {
   return runPromote(
     {
       cwd: dir,
@@ -188,7 +200,7 @@ function promote(options: Partial<PromoteOptions> = {}, tools: string[] = []) {
       log: () => {},
       runCommand: (command, args) => {
         tools.push([command, ...args].join(" "));
-        return { status: 1, signal: null, stdout: "", stderr: "" };
+        return answer();
       },
     },
   );
@@ -328,7 +340,11 @@ describe("a promote that was killed", () => {
 });
 
 describe("a promote that was killed in the middle of a move", () => {
-  const ASIDE = `${DRAFT}/.button.tsx.design-kit-old.tmp`;
+  /** The present name of the draft. */
+  const findAside = () =>
+    readdirSync(join(dir, DRAFT))
+      .filter((name) => /^\.button\.tsx\..+\.tmp$/.test(name))
+      .map((name) => `${DRAFT}/${name}`);
 
   /** The draft is under another name, and nothing is at the new place yet. */
   async function killMove(): Promise<void> {
@@ -348,7 +364,7 @@ describe("a promote that was killed in the middle of a move", () => {
     );
     await kill();
     expect(exists(`${DRAFT}/button.tsx`)).toBe(false);
-    expect(exists(ASIDE)).toBe(true);
+    expect(findAside()).toHaveLength(1);
   }
 
   it("gets the draft back", async () => {
@@ -363,7 +379,7 @@ describe("a promote that was killed in the middle of a move", () => {
 
   it("keeps an edit that the kill left under the other name", async () => {
     await killMove();
-    write(ASIDE, "// edited\n");
+    write(findAside()[0]!, "// edited\n");
     const { diagnostics } = await promote();
     expect(diagnostics).toContainEqual(
       expect.objectContaining({
@@ -372,15 +388,41 @@ describe("a promote that was killed in the middle of a move", () => {
       }),
     );
     expect(read(`${DRAFT}/button.tsx`)).toBe("// edited\n");
-    expect(exists(ASIDE)).toBe(false);
+    expect(findAside()).toEqual([]);
+  }, 30_000);
+
+  it("keeps both edits when the draft was saved at its old place too", async () => {
+    await killMove();
+    write(findAside()[0]!, "// through an open file\n");
+    write(`${DRAFT}/button.tsx`, "// saved\n");
+    const { diagnostics } = await promote();
+    expect(read(`${DRAFT}/button.tsx`)).toBe("// saved\n");
+    const [copy] = findAside();
+    expect(read(copy!)).toBe("// through an open file\n");
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "recovery.file-kept",
+        message: expect.stringContaining(copy!),
+      }),
+    );
   }, 30_000);
 });
 
-it("deletes the temporary file of a write that never ended", async () => {
+it("deletes the temporary file of a write that never ended, and no other", async () => {
   await killPromote();
-  write("src/routes/.index.tsx.design-kit-new.tmp", 'import "~/comp');
+  const [folder] = readdirSync(join(dir, RECOVERY));
+  const start: unknown = JSON.parse(
+    read(`${RECOVERY}/${folder}/journal.jsonl`).split("\n", 1)[0]!,
+  );
+  expect(start).toMatchObject({ id: expect.stringMatching(/^[0-9a-f]{12}$/) });
+  const { id } = start as { id: string };
+  write(`src/routes/.index.tsx.${id}-new.tmp`, 'import "~/comp');
+  write("src/routes/.index.tsx.design-kit-new.tmp", "of someone else");
   await promote();
-  expect(readTree()).toEqual(before);
+  expect(readTree()).toEqual({
+    ...before,
+    "src/routes/.index.tsx.design-kit-new.tmp": "of someone else",
+  });
 }, 30_000);
 
 it("keeps a file that someone emptied after the kill", async () => {
@@ -431,6 +473,35 @@ describe("while another process works", () => {
     await lock?.release();
   }, 30_000);
 
+  it.each([
+    ["promote", "during the checks"],
+    ["an approval", "before the approval is written"],
+  ])("stops %s that lost its lock %s", async (who) => {
+    execFileSync("git", ["config", "user.name", "Ada"], { cwd: dir });
+    const loseLock = () =>
+      rmSync(join(dir, LOCK), { recursive: true, force: true });
+    if (who === "promote") {
+      const result = await promote({}, [], () => {
+        loseLock();
+        return { status: 0, signal: null, stdout: "", stderr: "" };
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.diagnostics[0]?.message).toContain("files-lock");
+      expect(readTree()).toEqual(before);
+    } else {
+      write(`${UI}/old.stories.tsx`, 'import "./old";\nexport default {};\n');
+      const outcome = await approve(`${UI}/old.stories.tsx`, async () => {
+        loseLock();
+        return null;
+      });
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("files-lock"),
+      });
+      expect(exists("design-approvals")).toBe(false);
+    }
+  });
+
   it("waits for a short recovery, and then goes on", async () => {
     mkdirSync(join(dir, ".design-kit"));
     const lock = await takeLock(join(dir, LOCK));
@@ -452,8 +523,129 @@ describe("while another process works", () => {
   });
 });
 
+describe("the studio while another process promotes", () => {
+  const SENTENCE = '"design-kit promote" is changing the files of this app.';
+  const reviewer = { role: "reviewer" } as const;
+  const ITEM = "ui-draft-button";
+
+  /** Storybook lists the story where it is at the moment. */
+  function openBook() {
+    return createReviewBook({
+      appDir: dir,
+      config: readDesignKitConfig(dir),
+      readIndex: async () => {
+        const isMoved = !exists(`${DRAFT}/button.stories.tsx`);
+        const id = isMoved ? "ui-button" : ITEM;
+        return {
+          entries: {
+            [`${id}--default`]: {
+              id: `${id}--default`,
+              type: "story",
+              title: id,
+              name: "Default",
+              importPath: `./${isMoved ? UI : DRAFT}/button.stories.tsx`,
+              tags: ["proposed"],
+            },
+          },
+        };
+      },
+    });
+  }
+  const answers = ({ source }: { source: string }): ReviewAction[] => {
+    const variation = "default/phone/light";
+    return [
+      {
+        type: "mark-variations",
+        item: ITEM,
+        source,
+        variations: [variation],
+        isApproved: true,
+      },
+      {
+        type: "report-checks",
+        item: ITEM,
+        source,
+        results: [{ variation, issues: [] }],
+      },
+    ];
+  };
+
+  it("keeps the last review, refuses answers, and goes on after a kill", async () => {
+    const book = openBook();
+    const { items } = await book.readState();
+    const item = items[ITEM]!;
+    const kill = await startPromote();
+
+    const state = await book.readState();
+    expect(state.items).toEqual(items);
+    expect(state.problems).toEqual([expect.stringContaining(SENTENCE)]);
+    const refused: ReviewAction[] = [
+      ...answers(item),
+      { type: "approve", item: ITEM, source: item.source },
+    ];
+    for (const answer of refused)
+      expect(await book.act(answer, reviewer)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(SENTENCE),
+      });
+    expect((await book.planApproval(ITEM))?.problem).toContain(SENTENCE);
+
+    await kill();
+    for (const answer of answers(item))
+      expect(await book.act(answer, reviewer)).toMatchObject({ ok: true });
+    const after = await book.readState();
+    expect(after.problems).toEqual([
+      expect.stringContaining("are back to their state"),
+    ]);
+    expect(readTree()).toMatchObject(before);
+    await book.close();
+  }, 30_000);
+
+  it("does not keep a review that it began to read during the command", async () => {
+    const lock = await lockAs("promote");
+    const book = openBook();
+    expect((await book.readState()).problems).toEqual([
+      expect.stringContaining(SENTENCE),
+    ]);
+    for (const name of ["button.tsx", "button.stories.tsx"])
+      renameSync(join(dir, DRAFT, name), join(dir, UI, name));
+    await lock.release();
+    const { items, problems } = await book.readState();
+    expect(Object.keys(items)).toEqual(["ui-button"]);
+    expect(problems).toEqual([]);
+    await book.close();
+  });
+
+  it("does not start, and says so after two seconds", async () => {
+    await startPromote();
+    const start = Date.now();
+    const result = await runReview({
+      cwd: dir,
+      yes: true,
+      json: true,
+      dryRun: false,
+      port: undefined,
+      open: false,
+    });
+    expect(ids(result)).toEqual(["files.busy"]);
+    expect(result.exitCode).toBe(1);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(2000);
+  }, 30_000);
+});
+
+/** Holds the lock as a command of this process does. */
+async function lockAs(command: string) {
+  mkdirSync(join(dir, ".design-kit"), { recursive: true });
+  const lock = await takeLock(join(dir, LOCK), `\n${command}`);
+  if (!lock) throw new Error("The files have a lock already.");
+  return lock;
+}
+
 /** Approves an item that stays in its place. */
-async function approve(file: string) {
+async function approve(
+  file: string,
+  confirm: () => Promise<string | null> = async () => null,
+) {
   const options = { appDir: dir, config: readDesignKitConfig(dir) };
   const item: ReviewItem = {
     id: "ui-button",
@@ -481,7 +673,7 @@ async function approve(file: string) {
     reviewed: sources[item.id]!.files,
     onStep: () => {},
     listItems: async () => [item],
-    confirm: async () => null,
+    confirm,
   });
 }
 

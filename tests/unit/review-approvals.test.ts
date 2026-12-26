@@ -1150,13 +1150,22 @@ describe("removeApproval", () => {
   it("deletes one file, and only in design-approvals", async () => {
     await approve(component("src/routes", "home"));
     await approve(component("src/routes", "about"));
-    await removeApproval(dir, "routes-home");
-    await removeApproval(dir, "routes-home");
+    const { "routes-home": home } = (await readApprovals(dir)).approvals;
+    const saved: string[] = [];
+    const remove = (approval: ApprovalFile) =>
+      removeApproval(dir, approval, async () => {
+        expect(exists("design-approvals/routes-home.json")).toBe(false);
+        saved.push(approval.item);
+      });
+    expect(await remove(home!)).toBeNull();
+    expect(await remove(home!)).toContain("changed");
+    expect(saved).toEqual(["routes-home"]);
     expect(Object.keys((await readApprovals(dir)).approvals)).toEqual([
       "routes-about",
     ]);
+    expect(exists(".design-kit")).toBe(false);
     write("secret.json", "{}");
-    await expect(removeApproval(dir, "../secret")).rejects.toThrow(
+    await expect(remove({ ...home!, item: "../secret" })).rejects.toThrow(
       "is not a Storybook component id",
     );
     expect(exists("secret.json")).toBe(true);

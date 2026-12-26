@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -448,6 +449,9 @@ describe("index files", () => {
       );
       write("src/lib/a/value.ts", "export const n = 1;\n");
       write("src/lib/b/value.ts", "export const n = 1;\n");
+      write("src/lib/logo.svg", "<svg/>");
+      write("src/ui/value.ts", "export const n = 1;\n");
+      write(`${DEFAULT_PATHS.draft}/value.ts`, "export const n = 1;\n");
     });
 
     it.each([
@@ -467,6 +471,18 @@ describe("index files", () => {
         "another package",
         'export { Color } from "red";',
         'export { Color } from "blue";',
+        true,
+      ],
+      [
+        "another query of the same file",
+        'export { default as Color } from "./logo.svg?raw";',
+        'export { default as Color } from "./logo.svg?url";',
+        true,
+      ],
+      [
+        "a draft and the component with the same name",
+        `export { n as Color } from "../../${DEFAULT_PATHS.draft}/value";\nexport { n as Bg } from "../ui/value";`,
+        `export { n as Color } from "../ui/value";\nexport { n as Bg } from "../../${DEFAULT_PATHS.draft}/value";`,
         true,
       ],
       [
@@ -523,13 +539,25 @@ describe("index files", () => {
       );
     });
 
-    it("stays when the draft behind it moves to the ui folder", async () => {
-      const draft = DEFAULT_PATHS.draft;
-      write(`${draft}/card.tsx`, "export const Color = 1;\n");
-      write("src/ui/card.tsx", "export const Color = 1;\n");
-      expect(await hashWith(`export * from "../../${draft}/card";`)).toBe(
-        await hashWith('export * from "../ui/card";'),
-      );
+    describe("of a draft", () => {
+      const DRAFT = `${DEFAULT_PATHS.draft}/card.tsx`;
+      const hashDraft = () => hashWith(`export * from "../../${DRAFT}";`);
+      beforeEach(() => write(DRAFT, "export const Color = 1;\n"));
+
+      it("stays when the draft moves to the ui folder", async () => {
+        const before = await hashDraft();
+        renameSync(join(dir, DRAFT), join(dir, "src/ui/card.tsx"));
+        expect(await hashWith('export * from "../ui/card";')).toBe(before);
+      });
+
+      it("changes when a component gets the same name later", async () => {
+        const before = await hashDraft();
+        // `promote` would move the draft to `card.tsx`, so this is no conflict.
+        write("src/ui/card.ts", "export const Color = 2;\n");
+        expect(await hashDraft()).toBe(before);
+        write("src/ui/card.tsx", "export const Color = 2;\n");
+        expect(await hashDraft()).not.toBe(before);
+      });
     });
   });
 

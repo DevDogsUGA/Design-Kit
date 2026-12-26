@@ -123,9 +123,14 @@ const files: AppFiles = {
       problem: null,
     }),
   runApproval: (options) => approve(options),
-  removeApproval: (_, item) => {
+  removeApproval: async (_, { item }, beforeCommit) => {
+    try {
+      await beforeCommit();
+    } catch (error) {
+      return String(error);
+    }
     rmSync(join(app, `design-approvals/${item}.json`));
-    return Promise.resolve();
+    return null;
   },
 };
 const writeApproval: AppFiles["runApproval"] = async ({
@@ -491,6 +496,11 @@ describe("two studios of one app", () => {
     const { begun, release } = holdApproval();
     const running = ask(one, { type: "approve", item: "button" });
     await begun;
+    // A real approval runs the code of promote.
+    const lock = await takeLock(
+      join(app, ".design-kit/files-lock"),
+      "\npromote",
+    );
     // The files move, and the other studio keeps what it showed before.
     write("src/ui/button.tsx", "moving");
     const during = await two.readState();
@@ -498,6 +508,7 @@ describe("two studios of one app", () => {
       item: "button",
       step: "Running in another studio",
     });
+    expect(during.problems).toEqual([]);
     expect(textsOf(during, "button")).toEqual([]);
     const refused: Asked<ReviewAction>[] = [
       {
@@ -540,6 +551,7 @@ describe("two studios of one app", () => {
       isApproved: true,
     });
     write("src/ui/button.tsx", "1");
+    await lock?.release();
     release();
     const { ok, state } = await running;
     expect([ok, statusOf(state, "button")]).toEqual([true, "approved"]);
@@ -1004,6 +1016,81 @@ describe("with the app's real files", () => {
       ...entry("card", "Card", "./src/components/card.stories.tsx"),
     };
   });
+  describe("a withdrawal", () => {
+    const file = "design-approvals/button.json";
+    /** Runs `meanwhile` when the withdrawal has read the review. */
+    async function withdraw(meanwhile: () => void) {
+      const book = open({
+        ...real,
+        removeApproval: (...args) => {
+          meanwhile();
+          return real.removeApproval(...args);
+        },
+      });
+      await finish(book, "button");
+      await act(book, { type: "approve", item: "button" });
+      // Another checkout has the approval, and no marks.
+      rmSync(join(app, ".design-kit"), { recursive: true });
+      await book.readState();
+      const result = await ask(book, { type: "withdraw", item: "button" });
+      return { result, book };
+    }
+    const hasMarks = () =>
+      existsSync(join(app, ".design-kit/review.json")) &&
+      savedText().includes('"button"');
+
+    it("keeps the approval that someone saved during the request", async () => {
+      let newer = "";
+      const { result, book } = await withdraw(() => {
+        newer = read(file).replace('"Ada Lovelace"', '"Grace"');
+        write(file, newer);
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(`${file} changed`),
+      });
+      expect(read(file)).toBe(newer);
+      expect(hasMarks()).toBe(false);
+      expect(statusOf(await book.readState(), "button")).toBe("approved");
+    });
+
+    it("puts the approval back when the review cannot be saved", async () => {
+      let approval = "";
+      const { result } = await withdraw(() => {
+        approval = read(file);
+        rmSync(join(app, ".design-kit/approval-lock"), { recursive: true });
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("approval-lock"),
+      });
+      expect(read(file)).toBe(approval);
+      expect(hasMarks()).toBe(false);
+    });
+
+    it("waits for a command that changes the files", async () => {
+      let release = async () => {};
+      const { result } = await withdraw(() => {
+        const lock = takeLock(join(app, ".design-kit/files-lock"));
+        release = async () => (await lock)?.release();
+      });
+      await release();
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("files-lock"),
+      });
+      expect(existsSync(join(app, file))).toBe(true);
+      expect(hasMarks()).toBe(false);
+    });
+
+    it("keeps the marks of the approval when it works", async () => {
+      const { result } = await withdraw(() => {});
+      expect(result.ok).toBe(true);
+      expect(statusOf(result.state, "button")).toBe("ready");
+      expect(existsSync(join(app, file))).toBe(false);
+    });
+  });
+
   it("approves, finds a change behind an import, and withdraws", async () => {
     const book = open(real);
     expect((await book.readState()).items.card).toMatchObject({

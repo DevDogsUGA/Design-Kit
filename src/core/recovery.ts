@@ -41,12 +41,12 @@ import {
   isFile,
   isFolder,
   listTree,
-  readCurrent,
   removeIfEmpty,
   removeTree,
   restoreFile,
   type SavedFile,
   sha256,
+  stateOf,
   writeDurably,
 } from "./files";
 
@@ -64,6 +64,11 @@ export interface KeptFile {
   path: string;
   /** The saved original. Null when the file did not exist before. */
   original: string | null;
+  /**
+   * The file with the edit, when it could not stay at `path`. Then `path` can
+   * have its old content again.
+   */
+  copy?: string;
 }
 
 export interface JournalOptions {
@@ -73,7 +78,14 @@ export interface JournalOptions {
 }
 
 type Line =
-  | { type: "start"; schemaVersion: 1; command: string; startedAt: string }
+  | {
+      type: "start";
+      schemaVersion: 1;
+      /** Part of the names of the transaction's temporary files. */
+      id: string;
+      command: string;
+      startedAt: string;
+    }
   /** A recovery adds its own process here. */
   | { type: "owner"; pid: number; start: string | null }
   | { type: "file"; path: string; original: OriginalLine | null }
@@ -98,14 +110,16 @@ const openJournals = new Set<string>();
 /** Writes the journal of one transaction. The first entry creates its folder. */
 export class Journal {
   readonly #options: JournalOptions | undefined;
+  readonly #id: string;
   #folder: string | null = null;
   #file: number | null = null;
   readonly #copies = new Map<string, string>();
   readonly #recorded = new Map<string, string | null>();
 
   /** Without options it writes nothing, except the originals of kept files. */
-  constructor(options: JournalOptions | undefined) {
+  constructor(options: JournalOptions | undefined, id: string) {
     this.#options = options;
+    this.#id = id;
   }
 
   save(
@@ -187,7 +201,7 @@ export class Journal {
       .replace(":", "")}`;
     const file = join(folder, copy);
     mkdirSync(dirname(file), { recursive: true });
-    writeDurably(file, saved.bytes, OWNER_ONLY);
+    writeDurably(file, saved.bytes, { mode: OWNER_ONLY });
     this.#copies.set(path, copy);
     return copy;
   }
@@ -203,7 +217,13 @@ export class Journal {
     this.#folder = folder;
     this.#file = openSync(join(folder, JOURNAL_FILE), "ax", OWNER_ONLY);
     this.#append([
-      { type: "start", schemaVersion: 1, command, startedAt: now },
+      {
+        type: "start",
+        schemaVersion: 1,
+        id: this.#id,
+        command,
+        startedAt: now,
+      },
       thisProcess(),
     ]);
     return folder;
@@ -349,7 +369,10 @@ function restoreAll(
         continue;
       }
       const wasMissing = !existsSync(path);
-      finishChange(path);
+      const accepts = (current: Buffer | null) =>
+        contentOf(current, bytes, written) !== "foreign";
+      const edit = finishChange(path, journal.id, accepts);
+      if (edit !== null) kept.push({ path, original: null, copy: edit });
       switch (stateOf(path, bytes, written)) {
         case "original":
           // The kill came right before the deletion was final.
@@ -359,7 +382,7 @@ function restoreAll(
           restoreFile(
             path,
             bytes && original ? { bytes, mode: original.mode } : null,
-            (current) => contentOf(current, bytes, written) !== "foreign",
+            { id: journal.id, accepts },
           );
           restored.push(path);
           break;
@@ -371,7 +394,10 @@ function restoreAll(
       problems.push(error instanceof Error ? error.message : String(error));
     }
   }
-  for (const path of unknownFiles(journal)) kept.push({ path, original: null });
+  for (const path of unknownFiles(journal)) {
+    if (!kept.some(({ copy }) => copy === path))
+      kept.push({ path, original: null });
+  }
 
   for (const path of restored) {
     const top = journal.tracked.find((root) => path.startsWith(root + sep));
@@ -393,13 +419,6 @@ function restoreAll(
   return { restored, kept, problems };
 }
 
-/** Whose content a path holds. A folder comes from someone else. */
-function stateOf(path: string, ...known: [Buffer | null, Set<string | null>]) {
-  return existsSync(path) && !isFile(path)
-    ? "foreign"
-    : contentOf(readCurrent(path), ...known);
-}
-
 /** New files where a command could write. The journal does not know them. */
 function unknownFiles({ files, tracked }: JournalContent): string[] {
   return tracked.flatMap((root) =>
@@ -410,6 +429,7 @@ function unknownFiles({ files, tracked }: JournalContent): string[] {
 }
 
 interface JournalContent {
+  id: string;
   command: string;
   startedAt: string;
   owner: { pid: number; start: string | null } | null;
@@ -452,6 +472,7 @@ function readJournal(
   const file = join(folder, JOURNAL_FILE);
   if (!isFile(file)) return null;
   const content: JournalContent = {
+    id: "",
     command: "",
     startedAt: "",
     owner: null,
@@ -476,6 +497,7 @@ function readJournal(
     if (!isStarted && line.type !== "start") return "damaged";
     switch (line.type) {
       case "start":
+        content.id = line.id;
         content.command = line.command;
         content.startedAt = line.startedAt;
         isStarted = true;
@@ -514,11 +536,13 @@ function parseLine(text: string): Line | null {
   const { type, path } = value;
   if (type === "done") return { type };
   if (type === "start") {
-    const { schemaVersion, command, startedAt } = value;
+    const { schemaVersion, id, command, startedAt } = value;
     return schemaVersion === 1 &&
+      typeof id === "string" &&
+      /^[0-9a-f]+$/.test(id) &&
       typeof command === "string" &&
       typeof startedAt === "string"
-      ? { type, schemaVersion, command, startedAt }
+      ? { type, schemaVersion, id, command, startedAt }
       : null;
   }
   if (type === "owner") {
@@ -642,7 +666,7 @@ function writeKept(folder: string, kept: readonly KeptFile[]): void {
   writeDurably(
     join(folder, KEPT_FILE),
     `${JSON.stringify({ files }, null, 2)}\n`,
-    OWNER_ONLY,
+    { mode: OWNER_ONLY },
   );
 }
 
