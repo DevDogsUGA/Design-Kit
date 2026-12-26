@@ -1862,6 +1862,27 @@ describe("events", () => {
       { type: "item.approved", item: "button", by: { name: "Ada" } },
     ]);
   });
+  it("say nothing about an approval that nobody can read for a while", async () => {
+    const book = open();
+    await finish(book, "button");
+    await act(book, { type: "approve", item: "button" });
+    const file = "design-approvals/button.json";
+    const text = read(file);
+    for (const damaged of ["{", ""]) {
+      write(file, damaged);
+      expect((await book.readState()).items.button?.approval).toBeNull();
+      // Only the approval would tell whether the edit matters.
+      write("src/ui/button.tsx", "2");
+      await book.readState();
+      write("src/ui/button.tsx", "1");
+      write(file, text);
+      await open().readState();
+    }
+    expect(eventsOf()).toEqual([["item.approved", "Ada"]]);
+    rmSync(join(app, file));
+    await book.readState();
+    expect(eventsOf().at(-1)?.[0]).toBe("item.withdrawn");
+  });
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "give no cursor before the first review is saved",
     async () => {

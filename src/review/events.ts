@@ -94,16 +94,20 @@ function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
   const review = createAgentReview(facts, saved);
   const { comments } = review.saved;
   const { changes } = review;
-  const items = facts.items.map(({ id }): [string, SeenItem] => {
+  const items = facts.items.flatMap(({ id }): [string, SeenItem][] => {
+    // Nobody knows what a damaged approval file says about its item.
+    if (facts.unreadApprovals?.includes(id)) return [];
     const approval = review.review(id).approval;
     return [
-      id,
-      {
-        approvedAt: approval?.at ?? null,
-        // A package that is not built says nothing new about the item.
-        isOutdated:
-          approval?.reasons.some((reason) => reason !== "missing") ?? false,
-      },
+      [
+        id,
+        {
+          approvedAt: approval?.at ?? null,
+          // A package that is not built says nothing new about the item.
+          isOutdated:
+            approval?.reasons.some((reason) => reason !== "missing") ?? false,
+        },
+      ],
     ];
   });
   const seen: SeenReview = {
@@ -124,7 +128,8 @@ function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
         { state, addressedAt: addressed?.at ?? null },
       ]),
     ),
-    // Storybook can leave out an item for a moment, while someone edits it.
+    // Storybook can leave out an item for a moment, while someone edits it. That
+    // item, and one with a damaged approval, stays as agents saw it last.
     items: { ...last?.items, ...Object.fromEntries(items) },
   };
   return { seen, comments, changes };
