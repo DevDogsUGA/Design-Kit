@@ -155,6 +155,24 @@ describe("saveSettings", () => {
     expect(settingsNow().sizes.phone).toEqual({ width: 375, height: 812 });
   });
 
+  it("keeps the example paths of the pages", async () => {
+    const { desktop, phone } = DEVICES;
+    const pages = '"pages": { "/events/$id": "/events/42" } // a real event';
+    write(
+      "design-kit.json",
+      TEXT.replace(" // the club phone\n    }", `\n    },\n    ${pages}`),
+    );
+    await save({
+      sizes: { phone, tablet: { width: 800, height: 1100 } },
+      disableTelemetry: false,
+    });
+    expect(read()).toContain(pages);
+    await save({ sizes: { desktop, phone, tablet: DEVICES.tablet } });
+    expect(read()).toContain(pages);
+    expect(read()).not.toContain("breakpoints");
+    expect(readSettings(app).problems).toEqual([]);
+  });
+
   it("adds a size to the ones that are there", async () => {
     await save({ sizes: { tablet: { width: 800, height: 1100 } } });
     expect(read()).toContain(

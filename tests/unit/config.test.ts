@@ -32,6 +32,11 @@ const withBreakpoints = (breakpoints: unknown) => ({
   review: { breakpoints },
 });
 
+const withPages = (pages: unknown) => ({
+  ...createConfig(),
+  review: { pages },
+});
+
 const withPath = (key: string, value: unknown) => ({
   ...createConfig(),
   paths: { ...createConfig().paths, [key]: value },
@@ -53,6 +58,7 @@ const valid: [name: string, config: unknown][] = [
           tablet: { width: 820, height: 1180 },
           phone: { width: 390, height: 844 },
         },
+        pages: { "/events/[id]": "/events/42?tab=map#where" },
       },
       templateHashes: { ".storybook/main.ts": HASH },
       upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
@@ -83,6 +89,11 @@ const valid: [name: string, config: unknown][] = [
       phone: { width: 240, height: 240 },
       desktop: { width: 3840, height: 4000 },
     }),
+  ],
+  ["no pages", withPages({})],
+  [
+    "the start page and a catch-all route",
+    withPages({ "/": "/", "/docs/$": "/docs/guides/start" }),
   ],
   [
     "a theme outside the app",
@@ -206,6 +217,25 @@ const invalid: [name: string, config: unknown, error: string][] = [
     `the breakpoint height ${height}`,
     withBreakpoints({ desktop: { width: 1280, height } }),
     "review.breakpoints.desktop.height must be a whole number from 240 to 4000",
+  ]),
+  ["pages that are a list", withPages([]), "review.pages must be an object"],
+  [
+    "a route without a slash",
+    withPages({ "events/$id": "/events/42" }),
+    'review.pages["events/$id"] must start with one slash',
+  ],
+  ...[
+    ["a number", 42],
+    ["a relative path", "events/42"],
+    ["another site", "https://example.com/events/42"],
+    ["another host", "//example.com"],
+    ["a backslash", "/\\example.com"],
+    ["a space", "/events/4 2"],
+    ["nothing", ""],
+  ].map(([name, path]): [string, unknown, string] => [
+    `an example path that is ${name}`,
+    withPages({ "/events/$id": path }),
+    'review.pages["/events/$id"] must be a path of the site, such as "/events/42"',
   ]),
   [
     "a short template hash",
