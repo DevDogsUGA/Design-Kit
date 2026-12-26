@@ -120,6 +120,21 @@ export function saveAnswers(
   };
 }
 
+/**
+ * The issues of a new report, with the failed play function of an earlier one
+ * about the same code. Only its story test or the reviewer can clear that, and
+ * not a preview that opens later.
+ */
+export function keepPlay(
+  before: readonly CheckIssue[],
+  { issues, isAsked }: { issues: CheckIssue[]; isAsked?: boolean },
+): CheckIssue[] {
+  const isPlay = ({ rule }: CheckIssue) => rule === PLAY;
+  return isAsked || issues.some(isPlay)
+    ? issues
+    : [...before.filter(isPlay), ...issues];
+}
+
 /** A test that passed says the same about the same code, so it stays. */
 export function forgetAsked(
   answers: PlayAnswers,

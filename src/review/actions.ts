@@ -19,7 +19,7 @@ import {
 } from "./contract";
 import { renameInEvents } from "./events";
 import type { ReviewItem } from "./items";
-import { forgetAsked } from "./play-answers";
+import { forgetAsked, keepPlay } from "./play-answers";
 import { DEVICE_IDS, isSameSize, isThemed } from "./project";
 import {
   isWaived,
@@ -580,6 +580,7 @@ function reportChecks(
     saved?.source === source && saved.isThemed === isThemed(review.facts)
       ? saved
       : null;
+  const known = before ? keepSizes(before, devices) : {};
   return accept({
     ...review.saved,
     checks: {
@@ -589,9 +590,12 @@ function reportChecks(
         devices,
         isThemed: isThemed(review.facts),
         results: {
-          ...(before ? keepSizes(before, devices) : {}),
+          ...known,
           ...Object.fromEntries(
-            results.map(({ variation, issues }) => [variation, issues]),
+            results.map((result) => [
+              result.variation,
+              keepPlay(own(known, result.variation) ?? [], result),
+            ]),
           ),
         },
         plays: before

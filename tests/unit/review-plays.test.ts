@@ -222,6 +222,41 @@ describe("a play function that failed in a preview", () => {
     const asked = [{ key: phone, issues: [], isAsked: true }];
     expect(issuesOf(facts, report(facts, asked, opened))).toEqual([]);
   });
+  it("stays open after a later preview that finds only something else", () => {
+    const later = report(facts, [{ key: phone, issues: [contrast] }], failed);
+    expect(issuesOf(facts, later)).toEqual([running, contrast]);
+    expect(testsOf(facts, later)).toHaveLength(1);
+    const opened = report(facts, [{ key: phone, issues: [] }], later);
+    expect(issuesOf(facts, opened)).toEqual([running]);
+    const passed = answer(facts, opened, { [phone]: { result: "passed" } });
+    expect(issuesOf(facts, passed)).toEqual([]);
+    const asked = [{ key: phone, issues: [], isAsked: true }];
+    const repaired = report(facts, asked, opened);
+    expect(issuesOf(facts, repaired)).toEqual([]);
+    expect(testsOf(facts, repaired)).toEqual([]);
+  });
+  it("stays failed without an answer after a later preview that finds nothing", () => {
+    const saved = answer(facts, failed, {
+      [phone]: { result: "unknown", text: "No test." },
+    });
+    const opened = report(facts, [{ key: phone, issues: [] }], saved);
+    expect(issuesOf(facts, opened)).toEqual([
+      { rule: "play", text: `No test. The preview says: ${play.text}` },
+    ]);
+    const asked = [{ key: phone, issues: [], isAsked: true }];
+    expect(issuesOf(facts, report(facts, asked, opened))).toEqual([]);
+  });
+  it("is not kept for other code or for another size", () => {
+    const clean = [{ key: phone, issues: [] }];
+    const edited = factsOf({
+      sources: { "ui-box": { uses: [], files: {}, source: "two" } },
+    });
+    expect(issuesOf(edited, report(edited, clean, failed))).toEqual([]);
+    const small = factsOf({
+      devices: mergeDevices({ phone: { width: 320, height: 600 } }),
+    });
+    expect(issuesOf(small, report(small, clean, failed))).toEqual([]);
+  });
   it("is tested again when the app gets a second color scheme", () => {
     const key: VariationKey = "default/phone/dark";
     const dark = factsOf({ colorSchemes: ["dark"] });
@@ -685,11 +720,12 @@ describe("a review with story tests", () => {
     });
     if (!result.ok) throw new Error(result.error);
   };
-  const fail = () =>
+  const send = (issues: CheckIssue[]) =>
     act({
       ...{ type: "report-checks", item: "ui-box" },
-      results: [{ variation: phone, issues: [play] }],
+      results: [{ variation: phone, issues }],
     });
+  const fail = () => send([play]);
   const readIssues = async (actor?: Parameters<ReviewBook["readState"]>[0]) =>
     (await book.readState(actor)).items["ui-box"]?.variations.find(
       ({ key }) => key === phone,
@@ -712,6 +748,21 @@ describe("a review with story tests", () => {
         ).toMatchObject([{ rule: "play", text: "Not checked" }]);
     });
     await pause(100);
+    expect(runs).toHaveLength(1);
+  });
+  it("finishes the test when a preview opens during the run", async () => {
+    const runs = open();
+    await fail();
+    await wait(() => runs.length === 1);
+    await send([]);
+    expect(await readIssues()).toMatchObject([running]);
+    expect(runs[0]?.signal.aborted).toBe(false);
+    runs[0]?.end({ [phone]: { result: "failed", text: "Not checked" } });
+    await vi.waitFor(async () =>
+      expect(await readIssues()).toMatchObject([
+        { rule: "play", text: "Not checked" },
+      ]),
+    );
     expect(runs).toHaveLength(1);
   });
   it("tests again after an edit during the run", async () => {
