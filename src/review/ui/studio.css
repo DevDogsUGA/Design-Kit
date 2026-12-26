@@ -2924,7 +2924,7 @@ body {
     position: relative;
   }
   .pageSelect > input {
-    width: 150px;
+    width: clamp(150px, 22vw, 320px);
     min-height: 32px;
     padding: 0 28px 0 11px;
     border: 1px solid var(--line);
