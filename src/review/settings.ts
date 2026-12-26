@@ -200,7 +200,14 @@ function findStale(
   { exclude }: Settings,
 ): SettingsFile["stale"] {
   if (exclude.length === 0) return [];
-  const { failures } = checkStoryCoverage({ rootDir: appDir, exclude });
+  let failures: ReturnType<typeof checkStoryCoverage>["failures"];
+  try {
+    ({ failures } = checkStoryCoverage({ rootDir: appDir, exclude }));
+  } catch {
+    // A path can lead to a file in place of a folder. The window must still
+    // open, because a person repairs the path there.
+    return [];
+  }
   const reasons = new Map(
     failures.flatMap(({ file, rule, message }) =>
       rule === "stale-exclude" ? [[file, message]] : [],

@@ -242,6 +242,41 @@ describe("saveSettings", () => {
   });
 });
 
+describe("a path that leads nowhere", () => {
+  const listed = TEXT.replace(
+    '"disableTelemetry": true',
+    '"storyCoverage": { "exclude": ["src/ui/card.tsx"] }',
+  );
+  const unthemed = TEXT.replace('  "colorSchemes": ["light", "dark"],\n', "");
+
+  it.each([
+    ["a missing folder", listed, { ui: "src/gone" }, "ui"],
+    ["a file in place of a folder", listed, { ui: "src/app.css" }, null],
+    ["a missing theme file", unthemed, { theme: "src/gone.css" }, "theme"],
+  ])("can be saved, opened and repaired: %s", async (_, text, paths, gone) => {
+    write("design-kit.json", text);
+    const before = settingsNow().paths;
+    const answer = await save({ paths });
+    expect(answer.kind).toBe("saved");
+    const file = readSettings(app);
+    expect(answer.kind === "saved" && answer.file).toEqual(file);
+    expect(file.settings?.paths).toEqual({ ...before, ...paths });
+    if (gone) expect(file.missing).toContain(gone);
+    const back = { ui: before.ui, theme: before.theme };
+    expect((await save({ paths: back })).kind).toBe("saved");
+    expect(read()).toBe(text);
+  });
+
+  it("names the side of a size that the file leaves out", () => {
+    write("design-kit.json", TEXT.replace(', "height": 874', ""));
+    const { settings, problems } = readSettings(app);
+    expect(settings?.sizes.phone).toEqual({ width: 402, height: null });
+    expect(problems.map(({ field }) => field)).toEqual([
+      "review.breakpoints.phone.height",
+    ]);
+  });
+});
+
 describe("the components that are not approved yet", () => {
   const list = (...files: string[]) =>
     TEXT.replace(
