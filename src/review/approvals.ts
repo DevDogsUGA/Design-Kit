@@ -31,7 +31,6 @@ import {
   approvalPath,
   formatApproval,
   hashSource,
-  parseApproval,
   readApprovalFiles,
 } from "./approval-file";
 import type { ApprovalFile, ApprovalPlan } from "./contract";
@@ -46,7 +45,7 @@ export interface ApprovalOptions {
 /** Everything in an approval file that the review knows before it runs. */
 export type ApprovalRecord = Pick<
   ApprovalFile,
-  "decisions" | "variations" | "waived"
+  "decisions" | "variations" | "devices" | "waived"
 >;
 
 export type ApprovalOutcome =
@@ -138,17 +137,17 @@ export async function runApproval(
     /** The items after the move, from Storybook's new index. */
     listItems: () => Promise<ReviewItem[]>;
     /** Every item, because who owns a file depends on all of them. */
-    items?: readonly ReviewItem[];
+    items: readonly ReviewItem[];
     /**
      * What the reviewer looked at: `ApprovalFile.files` of the item, and
      * `hashSource` of its story file. The approval stops when a file differs.
      */
-    reviewed?: { files: Record<string, string>; story: string };
+    reviewed: { files: Record<string, string>; story: string };
     /**
      * Runs after the checks and before anything is final. A sentence for the
      * reviewer stops the approval.
      */
-    confirm?: () => Promise<string | null>;
+    confirm: () => Promise<string | null>;
   },
   deps: ApprovalDeps = {},
 ): Promise<ApprovalOutcome> {
@@ -164,7 +163,7 @@ export async function runApproval(
     /** The item is at `file`, and every other item stays where it is. */
     const readVersion = async (file: string): Promise<Version> => {
       const moved = { ...item, file };
-      const others = options.items?.filter(({ id }) => id !== item.id) ?? [];
+      const others = options.items.filter(({ id }) => id !== item.id);
       const sources = await reader.read([...others, moved]);
       return {
         files: sources[item.id]?.files ?? {},
@@ -193,7 +192,7 @@ export async function runApproval(
       id: string,
       version: Version,
     ): Promise<ApprovalFile> => {
-      const problem = await options.confirm?.();
+      const problem = await options.confirm();
       if (problem) {
         throw new CommandFailure(
           1,
@@ -204,7 +203,7 @@ export async function runApproval(
       const approval = createApproval(id, version);
       const path = approvalPath(id);
       if (path === null) throw new Error(badId(id));
-      transaction.write(join(appDir, path), checkedText(approval));
+      transaction.write(join(appDir, path), formatApproval(approval));
       return approval;
     };
 
@@ -216,7 +215,7 @@ export async function runApproval(
         }
       : now;
     // A record that the reader would refuse must not cost the checks.
-    checkedText(createApproval(item.id, reviewed));
+    formatApproval(createApproval(item.id, reviewed));
 
     if (component === null) {
       onStep("write");
@@ -350,20 +349,6 @@ function assertSame(expected: Version, current: Version, when: string): void {
     errorDiagnostic(
       "approve.files-changed",
       `${[...changed].sort().join(", ")} changed ${when}, so nothing was approved. Review the item again.`,
-    ),
-  );
-}
-
-/** The text of the file. Throws when the reader would refuse it. */
-function checkedText(approval: ApprovalFile): string {
-  const text = formatApproval(approval);
-  const parsed = parseApproval(text, approval.item);
-  if (parsed.ok) return text;
-  throw new CommandFailure(
-    1,
-    errorDiagnostic(
-      "approve.invalid",
-      `The approval file would not be valid, so nothing was approved. ${parsed.reason}`,
     ),
   );
 }

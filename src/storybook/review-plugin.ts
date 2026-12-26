@@ -1,5 +1,6 @@
 import type * as CoreServer from "storybook/internal/core-server";
 import type { Plugin } from "vite";
+import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
 
 /** `design-kit review` sets this variable when it starts Storybook. */
 export const REVIEW_ORIGIN_VARIABLE = "DESIGN_KIT_REVIEW_ORIGIN";
@@ -24,6 +25,16 @@ const LATE_ENTRIES = [
   "@devdogsuga/design-kit/storybook/next-link",
   "@devdogsuga/design-kit/storybook/next-navigation",
 ];
+/**
+ * The studio writes these files at every action. With Tailwind, a change to any
+ * file in the app updates the styles, and Storybook then stops a story whose
+ * play function still runs.
+ */
+const REVIEW_FILES = [
+  "**/.design-kit/**",
+  `**/${APPROVALS_FOLDER}/**`,
+  `**/${DESIGN_FILE_NAME}`,
+];
 const MODULE = "virtual:design-kit-review";
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
 
@@ -45,6 +56,7 @@ export function reviewFramePlugin(origin: string): Plugin {
     config: () => ({
       cacheDir: "node_modules/.cache/design-kit-review",
       optimizeDeps: { include: [ENTRY, ...LATE_ENTRIES] },
+      server: { watch: { ignored: REVIEW_FILES } },
     }),
     configureServer: ({ middlewares }) => {
       stopWithReview();

@@ -12,7 +12,7 @@
  * This file is safe to load in a browser.
  */
 import type { ColorScheme } from "../theme/types";
-import type { Device } from "./project";
+import type { Device, DeviceSize } from "./project";
 
 // ---- design-review.json, which agents write and people commit
 
@@ -139,6 +139,12 @@ export type ReviewStep = (typeof REVIEW_STEPS)[number];
 
 export interface ItemReview {
   status: ItemStatus;
+  /**
+   * Changes with what a reviewer sees of the item: its files, its story file,
+   * the device sizes and its settled decisions. An action sends it back, so the
+   * server can refuse an answer about something that changed since then.
+   */
+  source: string;
   /** Items that this one imports directly, and the reverse. */
   uses: string[];
   usedBy: string[];
@@ -177,7 +183,10 @@ export interface ReviewState {
   changes: RequestedChange[];
   /** By item id. It has every item of GET /api/project. */
   items: Record<string, ItemReview>;
-  /** Set while an approval moves files and runs the checks. */
+  /**
+   * Set while an approval moves files and runs the checks, also one that another
+   * studio of this app runs.
+   */
   approving: { item: string; step: string } | null;
   /** Problems with files that people edit, such as design-review.json. */
   problems: string[];
@@ -185,6 +194,7 @@ export interface ReviewState {
 
 // ---- Actions
 
+/** `source` is `ItemReview.source` from the state that was on screen. */
 export type ReviewAction =
   /** Null opens the decision again. */
   | { type: "decide"; decision: string; choice: Choice | null }
@@ -195,6 +205,7 @@ export type ReviewAction =
   | {
       type: "mark-variations";
       item: string;
+      source: string;
       variations: VariationKey[];
       isApproved: boolean;
     }
@@ -202,18 +213,23 @@ export type ReviewAction =
   | {
       type: "report-checks";
       item: string;
+      source: string;
       results: { variation: VariationKey; issues: CheckIssue[] }[];
     }
-  /** Accepts a failed rule in every variation of one story. */
+  /**
+   * Accepts a failed rule in every variation of one story. For an approved item
+   * this works only for a rule that fails now, and it can be undone.
+   */
   | {
       type: "waive";
       item: string;
+      source: string;
       story: string;
       rule: string;
       isWaived: boolean;
     }
   /** Writes the approval file. A draft is also promoted. */
-  | { type: "approve"; item: string }
+  | { type: "approve"; item: string; source: string }
   /** Deletes the approval file. It moves no component back. */
   | { type: "withdraw"; item: string };
 
@@ -252,6 +268,8 @@ export interface ApprovalFile {
   approvedAt: string;
   decisions: { id: string; name: string; choice: Choice }[];
   variations: VariationKey[];
+  /** The preview sizes that the variations had. */
+  devices: Record<Device, DeviceSize>;
   waived: { story: string; rule: string }[];
   /**
    * `ReviewItem.file` at the time of the approval. `design-kit doctor` runs

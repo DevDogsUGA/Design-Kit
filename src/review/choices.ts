@@ -4,7 +4,10 @@ import { own } from "./values";
 
 /** One design is enough. Several also need a way to ship them. */
 export function isSettled(choice: Choice | null): choice is Choice {
-  return choice !== null && (choice.keep.length === 1 || choice.as !== null);
+  return (
+    choice !== null &&
+    (choice.keep.length === 1 || (choice.keep.length > 1 && choice.as !== null))
+  );
 }
 
 export function isSameChoice(a: Choice | null, b: Choice | null): boolean {
@@ -16,11 +19,6 @@ export function isSameChoice(a: Choice | null, b: Choice | null): boolean {
     (a.as !== "test" ||
       a.keep.every((id) => own(a.split, id) === own(b.split, id)))
   );
-}
-
-/** False when design-review.json no longer has a design that was kept. */
-export function isPossible(choice: Choice, decision: Decision): boolean {
-  return choice.keep.every((id) => Object.hasOwn(decision.options, id));
 }
 
 /**
@@ -44,19 +42,38 @@ export function normalizeChoice(
     return { error: `Keep at least one design for ${decision.name}.` };
   const as = keep.length > 1 ? choice.as : null;
   if (as !== "test") return { choice: { keep, as, split: {} } };
-  const shares = keep.map((id): [string, number] => [
-    id,
-    own(choice.split, id) ?? 0,
-  ]);
-  const total = shares.reduce((sum, [, share]) => sum + share, 0);
-  if (
-    total !== 100 ||
-    !shares.every(([, share]) => Number.isInteger(share) && share > 0)
-  )
+  const split = Object.fromEntries(
+    keep.map((id) => [id, own(choice.split, id) ?? 0]),
+  );
+  if (!isFullSplit(split))
     return {
       error: `Give each design of ${decision.name} a whole number above 0. The numbers must add up to 100.`,
     };
-  return { choice: { keep, as, split: Object.fromEntries(shares) } };
+  return { choice: { keep, as, split } };
+}
+
+/**
+ * True for a settled choice that `normalizeChoice` can return. An approval file
+ * needs one, and its reader does not know which designs exist.
+ */
+export function isComplete(choice: Choice): boolean {
+  const { keep, as, split } = choice;
+  if (!isSettled(choice) || new Set(keep).size !== keep.length) return false;
+  if (keep.length === 1 && as !== null) return false;
+  if (as !== "test") return Object.keys(split).length === 0;
+  return (
+    Object.keys(split).length === keep.length &&
+    keep.every((id) => Object.hasOwn(split, id)) &&
+    isFullSplit(split)
+  );
+}
+
+function isFullSplit(split: Choice["split"]): boolean {
+  const shares = Object.values(split);
+  return (
+    shares.every((share) => Number.isInteger(share) && share > 0) &&
+    shares.reduce((sum, share) => sum + share, 0) === 100
+  );
 }
 
 const list = (texts: readonly string[]) =>

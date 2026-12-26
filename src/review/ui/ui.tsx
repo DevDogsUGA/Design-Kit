@@ -119,7 +119,7 @@ export function Section({
   const shown = open || forced;
   return (
     <section className={cls("section", className, shown && "open")}>
-      <h3>
+      <h2>
         <button
           type="button"
           className="sectionTitle"
@@ -131,7 +131,7 @@ export function Section({
           {meta}
         </button>
         {shown && action}
-      </h3>
+      </h2>
       {shown && children}
     </section>
   );

@@ -30,6 +30,7 @@ import {
   runApproval,
 } from "../../src/review/approvals";
 import type { ReviewItem } from "../../src/review/items";
+import { mergeDevices } from "../../src/review/project";
 import { createSourceReader } from "../../src/review/sources";
 
 const { draft: DRAFT, ui: UI } = DEFAULT_PATHS;
@@ -43,6 +44,7 @@ const record: ApprovalRecord = {
     },
   ],
   variations: ["default/desktop/light"],
+  devices: mergeDevices(),
   waived: [{ story: "default", rule: "color-contrast" }],
 };
 
@@ -640,7 +642,7 @@ it.each([DRAFT, "src/routes"])(
       { record: { ...record, waived: [{ story: "default", rule: " " }] } },
     );
     expect(failure.error).toBe(
-      "The approval file would not be valid, so nothing was approved. waived must be a list of stories and rules.",
+      "Design-Kit cannot write the approval of Button. waived must be a list of stories and rules.",
     );
   },
 );
@@ -674,6 +676,9 @@ describe("a listed ui component", () => {
         record,
         onStep: () => {},
         listItems: async () => [],
+        items: [button],
+        reviewed: await reviewOf(button),
+        confirm: async () => null,
       },
       { runCommand: runner() },
     );

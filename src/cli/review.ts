@@ -12,7 +12,6 @@ import {
   StorybookError,
 } from "../review/storybook";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
-import { detectColorSchemes } from "./doctor";
 import { recoverProject } from "./recover";
 
 const DEFAULT_PORT = 4400;
@@ -52,7 +51,7 @@ export async function runReview(
     });
   }
 
-  const { config, paths } = project;
+  const { config } = project;
   const serve = (port: number) =>
     startReviewServer({
       port,
@@ -61,8 +60,6 @@ export async function runReview(
       config,
       project: {
         name: readName(options.cwd),
-        colorSchemes:
-          config.colorSchemes ?? detectColorSchemes(options.cwd, paths.theme),
       },
     });
   let server: ReviewServer;

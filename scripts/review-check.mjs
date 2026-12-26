@@ -24,6 +24,9 @@ const shots = at === -1 ? null : resolve(process.argv[at + 1]);
 if (shots) mkdirSync(shots, { recursive: true });
 
 const config = JSON.parse(readFileSync(join(app, "design-kit.json"), "utf8"));
+// The previews save their check results here.
+const stateFolder = join(app, ".design-kit");
+const hadState = existsSync(stateFolder);
 const component = join(app, config.paths.components, "review-check.tsx");
 const stories = join(app, config.paths.components, "review-check.stories.tsx");
 writeFileSync(
@@ -518,6 +521,7 @@ try {
       code === 0 && !alive,
       `exit ${code}, ${Date.now() - stopped} ms`,
     );
+  if (!hadState) rmSync(stateFolder, { recursive: true, force: true });
   rmSync(component);
   rmSync(stories);
   writeFileSync(previewFile, previewText);

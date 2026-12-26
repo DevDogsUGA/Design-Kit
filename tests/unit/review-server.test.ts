@@ -25,6 +25,7 @@ const config: DesignKitConfig = {
   schemaVersion: 1,
   kitVersion: "0.4.1",
   framework: "vite",
+  colorSchemes: ["dark"],
   paths: {
     draft: "src/draft",
     ui: "src/ui",
@@ -66,7 +67,7 @@ const options = (port: number) => ({
   assets,
   appDir: app,
   config,
-  project: { name: "app", colorSchemes: ["dark" as const] },
+  project: { name: "app" },
   files,
   runCommand: () => ({ status: 0, signal: null, stdout: "Ada\n", stderr: "" }),
 });
@@ -216,9 +217,11 @@ describe("the review server", () => {
     );
   });
   it("runs an action from the studio", async () => {
+    const before = (await (await get("/api/review")).json()) as ReviewState;
     const action = {
       type: "mark-variations",
       item: "ui-button",
+      source: before.items["ui-button"]?.source,
       variations: ["default/phone/dark"],
       isApproved: true,
     };

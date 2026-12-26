@@ -1,0 +1,172 @@
+/** Moves the reviewer from one group of variations to the next. */
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { formatAddress, type View } from "../address";
+import type { ReviewState, Variation } from "../contract";
+import type { ReviewItem } from "../items";
+import { isTyping } from "./canvas";
+import { useAction, useStudio } from "./context";
+import type { Failure } from "./data";
+import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
+import { firstOpenStep, isCovered } from "./status";
+import { currentAddress, navigate } from "./use-address";
+
+export interface VariationReview {
+  /** The variations on screen. */
+  shown: Variation[];
+  /** The item is approved, so nothing can be taken back. */
+  isCovered: boolean;
+  pending: Variation[];
+  isRunning: boolean;
+  failure: Failure | null;
+  /** Approves a variation and shows it. */
+  pick: (variation: Variation) => void;
+  mark: (variations: readonly Variation[], isApproved: boolean) => void;
+  approveNext: () => void;
+  /** Null when nothing else is pending. */
+  next: (() => void) | null;
+  undo: () => void;
+}
+
+const sizeOf = ({ stories, devices, themes }: View): GroupSize => ({
+  stories: Math.max(1, stories.length),
+  devices,
+  themes,
+});
+
+function keepOrAdd<T>(list: readonly [T, ...T[]], value: T): [T, ...T[]] {
+  if (list.length === 1) return [value];
+  return list.includes(value) ? [...list] : [...list, value];
+}
+
+/** Null unless the variations step of this item has something to review. */
+export function useVariationReview(
+  view: View,
+  state: ReviewState | null,
+): VariationReview | null {
+  const { project, links } = useStudio();
+  const { run, isRunning, failure } = useAction();
+  const { item } = view;
+  const review = item ? state?.items[item.id] : undefined;
+  const variations = review?.variations ?? [];
+  const hasApproval = review !== undefined && isCovered(review);
+  const isOpen =
+    view.area === "review" &&
+    view.step === "variations" &&
+    variations.length > 0;
+
+  /**
+   * How much the reviewer wants to see at once. The last group can be smaller,
+   * and the next item then starts with the full size again.
+   */
+  const size = useRef(sizeOf(view));
+  /** The address that `open` wrote. Another one is the reviewer's choice. */
+  const opened = useRef<string | null>(null);
+  const address = item && formatAddress({ ...view, item }, project);
+
+  function open(target: ReviewItem, group: Group, how: "push" | "replace") {
+    const to = formatAddress(
+      { area: "review", step: "variations", item: target, ...group },
+      project,
+    );
+    opened.current = to;
+    navigate(to, how);
+  }
+  useLayoutEffect(() => {
+    if (!isOpen || !item) return;
+    if (view.namesStory) {
+      if (address !== opened.current) size.current = sizeOf(view);
+      return;
+    }
+    // The step opens at the first variation that is not approved.
+    size.current = { ...sizeOf(view), stories: 1 };
+    const { stories, devices, themes } = view;
+    const first = nextGroup(variations, [], size.current);
+    open(item, first ?? { stories, devices, themes }, "replace");
+  });
+
+  const shown = isOpen ? variationsIn({ variations }, view) : [];
+
+  async function mark(changing: readonly Variation[], isApproved: boolean) {
+    const changed = changing.filter(
+      (variation) => variation.isApproved !== isApproved,
+    );
+    if (!item || changed.length === 0) return null;
+    return run({
+      type: "mark-variations",
+      item: item.id,
+      variations: changed.map(({ key }) => key),
+      isApproved,
+    });
+  }
+  function next() {
+    const group = nextGroup(variations, shown, size.current);
+    if (item && group) open(item, group, "push");
+  }
+  async function approveNext() {
+    if (!item || isRunning) return;
+    const from = currentAddress();
+    const outcome = await mark(shown, true);
+    // The reviewer can open something else before the answer comes.
+    if (!outcome?.ok || currentAddress() !== from) return;
+    const now = outcome.state.items[item.id];
+    if (!now) return;
+    const following = nextGroup(now.variations, shown, size.current);
+    if (following) open(item, following, "push");
+    else navigate(links.review(item, firstOpenStep(now)), "push");
+  }
+  function pick(variation: Variation) {
+    if (!item) return;
+    void mark([variation], true);
+    if (shown.includes(variation)) return;
+    navigate(
+      formatAddress(
+        {
+          ...view,
+          item,
+          stories: [variation.story],
+          devices: keepOrAdd(view.devices, variation.device),
+          themes: keepOrAdd(view.themes, variation.theme),
+        },
+        project,
+      ),
+      "replace",
+    );
+  }
+  function undo() {
+    if (!hasApproval) void mark(shown, false);
+  }
+
+  const press = useRef<(event: KeyboardEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    press.current = (event) => {
+      if (!isOpen || event.defaultPrevented || event.repeat) return;
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey)
+        return;
+      if (isTyping(event) || document.querySelector("dialog[open]")) return;
+      const action = {
+        ArrowRight: next,
+        a: () => void approveNext(),
+        u: undo,
+      }[event.key];
+      if (!action) return;
+      event.preventDefault();
+      action();
+    };
+  });
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => press.current(event);
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
+
+  if (!isOpen) return null;
+  const keys = new Set(shown.map(({ key }) => key));
+  const pending = variations.filter(({ isApproved }) => !isApproved);
+  return {
+    ...{ shown, pending, isRunning, failure, pick, undo },
+    isCovered: hasApproval,
+    mark: (changing, isApproved) => void mark(changing, isApproved),
+    approveNext: () => void approveNext(),
+    next: pending.some(({ key }) => !keys.has(key)) ? next : null,
+  };
+}

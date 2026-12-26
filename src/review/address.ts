@@ -3,11 +3,14 @@
  * Forward, a reload and a copied link all work.
  *
  *   /library/ui-button?story=outline,ghost&screen=phone&theme=dark
+ *   /review/ui-button/decisions?design=field,orbit
  *
- * A value that equals the default stays out of the address.
+ * A value that equals the default stays out of the address. The defaults depend
+ * on the step, so a link to a step shows what that step needs.
  */
 import type { ColorScheme } from "../theme/types";
-import type { ReviewItem } from "./items";
+import { REVIEW_STEPS, type ReviewStep } from "./contract";
+import type { ReviewItem, ReviewStory } from "./items";
 import { DEVICE_IDS, type Device, type ReviewProject } from "./project";
 
 export const LIBRARY_PATH = "/library/";
@@ -16,20 +19,43 @@ export const SITE_PATH = "/site/";
 /** The server answers these with the studio's page. */
 export const PAGE_PATHS = [LIBRARY_PATH, REVIEW_PATH, SITE_PATH] as const;
 
+/**
+ * The real component, next to its designs. A design's id has no underscore, so
+ * this is never the id of a design.
+ */
+export const BUILT = "_built";
+
 type NonEmpty<T> = [T, ...T[]];
 
+export type Area = "library" | "review";
+
 export interface View {
+  area: Area;
+  /** Null in the Library, and when an address in Review names no step. */
+  step: ReviewStep | null;
   /** Missing when the address names no item, or one that does not exist. */
   item: ReviewItem | null;
   /** The name in the address, for a message about a missing item. */
   requested: string | null;
+  /** Ids of the designs on screen, or BUILT. */
+  designs: NonEmpty<string>;
   /** Slugs of the stories on screen. Empty only without an item. */
   stories: string[];
+  /** False when `stories` is only the default. */
+  namesStory: boolean;
   devices: NonEmpty<Device>;
   themes: NonEmpty<ColorScheme>;
 }
 
 type Project = Pick<ReviewProject, "items" | "colorSchemes">;
+
+/** One way to show an item: its real component, or one of its designs. */
+export interface ShownVersion {
+  /** Design id, or BUILT. */
+  design: string;
+  file: string;
+  stories: readonly [ReviewStory, ...ReviewStory[]];
+}
 
 function isNonEmpty<T>(list: T[]): list is NonEmpty<T> {
   return list.length > 0;
@@ -45,51 +71,160 @@ function read<T extends string>(
   return known.filter((value) => asked.includes(value));
 }
 
+/** The real component comes first. A planned item has only its designs. */
+export function versionsOf(item: ReviewItem): ShownVersion[] {
+  const { file, stories, isBuilt, versions } = item;
+  const built = { design: BUILT, file, stories };
+  return isBuilt || versions.length === 0 ? [built, ...versions] : versions;
+}
+
+/** The stories of these versions, once each. Two versions can share a slug. */
+export function storiesOf(versions: readonly ShownVersion[]): ReviewStory[] {
+  const found = new Map<string, ReviewStory>();
+  for (const story of versions.flatMap(({ stories }) => stories))
+    if (!found.has(story.slug)) found.set(story.slug, story);
+  return [...found.values()];
+}
+
+/** The reviewer approves the app's code, so these steps show no design. */
+export function showsOnlyBuilt(item: ReviewItem, step: View["step"]): boolean {
+  return (
+    item.isBuilt &&
+    (step === "variations" || step === "checks" || step === "approve")
+  );
+}
+
+function defaultDesigns(
+  item: ReviewItem,
+  { area, step }: Pick<View, "area" | "step">,
+): NonEmpty<string> {
+  const designs = item.versions.map(({ design }) => design);
+  const compares = area === "review" && (step === "decisions" || !item.isBuilt);
+  if (compares && isNonEmpty(designs)) return designs;
+  return [item.isBuilt ? BUILT : (designs[0] ?? BUILT)];
+}
+
+/** One device and theme, or all of them while variations are reviewed. */
+function defaultScreens(
+  { step }: Pick<View, "step">,
+  colorSchemes: readonly ColorScheme[],
+): Pick<View, "devices" | "themes"> {
+  const [first = "light", ...rest] = colorSchemes;
+  return step === "variations"
+    ? { devices: [...DEVICE_IDS], themes: [first, ...rest] }
+    : { devices: ["desktop"], themes: [first] };
+}
+
+function firstStory(item: ReviewItem, designs: readonly string[]): ReviewStory {
+  const shown = versionsOf(item).find(({ design }) => designs.includes(design));
+  return (shown ?? item).stories[0];
+}
+
+function readPath(pathname: string): Pick<View, "area" | "step" | "requested"> {
+  const area = pathname.startsWith(REVIEW_PATH) ? "review" : "library";
+  const base = area === "review" ? REVIEW_PATH : LIBRARY_PATH;
+  if (!pathname.startsWith(base)) return { area, step: null, requested: null };
+  const rest = pathname.slice(base.length);
+  const [part = "", name] = area === "review" ? rest.split("/") : [rest];
+  const step = REVIEW_STEPS.find((id) => id === name) ?? null;
+  try {
+    return { area, step, requested: decodeURIComponent(part) || null };
+  } catch {
+    return { area, step, requested: part };
+  }
+}
+
 export function readAddress(
   { pathname, search }: { pathname: string; search: string },
   { items, colorSchemes }: Project,
 ): View {
   const params = new URLSearchParams(search);
-  let requested: string | null = null;
-  if (pathname.startsWith(LIBRARY_PATH)) {
-    const part = pathname.slice(LIBRARY_PATH.length);
-    try {
-      requested = decodeURIComponent(part) || null;
-    } catch {
-      requested = part;
-    }
-  }
-  const item = items.find(({ id }) => id === requested) ?? null;
-  const slugs = item?.stories.map(({ slug }) => slug) ?? [];
+  const place = readPath(pathname);
+  const item = items.find(({ id }) => id === place.requested) ?? null;
+  const usual = defaultScreens(place, colorSchemes);
+  const devices = read(params, "screen", DEVICE_IDS);
+  const themes = read(params, "theme", colorSchemes);
+  const screens = {
+    devices: isNonEmpty(devices) ? devices : usual.devices,
+    themes: isNonEmpty(themes) ? themes : usual.themes,
+  };
+  if (!item)
+    return {
+      ...place,
+      ...screens,
+      item,
+      designs: [BUILT],
+      stories: [],
+      namesStory: false,
+    };
+  const versions = versionsOf(item);
+  const known = versions.map(({ design }) => design);
+  const picked = showsOnlyBuilt(item, place.step)
+    ? []
+    : read(params, "design", known);
+  const designs = isNonEmpty(picked) ? picked : defaultDesigns(item, place);
+  const slugs = storiesOf(versions).map(({ slug }) => slug);
   // Stories keep the order in which they were added. Props edit the last one.
   const asked = new Set(params.get("story")?.split(","));
   const stories = [...asked].filter((slug) => slugs.includes(slug));
-  const devices = read(params, "screen", DEVICE_IDS);
-  const themes = read(params, "theme", colorSchemes);
   return {
+    ...place,
+    ...screens,
     item,
-    requested,
-    stories: stories.length > 0 ? stories : slugs.slice(0, 1),
-    devices: isNonEmpty(devices) ? devices : ["desktop"],
-    themes: isNonEmpty(themes) ? themes : [colorSchemes[0] ?? "light"],
+    designs,
+    stories: stories.length > 0 ? stories : [firstStory(item, designs).slug],
+    namesStory: stories.length > 0,
   };
 }
 
+/** What a link leads to. A missing or empty list means the default. */
+export interface Target {
+  area: Area;
+  step?: ReviewStep | null;
+  item: ReviewItem;
+  designs?: readonly string[];
+  stories?: readonly string[];
+  devices?: readonly Device[];
+  themes?: readonly ColorScheme[];
+}
+
 export function formatAddress(
-  view: Pick<View, "stories" | "devices" | "themes"> & { item: ReviewItem },
+  { area, step = null, item, ...lists }: Target,
   { colorSchemes }: Pick<Project, "colorSchemes">,
 ): string {
-  const values = [
-    ["story", view.stories, view.item.stories[0].slug],
-    ["screen", view.devices, "desktop"],
-    ["theme", view.themes, colorSchemes[0] ?? "light"],
-  ] as const;
+  const place = { area, step };
+  const screens = defaultScreens(place, colorSchemes);
+  const usual = defaultDesigns(item, place);
+  const picked = showsOnlyBuilt(item, step) ? [] : (lists.designs ?? []);
+  const designs = picked.length > 0 ? picked : usual;
+  // One selection has one address, whatever the order of the clicks.
+  const inOrder = <T>(known: readonly T[], list: readonly T[] = []) =>
+    known.filter((value) => list.includes(value));
+  const values: [name: string, list: readonly string[], usual: string][] = [
+    [
+      "story",
+      lists.stories ?? [],
+      // Without a story, the variations open at the first one that is pending.
+      step === "variations" ? "" : firstStory(item, designs).slug,
+    ],
+    [
+      "design",
+      inOrder(
+        versionsOf(item).map(({ design }) => design),
+        designs,
+      ),
+      usual.join(),
+    ],
+    ["screen", inOrder(DEVICE_IDS, lists.devices), screens.devices.join()],
+    ["theme", inOrder(colorSchemes, lists.themes), screens.themes.join()],
+  ];
   const query = values
-    .filter(([, list, first]) => list.length > 0 && list.join() !== first)
+    .filter(([, list, usual]) => list.length > 0 && list.join() !== usual)
     // The values are ids, and a comma is legal in a query.
     .map(([name, list]) => `${name}=${list.map(encodeURIComponent).join(",")}`)
     .join("&");
-  const path = LIBRARY_PATH + encodeURIComponent(view.item.id);
+  const base = area === "library" ? LIBRARY_PATH : REVIEW_PATH;
+  const path = base + encodeURIComponent(item.id) + (step ? `/${step}` : "");
   return query ? `${path}?${query}` : path;
 }
 
