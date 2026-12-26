@@ -97,10 +97,16 @@ const STEP_TEXTS = {
 export async function readApprovals(appDir: string): Promise<{
   /** By item id. */
   approvals: Record<string, ApprovalFile>;
+  /** Ids of the items whose approval file is damaged. */
+  unread: string[];
   problems: string[];
 }> {
   const { approvals, damaged } = await readApprovalFiles(appDir);
-  return { approvals, problems: damaged.map(({ message }) => message) };
+  return {
+    approvals,
+    unread: damaged.map(({ file }) => posix.basename(file, ".json")),
+    problems: damaged.map(({ message }) => message),
+  };
 }
 
 /** Changes nothing. */

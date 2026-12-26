@@ -32,6 +32,8 @@ export interface Picked {
    * code can change while they write.
    */
   sources: Readonly<Record<string, string>>;
+  /** `ItemReview.earlierMoves` of each part, from the same moment. */
+  earlierMoves: Readonly<Record<string, readonly string[]>>;
   /** After a pick with the keyboard, the focus goes back to the preview. */
   refocus: (() => void) | null;
 }
@@ -151,12 +153,15 @@ export function useAnnotations({
   async function save() {
     const text = draft.text.trim();
     if (!picked || !text || isSaving) return;
-    const { place, element, part, sources } = picked;
+    const { place, element, part, sources, earlierMoves } = picked;
     const outcome = await run({
       type: "add-comment",
       item: part.item.id,
       ...{ place, element, text, severity: draft.severity },
       source: sources[part.item.id] ?? null,
+      earlierMoves: [part.item.id, place.item].flatMap(
+        (id) => earlierMoves[id] ?? [],
+      ),
     });
     // The text stays in the box, so nothing is lost.
     if (!outcome.ok) return;
@@ -251,6 +256,12 @@ export function useAnnotations({
             const source = state.items[id]?.source;
             return source === undefined ? [] : [[id, source]];
           }),
+        ),
+        earlierMoves: Object.fromEntries(
+          parts.map(({ item: { id } }) => [
+            id,
+            state.items[id]?.earlierMoves ?? [],
+          ]),
         ),
         refocus: report.isKeyboard ? focus : null,
       });

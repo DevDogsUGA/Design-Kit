@@ -90,7 +90,13 @@ export function addComment<T extends SavedThreads>(
   saved: T,
   given: Pick<
     SavedComment,
-    "item" | "place" | "element" | "text" | "severity" | "isAboutOldCode"
+    | "item"
+    | "place"
+    | "element"
+    | "text"
+    | "severity"
+    | "isAboutOldCode"
+    | "earlierMoves"
   >,
   by: Author,
   now: number,

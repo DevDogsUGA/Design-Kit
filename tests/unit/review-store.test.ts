@@ -79,6 +79,7 @@ const full: SavedReview = {
       addressed: { by: "Codex", text: "Larger.", at: 7 },
       isResolved: false,
       isAboutOldCode: false,
+      earlierMoves: [],
     },
     {
       id: "c2",
@@ -100,6 +101,7 @@ const full: SavedReview = {
       addressed: null,
       isResolved: true,
       isAboutOldCode: true,
+      earlierMoves: ["button 2026-01-01"],
     },
   ],
   // The newest one was deleted.
@@ -121,7 +123,6 @@ const full: SavedReview = {
     },
   ],
   lastEvent: 7,
-  endedMoves: ["button 2026-01-01"],
   seen: {
     comments: {
       c1: { asked: "h", replies: 1, addressedAt: 7, isResolved: false },

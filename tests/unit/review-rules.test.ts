@@ -1566,6 +1566,7 @@ describe("agents", () => {
       text: "x",
       severity: "blocking",
       source: "s",
+      earlierMoves: ["button 2026-01-01"],
     },
     "edit-comment": {
       ...seen,

@@ -238,7 +238,8 @@ function changeComments(
 ): ActionChange {
   const { saved } = review;
   if (action.type === "add-comment") {
-    const { item, place, element, text, severity, source } = action;
+    const { item, place, element, text, severity } = action;
+    const { source, earlierMoves } = action;
     // The item can be gone since the click. Its comment stays.
     const isAboutOldCode =
       item !== null &&
@@ -246,7 +247,10 @@ function changeComments(
     return answer(
       addComment(
         saved,
-        { item, place, element, text, severity, isAboutOldCode },
+        {
+          ...{ item, place, element, text, severity, isAboutOldCode },
+          earlierMoves,
+        },
         by,
         now,
       ),
@@ -255,7 +259,10 @@ function changeComments(
   if (action.type === "report-comment") {
     const { item, text, severity } = action;
     if (!review.item(item)) return refuse(`There is no item "${item}".`);
-    const about = { place: null, element: null, isAboutOldCode: false };
+    const about = {
+      ...{ place: null, element: null, isAboutOldCode: false },
+      earlierMoves: review.review(item).earlierMoves,
+    };
     return answer(
       addComment(saved, { item, text, severity, ...about }, by, now),
     );
@@ -790,6 +797,7 @@ const MAX_ISSUES = 1000;
 /** A count that no valid action reaches, so a large body stops early. */
 const MAX_DECISIONS = 1000;
 const MAX_SENT = 5000;
+const MAX_MOVES = 1000;
 
 export type ParsedAction =
   { ok: true; action: StudioAction } | { ok: false; error: string };
@@ -862,6 +870,11 @@ function readAction(body: unknown): StudioAction {
         text: text(),
         severity: severity(),
         source: orNull("source", source),
+        earlierMoves: field(
+          "earlierMoves",
+          (value) => atMost(readList(value, readId), MAX_MOVES),
+          "the earlierMoves of the item on screen",
+        ),
       };
     case "edit-comment":
       return {

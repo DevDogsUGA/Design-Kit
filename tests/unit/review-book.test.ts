@@ -118,14 +118,19 @@ const files: AppFiles = {
     } catch {
       // No item is approved yet.
     }
+    const unread: string[] = [];
+    const approvals = names.flatMap((name): [string, ApprovalFile][] => {
+      const id = name.replace(".json", "");
+      try {
+        const text = read(`design-approvals/${name}`);
+        return [[id, JSON.parse(text) as ApprovalFile]];
+      } catch {
+        unread.push(id);
+        return [];
+      }
+    });
     return Promise.resolve({
-      approvals: Object.fromEntries(
-        names.map((name) => [
-          name.replace(".json", ""),
-          JSON.parse(read(`design-approvals/${name}`)) as ApprovalFile,
-        ]),
-      ),
-      problems: [],
+      ...{ approvals: Object.fromEntries(approvals), unread, problems: [] },
     });
   },
   planApproval: (_, item) =>
@@ -2019,15 +2024,20 @@ describe("a comment on a draft that got another id", () => {
     "src/draft/chip.stories.tsx",
     "src/ui/chip.stories.tsx",
   ];
-  const add = (book: ReviewBook) =>
-    act(book, {
+  /** `seen` is the page when the reviewer clicked, by default of this moment. */
+  const add = async (book: ReviewBook, seen?: ReviewState) => {
+    const action: Asked<BookAction> = {
       ...{ type: "add-comment", item: from, source: "old" },
       place: {
         ...{ view: "library", item: from, story: "default" },
         ...{ design: null, device: "phone", theme: "light", props: {} },
       },
       ...{ element: null, text: "Too small.", severity: "blocking" },
-    });
+    };
+    const state = seen ?? (await book.readState());
+    const result = await book.act(withSeen(action, state), reviewer);
+    if (!result.ok) throw new Error(result.error);
+  };
   const about = async (book: ReviewBook) =>
     (await book.readState()).comments.map(({ item, place }) => [
       item,
@@ -2106,29 +2116,90 @@ describe("a comment on a draft that got another id", () => {
     promoteDraft();
     list(from, draft);
     const book = open();
-    await book.readState();
+    const seen = await book.readState();
     // The file is there, and Storybook leaves it out for a moment.
     drop(from);
-    await add(book);
+    await add(book, seen);
     expect(await about(open())).toEqual([[from, from]]);
     list(from, draft);
     expect(statusOf(await book.readState(), from)).toBe("feedback");
     expect(statusOf(await book.readState(), to)).not.toBe("feedback");
   });
-  it("still follows it when a plan names the old id for a moment", async () => {
-    promoteDraft();
+  function planLater() {
     const plan = {
       ...{ schemaVersion: 1, designs: [{ id: "orbit", name: "Orbit" }] },
       items: [{ id: from, name: "Chip", versions: { orbit: to } }],
       decisions: [],
     };
     write("design-review.json", JSON.stringify(plan));
+  }
+  it("still follows it when a plan names the old id for a moment", async () => {
+    list(from, draft);
+    const book = open();
+    const seen = await book.readState();
+    promoteDraft();
+    planLater();
+    await add(book, seen);
+    expect(await about(book)).toEqual([[to, to]]);
+  });
+  it("stays on a later plan with the same id", async () => {
+    promoteDraft();
+    planLater();
     const book = open();
     const { items } = (await book.readState()).project;
     expect(items.find(({ id }) => id === from)?.isBuilt).toBe(false);
-    rmSync(join(app, "design-review.json"));
     await add(book);
-    expect(await about(open())).toEqual([[to, to]]);
+    rmSync(join(app, "design-review.json"));
+    expect(await about(open())).toEqual([[from, from]]);
+  });
+  it("follows it although a later draft has the id by then", async () => {
+    list(from, draft);
+    const book = open();
+    const seen = await book.readState();
+    promoteDraft();
+    list(from, draft);
+    await add(book, seen);
+    await add(book);
+    expect(await about(open())).toEqual([
+      [to, to],
+      [from, from],
+    ]);
+  });
+  it("stays on a later draft when nobody could read the approval", async () => {
+    promoteDraft();
+    const file = `design-approvals/${to}.json`;
+    const text = read(file);
+    write(file, "{");
+    list(from, draft);
+    const book = open();
+    await add(book);
+    write(file, text);
+    drop(from);
+    expect(await about(book)).toEqual([[from, from]]);
+    expect(await about(open())).toEqual([[from, from]]);
+  });
+  it("follows its own draft when two of them had the id", async () => {
+    list(from, draft);
+    const book = open();
+    const first = await book.readState();
+    promoteDraft("2026-01-01T00:00:00.000Z");
+    list(from, draft);
+    const second = await book.readState();
+    drop(from);
+    list("library-tag", "src/ui/tag.stories.tsx");
+    write(
+      "design-approvals/library-tag.json",
+      JSON.stringify({
+        ...approvalOf("library-tag"),
+        ...{ movedFrom: from, approvedAt: "2026-02-01T00:00:00.000Z" },
+      }),
+    );
+    await add(book, first);
+    await add(book, second);
+    expect(await about(open())).toEqual([
+      [to, to],
+      ["library-tag", "library-tag"],
+    ]);
   });
   it("still follows it while Storybook lists the moved file twice", async () => {
     promoteDraft();

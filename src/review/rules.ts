@@ -72,6 +72,8 @@ export interface Facts {
   sources: Record<string, ItemFacts>;
   /** By item id. */
   approvals: Record<string, ApprovalFile>;
+  /** By item id, as `ItemReview.earlierMoves`. Missing for most items. */
+  earlierMoves?: Record<string, string[]>;
   devices: Record<Device, DeviceSize>;
   colorSchemes: readonly ColorScheme[];
   /** False while design-review.json has errors. */
@@ -97,11 +99,6 @@ export interface SavedReview extends SavedThreads {
   lastEvent: number;
   /** Null until there is something to compare. */
   seen: SeenReview | null;
-  /**
-   * Promotions whose draft id belongs to a later draft now. New comments with
-   * that id are about the later one. From `moveKey`.
-   */
-  endedMoves: string[];
 }
 
 /** What agents saw when the last event was worked out. See `events.ts`. */
@@ -181,7 +178,6 @@ export const EMPTY_REVIEW: SavedReview = {
   events: [],
   lastEvent: 0,
   seen: null,
-  endedMoves: [],
 };
 
 // ---- The review
@@ -579,6 +575,7 @@ function applyRules(
       status,
       source: found.source,
       code: found.code,
+      earlierMoves: own(facts.earlierMoves ?? {}, item.id) ?? [],
       uses: uses(item.id),
       usedBy: usedBy(item.id),
       decisions: mine.map(({ id }) => id),

@@ -64,12 +64,8 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
-import { isCommentAbout, renameInComments } from "./threads";
+import { findEarlierMoves, followMoves } from "./moves";
 import { own } from "./values";
-
-/** One promotion. Another one of the same component has another time. */
-const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
-  `${item} ${approvedAt}`;
 
 const UNVERIFIED =
   "The app's files change at the moment. Try again when the approval or the command ends.";
@@ -278,6 +274,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         !isBuilt && built.has(file) ? [id] : [],
       ),
     );
+    const fileOf = new Map(
+      placed.items.map(({ id, isBuilt, file }) => [id, isBuilt ? file : null]),
+    );
     const facts: Facts = {
       items: placed.items,
       designs: placed.designs,
@@ -295,6 +294,17 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         }),
       ),
       approvals: found.approvals,
+      earlierMoves: findEarlierMoves(
+        placed.items,
+        Object.values(found.approvals),
+        {
+          unread: found.unread,
+          isGone: (id) => {
+            const file = fileOf.get(id);
+            return !!file && !existsSync(join(appDir, file));
+          },
+        },
+      ),
       devices: mergeDevices(current.review?.breakpoints),
       colorSchemes:
         current.colorSchemes ?? detectColorSchemes(appDir, current.paths.theme),
@@ -402,36 +412,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  /**
-   * An approval gives a draft another id, and its comments follow. The studio can
-   * stop between the two, and another page can save a comment with the old id
-   * after it. Then the comment would hold up nothing. This goes on until
-   * Storybook lists a later draft with the same id.
-   */
   function followPromotions(
     saved: SavedReview,
     { items, approvals }: Facts,
   ): SavedReview {
-    let { comments, endedMoves } = saved;
-    for (const approval of Object.values(approvals)) {
-      const { item: to, movedFrom: from } = approval;
-      const key = moveKey(approval);
-      if (from === undefined || endedMoves.includes(key)) continue;
-      const later = items.find(({ id }) => id === from);
-      if (later) {
-        // Storybook can list the old file for a moment after it moved, and a
-        // plan can name an item that has no story yet.
-        if (later.isBuilt && existsSync(join(appDir, later.file)))
-          endedMoves = [...endedMoves, key];
-      } else if (
-        items.some(({ id }) => id === to) &&
-        comments.some((comment) => isCommentAbout(comment, from))
-      )
-        comments = renameInComments(comments, from, to);
-    }
-    return comments === saved.comments && endedMoves === saved.endedMoves
-      ? saved
-      : { ...saved, comments, endedMoves };
+    const given = Object.values(approvals);
+    const comments = followMoves(saved.comments, items, given);
+    return comments === saved.comments ? saved : { ...saved, comments };
   }
 
   /** Gives the state its revision, which grows when anything changed. */

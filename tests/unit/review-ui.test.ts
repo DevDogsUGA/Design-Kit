@@ -195,6 +195,7 @@ const review = (
   status,
   source: "now",
   code: "now",
+  earlierMoves: [],
   uses: [],
   usedBy: [],
   decisions: [],
@@ -390,7 +391,12 @@ describe("the review list", () => {
       ...{ id: "c", number: 1, item: "tag", place: null, element: null },
       ...{ text: "Wrong", severity: "blocking", at: 1, isSent: true },
       ...{ by: { role: "agent", name: "Claude" }, replies: [], version: "v" },
-      ...{ addressed: null, isResolved: false, isAboutOldCode: false },
+      ...{
+        addressed: null,
+        isResolved: false,
+        isAboutOldCode: false,
+        earlierMoves: [],
+      },
     };
     const covered = review("feedback", { approval });
     const waits = (values: Partial<Comment>, of = covered) =>

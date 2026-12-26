@@ -84,7 +84,8 @@ const files: AppFiles = {
         ),
       ),
   }),
-  readApprovals: () => Promise.resolve({ approvals: {}, problems: [] }),
+  readApprovals: () =>
+    Promise.resolve({ approvals: {}, unread: [], problems: [] }),
   planApproval: () => Promise.resolve({ files: [], problem: null }),
   runApproval: () => Promise.reject(new Error("It must not run.")),
   removeApproval: () => Promise.reject(new Error("It must not run.")),
@@ -521,7 +522,7 @@ describe("an agent with the MCP client", () => {
       "add-comment": {
         ...{ type: "add-comment", item, source, element: null, text: "x" },
         place: { view: "site", path: "/", device: "phone", theme: "dark" },
-        severity: "blocking",
+        ...{ severity: "blocking", earlierMoves: [] },
       },
       "edit-comment": {
         ...{ type: "edit-comment", comment: id, version, text: "x" },

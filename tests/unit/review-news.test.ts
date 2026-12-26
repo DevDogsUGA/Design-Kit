@@ -10,7 +10,7 @@ function comment(number: number, values: Partial<Comment> = {}): Comment {
     ...{ id: `c${number}`, number, item: "card", place: null, element: null },
     ...{ text: "Too wide", severity: "blocking", at: 1, isSent: true },
     ...{ by: human, replies: [], addressed: null, isResolved: false },
-    ...{ version: "1", isAboutOldCode: false },
+    ...{ version: "1", isAboutOldCode: false, earlierMoves: [] },
     ...values,
   };
 }

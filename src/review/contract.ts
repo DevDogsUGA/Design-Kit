@@ -190,6 +190,11 @@ export interface ItemReview {
    * loaded its page for another value may show old code.
    */
   code: string;
+  /**
+   * Approvals that moved an earlier draft with this id away, before this item
+   * came. Empty for almost every item. A comment takes them along.
+   */
+  earlierMoves: string[];
   /** Items that this one imports directly, and the reverse. */
   uses: string[];
   usedBy: string[];

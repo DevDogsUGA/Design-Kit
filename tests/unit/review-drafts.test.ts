@@ -17,7 +17,12 @@ const comment = (values: Partial<Comment> = {}): Comment => ({
   ...{ id: "c1", number: 1, item: "card", place: null, element: null },
   ...{ text: "First", severity: "suggestion", at: 1, isSent: false },
   ...{ by: { role: "human", name: "Ada" }, replies: [], addressed: null },
-  ...{ isResolved: false, version: "v1", isAboutOldCode: false },
+  ...{
+    isResolved: false,
+    version: "v1",
+    isAboutOldCode: false,
+    earlierMoves: [],
+  },
   ...values,
 });
 
