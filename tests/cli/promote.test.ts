@@ -1980,6 +1980,58 @@ describe("checks", () => {
     );
   });
 
+  it("keeps the edits that someone makes while ESLint runs", async () => {
+    draft("button");
+    write(`${UI}/old.tsx`, "export const Old = 1;\n");
+    write("src/routes/index.tsx", 'import "~/components/ui-draft/button";\n');
+    const result = await promote(
+      "button",
+      {},
+      {
+        runCommand: () => {
+          write(`${UI}/old.tsx`, "// edited\n");
+          write(`${UI}/new.tsx`, "// new\n");
+          write("src/routes/index.tsx", "// edited\n");
+          return { ...OK, status: 1 };
+        },
+      },
+    );
+    expect(ids(result)).toEqual(["promote.checks-failed", "promote.file-kept"]);
+    expect(read(`${UI}/old.tsx`)).toBe("// edited\n");
+    expect(read(`${UI}/new.tsx`)).toBe("// new\n");
+    expect(read("src/routes/index.tsx")).toBe("// edited\n");
+    expect(exists(`${UI}/button.tsx`)).toBe(false);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+    const { file, message } = result.diagnostics[1]!;
+    expect(file).toBe("src/routes/index.tsx");
+    expect(read(/is in (.+)\.$/.exec(message)![1]!)).toBe(
+      'import "~/components/ui-draft/button";\n',
+    );
+  });
+
+  it.each([
+    ["a file that it updates", "src/routes/index.tsx"],
+    ["a draft", `${DRAFT}/button.tsx`],
+    ["the new path of a draft", `${UI}/button.tsx`],
+  ])("changes nothing when someone saves %s meanwhile", async (_, path) => {
+    draft("button");
+    write("src/routes/index.tsx", 'import "~/components/ui-draft/button";\n');
+    let saved: unknown;
+    const result = await promote(
+      "button",
+      {},
+      {
+        beforeMove: async () => {
+          write(path, "// saved now\n");
+          saved = readTree();
+        },
+      },
+    );
+    expect(ids(result)).toEqual(["promote.files-changed"]);
+    expect(result.diagnostics[0]?.message).toContain(`${path} changed while`);
+    expect(readTree()).toEqual(saved);
+  });
+
   describe("a module that the browser cannot load", () => {
     const STALE = {
       ...OK,

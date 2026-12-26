@@ -54,6 +54,7 @@ import {
 } from "../review/approval-file";
 import { parseTheme } from "../theme/parse";
 import { checkStoryCoverage } from "../vitest/story-coverage";
+import { describeOpenRecoveries } from "./recover";
 import { renderSkillCommands } from "./skill";
 
 export interface DoctorOptions extends SharedCliOptions {
@@ -93,6 +94,12 @@ export async function runDoctor(
   const run = deps.run ?? runCommand;
   const packageManager = options.packageManager ?? detectPackageManager(appDir);
 
+  diagnostics.push(
+    ...describeOpenRecoveries(
+      appDir,
+      `Run "${formatDesignKitCommand(appDir, "review", packageManager)}". It restores the files first, and so do "promote" and "add".`,
+    ),
+  );
   const config = checkConfig(appDir, diagnostics);
   if (config) {
     checkKitVersion(appDir, config, packageManager, diagnostics);

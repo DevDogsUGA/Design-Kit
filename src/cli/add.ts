@@ -18,6 +18,7 @@ import type {
   CommandResult,
   Diagnostic,
   ExitCode,
+  SharedCliOptions,
 } from "../core/cli-types";
 import {
   type DesignKitConfig,
@@ -74,6 +75,11 @@ import {
   missingUtilsImports,
   replaceModuleSpecifier,
 } from "./doctor";
+import {
+  describeKeptFiles,
+  describeOpenRecoveries,
+  recoverProject,
+} from "./recover";
 
 /** Replacements for the network and for child processes in tests. */
 export interface AddDeps {
@@ -226,6 +232,7 @@ export async function runAdd(
   deps: AddDeps = {},
 ): Promise<CommandResult> {
   const result = createResult("add");
+  if (!recoverFirst(options, result)) return refuse(result, 1);
   const project = loadProject(options.cwd);
   const invalid = options.components.filter(
     (spec) =>
@@ -313,7 +320,10 @@ export async function runAdd(
     return result;
   }
 
-  const transaction = new FileTransaction(deps.transaction);
+  const transaction = new FileTransaction({
+    journal: { appDir: paths.appDir, command: "add" },
+    ...deps.transaction,
+  });
   try {
     const run = new AddRun(options, deps, project, transaction, result);
     transaction.snapshot(...run.snapshotPaths());
@@ -404,7 +414,12 @@ class AddRun {
     this.#transaction = transaction;
     this.#result = result;
     this.#packageManager = detectPackageManager(project.paths.appDir);
-    this.#run = deps.runCommand ?? runCommand;
+    const run = deps.runCommand ?? runCommand;
+    this.#run = async (...args) => {
+      const output = await run(...args);
+      transaction.recordCommand();
+      return output;
+    };
     this.#fetch = deps.fetch ?? fetch;
     this.#log = deps.log ?? ((message) => console.error(message));
     this.#localUtils = findLocalUtils(project.paths.appDir, project.components);
@@ -1394,6 +1409,24 @@ export function refuse(
 }
 
 /**
+ * Undoes a killed command before this one reads the app. A dry run only reports
+ * it. Returns false when some files could not be restored.
+ */
+export function recoverFirst(
+  { cwd, dryRun }: SharedCliOptions,
+  { command, diagnostics }: CommandResult,
+): boolean {
+  const found = dryRun
+    ? describeOpenRecoveries(
+        cwd,
+        `Run "${formatDesignKitCommand(cwd, command)}" without --dry-run. It restores the files first.`,
+      )
+    : recoverProject(cwd);
+  diagnostics.push(...found);
+  return !found.some(({ severity }) => severity === "error");
+}
+
+/**
  * Restores the files and turns the error into a result. `unexpected` describes
  * an error that is not a `CommandFailure`.
  */
@@ -1423,6 +1456,9 @@ export function rollBack(
       ),
     );
   }
+  diagnostics.push(
+    ...describeKeptFiles(paths.appDir, result.command, transaction.kept),
+  );
   const refused = refuse(result, failure.exitCode, ...diagnostics);
   if (packagesChanged) {
     const manager = detectPackageManager(paths.appDir);

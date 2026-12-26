@@ -1,25 +1,33 @@
 import type { ChildProcess, StdioOptions } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
-  lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
-  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import spawn from "cross-spawn";
+import {
+  contentOf,
+  copyMode,
+  isFile,
+  isFolder,
+  listTree,
+  OWNER_ACCESS,
+  readSaved,
+  removeIfEmpty,
+  restoreFile,
+  type SavedFile,
+  sha256,
+} from "./files";
+import { Journal, type JournalOptions, type KeptFile } from "./recovery";
 
-/** Returns the lowercase hex SHA-256 hash of `content`. */
-export function sha256(content: string | Buffer): string {
-  return createHash("sha256").update(content).digest("hex");
-}
+export { sha256 };
+export type { KeptFile };
 
 export interface CommandOptions {
   cwd?: string;
@@ -238,6 +246,11 @@ function isRunning({ child, ownsGroup }: RunningChild): boolean {
 
 export interface FileTransactionOptions {
   /**
+   * Keeps the originals in `.design-kit/recovery` of this app until the
+   * transaction ends, so that the next command can undo a killed one.
+   */
+  journal?: JournalOptions;
+  /**
    * Runs before each change that goes through the transaction. Tests throw
    * here to make one step fail.
    */
@@ -257,11 +270,6 @@ export interface TransactionChanges {
   deleted: string[];
 }
 
-interface SavedFile {
-  bytes: Buffer;
-  mode: number;
-}
-
 /**
  * SIGHUP is here because a closed terminal does not reach children that have
  * their own process group.
@@ -271,20 +279,21 @@ const CHILD_EXIT_TIMEOUT_MS = 5000;
 /** How long to wait for the operating system to end a killed process. */
 const FORCED_EXIT_TIMEOUT_MS = 2000;
 const EXIT_POLL_MS = 20;
-/** Read, write, and enter permission for the owner of a folder. */
-const OWNER_ACCESS = 0o700;
-const OWNER_READ_WRITE = 0o600;
-const SKIPPED_FOLDERS = new Set(["node_modules", ".git"]);
 
 /**
  * Keeps the original bytes of files so that a failed command can put them back.
  *
- * Call `snapshot` for every file or folder that other code may change, such as
- * the files that `shadcn` writes. `write`, `remove`, and `move` take their own
- * snapshots. SIGINT, SIGTERM, and SIGHUP stop the commands that `runCommand`
- * started, restore the files, and then end the process.
- * Every transaction must end with `commit` or `rollback`, because both remove
- * the signal handlers.
+ * `write`, `remove`, and `move` save the file that they change. A rollback
+ * restores it only when it still has the content that the transaction wrote. The
+ * edit of someone else stays, and `kept` names the file.
+ *
+ * Call `snapshot` for every file or folder that a command changes on behalf of
+ * the transaction, such as the files that `shadcn` writes. Nobody knows what
+ * the command writes, so a rollback undoes every change in a snapshot.
+ *
+ * SIGINT, SIGTERM, and SIGHUP stop the commands that `runCommand` started,
+ * restore the files, and then end the process. Every transaction must end with
+ * `commit` or `rollback`, because both remove the signal handlers.
  */
 export class FileTransaction {
   readonly #options: FileTransactionOptions;
@@ -298,11 +307,20 @@ export class FileTransaction {
   readonly #parentModes = new Map<string, number>();
   /** Folders above a missing path that did not exist either. */
   readonly #missingParents = new Set<string>();
+  /** Paths that `snapshot` got. */
+  readonly #tracked = new Set<string>();
+  /** What the transaction wrote last. Null for a file that it deleted. */
+  readonly #written = new Map<string, Buffer | null>();
+  /** Files that an error stopped half way through a write. */
+  readonly #broken = new Set<string>();
+  readonly #journal: Journal;
+  #kept: KeptFile[] = [];
   #state: "active" | "interrupted" | "committed" | "rolled-back" = "active";
   #raised = false;
 
   constructor(options: FileTransactionOptions = {}) {
     this.#options = options;
+    this.#journal = new Journal(options.journal);
     activeTransactions.add(this);
     for (const signal of SIGNALS) process.on(signal, this.#onSignal);
   }
@@ -313,7 +331,55 @@ export class FileTransaction {
    * missing. A path that is already saved keeps its first snapshot.
    */
   snapshot(...paths: string[]): void {
-    for (const path of paths) this.#save(resolve(path));
+    const tracked = paths.map((path) => resolve(path));
+    this.#save(tracked, tracked);
+    for (const path of tracked) this.#tracked.add(path);
+  }
+
+  /**
+   * Saves the files that `write`, `remove`, and `move` change next. It is
+   * optional. One call for many files makes the disk wait only once. Null
+   * stands for a deletion.
+   */
+  prepare(changes: ReadonlyMap<string, string | Buffer | null>): void {
+    this.#announce(
+      [...changes].map(([path, content]) => [resolve(path), content]),
+    );
+  }
+
+  /**
+   * Call it after a command that may have changed files in the snapshot. A
+   * recovery after a kill can then tell its files from the edits of a person.
+   */
+  recordCommand(): void {
+    if (!this.#options.journal) return;
+    let changes: TransactionChanges;
+    try {
+      changes = this.changes();
+    } catch {
+      // A failed install can leave folders that nobody can open. The rollback
+      // opens them.
+      return;
+    }
+    this.#journal.record([
+      ...[...changes.created, ...changes.updated].map(
+        (path) => [path, sha256(readFileSync(path))] as const,
+      ),
+      ...changes.deleted.map((path) => [path, null] as const),
+    ]);
+  }
+
+  /** What the transaction wrote to a path. Undefined when it wrote nothing. */
+  written(path: string): Buffer | null | undefined {
+    return this.#written.get(resolve(path));
+  }
+
+  /**
+   * After a rollback, the files that keep the edit of someone else. Each entry
+   * has the path of the saved original.
+   */
+  get kept(): readonly KeptFile[] {
+    return this.#kept;
   }
 
   /** Original bytes of a file. Null when it did not exist. */
@@ -328,18 +394,29 @@ export class FileTransaction {
 
   /** Writes a file and creates its folder. */
   write(path: string, content: string | Buffer): void {
-    const file = this.#prepare(path);
+    const bytes = Buffer.from(content);
+    const file = this.#prepare(path, bytes);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, content);
+    this.#written.set(file, bytes);
+    try {
+      writeFileSync(file, bytes);
+    } catch (error) {
+      this.#broken.add(file);
+      throw error;
+    }
   }
 
   remove(path: string): void {
-    rmSync(this.#prepare(path), { force: true });
+    const file = this.#prepare(path, null);
+    rmSync(file, { force: true });
+    this.#written.set(file, null);
   }
 
-  /** Moves a file. `content` replaces its text at the new path. */
+  /** Moves a file with its mode. `content` replaces its text at the new path. */
   move(from: string, to: string, content?: string | Buffer): void {
-    this.write(to, content ?? readFileSync(from));
+    const { bytes, mode } = readSaved(from);
+    this.write(to, content ?? bytes);
+    copyMode(to, mode);
     this.remove(from);
   }
 
@@ -347,7 +424,7 @@ export class FileTransaction {
   restore(path: string): void {
     const file = resolve(path);
     this.original(file);
-    this.#restoreFile(file, this.#files.get(file) ?? null);
+    restoreFile(file, this.#files.get(file) ?? null);
   }
 
   /** Compares the files on disk with the snapshot. Paths are absolute. */
@@ -388,6 +465,7 @@ export class FileTransaction {
       throw new Error("A signal stopped the transaction.");
     }
     this.#assertActive();
+    this.#journal.finish();
     this.#state = "committed";
     this.#detach();
     for (const running of [...runningChildren]) {
@@ -396,8 +474,9 @@ export class FileTransaction {
   }
 
   /**
-   * Restores every saved file, and deletes every file and folder created since
-   * the snapshot. A second call does nothing.
+   * Restores every file that the transaction changed, and every file in a
+   * snapshot. It deletes every file and folder created in a snapshot. A second
+   * call does nothing.
    */
   rollback(): void {
     if (this.#state === "committed" || this.#state === "rolled-back") return;
@@ -444,6 +523,11 @@ export class FileTransaction {
       // The process ends next, so nothing else can report this.
       console.error(error instanceof Error ? error.message : error);
     }
+    for (const { path, original } of this.#kept) {
+      console.error(
+        `${path} changed while the command ran, so it keeps its new content.${original === null ? "" : ` The version from before the command is in ${original}.`}`,
+      );
+    }
     (this.#options.raise ?? raiseSignal)(signal);
   }
 
@@ -460,12 +544,23 @@ export class FileTransaction {
     }
   }
 
-  #prepare(path: string): string {
-    this.#assertActive();
+  #prepare(path: string, content: Buffer | null): string {
     const file = resolve(path);
-    this.#save(file);
+    this.#announce([[file, content]]);
     this.#options.beforeChange?.(file);
     return file;
+  }
+
+  /** Saves the originals and the plan before the first change. */
+  #announce(changes: [file: string, content: string | Buffer | null][]): void {
+    this.#save(changes.map(([file]) => file));
+    if (!this.#options.journal) return;
+    this.#journal.record(
+      changes.map(([file, content]) => [
+        file,
+        content === null ? null : sha256(content),
+      ]),
+    );
   }
 
   #isCovered(path: string): boolean {
@@ -478,8 +573,30 @@ export class FileTransaction {
     return false;
   }
 
-  #save(path: string): void {
+  #save(paths: readonly string[], tracked: string[] = []): void {
     this.#assertActive();
+    const known = new Set(this.#files.keys());
+    const knownParents = new Set(this.#missingParents);
+    for (const path of paths) this.#saveOne(path);
+    this.#journal.save(
+      [...this.#files].filter(
+        // A command can create a file or a folder at a tracked path.
+        ([path, saved]) =>
+          !known.has(path) && (saved !== null || !tracked.includes(path)),
+      ),
+      {
+        tracked,
+        folders: [
+          ...[...this.#missingParents].filter(
+            (folder) => !knownParents.has(folder),
+          ),
+          ...tracked.filter((path) => this.#files.get(path) === null),
+        ],
+      },
+    );
+  }
+
+  #saveOne(path: string): void {
     if (this.#files.has(path) || this.#isCovered(path)) return;
     if (!existsSync(path)) {
       this.#files.set(path, null);
@@ -518,25 +635,6 @@ export class FileTransaction {
       }
       folder = dirname(folder);
     }
-  }
-
-  #restoreFile(path: string, saved: SavedFile | null): void {
-    if (saved === null) {
-      removeTree(path);
-      return;
-    }
-    if (isFile(path)) {
-      const sameMode = statSync(path).mode === saved.mode;
-      if (!sameMode) chmodSync(path, saved.mode | OWNER_READ_WRITE);
-      if (!readFileSync(path).equals(saved.bytes)) {
-        writeFileSync(path, saved.bytes);
-      }
-      if (!sameMode) chmodSync(path, saved.mode);
-      return;
-    }
-    if (existsSync(path)) removeTree(path);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, saved.bytes, { mode: saved.mode });
   }
 
   #restoreAll(): void {
@@ -584,8 +682,12 @@ export class FileTransaction {
         }
       });
     }
+    const kept: [string, SavedFile | null][] = [];
     for (const [path, saved] of this.#files) {
-      attempt(() => this.#restoreFile(path, saved));
+      attempt(() => {
+        if (this.#isForeign(path, saved)) kept.push([path, saved]);
+        else restoreFile(path, saved);
+      });
     }
     for (const folder of this.#existingFolders.keys()) {
       attempt(() => mkdirSync(folder, { recursive: true }));
@@ -607,12 +709,35 @@ export class FileTransaction {
     for (const folder of [...this.#missingParents].sort().reverse()) {
       attempt(() => removeIfEmpty(folder));
     }
-    if (problems.length > 0) {
+    // The journal of an open transaction stays until #finishSignal().
+    if (this.#state === "interrupted" && !this.#raised) return;
+    if (problems.length === 0) this.#kept = this.#journal.keep(kept);
+    else {
+      this.#journal.abandon();
       throw new AggregateError(
         problems,
         `Design-Kit could not restore every file:\n${problems.map((problem) => `  - ${problem instanceof Error ? problem.message : String(problem)}`).join("\n")}`,
       );
     }
+  }
+
+  /** True when someone else changed a file that no snapshot covers. */
+  #isForeign(path: string, saved: SavedFile | null): boolean {
+    const written = this.#written.get(path);
+    if (this.#isTracked(path) || this.#broken.has(path)) return false;
+    const hashes = new Set(
+      written === undefined ? [] : [written && sha256(written)],
+    );
+    return contentOf(path, saved?.bytes ?? null, hashes) === "foreign";
+  }
+
+  #isTracked(path: string): boolean {
+    let folder = path;
+    while (!this.#tracked.has(folder)) {
+      if (dirname(folder) === folder) return false;
+      folder = dirname(folder);
+    }
+    return true;
   }
 }
 
@@ -640,63 +765,4 @@ export async function withFileTransaction<T>(
 /** Sends the signal again, now that the default action applies to it. */
 function raiseSignal(signal: NodeJS.Signals): void {
   process.kill(process.pid, signal);
-}
-
-function readSaved(file: string): SavedFile {
-  return { bytes: readFileSync(file), mode: statSync(file).mode };
-}
-
-function isFile(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
-}
-
-/** False for a link to a folder. */
-function isFolder(path: string): boolean {
-  return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
-}
-
-/** Deletes a file or folder, including folders that their owner cannot open. */
-function removeTree(path: string): void {
-  try {
-    rmSync(path, { recursive: true, force: true });
-  } catch {
-    const unlock = (folder: string) => {
-      chmodSync(folder, OWNER_ACCESS);
-      for (const name of readdirSync(folder)) {
-        if (isFolder(join(folder, name))) unlock(join(folder, name));
-      }
-    };
-    if (isFolder(path)) unlock(path);
-    rmSync(path, { recursive: true, force: true });
-  }
-}
-
-/**
- * Lists parents before children. It does not enter linked folders. `onFolder`
- * runs before each folder is read.
- */
-function listTree(
-  root: string,
-  onFolder?: (folder: string) => void,
-): { files: string[]; folders: string[] } {
-  const files: string[] = [];
-  const folders: string[] = [];
-  const visit = (folder: string) => {
-    folders.push(folder);
-    onFolder?.(folder);
-    for (const name of readdirSync(folder)) {
-      if (SKIPPED_FOLDERS.has(name)) continue;
-      const path = join(folder, name);
-      if (lstatSync(path).isDirectory()) visit(path);
-      else if (isFile(path)) files.push(path);
-    }
-  };
-  if (existsSync(root)) visit(root);
-  return { files, folders };
-}
-
-function removeIfEmpty(folder: string): void {
-  if (existsSync(folder) && readdirSync(folder).length === 0) {
-    rmdirSync(folder);
-  }
 }
