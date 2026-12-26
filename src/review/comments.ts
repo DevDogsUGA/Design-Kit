@@ -32,7 +32,17 @@ export type CommentPlace =
       /** Props that the reviewer had changed. */
       props: Record<string, PropValue>;
     }
-  | { view: "site"; path: string; device: Device; theme: ColorScheme };
+  | {
+      view: "site";
+      /**
+       * The item that the page is. Missing when it is none, and in a review
+       * that an older build saved.
+       */
+      item?: string;
+      path: string;
+      device: Device;
+      theme: ColorScheme;
+    };
 
 export interface Reply {
   id: string;

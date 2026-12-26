@@ -11,7 +11,9 @@ import {
   isSamePlace,
   type LibraryPlace,
   partsAt,
+  partsOnPage,
   pinsIn,
+  type SitePlace,
 } from "../../src/review/places";
 
 const item = (id: string, file: string): ReviewItem => ({
@@ -68,6 +70,51 @@ describe("the pins of a preview", () => {
   it("leaves out resolved comments and those without an element", () => {
     const list = [comment(1, { element, isResolved: true }), comment(2)];
     expect(numbers(place, list)).toEqual([]);
+  });
+});
+
+describe("a comment on a page of the site", () => {
+  const page: SitePlace = {
+    ...{ view: "site", item: "panel", path: "/events/7?tab=map" },
+    ...{ device: "phone", theme: "dark" },
+  };
+  const element = {
+    ...{ path: "#title", name: "h2", text: "", html: "", sources: [] },
+  };
+  it("has a pin on the same page and screen, at any place of the page", () => {
+    const list = [comment(1, { element, place: page })];
+    const shown = (change: Partial<SitePlace>) =>
+      pinsIn({ ...page, ...change }, list).length;
+    expect(shown({})).toBe(1);
+    expect(shown({ path: "/events/7?tab=map#top" })).toBe(1);
+    // The page can become an item later.
+    expect(shown({ item: undefined })).toBe(1);
+    expect(shown({ path: "/events/7" })).toBe(0);
+    expect(shown({ theme: "light" })).toBe(0);
+    expect(pinsIn(place, list)).toEqual([]);
+  });
+  it("is listed with the item of the page too", () => {
+    const inner = comment(1, { item: "card", place: page });
+    expect(commentsInside("panel", [inner])).toEqual([inner]);
+    const { item: _, ...older } = page;
+    expect(commentsInside("panel", [{ ...inner, place: older }])).toEqual([]);
+  });
+  it("goes to the item of the page, or to one around the element", () => {
+    const found = [
+      ...["button", "card", "toaster"].map((name) => ({
+        ...{ component: name, path: `#${name}`, name: "div" },
+        file: `/src/components/${name === "toaster" ? "" : "ui/"}${name}.tsx`,
+      })),
+      {
+        ...{ component: "Events", path: "#page", name: "main" },
+        file: "/src/routes/events.tsx",
+      },
+    ];
+    const ids = (item: ReviewItem | null) =>
+      partsOnPage(found, { item, items }).map((part) => part.item.id);
+    expect(ids(panel)).toEqual(["panel", "toaster", "card", "button"]);
+    expect(ids(null)).toEqual(["toaster", "card", "button"]);
+    expect(partsOnPage([], { item: null, items })).toEqual([]);
   });
 });
 

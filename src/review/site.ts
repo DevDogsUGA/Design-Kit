@@ -64,3 +64,40 @@ export function followPages(
   if (from === to || !pages.includes(from)) return null;
   return [...new Set(pages.map((page) => (page === from ? to : page)))];
 }
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** As the two routers write a part of a route. */
+function patternOf(segment: string): string {
+  if (/^\[\[\.{3}.*\]\]$|^\{?\$\}?$/.test(segment)) return "(?:/.*)?";
+  if (/^\[\.{3}.*\]$/.test(segment)) return "/.+";
+  if (/^\{-\$.*\}$/.test(segment)) return "(?:/[^/]+)?";
+  if (/^\$|^\[.*\]$/.test(segment)) return "/[^/]+";
+  // A parameter with fixed text around it, such as "{$name}.xml".
+  const [start = "", ...rest] = segment.split(/\{\$[^}]*\}/);
+  return `/${[start, ...rest].map(escape).join("[^/]+")}`;
+}
+
+/** The page that a path of the site opens. The first one that fits counts. */
+export function pageAt<Page extends Pick<SitePage, "route">>(
+  pages: readonly Page[],
+  path: string,
+): Page | null {
+  const [plain = "/"] = path.split(/[?#]/, 1);
+  let wanted = plain;
+  try {
+    wanted = decodeURIComponent(plain);
+  } catch {
+    // It stays as it is, and only a parameter can fit it.
+  }
+  return (
+    pages.find(({ route }) => {
+      const parts = route.split("/").filter(Boolean).map(patternOf);
+      return new RegExp(`^${parts.join("")}/?$`).test(wanted);
+    }) ?? null
+  );
+}
+
+/** The pages whose component the item is, or that import it. */
+export const pagesOf = (item: string, pages: readonly SitePage[]): SitePage[] =>
+  pages.filter((page) => page.item === item || page.uses.includes(item));
