@@ -3,15 +3,16 @@ import { parseAction } from "../../src/review/actions";
 import type { ReviewAction } from "../../src/review/contract";
 
 const actions: ReviewAction[] = [
-  { type: "decide", decision: "banner", choice: null },
+  { type: "decide", decision: "banner", version: "v", choice: null },
   {
     type: "decide",
     decision: "banner",
+    version: "v",
     choice: { keep: ["a", "b"], as: "test", split: { a: 50, b: 50 } },
   },
   { type: "send-changes" },
   { type: "send-changes", decisions: ["banner"] },
-  { type: "confirm-change", decision: "banner", isDone: false },
+  { type: "confirm-change", decision: "banner", version: "v", isDone: false },
   {
     type: "mark-variations",
     item: "button",
@@ -39,7 +40,7 @@ const actions: ReviewAction[] = [
     isWaived: true,
   },
   { type: "approve", item: "button", source: "s" },
-  { type: "withdraw", item: "button" },
+  { type: "withdraw", item: "button", approvedAt: "2026-01-10T10:00:00.000Z" },
 ];
 
 describe("parseAction", () => {
@@ -89,6 +90,7 @@ describe("parseAction", () => {
       "a share that is no number",
       {
         type: "decide",
+        version: "v",
         decision: "x",
         choice: { keep: ["a"], as: null, split: { a: "1" } },
       },
@@ -97,6 +99,7 @@ describe("parseAction", () => {
       "an unknown way to ship",
       {
         type: "decide",
+        version: "v",
         decision: "x",
         choice: { keep: ["a"], as: "flag", split: {} },
       },

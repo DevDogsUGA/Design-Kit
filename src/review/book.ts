@@ -61,6 +61,7 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
+import { own } from "./values";
 
 const REVIEWER_AGE_MS = 10_000;
 /** How long Storybook may take to list a story file that a failure put back. */
@@ -306,7 +307,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       case "approve":
         return approve(action.item, action.source);
       case "withdraw":
-        return enqueue(() => withdraw(action.item));
+        return enqueue(() => withdraw(action.item, action.approvedAt));
       default:
         return enqueue(() => save(action, actor));
     }
@@ -538,7 +539,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  async function withdraw(id: string): Promise<ActionResult> {
+  async function withdraw(
+    id: string,
+    approvedAt: string,
+  ): Promise<ActionResult> {
     const lock = approving ? null : await store.lockApproval(null);
     if (!lock) {
       const current = await refresh();
@@ -549,8 +553,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       const { review, snapshot } = current;
       const item = review.item(id);
       if (!item) return fail(current, `There is no item "${id}".`);
-      if (!Object.hasOwn(snapshot.facts.approvals, id))
+      const approval = own(snapshot.facts.approvals, id);
+      if (!approval)
         return fail(current, `${item.name} has no approval to withdraw.`);
+      if (approval.approvedAt !== approvedAt)
+        return fail(current, changedText(item));
       // First, so that a failure loses nothing.
       await store.update((saved) =>
         keepApproval(createReview(snapshot.facts, saved), id, Date.now()),

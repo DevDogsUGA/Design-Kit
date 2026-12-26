@@ -181,8 +181,15 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
   const nameOf = (id: string) => items.get(id)?.name ?? id;
 
   const decisions = facts.decisions.map((decision): DecisionState => {
-    const { choice } = progressFor(decision);
-    return { ...decision, choice, isSettled: isSettled(choice) };
+    const { choice, isSent, addressed, isDone } = progressFor(decision);
+    return {
+      ...decision,
+      choice,
+      isSettled: isSettled(choice),
+      version: sha256(
+        JSON.stringify([decision, choice, isSent, addressed, isDone]),
+      ),
+    };
   });
   const changes = facts.decisions.flatMap((decision): RequestedChange[] => {
     const found = progressFor(decision);

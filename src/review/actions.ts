@@ -111,6 +111,10 @@ export function applyAction(
     if (item && action.source !== review.review(item.id).source)
       return refuse(changedText(item));
   }
+  if ("version" in action) {
+    const now = review.decisions.find(({ id }) => id === action.decision);
+    if (now && action.version !== now.version) return refuse(changedText(now));
+  }
   switch (action.type) {
     case "decide":
       return decide(review, action.decision, action.choice, now);
@@ -470,7 +474,7 @@ function findVariations(
     : { error: `${item.name} has no variation "${unknown}".` };
 }
 
-export const changedText = ({ name }: ReviewItem) =>
+export const changedText = ({ name }: { name: string }) =>
   `${name} changed after you opened it. Look at it again.`;
 
 const lockedText = ({ name }: ReviewItem) =>
@@ -607,12 +611,15 @@ function readAction(body: unknown): ReviewAction {
 
   const source = () =>
     field("source", readId, "the source of the item on screen");
+  const version = () =>
+    field("version", readId, "the version of the decision on screen");
 
   switch (body.type) {
     case "decide":
       return {
         type: "decide",
         decision: id("decision"),
+        version: version(),
         choice:
           body.choice === null
             ? null
@@ -633,6 +640,7 @@ function readAction(body: unknown): ReviewAction {
       return {
         type: "confirm-change",
         decision: id("decision"),
+        version: version(),
         isDone: flag("isDone"),
       };
     case "mark-variations":
@@ -670,7 +678,15 @@ function readAction(body: unknown): ReviewAction {
     case "approve":
       return { type: "approve", item: id("item"), source: source() };
     case "withdraw":
-      return { type: "withdraw", item: id("item") };
+      return {
+        type: "withdraw",
+        item: id("item"),
+        approvedAt: field(
+          "approvedAt",
+          readId,
+          "the time of the approval on screen",
+        ),
+      };
     default:
       throw new InvalidAction("The action has an unknown type.");
   }

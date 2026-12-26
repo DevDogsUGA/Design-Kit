@@ -11,7 +11,7 @@ import { useState } from "react";
 import type { RequestedChange, ReviewState } from "../contract";
 import type { ReviewItem } from "../items";
 import { count, FailureNote, listNames, useAction } from "./context";
-import { useItemNames } from "./decisions";
+import { useItemNames, versionOf } from "./decisions";
 import { cls } from "./ui";
 
 const STATES = {
@@ -48,6 +48,7 @@ export function RequestedChanges({
       const outcome = await run({
         type: "confirm-change",
         decision,
+        version: versionOf(state, decision),
         isDone: true,
       });
       if (!outcome.ok) return;
@@ -119,7 +120,12 @@ function Change({
   const others = itemNames(change.items.filter((id) => id !== item.id));
   const { addressed } = change;
   const mark = (isDone: boolean) =>
-    void run({ type: "confirm-change", decision: change.decision, isDone });
+    void run({
+      type: "confirm-change",
+      decision: change.decision,
+      version: versionOf(state, change.decision),
+      isDone,
+    });
   return (
     <details
       className={cls("change", change.state)}

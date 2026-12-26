@@ -19,7 +19,7 @@ import {
 } from "../../src/review/book";
 import type { ReviewAction } from "../../src/review/contract";
 import { createSourceReader } from "../../src/review/sources";
-import { type Asked, withSource } from "./review-asked";
+import { type Asked, withSeen } from "./review-asked";
 
 const reviewer = { role: "reviewer" } as const;
 const config: DesignKitConfig = {
@@ -111,9 +111,8 @@ function open(): ReviewBook {
   return book;
 }
 async function ask(book: ReviewBook, action: Asked<ReviewAction>) {
-  const { items } = await book.readState();
   return book.act(
-    withSource<ReviewAction>(action, (id) => items[id]?.source),
+    withSeen<ReviewAction>(action, await book.readState()),
     reviewer,
   );
 }

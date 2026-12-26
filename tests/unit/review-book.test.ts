@@ -33,7 +33,7 @@ import { mergeDevices } from "../../src/review/project";
 import type { SavedReview } from "../../src/review/rules";
 import { createSourceReader } from "../../src/review/sources";
 import { createReviewStore } from "../../src/review/store";
-import { type Asked, withSource } from "./review-asked";
+import { type Asked, withSeen } from "./review-asked";
 
 const reviewer = { role: "reviewer" } as const;
 const config: DesignKitConfig = {
@@ -168,9 +168,8 @@ async function ask(
   action: Asked<ReviewAction>,
   actor: Actor = reviewer,
 ) {
-  const { items } = await book.readState();
   return book.act(
-    withSource<ReviewAction>(action, (id) => items[id]?.source),
+    withSeen<ReviewAction>(action, await book.readState()),
     actor,
   );
 }
@@ -1337,6 +1336,26 @@ describe("withdraw", () => {
       approval: { outdated: [] },
     });
     expect(readdirSync(join(app, "design-approvals"))).toEqual(["card.json"]);
+  });
+});
+
+describe("a withdrawal", () => {
+  it("never deletes a newer approval than the one on screen", async () => {
+    const [one, two] = [open(), open()];
+    await finish(one, "button");
+    const { state } = await act(one, { type: "approve", item: "button" });
+    const approvedAt = state.items.button?.approval?.at ?? "";
+    write("src/ui/button.tsx", "2");
+    await finish(two, "button");
+    await act(two, { type: "approve", item: "button" });
+    const late = { type: "withdraw", item: "button", approvedAt } as const;
+    expect(await one.act(late, reviewer)).toMatchObject({
+      ok: false,
+      error: "Button changed after you opened it. Look at it again.",
+    });
+    expect(statusOf(await one.readState(), "button")).toBe("approved");
+    await act(one, { type: "withdraw", item: "button" });
+    expect(existsSync(join(app, "design-approvals/button.json"))).toBe(false);
   });
 });
 

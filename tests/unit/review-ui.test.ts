@@ -323,7 +323,9 @@ describe("the review list", () => {
     expect(changedItem(approve("old"), refusal)).toBe("tag");
     expect(changedItem(approve("new"), refusal)).toBeNull();
     expect(changedItem(approve("old"), { ok: false, error: "" })).toBeNull();
-    expect(changedItem({ type: "withdraw", item: "tag" }, refusal)).toBeNull();
+    expect(
+      changedItem({ type: "withdraw", item: "tag", approvedAt: "" }, refusal),
+    ).toBeNull();
   });
   it("finds a draft again after its approval moved it", () => {
     const draft = { id: "ui-draft-tag", file: "src/ui-draft/tag.stories.tsx" };

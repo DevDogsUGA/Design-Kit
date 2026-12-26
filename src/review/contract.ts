@@ -81,6 +81,11 @@ export interface DecisionState extends Decision {
   choice: Choice | null;
   /** One design, or several with a way to ship them. */
   isSettled: boolean;
+  /**
+   * Changes with everything that a reviewer sees of the decision and of its
+   * change: the texts, the choice, and how far the change is.
+   */
+  version: string;
 }
 
 /** The work that a settled decision asks agents for. */
@@ -150,8 +155,7 @@ export interface ItemReview {
   status: ItemStatus;
   /**
    * Changes with what a reviewer sees of the item: its files, the device sizes,
-   * and its decisions with their texts and choices. An action sends it back, so the server can refuse
-   * an answer about something that changed since then.
+   * and its decisions with their texts and choices.
    */
   source: string;
   /** Items that this one imports directly, and the reverse. */
@@ -205,14 +209,23 @@ export interface ReviewState {
 
 // ---- Actions
 
-/** `source` is `ItemReview.source` from the state that was on screen. */
+/**
+ * `source` is `ItemReview.source`, `version` is `DecisionState.version`, and
+ * `approvedAt` is `ApprovalState.at`, each from the state that was on screen. The
+ * server refuses an action when they are not the current ones.
+ */
 export type ReviewAction =
   /** Null opens the decision again. */
-  | { type: "decide"; decision: string; choice: Choice | null }
+  | { type: "decide"; decision: string; version: string; choice: Choice | null }
   /** Sends every draft, or the listed ones. */
   | { type: "send-changes"; decisions?: string[] }
   /** Only for the reviewer. False sends the change back to agents. */
-  | { type: "confirm-change"; decision: string; isDone: boolean }
+  | {
+      type: "confirm-change";
+      decision: string;
+      version: string;
+      isDone: boolean;
+    }
   | {
       type: "mark-variations";
       item: string;
@@ -242,7 +255,7 @@ export type ReviewAction =
   /** Writes the approval file. A draft is also promoted. */
   | { type: "approve"; item: string; source: string }
   /** Deletes the approval file. It moves no component back. */
-  | { type: "withdraw"; item: string };
+  | { type: "withdraw"; item: string; approvedAt: string };
 
 export type ActionResult =
   | {

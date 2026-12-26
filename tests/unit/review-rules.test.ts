@@ -20,6 +20,7 @@ import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import {
   createReview,
+  describeReview,
   EMPTY_REVIEW,
   type Facts,
   recordApproval,
@@ -27,7 +28,7 @@ import {
   type SavedReview,
   statusOf,
 } from "../../src/review/rules";
-import { type Asked, withSource } from "./review-asked";
+import { type Asked, withSeen } from "./review-asked";
 
 type AskedAction = Asked<SavedAction>;
 const NOW = Date.parse("2026-01-10T12:00:00.000Z");
@@ -118,9 +119,7 @@ const answered = (choice: Choice): ApprovalFile["decisions"][number] => ({
 const send = (review: Review, action: AskedAction, actor: Actor, now: number) =>
   applyAction(
     review,
-    withSource<SavedAction>(action, (id) =>
-      review.item(id) ? review.review(id).source : undefined,
-    ),
+    withSeen<SavedAction>(action, describeReview(review)),
     actor,
     now,
   );
@@ -863,6 +862,38 @@ describe("a decision", () => {
     const open = run(given, [decide(null)], done);
     expect(show(given, "card", open).status).toBe("decide");
   });
+  it("refuses an answer to anything older", () => {
+    const refusal = "Banner changed after you opened it. Look at it again.";
+    const versionOf = (from: Facts, saved: SavedReview) =>
+      createReview(from, saved).decisions[0]?.version ?? "";
+    const old = run(given, [decide(orbit), sendAll, addressed]);
+    const version = versionOf(given, old);
+    const again: AskedAction = {
+      type: "mark-addressed",
+      decision: "banner",
+      text: "Built it again.",
+    };
+    const reworded = facts({
+      decisions: [{ ...banner, options: { ...banner.options, orbit: "Pink" } }],
+    });
+    const newer: [Facts, SavedReview][] = [
+      // The reviewer chose something else in another studio.
+      [given, run(given, [decide(field)], old)],
+      [given, run(given, [confirm()], old)],
+      [given, run(given, [again], old)],
+      [reworded, old],
+    ];
+    for (const [from, saved] of newer)
+      for (const action of [confirm(), confirm(false), decide(field)])
+        expect(
+          errorOf(from, { ...action, version } as AskedAction, saved),
+        ).toBe(refusal);
+    expect(
+      errorOf(given, { ...confirm(), version } as AskedAction, old),
+    ).toBeNull();
+    // Another decision, or a mark, changes nothing about this one.
+    expect(versionOf(given, run(given, [report("button")], old))).toBe(version);
+  });
   it("can be sent back", () => {
     expect(errorOf(given, confirm(false), run(given, [decide(orbit)]))).toBe(
       "Send the change for Banner before you ask for it again.",
@@ -1228,9 +1259,14 @@ describe("an unknown id", () => {
 
 describe("agents", () => {
   const actions: Record<BookAction["type"], BookAction> = {
-    decide: { type: "decide", decision: "x", choice: null },
+    decide: { type: "decide", decision: "x", version: "v", choice: null },
     "send-changes": { type: "send-changes" },
-    "confirm-change": { type: "confirm-change", decision: "x", isDone: true },
+    "confirm-change": {
+      type: "confirm-change",
+      decision: "x",
+      version: "v",
+      isDone: true,
+    },
     "mark-variations": {
       type: "mark-variations",
       item: "x",
@@ -1247,7 +1283,7 @@ describe("agents", () => {
       isWaived: true,
     },
     approve: { type: "approve", item: "x", source: "s" },
-    withdraw: { type: "withdraw", item: "x" },
+    withdraw: { type: "withdraw", item: "x", approvedAt: "t" },
     "report-checks": {
       type: "report-checks",
       item: "x",
@@ -1290,7 +1326,7 @@ describe("affectedItems", () => {
   it("includes the items that use a decided one", () => {
     const review = createReview(facts({ decisions: [banner] }), EMPTY_REVIEW);
     const saved = (action: AskedAction) =>
-      withSource<SavedAction>(action, () => "s");
+      withSeen<SavedAction>(action, describeReview(review));
     expect([...affectedItems(review, saved(decide(orbit)))]).toEqual([
       "card",
       "page",
