@@ -81,6 +81,23 @@
         }
       }
     },
+    "review": {
+      "description": "Settings of `design-kit review`.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "breakpoints": {
+          "description": "Sizes of the preview frames in CSS pixels. A device that is missing here keeps its default size.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "desktop": { "$ref": "#/definitions/deviceSize" },
+            "tablet": { "$ref": "#/definitions/deviceSize" },
+            "phone": { "$ref": "#/definitions/deviceSize" }
+          }
+        }
+      }
+    },
     "templateHashes": {
       "description": "SHA-256 of each generated file as Design-Kit wrote it, keyed by path.",
       "type": "object",
@@ -118,6 +135,15 @@
       "description": "Relative path with forward slashes that stays inside the app directory.",
       "type": "string",
       "pattern": "^(?!/)(?![A-Za-z]:)(?!(.*/)?\\.\\.(/|$))[^\\\\]+$"
+    },
+    "deviceSize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 240, "maximum": 3840 },
+        "height": { "type": "integer", "minimum": 240, "maximum": 4000 }
+      }
     },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
   }

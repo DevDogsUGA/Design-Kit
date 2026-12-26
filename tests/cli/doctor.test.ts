@@ -500,6 +500,108 @@ describe("stories", () => {
   });
 });
 
+describe("approvals", () => {
+  const FILE = "design-approvals/ui-button.json";
+  const component = `${paths.ui}/button.tsx`;
+  const approval = {
+    schemaVersion: 1,
+    item: "ui-button",
+    name: "Button",
+    approvedBy: "Ada",
+    approvedAt: "2026-12-25T10:00:00.000Z",
+    decisions: [],
+    variations: ["default/desktop/light"],
+    waived: [],
+    storyFile: `${paths.ui}/button.stories.tsx`,
+  };
+  beforeEach(() => {
+    write(component, "export const Button = () => null;\n");
+    write(
+      approval.storyFile,
+      'import { Button } from "./button";\nexport default { component: Button, tags: ["agreed"] };\n',
+    );
+    write("src/lib/a.ts", "// a\n");
+    writeJson(FILE, {
+      ...approval,
+      files: {
+        [component]: sha256("export const Button = () => null;\n"),
+        "src/lib/a.ts": sha256("// a\n"),
+      },
+    });
+  });
+
+  it("says nothing while every file is the approved one", async () => {
+    write(component, "export const Button = () => null;\r\n");
+    write("design-approvals/README.md", "notes");
+    expect(await doctor({ strict: true })).toMatchObject({
+      ok: true,
+      diagnostics: [],
+    });
+  });
+
+  it("approvals.outdated names the files that changed or are gone", async () => {
+    write(component, "export const Button = () => 1;\n");
+    remove("src/lib/a.ts");
+    expect(await onlyDiagnostic()).toEqual({
+      id: "approvals.outdated",
+      severity: "warning",
+      exitCode: 0,
+      file: FILE,
+      message: `Button is not the version that Ada approved: ${component} changed, src/lib/a.ts is gone.`,
+      fix: 'Review it again with "npx --no -- design-kit review".',
+    });
+  });
+
+  it("approvals.orphaned covers a component that is gone, whatever else changed", async () => {
+    remove(component);
+    remove(approval.storyFile);
+    write("src/lib/a.ts", "// b\n");
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "approvals.orphaned",
+      exitCode: 0,
+      file: FILE,
+      message: expect.stringContaining(approval.storyFile),
+      fix: expect.stringContaining(`Delete ${FILE}.`),
+    });
+  });
+
+  it("approvals.orphaned works without a storyFile", async () => {
+    const { storyFile, ...rest } = approval;
+    writeJson(FILE, { ...rest, files: { [component]: sha256("") } });
+    remove(component);
+    remove(storyFile);
+    expect(await onlyDiagnostic()).toEqual(warning("approvals.orphaned"));
+  });
+
+  it("approvals.invalid covers a damaged file", async () => {
+    write(FILE, "<<<<<<< HEAD\n");
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "approvals.invalid",
+      severity: "warning",
+      exitCode: 0,
+      file: FILE,
+    });
+  });
+
+  it("fails with --strict, also with --allow-baseline", async () => {
+    write("src/lib/a.ts", "// b\n");
+    for (const allowBaseline of [false, true]) {
+      expect(await doctor({ strict: true, allowBaseline })).toMatchObject({
+        ok: false,
+        exitCode: 1,
+      });
+    }
+  });
+
+  it("does not need Storybook", async () => {
+    write("src/lib/a.ts", "// b\n");
+    const result = await doctor({ skipStorybook: true });
+    expect(result.diagnostics.map(({ id }) => id)).toEqual([
+      "approvals.outdated",
+    ]);
+  });
+});
+
 describe("cn.missing", () => {
   beforeEach(() => writeJson("package.json", { devDependencies: {} }));
 
