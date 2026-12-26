@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://unpkg.com/@devdogsuga/design-kit/design-review.schema.json",
+  "title": "Design-Kit design review",
+  "description": "The design-review.json file beside an app's design-kit.json. It lists the designs that a reviewer can choose from in design-kit review.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "designs", "items", "decisions"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": {
+      "description": "Version of this file format.",
+      "const": 1
+    },
+    "designs": {
+      "description": "The designs to choose from. Each id must be unique.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": {
+            "description": "Lowercase letters, digits and single hyphens.",
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+          },
+          "name": { "$ref": "#/definitions/text" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "items": {
+      "description": "Items that have more than one design, or that are not built yet. Each id must be unique.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "versions"],
+        "properties": {
+          "id": {
+            "$ref": "#/definitions/text",
+            "description": "Storybook's component id of the real component, such as \"ui-button\". Write it also before the component exists."
+          },
+          "name": { "$ref": "#/definitions/text" },
+          "versions": {
+            "description": "Maps a design id to the Storybook component id that shows the item in that design.",
+            "type": "object",
+            "additionalProperties": { "$ref": "#/definitions/text" }
+          }
+        }
+      }
+    },
+    "decisions": {
+      "description": "The questions for the reviewer. Each id must be unique.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "items", "options"],
+        "properties": {
+          "id": { "$ref": "#/definitions/text" },
+          "name": { "$ref": "#/definitions/text" },
+          "description": { "type": "string" },
+          "items": {
+            "description": "Ids of the items that the decision changes.",
+            "type": "array",
+            "items": { "$ref": "#/definitions/text" },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "options": {
+            "description": "Maps a design id to a short text for what that design does here.",
+            "type": "object",
+            "additionalProperties": { "$ref": "#/definitions/text" },
+            "minProperties": 1
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "text": { "type": "string", "minLength": 1 }
+  }
+}

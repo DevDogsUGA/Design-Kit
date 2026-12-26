@@ -1,0 +1,674 @@
+/**
+ * The rules of a review. They read no file: the book passes in what it found.
+ *
+ * A person's input and an approval file can both answer the same question, for
+ * example which design a decision keeps. The newer one counts. So a fresh clone
+ * takes its answers from the approval files.
+ */
+import type { ColorScheme } from "../theme/types";
+import { type ApprovalRecord, changedFiles } from "./approvals";
+import { isPossible, isSameChoice, isSettled, listSteps } from "./choices";
+import type {
+  ApprovalFile,
+  ApprovalState,
+  CheckIssue,
+  Choice,
+  Decision,
+  DecisionState,
+  Design,
+  ItemReview,
+  ItemStatus,
+  RequestedChange,
+  ReviewState,
+  Variation,
+  VariationKey,
+} from "./contract";
+import { createGraph, type ItemGraph } from "./graph";
+import type { ReviewItem, ReviewStory } from "./items";
+import { DEVICE_IDS, type Device, type DeviceSize } from "./project";
+import { own } from "./values";
+
+// ---- What the book found
+
+export interface ItemFacts {
+  uses: string[];
+  /** As in `ApprovalFile.files`. */
+  files: Record<string, string>;
+  /** Changes with what a variation approval is about. */
+  source: string;
+  /** Changes with what a check result is about. */
+  checkedSource: string;
+}
+
+export interface Facts {
+  items: readonly ReviewItem[];
+  designs: Design[];
+  decisions: readonly Decision[];
+  /** By item id. */
+  sources: Record<string, ItemFacts>;
+  /** By item id. */
+  approvals: Record<string, ApprovalFile>;
+  devices: Record<Device, DeviceSize>;
+  colorSchemes: readonly ColorScheme[];
+  /** False while design-review.json has errors. */
+  hasValidDesigns: boolean;
+}
+
+// ---- What people and previews said
+
+export interface SavedReview {
+  /** By decision id. */
+  decisions: Record<string, Progress>;
+  /** By item id, as every record below. */
+  approved: Record<string, SavedApprovals>;
+  checks: Record<string, SavedChecks>;
+  waived: Record<string, SavedWaivers>;
+  /** Approvals that a decision or new code ended. Their files stay. */
+  ended: Record<string, EndedApproval>;
+}
+
+export interface Progress {
+  choice: Choice | null;
+  /** Another choice starts the requested change again. */
+  isSent: boolean;
+  addressed: RequestedChange["addressed"];
+  isDone: boolean;
+  at: number;
+}
+
+/** The source and the preview widths that an entry is about. */
+export interface Stamp {
+  source: string;
+  widths: Record<Device, number>;
+}
+
+export interface SavedApprovals extends Stamp {
+  variations: VariationKey[];
+  at: number;
+}
+
+export interface SavedChecks extends Stamp {
+  /** By variation key. */
+  results: Record<string, CheckIssue[]>;
+}
+
+export interface Waiver {
+  story: string;
+  rule: string;
+}
+
+export interface SavedWaivers {
+  rules: Waiver[];
+  at: number;
+}
+
+export interface EndedApproval {
+  /** `approvedAt` of the approval that ended. A later one counts again. */
+  approvedAt: string;
+  reason: string;
+}
+
+export const EMPTY_REVIEW: SavedReview = {
+  decisions: {},
+  approved: {},
+  checks: {},
+  waived: {},
+  ended: {},
+};
+
+// ---- The review
+
+export interface Review {
+  facts: Facts;
+  saved: SavedReview;
+  graph: ItemGraph;
+  item: (id: string) => ReviewItem | undefined;
+  decision: (id: string) => Decision | undefined;
+  progress: (decision: Decision) => Progress;
+  /** Throws for an item that does not exist. */
+  review: (id: string) => ItemReview;
+  /** True while the approval file covers the item, also when it waits. */
+  hasCurrentApproval: (id: string) => boolean;
+  approvedVariations: (id: string) => VariationKey[];
+  waivers: (id: string) => Waiver[];
+  changes: RequestedChange[];
+  decisions: DecisionState[];
+}
+
+const NO_PROGRESS: Progress = {
+  choice: null,
+  isSent: false,
+  addressed: null,
+  isDone: false,
+  at: 0,
+};
+
+/** Works out everything that follows from the facts and the saved review. */
+export function createReview(facts: Facts, saved: SavedReview): Review {
+  const items = new Map(facts.items.map((item) => [item.id, item]));
+  const graph = createGraph(
+    [...items.keys()],
+    (id) => own(facts.sources, id)?.uses ?? [],
+  );
+  const recorded = newestChoices(facts.approvals);
+  const progress = new Map(
+    facts.decisions.map((decision) => [
+      decision.id,
+      progressOf(decision, saved, recorded.get(decision.id)),
+    ]),
+  );
+  const progressFor = (decision: Decision) =>
+    progress.get(decision.id) ?? NO_PROGRESS;
+  const nameOf = (id: string) => items.get(id)?.name ?? id;
+
+  const decisions = facts.decisions.map((decision): DecisionState => {
+    const { choice } = progressFor(decision);
+    return { ...decision, choice, isSettled: isSettled(choice) };
+  });
+  const changes = facts.decisions.flatMap((decision): RequestedChange[] => {
+    const found = progressFor(decision);
+    if (!isSettled(found.choice)) return [];
+    return [
+      {
+        decision: decision.id,
+        name: decision.name,
+        items: decision.items,
+        steps: listSteps(
+          decision,
+          found.choice,
+          facts.designs,
+          decision.items.map(nameOf),
+        ),
+        state: stateOf(found),
+        addressed: found.addressed,
+      },
+    ];
+  });
+
+  const details = new Map(
+    facts.items.map((item) => [item.id, createDetails(item)]),
+  );
+  const reviews = new Map<string, ItemReview>();
+  function review(id: string): ItemReview {
+    const known = reviews.get(id);
+    if (known) return known;
+    const found = details.get(id);
+    if (!found) throw new Error(`There is no item "${id}".`);
+    // An item never waits for itself, so this ends.
+    const used = graph
+      .waitsFor(id)
+      .map((other) => ({ name: nameOf(other), ...review(other) }));
+    const result = reviewItem(found, used);
+    reviews.set(id, result);
+    return result;
+  }
+
+  function createDetails(item: ReviewItem) {
+    const approval = own(facts.approvals, item.id);
+    const source = own(facts.sources, item.id);
+    const mine = facts.decisions.filter(({ items }) => items.includes(item.id));
+    const keys = listVariations(item, facts.colorSchemes);
+    const end = own(saved.ended, item.id);
+    const changed = !approval
+      ? []
+      : [
+          // A changed decision also ends the approval, with the same reason.
+          ...new Set([
+            ...(end?.approvedAt === approval.approvedAt ? [end.reason] : []),
+            ...changedDecisions(approval, mine, progressFor),
+            ...describeChanges(approval.files, source?.files ?? {}),
+          ]),
+        ];
+    const outdated = !approval
+      ? []
+      : [...changed, ...newVariations(approval, keys, item.stories)];
+    const isCurrent = !!approval && outdated.length === 0;
+    return {
+      item,
+      approval,
+      keys,
+      mine,
+      outdated,
+      isCurrent,
+      approved: approvedOf(item, keys, approval, changed.length === 0),
+      waivers: waiversOf(item.id, approval),
+    };
+  }
+
+  function widthOf({ widths }: Stamp, device: Device): boolean {
+    return widths[device] === facts.devices[device].width;
+  }
+
+  function approvedOf(
+    { id }: ReviewItem,
+    keys: readonly VariationParts[],
+    approval: ApprovalFile | undefined,
+    isUnchanged: boolean,
+  ): Set<VariationKey> {
+    const entry = own(saved.approved, id);
+    const inFile = approval && isUnchanged ? approval : null;
+    const isUsable = entry && entry.source === own(facts.sources, id)?.source;
+    const useEntry = isUsable && !(inFile && timeOf(inFile) > entry.at);
+    return new Set(
+      keys
+        .filter(({ key, device }) =>
+          useEntry
+            ? entry.variations.includes(key) && widthOf(entry, device)
+            : inFile?.variations.includes(key),
+        )
+        .map(({ key }) => key),
+    );
+  }
+
+  function waiversOf(id: string, approval: ApprovalFile | undefined): Waiver[] {
+    const entry = own(saved.waived, id);
+    if (approval && !(entry && entry.at >= timeOf(approval)))
+      return approval.waived;
+    return entry?.rules ?? [];
+  }
+
+  function reviewItem(
+    found: ReturnType<typeof createDetails>,
+    used: readonly (ItemReview & { name: string })[],
+  ): ItemReview {
+    const { item, approval, mine, outdated, isCurrent, waivers } = found;
+    const open = mine.filter(
+      (decision) => !isSettled(progressFor(decision).choice),
+    );
+    const requested = changes.filter(({ items }) => items.includes(item.id));
+    const isReviewable =
+      item.isBuilt &&
+      open.length === 0 &&
+      requested.every(({ state }) => state === "addressed" || state === "done");
+    const variations = isReviewable ? showVariations(found) : [];
+    const status = statusOf({
+      // Comments come in a later phase.
+      hasFeedback: false,
+      isUndecided: open.length > 0,
+      hasDrafts: requested.some(({ state }) => state === "draft"),
+      isBuilding: !isReviewable,
+      isWaiting: used.some((other) => other.status !== "approved"),
+      isApproved: !!approval,
+      isOutdated: outdated.length > 0,
+    });
+    const missing: ItemReview["missing"] = [
+      ...(facts.hasValidDesigns
+        ? []
+        : [
+            {
+              step: "decisions" as const,
+              text: "Fix the errors in design-review.json.",
+            },
+          ]),
+      ...open.map((decision) => ({
+        step: "decisions" as const,
+        text:
+          (progressFor(decision).choice?.keep.length ?? 0) > 1
+            ? `Choose how the designs for ${decision.name} ship.`
+            : `Choose a design for ${decision.name}.`,
+      })),
+      ...requested.flatMap(({ name, state }) => {
+        const text = changeText(name, state);
+        return text === null ? [] : [{ step: "changes" as const, text }];
+      }),
+      ...(item.isBuilt
+        ? []
+        : [
+            {
+              step: "changes" as const,
+              text: `Storybook has no stories for the built ${item.name}.`,
+            },
+          ]),
+      ...used.flatMap((other) => {
+        const text = dependencyText(other);
+        return text === null ? [] : [{ step: "dependencies" as const, text }];
+      }),
+      ...draftCircle(item),
+      // The approval file covers these.
+      ...(isCurrent
+        ? []
+        : [
+            ...missingApprovals(variations),
+            ...missingChecks(item, variations),
+          ]),
+    ];
+    const { uses, usedBy } = graph;
+    return {
+      status,
+      uses: uses(item.id),
+      usedBy: usedBy(item.id),
+      decisions: mine.map(({ id }) => id),
+      changes: requested
+        .filter(({ state }) => state !== "done")
+        .map(({ decision }) => decision),
+      variations,
+      missing: status === "approved" ? [] : missing,
+      approval: approval ? describeApproval(approval, outdated) : null,
+    };
+
+    /** Approve moves one draft, and the other one would still import it. */
+    function draftCircle({ id, name, group }: ReviewItem) {
+      if (group !== "Drafts") return [];
+      const circle = graph.circle(id);
+      const drafts = graph
+        .uses(id)
+        .filter(
+          (other) =>
+            circle.includes(other) && items.get(other)?.group === "Drafts",
+        );
+      if (drafts.length === 0) return [];
+      return [
+        {
+          step: "dependencies" as const,
+          text: `${name} and ${new Intl.ListFormat("en").format(drafts.map(nameOf))} are drafts that import each other, so Approve cannot move them one at a time. Remove one of the imports, or run design-kit promote with --with-deps.`,
+        },
+      ];
+    }
+
+    function showVariations({
+      keys,
+      approved,
+    }: ReturnType<typeof createDetails>): Variation[] {
+      const checks = own(saved.checks, item.id);
+      const isUsable =
+        checks && checks.source === own(facts.sources, item.id)?.checkedSource;
+      return keys.map(({ key, story, device, theme }) => {
+        const issues =
+          isUsable && widthOf(checks, device)
+            ? own(checks.results, key)
+            : undefined;
+        return {
+          key,
+          story,
+          device,
+          theme,
+          isApproved: isCurrent || approved.has(key),
+          issues:
+            issues?.map((issue) => ({
+              ...issue,
+              isWaived: isWaived(waivers, story, issue.rule),
+            })) ?? null,
+        };
+      });
+    }
+  }
+
+  return {
+    facts,
+    saved,
+    graph,
+    item: (id) => items.get(id),
+    decision: (id) => facts.decisions.find((other) => other.id === id),
+    progress: progressFor,
+    review,
+    hasCurrentApproval: (id) => details.get(id)?.isCurrent ?? false,
+    approvedVariations: (id) => [...(details.get(id)?.approved ?? [])],
+    waivers: (id) => details.get(id)?.waivers ?? [],
+    changes,
+    decisions,
+  };
+}
+
+/** Everything in `ReviewState` that the rules decide. */
+export function describeReview(
+  review: Review,
+): Pick<ReviewState, "designs" | "decisions" | "changes" | "items"> {
+  return {
+    designs: review.facts.designs,
+    decisions: review.decisions,
+    changes: review.changes,
+    items: Object.fromEntries(
+      review.facts.items.map(({ id }) => [id, review.review(id)]),
+    ),
+  };
+}
+
+/** What the approval file says about the review. */
+export function recordApproval(review: Review, id: string): ApprovalRecord {
+  const { decisions, variations } = review.review(id);
+  const stories = new Set(variations.map(({ story }) => story));
+  return {
+    decisions: review.decisions.flatMap(({ id: decision, name, choice }) =>
+      choice && decisions.includes(decision)
+        ? [{ id: decision, name, choice }]
+        : [],
+    ),
+    variations: variations.map(({ key }) => key),
+    waived: review.waivers(id).filter(({ story }) => stories.has(story)),
+  };
+}
+
+// ---- Parts of the rules
+
+/** In the order in which a reviewer works. */
+export function statusOf(found: {
+  hasFeedback: boolean;
+  isUndecided: boolean;
+  hasDrafts: boolean;
+  isBuilding: boolean;
+  isWaiting: boolean;
+  isApproved: boolean;
+  isOutdated: boolean;
+}): ItemStatus {
+  if (found.hasFeedback) return "feedback";
+  if (found.isUndecided) return "decide";
+  if (found.hasDrafts) return "send";
+  if (found.isBuilding) return "building";
+  if (found.isWaiting) return "waiting";
+  if (found.isOutdated) return "outdated";
+  return found.isApproved ? "approved" : "ready";
+}
+
+export function isWaived(
+  waivers: readonly Waiver[],
+  story: string,
+  rule: string,
+): boolean {
+  return waivers.some((other) => other.story === story && other.rule === rule);
+}
+
+/** 0 for a time that nobody can read. Then the reviewer's input counts. */
+export function timeOf({ approvedAt }: Pick<ApprovalFile, "approvedAt">) {
+  return Date.parse(approvedAt) || 0;
+}
+
+interface RecordedChoice {
+  choice: Choice;
+  at: number;
+}
+
+function newestChoices(
+  approvals: Facts["approvals"],
+): Map<string, RecordedChoice> {
+  const newest = new Map<string, RecordedChoice>();
+  for (const approval of Object.values(approvals)) {
+    const at = timeOf(approval);
+    for (const { id, choice } of approval.decisions)
+      if (at > (newest.get(id)?.at ?? -1)) newest.set(id, { choice, at });
+  }
+  return newest;
+}
+
+function progressOf(
+  decision: Decision,
+  saved: SavedReview,
+  recorded: RecordedChoice | undefined,
+): Progress {
+  const entry = own(saved.decisions, decision.id) ?? null;
+  // An approval needs every change done, so its choices are in the code.
+  const found: Progress | null =
+    recorded && !(entry && entry.at >= recorded.at)
+      ? { ...recorded, isSent: true, addressed: null, isDone: true }
+      : entry;
+  if (!found) return NO_PROGRESS;
+  return found.choice === null || isPossible(found.choice, decision)
+    ? found
+    : { ...NO_PROGRESS, at: found.at };
+}
+
+function stateOf({
+  isSent,
+  addressed,
+  isDone,
+}: Progress): RequestedChange["state"] {
+  if (isDone) return "done";
+  if (addressed) return "addressed";
+  return isSent ? "sent" : "draft";
+}
+
+function changeText(
+  name: string,
+  state: RequestedChange["state"],
+): string | null {
+  switch (state) {
+    case "draft":
+      return `Send the change for ${name}.`;
+    case "sent":
+      return `The change for ${name} is not built yet.`;
+    case "addressed":
+      return `Confirm the change for ${name}.`;
+    case "done":
+      return null;
+  }
+}
+
+function dependencyText({
+  name,
+  status,
+  approval,
+}: ItemReview & { name: string }): string | null {
+  if (status === "approved") return null;
+  if (!approval) return `${name} is not approved.`;
+  return approval.outdated.length > 0
+    ? `${name} changed since its approval.`
+    : `${name} waits for another item.`;
+}
+
+interface VariationParts {
+  key: VariationKey;
+  story: string;
+  device: Device;
+  theme: ColorScheme;
+}
+
+function listVariations(
+  item: ReviewItem,
+  colorSchemes: readonly ColorScheme[],
+): VariationParts[] {
+  return item.stories.flatMap(({ slug: story }) =>
+    DEVICE_IDS.flatMap((device) =>
+      colorSchemes.map((theme) => ({
+        key: `${story}/${device}/${theme}` as const,
+        story,
+        device,
+        theme,
+      })),
+    ),
+  );
+}
+
+function changedDecisions(
+  approval: ApprovalFile,
+  decisions: readonly Decision[],
+  progress: (decision: Decision) => Progress,
+): string[] {
+  return decisions.flatMap((decision) => {
+    const before = approval.decisions.find(({ id }) => id === decision.id);
+    if (!before) return [`The decision ${decision.name} is new`];
+    return isSameChoice(before.choice, progress(decision).choice)
+      ? []
+      : [`The decision ${decision.name} changed`];
+  });
+}
+
+function describeChanges(
+  before: Record<string, string>,
+  after: Record<string, string>,
+): string[] {
+  return changedFiles(before, after).map((path) => {
+    if (!Object.hasOwn(before, path)) return `${path} is new`;
+    return Object.hasOwn(after, path) ? `${path} changed` : `${path} is gone`;
+  });
+}
+
+/** The story file is not in the approval, so a new story is found here. */
+function newVariations(
+  { variations }: ApprovalFile,
+  keys: readonly VariationParts[],
+  stories: readonly ReviewStory[],
+): string[] {
+  const missing = keys.filter(({ key }) => !variations.includes(key));
+  if (missing.length === 0) return [];
+  const known = keys.filter(({ key }) => variations.includes(key));
+  const isKnown = (part: "story" | "theme", value: string) =>
+    known.some((other) => other[part] === value);
+  const newStories = stories.filter(({ slug }) => !isKnown("story", slug));
+  const newThemes = new Set(
+    missing
+      .map(({ theme }) => theme)
+      .filter((theme) => !isKnown("theme", theme)),
+  );
+  // With no known variation at all, every theme looks new.
+  const reasons = [
+    ...newStories.map(({ name }) => `The story ${name} is new`),
+    ...(known.length > 0
+      ? [...newThemes].map((theme) => `The ${theme} theme is new`)
+      : []),
+  ];
+  return reasons.length > 0 ? reasons : ["It has variations without approval"];
+}
+
+function describeApproval(
+  { approvedBy, approvedAt }: ApprovalFile,
+  outdated: string[],
+): ApprovalState {
+  return { by: approvedBy, at: approvedAt, outdated };
+}
+
+const count = (total: number) =>
+  `${total} more variation${total === 1 ? "" : "s"}`;
+
+function missingApprovals(
+  variations: readonly Variation[],
+): ItemReview["missing"] {
+  const open = variations.filter(({ isApproved }) => !isApproved).length;
+  return open > 0
+    ? [{ step: "variations", text: `Approve ${count(open)}.` }]
+    : [];
+}
+
+function missingChecks(
+  { kind, stories }: ReviewItem,
+  variations: readonly Variation[],
+): ItemReview["missing"] {
+  const missing: ItemReview["missing"] = [];
+  // Axe does not run on an MDX page. Only a page that fails to load counts.
+  const isDocs = kind === "docs";
+  const open = variations.filter(({ issues }) => issues === null).length;
+  if (open > 0 && !isDocs)
+    missing.push({ step: "checks", text: `Check ${count(open)}.` });
+  for (const { slug, name } of stories) {
+    const rules = new Set(
+      variations
+        .filter(({ story }) => story === slug)
+        .flatMap(({ issues }) => issues ?? [])
+        .filter((issue) => !issue.isWaived)
+        .map(({ rule }) => rule)
+        .filter((rule) => !isDocs || rule === "error"),
+    );
+    for (const rule of rules)
+      missing.push({ step: "checks", text: failureText(rule, name) });
+  }
+  return missing;
+}
+
+function failureText(rule: string, story: string): string {
+  switch (rule) {
+    case "error":
+      return `${story} shows an error.`;
+    case "play":
+      return `The play function of ${story} fails.`;
+    default:
+      return `${story} fails the check ${rule}.`;
+  }
+}

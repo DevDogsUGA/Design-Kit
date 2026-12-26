@@ -50,12 +50,13 @@ export async function runReview(
     startReviewServer({
       port,
       assets: join(packageRoot(), "dist/review"),
+      appDir: options.cwd,
+      config,
       project: {
         name: readName(options.cwd),
         colorSchemes:
           config.colorSchemes ?? detectColorSchemes(options.cwd, paths.theme),
       },
-      paths: config.paths,
     });
   let server: ReviewServer;
   try {

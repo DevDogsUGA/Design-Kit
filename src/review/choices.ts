@@ -1,0 +1,111 @@
+/** What a decision's choice means, and the work that it asks agents for. */
+import type { Choice, Decision, Design } from "./contract";
+import { own } from "./values";
+
+/** One design is enough. Several also need a way to ship them. */
+export function isSettled(choice: Choice | null): choice is Choice {
+  return choice !== null && (choice.keep.length === 1 || choice.as !== null);
+}
+
+export function isSameChoice(a: Choice | null, b: Choice | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.as === b.as &&
+    a.keep.length === b.keep.length &&
+    a.keep.every((id) => b.keep.includes(id)) &&
+    (a.as !== "test" ||
+      a.keep.every((id) => own(a.split, id) === own(b.split, id)))
+  );
+}
+
+/** False when design-review.json no longer has a design that was kept. */
+export function isPossible(choice: Choice, decision: Decision): boolean {
+  return choice.keep.every((id) => Object.hasOwn(decision.options, id));
+}
+
+/**
+ * Puts a reviewer's choice in the order of `designs`, and drops what does not
+ * apply to it. Returns the reason when the choice makes no sense.
+ */
+export function normalizeChoice(
+  choice: Choice,
+  decision: Decision,
+  designs: readonly Design[],
+): { choice: Choice } | { error: string } {
+  const unknown = choice.keep.find(
+    (id) => !Object.hasOwn(decision.options, id),
+  );
+  if (unknown !== undefined)
+    return { error: `${decision.name} has no option "${unknown}".` };
+  const keep = designs
+    .map(({ id }) => id)
+    .filter((id) => choice.keep.includes(id));
+  if (keep.length === 0)
+    return { error: `Keep at least one design for ${decision.name}.` };
+  const as = keep.length > 1 ? choice.as : null;
+  if (as !== "test") return { choice: { keep, as, split: {} } };
+  const shares = keep.map((id): [string, number] => [
+    id,
+    own(choice.split, id) ?? 0,
+  ]);
+  const total = shares.reduce((sum, [, share]) => sum + share, 0);
+  if (
+    total !== 100 ||
+    !shares.every(([, share]) => Number.isInteger(share) && share > 0)
+  )
+    return {
+      error: `Give each design of ${decision.name} a whole number above 0. The numbers must add up to 100.`,
+    };
+  return { choice: { keep, as, split: Object.fromEntries(shares) } };
+}
+
+const list = (texts: readonly string[]) =>
+  new Intl.ListFormat("en").format(texts);
+
+/** `items` are the names of the items that the decision changes. */
+export function listSteps(
+  decision: Decision,
+  choice: Choice,
+  designs: readonly Design[],
+  items: readonly string[],
+): string[] {
+  const options = designs.flatMap(({ id, name }) => {
+    const text = own(decision.options, id);
+    return text === undefined ? [] : [{ id, label: `${text} (${name})` }];
+  });
+  const isKept = ({ id }: { id: string }) => choice.keep.includes(id);
+  const kept = options.filter(isKept);
+  const removed = options.filter((option) => !isKept(option));
+  const labels = list(kept.map(({ label }) => label));
+  const where = list(items);
+  return [
+    ...buildSteps(),
+    ...(removed.length > 0
+      ? [
+          `Remove ${list(removed.map(({ label }) => label))} from the code, stories and tests.`,
+        ]
+      : []),
+  ];
+
+  function buildSteps(): string[] {
+    switch (choice.as) {
+      case null:
+        return [
+          `Use ${labels} in ${where}.`,
+          "Update the stories and tests that show another option.",
+        ];
+      case "prop":
+        return [
+          `Add a prop to ${where} that selects ${labels}.`,
+          "Add a story for each option.",
+          "Test each option and the default.",
+        ];
+      case "test":
+        return [
+          `Run an A/B test in ${where} with ${list(kept.map(({ id, label }) => `${label} at ${own(choice.split, id) ?? 0}%`))}.`,
+          "Add a story that forces each variant.",
+          "Test each variant, the assignment and the exposure event.",
+        ];
+    }
+  }
+}
