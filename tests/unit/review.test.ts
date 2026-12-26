@@ -82,6 +82,24 @@ const index = {
         tags: ["proposed", "unattached-mdx"],
       },
     ),
+    ...entry(
+      "ui-button--guide",
+      "ui/Button",
+      "./src/components/ui/button-guide.mdx",
+      {
+        type: "docs",
+        name: "Guide",
+        tags: ["autodocs", "attached-mdx"],
+      },
+    ),
+    "ui-button--default:clicks": {
+      ...entry(
+        "ui-button--default:clicks",
+        "ui/Button",
+        "./src/components/ui/button.stories.tsx",
+      )["ui-button--default:clicks"],
+      subtype: "test",
+    },
     broken: { id: 4 },
   },
 };
@@ -98,6 +116,7 @@ describe("listItems", () => {
       "Foundations: Foundations",
       "Drafts: Item",
       "UI components: Button",
+      "UI components: Button: Guide",
       "Components: Card",
       "Pages: Home",
       "Other: Odd",
@@ -117,6 +136,11 @@ describe("listItems", () => {
   it("lists a written docs page as an item of its own", () => {
     expect(items[0]).toMatchObject({ id: "foundations--docs", kind: "docs" });
     expect(items.find(({ id }) => id === "home")?.status).toBeNull();
+  });
+  it("lists a written page that also has the autodocs tag", () => {
+    expect(items.find(({ id }) => id === "ui-button--guide")?.kind).toBe(
+      "docs",
+    );
   });
   it("rejects a value that is not an index", () => {
     expect(() => listItems({ error: "x" }, paths)).toThrow("no entries");

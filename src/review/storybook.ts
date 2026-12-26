@@ -3,7 +3,10 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { REVIEW_ORIGIN_VARIABLE } from "../storybook/review-plugin";
+import {
+  REVIEW_ORIGIN_VARIABLE,
+  REVIEW_PROCESS_VARIABLE,
+} from "../storybook/review-plugin";
 
 const START_TIMEOUT_MS = 180_000;
 const OUTPUT_LINES = 30;
@@ -60,7 +63,11 @@ export async function startStorybook({
     ],
     {
       cwd: appDir,
-      env: { ...process.env, [REVIEW_ORIGIN_VARIABLE]: studioOrigin },
+      env: {
+        ...process.env,
+        [REVIEW_ORIGIN_VARIABLE]: studioOrigin,
+        [REVIEW_PROCESS_VARIABLE]: String(process.pid),
+      },
       stdio: ["ignore", "pipe", "pipe"],
       // Storybook starts processes of its own. A group stops them together.
       detached: process.platform !== "win32",
@@ -131,7 +138,12 @@ async function stopTree(
         stdio: "ignore",
         windowsHide: true,
       }).on("error", () => child.kill());
-    await exited;
+    const isDone = await Promise.race([
+      exited.then(() => true),
+      sleep(5000, false, { ref: false }),
+    ]);
+    // taskkill can fail without an "error" event.
+    if (!isDone) child.kill();
     return;
   }
   signalTree("SIGTERM");

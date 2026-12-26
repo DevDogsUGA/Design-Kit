@@ -174,6 +174,21 @@ describe("filterCloudflarePlugins", () => {
 });
 
 describe("createStorybookViteConfig", () => {
+  it("adds the review script only when the review command starts Storybook", async () => {
+    const names = async () => {
+      const config = await createStorybookViteConfig()({ plugins: [] });
+      return JSON.stringify(config.plugins);
+    };
+    expect(await names()).not.toContain("design-kit:review-frame");
+    vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", "http://127.0.0.1:4400");
+    try {
+      expect(await names()).toContain("design-kit:review-frame");
+      vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", "https://example.com");
+      await expect(names()).rejects.toThrow("loopback");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("replaces the plugins and keeps every other key", async () => {
     const config = {
       base: "/docs/",
