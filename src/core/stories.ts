@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import {
   basename,
@@ -14,7 +14,11 @@ import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
   type ComponentsConfig,
   type ResolvedProjectPaths,
-  resolveTsconfigAlias,
+  chooseAliasTarget,
+  findAliasTargets,
+  findImportedFile,
+  SCRIPT_EXTENSION,
+  withoutScriptExtension,
 } from "./paths";
 import { STATUS_TAGS, type StatusTag } from "./status-tags";
 import {
@@ -1327,8 +1331,9 @@ const MOCK_METHODS =
 
 /**
  * Finds every literal module specifier: `import`, `export from`, `import()`,
- * `import("x").Type`, `require()`, and mock calls such as `vi.mock()`. An
- * `import()` with a computed path is left out.
+ * `import("x").Type`, `require()`, `new URL("./x", import.meta.url)`, and mock
+ * calls such as `vi.mock()`. An `import()` with a computed path and
+ * `import.meta.glob()` are left out.
  */
 export function moduleSpecifiers(
   content: string,
@@ -1364,11 +1369,31 @@ export function moduleSpecifiers(
       ) {
         add(node.arguments[0]);
       }
+    } else if (isFileUrl(ts, node)) {
+      add(node.arguments?.[0]);
     }
     ts.forEachChild(node, visit);
   };
   visit(file);
   return found;
+}
+
+/** True for `new URL("./logo.png", import.meta.url)`, which Vite resolves. */
+function isFileUrl(ts: Ts, node: Node): node is TsMorph.ts.NewExpression {
+  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression)) {
+    return false;
+  }
+  const [path, base] = node.arguments ?? [];
+  return (
+    node.expression.text === "URL" &&
+    path !== undefined &&
+    ts.isStringLiteralLike(path) &&
+    /^\.{1,2}\//.test(path.text) &&
+    base !== undefined &&
+    ts.isPropertyAccessExpression(base) &&
+    base.name.text === "url" &&
+    ts.isMetaProperty(base.expression)
+  );
 }
 
 /** Undefined for `import "x"`, `import * as x`, and `export *`. */
@@ -1567,11 +1592,7 @@ export function parseSource(
 
 // Import paths
 
-const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
-
-export function withoutScriptExtension(path: string): string {
-  return path.replace(SCRIPT_EXTENSION, "");
-}
+export { findImportedFile, withoutScriptExtension };
 
 export function toPosixPath(path: string): string {
   return path.replaceAll("\\", "/");
@@ -1606,13 +1627,13 @@ export function createProjectImports(
       [aliases.components, paths.components],
     ] as const
   ).filter((entry): entry is [string, string] => entry[0] !== undefined);
-  const cache = new Map<string, string | null>();
+  const cache = new Map<string, string[]>();
 
-  const resolveAlias = (specifier: string): string | null => {
-    const target = resolveTsconfigAlias(paths.appDir, specifier);
-    if (target) return target;
+  const findTargets = (specifier: string): string[] => {
+    const targets = findAliasTargets(paths.appDir, specifier);
+    if (targets.length > 0) return targets;
     const match = folders.find(([alias]) => specifier.startsWith(`${alias}/`));
-    return match ? join(match[1], specifier.slice(match[0].length + 1)) : null;
+    return match ? [join(match[1], specifier.slice(match[0].length + 1))] : [];
   };
 
   return {
@@ -1620,12 +1641,13 @@ export function createProjectImports(
       if (/^\.{1,2}(\/|$)/.test(specifier)) {
         return resolve(fromFolder, specifier);
       }
-      let target = cache.get(specifier);
-      if (target === undefined) {
-        target = resolveAlias(specifier);
-        cache.set(specifier, target);
+      let targets = cache.get(specifier);
+      if (targets === undefined) {
+        targets = findTargets(specifier);
+        cache.set(specifier, targets);
       }
-      return target;
+      // A new file can change which target wins, so the choice is not cached.
+      return chooseAliasTarget(targets);
     },
     specifier(folder, name, fromFolder) {
       const alias = aliases[folder];
@@ -1637,28 +1659,4 @@ export function createProjectImports(
         : relativeSpecifier(fromFolder, join(paths[folder], name));
     },
   };
-}
-
-const RESOLVED_SUFFIXES = [
-  "",
-  ".tsx",
-  ".ts",
-  ".jsx",
-  ".js",
-  "/index.tsx",
-  "/index.ts",
-];
-
-/**
- * Finds the file behind a resolved import path. `./button.js` finds
- * `button.tsx`, as TypeScript does. Returns null when no file exists.
- */
-export function findImportedFile(path: string): string | null {
-  const candidates = [path, withoutScriptExtension(path)].flatMap((base) =>
-    RESOLVED_SUFFIXES.map((suffix) => base + suffix),
-  );
-  const found = candidates.find((candidate) =>
-    statSync(candidate, { throwIfNoEntry: false })?.isFile(),
-  );
-  return found ? resolve(found) : null;
 }

@@ -1220,7 +1220,22 @@ import "${specifier}";
       `${DRAFT}/dialog.css`,
       '@reference "../../app.css";\n@import "tailwindcss";\n.a { background: url("../../a.png"); }\n',
     );
+    write(`${DRAFT}/shared.png`, "");
+    write(
+      `${DRAFT}/card.css`,
+      ".a { background: url(../../a.png); mask: url(shared.png); }\n",
+    );
+    write(
+      `${DRAFT}/card.icon.ts`,
+      'export const icon = new URL("../../a.png", import.meta.url);\n',
+    );
     await promote(["dialog", "card"]);
+    expect(read("src/ui/card.css")).toBe(
+      ".a { background: url(../a.png); mask: url(../components/ui-draft/shared.png); }\n",
+    );
+    expect(read("src/ui/card.icon.ts")).toBe(
+      'export const icon = new URL("../a.png", import.meta.url);\n',
+    );
     expect(read("src/ui/dialog.tsx")).toBe(
       'import { a } from "../lib/a";\nimport { X as L } from "./label";\nimport { X as C } from "./card";\nimport { X as D } from "~/ui/card";\nexport const X = [a, L, C, D];\n',
     );

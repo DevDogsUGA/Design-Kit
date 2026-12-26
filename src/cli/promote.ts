@@ -20,6 +20,7 @@ import type {
 } from "../core/cli-types";
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
+  besideStyle,
   fileSpecifiers,
   MDX_FILE,
   SCRIPT_FILE,
@@ -857,16 +858,19 @@ function createImportRewriter(
   const nextSpecifier = (text: string, from: string, to: string): string => {
     const path = withoutQuery(text);
     const query = text.slice(path.length);
-    const target = imports.resolve(path, dirname(from));
+    const isBeside = besideStyle(path, from) !== null;
+    const at = (folder: string) =>
+      isBeside ? join(folder, path) : imports.resolve(path, folder);
+    const target = at(dirname(from));
     if (!target) return text;
     const base = withoutScriptExtension(target);
     const extension = target.slice(base.length);
     const exact = moved.get(target);
     const next = exact ?? moved.get(base);
-    if (path.startsWith(".")) {
+    if (isBeside || path.startsWith(".")) {
       const destination = next ? next + (exact ? "" : extension) : target;
       // Two files that move together keep the import between them.
-      if (imports.resolve(path, dirname(to)) === destination) return text;
+      if (at(dirname(to)) === destination) return text;
       return relativeSpecifier(dirname(to), destination) + query;
     }
     if (!next) return text;

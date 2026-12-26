@@ -5,9 +5,12 @@ import { basename, dirname, join, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { DesignKitConfig } from "../core/config";
 import {
+  besideStyle,
   fileSpecifiers,
   MDX_FILE,
   SCRIPT_FILE,
+  STYLE_FILE,
+  STYLE_SUFFIXES,
   withoutQuery,
 } from "../core/imports";
 import { readComponentsConfig, resolveProjectPaths } from "../core/paths";
@@ -39,7 +42,6 @@ export interface SourceReader {
 }
 
 const STORY_SUFFIX = /\.stories\.[cm]?[jt]sx?$/;
-const STYLE_FILE = /\.css$/;
 /** How long a first read may keep the server from other requests. */
 const MAX_TURN_MS = 25;
 
@@ -160,18 +162,31 @@ export function createSourceReader({
     /** The app's file behind an import, or null for anything else. */
     function resolve(specifier: string, from: string): string | null {
       const path = withoutQuery(specifier);
-      const target = imports.resolve(path, dirname(from));
-      const key = target ?? path;
+      const target =
+        imports.resolve(path, dirname(from)) ??
+        besideStyle(path, from) ??
+        findRootFile(path);
+      const isStyle = STYLE_FILE.test(from);
+      const key = `${isStyle ? "css" : ""} ${target ?? path}`;
       let file = targets.get(key);
       if (file === undefined) {
         file = target
-          ? findImportedFile(target)
+          ? findImportedFile(target, isStyle ? STYLE_SUFFIXES : undefined)
           : path.startsWith("#")
             ? resolvePackageImport(path)
             : null;
         targets.set(key, file);
       }
       return file !== null && isFollowed(file) ? file : null;
+    }
+
+    /** In Vite, "/src/a.ts" starts at the app folder, and "/a.png" at `public`. */
+    function findRootFile(path: string): string | null {
+      if (!path.startsWith("/")) return null;
+      const inApp = join(paths.appDir, path);
+      return findImportedFile(inApp)
+        ? inApp
+        : join(paths.appDir, "public", path);
     }
 
     /** Package imports are slow to resolve, so they stay while the file exists. */

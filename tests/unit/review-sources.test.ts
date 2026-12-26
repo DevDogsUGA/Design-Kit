@@ -133,6 +133,81 @@ const load = () => import("../lib/lazy");`,
     });
   });
 
+  it.each<[string, string, string]>([
+    ["an index.js file", 'import "../lib";', "src/lib/index.js"],
+    ["an index.jsx file", 'import "../lib";', "src/lib/index.jsx"],
+    ["a file with .mjs", 'import "../lib/a";', "src/lib/a.mjs"],
+    ["a file with .json", 'import data from "../lib/a";', "src/lib/a.json"],
+    ["a path from the app folder", 'import "/src/lib/a";', "src/lib/a.ts"],
+    ["a file as text", 'import a from "../lib/a.txt?raw";', "src/lib/a.txt"],
+    [
+      "a file behind new URL",
+      'const a = new URL("../lib/a.png", import.meta.url).href;',
+      "src/lib/a.png",
+    ],
+  ])("follows %s", async (_, code, path) => {
+    write(path, "");
+    expect((await read(component("card", code))).card!.files).toEqual(
+      [path, "src/ui/card.tsx"].sort(),
+    );
+  });
+
+  it.each([
+    "url(./logo.png)",
+    "url( logo.png )",
+    'url("logo.png")',
+    "url(~/ui/logo.png)",
+    "url(/src/ui/logo.png)",
+    "url(./logo.png#mark)",
+    "url(./logo.png?inline)",
+  ])("follows %s in a style sheet", async (value) => {
+    write("src/ui/logo.png", "");
+    write("src/ui/card.css", `.a { background: ${value} no-repeat; }\n`);
+    expect(
+      (await read(component("card", 'import "./card.css";'))).card!.files,
+    ).toEqual(["src/ui/card.css", "src/ui/card.tsx", "src/ui/logo.png"]);
+  });
+
+  it.each([
+    "@import url(./base.css) screen;",
+    "@import url(base.css);",
+    '@import "base.css";',
+    '@import "./base";',
+    '@import "~/ui/base.css" layer(base);',
+  ])("follows %s", async (rule) => {
+    write("src/ui/base.css", "");
+    write(
+      "src/ui/card.css",
+      `@import "tailwindcss";\n@source "../ui";\n${rule}\n.a { mask: url(#a); background: url(data:image/png;base64,AA==) }\n`,
+    );
+    write("src/ui/index.ts", "export const other = 1;\n");
+    expect(
+      (await read(component("card", 'import "./card.css";'))).card!.files,
+    ).toEqual(["src/ui/base.css", "src/ui/card.css", "src/ui/card.tsx"]);
+  });
+
+  it("takes the first target of an alias that has a file", async () => {
+    write(
+      "tsconfig.json",
+      '{ "compilerOptions": { "paths": { "~/*": ["./custom/*", "./src/*"] } } }',
+    );
+    write("src/lib/color.ts", "");
+    write("src/lib/folder/index.js", "");
+    // A folder without an index file is no import.
+    write("custom/lib/folder/other.ts", "");
+    const card = component(
+      "card",
+      'import "~/lib/color";\nimport "~/lib/folder";',
+    );
+    expect((await read(card)).card!.files).toEqual([
+      "src/lib/color.ts",
+      "src/lib/folder/index.js",
+      "src/ui/card.tsx",
+    ]);
+    write("custom/lib/color.ts", "");
+    expect((await read(card)).card!.files).toContain("custom/lib/color.ts");
+  });
+
   it("stops at packages and at files outside the app", async () => {
     write("node_modules/kit/index.js", "");
     write("../outside.ts", "");
