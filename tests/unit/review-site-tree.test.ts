@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { pageAt, pagesOf, type SitePage } from "../../src/review/site";
-import { filterTree, listTree } from "../../src/review/ui/site-tree";
+import {
+  exampleLine,
+  filterTree,
+  listTree,
+} from "../../src/review/ui/site-tree";
 
 const page = (route: string, change: Partial<SitePage> = {}): SitePage => ({
   route,
@@ -103,4 +107,12 @@ describe("the tree of the pages", () => {
     expect(filterTree(rows, "nothing").rows).toEqual([]);
     expect(filterTree(rows, "").rows).toHaveLength(6);
   });
+});
+
+it("suggests an example path for each kind of parameter", () => {
+  const line = (route: string) => exampleLine({ route });
+  expect(line("/events/$id/edit")).toBe('"/events/$id/edit": "/events/1/edit"');
+  expect(line("/docs/[...path]")).toBe('"/docs/[...path]": "/docs/1"');
+  expect(line("/{$name}.xml")).toBe('"/{$name}.xml": "/1.xml"');
+  expect(line("/{-$lang}/a/[id]")).toBe('"/{-$lang}/a/[id]": "/a/1"');
 });

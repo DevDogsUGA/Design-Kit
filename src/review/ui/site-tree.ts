@@ -9,6 +9,17 @@ export interface TreeRow {
   above: readonly string[];
 }
 
+/**
+ * The line that `review.pages` in design-kit.json needs before the page can
+ * open. The app decides which path exists, so this one is only a start.
+ */
+export function exampleLine({ route }: Pick<SitePage, "route">): string {
+  const path = route
+    .replace(/\/(\{-\$[^}/]*\}|\[\[[^/]*\]\])/g, "")
+    .replace(/\{\$[^}/]*\}|\$[^/]*|\[[^/]*\]/g, "1");
+  return `${JSON.stringify(route)}: ${JSON.stringify(path || "/")}`;
+}
+
 /** `pages` has each page after the ones above it, as the server sends them. */
 export function listTree(pages: readonly SitePage[]): TreeRow[] {
   const rows: TreeRow[] = [];
