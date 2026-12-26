@@ -113,13 +113,14 @@ A move can change the Storybook id of a component. Approve then writes the new i
 These changes open an approved item again:
 
 - An edit to the component, to its stories, or to a file that it imports at any depth. An edit to a button also opens every item that uses the button.
-- An edit to a part of the theme that the item depends on: a token or class that its files name, whatever those read, and every rule that applies to all elements. A page of documentation depends on the whole theme. An edit that changes the order of the CSS layers opens every component. A comment, or a new token that nothing names, opens no component. The studio also finds a class name that code joins from two pieces, but not one from three pieces or from single letters. When Design-Kit cannot tell, the edit opens every item.
+- An edit to a part of the theme that the item depends on: a token or class that its files name, whatever those read, and every rule that applies to all elements. A page of documentation depends on the whole theme. An edit that changes the order of the CSS layers opens every component. So does a new `@layer` block without a name. A rule that moves from one such block to another opens the items that use it. A comment, or a new token that nothing names, opens no component. The studio also finds a class name that code joins from two pieces, but not one from three pieces, from single letters, or with a piece that ends in the middle of a word, as in `"mulberr" + "yRibbon"`. Tailwind does not find such a class either. When Design-Kit cannot tell, the edit opens every item.
 - An edit to a file of another package in the same Git repository that the item, the theme or `.storybook` imports, also when Git ignores that file. When the file is missing, the studio says which package to build. Until then nobody can approve the item. The approval counts again after the build if nothing else changed.
+- An edit to `imports` or `exports` in a package.json that leads an import of the item to another file. Other edits of package.json open nothing.
 - Another size for a device in `design-kit.json`.
 - Another choice for one of its decisions.
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 
-The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
+The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. It also does not follow a folder entry such as `"#x/"` in the `imports` of package.json, and it does not notice when two aliases in tsconfig.json change places. For `url()` in a style sheet, it reads package.json with the conditions for `@import`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
 
 ### Comment on a preview
 
