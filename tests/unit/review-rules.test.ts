@@ -20,6 +20,11 @@ import { createGraph } from "../../src/review/graph";
 import type { ItemVersion, ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import {
+  listPlayTests,
+  type PlayAnswer,
+  saveAnswers,
+} from "../../src/review/play-answers";
+import {
   createReview,
   describeReview,
   EMPTY_REVIEW,
@@ -138,9 +143,20 @@ function run(
     const actor = action.type === "mark-addressed" ? agent : reviewer;
     const result = send(createReview(given, before), action, actor, now);
     if (!result.ok) throw new Error(result.error);
-    return result.saved;
+    return failTests(given, result.saved);
   }, saved);
 }
+/** Every story test fails like its preview. `review-plays.test.ts` has the rest. */
+const failTests = (given: Facts, saved: SavedReview): SavedReview =>
+  listPlayTests(createReview(given, saved)).reduce((before, test) => {
+    const results = before.checks[test.item]?.results ?? {};
+    const answers = test.stories.map(({ key }): [string, PlayAnswer] => {
+      const play = results[key]?.find(({ rule }) => rule === "play");
+      return [key, { result: "failed", text: play?.text ?? "" }];
+    });
+    const review = createReview(given, before);
+    return saveAnswers(review, test, Object.fromEntries(answers));
+  }, saved);
 const errorOf = (given: Facts, action: AskedAction, saved = EMPTY_REVIEW) => {
   const result = send(
     createReview(given, saved),

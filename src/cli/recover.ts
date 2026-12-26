@@ -18,6 +18,7 @@ import {
 } from "../core/recovery";
 import { toPosixPath } from "../core/stories";
 import { hasCode, type Lock, readLock, takeLock } from "../review/lock";
+import { TEST_LOCK_FOLDER, waitForStoryTests } from "../review/test-lock";
 
 const LOCK_FOLDER = "files-lock";
 /** A recovery takes less. A promotion takes longer, and nobody waits for it. */
@@ -82,6 +83,18 @@ export async function withFilesLock<T>(
     return change(busy, () => false);
   }
   try {
+    if (!(await waitForStoryTests(appDir)))
+      return await change(
+        [
+          {
+            id: "files.busy",
+            severity: "error",
+            message: "A story test of the studio does not stop.",
+            fix: `Stop the studio, and then try again. If none runs, delete the folder ${STATE_FOLDER}/${TEST_LOCK_FOLDER}.`,
+          },
+        ],
+        () => false,
+      );
     return await change(restoreFiles(appDir), lock.isHeld);
   } finally {
     await lock.release();

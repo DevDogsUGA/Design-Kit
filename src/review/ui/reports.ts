@@ -25,6 +25,8 @@ export interface Report {
   item: Pick<ReviewItem, "id" | "file">;
   variation: VariationKey;
   result: Pick<StoryResult, "code" | "issues">;
+  /** The reviewer ran the check, and did not only open the preview. */
+  isAsked?: boolean;
 }
 
 /** The text of a check that stays open, because axe should have sent a report. */
@@ -155,9 +157,10 @@ export function createReportQueue(
         type: "report-checks",
         // The server wants the newest one. A result depends on the code only.
         ...{ item, source: review.source },
-        results: batch.map(({ variation, result }) => ({
+        results: batch.map(({ variation, result, isAsked }) => ({
           variation,
           issues: result.issues,
+          ...(isAsked && { isAsked }),
         })),
       });
       const now = outcome.state;

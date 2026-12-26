@@ -16,6 +16,7 @@ import { DEVICES } from "../project";
 import { DEVICE_ICONS } from "./bars";
 import {
   Findings,
+  hasRunningTest,
   isUnchecked,
   openIssues,
   storyName,
@@ -170,6 +171,7 @@ export function Variations({
 function CheckResult({ variation }: { variation: Variation }) {
   const failed = openIssues(variation).length;
   if (failed > 0) return <span className="failed">{failed} failed</span>;
+  if (hasRunningTest(variation)) return <span>Story test running</span>;
   return isUnchecked(variation) ? (
     <span>Not checked</span>
   ) : (
@@ -206,9 +208,11 @@ function Cell({
     text,
     hasFailed
       ? "Checks failed"
-      : isUnchecked(variation)
-        ? "Checks not run"
-        : "Checks passed",
+      : hasRunningTest(variation)
+        ? "Story test running"
+        : isUnchecked(variation)
+          ? "Checks not run"
+          : "Checks passed",
   ].join(" · ");
   return (
     <button

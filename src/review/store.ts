@@ -29,6 +29,7 @@ import type {
   Waiver,
 } from "./rules";
 import { EMPTY_REVIEW } from "./rules";
+import { readPlayAnswer } from "./play-answers";
 import type { SavedComment } from "./threads";
 import {
   isRecord,
@@ -432,7 +433,11 @@ function readChecks(value: unknown): SavedChecks | null {
   const results = readRecord(value.results, (issues, key) =>
     isVariationKey(key) ? readList(issues, readIssue) : null,
   );
-  return stamp && results ? { ...stamp, results } : null;
+  // Without them, the story tests only run again.
+  const plays = readRecord(value.plays ?? {}, readPlayAnswer) ?? {};
+  return stamp && results
+    ? { ...stamp, results, ...(value.plays !== undefined && { plays }) }
+    : null;
 }
 
 function readWaived(value: unknown): SavedWaivers | null {
