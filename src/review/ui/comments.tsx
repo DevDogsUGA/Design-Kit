@@ -1,7 +1,13 @@
 /** The threads of an item, with what the reviewer can do to them. */
 import { ArrowUpRight, Bot, MessageSquare } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { Comment, CommentPlace, Severity } from "../comments";
+import {
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { Comment, CommentPlace } from "../comments";
 import type { ReviewItem } from "../items";
 import { commentsInside, commentsOn } from "../places";
 import type { Annotations } from "./annotations";
@@ -13,7 +19,16 @@ import {
   useStudio,
 } from "./context";
 import { useItemNames } from "./decisions";
-import { SeverityChoice, SeverityTag } from "./severity";
+import {
+  draftAfterSave,
+  draftOf,
+  readDrafts,
+  setDraft,
+  takeOver,
+  watchDrafts,
+  type Written,
+} from "./drafts";
+import { SEVERITIES, SeverityChoice, SeverityTag } from "./severity";
 import { cls } from "./ui";
 
 export function Comments({
@@ -268,15 +283,6 @@ function usePlaceName(): (place: CommentPlace) => string {
   };
 }
 
-interface Unsaved {
-  text: string;
-  severity: Severity;
-  /** The comment as it was when the editor opened. */
-  from: Pick<Comment, "text" | "version">;
-}
-/** Text that is not saved yet, also while its editor does not show. */
-const drafts = new Map<string, Unsaved>();
-
 /** Edits a comment, or writes a reply to it. */
 function Editor({
   comment,
@@ -288,17 +294,16 @@ function Editor({
   onClose: () => void;
 }) {
   const isEdit = kind === "edit";
-  const key = `${kind} ${comment.id}`;
-  const [draft, setDraft] = useState(
-    () =>
-      drafts.get(key) ?? {
-        text: isEdit ? comment.text : "",
-        severity: comment.severity,
-        from: comment,
-      },
-  );
-  /** Another studio changed the text that this editor hides. */
-  const isOld = isEdit && draft.from.text !== comment.text;
+  const key = `${kind} ${comment.id}` as const;
+  const written = useSyncExternalStore(watchDrafts, readDrafts).get(key);
+  // Until the reviewer writes something, the editor shows the comment as it is.
+  const draft = written ?? draftOf(comment, isEdit ? comment.text : "");
+  /** Another studio changed the comment that this editor hides. */
+  const isOld = isEdit && draft.comment.text !== comment.text;
+  const hasNewSeverity =
+    isEdit &&
+    draft.comment.severity !== comment.severity &&
+    draft.base.severity === comment.severity;
   /** An agent's words stay its own. */
   const hasText = !isEdit || comment.by.role === "human";
   const { run, isRunning, failure } = useAction();
@@ -308,36 +313,40 @@ function Editor({
     first?.focus();
     form.current?.scrollIntoView({ block: "nearest" });
   }, []);
-  function change(next: typeof draft) {
-    drafts.set(key, next);
-    setDraft(next);
-  }
+  const change = (next: Partial<Written>) =>
+    setDraft(key, { ...draft, ...next });
   function close() {
-    drafts.delete(key);
+    setDraft(key, null);
     onClose();
   }
   async function save() {
     const text = hasText ? draft.text.trim() : comment.text;
     if (!text || isRunning) return;
     const { id } = comment;
+    const { severity, base } = draft;
     const outcome = await run(
       isEdit
         ? {
             type: "edit-comment",
-            ...{ comment: id, text, severity: draft.severity },
-            version: draft.from.version,
+            ...{ comment: id, text, severity, version: base.version },
           }
         : { type: "reply", comment: id, text },
     );
-    if (outcome.ok) close();
+    if (!outcome.ok) return;
+    const now = readDrafts().get(key);
+    const saved = outcome.state.comments.find((one) => one.id === id);
+    const rest =
+      now &&
+      (saved ? draftAfterSave({ text, severity }, now, saved, isEdit) : now);
+    setDraft(key, rest ?? null);
+    // Escape can have closed this editor, and the card may show another one.
+    if (!rest && form.current) onClose();
   }
   // After a refused save the reviewer sees the new thread, and can save again.
   useEffect(() => {
-    if (!failure || draft.from.version === comment.version) return;
-    const from = { text: draft.from.text, version: comment.version };
-    drafts.set(key, { ...draft, from });
-    setDraft({ ...draft, from });
-  }, [failure, draft, comment.version, key]);
+    if (!failure || draft.base.version === comment.version) return;
+    setDraft(key, takeOver(draft, comment));
+  }, [failure, draft, comment, key]);
   const action = isEdit ? "Save" : "Reply";
   return (
     <form
@@ -360,7 +369,7 @@ function Editor({
           aria-label={isEdit ? "Edit comment" : "Reply"}
           rows={3}
           value={draft.text}
-          onChange={({ target }) => change({ ...draft, text: target.value })}
+          onChange={({ target }) => change({ text: target.value })}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.shiftKey) return;
             if (event.nativeEvent.isComposing) return;
@@ -372,10 +381,15 @@ function Editor({
         <p>{comment.text}</p>
       )}
       {isOld && <small>The comment is now: {comment.text}</small>}
+      {hasNewSeverity && (
+        <small>
+          Someone changed the severity to {SEVERITIES[comment.severity][0]}.
+        </small>
+      )}
       {isEdit && (
         <SeverityChoice
           value={draft.severity}
-          onChange={(severity) => change({ ...draft, severity })}
+          onChange={(severity) => change({ severity })}
         />
       )}
       <FailureNote failure={failure} />

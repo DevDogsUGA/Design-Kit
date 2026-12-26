@@ -120,6 +120,7 @@ export function CommentBox({
       />
       <SeverityChoice
         value={draft.severity}
+        isDisabled={isSaving}
         onChange={(severity) => setDraft({ ...draft, severity })}
       />
       <FailureNote failure={tool.failure} />

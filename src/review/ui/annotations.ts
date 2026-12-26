@@ -7,13 +7,14 @@ import {
   useState,
 } from "react";
 import { BUILT, formatAddress, type View } from "../address";
-import type { Comment, Severity } from "../comments";
+import type { Comment } from "../comments";
 import type { FrameReport } from "../frame-messages";
 import type { ReviewItem } from "../items";
 import { findPreview, type LibraryPlace, type Part, partsAt } from "../places";
 import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
+import { typedSince, type Written } from "./drafts";
 import { isWorkspaceCovered } from "./drawer";
 import { navigate, useAddress } from "./use-address";
 
@@ -35,11 +36,7 @@ export interface Picked {
   refocus: (() => void) | null;
 }
 
-export interface Draft {
-  text: string;
-  severity: Severity;
-}
-const BLANK: Draft = { text: "", severity: "blocking" };
+const BLANK: Written = { text: "", severity: "blocking" };
 
 export interface Annotations {
   isInspecting: boolean;
@@ -55,8 +52,8 @@ export interface Annotations {
     focus: () => void,
   ) => void;
   choosePart: (part: Part) => void;
-  draft: Draft;
-  setDraft: (draft: Draft) => void;
+  draft: Written;
+  setDraft: (draft: Written) => void;
   /** Saves the draft as a comment. */
   save: () => void;
   isSaving: boolean;
@@ -125,6 +122,10 @@ export function useAnnotations({
   const [picked, setPicked] = useState<Picked | null>(null);
   /** It outlives the box, so choosing another element keeps the text. */
   const [draft, setDraft] = useState(BLANK);
+  const latest = useRef(draft);
+  useLayoutEffect(() => {
+    latest.current = draft;
+  });
   const { run, isRunning: isSaving, failure } = useAction();
   const anchor = useRef<HTMLElement>(null);
   const [hasPins, setPins] = useState(true);
@@ -159,8 +160,10 @@ export function useAnnotations({
     });
     // The text stays in the box, so nothing is lost.
     if (!outcome.ok) return;
-    setDraft(BLANK);
-    close();
+    // The reviewer can go on with another comment before the answer comes.
+    const rest = typedSince(text, latest.current.text);
+    setDraft(rest ? { ...latest.current, text: rest } : BLANK);
+    if (!rest) close();
     const added = outcome.state.comments.findLast(
       (comment) => comment.item === part.item.id && comment.text === text,
     );
