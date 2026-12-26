@@ -14,6 +14,7 @@ import { createReportQueue, issuesOf } from "../../src/review/ui/reports";
 const phone = "plain/phone/light";
 const desktop = "plain/desktop/light";
 const contrast: CheckIssue = { rule: "contrast", text: "Too pale" };
+const play: CheckIssue = { rule: "play", text: "Expected 1" };
 
 /** A server that answers only when the test says so, and a page that reads it. */
 function start() {
@@ -51,6 +52,7 @@ function start() {
   });
   const requests: {
     results: [VariationKey, ...string[]][];
+    asked: VariationKey[];
     answer: () => void;
   }[] = [];
   const failures: (string | null)[] = [];
@@ -64,6 +66,9 @@ function start() {
           variation,
           ...issues.map(({ rule }) => rule),
         ]),
+        asked: action.results
+          .filter(({ isAsked }) => isAsked)
+          .map(({ variation }) => variation),
         answer() {
           if (!isReachable) {
             done({ ok: false, error: "No answer." });
@@ -93,8 +98,14 @@ function start() {
   const item = { id: "tag", file: "tag.stories.tsx" };
   const add = (issues: CheckIssue[], variation: VariationKey = phone) =>
     queue.add({ item, variation, result: { code, issues } });
+  /** The reviewer runs the check of the phone again. */
+  const rerun = (issues: CheckIssue[]) =>
+    queue.add({
+      ...{ item, variation: phone, isAsked: true },
+      result: { code, issues },
+    });
   return {
-    ...{ queue, requests, failures, again, read, add, saved },
+    ...{ queue, requests, failures, again, read, add, rerun, saved },
     async report(issues: CheckIssue[], variation?: VariationKey) {
       add(issues, variation);
       await vi.advanceTimersByTimeAsync(300);
@@ -148,6 +159,48 @@ describe("the queue of check results", () => {
     expect(page.requests).toHaveLength(1);
     await page.answer();
     expect(page.requests[1]?.results).toEqual([[phone, "contrast"], [desktop]]);
+  });
+  it("keeps the reviewer's request when a preview opens before it is sent", async () => {
+    const page = start();
+    page.rerun([]);
+    await page.report([contrast]);
+    expect(page.requests).toMatchObject([
+      { results: [[phone, "contrast"]], asked: [phone] },
+    ]);
+  });
+  it("keeps the reviewer's request when it is refused and a preview waits", async () => {
+    const page = start();
+    page.rerun([]);
+    await vi.advanceTimersByTimeAsync(300);
+    page.add([contrast]);
+    page.decide("b");
+    await page.answer();
+    expect(page.requests).toHaveLength(2);
+    expect(page.requests[1]).toMatchObject({
+      ...{ results: [[phone, "contrast"]], asked: [phone] },
+    });
+  });
+  it("keeps a failed play function that a later preview does not have", async () => {
+    const page = start();
+    page.add([play]);
+    await page.report([contrast]);
+    expect(page.requests[0]?.results).toEqual([[phone, "play", "contrast"]]);
+    await page.answer();
+    // A rerun of the reviewer replaces it.
+    page.add([play]);
+    page.rerun([]);
+    await page.report([]);
+    expect(page.requests[1]).toMatchObject({
+      ...{ results: [[phone]], asked: [phone] },
+    });
+  });
+  it("joins no reports about different code", async () => {
+    const page = start();
+    page.rerun([play]);
+    page.edit("two");
+    page.read();
+    await page.report([]);
+    expect(page.requests).toMatchObject([{ results: [[phone]], asked: [] }]);
   });
   it("runs a check again when a decision changed on the way", async () => {
     const page = start();
@@ -273,6 +326,18 @@ describe("the queue of check results", () => {
     page.read();
     expect(page.again).toHaveLength(2);
   });
+  it("opens a check again without a request of the reviewer", async () => {
+    const page = start();
+    page.rerun([play]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    page.queue.takeBack("tag");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(page.requests).toMatchObject([
+      { results: [[phone, "play"]], asked: [phone] },
+      { results: [[phone, UNCHECKED]], asked: [] },
+    ]);
+  });
   it("opens a check again when an edit comes just after its result", async () => {
     const page = start();
     await page.report([]);
@@ -301,7 +366,6 @@ describe("what a finished story says about its checks", () => {
     isAxeOff: false,
     isAxeInstalled: true,
   };
-  const play = { rule: "play", text: "Expected 1" };
   const error = { rule: "error", text: "No such component" };
   it.each([
     ["a report without a finding", { report: [] }, []],

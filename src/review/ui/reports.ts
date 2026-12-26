@@ -6,6 +6,7 @@ import {
   type VariationKey,
 } from "../contract";
 import type { ReviewItem } from "../items";
+import { keepPlay } from "../play-answers";
 import type { Act, Failure } from "./data";
 import type { StoryResult } from "./story-frame";
 
@@ -36,6 +37,24 @@ export const NO_AXE_REPORT = "Axe sent no report.";
 const runsAgain = ({ item }: Report): Failure => ({
   error: `A check result of ${item.id} could not be saved, so the check runs again. Approve when it has ended.`,
 });
+
+/**
+ * The later report, with what the server must still hear from an earlier one
+ * about the same code: the reviewer's request, and a failed play function.
+ */
+function join(before: Report | undefined, report: Report): Report {
+  if (before?.result.code !== report.result.code) return report;
+  const { result, isAsked } = report;
+  const { issues } = result;
+  return {
+    ...report,
+    result: {
+      ...result,
+      issues: keepPlay(before.result.issues, { issues, isAsked }),
+    },
+    isAsked: isAsked || before.isAsked,
+  };
+}
 
 /** What a story that ended says about its checks. */
 export function issuesOf(story: {
@@ -165,10 +184,12 @@ export function createReportQueue(
       });
       const now = outcome.state;
       if (!outcome.ok) {
-        for (const report of batch)
+        for (const report of batch) {
           // A newer result can wait under the same name.
-          if (!waiting.has(nameOf(report)) && !(now && isOther(now, report)))
-            lose(report);
+          const newer = waiting.get(nameOf(report));
+          if (newer) waiting.set(nameOf(report), join(report, newer));
+          else if (!(now && isOther(now, report))) lose(report);
+        }
         // A decision changed, or an approval began. The reviewer need not know.
         const isKnown =
           now && (now.approving || now.items[item]?.source !== review.source);
@@ -201,8 +222,10 @@ export function createReportQueue(
     return running;
   }
   function add(report: Report) {
-    unsaved.delete(nameOf(report));
-    waiting.set(nameOf(report), report);
+    const name = nameOf(report);
+    const before = waiting.get(name) ?? unsaved.get(name);
+    unsaved.delete(name);
+    waiting.set(name, join(before, report));
     timer ??= setTimeout(() => void flush(), GATHER_MS);
   }
 
@@ -215,7 +238,9 @@ export function createReportQueue(
       for (const { at, ...report } of recent) {
         if (report.item.id !== item || !isLate({ at })) continue;
         const issues = [{ rule: UNCHECKED, text: "The code just changed." }];
-        add({ ...report, result: { ...report.result, issues } });
+        const result = { ...report.result, issues };
+        // The reviewer asked for the check, and not for this.
+        add({ ...report, result, isAsked: false });
       }
       recent = recent.filter((report) => report.item.id !== item);
     },
