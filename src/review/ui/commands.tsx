@@ -2,7 +2,9 @@ import {
   BookOpen,
   Columns2,
   Component,
+  FileText,
   Fullscreen,
+  Globe,
   Hammer,
   LayoutGrid,
   ListChecks,
@@ -21,10 +23,12 @@ import {
   showsOnlyBuilt,
   storiesOf,
   versionsOf,
+  type SiteView,
   type View,
 } from "../address";
 import { ITEM_STATUSES, REVIEW_STEPS } from "../contract";
 import { DEVICE_IDS, DEVICES } from "../project";
+import { pageAt } from "../site";
 import { DEVICE_ICONS, THEMES } from "./bars";
 import { fitPreviews } from "./canvas";
 import type { Studio } from "./context";
@@ -44,6 +48,8 @@ export interface Picks {
   design: (id: string, event?: PickEvent) => void;
   device: (id: View["devices"][0], event?: PickEvent) => void;
   theme: (id: View["themes"][0], event?: PickEvent) => void;
+  /** Set in the site view. */
+  page: ((path: string, event?: PickEvent) => void) | null;
 }
 
 /**
@@ -51,8 +57,9 @@ export interface Picks {
  * same rules apply.
  */
 export function listCommands({
-  studio: { project, state, links },
+  studio: { project, state, links, site },
   view,
+  shown,
   picks,
   toggles,
   nameOf,
@@ -61,6 +68,8 @@ export function listCommands({
 }: {
   studio: Studio;
   view: View;
+  /** Set while the pages of the site are on screen. */
+  shown: SiteView | null;
   picks: Picks;
   toggles: Record<"compare" | "full" | "left" | "right" | "dark", Toggle>;
   nameOf: (design: string) => string;
@@ -105,6 +114,39 @@ export function listCommands({
       run: go(links[view.area](other)),
     };
   });
+  const onSite = new Set(
+    shown?.pages.map((path) => pageAt(site.pages, path)?.route),
+  );
+  const pages = site.pages.flatMap(({ route, name, path }): Command[] =>
+    path === null
+      ? []
+      : [
+          {
+            id: `page ${route}`,
+            kind: "page",
+            group: "Site pages",
+            name,
+            icon: FileText,
+            note: route,
+            more: route,
+            canAdd: picks.page !== null,
+            isOn: onSite.has(route),
+            run: (event) =>
+              picks.page
+                ? picks.page(path, event)
+                : navigate(links.site(path), "push"),
+          },
+        ],
+  );
+  const openSite: Command = {
+    id: "view site",
+    kind: "command",
+    group: "Commands",
+    name: "Open Site preview",
+    icon: Globe,
+    more: "pages app",
+    run: go(links.siteStart),
+  };
   const views: Command[] = item
     ? [
         {
@@ -123,8 +165,9 @@ export function listCommands({
           icon: ListChecks,
           run: go(links.review(item)),
         },
+        openSite,
       ]
-    : [];
+    : [openSite];
   const agents: Command[] = [
     ...(feedback.unsent > 0
       ? [
@@ -190,34 +233,6 @@ export function listCommands({
       run: openSettings,
     } satisfies Command,
   ];
-  if (!item) return [...items, ...toggled];
-
-  const versions = versionsOf(item);
-  const stories = storiesOf(
-    versions.filter(({ design }) => view.designs.includes(design)),
-  ).map(({ slug, name }): Command => ({
-    id: `story ${slug}`,
-    kind: "story",
-    group: item.name,
-    name,
-    icon: BookOpen,
-    note: "Story",
-    canAdd: true,
-    isOn: view.stories.includes(slug),
-    run: (event) => picks.story(slug, event),
-  }));
-  const steps = state
-    ? REVIEW_STEPS.map((step): Command => ({
-        id: `step ${step}`,
-        kind: "step",
-        group: "Review steps",
-        name: STEP_NAMES[step],
-        icon: ListChecks,
-        note: item.name,
-        more: "review step",
-        run: go(links.review(item, step)),
-      }))
-    : [];
   const devices = DEVICE_IDS.map((id): Command => ({
     id: `device ${id}`,
     kind: "command",
@@ -243,8 +258,43 @@ export function listCommands({
           run: (event) => picks.theme(id, event),
         }))
       : [];
+  if (!item)
+    return [
+      ...items,
+      ...pages,
+      ...views,
+      ...toggled,
+      ...(shown ? [...devices, ...themes] : []),
+    ];
+
+  const versions = versionsOf(item);
+  const stories = storiesOf(
+    versions.filter(({ design }) => view.designs.includes(design)),
+  ).map(({ slug, name }): Command => ({
+    id: `story ${slug}`,
+    kind: "story",
+    group: item.name,
+    name,
+    icon: BookOpen,
+    note: "Story",
+    canAdd: true,
+    isOn: !shown && view.stories.includes(slug),
+    run: (event) => picks.story(slug, event),
+  }));
+  const steps = state
+    ? REVIEW_STEPS.map((step): Command => ({
+        id: `step ${step}`,
+        kind: "step",
+        group: "Review steps",
+        name: STEP_NAMES[step],
+        icon: ListChecks,
+        note: item.name,
+        more: "review step",
+        run: go(links.review(item, step)),
+      }))
+    : [];
   const designs =
-    item.versions.length > 0 && !showsOnlyBuilt(item, view.step)
+    !shown && item.versions.length > 0 && !showsOnlyBuilt(item, view.step)
       ? versions.map(({ design }): Command => ({
           id: `design ${design}`,
           kind: "command",
@@ -261,6 +311,7 @@ export function listCommands({
   return [
     ...items,
     ...stories,
+    ...pages,
     ...steps,
     ...views,
     ...toggled,

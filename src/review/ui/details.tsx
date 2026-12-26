@@ -4,6 +4,7 @@ import { ITEM_STATUSES, type ItemReview, type ReviewState } from "../contract";
 import type { ReviewItem, ReviewStory } from "../items";
 import { unsentFeedback } from "../feedback";
 import { countOpenThreads, threadsOf } from "../places";
+import { pagesOf } from "../site";
 import { useLostDrafts } from "./strays";
 import { listFields, type PropField, type PropValue } from "../props";
 import type { Annotations } from "./annotations";
@@ -17,6 +18,7 @@ import { type Loaded, useProps } from "./data";
 import { DecisionSummary } from "./decisions";
 import { type OnSent, SendFeedback } from "./feedback";
 import { Hierarchy } from "./hierarchy";
+import { PagesOfItem } from "./site";
 import { Section, StudioLink } from "./ui";
 
 type Args = Record<string, PropValue>;
@@ -37,6 +39,7 @@ export function Details({
   checks,
   reports,
   tool,
+  isOnSite,
   onSent,
   onStory,
   onArgs,
@@ -53,11 +56,14 @@ export function Details({
   checks: CheckRun;
   reports: Reports;
   tool: Annotations;
+  /** The pages are on screen, so no story shows and no props change. */
+  isOnSite: boolean;
   onSent: OnSent;
   onStory: (slug: string, event: MouseEvent) => void;
   onArgs: (args: Args) => void;
 }) {
-  const { project, state } = useStudio();
+  const { project, state, site } = useStudio();
+  const pages = pagesOf(item.id, site.pages);
   // A design of the item is another component of the app's Storybook.
   const component = story.id.slice(0, story.id.lastIndexOf("--"));
   const review = state?.items[item.id];
@@ -65,7 +71,7 @@ export function Details({
   const isMoving =
     state !== null && (state.approving?.item === item.id || !review);
   const docgen = useProps(
-    item.kind === "component" && !isMoving ? component : null,
+    item.kind === "component" && !isMoving && !isOnSite ? component : null,
   );
   const page = item.kind === "docs" ? "docs" : "story";
   return (
@@ -95,7 +101,7 @@ export function Details({
                 <li key={slug}>
                   <button
                     type="button"
-                    aria-pressed={selected.includes(slug)}
+                    aria-pressed={!isOnSite && selected.includes(slug)}
                     onClick={(event) => onStory(slug, event)}
                   >
                     <Shapes />
@@ -105,15 +111,26 @@ export function Details({
               ))}
             </ul>
           </Section>
-          <Props
-            key={story.id}
-            story={story}
-            docgen={docgen}
-            prepared={prepared}
-            args={args}
-            onArgs={onArgs}
-          />
+          {!isOnSite && (
+            <Props
+              key={story.id}
+              story={story}
+              docgen={docgen}
+              prepared={prepared}
+              args={args}
+              onArgs={onArgs}
+            />
+          )}
         </>
+      )}
+      {site.pages.length > 0 && item.kind === "component" && (
+        <Section
+          id="details.site"
+          title="See it on the site"
+          meta={<small>{pages.length}</small>}
+        >
+          <PagesOfItem item={item} pages={pages} />
+        </Section>
       )}
       {state && review && (
         <ReviewDetails

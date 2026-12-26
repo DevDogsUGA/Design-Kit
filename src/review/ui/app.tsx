@@ -12,8 +12,12 @@ import {
 import {
   choose,
   formatAddress,
+  formatSiteAddress,
+  LIBRARY_PATH,
   readAddress,
+  readSiteAddress,
   REVIEW_PATH,
+  type SiteView,
   storiesOf,
   type Target,
   versionsOf,
@@ -33,11 +37,12 @@ import { type News, newsIn } from "../news";
 import { threadsOf } from "../places";
 import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
+import { pageAt } from "../site";
 import { useAnnotations } from "./annotations";
 import type { Approval } from "./approve";
 import { ViewBar } from "./bars";
 import { type Reports, useChecks } from "./check-run";
-import { listCommands } from "./commands";
+import { listCommands, type Picks } from "./commands";
 import {
   count,
   type Studio,
@@ -58,6 +63,10 @@ import { Resizer, usePanels } from "./panels";
 import { usePreviews } from "./previews";
 import { ReviewPanel } from "./review-panel";
 import { SettingsDialog, useStudioTheme } from "./settings";
+import { PageDetails, SitePreview } from "./site";
+import { type Site, useSite } from "./site-data";
+import { pageName } from "./site-pages";
+import { useSiteActions } from "./site-view";
 import { Stage } from "./stage";
 import { findAfterMove, firstOpenStep, firstToReview } from "./status";
 import { useHeldKeys } from "./shortcuts";
@@ -93,19 +102,40 @@ export function App() {
   // A stopped server gives both the same error.
   const error = projectError ?? review.error;
   const address = useAddress();
+  const { state, act } = review;
+  const shown = useMemo(() => {
+    const { pathname, search } = new URL(address, location.origin);
+    return project && readSiteAddress({ pathname, search }, project);
+  }, [address, project]);
+  const site = useSite(shown !== null, state?.revision ?? null);
+  const { pages } = site;
   const view = useMemo(() => {
     const { pathname, search } = new URL(address, location.origin);
-    return project && readAddress({ pathname, search }, project);
-  }, [address, project]);
-  const { state, act } = review;
+    if (!project) return null;
+    return shown
+      ? behindSite(shown, project, pages)
+      : readAddress({ pathname, search }, project);
+  }, [address, project, shown, pages]);
+  /** What the header's links lead back to. */
+  const [last, setLast] = useState<{ item: string | null; site: string }>({
+    ...{ item: null, site: "" },
+  });
+  if (shown && last.site !== address) setLast({ ...last, site: address });
+  const visited = !shown && view?.item ? view.item.id : last.item;
+  if (visited !== last.item) setLast({ ...last, item: visited });
   const studio = useMemo<Studio | null>(
     () =>
       project &&
       view && {
-        ...{ project, state, act },
-        links: linksFrom(view, project, state),
+        ...{ project, state, act, site },
+        links: linksFrom(
+          view,
+          project,
+          state,
+          last.site || firstPage(site, project),
+        ),
       },
-    [project, view, state, act],
+    [project, view, state, act, site, last.site],
   );
   if (!studio || !view)
     return (
@@ -115,9 +145,42 @@ export function App() {
     );
   return (
     <StudioContext value={studio}>
-      <Workspace view={view} error={error} />
+      <Workspace
+        view={view}
+        site={shown}
+        returnTo={
+          shown
+            ? (studio.project.items.find(({ id }) => id === last.item) ?? null)
+            : null
+        }
+        error={error}
+      />
     </StudioContext>
   );
+}
+
+/**
+ * The item of the site view: the outlined one, or the one that the page is. The
+ * panels show it as the Library does.
+ */
+function behindSite(
+  { item: outlined, pages: [path], devices, themes }: SiteView,
+  project: ReviewProject,
+  pages: Site["pages"],
+): View {
+  const id = outlined ?? pageAt(pages, path)?.item;
+  const isKnown = project.items.some((item) => item.id === id);
+  const pathname = LIBRARY_PATH + (id && isKnown ? encodeURIComponent(id) : "");
+  return {
+    ...readAddress({ pathname, search: "" }, project),
+    ...{ devices, themes },
+  };
+}
+
+function firstPage({ pages }: Site, project: ReviewProject): string {
+  const paths = pages.flatMap(({ path }) => path ?? []);
+  const path = paths.includes("/") ? "/" : (paths[0] ?? "/");
+  return formatSiteAddress({ pages: [path] }, project);
 }
 
 /** Where the lists, the header and the steps lead from this view. */
@@ -125,6 +188,7 @@ function linksFrom(
   view: View,
   project: ReviewProject,
   state: ReviewState | null,
+  siteStart: string,
 ): StudioLinks {
   function link(
     target: Pick<Target, "area" | "step"> & { item: ReviewItem },
@@ -154,13 +218,25 @@ function linksFrom(
       const first = step ?? (review ? firstOpenStep(review) : null);
       return link({ area: "review", item, step: first });
     },
+    site: (path, outlined) =>
+      formatSiteAddress(
+        {
+          ...{ pages: [path], item: outlined?.id },
+          ...(view.step !== "variations" && {
+            ...{ devices: view.devices, themes: view.themes },
+          }),
+        },
+        project,
+      ),
+    siteStart,
   };
 }
 
 /** Completes an address that does not name an item, or a step in Review. */
-function useRedirects(view: View) {
+function useRedirects(view: View, isOnSite: boolean) {
   const { project, state, links } = useStudio();
   useLayoutEffect(() => {
+    if (isOnSite) return;
     const { area, step, item, requested } = view;
     if (item) {
       if (area === "review" && !step && state?.items[item.id])
@@ -174,7 +250,7 @@ function useRedirects(view: View) {
         : state && firstToReview(project.items, state);
     // Back must not stop at an address that only leads here.
     if (first) navigate(links[area](first), "replace");
-  }, [view, project, state, links]);
+  }, [view, project, state, links, isOnSite]);
 }
 
 /**
@@ -256,8 +332,20 @@ function useNews(
   }, [state]);
 }
 
-function Workspace({ view, error }: { view: View; error: string | null }) {
+function Workspace({
+  view,
+  site,
+  returnTo,
+  error,
+}: {
+  view: View;
+  /** Set while the pages of the site are on screen. */
+  site: SiteView | null;
+  returnTo: ReviewItem | null;
+  error: string | null;
+}) {
   const studio = useStudio();
+  const isOnSite = site !== null;
   const { project, state, act, links } = studio;
   const { area, item, step } = view;
   const review = item ? state?.items[item.id] : undefined;
@@ -289,7 +377,12 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   );
   const [shell, { width }] = useSize();
   const isCompact = width > 0 && width < COMPACT_WIDTH;
-  const [wide, setWide] = useState({ left: true, right: true });
+  const [areaPanels, setAreaPanels] = useState({ left: true, right: true });
+  /** The pages need the room, so both panels are closed at first. */
+  const [sitePanels, setSitePanels] = useState({ left: false, right: false });
+  const [wide, setWide] = isOnSite
+    ? [sitePanels, setSitePanels]
+    : [areaPanels, setAreaPanels];
   /** A narrow window shows one panel at a time, above the workspace. */
   const [drawer, setDrawer] = useState<Side | null>(null);
   const open = isCompact
@@ -302,11 +395,13 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   };
   /** The panel that covers the workspace now. */
   const cover =
-    isCompact && !isFull && (drawer !== "right" || item) ? drawer : null;
+    isCompact && !isFull && (drawer !== "right" || item || isOnSite)
+      ? drawer
+      : null;
   const drawerProps = useDrawer(cover, () => setDrawer(null));
   const isCovered = cover !== null;
 
-  useRedirects(view);
+  useRedirects(view, isOnSite);
   const { previews, show: showPreview } = usePreviews();
   const { current, takeBackMarks } = useVariationReview(view, state, previews, {
     isOn: isCovered,
@@ -324,6 +419,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
       say(`${approved.name} is approved.`);
       // The list can lose the draft's old id before this answer comes.
       if ((view.item?.id ?? view.requested) !== approved.id) return;
+      if (isOnSite) return;
       if (area === "review" && step === "approve") {
         const following = firstToReview(next.project.items, next);
         const its = following && next.items[following.id];
@@ -346,7 +442,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   /** The address of a comment's preview, which the drawer must not cover. */
   const shownAt = useRef<string | null>(null);
   const tool = useAnnotations({
-    view,
+    ...{ view, site },
     onAdded: (about) => say(`Comment added to ${about.name}.`),
     openPanel(isAsked) {
       if (!isAsked && (isCompact || isFull)) return;
@@ -354,8 +450,8 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
       if (isCompact) setDrawer("right");
       else setWide((before) => ({ ...before, right: true }));
     },
-    onShow({ address, storyId, props }) {
-      setEdits((before) => ({ ...before, [storyId]: props }));
+    onShow({ address, story }) {
+      if (story) setEdits((before) => ({ ...before, [story.id]: story.props }));
       setDrawer(null);
       shownAt.current = address;
     },
@@ -366,18 +462,21 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
     const timer = setTimeout(() => setToast(null), time);
     return () => clearTimeout(timer);
   }, [toast]);
+  const title = site
+    ? pageName(studio.site.pages, site.pages[0])
+    : (item?.name ?? "");
   useEffect(() => {
-    document.title = [item?.name, `${project.name} review`]
+    document.title = [title, `${project.name} review`]
       .filter(Boolean)
       .join(" · ");
-  }, [item, project.name]);
+  }, [title, project.name]);
   useEffect(() => {
     // In a narrow window, the reviewer needs the panel for every other step.
     const needsPanel = area === "review" && step && step !== "variations";
     const isPreview = shownAt.current === currentAddress();
     shownAt.current = null;
     setDrawer(needsPanel && !isPreview ? "right" : null);
-  }, [item?.id, area, step]);
+  }, [item?.id, area, step, isOnSite]);
   useEffect(() => {
     function press(event: KeyboardEvent) {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey)
@@ -407,15 +506,26 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   }
   const adds = (event?: PickEvent) =>
     isComparing || event?.ctrlKey === true || event?.metaKey === true;
-  const picks = {
-    story: (slug: string, event?: PickEvent) =>
-      show({ stories: choose(view.stories, slug, adds(event)) }),
-    design: (id: string, event?: PickEvent) =>
+  const siteActions = useSiteActions({ ...{ site, adds, say } });
+  const picks: Picks = {
+    story(slug, event) {
+      const stories = choose(view.stories, slug, adds(event) && !isOnSite);
+      if (!isOnSite) show({ stories });
+      // A page has no stories, so this one opens in the Library.
+      else if (item)
+        navigate(formatAddress({ ...view, item, stories }, project), "push");
+    },
+    design: (id, event) =>
       show({ designs: choose(view.designs, id, adds(event)) }),
-    device: (id: View["devices"][0], event?: PickEvent) =>
-      show({ devices: choose(view.devices, id, adds(event)) }),
-    theme: (id: View["themes"][0], event?: PickEvent) =>
-      show({ themes: choose(view.themes, id, adds(event)) }),
+    device: (id, event) =>
+      siteActions
+        ? siteActions.device(id, event)
+        : show({ devices: choose(view.devices, id, adds(event)) }),
+    theme: (id, event) =>
+      siteActions
+        ? siteActions.theme(id, event)
+        : show({ themes: choose(view.themes, id, adds(event)) }),
+    page: siteActions?.page ?? null,
   };
   function isolate({ design, story, device, theme }: Frame) {
     show({
@@ -485,6 +595,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   );
 
   function rightPanel(): ReactNode {
+    if (site && !item) return <PageDetails site={site} tool={tool} />;
     if (!item || !story) return null;
     if (area === "library")
       return (
@@ -498,6 +609,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           checks={checks}
           reports={reports}
           tool={tool}
+          isOnSite={isOnSite}
           onSent={onSent}
           onStory={(slug: string, event: MouseEvent) =>
             picks.story(slug, event)
@@ -529,8 +641,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
       {bars && (
         <Header
           inert={isCovered}
-          area={area}
+          area={isOnSite ? "site" : area}
           item={item}
+          returnTo={returnTo}
           onSearch={() => setSearching(true)}
           onSettings={() => setSettings(true)}
           panels={{
@@ -572,7 +685,15 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
             />
           )}
           <div className="workspace">
-            {item && bars && (
+            {site && siteActions && (
+              <SitePreview
+                {...{ site, tool, compare }}
+                outlined={site.item === item?.id ? item : null}
+                actions={siteActions}
+                full={{ isOn: isFull, set: setFull }}
+              />
+            )}
+            {item && bars && !site && (
               <ViewBar
                 view={view}
                 item={item}
@@ -583,7 +704,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
                 onTheme={picks.theme}
               />
             )}
-            {item ? (
+            {site ? null : item ? (
               <Stage
                 {...{ view, item, review, current, edits, tool, compare }}
                 report={reports.report}
@@ -614,7 +735,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               />
             )}
           </div>
-          {bars && item && open.right && !isCompact && (
+          {bars && (item || isOnSite) && open.right && !isCompact && (
             <Resizer
               panels={panels}
               side="right"
@@ -622,7 +743,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
             />
           )}
         </main>
-        {bars && item && open.right && (
+        {bars && (item || isOnSite) && open.right && (
           <div className="panelHost" {...drawerProps(rightTitle)}>
             <aside className="details" aria-label={rightTitle}>
               {closeDrawer && (
@@ -646,9 +767,8 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
       {isSearching && (
         <Palette
           commands={listCommands({
-            studio,
-            view,
-            picks,
+            ...{ studio, view, picks },
+            shown: site,
             nameOf,
             openSettings: () => setSettings(true),
             feedback: {
