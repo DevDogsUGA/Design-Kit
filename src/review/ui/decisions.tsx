@@ -15,6 +15,9 @@ import {
 import { reopenedBy } from "./status";
 import { cls } from "./ui";
 
+/** The traffic share of each design, by its id. */
+type Split = Choice["split"];
+
 /** What the server compares, so that no click answers something newer. */
 export const versionOf = (state: ReviewState, decision: string): string =>
   state.decisions.find(({ id }) => id === decision)?.version ?? "";
@@ -175,30 +178,65 @@ function Decision({
 }) {
   const { designs } = state;
   const { id, name, description, options, choice, isSettled } = decision;
-  const { run, isRunning, failure } = useAction();
+  const { run, failure } = useAction();
   const itemNames = useItemNames();
+  /** Answers that the server has not confirmed. */
+  const [sending, setSending] = useState(0);
   /** A second click can come before the answer to the first one. */
   const latest = useRef(choice);
   const version = useRef(decision.version);
   const queue = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
-    if (isRunning) return;
+    if (sending > 0) return;
     latest.current = choice;
     version.current = decision.version;
-  }, [choice, decision.version, isRunning]);
+  }, [choice, decision.version, sending]);
   /** The next click is about what this one leaves. */
-  function change(next: Choice | null): Promise<void> {
+  function change(next: Choice | null, base = version): Promise<void> {
     latest.current = next;
+    setSending((before) => before + 1);
     queue.current = queue.current.then(async () => {
       const outcome = await run({
         type: "decide",
         decision: id,
-        version: version.current,
+        version: base.current,
         choice: next,
       });
-      if (outcome.ok) version.current = versionOf(outcome.state, id);
+      if (outcome.ok)
+        version.current = base.current = versionOf(outcome.state, id);
+      setSending((before) => before - 1);
     });
     return queue.current;
+  }
+  /** Set from the first move until the server has answered the last one. */
+  const [draft, setDraft] = useState<Split | null>(null);
+  /** The version on screen at the first move. Only the slider's answers move it. */
+  const draftVersion = useRef("");
+  const sentDraft = useRef<Split | null>(null);
+  /** Someone else answered while the user moved the slider. */
+  const [isDropped, setDropped] = useState(false);
+  /** The user can still hold the slider then. */
+  const isIgnoring = useRef(false);
+  useEffect(() => {
+    if (!draft || sending > 0 || draftVersion.current === decision.version)
+      return;
+    isIgnoring.current = draft !== sentDraft.current;
+    setDraft(null);
+    setDropped(true);
+  }, [draft, sending, decision.version]);
+  function move(split: Split) {
+    if (isIgnoring.current) return;
+    if (!draft) draftVersion.current = version.current;
+    setDropped(false);
+    setDraft(split);
+  }
+  async function release() {
+    isIgnoring.current = false;
+    if (!draft || !choice || draft === sentDraft.current) return;
+    sentDraft.current = draft;
+    await change({ ...choice, split: draft }, draftVersion);
+    // The user can move on before the answer comes.
+    setDraft((now) => (now === draft ? null : now));
   }
   const others = itemNames(decision.items.filter((other) => other !== item.id));
   const approved = itemNames(reopenedBy(decision.items, state));
@@ -263,16 +301,28 @@ function Decision({
           )}
           {choice.as === "test" && (
             <Shares
-              // Another set of designs starts with the server's shares.
-              key={choice.keep.join()}
               name={name}
-              choice={choice}
-              onChange={(split) => change({ ...choice, split })}
+              keep={choice.keep}
+              split={draft ?? choice.split}
+              onPress={() => {
+                isIgnoring.current = false;
+              }}
+              onMove={move}
+              onRelease={() => void release()}
+              onReset={() =>
+                void change({ ...choice, split: evenSplit(choice.keep) })
+              }
             />
           )}
         </div>
       )}
       <FailureNote failure={failure} />
+      {isDropped && (
+        <p role="alert" className="failure">
+          {name} changed while you moved the slider, so your change was not
+          saved.
+        </p>
+      )}
       {approved.length > 0 && (
         <p className="warning">
           A change here opens{" "}
@@ -289,36 +339,33 @@ function Decision({
 /** The traffic share of each design. The others follow, so it stays at 100. */
 function Shares({
   name,
-  choice,
-  onChange,
+  keep,
+  split,
+  onPress,
+  onMove,
+  onRelease,
+  onReset,
 }: {
   name: string;
-  choice: Choice;
-  onChange: (split: Record<string, number>) => Promise<void>;
+  keep: Choice["keep"];
+  split: Split;
+  onPress: () => void;
+  onMove: (split: Split) => void;
+  onRelease: () => void;
+  onReset: () => void;
 }) {
   const { nameOf, colorOf } = useDesigns();
-  /** Set from the first move until the server has answered the last one. */
-  const [draft, setDraft] = useState<Record<string, number> | null>(null);
-  const sent = useRef<Record<string, number> | null>(null);
-  const split = draft ?? choice.split;
-  async function commit() {
-    if (!draft || draft === sent.current) return;
-    sent.current = draft;
-    await onChange(draft);
-    // The user can move on before the answer comes.
-    setDraft((now) => (now === draft ? null : now));
-  }
   return (
     <div className="shares">
       <div className="shareBar" aria-hidden="true">
-        {choice.keep.map((design) => (
+        {keep.map((design) => (
           <i
             key={design}
             style={{ flexGrow: split[design], background: colorOf(design) }}
           />
         ))}
       </div>
-      {choice.keep.map((design) => (
+      {keep.map((design) => (
         <label key={design}>
           <span>
             <Swatch design={design} />
@@ -328,23 +375,23 @@ function Shares({
             type="range"
             aria-label={`${name}, ${nameOf(design)} traffic share`}
             min={1}
-            max={101 - choice.keep.length}
+            max={101 - keep.length}
             value={split[design] ?? 1}
             onChange={(event) =>
-              setDraft(withShare(split, design, event.target.valueAsNumber))
+              onMove(withShare(split, design, event.target.valueAsNumber))
             }
-            onPointerUp={() => void commit()}
-            onKeyUp={() => void commit()}
-            onBlur={() => void commit()}
+            onPointerDown={onPress}
+            onKeyDown={(event) => {
+              if (!event.repeat) onPress();
+            }}
+            onPointerUp={onRelease}
+            onKeyUp={onRelease}
+            onBlur={onRelease}
           />
           <output>{split[design]}%</output>
         </label>
       ))}
-      <button
-        type="button"
-        className="link"
-        onClick={() => void onChange(evenSplit(choice.keep))}
-      >
+      <button type="button" className="link" onClick={onReset}>
         <RotateCcw />
         Split evenly
       </button>
