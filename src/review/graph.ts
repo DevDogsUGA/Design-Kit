@@ -9,6 +9,8 @@ export interface ItemGraph {
    * do not wait for each other, because then nobody could approve either.
    */
   waitsFor: (id: string) => string[];
+  /** The items that this one uses and that also use it, at any depth. */
+  circle: (id: string) => string[];
 }
 
 /** `uses` can name items that do not exist. They are left out. */
@@ -33,16 +35,20 @@ export function createGraph(
       for (const other of next.get(id) ?? []) found.add(other);
     return found;
   };
+  const circleOf = (id: string) => {
+    const users = reach([id], usedBy);
+    return [...reach([id], uses)].filter((other) => users.has(other));
+  };
   return {
     uses: (id) => uses.get(id) ?? [],
     usedBy: (id) => usedBy.get(id) ?? [],
     withUsers: (list) => reach(list, usedBy),
     waitsFor: (id) => {
-      const users = reach([id], usedBy);
-      const circle = [...reach([id], uses)].filter((other) => users.has(other));
+      const circle = circleOf(id);
       return [
         ...new Set(circle.flatMap((member) => uses.get(member) ?? [])),
       ].filter((other) => !circle.includes(other));
     },
+    circle: (id) => circleOf(id).filter((other) => other !== id),
   };
 }

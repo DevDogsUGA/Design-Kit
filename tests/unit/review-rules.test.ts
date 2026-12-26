@@ -215,6 +215,8 @@ describe("createGraph", () => {
     expect(graph.waitsFor("a")).toEqual(["c"]);
     expect(graph.waitsFor("b")).toEqual(["c"]);
     expect(graph.waitsFor("d")).toEqual(["a"]);
+    expect(graph.circle("a")).toEqual(["b"]);
+    expect(graph.circle("d")).toEqual([]);
     expect([...graph.withUsers(["c"])].sort()).toEqual(["a", "b", "c", "d"]);
   });
 });
@@ -280,17 +282,64 @@ describe("an item without decisions", () => {
       "dependencies: Card waits for another item.",
     ]);
   });
-  it("lets two items that use each other be approved", () => {
-    const given = facts({
-      sources: {
-        button: source("button", ["card"]),
-        card: source("card", ["button"]),
-        page: source("page", ["card"]),
-      },
+  describe("in a circle", () => {
+    const circle = (
+      uses: Record<string, string[]>,
+      change: Partial<Facts> = {},
+      group: ReviewItem["group"] = "Components",
+    ) =>
+      facts({
+        items: Object.keys(uses).map((id) => item(id, id, { group })),
+        sources: Object.fromEntries(
+          Object.entries(uses).map(([id, used]) => [id, source(id, used)]),
+        ),
+        ...change,
+      });
+    it.each([
+      ["two", { a: ["b"], b: ["a"] }],
+      ["three", { a: ["b"], b: ["c"], c: ["a"] }],
+    ])("of %s, no item waits for another one", (_, uses) => {
+      const given = circle(uses);
+      for (const id of Object.keys(uses)) {
+        expect(show(given, id).status).toBe("ready");
+        const saved = run(given, [markAll(id), report(id)]);
+        expect(texts(given, id, saved)).toEqual([]);
+      }
+      // One approved item does not make the others wait either.
+      const one = circle(uses, { approvals: { a: approval("a") } });
+      expect(show(one, "a").status).toBe("approved");
+      expect(show(one, "b").status).toBe("ready");
     });
-    expect(show(given, "button").status).toBe("ready");
-    expect(show(given, "card").status).toBe("ready");
-    expect(show(given, "page").status).toBe("waiting");
+    it("every item waits for an outside item that one of them uses", () => {
+      const uses = { a: ["b"], b: ["c"], c: ["a", "out"], out: [], top: ["a"] };
+      const given = circle(uses);
+      for (const id of ["a", "b", "c"]) {
+        expect(show(given, id).status).toBe("waiting");
+        expect(texts(given, id)[0]).toBe("dependencies: out is not approved.");
+      }
+      const outside = circle(uses, { approvals: { out: approval("out") } });
+      expect(show(outside, "a").status).toBe("ready");
+      expect(show(outside, "top").status).toBe("waiting");
+    });
+    it("an open decision holds up only the items that it changes", () => {
+      const given = circle(
+        { a: ["b"], b: ["a"] },
+        { decisions: [{ ...banner, items: ["a"] }] },
+      );
+      expect(show(given, "a").status).toBe("decide");
+      expect(show(given, "b").status).toBe("ready");
+    });
+    it("two drafts say why Approve cannot move them", () => {
+      const uses = { a: ["b"], b: ["a"], c: ["a"] };
+      const drafts = circle(uses, {}, "Drafts");
+      const saved = run(drafts, [markAll("a"), report("a")]);
+      expect(texts(drafts, "a", saved)).toEqual([
+        expect.stringContaining(
+          "dependencies: a and b are drafts that import each other",
+        ),
+      ]);
+      expect(texts(drafts, "c").join()).not.toContain("import each other");
+    });
   });
   it("blocks every approval while design-review.json has errors", () => {
     const given = facts({ hasValidDesigns: false });

@@ -17,10 +17,12 @@ import {
   renameItem,
   type SavedAction,
 } from "./actions";
+import { hashSource } from "./approval-file";
 import {
   type ApprovalOutcome,
   planApproval,
   readApprovals,
+  readReviewer as readGitReviewer,
   removeApproval,
   runApproval,
 } from "./approvals";
@@ -187,12 +189,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       sources: Object.fromEntries(
         placed.items.map((item, index) => [
           item.id,
-          describeSources(item, read[item.id], stories[index] ?? ""),
+          describeSources(read[item.id], stories[index] ?? ""),
         ]),
       ),
       approvals: found.approvals,
-      // The key `review.breakpoints` replaces these sizes.
-      devices: mergeDevices(),
+      devices: mergeDevices(current.review?.breakpoints),
       colorSchemes,
       hasValidDesigns: placed.designProblem === null,
     };
@@ -471,22 +472,19 @@ function hideDrafts(result: ActionResult, actor: Actor): ActionResult {
 
 /**
  * The approval file does not list the story file, because a new story shows as a
- * new variation. A check still depends on it. An MDX page is its own story file.
+ * new variation. A check still depends on it.
  */
 function describeSources(
-  item: ReviewItem,
   sources: ItemSources | undefined,
   story: string,
 ): ItemFacts {
   const { files, uses } = sources ?? { files: {}, uses: [] };
   const entries = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1));
-  const checkedSource = sha256(JSON.stringify([entries, story]));
   return {
     uses,
     files,
-    source:
-      item.kind === "docs" ? checkedSource : sha256(JSON.stringify(entries)),
-    checkedSource,
+    source: sha256(JSON.stringify(entries)),
+    checkedSource: sha256(JSON.stringify([entries, story])),
   };
 }
 
@@ -509,18 +507,17 @@ function createConfigReader(appDir: string, first: DesignKitConfig) {
   };
 }
 
-/** Hashes story files with LF line ends. Unchanged files come from a cache. */
+/** Hashes story files. Unchanged files come from a cache. */
 function createStoryHasher(appDir: string) {
   const known = new Map<string, { version: string; hash: string }>();
   return async (file: string): Promise<string> => {
     try {
       const path = join(appDir, file);
-      const { mtimeMs, size } = await stat(path);
-      const version = `${mtimeMs} ${size}`;
+      const { mtimeMs, ctimeMs, size } = await stat(path);
+      const version = `${mtimeMs} ${ctimeMs} ${size}`;
       const before = known.get(file);
       if (before?.version === version) return before.hash;
-      const text = await readFile(path, "utf8");
-      const hash = sha256(text.replaceAll("\r\n", "\n"));
+      const hash = hashSource(await readFile(path));
       known.set(file, { version, hash });
       return hash;
     } catch {
@@ -535,10 +532,8 @@ function createReviewerReader(appDir: string, run: RunCommand) {
   let known: { name: string | null; at: number } | null = null;
   return async (): Promise<string | null> => {
     if (known && Date.now() - known.at < REVIEWER_AGE_MS) return known.name;
-    const { status, stdout } = await run("git", ["config", "user.name"], {
-      cwd: appDir,
-    });
-    const name = (status === 0 && stdout.trim()) || null;
+    const reviewer = await readGitReviewer(appDir, run);
+    const name = reviewer.ok ? reviewer.name : null;
     known = { name, at: Date.now() };
     return name;
   };

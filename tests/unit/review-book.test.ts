@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
+import * as appFunctions from "../../src/review/approvals";
 import {
   type AppFiles,
   createReviewBook,
@@ -22,6 +23,7 @@ import type {
   ReviewState,
   VariationKey,
 } from "../../src/review/contract";
+import { createSourceReader } from "../../src/review/sources";
 
 const reviewer = { role: "reviewer" } as const;
 const config: DesignKitConfig = {
@@ -135,7 +137,7 @@ const writeApproval: AppFiles["runApproval"] = ({ item, record }) => {
   return Promise.resolve({ ok: true, item: item.id, approval });
 };
 
-function open(): ReviewBook {
+function open(appFiles: AppFiles | undefined = files): ReviewBook {
   const book = createReviewBook({
     appDir: app,
     config,
@@ -144,7 +146,7 @@ function open(): ReviewBook {
       isStorybookBroken
         ? Promise.reject(new Error("Storybook returned HTTP 500."))
         : Promise.resolve({ entries: index }),
-    files,
+    files: appFiles,
   });
   books.push(book);
   return book;
@@ -316,6 +318,19 @@ describe("the state", () => {
       }),
     );
     expect(await groupOf()).toBe("Pages");
+    write(
+      "design-kit.json",
+      JSON.stringify({
+        ...config,
+        paths: { ...config.paths, routes: "src/components", components: "x" },
+        review: { breakpoints: { phone: { width: 400, height: 900 } } },
+      }),
+    );
+    const { devices } = await book.readProject();
+    expect(devices).toMatchObject({
+      desktop: { width: 1280, height: 800 },
+      phone: { width: 400, height: 900 },
+    });
     write("design-kit.json", "{}");
     expect(await groupOf()).toBe("Pages");
     expect((await book.readState()).problems[0]).toContain("design-kit.json");
@@ -526,6 +541,81 @@ describe("approve", () => {
     expect(isClosed).toBe(false);
     release();
     await Promise.all([running, closing]);
+  });
+});
+
+describe("with the app's real files", () => {
+  const real: AppFiles = { ...appFunctions, createSourceReader };
+  beforeEach(() => {
+    write(
+      "components.json",
+      '{ "tailwind": { "css": "src/app.css" }, "aliases": { "ui": "~/components/ui" } }',
+    );
+    write("tsconfig.json", "{}");
+    write("src/shared.ts", "export const gap = 4;\n");
+    write(
+      "src/components/button.tsx",
+      'import { gap } from "../shared";\nexport const Button = () => gap;\n',
+    );
+    write(
+      "src/components/button.stories.tsx",
+      'import { Button } from "./button";\nexport default { component: Button };\nexport const Default = {};\n',
+    );
+    write(
+      "src/components/card.tsx",
+      'import { Button } from "./button";\nexport const Card = () => Button();\n',
+    );
+    write(
+      "src/components/card.stories.tsx",
+      'import { Card } from "./card";\nexport default { component: Card };\nexport const Default = {};\n',
+    );
+    index = {
+      ...entry("button", "Button", "./src/components/button.stories.tsx"),
+      ...entry("card", "Card", "./src/components/card.stories.tsx"),
+    };
+  });
+  it("approves, finds a change behind an import, and withdraws", async () => {
+    const book = open(real);
+    expect((await book.readState()).items.card).toMatchObject({
+      status: "waiting",
+      uses: ["button"],
+    });
+    expect(await book.planApproval("button")).toEqual({
+      files: [{ path: "design-approvals/button.json", change: "create" }],
+      problem: null,
+    });
+    for (const id of ["button", "card"]) {
+      await finish(book, id);
+      const { state } = await act(book, { type: "approve", item: id });
+      expect(statusOf(state, id)).toBe("approved");
+    }
+    expect(JSON.parse(read("design-approvals/button.json"))).toMatchObject({
+      approvedBy: "Ada Lovelace",
+      variations: keys,
+    });
+    // Another checkout has only the approval files.
+    rmSync(join(app, ".design-kit"), { recursive: true });
+    expect(statusOf(await open(real).readState(), "card")).toBe("approved");
+
+    write("src/shared.ts", "export const gap = 8;\n");
+    const changed = await book.readState();
+    expect(changed.items.button).toMatchObject({
+      status: "outdated",
+      approval: { outdated: ["src/shared.ts changed"] },
+    });
+    expect(changed.items.card?.missing[0]?.text).toBe(
+      "Button changed since its approval.",
+    );
+    const { state } = await act(book, { type: "withdraw", item: "button" });
+    expect(state.items.button?.approval).toBeNull();
+  });
+  it("shows a damaged approval file as a problem", async () => {
+    write("design-approvals/button.json", "{");
+    const { problems, items } = await open(real).readState();
+    expect(problems).toEqual([
+      expect.stringContaining("design-approvals/button.json"),
+    ]);
+    expect(items.button?.approval).toBeNull();
   });
 });
 

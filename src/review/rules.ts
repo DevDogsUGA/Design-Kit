@@ -6,7 +6,7 @@
  * takes its answers from the approval files.
  */
 import type { ColorScheme } from "../theme/types";
-import type { ApprovalRecord } from "./approvals";
+import { type ApprovalRecord, changedFiles } from "./approvals";
 import { isPossible, isSameChoice, isSettled, listSteps } from "./choices";
 import type {
   ApprovalFile,
@@ -216,7 +216,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
           ...new Set([
             ...(end?.approvedAt === approval.approvedAt ? [end.reason] : []),
             ...changedDecisions(approval, mine, progressFor),
-            ...changedFiles(approval.files, source?.files ?? {}),
+            ...describeChanges(approval.files, source?.files ?? {}),
           ]),
         ];
     const outdated = !approval
@@ -323,6 +323,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
         const text = dependencyText(other);
         return text === null ? [] : [{ step: "dependencies" as const, text }];
       }),
+      ...draftCircle(item),
       // The approval file covers these.
       ...(isCurrent
         ? []
@@ -344,6 +345,25 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       missing: status === "approved" ? [] : missing,
       approval: approval ? describeApproval(approval, outdated) : null,
     };
+
+    /** Approve moves one draft, and the other one would still import it. */
+    function draftCircle({ id, name, group }: ReviewItem) {
+      if (group !== "Drafts") return [];
+      const circle = graph.circle(id);
+      const drafts = graph
+        .uses(id)
+        .filter(
+          (other) =>
+            circle.includes(other) && items.get(other)?.group === "Drafts",
+        );
+      if (drafts.length === 0) return [];
+      return [
+        {
+          step: "dependencies" as const,
+          text: `${name} and ${new Intl.ListFormat("en").format(drafts.map(nameOf))} are drafts that import each other, so Approve cannot move them one at a time. Remove one of the imports, or run design-kit promote with --with-deps.`,
+        },
+      ];
+    }
 
     function showVariations({
       keys,
@@ -561,18 +581,14 @@ function changedDecisions(
   });
 }
 
-function changedFiles(
+function describeChanges(
   before: Record<string, string>,
   after: Record<string, string>,
 ): string[] {
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])]
-    .sort()
-    .flatMap((path) => {
-      const [old, now] = [own(before, path), own(after, path)];
-      if (old === now) return [];
-      if (old === undefined) return [`${path} is new`];
-      return [now === undefined ? `${path} is gone` : `${path} changed`];
-    });
+  return changedFiles(before, after).map((path) => {
+    if (!Object.hasOwn(before, path)) return `${path} is new`;
+    return Object.hasOwn(after, path) ? `${path} changed` : `${path} is gone`;
+  });
 }
 
 /** The story file is not in the approval, so a new story is found here. */
