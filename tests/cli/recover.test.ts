@@ -419,6 +419,18 @@ describe("while another process works", () => {
     expect(readTree()).toEqual(before);
   }, 30_000);
 
+  it("needs no lock when only an original is left from a recovery", async () => {
+    await killPromote();
+    write(ROUTE, "// edited later\n");
+    expect((await recoverProject(dir)).map(({ id }) => id)).toContain(
+      "recovery.file-kept",
+    );
+    expect(readdirSync(join(dir, RECOVERY))).toHaveLength(1);
+    const lock = await takeLock(join(dir, LOCK));
+    expect(await recoverProject(dir)).toEqual([]);
+    await lock?.release();
+  }, 30_000);
+
   it("waits for a short recovery, and then goes on", async () => {
     mkdirSync(join(dir, ".design-kit"));
     const lock = await takeLock(join(dir, LOCK));

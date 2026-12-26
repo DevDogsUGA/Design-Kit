@@ -247,9 +247,15 @@ export interface Recovery extends Omit<OpenRecovery, "files"> {
   problems: string[];
 }
 
-/** Whether a process ended in the middle of its changes. */
+/**
+ * Whether a process ended in the middle of its changes. A folder that only keeps
+ * an original has no journal any more.
+ */
 export function hasAbandonedChanges(appDir: string): boolean {
-  return listAbandoned(appDir).length > 0;
+  return listAbandoned(appDir).some(
+    ({ journal }) =>
+      journal !== null && (journal === "damaged" || !journal.isDone),
+  );
 }
 
 /** Lists what a killed command left behind. Changes nothing. */
