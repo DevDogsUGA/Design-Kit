@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
+import { type RunCommand, runCommand } from "../../src/core/transaction";
 import * as appFunctions from "../../src/review/approvals";
 import {
   type Actor,
@@ -1069,6 +1070,138 @@ describe("with the app's real files", () => {
         ]);
       },
     );
+  });
+  it("keeps the decisions and the marks of a draft that gets another id", async () => {
+    const designs = (id: string) =>
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          designs: [
+            { id: "round", name: "Round" },
+            { id: "square", name: "Square" },
+          ],
+          items: [{ id, name: "Chip", versions: { round: id } }],
+          decisions: [
+            {
+              id: "shape",
+              name: "Shape",
+              items: [id, "card"],
+              options: { round: "A pill", square: "A box" },
+            },
+          ],
+        },
+        null,
+        2,
+      )}\n`;
+    write("design-review.json", designs("draft-chip"));
+    write("src/draft/chip.tsx", "export const Chip = () => null;\n");
+    write(
+      "src/draft/chip.stories.tsx",
+      'import { Chip } from "./chip";\nexport default { component: Chip, tags: ["proposed"] };\nexport const Default = {};\n',
+    );
+    write("package.json", "{}");
+    write(
+      ".storybook/main.ts",
+      'export default { addons: ["@storybook/addon-vitest"] };\n',
+    );
+    write(
+      "vitest.config.ts",
+      'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [createStorybookTestProject({ rootDir: "." })] } };\n',
+    );
+    const passes = {
+      runCommand: (...[command, args, options]: Parameters<RunCommand>) =>
+        command === "git"
+          ? runCommand(command, args, options)
+          : { status: 0, signal: null, stdout: "", stderr: "" },
+    };
+    const book = createReviewBook({
+      appDir: app,
+      config,
+      // As Storybook, which makes the id from the folder.
+      readIndex: () =>
+        Promise.resolve({
+          entries: {
+            ...index,
+            ...["draft", "ui"].reduce((found, folder) => {
+              const file = `src/${folder}/chip.stories.tsx`;
+              return existsSync(join(app, file))
+                ? { ...found, ...entry(`${folder}-chip`, "Chip", `./${file}`) }
+                : found;
+            }, {}),
+          },
+        }),
+      files: {
+        ...real,
+        planApproval: (options, item) =>
+          appFunctions.planApproval(options, item, passes),
+        runApproval: (options) => appFunctions.runApproval(options, passes),
+      },
+    });
+    books.push(book);
+    await act(book, {
+      type: "decide",
+      decision: "shape",
+      choice: { keep: ["square"], as: null, split: {} },
+    });
+    await act(book, { type: "send-changes" });
+    await book.markAddressed({ decision: "shape", text: "Done." }, "Codex");
+    await act(book, {
+      type: "confirm-change",
+      decision: "shape",
+      isDone: true,
+    });
+    await finish(book, "draft-chip");
+    const plan = await book.planApproval("draft-chip");
+    expect(plan).toMatchObject({ problem: null });
+    expect(plan?.files.map(({ path }) => path)).toEqual([
+      "src/draft/chip.stories.tsx",
+      "src/draft/chip.tsx",
+      "design-review.json",
+      "design-approvals/ui-chip.json",
+    ]);
+
+    const { state, item } = await act(book, {
+      type: "approve",
+      item: "draft-chip",
+    });
+    expect(item).toBe("ui-chip");
+    expect(read("design-review.json")).toBe(designs("ui-chip"));
+    expect(state.problems).toEqual([]);
+    expect(state.items["draft-chip"]).toBeUndefined();
+    expect(state.items["ui-chip"]).toMatchObject({
+      status: "approved",
+      decisions: ["shape"],
+      changes: [],
+      missing: [],
+    });
+    expect(state.decisions).toMatchObject([
+      {
+        id: "shape",
+        items: ["ui-chip", "card"],
+        choice: { keep: ["square"] },
+      },
+    ]);
+    expect(state.changes).toMatchObject([
+      {
+        decision: "shape",
+        items: ["ui-chip", "card"],
+        state: "done",
+      },
+    ]);
+    const { items } = await book.readProject();
+    expect(items.find(({ id }) => id === "ui-chip")?.versions).toMatchObject([
+      { design: "round", file: "src/ui/chip.stories.tsx" },
+    ]);
+    const saved = JSON.parse(savedText()) as SavedReview;
+    expect(Object.keys(saved.approved)).toEqual(["ui-chip"]);
+    expect(Object.keys(saved.checks)).toEqual(["ui-chip"]);
+    // The answers of the reviewer stay when the approval goes.
+    const { state: withdrawn } = await act(book, {
+      type: "withdraw",
+      item: "ui-chip",
+    });
+    expect(withdrawn.decisions[0]?.isSettled).toBe(true);
+    expect(textsOf(withdrawn, "ui-chip")).toEqual(["Check 3 more variations."]);
   });
   it("shows a damaged approval file as a problem", async () => {
     write("design-approvals/button.json", "{");

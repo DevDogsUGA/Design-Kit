@@ -279,7 +279,7 @@ export function createDesignFileReader(
   };
 }
 
-function parseDesignFile(text: string): DesignFileValidation {
+export function parseDesignFile(text: string): DesignFileValidation {
   const problems: ParseError[] = [];
   const value: unknown = parse(text, problems, { allowTrailingComma: true });
   const [problem] = problems;

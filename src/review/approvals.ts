@@ -33,7 +33,12 @@ import {
   hashSource,
   readApprovalFiles,
 } from "./approval-file";
-import type { ApprovalFile, ApprovalPlan } from "./contract";
+import {
+  type ApprovalFile,
+  type ApprovalPlan,
+  DESIGN_FILE_NAME,
+} from "./contract";
+import { idAfterMove, renameInDesignFile } from "./design-ids";
 import type { ReviewItem } from "./items";
 import { createSourceReader } from "./sources";
 
@@ -114,7 +119,18 @@ export async function planApproval(
       })),
       ...result.updated.map((path) => ({ path, change: "update" as const })),
     );
-    if (result.moved.length > 0) id = idAfterMove(item.id, project);
+    if (result.moved.length > 0) {
+      id = idAfterMove(item.id, {
+        draft: displayPath(project.paths, project.paths.draft),
+        ui: displayPath(project.paths, project.paths.ui),
+      });
+    }
+    try {
+      if (renameInDesigns(appDir, item.id, id) !== null)
+        files.push({ path: DESIGN_FILE_NAME, change: "update" });
+    } catch (error) {
+      return { files: [], problem: messageOf(error) };
+    }
   }
   const path = approvalPath(id) ?? start.path;
   // An earlier approval of the same item may be in the list already.
@@ -128,8 +144,8 @@ export async function planApproval(
 }
 
 /**
- * Promotes a draft, and then writes the approval file. A failure restores every
- * file. The caller has checked that the review is complete.
+ * Promotes a draft, gives its new id to design-review.json, and then writes the
+ * approval file. A failure restores every file. The caller has checked that the review is complete.
  */
 export async function runApproval(
   options: ApprovalOptions & {
@@ -205,6 +221,9 @@ export async function runApproval(
       const approval = createApproval(id, storyFile, files);
       const path = approvalPath(id);
       if (path === null) throw new Error(badId(id));
+      const designs = renameInDesigns(appDir, item.id, id);
+      if (designs !== null)
+        transaction.write(join(appDir, DESIGN_FILE_NAME), designs);
       transaction.write(join(appDir, path), formatApproval(approval));
       return approval;
     };
@@ -492,29 +511,26 @@ async function findMovedItem(
 }
 
 /**
- * The likely id after a move. Storybook makes an id from the path unless the
- * story sets a title or an id. Only its next index has the real one.
+ * The text of design-review.json with the new id of a moved item. Null when the
+ * file does not name the old id.
  */
-function idAfterMove(id: string, { paths }: Project): string {
-  const draft = displayPath(paths, paths.draft).split("/");
-  const ui = displayPath(paths, paths.ui).split("/");
-  let shared = 0;
-  while (draft[shared] !== undefined && draft[shared] === ui[shared]) {
-    shared += 1;
+function renameInDesigns(
+  appDir: string,
+  from: string,
+  to: string,
+): string | null {
+  const file = join(appDir, DESIGN_FILE_NAME);
+  if (from === to || !existsSync(file)) return null;
+  const text = readFileSync(file, "utf8");
+  if (!text.includes(JSON.stringify(from))) return null;
+  const result = renameInDesignFile(text, from, to);
+  if (!result.ok) {
+    throw new CommandFailure(
+      1,
+      errorDiagnostic("approve.design-id", result.error),
+    );
   }
-  const slug = (parts: string[]) =>
-    parts
-      .slice(shared)
-      .join("-")
-      .toLowerCase()
-      .replaceAll(/[^\p{L}\p{N}]+/gu, "-");
-  const from = `${slug(draft)}-`;
-  const at = `-${id}`.indexOf(`-${from}`);
-  return from === "-" || at === -1
-    ? id
-    : id.slice(0, at) +
-        (slug(ui) && `${slug(ui)}-`) +
-        id.slice(at + from.length);
+  return result.text === text ? null : result.text;
 }
 
 /** Splits a refusal into sentences for the reviewer and a command's output. */

@@ -632,6 +632,83 @@ describe("the approval of another item", () => {
   );
 });
 
+describe("design-review.json", () => {
+  const OLD = "ui-draft-button";
+  const designs = (id: string) => `{
+  "schemaVersion": 1,
+  "designs": [{ "id": "round", "name": "Round" }],
+  "items": [{ "id": "${id}", "name": "Button", "versions": { "round": "${id}" } }],
+  // Ask this first.
+  "decisions": [
+    { "id": "shape", "name": "Shape", "items": ["${id}"], "options": { "round": "A pill" } }
+  ]
+}
+`;
+
+  it("gets the new id of a moved item", async () => {
+    write("design-review.json", designs(OLD));
+    const draft = component(DRAFT, "button");
+    expect(
+      (await planApproval(options(), draft, { runCommand: runner() })).files,
+    ).toContainEqual({ path: "design-review.json", change: "update" });
+    const { outcome } = await approve(draft, undefined, {
+      runCommand: runner(() => {
+        // Storybook's own id is known only after the checks.
+        expect(read("design-review.json")).toBe(designs(OLD));
+        return OK;
+      }),
+    });
+    expect(outcome).toMatchObject({ ok: true, item: "ui-button" });
+    expect(read("design-review.json")).toBe(designs("ui-button"));
+  });
+
+  it("goes back when the approval fails after it", async () => {
+    write("design-review.json", designs(OLD));
+    const failure = await expectFailure(component(DRAFT, "button"), undefined, {
+      transaction: {
+        beforeChange: (path) => {
+          if (!path.includes("design-approvals")) return;
+          expect(read("design-review.json")).toBe(designs("ui-button"));
+          throw new Error("The disk is full.");
+        },
+      },
+    });
+    expect(failure.error).toContain("The disk is full.");
+  });
+
+  it("stays as it is without the id", async () => {
+    write("design-review.json", designs("ui-card"));
+    const draft = component(DRAFT, "button");
+    const plan = await planApproval(options(), draft, { runCommand: runner() });
+    expect(plan.files.map(({ path }) => path)).not.toContain(
+      "design-review.json",
+    );
+    expect((await approve(draft)).outcome).toMatchObject({ ok: true });
+    expect(read("design-review.json")).toBe(designs("ui-card"));
+  });
+
+  it("stops the approval when two items cannot become one", async () => {
+    write(
+      "design-review.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        designs: [{ id: "round", name: "Round" }],
+        items: [
+          { id: OLD, name: "Button", versions: { round: "a" } },
+          { id: "ui-button", name: "Button", versions: { round: "b" } },
+        ],
+        decisions: [],
+      }),
+    );
+    const draft = component(DRAFT, "button");
+    const text = 'Both items have a version for "round"';
+    expect(
+      (await planApproval(options(), draft, { runCommand: runner() })).problem,
+    ).toContain(text);
+    expect((await expectFailure(draft)).error).toContain(text);
+  });
+});
+
 it("ends every approval when a color of the theme changes", async () => {
   write("src/app.css", '@import "./colors.css";\n');
   write("src/colors.css", ":root { --brand: #123456; }\n");
