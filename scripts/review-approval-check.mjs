@@ -187,19 +187,31 @@ export const Broken = {
     throw new Error("Broken on purpose.");
   },
 };
+// Only the page of its story test has the focus of the browser.
 export const TakesFocus = {
   args: { children: <input aria-label="Name" /> },
-  play: ({ canvasElement }: { canvasElement: HTMLElement }) =>
-    canvasElement.querySelector("input")?.focus(),
+  play: ({ canvasElement }: { canvasElement: HTMLElement }) => {
+    canvasElement.querySelector("input")?.focus();
+    if (!document.hasFocus()) throw new Error("The page has no focus.");
+  },
 };
 export const SlowPlay = {
   play: () => new Promise((done) => setTimeout(done, 5000)),
 };
-// It fails for a reason that no file of the app has.
+// Its text gets pale for a reason that no file of the app has.
 export const Last = {
-  play: () => {
-    if (localStorage.getItem("approval-check")) throw new Error("It failed later.");
-  },
+  render: () => (
+    <Sidebar>
+      <p
+        style={{
+          background: "#ffffff",
+          color: localStorage.getItem("approval-check") ? "#bbbbbb" : "#000000",
+        }}
+      >
+        Last text
+      </p>
+    </Sidebar>
+  ),
 };
 `,
   [`${folder}/panel-fieldwork.stories.tsx`]: `import { Panel } from "${toDraft}/approval-panel";
@@ -478,6 +490,7 @@ try {
   const perStory = 3 * config.colorSchemes.length;
   /** Approving moves a draft and runs the app's checks. */
   const APPROVAL_MS = 90_000;
+  const STORY_TESTS_MS = 120_000;
   async function openNextOf(item) {
     await page
       .getByText(`${item} is approved.`)
@@ -961,7 +974,11 @@ try {
     .filter(({ issues }) => issues === null)
     .map(({ key }) => key);
   check("A run leaves no variation unchecked", left.length === 0, left.join());
-  await panel.getByText(`${perStory * 3} failed`).waitFor();
+  // The story tests run for each size and theme, one after the other.
+  await panel
+    .getByText(`${perStory * 3} failed`)
+    .waitFor({ timeout: STORY_TESTS_MS });
+  await panel.getByText("running").first().waitFor({ state: "detached" });
   const issues = await panel.locator(".findings li").allInnerTexts();
   check(
     "A run checks every variation with at most four pages",
@@ -1058,7 +1075,7 @@ try {
   // The old result stays on the page until it knows about the edit.
   await panel.getByText(`${perStory} failed`).waitFor({ state: "detached" });
   await button(/^Run (checks|again)$/).click();
-  await panel.getByText(`${all} passed`).waitFor({ timeout: 60_000 });
+  await panel.getByText(`${all} passed`).waitFor({ timeout: STORY_TESTS_MS });
 
   // A larger group. The next one has the same size.
   await step("Variations").click();
@@ -1208,7 +1225,10 @@ try {
   );
   await page.goto(`${origin}/review/approval-sidebar/approve?story=last`);
   await panel.getByText("does not count while a check fails").waitFor();
-  await panel.getByText("The play function of Last fails").first().waitFor();
+  await panel
+    .getByText("Last fails the check color-contrast")
+    .first()
+    .waitFor();
   await look("late-failure", [1500, 375]);
   const suspended = (await readState()).items["approval-sidebar"].status;
   const outcomes = [];
@@ -1250,7 +1270,7 @@ try {
     `${between}, then ${failedAgain}`,
   );
   await panel.getByRole("link", { name: "Open checks" }).click();
-  await button("Waive play in Last").click();
+  await button("Waive color-contrast in Last").click();
   await panel.getByRole("link", { name: "Open in Library" }).waitFor();
   const renewed = (await readState()).items["approval-sidebar"];
   check(

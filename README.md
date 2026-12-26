@@ -113,7 +113,8 @@ A move can change the Storybook id of a component. Approve then writes the new i
 These changes open an approved item again:
 
 - An edit to the component, to its stories, or to a file that it imports at any depth. An edit to a button also opens every item that uses the button.
-- An edit to the theme. It opens every item, because every preview loads the theme. `design-kit add` can write tokens into the theme, and that also opens every item.
+- An edit to a part of the theme that the item depends on: a token or class that its files name, whatever those read, and every rule that applies to all elements. A page of documentation depends on the whole theme. A comment, or a new token that nothing names, opens no component. When Design-Kit cannot tell, the edit opens every item.
+- An edit to a file of another package in the same Git repository that the item, the theme or `.storybook` imports, also when Git ignores that file. When the file is missing, the studio says which package to build. Until then nobody can approve the item. The approval counts again after the build if nothing else changed.
 - Another size for a device in `design-kit.json`.
 - Another choice for one of its decisions.
 - A check that fails later. Fix it or waive it, and the same approval counts again.
@@ -355,7 +356,7 @@ pnpm fixture vinext-cloudflare test
 
 If a step fails, the command prints the folder and leaves it in place. Run one fixture at a time, because each run rebuilds `dist`.
 
-`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way.
+`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 
