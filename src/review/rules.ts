@@ -278,6 +278,7 @@ function applyRules(
   const changes = facts.decisions.flatMap((decision): RequestedChange[] => {
     const found = progressFor(decision);
     if (!isSettled(found.choice)) return [];
+    const asked = [questionOf(decision, facts.designs), found.choice];
     return [
       {
         decision: decision.id,
@@ -289,6 +290,7 @@ function applyRules(
           facts.designs,
           decision.items.map(nameOf),
         ),
+        version: sha256(JSON.stringify(asked)).slice(0, 16),
         state: stateOf(found),
         addressed: found.addressed,
       },
@@ -778,14 +780,6 @@ function progressOf(
     ? { ...found, choice }
     : { ...NO_PROGRESS, question: found.question, choice, at: found.at };
 }
-
-/** Changes when the reviewer asks for another change. */
-export const requestOf = ({
-  name,
-  items,
-  steps,
-}: Pick<RequestedChange, "name" | "items" | "steps">): string =>
-  sha256(JSON.stringify([name, items, steps])).slice(0, 16);
 
 function stateOf({
   isSent,

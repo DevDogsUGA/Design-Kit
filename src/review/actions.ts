@@ -25,7 +25,6 @@ import {
   type Progress,
   type Review,
   type SavedReview,
-  requestOf,
   type Stamp,
   timeOf,
 } from "./rules";
@@ -65,7 +64,7 @@ export interface AddressAction {
   decision: string;
   /** What the agent did, for the reviewer. */
   text: string;
-  /** From `requestOf`, when the agent read the change. An old one is refused. */
+  /** From the change, when the agent read the change. An old one is refused. */
   version?: string;
 }
 
@@ -424,7 +423,7 @@ function markAddressed(
   const { state, name, items, progress, about } = change;
   if (state === "done")
     return refuse(`The reviewer already confirmed the change for ${name}.`);
-  if (version !== undefined && version !== requestOf(change))
+  if (version !== undefined && version !== change.version)
     return refuse(
       `The change for ${name} is another one now. Call get_item again.`,
     );

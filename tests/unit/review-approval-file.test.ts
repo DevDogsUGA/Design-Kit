@@ -65,6 +65,12 @@ describe("parseApproval", () => {
     expect(await check(text, { filepath: "a.json" })).toBe(true);
   });
 
+  it("keeps the id of the draft", () => {
+    const moved = { ...approval, movedFrom: "draft-button" };
+    expect(parseApproval(formatApproval(moved), "ui-button")).toEqual({
+      ...{ ok: true, approval: moved },
+    });
+  });
   it("accepts a file without storyFile, and drops unknown keys", () => {
     const { storyFile: _, ...rest } = approval;
     expect(
@@ -108,6 +114,7 @@ describe("parseApproval", () => {
     ["devices", { ...mergeDevices(), phone: { width: "375", height: 812 } }],
     ["waived", [{ story: "a" }]],
     ["waived", [{ story: "a", rule: " " }]],
+    ["movedFrom", "../chip"],
     ["storyFile", "/etc/passwd"],
     ["storyFile", "a\u0000.stories.tsx"],
     ["files", { "../secret": "a".repeat(64) }],

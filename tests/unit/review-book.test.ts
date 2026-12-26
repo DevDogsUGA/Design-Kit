@@ -23,6 +23,7 @@ import {
   type RunCommand,
   runCommand,
 } from "../../src/core/transaction";
+import { recoverFiles } from "../../src/core/recovery";
 import { type FileChange, hashSource } from "../../src/review/approval-file";
 import * as appFunctions from "../../src/review/approvals";
 import {
@@ -1778,21 +1779,26 @@ describe("events", () => {
     const { cursor } = await book.waitForEvents({
       ...{ after: null, milliseconds: 0 },
     });
-    expect(existsSync(join(app, ".design-kit/review.json"))).toBe(false);
-    // As after a pull.
+    // As after a pull. Another studio can be the first that reads it.
     write("design-approvals/button.json", JSON.stringify(approvalOf("button")));
+    await open().readState();
     const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
     expect(next.events).toMatchObject([
       { type: "item.approved", item: "button", by: { name: "Ada" } },
     ]);
   });
-  it("say nothing about an approval of a command that was killed", async () => {
-    let reads = 0;
-    const book = open({
-      ...files,
-      readApprovals: (...given) => {
-        reads++;
-        if (reads === 3) {
+  it.each([
+    ["is still there", false],
+    ["was put back by another studio meanwhile", true],
+  ])(
+    "say nothing about an approval of a killed command that %s",
+    async (_, isRecovered) => {
+      let isKilled = false;
+      const book = open({
+        ...files,
+        readApprovals: async (...given) => {
+          if (!isKilled) return files.readApprovals(...given);
+          isKilled = false;
           const file = join(app, "design-approvals/button.json");
           new FileTransaction({
             journal: { appDir: app, command: "review" },
@@ -1805,19 +1811,24 @@ describe("events", () => {
             join(root, name),
             join(root, name.replace(/_\d+_/, `_${pid}_`)),
           );
-        }
-        return files.readApprovals(...given);
-      },
-    });
-    await act(book, comment());
-    const { cursor } = await book.waitForEvents({
-      ...{ after: null, milliseconds: 0 },
-    });
-    while (reads < 5) await book.readState();
-    const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
-    expect(next.events).toEqual([]);
-    expect(existsSync(join(app, "design-approvals/button.json"))).toBe(false);
-  });
+          const found = await files.readApprovals(...given);
+          if (isRecovered) recoverFiles(app);
+          return found;
+        },
+      });
+      await act(book, comment());
+      const { cursor } = await book.waitForEvents({
+        ...{ after: null, milliseconds: 0 },
+      });
+      isKilled = true;
+      const state = await book.readState();
+      expect(isKilled).toBe(false);
+      expect(state.items.button?.approval).toBeNull();
+      const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
+      expect(next.events).toEqual([]);
+      expect(existsSync(join(app, "design-approvals/button.json"))).toBe(false);
+    },
+  );
   it("say when a cursor is too old, or from another review", async () => {
     const book = open();
     await act(book, comment());
@@ -1871,42 +1882,85 @@ describe("events", () => {
 });
 
 describe("a comment on a draft that got another id", () => {
+  // A story can have a title of its own, so no rule gives the second id.
+  const [from, to] = ["proposed-chip", "library-chip"];
+  const [draft, built] = [
+    "src/draft/chip.stories.tsx",
+    "src/ui/chip.stories.tsx",
+  ];
   const add = (book: ReviewBook) =>
     act(book, {
-      ...{ type: "add-comment", item: "draft-chip", source: "old" },
+      ...{ type: "add-comment", item: from, source: "old" },
       place: {
-        ...{ view: "library", item: "draft-chip", story: "default" },
+        ...{ view: "library", item: from, story: "default" },
         ...{ design: null, device: "phone", theme: "light", props: {} },
       },
       ...{ element: null, text: "Too small.", severity: "blocking" },
     });
-  beforeEach(() => {
-    const file = "src/ui/chip.stories.tsx";
+  const about = async (book: ReviewBook) =>
+    (await book.readState()).comments.map(({ item, place }) => [
+      item,
+      place?.view === "library" && place.item,
+    ]);
+  function list(id: string, file: string) {
     write(file, "1");
-    write("src/ui/chip.tsx", "1");
-    index = { ...index, ...entry("ui-chip", "Chip", `./${file}`) };
-    write(
-      "design-approvals/ui-chip.json",
-      JSON.stringify({ ...approvalOf("ui-chip"), files: readPair(file) }),
+    index = { ...index, ...entry(id, "Chip", `./${file}`) };
+  }
+  const drop = (id: string) => {
+    index = Object.fromEntries(
+      Object.entries(index).filter(([story]) => !story.startsWith(id)),
     );
-  });
-  it("holds up the approved item, also when it comes late", async () => {
+  };
+  const approveBuilt = (more: Partial<ApprovalFile>) =>
+    write(
+      `design-approvals/${to}.json`,
+      JSON.stringify({ ...approvalOf(to), files: readPair(built), ...more }),
+    );
+  /** The files after an approval, without the end that saves the review. */
+  function promoteDraft() {
+    drop(from);
+    list(to, built);
+    approveBuilt({ movedFrom: from, approvedAt: new Date().toISOString() });
+  }
+
+  it("follows it when the studio stopped before it saved the move", async () => {
+    list(from, draft);
     const book = open();
-    expect(statusOf(await book.readState(), "ui-chip")).not.toBe("feedback");
     await add(book);
-    const state = await book.readState();
-    expect(state.comments).toMatchObject([
-      { item: "ui-chip", place: { item: "ui-chip" }, text: "Too small." },
-    ]);
-    expect(statusOf(state, "ui-chip")).toBe("feedback");
+    promoteDraft();
+    expect(await about(open())).toEqual([[to, to]]);
+    expect(statusOf(await book.readState(), to)).toBe("feedback");
   });
-  it("stays while the draft is still there", async () => {
-    write("src/draft/chip.stories.tsx", "1");
+  it("follows it when it is saved after the approval", async () => {
+    promoteDraft();
+    const book = open();
+    expect(statusOf(await book.readState(), to)).not.toBe("feedback");
+    await pause(5);
+    await add(book);
+    expect(await about(book)).toEqual([[to, to]]);
+    expect(statusOf(await book.readState(), to)).toBe("feedback");
+  });
+  it("stays when only the draft is gone for a moment", async () => {
+    list(from, draft);
+    list(to, built);
+    approveBuilt({});
     const book = open();
     await add(book);
-    expect((await book.readState()).comments).toMatchObject([
-      { item: "draft-chip" },
-    ]);
+    drop(from);
+    rmSync(join(app, draft));
+    expect(await about(book)).toEqual([[from, from]]);
+    list(from, draft);
+    expect(statusOf(await book.readState(), from)).toBe("feedback");
+  });
+  it("stays on a later draft with the same id", async () => {
+    promoteDraft();
+    const book = open();
+    await book.readState();
+    await pause(5);
+    list(from, draft);
+    await add(book);
+    drop(from);
+    expect(await about(book)).toEqual([[from, from]]);
   });
 });
 
@@ -2008,6 +2062,37 @@ describe("an agent", () => {
         ],
       },
     });
+  });
+  it("cannot report the request from before a new description", async () => {
+    const book = open();
+    const send = async () => {
+      await act(book, {
+        ...{ type: "decide", decision: "shape" },
+        choice: { keep: ["orbit"], as: null, split: {} },
+      });
+      await act(book, { type: "send-feedback" });
+      const [change] = (await book.readState(agent)).changes;
+      return change?.version ?? "";
+    };
+    const report = (version: string) =>
+      book.markAddressed(
+        { decision: "shape", text: "Done.", version },
+        "Codex",
+      );
+    const old = await send();
+    const file = JSON.parse(read("design-review.json")) as {
+      decisions: object[];
+    };
+    file.decisions = file.decisions.map((decision) => ({
+      ...decision,
+      description: "In every state.",
+    }));
+    write("design-review.json", JSON.stringify(file));
+    const version = await send();
+    expect(await report(old)).toMatchObject({
+      error: expect.stringContaining("another one now"),
+    });
+    expect(await report(version)).toMatchObject({ ok: true });
   });
   it("does not see a sent change that got another item", async () => {
     const book = open();

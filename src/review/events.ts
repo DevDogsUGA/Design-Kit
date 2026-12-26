@@ -32,8 +32,7 @@ export interface Cause {
 
 /**
  * Adds the events between two saved reviews. Returns `after` itself when there
- * is nothing to save. `first` is from `seenNow`, for a review that has saved
- * nothing yet.
+ * is nothing to save.
  */
 export function recordEvents(
   facts: Facts,
@@ -41,9 +40,8 @@ export function recordEvents(
   after: SavedReview,
   cause: Cause,
   now: number,
-  first: SeenReview | null = null,
 ): SavedReview {
-  const last = before.seen ?? first ?? seenNow(facts, before);
+  const last = before.seen ?? seenNow(facts, before);
   const { seen, comments, changes } = describe(facts, after, last);
   const found = [
     ...commentEvents(comments, last.comments, cause.by),

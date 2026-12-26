@@ -16,7 +16,7 @@ function comment(number: number, values: Partial<Comment> = {}): Comment {
 }
 const change = (values: Partial<RequestedChange> = {}): RequestedChange => ({
   ...{ decision: "look", name: "Orbit", items: ["card"], steps: [] },
-  ...{ state: "sent", addressed: null },
+  ...{ version: "1", state: "sent", addressed: null },
   ...values,
 });
 const review = (

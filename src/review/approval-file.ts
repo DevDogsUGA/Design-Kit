@@ -195,7 +195,7 @@ export function parseApproval(text: string, item: string): Parsed {
     reason: `${key} must be ${rule}.`,
   });
   const { schemaVersion, name, approvedBy, approvedAt, storyFile } = value;
-  const { variations, waived, files } = value;
+  const { variations, waived, files, movedFrom } = value;
   const decisions = readList(value.decisions, readDecision);
   const devices = readDevices(value.devices);
   if (schemaVersion !== 1) return wrong("schemaVersion", "1");
@@ -228,6 +228,9 @@ export function parseApproval(text: string, item: string): Parsed {
   ) {
     return wrong("storyFile", "a relative path");
   }
+  if (movedFrom !== undefined && !(isText(movedFrom) && isItemId(movedFrom))) {
+    return wrong("movedFrom", "the id of a draft");
+  }
   if (!isHashes(files)) {
     return wrong("files", "relative paths with SHA-256 hashes");
   }
@@ -244,6 +247,7 @@ export function parseApproval(text: string, item: string): Parsed {
       devices,
       waived,
       ...(storyFile !== undefined && { storyFile }),
+      ...(movedFrom !== undefined && { movedFrom }),
       files,
     },
   };

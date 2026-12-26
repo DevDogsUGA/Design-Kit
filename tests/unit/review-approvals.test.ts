@@ -320,6 +320,7 @@ describe("a draft", () => {
     expect(Object.keys(approvals)).toEqual(["ui-button"]);
     expect(approvals["ui-button"]).toMatchObject({
       storyFile: `${UI}/button.stories.tsx`,
+      movedFrom: "ui-draft-button",
       files: {
         [`${UI}/button.tsx`]: sha256(read(`${UI}/button.tsx`)),
       },

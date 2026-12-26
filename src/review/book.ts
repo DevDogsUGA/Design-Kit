@@ -3,7 +3,7 @@
  * the studio. The tools of `mcp.ts` use the same book as an agent.
  */
 import { existsSync } from "node:fs";
-import { join, posix } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { detectColorSchemes } from "../cli/doctor";
 import { describeRunning, recoverProject } from "../cli/recover";
@@ -41,7 +41,6 @@ import type {
 } from "./contract";
 import type { ReviewEvent } from "./comments";
 import { createDesignFileReader } from "./design-file";
-import { idAfterMove } from "./design-ids";
 import { placeDesigns } from "./designs";
 import { recordEvents, seenNow } from "./events";
 import { listItems, type ReviewItem } from "./items";
@@ -56,7 +55,6 @@ import {
   recordApproval,
   type Review,
   type SavedReview,
-  type SeenReview,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
 import {
@@ -194,8 +192,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   let frozen: Snapshot | null = null;
   /** The last snapshot from before another studio or command began. */
   let last: Snapshot | null = null;
-  /** What agents saw first, while the review has nothing to save. */
-  let firstSeen: SeenReview | null = null;
 
   // ---- One job at a time
 
@@ -327,12 +323,22 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return publish(last ?? snapshot, stored, { running });
     // A command can start after the first look and be killed before the second.
     // What it left is not true yet, so the files go back and are read again.
-    if (hasAbandonedChanges(appDir)) {
+    // Another studio can also have put them back in between.
+    const isNew = snapshot.fingerprint !== last?.fingerprint;
+    if (
+      hasAbandonedChanges(appDir) ||
+      (isNew && !(await hasSameApprovals(snapshot)))
+    ) {
       if (attempt < MAX_READS) return refresh(attempt + 1);
       return publish(last ?? snapshot, stored);
     }
     last = snapshot;
     return publish(snapshot, await noteChanges(snapshot, stored));
+  }
+
+  async function hasSameApprovals({ facts }: Snapshot): Promise<boolean> {
+    const { approvals } = await files.readApprovals(appDir);
+    return JSON.stringify(approvals) === JSON.stringify(facts.approvals);
   }
 
   /** Saves the events of a file edit, or of an approval that ended. */
@@ -345,10 +351,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       by: authorOf(nameActor({ role: "reviewer" }, reviewer)),
       isAction: false,
     };
-    if (stored.saved.seen === null) firstSeen ??= seenNow(facts, stored.saved);
     const note = (before: SavedReview) => {
-      const saved = followPromotions(before, snapshot);
-      return recordEvents(facts, saved, saved, cause, Date.now(), firstSeen);
+      const saved = followPromotions(before, facts);
+      return recordEvents(facts, saved, saved, cause, Date.now());
     };
     if (note(stored.saved) === stored.saved) return stored;
     try {
@@ -364,29 +369,35 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   /**
    * An approval gives a draft another id, and its comments follow. The studio can
    * stop between the two, and another page can save a comment with the old id
-   * after it. Then the comment would hold up nothing.
+   * after it. Then the comment would hold up nothing. A later draft can have the
+   * same id, so only these two kinds follow.
    */
   function followPromotions(
     saved: SavedReview,
-    { facts, config: { paths } }: Snapshot,
+    { items, approvals }: Facts,
+    /** The review before an action that saves a comment. */
+    before: SavedReview = saved,
   ): SavedReview {
-    const ids = new Set(
-      saved.comments.flatMap(({ item, place }) => [
-        ...(item === null ? [] : [item]),
-        ...(place?.view === "library" ? [place.item] : []),
-      ]),
-    );
+    const has = (id: string) => items.some((item) => item.id === id);
+    const known = new Set(before.comments.map(({ id }) => id));
     let { comments } = saved;
-    for (const from of ids) {
-      if (facts.items.some(({ id }) => id === from)) continue;
-      const to = idAfterMove(from, paths);
-      const item = facts.items.find(({ id }) => id === to);
-      if (!item || !own(facts.approvals, to)) continue;
-      // Storybook can leave out a draft for a moment, while someone edits it.
-      const draft = join(appDir, paths.draft, posix.basename(item.file));
-      if (!existsSync(draft)) comments = renameInComments(comments, from, to);
+    for (const { item: to, movedFrom: from, approvedAt } of Object.values(
+      approvals,
+    )) {
+      if (from === undefined || has(from) || !has(to)) continue;
+      const moved = Date.parse(approvedAt);
+      comments = comments.map((comment) => {
+        const isAbout =
+          comment.item === from ||
+          (comment.place?.view === "library" && comment.place.item === from);
+        return isAbout && (comment.at <= moved || !known.has(comment.id))
+          ? renameInComments([comment], from, to)[0]!
+          : comment;
+      });
     }
-    return comments === saved.comments ? saved : { ...saved, comments };
+    return comments.every((comment, index) => comment === saved.comments[index])
+      ? saved
+      : { ...saved, comments };
   }
 
   /** Gives the state its revision, which grows when anything changed. */
@@ -510,7 +521,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         const cause = { by: authorOf(named), isAction: true };
         return change.saved === saved
           ? saved
-          : recordEvents(facts, saved, change.saved, cause, now, firstSeen);
+          : recordEvents(
+              ...[facts, saved, followPromotions(change.saved, facts, saved)],
+              ...[cause, now],
+            );
       }
       error = change.error;
       return saved;
@@ -787,6 +801,26 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
+  /**
+   * Someone who has a cursor hears about everything after it. So the review that
+   * they saw is saved first, also when it has nothing yet. Another studio could
+   * otherwise begin with a later one.
+   */
+  async function keepSeen({
+    snapshot: { facts },
+    stored,
+  }: Current): Promise<StoredReview> {
+    if (stored.saved.seen !== null) return stored;
+    try {
+      return await store.update((saved) =>
+        saved.seen === null ? { ...saved, seen: seenNow(facts, saved) } : saved,
+      );
+    } catch {
+      // Without the lock the next request tries again.
+      return stored;
+    }
+  }
+
   async function waitForEvents({
     after,
     milliseconds,
@@ -797,9 +831,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     let from = after;
     for (;;) {
       // Storybook can have an error while an agent edits a story.
-      const { saved } = await track(readCurrent).then(
-        ({ stored }) => stored,
-        () => store.read(),
+      const { saved } = await track(readCurrent).then(keepSeen, () =>
+        store.read(),
       );
       const { lastEvent, events } = saved;
       from ??= lastEvent;

@@ -225,6 +225,7 @@ export async function runApproval(
         renameInQuestion(decision, item.id, id),
       ),
       storyFile,
+      ...(id !== item.id && { movedFrom: item.id }),
       files,
     });
     /**

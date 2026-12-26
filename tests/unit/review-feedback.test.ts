@@ -35,7 +35,7 @@ const change = (
   state: RequestedChange["state"],
 ): RequestedChange => ({
   ...{ decision, name: `Change ${decision}`, items: ["card"], state },
-  ...{ steps: ["Build it."], addressed: null },
+  ...{ steps: ["Build it."], version: "1", addressed: null },
 });
 const decision = (id: string): DecisionState => ({
   ...{ id, name: id, description: "", items: ["card"], options: {} },

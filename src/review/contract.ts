@@ -96,6 +96,8 @@ export interface RequestedChange {
   name: string;
   items: string[];
   steps: string[];
+  /** Changes with the decision, its texts and the choice. */
+  version: string;
   /**
    * draft: only the reviewer sees it. sent: agents can read it. addressed: an
    * agent says it is in the code. done: the reviewer agrees.
@@ -358,6 +360,8 @@ export interface ApprovalFile {
    * without Storybook, so this file tells it whether the item still exists.
    */
   storyFile?: string;
+  /** The id of the draft, when this approval promoted it. Comments follow it. */
+  movedFrom?: string;
   /**
    * SHA-256 of the story file or MDX page, of everything in the app that it
    * imports, and of the theme stylesheet with the local files that it imports.

@@ -11,7 +11,6 @@ import {
   type Variation,
 } from "./contract";
 import type { ReviewItem } from "./items";
-import { requestOf } from "./rules";
 import { askedIn } from "./threads";
 
 /** `origin` is the address of the studio. */
@@ -121,7 +120,7 @@ export function describeChange(
   const { decision, name, steps, addressed } = change;
   return {
     id: decision,
-    version: requestOf(change),
+    version: change.version,
     name,
     status: change.state,
     steps,
