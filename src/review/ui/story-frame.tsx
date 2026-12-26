@@ -4,6 +4,7 @@ import type { Size } from "../arrange";
 import {
   type FrameMessage,
   readMessage,
+  restoreFocus,
   storybookMessage,
   type StorybookRequest,
   watchContent,
@@ -11,7 +12,7 @@ import {
 import type { CheckIssue } from "../contract";
 import type { ReviewRect } from "../frame-messages";
 import type { PropValue } from "../props";
-import { returnFocus } from "./focus";
+import { enterPreview, returnFocus } from "./focus";
 import { issuesOf } from "./reports";
 import { cls } from "./ui";
 
@@ -284,8 +285,14 @@ export function StoryFrame({
         if (rendered === storyId) setContent({ storyId, rect: message.rect });
         break;
       case "focused":
-        returnFocus(node);
+      case "entered": {
+        const restore = () =>
+          node.contentWindow?.postMessage(restoreFocus, storybook);
+        const page = { frame: node, restore };
+        if (message.kind === "entered") enterPreview(page);
+        else returnFocus(page, isHidden);
         break;
+      }
       case "wheel": {
         // The canvas handles it as if the pointer were over the canvas.
         const box = node.getBoundingClientRect();

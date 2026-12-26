@@ -184,12 +184,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
   const nameOf = (id: string) => items.get(id)?.name ?? id;
   /** The stories that show each design, because the reviewer compares them. */
   const versionsOf = (ids: readonly string[]) =>
-    ids.flatMap((id) =>
-      (items.get(id)?.versions ?? []).map(({ design, stories }) => [
-        design,
-        stories.map((story) => story.id),
-      ]),
-    );
+    ids.map((id) => storiesOfDesigns(items.get(id)));
 
   const decisions = facts.decisions.map((decision): DecisionState => {
     const { choice, isSent, addressed, isDone } = progressFor(decision);
@@ -548,23 +543,30 @@ export function recordApproval(review: Review, id: string): ApprovalRecord {
   };
 }
 
+interface ShownDesigns {
+  item: string;
+  designs: { design: string; stories: string[] }[];
+}
+
+function storiesOfDesigns(
+  item: ReviewItem | undefined,
+): ShownDesigns["designs"] {
+  return (item?.versions ?? []).map(({ design, stories }) => ({
+    design,
+    stories: stories.map((story) => story.id),
+  }));
+}
+
 /**
  * The stories that show each design in the item's decisions. The approval file
  * does not have them, so an approval compares them before the write.
  */
-export function listShownDesigns(
-  review: Review,
-  id: string,
-): { design: string; stories: string[] }[] {
+export function listShownDesigns(review: Review, id: string): ShownDesigns[] {
   const mine = review.review(id).decisions;
   return review.decisions
     .filter((decision) => mine.includes(decision.id))
     .flatMap(({ items }) => items)
-    .flatMap((other) => review.item(other)?.versions ?? [])
-    .map(({ design, stories }) => ({
-      design,
-      stories: stories.map((story) => story.id),
-    }));
+    .map((item) => ({ item, designs: storiesOfDesigns(review.item(item)) }));
 }
 
 // ---- Parts of the rules

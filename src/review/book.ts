@@ -516,13 +516,16 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     // The decisions in the approval already name the item by its new id.
     const expected = { ...record, decisions: approval.decisions };
     // A design can be a story of the item itself, which has a new id now.
-    const shown = listShownDesigns(before.review, item.id).map((version) => ({
-      ...version,
-      stories: version.stories.map((story) =>
-        story.startsWith(`${item.id}--`)
-          ? id + story.slice(item.id.length)
-          : story,
-      ),
+    const renamed = (story: string) =>
+      story.startsWith(`${item.id}--`)
+        ? id + story.slice(item.id.length)
+        : story;
+    const shown = listShownDesigns(before.review, item.id).map((given) => ({
+      item: given.item === item.id ? id : given.item,
+      designs: given.designs.map(({ design, stories }) => ({
+        design,
+        stories: stories.map(renamed),
+      })),
     }));
     if (
       JSON.stringify(recordApproval(review, id)) !== JSON.stringify(expected) ||

@@ -614,8 +614,9 @@ describe("two studios of one app", () => {
   });
 });
 
-it("approves nothing when two designs swap their stories at the end", async () => {
-  const design = (first: string, second: string) =>
+describe("a change to the designs at the end", () => {
+  type Shown = Record<string, Record<string, string>>;
+  const show = (versions: Shown) =>
     write(
       "design-review.json",
       JSON.stringify({
@@ -624,41 +625,60 @@ it("approves nothing when two designs swap their stories at the end", async () =
           { id: "a", name: "A" },
           { id: "b", name: "B" },
         ],
-        items: [
-          { id: "button", name: "Button", versions: { a: first, b: second } },
-        ],
+        items: Object.entries(versions).map(([id, versions]) => ({
+          id,
+          name: id === "button" ? "Button" : "Card",
+          versions,
+        })),
         decisions: [
           {
             id: "shape",
             name: "Shape",
-            items: ["button"],
+            items: ["button", "card"],
             options: { a: "Round", b: "Square" },
           },
         ],
       }),
     );
-  design("button", "card");
-  const book = open();
-  await act(book, {
-    type: "decide",
-    decision: "shape",
-    choice: { keep: ["a"], as: null, split: {} },
-  });
-  await act(book, { type: "confirm-change", decision: "shape", isDone: true });
-  await finish(book, "button");
-  approve = (options) => {
-    design("card", "button");
-    return writeApproval(options);
-  };
-  expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
-    ok: false,
-    error:
-      "The review of Button changed during the approval. Look at it again.",
-  });
-  design("button", "card");
-  approve = writeApproval;
-  expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
-    ok: true,
+  it.each<[string, Shown, Shown]>([
+    [
+      "two designs swap their stories",
+      { button: { a: "button", b: "card" }, card: {} },
+      { button: { a: "card", b: "button" }, card: {} },
+    ],
+    [
+      "another item gets the designs",
+      { button: { a: "button", b: "card" }, card: {} },
+      { button: {}, card: { a: "button", b: "card" } },
+    ],
+  ])("refuses the approval when %s", async (_, before, after) => {
+    show(before);
+    const book = open();
+    await act(book, {
+      type: "decide",
+      decision: "shape",
+      choice: { keep: ["a"], as: null, split: {} },
+    });
+    await act(book, {
+      type: "confirm-change",
+      decision: "shape",
+      isDone: true,
+    });
+    await finish(book, "button");
+    approve = (options) => {
+      show(after);
+      return writeApproval(options);
+    };
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+      ok: false,
+      error:
+        "The review of Button changed during the approval. Look at it again.",
+    });
+    show(before);
+    approve = writeApproval;
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+      ok: true,
+    });
   });
 });
 
