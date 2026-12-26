@@ -418,6 +418,7 @@ function applyRules(
         JSON.stringify([
           source?.source ?? "",
           DEVICE_IDS.map((device) => facts.devices[device]),
+          isThemed(facts),
           mine.map((decision) => {
             const { choice } = progressFor(decision);
             return [

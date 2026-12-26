@@ -257,6 +257,25 @@ describe("a play function that failed in a preview", () => {
     });
     expect(issuesOf(small, report(small, clean, failed))).toEqual([]);
   });
+  it("is not cleared by a check from before a second color scheme", () => {
+    const key: VariationKey = "default/phone/dark";
+    const dark = factsOf({ colorSchemes: ["dark"] });
+    const { source } = createReview(dark, EMPTY_REVIEW).review("ui-box");
+    const both = factsOf({ colorSchemes: ["light", "dark"] });
+    const saved = answer(both, report(both, [{ key }]), {
+      [key]: { result: "failed", text: "Failed in the test" },
+    });
+    const late = applyAction(
+      createReview(both, saved),
+      {
+        ...{ type: "report-checks", item: "ui-box", source },
+        results: [{ variation: key, issues: [], isAsked: true }],
+      },
+      { role: "reviewer" },
+      1,
+    );
+    expect(late).toMatchObject({ ok: false });
+  });
   it("is tested again when the app gets a second color scheme", () => {
     const key: VariationKey = "default/phone/dark";
     const dark = factsOf({ colorSchemes: ["dark"] });

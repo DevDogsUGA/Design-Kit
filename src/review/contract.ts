@@ -188,12 +188,13 @@ export interface ItemReview {
   status: ItemStatus;
   /**
    * Changes with what a reviewer sees of the item: its files, the device sizes,
-   * and its decisions with their texts, choices and the stories of each design.
+   * whether previews get a theme, and its decisions with their texts, choices and
+   * the stories of each design.
    */
   source: string;
   /**
-   * Changes with the item's files and the device sizes only. A preview that
-   * loaded its page for another value may show old code.
+   * Changes with the item's files, the device sizes and whether previews get a
+   * theme only. A preview that loaded its page for another value may show old code.
    */
   code: string;
   /**
