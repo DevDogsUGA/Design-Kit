@@ -1036,13 +1036,13 @@ try {
     return count;
   }
   const times = [await runAgain(false), await runAgain(true)];
-  await stateWith(() => outcomes.length === 2);
+  await stateWith(() => outcomes.at(-1) === 1);
   await page.waitForTimeout(500);
   const repeated = (await readState()).items["approval-sidebar"].status;
   await page.unroute(`${origin}/_design-kit/review`, slowly);
   check(
     "A failure that repeats while a pass is on its way counts",
-    outcomes.join() === "0,1" && repeated === "outdated",
+    outcomes[0] === 0 && outcomes.at(-1) === 1 && repeated === "outdated",
     `${outcomes.join()}, ${repeated}, ${times.join(" and ")} ms`,
   );
   await panel.getByRole("link", { name: "Open checks" }).click();

@@ -8,7 +8,7 @@ import type {
 } from "../../src/review/contract";
 import { mergeDevices } from "../../src/review/project";
 import type { Outcome } from "../../src/review/ui/data";
-import { createReportQueue } from "../../src/review/ui/reports";
+import { axeAnswerOf, createReportQueue } from "../../src/review/ui/reports";
 
 const phone = "plain/phone/light";
 const desktop = "plain/desktop/light";
@@ -192,5 +192,26 @@ describe("the queue of check results", () => {
     page.approve(false);
     page.read();
     expect(page.again).toHaveBeenCalledOnce();
+  });
+});
+
+describe("what counts as a result of axe", () => {
+  const finished = {
+    issues: null,
+    failures: [],
+    isDocs: false,
+    isAxeOff: false,
+    isAxeInstalled: true,
+  };
+  it.each([
+    ["a report without a finding", { issues: [] }, "done"],
+    ["a report with a finding", { issues: [contrast] }, "done"],
+    ["no report, with the addon", {}, "silent"],
+    ["no report, without the addon", { isAxeInstalled: false }, "missing"],
+    ["no report, because axe is off", { isAxeOff: true }, "done"],
+    ["a story that failed before axe ran", { failures: [contrast] }, "done"],
+    ["a docs page", { isDocs: true }, "done"],
+  ])("%s", (_, story, answer) => {
+    expect(axeAnswerOf({ ...finished, ...story })).toBe(answer);
   });
 });

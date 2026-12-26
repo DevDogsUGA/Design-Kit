@@ -23,6 +23,28 @@ export interface Report {
   again: () => void;
 }
 
+/**
+ * "done" is a result. "missing" also counts, because the app has no axe. After
+ * "silent" the check stays open: axe should have sent a report, and did not.
+ */
+export type AxeAnswer = "done" | "missing" | "silent";
+
+export function axeAnswerOf(story: {
+  /** Null when axe sent no report. */
+  issues: readonly CheckIssue[] | null;
+  /** An error, or a failed play function. */
+  failures: readonly CheckIssue[];
+  isDocs: boolean;
+  /** The story or the project turned axe off. */
+  isAxeOff: boolean;
+  isAxeInstalled: boolean;
+}): AxeAnswer {
+  // A story with a failure does not pass, whatever axe says.
+  if (story.issues || story.failures.length > 0) return "done";
+  if (story.isDocs || story.isAxeOff) return "done";
+  return story.isAxeInstalled ? "silent" : "missing";
+}
+
 /** Results about one source of one item. The server takes them together. */
 interface Batch {
   item: string;

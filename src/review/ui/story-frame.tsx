@@ -11,6 +11,7 @@ import {
 import type { CheckIssue } from "../contract";
 import type { ReviewRect } from "../frame-messages";
 import type { PropValue } from "../props";
+import { type AxeAnswer, axeAnswerOf } from "./reports";
 
 /** Space around the content, for focus rings and shadows. */
 const MARGIN = 24;
@@ -60,7 +61,7 @@ export interface StoryResult {
    * has one, the story did not turn it off, and no report came. The story can
    * then have problems that nobody saw.
    */
-  axe: "done" | "missing" | "silent";
+  axe: AxeAnswer;
 }
 
 /** A failed play function also shows as an error of the story. */
@@ -210,11 +211,11 @@ export function StoryFrame({
     reported.current = storyId;
     if (source === null) return;
     const found = [...failures.current, ...(issues ?? [])];
-    // A story with a failure does not pass, whatever axe says.
-    const isDone = issues !== null || found.length > 0 || viewMode === "docs";
-    const isOff = skipsAxe.current || addon.current?.isOff === true;
-    const isMissing = addon.current?.isInstalled === false;
-    const axe = isDone || isOff ? "done" : isMissing ? "missing" : "silent";
+    const axe = axeAnswerOf({
+      ...{ issues, failures: failures.current, isDocs: viewMode === "docs" },
+      isAxeOff: skipsAxe.current || addon.current?.isOff === true,
+      isAxeInstalled: addon.current?.isInstalled !== false,
+    });
     onResult({ storyId, source, issues: found, axe });
   }
   function markRendered() {
