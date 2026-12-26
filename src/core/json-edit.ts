@@ -1,9 +1,14 @@
 /** Edits JSON files that people also edit, so comments and layout stay. */
+import { isDeepStrictEqual } from "node:util";
 import {
   applyEdits,
   createScanner,
   type Edit,
+  findNodeAtLocation,
+  getNodeValue,
   type Node as JsonNode,
+  parseTree,
+  visit,
 } from "jsonc-parser";
 
 /**
@@ -118,4 +123,281 @@ function readGap(text: string, start: number, limit = text.length): Gap {
     }
     afterLineComment = isLineComment;
   }
+}
+
+// ---- Single settings
+
+/** Keys from the root of the file to one value. */
+export type KeyPath = readonly [string, ...string[]];
+
+/** The default `printWidth` of Prettier. */
+const PRINT_WIDTH = 80;
+/** One more level of indentation in a file that has no other. */
+const STEP = "  ";
+
+/**
+ * Sets one value, and changes no other text. An object only gets the keys that
+ * `value` has, and a missing object is created. A line that the value makes too
+ * long breaks as Prettier breaks it. `modify` from jsonc-parser moves a comment
+ * behind the last property to the new one, and it formats the line before it.
+ */
+export function setValue(text: string, path: KeyPath, value: unknown): string {
+  return breakLongLine(replaceValue(text, path, value), path);
+}
+
+function replaceValue(text: string, path: KeyPath, value: unknown): string {
+  const root = parseRoot(text);
+  const node = findNodeAtLocation(root, [...path]);
+  if (node?.type === "object" && isRecord(value)) {
+    return Object.entries(value).reduce(
+      (result, [key, entry]) => replaceValue(result, [...path, key], entry),
+      text,
+    );
+  }
+  if (node) {
+    return isDeepStrictEqual(getNodeValue(node), value)
+      ? text
+      : splice(text, node, printInline(value));
+  }
+  const [first, ...rest] = path.slice(0, -1);
+  const key = path.at(-1) ?? path[0];
+  if (first === undefined) return addProperty(text, root, key, value);
+  const parent = findNodeAtLocation(root, [first, ...rest]);
+  return parent?.type === "object"
+    ? addProperty(text, parent, key, value)
+    : replaceValue(text, [first, ...rest], { [key]: value });
+}
+
+/**
+ * Deletes one property, and then each object above it that has nothing left. An
+ * object with a comment in it stays.
+ */
+export function removeValue(text: string, path: KeyPath): string {
+  const property = findNodeAtLocation(parseRoot(text), [...path])?.parent;
+  const siblings = property?.parent?.children;
+  if (!property || !siblings) return text;
+  const result = removeChild(text, siblings, siblings.indexOf(property));
+  const [first, ...rest] = path.slice(0, -1);
+  if (first === undefined) return result;
+  const parent = findNodeAtLocation(parseRoot(result), [first, ...rest]);
+  return parent && /^\{\s*\}$/.test(sourceOf(result, parent))
+    ? removeValue(result, [first, ...rest])
+    : result;
+}
+
+/** Deletes the items of an array that `isKept` refuses. */
+export function filterItems(
+  text: string,
+  path: KeyPath,
+  isKept: (value: unknown) => boolean,
+): string {
+  const items = findNodeAtLocation(parseRoot(text), [...path])?.children ?? [];
+  const index = items.findIndex((item) => !isKept(getNodeValue(item)));
+  return index < 0
+    ? text
+    : filterItems(removeChild(text, items, index), path, isKept);
+}
+
+/** True when the value at `path` has a comment in it. */
+export function hasCommentAt(text: string, path: KeyPath): boolean {
+  const node = findNodeAtLocation(parseRoot(text), [...path]);
+  return node !== undefined && hasComment(sourceOf(text, node));
+}
+
+/** Adds a value at the end of an array. The array must exist. */
+export function addItem(text: string, path: KeyPath, value: unknown): string {
+  const list = findNodeAtLocation(parseRoot(text), [...path]);
+  if (list?.type !== "array") throw new Error("There is no such array.");
+  return addChild(text, list, () => printInline(value));
+}
+
+const addProperty = (
+  text: string,
+  object: JsonNode,
+  key: string,
+  value: unknown,
+): string =>
+  addChild(
+    text,
+    object,
+    (layout) =>
+      `${JSON.stringify(key)}: ${layout ? printLines(value, layout) : printInline(value)}`,
+  );
+
+/** `lineBreak` includes the indentation of the line that a value starts on. */
+interface Layout {
+  lineBreak: string;
+  step: string;
+}
+
+/**
+ * Puts a child behind the last one, in the layout of that one. A comment behind
+ * the last one stays with it. `print` gets no layout for a list on one line.
+ */
+function addChild(
+  text: string,
+  parent: JsonNode,
+  print: (layout: Layout | null) => string,
+): string {
+  const newLine = text.includes("\r\n") ? "\r\n" : "\n";
+  const outer = indentAt(text, parent.offset);
+  const last = parent.children?.at(-1);
+  if (!last) {
+    // The comments in it stay above the new child.
+    const source = sourceOf(text, parent);
+    const step = outer.includes("\t") ? "\t" : STEP;
+    const lineBreak = newLine + outer + step;
+    return splice(
+      text,
+      parent,
+      `${source.slice(0, -1).trimEnd()}${lineBreak}${print({ lineBreak, step })}${newLine}${outer}${source.slice(-1)}`,
+    );
+  }
+  const from = last.offset + last.length;
+  const { end, hasComma, hasLineComment } = readLineEnd(text, from);
+  const isOnOwnLine = /\n[ \t]*$/.test(text.slice(0, last.offset));
+  const indent = indentAt(text, last.offset);
+  const lineBreak = newLine + indent;
+  const child =
+    isOnOwnLine || hasLineComment
+      ? `${lineBreak}${print({ lineBreak, step: stepBetween(outer, indent) })}`
+      : ` ${print(null)}`;
+  return [
+    text.slice(0, from),
+    hasComma ? "" : ",",
+    text.slice(from, end),
+    child,
+    hasComma ? "," : "",
+    text.slice(end),
+  ].join("");
+}
+
+/** What follows a value on its line and belongs to it. */
+function readLineEnd(
+  text: string,
+  start: number,
+): { end: number; hasComma: boolean; hasLineComment: boolean } {
+  const scanner = createScanner(text, false);
+  scanner.setPosition(start);
+  let end = start;
+  let hasComma = false;
+  for (;;) {
+    scanner.scan();
+    const from = scanner.getTokenOffset();
+    const to = from + scanner.getTokenLength();
+    const token = text.slice(from, to);
+    if (token.startsWith("//"))
+      return { end: to, hasComma, hasLineComment: true };
+    if (token === "," || token.startsWith("/*")) {
+      end = to;
+      hasComma ||= token === ",";
+    } else if (!/^[ \t]+$/.test(token))
+      return { end, hasComma, hasLineComment: false };
+  }
+}
+
+/**
+ * An edit can make a line longer than Prettier allows. The outermost object on
+ * `path` that is on this line then gets more lines. Prettier keeps an object
+ * that already has some.
+ */
+function breakLongLine(text: string, path: KeyPath): string {
+  const root = parseRoot(text);
+  for (const [index] of path.entries()) {
+    const node = findNodeAtLocation(root, path.slice(0, index + 1));
+    if (node?.type !== "object") return text;
+    const source = sourceOf(text, node);
+    if (source.includes("\n")) continue;
+    const start = text.lastIndexOf("\n", node.offset) + 1;
+    const line = text.slice(start).split(/\r?\n/, 1)[0] ?? "";
+    if (line.length <= PRINT_WIDTH || hasComment(source)) return text;
+    const indent = indentAt(text, node.offset);
+    const lineBreak = text.includes("\r\n") ? "\r\n" : "\n";
+    return splice(
+      text,
+      node,
+      printFitting(getNodeValue(node), {
+        used: node.offset - start,
+        lineBreak: lineBreak + indent,
+        step: indent.includes("\t") ? "\t" : STEP,
+      }),
+    );
+  }
+  return text;
+}
+
+/** Prints each object with one line for each key. */
+function printLines(value: unknown, { lineBreak, step }: Layout): string {
+  if (!isRecord(value)) return printInline(value);
+  const inner = lineBreak + step;
+  const entries = Object.entries(value).map(
+    ([key, entry]) =>
+      `${inner}${JSON.stringify(key)}: ${printLines(entry, { lineBreak: inner, step })}`,
+  );
+  return `{${entries.join(",")}${lineBreak}}`;
+}
+
+/** Prints an object on one line where it fits. `used` is what is before it. */
+function printFitting(
+  value: unknown,
+  { used, lineBreak, step }: Layout & { used: number },
+): string {
+  const inline = printInline(value);
+  // One column is for the comma after it.
+  if (!isRecord(value) || used + inline.length < PRINT_WIDTH) return inline;
+  const inner = lineBreak + step;
+  const indent = inner.replace(/^\r?\n/, "").length;
+  const entries = Object.entries(value).map(([key, entry]) => {
+    const name = `${JSON.stringify(key)}: `;
+    return `${inner}${name}${printFitting(entry, { used: indent + name.length, lineBreak: inner, step })}`;
+  });
+  return `{${entries.join(",")}${lineBreak}}`;
+}
+
+function printInline(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(printInline).join(", ")}]`;
+  if (!isRecord(value)) return JSON.stringify(value);
+  const entries = Object.entries(value).map(
+    ([key, entry]) => `${JSON.stringify(key)}: ${printInline(entry)}`,
+  );
+  return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
+}
+
+function parseRoot(text: string): JsonNode {
+  const root = parseTree(text, [], { allowTrailingComma: true });
+  if (root?.type !== "object") throw new Error("The file is no JSON object.");
+  return root;
+}
+
+const sourceOf = (text: string, { offset, length }: JsonNode): string =>
+  text.slice(offset, offset + length);
+
+const splice = (
+  text: string,
+  { offset, length }: JsonNode,
+  content: string,
+): string => text.slice(0, offset) + content + text.slice(offset + length);
+
+function indentAt(text: string, offset: number): string {
+  const start = text.lastIndexOf("\n", offset - 1) + 1;
+  return /^[ \t]*/.exec(text.slice(start))?.[0] ?? "";
+}
+
+const stepBetween = (outer: string, inner: string): string =>
+  inner.length > outer.length && inner.startsWith(outer)
+    ? inner.slice(outer.length)
+    : STEP;
+
+function hasComment(source: string): boolean {
+  let isFound = false;
+  visit(source, {
+    onComment: () => {
+      isFound = true;
+    },
+  });
+  return isFound;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

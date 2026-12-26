@@ -1,11 +1,10 @@
 import {
   LayoutGrid,
   ListChecks,
-  Moon,
   PanelLeft,
   PanelRight,
   Search,
-  Sun,
+  Settings,
 } from "lucide-react";
 import { type Area, REVIEW_PATH } from "../address";
 import type { ReviewItem } from "../items";
@@ -20,17 +19,15 @@ export function Header({
   area,
   item,
   panels,
-  isDark,
-  setDark,
   onSearch,
+  onSettings,
 }: {
   inert: boolean;
   area: Area;
   item: ReviewItem | null;
   panels: Record<"left" | "right", { open: boolean; toggle: () => void }>;
-  isDark: boolean;
-  setDark: (dark: boolean) => void;
   onSearch: () => void;
+  onSettings: () => void;
 }) {
   const { project } = useStudio();
   return (
@@ -82,10 +79,11 @@ export function Header({
           <span>Search</span> <kbd>{PALETTE_KEY}</kbd>
         </button>
         <Icon
-          icon={isDark ? Sun : Moon}
-          title={isDark ? "Light studio" : "Dark studio"}
-          hint="Change the colors of the studio. The previews keep theirs."
-          onClick={() => setDark(!isDark)}
+          icon={Settings}
+          title="Settings"
+          hint="Change the studio theme, the preview sizes and design-kit.json."
+          aria-haspopup="dialog"
+          onClick={onSettings}
         />
         <Icon
           icon={PanelRight}

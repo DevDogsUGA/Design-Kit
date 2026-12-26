@@ -13,6 +13,7 @@ import type { DesignKitConfig } from "../../src/core/config";
 import type { AppFiles } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
+import { readSettings } from "../../src/review/settings";
 import { REVIEW_PROPS_PATH } from "../../src/storybook/review-plugin";
 
 const index = {
@@ -141,7 +142,10 @@ describe("the review server", () => {
     const wrong = `design_kit_review_${new URL(server.origin).port}=wrong`;
     const visitors: Record<string, string>[] = [{}, { cookie: wrong }];
     for (const headers of visitors) {
-      for (const path of ["project", "review", "review/approval", "props"]) {
+      for (const path of [
+        ...["project", "review", "review/approval", "props"],
+        ...["settings", "settings/reopened"],
+      ]) {
         const closed = await get(`/_design-kit/${path}`, headers);
         expect(closed.status).toBe(401);
         expect(await closed.json()).toEqual({
@@ -325,6 +329,78 @@ describe("the review server", () => {
     });
     expect((await get("/_design-kit/review/approval?item=x")).status).toBe(404);
     expect((await get("/_design-kit/review/approval")).status).toBe(404);
+  });
+  describe("the settings", () => {
+    const read = async () => {
+      const response = await get("/_design-kit/settings");
+      const file = readSettings(app);
+      expect(await response.json()).toEqual(file);
+      return file;
+    };
+    const send = (body: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${server.origin}/_design-kit/settings`, {
+        method: "POST",
+        headers: {
+          ...studio(),
+          "content-type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+    const text = () => readFileSync(join(app, "design-kit.json"), "utf8");
+    const sizes = { phone: { width: 402, height: 874 } };
+
+    it("can only be read and saved by the browser of the reviewer", async () => {
+      const before = text();
+      const { version } = await read();
+      const body = { version, changes: { sizes } };
+      const agent = { authorization: `Bearer ${server.agentToken}` };
+      expect((await send(body, { cookie: "" })).status).toBe(401);
+      expect((await send(body, { cookie: "", ...agent })).status).toBe(401);
+      expect((await get("/_design-kit/settings", agent)).status).toBe(401);
+      for (const origin of ["http://127.0.0.1:1", "null", ""])
+        expect((await send(body, { origin })).status).toBe(403);
+      const plain = { "content-type": "text/plain" };
+      expect((await send(body, plain)).status).toBe(415);
+      const large = { ...body, version: "x".repeat(1024 * 1024) };
+      expect((await send(large)).status).toBe(413);
+      for (const wrong of [
+        {},
+        { version },
+        { version, changes: { kitVersion: "9" } },
+      ])
+        expect((await send(wrong)).status).toBe(400);
+      expect(text()).toBe(before);
+    });
+    it("apply without a restart, also while Storybook has an error", async () => {
+      const { version } = await read();
+      broken = true;
+      const response = await send({ version, changes: { sizes } });
+      broken = false;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ kind: "saved" });
+      expect(JSON.parse(text())).toEqual({
+        ...config,
+        review: { breakpoints: sizes },
+      });
+      const state = await (await get("/_design-kit/review")).json();
+      expect(state).toMatchObject({ project: { devices: sizes } });
+      // The page still has the version from before this save.
+      const old = await send({ version, changes: { sizes: {} } });
+      expect(await old.json()).toMatchObject({ kind: "changed" });
+    });
+    it("say how much other sizes open again", async () => {
+      const ask = async (phone: string) =>
+        (
+          await get(
+            `/_design-kit/settings/reopened?desktop=1280x800&tablet=768x1024&phone=${phone}`,
+          )
+        ).json();
+      expect(await ask("402x874")).toEqual({
+        reopened: { variations: 0, items: 0 },
+      });
+      expect(await ask("2x874")).toEqual({ reopened: null });
+    });
   });
   it("passes on Storybook's error", async () => {
     broken = true;

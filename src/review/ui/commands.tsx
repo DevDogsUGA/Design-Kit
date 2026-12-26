@@ -14,6 +14,7 @@ import {
   PanelRight,
   Plug,
   Send,
+  Settings,
 } from "lucide-react";
 import {
   BUILT,
@@ -55,6 +56,7 @@ export function listCommands({
   picks,
   toggles,
   nameOf,
+  openSettings,
   feedback,
 }: {
   studio: Studio;
@@ -62,6 +64,7 @@ export function listCommands({
   picks: Picks;
   toggles: Record<"compare" | "full" | "left" | "right" | "dark", Toggle>;
   nameOf: (design: string) => string;
+  openSettings: () => void;
   /** Of every item. */
   feedback: {
     unsent: number;
@@ -177,6 +180,15 @@ export function listCommands({
     flag("left", PanelLeft),
     flag("right", PanelRight),
     flag("dark", Moon),
+    {
+      id: "settings",
+      kind: "command",
+      group: "Commands",
+      name: "Open settings",
+      icon: Settings,
+      more: "theme preview sizes breakpoints design-kit.json configuration",
+      run: openSettings,
+    } satisfies Command,
   ];
   if (!item) return [...items, ...toggled];
 
