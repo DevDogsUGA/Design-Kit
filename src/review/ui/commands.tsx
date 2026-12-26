@@ -8,6 +8,7 @@ import {
   ListChecks,
   type LucideIcon,
   Maximize,
+  MessageSquare,
   Moon,
   PanelLeft,
   PanelRight,
@@ -62,7 +63,12 @@ export function listCommands({
   toggles: Record<"multi" | "full" | "left" | "right" | "dark", Toggle>;
   nameOf: (design: string) => string;
   /** Of every item. */
-  feedback: { unsent: number; send: () => void; connect: () => void };
+  feedback: {
+    unsent: number;
+    send: () => void;
+    connect: () => void;
+    strays: { count: number; open: () => void };
+  };
 }): Command[] {
   const { item } = view;
   const go = (address: string) => () => navigate(address, "push");
@@ -128,6 +134,20 @@ export function listCommands({
             note: String(feedback.unsent),
             more: "agents comments changes",
             run: feedback.send,
+          } satisfies Command,
+        ]
+      : []),
+    ...(feedback.strays.count > 0
+      ? [
+          {
+            id: "strays",
+            kind: "command",
+            group: "Commands",
+            name: "Comments on missing items",
+            icon: MessageSquare,
+            note: String(feedback.strays.count),
+            more: "deleted lost story",
+            run: feedback.strays.open,
           } satisfies Command,
         ]
       : []),

@@ -7,27 +7,24 @@ import {
   describeFeedback,
   type Feedback,
   sendingOf,
-  unsentFeedback,
 } from "../feedback";
-import type { ReviewItem } from "../items";
 import { feedbackMarkdown } from "../markdown";
 import { FailureNote, useAction, useStudio } from "./context";
 import { Dialog } from "./dialog";
 
 export type OnSent = (feedback: Feedback, state: ReviewState) => void;
 
-/** One button for everything of the item that no agent can see yet. */
+/** One button for all of it. */
 export function SendFeedback({
-  item,
+  unsent,
   state,
   onSent,
 }: {
-  item: ReviewItem;
+  unsent: Feedback;
   state: ReviewState;
   onSent: OnSent;
 }) {
   const { run, isRunning, failure } = useAction();
-  const unsent = unsentFeedback(state, item.id);
   const total = countFeedback(unsent);
   async function send() {
     const outcome = await run(sendingOf(unsent, state));
@@ -113,7 +110,7 @@ export function ConnectDialog({
 
 const COPIED_MS = 2500;
 
-function CopyButton({
+export function CopyButton({
   text,
   children,
 }: {

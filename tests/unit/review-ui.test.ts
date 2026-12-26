@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Comment } from "../../src/review/comments";
 import type {
   ApprovalState,
   ItemReview,
@@ -35,10 +36,12 @@ import {
   firstToReview,
   isCovered,
   isStepDone,
+  isWithAgents,
   nextDependency,
   otherChanges,
   reopenedBy,
   reviewSections,
+  waitsForComment,
 } from "../../src/review/ui/status";
 
 const designs = [{ id: "orbit" }, { id: "field" }, { id: "broad" }];
@@ -382,6 +385,29 @@ describe("the review list", () => {
       reasons: ["files", "checks"],
     };
     expect(isCovered(review("outdated", { approval: changed }))).toBe(false);
+
+    const comment: Comment = {
+      ...{ id: "c", number: 1, item: "tag", place: null, element: null },
+      ...{ text: "Wrong", severity: "blocking", at: 1, isSent: true },
+      ...{ by: { role: "agent", name: "Claude" }, replies: [], version: "v" },
+      ...{ addressed: null, isResolved: false, isAboutOldCode: false },
+    };
+    const covered = review("feedback", { approval });
+    const waits = (values: Partial<Comment>, of = covered) =>
+      waitsForComment("tag", of, [{ ...comment, ...values }]);
+    // It is about the whole item, so no variation has a flag.
+    expect(waits({})).toBe(true);
+    expect(waits({ isResolved: true })).toBe(false);
+    expect(waits({ severity: "suggestion" })).toBe(false);
+    expect(waits({ item: "card" })).toBe(false);
+    expect(waits({}, review("feedback"))).toBe(false);
+  });
+  it("marks only changes together that agents know", () => {
+    const states = ["draft", "sent", "addressed", "done"] as const;
+    expect(states.filter((state) => isWithAgents({ state }))).toEqual([
+      "sent",
+      "addressed",
+    ]);
   });
   it("knows an approval that only waits for a waiver", () => {
     const tag: ReviewItem = {

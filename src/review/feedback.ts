@@ -1,33 +1,47 @@
 /** What the reviewer has written and no agent can see yet. */
 import type { Comment } from "./comments";
 import type { RequestedChange, ReviewState, StudioAction } from "./contract";
-import { threadsOf } from "./places";
+import { strayComments, threadsOf } from "./places";
 
 export interface Feedback {
   comments: Comment[];
   changes: RequestedChange[];
 }
 
-/** Of what the item's panel lists, or of the whole review without an item. */
+const isUnsent = ({ isSent, isResolved, by }: Comment) =>
+  !isSent && !isResolved && by.role === "human";
+
+/**
+ * Of what the item's panel lists. Without an item, of what the panels of all
+ * items list, so that nobody sends a comment that they cannot find.
+ */
 export function unsentFeedback(
   state: ReviewState,
   item: string | null,
 ): Feedback {
+  const strays = strayComments(state.project.items, state.comments);
   const comments =
-    item === null ? state.comments : threadsOf(item, state.comments);
-  const decisions = item === null ? null : (state.items[item]?.decisions ?? []);
+    item === null
+      ? state.comments.filter((comment) => !strays.includes(comment))
+      : threadsOf(item, state.comments);
+  const reviews =
+    item === null ? Object.values(state.items) : [state.items[item]];
+  const decisions = new Set(
+    reviews.flatMap((review) => review?.decisions ?? []),
+  );
   return {
-    comments: comments.filter(
-      ({ isSent, isResolved, by }) =>
-        !isSent && !isResolved && by.role === "human",
-    ),
+    comments: comments.filter(isUnsent),
     changes: state.changes.filter(
-      (change) =>
-        change.state === "draft" &&
-        (decisions?.includes(change.decision) ?? true),
+      (change) => change.state === "draft" && decisions.has(change.decision),
     ),
   };
 }
+
+/** Of the comments whose item is gone. */
+export const unsentStrays = ({ project, comments }: ReviewState): Feedback => ({
+  comments: strayComments(project.items, comments).filter(isUnsent),
+  changes: [],
+});
 
 export const countFeedback = ({ comments, changes }: Feedback): number =>
   comments.length + changes.length;

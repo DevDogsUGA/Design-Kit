@@ -9,6 +9,7 @@ import {
   describeFeedback,
   sendingOf,
   unsentFeedback,
+  unsentStrays,
 } from "../../src/review/feedback";
 import type { ReviewItem } from "../../src/review/items";
 import { feedbackMarkdown } from "../../src/review/markdown";
@@ -95,6 +96,27 @@ describe("the feedback to send", () => {
   it("has everything without an item", () => {
     expect(numbers(null)).toEqual([1, 5, 6]);
     expect(unsentFeedback(state, null).changes).toHaveLength(2);
+  });
+  it("leaves out what no panel lists, because its item is gone", () => {
+    const place = { ...inCard.place, item: "gone" } as Comment["place"];
+    const lost = stateWith({
+      comments: [
+        comment(1),
+        comment(2, { item: "gone" }),
+        comment(3, { item: "gone", place }),
+        // The panel of Card still lists it.
+        comment(4, { ...inCard, item: "gone" }),
+        comment(5, { item: "gone", isSent: true }),
+        comment(6, { item: null }),
+      ],
+      changes: [change("look", "draft"), change("nowhere", "draft")],
+    });
+    const sent = unsentFeedback(lost, null);
+    expect(sent.comments.map(({ number }) => number)).toEqual([1, 4]);
+    expect(sent.changes.map(({ decision }) => decision)).toEqual(["look"]);
+    const strays = unsentStrays(lost);
+    expect(strays.comments.map(({ number }) => number)).toEqual([2, 3, 6]);
+    expect(strays.changes).toEqual([]);
   });
   it("carries the versions that are on screen", () => {
     expect(sendingOf(unsentFeedback(state, "card"), state)).toEqual({

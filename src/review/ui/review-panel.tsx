@@ -6,6 +6,7 @@ import {
   type ReviewState,
   type ReviewStep,
 } from "../contract";
+import { unsentFeedback } from "../feedback";
 import type { ReviewItem } from "../items";
 import { countOpenThreads, threadsOf } from "../places";
 import type { Annotations } from "./annotations";
@@ -24,6 +25,7 @@ import {
   nextDependency,
   STEP_NAMES,
 } from "./status";
+import { useLostDrafts } from "./strays";
 import { cls, StudioLink } from "./ui";
 import type { VariationReview } from "./variation-review";
 import { Variations } from "./variations";
@@ -46,6 +48,7 @@ interface ReviewPanelProps {
 export function ReviewPanel(props: ReviewPanelProps) {
   const { item, step, review, state, tool } = props;
   const threads = threadsOf(item.id, state.comments);
+  const lost = useLostDrafts(item.id).length;
   /**
    * Open comments show next to the other steps. The reviewer can close them,
    * until they ask for a thread or for the step.
@@ -55,7 +58,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
   const hasComments =
     choice?.at === at
       ? choice.isOpen
-      : countOpenThreads(threads) > 0 ||
+      : countOpenThreads(threads) + lost > 0 ||
         step === "comments" ||
         threads.some(({ id }) => id === tool.focused);
   return (
@@ -86,7 +89,8 @@ export function ReviewPanel(props: ReviewPanelProps) {
       <footer>
         <SendFeedback
           key={item.id}
-          {...{ item, state }}
+          unsent={unsentFeedback(state, item.id)}
+          state={state}
           onSent={props.onSent}
         />
         <Next {...props} />

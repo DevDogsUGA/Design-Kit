@@ -10,6 +10,7 @@ import type { Size } from "../arrange";
 import {
   frameMessage,
   type FrameMessage,
+  isLatePick,
   readMessage,
   storybookMessage,
   type StorybookRequest,
@@ -316,6 +317,7 @@ export function StoryFrame({
         if (rendered === storyId) askFrame({ type: "watch-content" });
         break;
       case "report":
+        if (isLatePick(message.report, { wanted: storyId, rendered })) break;
         tools?.onReport(message.report, {
           ask: askFrame,
           focus: () => node.focus(),

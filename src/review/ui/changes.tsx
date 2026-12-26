@@ -12,7 +12,7 @@ import type { ReviewItem } from "../items";
 import { FailureNote, listNames, useAction } from "./context";
 import type { Failure } from "./data";
 import { useItemNames, versionOf } from "./decisions";
-import { otherChanges } from "./status";
+import { isWithAgents, otherChanges } from "./status";
 import { cls } from "./ui";
 
 const STATES = {
@@ -31,6 +31,12 @@ export function changesOf(
 }
 
 const isOpenChange = ({ state }: RequestedChange) => state !== "done";
+/** Agents also see a draft when the reviewer marks it as done. */
+const DONE_LABELS = {
+  draft: "Send as done",
+  sent: "Mark done",
+  addressed: "Confirm",
+} as const satisfies Record<Exclude<RequestedChange["state"], "done">, string>;
 
 /** Sentences about the code that no decision explains. */
 export function otherChangesOf(item: ReviewItem, state: ReviewState): string[] {
@@ -47,7 +53,7 @@ export function RequestedChanges({
   state: ReviewState;
 }) {
   const changes = changesOf(item, state);
-  const open = changes.filter(isOpenChange);
+  const known = changes.filter(isWithAgents);
   const others = otherChangesOf(item, state);
   // A refused answer can remove its change from the list, so the list keeps the
   // error.
@@ -89,20 +95,22 @@ export function RequestedChanges({
           ))}
         </ul>
       )}
-      {open.length > 1 && (
+      {known.length > 1 && (
         <button
           type="button"
           disabled={isRunning}
           onClick={() =>
             void confirm(
-              open.map(({ decision }) => decision),
+              known.map(({ decision }) => decision),
               true,
               null,
             )
           }
         >
           <Check />
-          Mark all done
+          {known.length < changes.filter(isOpenChange).length
+            ? "Mark all sent changes done"
+            : "Mark all done"}
         </button>
       )}
       {!hasTarget && <FailureNote failure={failure} />}
@@ -196,7 +204,7 @@ function Change({
         </p>
       )}
       <div className="row">
-        {isDone ? (
+        {change.state === "done" ? (
           <button
             type="button"
             disabled={isRunning}
@@ -212,7 +220,7 @@ function Change({
               onClick={() => onConfirm(true)}
             >
               <Check />
-              {change.state === "addressed" ? "Confirm" : "Mark done"}
+              {DONE_LABELS[change.state]}
             </button>
             {change.state === "addressed" && (
               <button

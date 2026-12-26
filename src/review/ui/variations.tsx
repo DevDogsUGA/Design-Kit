@@ -23,6 +23,7 @@ import {
 } from "./checks";
 import { count, FailureNote, useStudio } from "./context";
 import { rowsOf } from "./groups";
+import { waitsForComment } from "./status";
 import { tip } from "./tooltips";
 import { cls } from "./ui";
 import type { VariationReview } from "./variation-review";
@@ -43,7 +44,8 @@ export function Variations({
   review: ItemReview;
   current: VariationReview;
 }) {
-  const { colorSchemes, devices } = useStudio().project;
+  const { project, state } = useStudio();
+  const { colorSchemes, devices } = project;
   const nameOf = useVariationName(item);
   const screenOf = useScreenName();
   const rows = rowsOf(review.variations);
@@ -62,7 +64,7 @@ export function Variations({
   return (
     <div className="variations">
       <p>
-        {current.isCovered && review.variations.some(current.isFlagged)
+        {waitsForComment(item.id, review, state?.comments ?? [])
           ? `The approval of ${item.name} waits for a comment. It counts again when you resolve the comment.`
           : current.isCovered
             ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`

@@ -696,6 +696,14 @@ body {
     flex: none;
     border-right: 1px solid var(--line);
   }
+  .strays {
+    flex: none;
+    margin: 8px 10px;
+    justify-content: flex-start;
+  }
+  .strays .count {
+    margin-left: auto;
+  }
   .library > footer .row {
     justify-content: space-between;
     font-size: 12px;
@@ -1320,6 +1328,27 @@ body {
   .section > .sendFeedback {
     width: 100%;
     margin-top: 10px;
+  }
+  .strayList {
+    min-height: 0;
+    overflow: auto;
+    padding: 2px;
+  }
+  .lostDraft {
+    display: grid;
+    gap: 7px;
+    margin: 8px 0;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .lostDraft textarea {
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .lostDraft .row {
+    justify-content: flex-end;
   }
   .commentEditor {
     display: grid;

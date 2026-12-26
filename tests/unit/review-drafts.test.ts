@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Comment } from "../../src/review/comments";
+import type { ReviewItem } from "../../src/review/items";
+import { mergeDevices } from "../../src/review/project";
 import {
   draftAfterSave,
   draftOf,
+  lostDrafts,
   readDrafts,
   setDraft,
   takeOver,
@@ -89,6 +92,40 @@ describe("a reply that began while the comment was private", () => {
     expect(draft.base.isSent).toBe(false);
     const next = takeOver(draft, comment({ isSent: true }));
     expect(next).toMatchObject({ text: "Only for me", base: { isSent: true } });
+  });
+});
+
+describe("a draft whose comment is gone", () => {
+  const card: ReviewItem = {
+    ...{ id: "card", name: "Card", file: "src/card.stories.tsx" },
+    ...{ group: "Components", kind: "component", otherFiles: [] },
+    ...{ status: null, isBuilt: true, versions: [] },
+    stories: [{ id: "card--plain", slug: "plain", name: "Plain" }],
+  };
+  const state = (comments: Comment[], items = [card]) => ({
+    comments,
+    project: {
+      ...{ items, devices: mergeDevices() },
+      colorSchemes: ["light" as const],
+    },
+  });
+  const drafts = new Map([
+    ["reply c1", draftOf(comment(), "My reply")],
+    ["edit c1", draftOf(comment(), "First")],
+    ["edit c2", draftOf(comment({ id: "c2" }), "My edit")],
+  ] as const);
+  const keys = (...given: [ReturnType<typeof state>, string | null]) =>
+    lostDrafts(drafts, ...given).map(([key]) => key);
+
+  it("shows in the panel that had the comment", () => {
+    expect(keys(state([comment(), comment({ id: "c2" })]), "card")).toEqual([]);
+    // The edit of c1 has no text of its own.
+    expect(keys(state([]), "card")).toEqual(["reply c1", "edit c2"]);
+    expect(keys(state([]), "badge")).toEqual([]);
+    expect(keys(state([]), null)).toEqual([]);
+  });
+  it("shows with the stray comments when its item is gone too", () => {
+    expect(keys(state([], []), null)).toEqual(["reply c1", "edit c2"]);
   });
 });
 

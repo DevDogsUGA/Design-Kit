@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readMessage } from "../../src/review/channel";
+import { isLatePick, readMessage } from "../../src/review/channel";
 import type { Comment, CommentPlace } from "../../src/review/comments";
 import type { Variation } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
@@ -188,7 +188,8 @@ describe("what a frame says about its elements", () => {
   it("reads a pick with the parts around the element", () => {
     const part = { component: null, file: "/src/a.tsx", path: "#a", name: "p" };
     const pick = {
-      ...{ type: "pick", element, point: { x: 0.5, y: 1 }, isKeyboard: true },
+      ...{ type: "pick", storyId: "a--plain", element },
+      ...{ point: { x: 0.5, y: 1 }, isKeyboard: true },
       parts: [part, { file: 3 }, "no"],
     };
     expect(read(pick)).toEqual({
@@ -198,6 +199,22 @@ describe("what a frame says about its elements", () => {
     expect(read({ ...pick, point: null })).toBeNull();
     expect(read({ ...pick, element: { ...element, path: 3 } })).toBeNull();
     expect(read({ ...pick, element: { ...element, rect: {} } })).toBeNull();
+  });
+  it("drops a pick that comes after its story", () => {
+    const pickIn = (storyId: string | null) => {
+      const point = { x: 0, y: 0 };
+      const message = read({ type: "pick", storyId, element, point });
+      if (message?.kind !== "report") throw new Error("Not a report");
+      return message.report;
+    };
+    const shown = { wanted: "a--plain", rendered: "a--plain" };
+    expect(isLatePick(pickIn("a--plain"), shown)).toBe(false);
+    expect(isLatePick(pickIn(null), shown)).toBe(false);
+    expect(isLatePick(pickIn("a--other"), shown)).toBe(true);
+    // The other story is still on the page while this one loads.
+    const loading = { wanted: "a--plain", rendered: "a--other" };
+    expect(isLatePick(pickIn("a--plain"), loading)).toBe(true);
+    expect(isLatePick({ type: "escape" }, loading)).toBe(false);
   });
   it("reads where elements are, and which are gone", () => {
     const pins = [

@@ -29,6 +29,7 @@ import {
   type Written,
 } from "./drafts";
 import { SEVERITIES, SeverityChoice, SeverityTag } from "./severity";
+import { LostDrafts } from "./strays";
 import { cls } from "./ui";
 
 export function Comments({
@@ -42,6 +43,7 @@ export function Comments({
   const inside = commentsInside(item.id, comments);
   return (
     <>
+      <LostDrafts item={item.id} />
       <List
         tool={tool}
         comments={commentsOn(item.id, comments)}
@@ -54,7 +56,7 @@ export function Comments({
   );
 }
 
-function List({
+export function List({
   tool,
   comments,
   title,
@@ -232,13 +234,20 @@ function By({ by, at }: Pick<Comment, "by" | "at">) {
 function Place({ tool, comment }: { tool: Annotations; comment: Comment }) {
   const itemNames = useItemNames();
   const placeName = usePlaceName();
-  const { place } = comment;
-  if (!place) return <span className="locate">The whole item</span>;
-  const about = comment.item;
+  const { items } = useStudio().project;
+  const { place, item: about } = comment;
+  const isGone = about !== null && items.every(({ id }) => id !== about);
+  const gone = isGone && about;
+  if (!place)
+    return (
+      <span className="locate">
+        {[gone, "The whole item"].filter(Boolean).join(" · ")}
+      </span>
+    );
   const host = place.view === "library" ? place.item : null;
   const isInner = about !== null && host !== null && about !== host;
   const parts: ReactNode[] = [
-    isInner && [...itemNames([about]), ...itemNames([host])].join(" in "),
+    isInner ? [...itemNames([about]), ...itemNames([host])].join(" in ") : gone,
     placeName(place),
   ];
   const text = parts.filter(Boolean).join(" · ");

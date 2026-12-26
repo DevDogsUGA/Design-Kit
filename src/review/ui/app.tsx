@@ -60,6 +60,7 @@ import { ReviewPanel } from "./review-panel";
 import { readSaved, save } from "./saved";
 import { Stage } from "./stage";
 import { findAfterMove, firstOpenStep, firstToReview } from "./status";
+import { StrayComments, useStrayCount } from "./strays";
 import { Tooltips } from "./tooltips";
 import { cls, Icon, StudioLink, useSize } from "./ui";
 import { currentAddress, navigate, useAddress } from "./use-address";
@@ -287,6 +288,8 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   const [connect, setConnect] = useState<{ sent: Feedback | null } | null>(
     null,
   );
+  const [hasStrays, setStrays] = useState(false);
+  const strays = { count: useStrayCount(), open: () => setStrays(true) };
   const onSent: OnSent = (sent, { hasAgent }) => {
     if (hasAgent) say(`Agents now see ${describeFeedback(sent)} from you.`);
     else setConnect({ sent });
@@ -453,6 +456,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   function openNews({ item: about, comment }: News) {
     setToast(null);
     const target = project.items.find(({ id }) => id === about);
+    if (!target && comment !== null) setStrays(true);
     if (!target || !state) return;
     if (comment === null) {
       navigate(links.review(target, "changes"), "push");
@@ -475,6 +479,21 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   const bars = !isFull;
   const rightTitle = area === "review" ? "Review panel" : "Details";
   const closeDrawer = isCompact ? () => setDrawer(null) : undefined;
+
+  /** Inside a modal panel, so that Tab reaches its button and stays there. */
+  const message = (
+    <div role="status" className={cls("toast", !toast && "empty")}>
+      {toast?.text}
+      {toast?.news?.item && (
+        <button
+          type="button"
+          onClick={() => toast.news && openNews(toast.news)}
+        >
+          {toast.news.comment === null ? "Open change" : "Open comment"}
+        </button>
+      )}
+    </div>
+  );
 
   function rightPanel(): ReactNode {
     if (!item || !story) return null;
@@ -548,7 +567,12 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
       >
         {bars && open.left && (
           <div className="panelHost" {...drawerProps("Items")}>
-            <Library area={area} current={item} onClose={closeDrawer} />
+            <Library
+              {...{ area, strays }}
+              current={item}
+              onClose={closeDrawer}
+            />
+            {cover === "left" && message}
           </div>
         )}
         <main className="middle" inert={isCovered}>
@@ -627,20 +651,11 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               )}
               {rightPanel()}
             </aside>
+            {cover === "right" && message}
           </div>
         )}
       </div>
-      <div role="status" className={cls("toast", !toast && "empty")}>
-        {toast?.text}
-        {toast?.news?.item && (
-          <button
-            type="button"
-            onClick={() => toast.news && openNews(toast.news)}
-          >
-            {toast.news.comment === null ? "Open change" : "Open comment"}
-          </button>
-        )}
-      </div>
+      {!isCovered && message}
       {checkFrames}
       {isSearching && (
         <Palette
@@ -653,6 +668,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               unsent: state ? countFeedback(unsentFeedback(state, null)) : 0,
               send: () => void sendAll(),
               connect: () => setConnect({ sent: null }),
+              strays,
             },
             toggles: {
               multi: { name: "Multi-select", isOn: isMulti, set: setMulti },
@@ -672,6 +688,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           })}
           onClose={() => setSearching(false)}
         />
+      )}
+      {hasStrays && (
+        <StrayComments {...{ tool, onSent }} onClose={() => setStrays(false)} />
       )}
       {connect && (
         <ConnectDialog sent={connect.sent} onClose={() => setConnect(null)} />
