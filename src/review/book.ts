@@ -1,6 +1,6 @@
 /**
  * The one writer of a review. It reads the app, applies the rules, and answers
- * the studio. A later MCP server uses the same book as an agent.
+ * the studio. The tools of `mcp.ts` use the same book as an agent.
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -87,6 +87,8 @@ export interface ReviewBook {
    * list means that the time is over, the caller left, or the studio closes.
    */
   waitForEvents: (options: EventWait) => Promise<EventAnswer>;
+  /** An agent has connected. The studio shows that from now on. */
+  noteAgent: () => void;
   /** Null for an item that does not exist. */
   planApproval: (item: string) => Promise<ApprovalPlan | null>;
   /** Refuses new requests, and waits for every one that it has. */
@@ -174,6 +176,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   // A page can stay open while the studio restarts, so numbers never repeat.
   let revision = Date.now();
   let lastFingerprint = "";
+  let hasAgent = false;
   let approving: ReviewState["approving"] = null;
   /**
    * What the app looked like when the approval began. It moves files, and until
@@ -356,7 +359,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         colorSchemes: [...facts.colorSchemes],
       },
       ...describeReview(review),
-      hasAgent: false,
+      hasAgent,
       approving:
         approving ??
         (stored.approvingElsewhere === null
@@ -773,6 +776,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       viewOf(await track(readCurrent), actor),
     act,
     waitForEvents,
+    noteAgent: () => {
+      hasAgent = true;
+    },
     markAddressed: ({ decision, text }, name) =>
       act({ type: "mark-addressed", decision, text }, { role: "agent", name }),
     planApproval: (id) =>
