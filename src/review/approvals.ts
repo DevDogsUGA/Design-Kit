@@ -163,10 +163,10 @@ export async function runApproval(
      */
     reviewed: Record<string, string>;
     /**
-     * Runs after the checks and before anything is final. A sentence for the
-     * reviewer stops the approval.
+     * Runs when every other file is in place, directly before the write of this
+     * approval. A sentence for the reviewer stops it.
      */
-    confirm: () => Promise<string | null>;
+    confirm: (approval: ApprovalFile) => Promise<string | null>;
   },
   deps: ApprovalDeps = {},
 ): Promise<ApprovalOutcome> {
@@ -210,7 +210,13 @@ export async function runApproval(
       storyFile: string,
       files: Hashes,
     ): Promise<ApprovalFile> => {
-      const problem = await options.confirm();
+      const approval = createApproval(id, storyFile, files);
+      const path = approvalPath(id);
+      if (path === null) throw new Error(badId(id));
+      const designs = renameInDesigns(appDir, item.id, id);
+      if (designs !== null)
+        transaction.write(join(appDir, DESIGN_FILE_NAME), designs);
+      const problem = await options.confirm(approval);
       if (problem) {
         throw new CommandFailure(
           1,
@@ -218,12 +224,6 @@ export async function runApproval(
         );
       }
       assertSame(files, rehash(appDir, files), "during the approval");
-      const approval = createApproval(id, storyFile, files);
-      const path = approvalPath(id);
-      if (path === null) throw new Error(badId(id));
-      const designs = renameInDesigns(appDir, item.id, id);
-      if (designs !== null)
-        transaction.write(join(appDir, DESIGN_FILE_NAME), designs);
       transaction.write(join(appDir, path), formatApproval(approval));
       return approval;
     };

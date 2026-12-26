@@ -132,8 +132,6 @@ const writeApproval: AppFiles["runApproval"] = async ({
   record,
   confirm,
 }) => {
-  const problem = await confirm?.();
-  if (problem) return { ok: false, error: problem };
   const approval: ApprovalFile = {
     schemaVersion: 1,
     item: item.id,
@@ -141,8 +139,11 @@ const writeApproval: AppFiles["runApproval"] = async ({
     approvedBy: "Ada",
     approvedAt: new Date().toISOString(),
     ...record,
+    storyFile: item.file,
     files: readPair(item.file),
   };
+  const problem = await confirm(approval);
+  if (problem) return { ok: false, error: problem };
   write(`design-approvals/${item.id}.json`, JSON.stringify(approval));
   return { ok: true, item: item.id, approval };
 };

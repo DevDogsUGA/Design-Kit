@@ -41,6 +41,7 @@ const record: ApprovalRecord = {
     {
       id: "shape",
       name: "Shape",
+      options: { round: "A pill" },
       choice: { keep: ["round"], as: null, split: {} },
     },
   ],

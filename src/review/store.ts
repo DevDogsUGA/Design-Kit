@@ -35,6 +35,7 @@ import {
   readId,
   readIssue,
   readList,
+  readQuestion,
   readRecord,
   readVariationKey,
 } from "./values";
@@ -259,10 +260,14 @@ export function parseSaved(text: string): SavedReview | null {
 function readProgress(value: unknown): Progress | null {
   if (!isRecord(value)) return null;
   const { isSent, isDone, at } = value;
+  const question = isRecord(value.question)
+    ? readQuestion(value.question)
+    : null;
   const choice = value.choice === null ? null : readChoice(value.choice);
   const addressed =
     value.addressed === null ? null : readAddressed(value.addressed);
   if (
+    question === null ||
     (choice === null && value.choice !== null) ||
     (addressed === null && value.addressed !== null) ||
     typeof isSent !== "boolean" ||
@@ -270,7 +275,7 @@ function readProgress(value: unknown): Progress | null {
     typeof at !== "number"
   )
     return null;
-  return { choice, isSent, addressed, isDone, at };
+  return { question, choice, isSent, addressed, isDone, at };
 }
 
 function readAddressed(value: unknown): Progress["addressed"] {

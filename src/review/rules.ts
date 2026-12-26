@@ -8,7 +8,14 @@
 import { sha256 } from "../core/transaction";
 import type { ColorScheme } from "../theme/types";
 import { type ApprovalRecord, changedFiles } from "./approvals";
-import { normalizeChoice, isSameChoice, isSettled, listSteps } from "./choices";
+import {
+  isSameChoice,
+  isSameQuestion,
+  isSettled,
+  listSteps,
+  normalizeChoice,
+  type Question,
+} from "./choices";
 import type {
   ApprovalFile,
   ApprovalState,
@@ -74,6 +81,8 @@ export interface SavedReview {
 }
 
 export interface Progress {
+  /** What the choice answers. Other texts open the decision again. */
+  question: Question;
   choice: Choice | null;
   /** Another choice starts the requested change again. */
   isSent: boolean;
@@ -145,6 +154,7 @@ export interface Review {
 }
 
 const NO_PROGRESS: Progress = {
+  question: { name: "", options: {} },
   choice: null,
   isSent: false,
   addressed: null,
@@ -265,7 +275,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
           DEVICE_IDS.map((device) => facts.devices[device]),
           mine.map((decision) => {
             const { choice } = progressFor(decision);
-            return [decision.id, isSettled(choice) ? choice : null];
+            return [decision, isSettled(choice) ? choice : null];
           }),
         ]),
       ),
@@ -474,10 +484,11 @@ export function recordApproval(review: Review, id: string): ApprovalRecord {
   const { decisions, variations } = review.review(id);
   const stories = new Set(variations.map(({ story }) => story));
   return {
-    decisions: review.decisions.flatMap(({ id: decision, name, choice }) =>
-      choice && decisions.includes(decision)
-        ? [{ id: decision, name, choice }]
-        : [],
+    decisions: review.decisions.flatMap(
+      ({ id: decision, name, options, choice }) =>
+        choice && decisions.includes(decision)
+          ? [{ id: decision, name, options, choice }]
+          : [],
     ),
     variations: variations.map(({ key }) => key),
     devices: review.facts.devices,
@@ -520,6 +531,7 @@ export function timeOf({ approvedAt }: Pick<ApprovalFile, "approvedAt">) {
 }
 
 interface RecordedChoice {
+  question: Question;
   choice: Choice;
   at: number;
 }
@@ -530,8 +542,9 @@ function newestChoices(
   const newest = new Map<string, RecordedChoice>();
   for (const approval of Object.values(approvals)) {
     const at = timeOf(approval);
-    for (const { id, choice } of approval.decisions)
-      if (at > (newest.get(id)?.at ?? -1)) newest.set(id, { choice, at });
+    for (const { id, name, options, choice } of approval.decisions)
+      if (at > (newest.get(id)?.at ?? -1))
+        newest.set(id, { question: { name, options }, choice, at });
   }
   return newest;
 }
@@ -549,6 +562,8 @@ function progressOf(
       ? { ...recorded, isSent: true, addressed: null, isDone: true }
       : entry;
   if (!found?.choice) return found ?? NO_PROGRESS;
+  if (!isSameQuestion(found.question, decision))
+    return { ...NO_PROGRESS, at: found.at };
   // The designs can change after the choice, and people edit approval files.
   const result = normalizeChoice(found.choice, decision, designs);
   return "error" in result
@@ -629,13 +644,21 @@ function changedDecisions(
   decisions: readonly Decision[],
   progress: (decision: Decision) => Progress,
 ): string[] {
-  return decisions.flatMap((decision) => {
-    const before = approval.decisions.find(({ id }) => id === decision.id);
-    if (!before) return [`The decision ${decision.name} is new`];
-    return isSameChoice(before.choice, progress(decision).choice)
-      ? []
-      : [`The decision ${decision.name} changed`];
-  });
+  const isGone = ({ id }: { id: string }) =>
+    !decisions.some((decision) => decision.id === id);
+  return [
+    ...decisions.flatMap((decision) => {
+      const before = approval.decisions.find(({ id }) => id === decision.id);
+      if (!before) return [`The decision ${decision.name} is new`];
+      return isSameQuestion(before, decision) &&
+        isSameChoice(before.choice, progress(decision).choice)
+        ? []
+        : [`The decision ${decision.name} changed`];
+    }),
+    ...approval.decisions
+      .filter(isGone)
+      .map(({ name }) => `The decision ${name} is gone`),
+  ];
 }
 
 function describeChanges(

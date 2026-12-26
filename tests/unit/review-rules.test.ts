@@ -106,6 +106,13 @@ const approval = (
 });
 const orbit: Choice = { keep: ["orbit"], as: null, split: {} };
 const field: Choice = { keep: ["field"], as: null, split: {} };
+/** As an approval file keeps a decision. */
+const answered = (choice: Choice): ApprovalFile["decisions"][number] => ({
+  id: banner.id,
+  name: banner.name,
+  options: banner.options,
+  choice,
+});
 
 const send = (review: Review, action: AskedAction, actor: Actor, now: number) =>
   applyAction(
@@ -527,7 +534,7 @@ describe("a check that fails after the approval", () => {
 });
 
 describe("the source of an item", () => {
-  const settled = [{ id: "banner", name: "Banner", choice: orbit }];
+  const settled = [answered(orbit)];
   const given = facts({ decisions: [{ ...banner, items: ["button"] }] });
   const saved = run(given, [decide(orbit), sendAll, confirm()]);
   const of = (from: Facts, review = saved) =>
@@ -552,6 +559,11 @@ describe("the source of an item", () => {
       saved,
     ],
     ["another choice", given, run(given, [decide(field)], saved)],
+    [
+      "another item in its decision",
+      { ...given, decisions: [{ ...banner, items: ["button", "page"] }] },
+      saved,
+    ],
   ])("changes with %s", (_, from, review) => {
     expect(of(from, review)).not.toBe(of(given));
   });
@@ -845,7 +857,7 @@ describe("a decision", () => {
     ).toBe("Settle the decision Banner first.");
   });
   it("ends the approvals of its items and their users, also when it goes back", () => {
-    const recorded = [{ id: "banner", name: "Banner", choice: orbit }];
+    const recorded = [answered(orbit)];
     const approved = facts({
       decisions: [banner],
       approvals: {
@@ -890,7 +902,7 @@ describe("a decision", () => {
       decisions: [banner],
       approvals: {
         card: approval("card", {
-          decisions: [{ id: "banner", name: "Banner", choice: field }],
+          decisions: [answered(field)],
         }),
       },
     });
@@ -921,6 +933,7 @@ describe("a decision", () => {
     ],
   ])("is not settled by a saved choice with %s", (_, choice) => {
     const progress = {
+      question: banner,
       choice,
       isSent: true,
       addressed: null,
@@ -931,7 +944,7 @@ describe("a decision", () => {
       decisions: [{ ...banner, items: ["button"] }],
       approvals: {
         button: approval("button", {
-          decisions: [{ id: "banner", name: "Banner", choice }],
+          decisions: [answered(choice)],
         }),
       },
     });
@@ -956,6 +969,43 @@ describe("a decision", () => {
     });
     expect(createReview(without, saved).decisions[0]?.choice).toBeNull();
     expect(createReview(given, saved).decisions[0]?.choice).toEqual(orbit);
+  });
+  it.each<[string, Partial<Decision>]>([
+    ["name", { name: "Header" }],
+    ["option", { options: { ...banner.options, orbit: "Orange banner" } }],
+  ])("opens again when its %s says something else", (_, change) => {
+    const edited = { decisions: [{ ...banner, ...change }] };
+    const mine = run(given, [decide(orbit), sendAll, confirm()]);
+    expect(createReview(facts(edited), mine).decisions[0]).toMatchObject({
+      choice: null,
+      isSettled: false,
+    });
+    expect(createReview(given, mine).changes[0]?.state).toBe("done");
+    // The same for an answer that only the approval file has.
+    const approvals = {
+      button: approval("button"),
+      card: approval("card", { decisions: [answered(orbit)] }),
+    };
+    expect(show(facts({ decisions: [banner], approvals }), "card").status).toBe(
+      "approved",
+    );
+    const reopened = facts({ ...edited, approvals });
+    expect(show(reopened, "card")).toMatchObject({ status: "decide" });
+    // The same choice for the new text does not bring the approval back.
+    const again = run(reopened, [decide(orbit), sendAll, confirm()]);
+    expect(show(reopened, "card", again).approval?.outdated).toContain(
+      `The decision ${change.name ?? "Banner"} changed`,
+    );
+  });
+  it("ends the approval of its items when it is gone", () => {
+    const approvals = {
+      button: approval("button"),
+      card: approval("card", { decisions: [answered(orbit)] }),
+    };
+    expect(show(facts({ approvals }), "card")).toMatchObject({
+      status: "outdated",
+      approval: { outdated: ["The decision Banner is gone"] },
+    });
   });
   it("lists the steps for each way to ship", () => {
     const steps = (choice: Choice) =>
@@ -1049,7 +1099,7 @@ describe("an approved item", () => {
       decisions: [{ ...banner, items: ["button"] }],
       approvals: {
         button: approval("button", {
-          decisions: [{ id: "banner", name: "Banner", choice: orbit }],
+          decisions: [answered(orbit)],
           waived: [{ story: "default", rule: "region" }],
         }),
       },

@@ -2,6 +2,19 @@
 import type { Choice, Decision, Design } from "./contract";
 import { own } from "./values";
 
+/** The texts of a decision that a reviewer answers. */
+export type Question = Pick<Decision, "name" | "options">;
+
+/** A choice counts only for the texts that it answered. */
+export function isSameQuestion(a: Question, b: Question): boolean {
+  const ids = Object.keys(a.options);
+  return (
+    a.name === b.name &&
+    ids.length === Object.keys(b.options).length &&
+    ids.every((id) => own(a.options, id) === own(b.options, id))
+  );
+}
+
 /** One design is enough. Several also need a way to ship them. */
 export function isSettled(choice: Choice | null): choice is Choice {
   return (

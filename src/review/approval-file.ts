@@ -19,6 +19,7 @@ import {
   readChoice,
   readDevices,
   readId,
+  readQuestion,
 } from "./values";
 
 export interface ApprovalFiles {
@@ -154,7 +155,7 @@ export function parseApproval(text: string, item: string): Parsed {
     return wrong("approvedAt", "an ISO 8601 time");
   }
   if (!isListOf(decisions, isDecision)) {
-    return wrong("decisions", "a list of decisions with a settled choice");
+    return wrong("decisions", "a list of decisions with their options and a settled choice");
   }
   if (!isListOf(variations, isVariationKey)) {
     return wrong("variations", 'a list of keys such as "outline/phone/dark"');
@@ -210,6 +211,7 @@ function isDecision(
     isRecord(value) &&
     readId(value.id) !== null &&
     isText(value.name) &&
+    readQuestion(value) !== null &&
     isChoice(value.choice)
   );
 }

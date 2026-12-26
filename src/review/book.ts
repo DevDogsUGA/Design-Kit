@@ -23,6 +23,7 @@ import {
 } from "./actions";
 import {
   type ApprovalOutcome,
+  type ApprovalRecord,
   planApproval,
   readApprovals,
   readReviewer as readGitReviewer,
@@ -31,8 +32,8 @@ import {
 } from "./approvals";
 import type {
   ActionResult,
+  ApprovalFile,
   ApprovalPlan,
-  ItemReview,
   ReviewAction,
   ReviewState,
 } from "./contract";
@@ -189,7 +190,12 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     };
   }
 
-  const readItems = async () => (await placeItems(config().config.paths)).items;
+  /**
+   * As Storybook lists them. In the review, a planned item can show the story
+   * file of another component.
+   */
+  const readBuiltItems = async () =>
+    listItems(await readIndex(), config().config.paths);
 
   async function takeSnapshot(): Promise<Snapshot> {
     const { config: current, problem: configProblem } = config();
@@ -353,20 +359,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         items: facts.items,
         record,
         reviewed: facts.sources[id]?.files ?? {},
-        confirm: async () => {
-          const { saved } = await store.update((same) => same);
-          const now = createReview(facts, saved);
-          const { missing } = now.review(id);
-          if (missing.length > 0) return notReadyText(item, missing);
-          return JSON.stringify(recordApproval(now, id)) ===
-            JSON.stringify(record)
-            ? null
-            : `The review of ${item.name} changed during the approval. Look at it again.`;
-        },
+        confirm: (approval) => findChange(current, item, record, approval),
         onStep: (step) => {
           approving = { item: id, step };
         },
-        listItems: readItems,
+        listItems: readBuiltItems,
       })
       .catch((error: unknown): ApprovalOutcome => ({
         ok: false,
@@ -409,13 +406,58 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   /**
+   * Reads everything again after the checks. Null when the app and the saved
+   * review of this moment, with the approval in them, show the item as approved.
+   */
+  async function findChange(
+    before: Current,
+    item: ReviewItem,
+    record: ApprovalRecord,
+    approval: ApprovalFile,
+  ): Promise<string | null> {
+    const { facts } = await takeSnapshot();
+    const { saved } = await store.update((same) => same);
+    const id = approval.item;
+    const found = facts.items.find((other) => other.id === id);
+    if (!found?.isBuilt || found.file !== approval.storyFile)
+      return `The review does not show ${approval.storyFile} as "${id}". Check the versions in design-review.json.`;
+    // The approval compares the files, so the marks only have to follow the item.
+    const from = before.snapshot.facts.sources[item.id]?.source ?? "";
+    const to = facts.sources[id]?.source ?? "";
+    const moved = moveSources(renameItem(saved, item.id, id), {
+      [id]: { from, to },
+    });
+    // An old approval under the new id says nothing about this review.
+    const { [id]: old, ...others } = facts.approvals;
+    const approvals = id === item.id && old ? facts.approvals : others;
+    const review = createReview({ ...facts, approvals }, moved);
+    const { missing } = review.review(id);
+    if (missing.length > 0) return notReadyText(item, missing);
+    if (JSON.stringify(recordApproval(review, id)) !== JSON.stringify(record))
+      return `The review of ${item.name} changed during the approval. Look at it again.`;
+    const after = createReview(
+      { ...facts, approvals: { ...others, [id]: approval } },
+      moved,
+    ).review(id);
+    if (after.status === "approved") return null;
+    return notReadyText(
+      item,
+      after.missing.length > 0
+        ? after.missing
+        : (after.approval?.outdated ?? []).map((text) => ({
+            text: `${text}.`,
+          })),
+    );
+  }
+
+  /**
    * A failed approval moves the files back. Until Storybook lists the story
    * again, the item would be missing from the review.
    */
   async function waitForReturn({ id, file }: ReviewItem): Promise<void> {
     const deadline = Date.now() + RETURN_TIMEOUT_MS;
     while (existsSync(join(appDir, file)) && Date.now() < deadline) {
-      const items = await readItems().catch(() => []);
+      const items = await readBuiltItems().catch(() => []);
       if (items.some((item) => item.id === id && item.file === file)) return;
       await sleep(RETURN_POLL_MS);
     }
@@ -573,7 +615,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
 
 const notReadyText = (
   { name }: ReviewItem,
-  missing: ItemReview["missing"],
+  missing: readonly { text: string }[],
 ): string =>
   `${name} is not ready. ${missing.map(({ text }) => text).join(" ")}`;
 

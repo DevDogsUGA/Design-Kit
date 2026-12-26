@@ -140,8 +140,8 @@ export type ReviewStep = (typeof REVIEW_STEPS)[number];
 export interface ItemReview {
   status: ItemStatus;
   /**
-   * Changes with what a reviewer sees of the item: its files, the device sizes
-   * and its settled decisions. An action sends it back, so the server can refuse
+   * Changes with what a reviewer sees of the item: its files, the device sizes,
+   * and its decisions with their texts and choices. An action sends it back, so the server can refuse
    * an answer about something that changed since then.
    */
   source: string;
@@ -266,7 +266,13 @@ export interface ApprovalFile {
   approvedBy: string;
   /** ISO 8601. */
   approvedAt: string;
-  decisions: { id: string; name: string; choice: Choice }[];
+  /** With the texts that the reviewer read. The choice counts only for them. */
+  decisions: {
+    id: string;
+    name: string;
+    options: Record<string, string>;
+    choice: Choice;
+  }[];
   variations: VariationKey[];
   /** The preview sizes that the variations had. */
   devices: Record<Device, DeviceSize>;
