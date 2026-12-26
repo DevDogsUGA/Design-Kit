@@ -2,6 +2,8 @@ import { useEffect } from "react";
 
 /** Time between the Tab key and the focus event of the preview it leads to. */
 const TAB_MS = 500;
+/** Time for the focus to reach a preview. */
+const SETTLE_MS = 50;
 
 /** The last element of the studio that had the focus. */
 let last: Element | null = null;
@@ -19,11 +21,16 @@ export function useFocusMemory(): void {
       },
       options,
     );
-    // A click on the background leaves no element with the focus.
+    // A click on the background leaves no element with the focus. A preview that
+    // takes the focus sends the same event first, and is the active element later.
     document.addEventListener(
       "focusout",
-      ({ relatedTarget }) => {
-        if (!relatedTarget && document.hasFocus()) queueMicrotask(forget);
+      ({ target, relatedTarget }) => {
+        if (relatedTarget || target instanceof HTMLIFrameElement) return;
+        setTimeout(() => {
+          if (last === target && document.activeElement === document.body)
+            last = null;
+        }, SETTLE_MS);
       },
       options,
     );
@@ -36,10 +43,6 @@ export function useFocusMemory(): void {
     );
     return () => stop.abort();
   }, []);
-}
-
-function forget() {
-  if (document.activeElement === document.body) last = null;
 }
 
 /**
