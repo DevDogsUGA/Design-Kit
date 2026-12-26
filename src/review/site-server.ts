@@ -5,7 +5,7 @@
  */
 import { cpSync, existsSync, rmSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as Vite from "vite";
 import { stopWithReview } from "../storybook/review-plugin";
@@ -77,7 +77,8 @@ async function run({ appDir, port, folder, script, frame }: SiteServerOptions) {
   await server.listen();
 }
 
-const CLOUDFLARE = "@cloudflare/vite-plugin";
+/** Vite's bundle of the config imports packages by the address of their file. */
+const CLOUDFLARE = "/node_modules/@cloudflare/vite-plugin/";
 const WRAPPER = "design-kit-site:";
 
 /**
@@ -97,14 +98,22 @@ function keepLocalData(appDir: string, folder: string) {
         : ".wrangler/state";
     rmSync(folder, { recursive: true, force: true });
     const from = resolve(appDir, own);
-    if (existsSync(from)) cpSync(from, folder, { recursive: true });
+    if (existsSync(from))
+      cpSync(from, folder, {
+        recursive: true,
+        // Traces of old requests, which no page reads.
+        filter: (path) => basename(path) !== "observability",
+      });
     return { ...options, persistState: { path: folder } };
   }
   Reflect.set(globalThis, Symbol.for(WRAPPER), copyState);
   registerHooks({
     resolve(specifier, context, next) {
       const found = next(specifier, context);
-      return specifier === CLOUDFLARE && !context.parentURL?.startsWith(WRAPPER)
+      const parent = context.parentURL ?? "";
+      const isOutside =
+        !parent.startsWith(WRAPPER) && !parent.includes(CLOUDFLARE);
+      return found.url.includes(CLOUDFLARE) && isOutside
         ? {
             url: WRAPPER + encodeURIComponent(found.url),
             format: "module",
