@@ -1,0 +1,100 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { Comment } from "../../src/review/comments";
+import {
+  draftAfterSave,
+  draftOf,
+  readDrafts,
+  setDraft,
+  takeOver,
+  typedSince,
+  watchDrafts,
+} from "../../src/review/ui/drafts";
+
+const comment = (values: Partial<Comment> = {}): Comment => ({
+  ...{ id: "c1", number: 1, item: "card", place: null, element: null },
+  ...{ text: "First", severity: "suggestion", at: 1, isSent: false },
+  ...{ by: { role: "human", name: "Ada" }, replies: [], addressed: null },
+  ...{ isResolved: false, version: "v1", isAboutOldCode: false },
+  ...values,
+});
+
+describe("text typed while a save is on its way", () => {
+  it.each([
+    ["First", "First", ""],
+    ["First", "First ", ""],
+    ["First", "First and second", "and second"],
+    ["First", "First\nSecond", "Second"],
+    // The end of a word is not a text of its own.
+    ["First", "Firstly", "Firstly"],
+    ["First", "The first", "The first"],
+    ["First", "", ""],
+  ])("after %j, %j leaves %j", (sent, now, left) => {
+    expect(typedSince(sent, now)).toBe(left);
+  });
+  it("starts the next reply", () => {
+    const before = draftOf(comment(), "First and second");
+    const sent = { text: "First", severity: "suggestion" } as const;
+    const saved = comment({ version: "v2" });
+    expect(draftAfterSave(sent, before, saved, false)).toEqual(
+      draftOf(saved, "and second"),
+    );
+    const same = draftOf(comment(), "First ");
+    expect(draftAfterSave(sent, same, saved, false)).toBeNull();
+  });
+  it("stays whole in an edit, which can be saved again", () => {
+    const sent = { text: "One", severity: "suggestion" } as const;
+    const saved = comment({ text: "One", version: "v2" });
+    const now = draftOf(comment(), "One two");
+    expect(draftAfterSave(sent, now, saved, true)).toEqual({
+      ...{ text: "One two", severity: "suggestion", comment: saved },
+      base: { severity: "suggestion", version: "v2" },
+    });
+    const same = draftOf(comment(), "One");
+    expect(draftAfterSave(sent, same, saved, true)).toBeNull();
+    const blocking = { ...same, severity: "blocking" } as const;
+    expect(draftAfterSave(sent, blocking, saved, true)?.severity).toBe(
+      "blocking",
+    );
+  });
+});
+
+describe("a refused edit", () => {
+  const blocked = comment({ severity: "blocking", version: "v2" });
+  it("keeps the text and takes the severity that someone else changed", () => {
+    const next = takeOver(draftOf(comment(), "New text"), blocked);
+    expect(next.text).toBe("New text");
+    expect(next.severity).toBe("blocking");
+    expect(next.base).toEqual({ severity: "blocking", version: "v2" });
+    // The editor compares with it, to say what changed.
+    expect(next.comment.severity).toBe("suggestion");
+  });
+  it("takes a second change too", () => {
+    const once = takeOver(draftOf(comment(), "New text"), blocked);
+    const twice = takeOver(once, comment({ version: "v3" }));
+    expect(twice.severity).toBe("suggestion");
+  });
+  it("keeps a severity that the reviewer chose", () => {
+    const chosen = {
+      ...draftOf(comment(), "New text"),
+      severity: "blocking",
+    } as const;
+    const other = comment({ text: "Other", version: "v2" });
+    expect(takeOver(chosen, other).severity).toBe("blocking");
+  });
+});
+
+describe("the drafts of the page", () => {
+  afterEach(() => setDraft("reply c1", null));
+  it("tells its listeners about each change", () => {
+    let calls = 0;
+    const stop = watchDrafts(() => (calls += 1));
+    const draft = draftOf(comment(), "Text");
+    const before = readDrafts();
+    setDraft("reply c1", draft);
+    expect(readDrafts().get("reply c1")).toBe(draft);
+    expect(before.size).toBe(0);
+    stop();
+    setDraft("reply c1", null);
+    expect(calls).toBe(1);
+  });
+});

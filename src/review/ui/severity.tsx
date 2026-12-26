@@ -11,9 +11,12 @@ const LEVELS = ["blocking", "suggestion"] as const satisfies Severity[];
 
 export function SeverityChoice({
   value,
+  isDisabled = false,
   onChange,
 }: {
   value: Severity;
+  /** It keeps the focus. */
+  isDisabled?: boolean;
   onChange: (severity: Severity) => void;
 }) {
   return (
@@ -27,7 +30,8 @@ export function SeverityChoice({
             className={cls(id, value === id && "active")}
             aria-pressed={value === id}
             title={meaning}
-            onClick={() => onChange(id)}
+            aria-disabled={isDisabled || undefined}
+            onClick={() => !isDisabled && onChange(id)}
           >
             <Glyph />
             {name}
