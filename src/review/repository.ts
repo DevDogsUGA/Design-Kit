@@ -19,7 +19,7 @@ export interface Repository {
 
 /** Null outside a Git repository. Then nothing outside the app counts. */
 export function findRepository(appDir: string): Repository | null {
-  const app = realpathSync(appDir);
+  const app = realpathSync.native(appDir);
   const root = findGitRoot(app);
   if (root === null) return null;
   return { root, app, place: toPosixPath(relative(root, app)) };
@@ -77,7 +77,7 @@ export function fileAt(appDir: string, path: string): string | null {
   if (!repository || !isPackagePath(path, repository.place)) return null;
   const file = join(repository.app, path);
   if (!isFile(file)) return null;
-  const real = realpathSync(file);
+  const real = realpathSync.native(file);
   return isPackageFile(real, repository) ? real : null;
 }
 

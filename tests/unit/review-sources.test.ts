@@ -5,13 +5,14 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_PATHS } from "../../src/core/config";
+import { DEFAULT_PATHS, type DesignKitPaths } from "../../src/core/config";
 import { sha256 } from "../../src/core/transaction";
 import type { ReviewItem } from "../../src/review/items";
 import {
@@ -38,18 +39,26 @@ beforeEach(() => {
   );
   write("src/app.css", "");
   write(".storybook/preview.ts", 'import "../src/app.css";\n');
-  reader = createSourceReader({
+  reader = createReader();
+});
+afterEach(() => rmSync(parent, { recursive: true, force: true }));
+
+const createReader = (paths: Partial<DesignKitPaths> = {}) =>
+  createSourceReader({
     appDir: dir,
     config: {
       schemaVersion: 1,
       kitVersion: "0.4.1",
       framework: "vite",
       // Most tests have no theme file, so that they list only their own files.
-      paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/theme.css" },
+      paths: {
+        ...DEFAULT_PATHS,
+        ui: "src/ui",
+        theme: "src/theme.css",
+        ...paths,
+      },
     },
   });
-});
-afterEach(() => rmSync(parent, { recursive: true, force: true }));
 
 function write(path: string, content: string | Buffer): void {
   const file = join(dir, path);
@@ -296,43 +305,397 @@ const load = () => import("../lib/lazy");`,
 });
 
 describe("the theme", () => {
-  it("belongs to every item, with the files that it imports", async () => {
-    write(
-      "src/theme.css",
-      '@import "tailwindcss";\n@import "./tokens.css";\n@plugin "./plugin.js";\n@source "./ui/card.tsx";\n',
-    );
-    write("src/tokens.css", ":root { --brand: #123456; }\n");
-    write("src/plugin.js", "");
+  const THEME = "src/theme.css";
+  const hashes = async (...items: ReviewItem[]) => {
+    const found = await reader.read(items);
+    return items.map(({ id }) => found[id]!.files[THEME]);
+  };
+  /** The names of the items whose approval an edit of the theme ends. */
+  const reopened = async (
+    items: ReviewItem[],
+    before: string,
+    after: string,
+  ): Promise<string[]> => {
+    write(THEME, before);
+    const old = await reader.read(items);
+    write(THEME, after);
+    const now = await reader.read(items);
+    return items
+      .map(({ id }) => id)
+      .filter(
+        (id) =>
+          JSON.stringify(old[id]!.files) !== JSON.stringify(now[id]!.files),
+      );
+  };
+  const page = () => {
     write("src/design/Foundations.mdx", "# Foundations\n");
-    const theme = ["src/plugin.js", "src/theme.css", "src/tokens.css"];
+    return item("foundations", "src/design/Foundations.mdx", "docs");
+  };
+
+  it("belongs to every item, with the files that it uses", async () => {
+    write(
+      THEME,
+      '@import "tailwindcss";\n@import "./tokens.css";\n@plugin "./plugin.js";\n@source "./ui/card.tsx";\n@font-face { font-family: Brand; src: url(./brand.woff2); }\n',
+    );
+    write(
+      "src/tokens.css",
+      ':root { --brand: #123456; --logo: url("./logo.svg"); }\n',
+    );
+    write("src/plugin.js", 'import "./lib/plugin";');
+    write("src/lib/plugin.js", "");
+    write("src/brand.woff2", "");
+    write("src/logo.svg", "");
+    const all = [
+      "src/brand.woff2",
+      "src/lib/plugin.js",
+      "src/plugin.js",
+      "src/theme.css",
+    ];
     expect(
       await read(
-        component("card"),
+        component("card", 'const brand = "text-brand";'),
         component("tabs"),
-        item("foundations", "src/design/Foundations.mdx", "docs"),
+        page(),
       ),
     ).toEqual({
-      card: { files: [...theme, "src/ui/card.tsx"], uses: [] },
-      tabs: { files: [...theme, "src/ui/tabs.tsx"], uses: [] },
+      card: { files: [...all, "src/tokens.css", "src/ui/card.tsx"], uses: [] },
+      tabs: { files: [...all, "src/ui/tabs.tsx"], uses: [] },
       foundations: {
-        files: ["src/design/Foundations.mdx", ...theme],
+        files: [
+          "src/brand.woff2",
+          "src/design/Foundations.mdx",
+          "src/lib/plugin.js",
+          "src/logo.svg",
+          "src/plugin.js",
+          "src/theme.css",
+          "src/tokens.css",
+        ],
         uses: [],
       },
     });
   });
 
-  it("changes the result when it changes, and counts only when Git has it", async () => {
+  it("ends only the approvals of the items that an edit reaches", async () => {
+    const items = [
+      component("card", 'const box = "bg-card";'),
+      component("page", 'import "./card";'),
+      component("tabs", 'const tab = "bg-tab";'),
+      page(),
+    ];
+    const css = (card: string) =>
+      ":root { --base: " +
+      card +
+      "; --card: var(--base); --tab: red; }\n@theme inline { --color-card: var(--card); --color-tab: var(--tab); }\n";
+    expect(await reopened(items, css("blue"), css("green"))).toEqual([
+      "card",
+      "page",
+      "foundations",
+    ]);
+  });
+
+  it("ends no approval for a comment, a space, or a token without a use", async () => {
+    const items = [
+      component("card", 'const box = "bg-card";'),
+      component("tabs"),
+    ];
+    const before = ":root { --card: red; }\n";
+    expect(
+      await reopened(items, before, ":root {\n  /* New */ --card:   red;\n}\n"),
+    ).toEqual([]);
+    expect(
+      await reopened(items, before, ":root { --card: red; --unused: 1px; }\n"),
+    ).toEqual([]);
+  });
+
+  it("counts for every item where .storybook names it", async () => {
+    write(".storybook/decorators.tsx", 'import "../src/lib/frame";\n');
+    write("src/lib/frame.tsx", 'export const frame = "bg-frame";\n');
+    expect(
+      await reopened(
+        [component("card"), component("tabs")],
+        ":root { --frame: red; }\n",
+        ":root { --frame: blue; }\n",
+      ),
+    ).toEqual(["card", "tabs"]);
+  });
+
+  it("counts where a package of the item reads it by name", async () => {
+    write("node_modules/x/package.json", '{ "name": "x" }');
+    write("node_modules/x/index.js", 'export const A = "var(--border)";');
+    const items = [
+      component("card", 'import { A } from "x";'),
+      component("tabs"),
+    ];
+    const before = ":root { --border: red; --ring: red; }\n";
+    expect(
+      await reopened(items, before, ":root { --border: blue; --ring: red; }\n"),
+    ).toEqual(["card"]);
+    expect(
+      await reopened(items, before, ":root { --border: red; --ring: blue; }\n"),
+    ).toEqual([]);
+    // An update of the package.
+    const old = await hashes(...items);
+    write("node_modules/x/index.js", 'export const A = "var(--ring)";');
+    write("node_modules/x/package.json", '{ "name": "x", "version": "2.0.0" }');
+    const now = await hashes(...items);
+    expect(now[0]).not.toBe(old[0]);
+    expect(now[1]).toBe(old[1]);
+    expect(
+      await reopened(items, before, ":root { --border: red; --ring: blue; }\n"),
+    ).toEqual(["card"]);
+  });
+
+  it("counts for every item where a package of the theme reads it", async () => {
+    write("node_modules/x/package.json", '{ "name": "x" }');
+    write("node_modules/x/a.css", ".x { color: var(--border); }");
+    const css = (color: string) =>
+      '@import "x/a.css";\n:root { --border: ' + color + "; }\n";
+    expect(
+      await reopened([component("card")], css("red"), css("blue")),
+    ).toEqual(["card"]);
+  });
+
+  it("counts as a whole when Tailwind searches a package", async () => {
+    const css = (color: string) =>
+      '@source "../node_modules/x/dist";\n:root { --other: ' + color + "; }\n";
+    expect(
+      await reopened([component("card")], css("red"), css("blue")),
+    ).toEqual(["card"]);
+  });
+
+  it.each(['@reference "../theme.css";', '@import "~/theme.css";'])(
+    "follows the same rule behind %s",
+    async (rule) => {
+      write("src/ui/card.css", rule + "\n.a { color: var(--card); }\n");
+      const items = [component("card", 'import "./card.css";')];
+      const css = (card: string, tab: string) =>
+        ":root { --card: " + card + "; --tab: " + tab + "; }\n";
+      expect(
+        await reopened(items, css("red", "red"), css("red", "blue")),
+      ).toEqual([]);
+      expect(
+        await reopened(items, css("red", "red"), css("blue", "red")),
+      ).toEqual(["card"]);
+    },
+  );
+
+  it("counts as a whole for a component that shows its text", async () => {
+    expect(
+      await reopened(
+        [component("card", 'import css from "../theme.css?raw";')],
+        ":root { --other: red; }\n",
+        ":root { --other: blue; }\n",
+      ),
+    ).toEqual(["card"]);
+  });
+
+  it("keeps its hash when a story gets another status", async () => {
     const card = component("card");
-    const hash = async () =>
-      (await reader.read([card])).card!.files["src/theme.css"];
-    expect(await hash()).toBeUndefined();
-    write("src/theme.css", ":root { --brand: #123456; }\n");
-    expect(await hash()).toBe(sha256(":root { --brand: #123456; }\n"));
-    write("src/theme.css", ":root { --brand: #654321; }\n");
-    expect(await hash()).toBe(sha256(":root { --brand: #654321; }\n"));
+    const tabs = component("tabs");
+    const story = readFileSync(join(dir, card.file), "utf8");
+    write(
+      THEME,
+      ".agreed { color: red; }\n.tags { color: red; }\n:root { --agreed: red; }\n",
+    );
+    const before = await hashes(card, tabs);
+    write(
+      card.file,
+      story.replace("{ component", '{ tags: ["agreed"], component'),
+    );
+    expect(await hashes(card, tabs)).toEqual(before);
+  });
+
+  it("keeps its hash when a promotion changes the paths to a draft", async () => {
+    const DRAFTS = DEFAULT_PATHS.draft;
+    write(DRAFTS + "/logo.svg", "");
+    write(DRAFTS + "/tag.tsx", "export const tag = 1;\n");
+    // The words of the path are no names in the file.
+    const css = (path: string) =>
+      '@source "' +
+      path +
+      '/tag.tsx";\n.logo { mask: url(' +
+      path +
+      "/logo.svg) }\n:root { --draft: 1; --components: 1; }\n";
+    write(THEME, css("../" + DRAFTS));
+    const before = await hashes(
+      component("page", 'import "~/../' + DRAFTS + '/tag";', "src/routes"),
+    );
+    mkdirSync(join(dir, "src/ui"), { recursive: true });
+    for (const name of ["logo.svg", "tag.tsx"])
+      renameSync(join(dir, DRAFTS, name), join(dir, "src/ui", name));
+    write(THEME, css("./ui"));
+    expect(
+      await hashes(component("page", 'import "~/ui/tag";', "src/routes")),
+    ).toEqual(before);
+  });
+
+  it("counts only when Git has it", async () => {
+    const card = component("card", 'const box = "bg-brand";');
+    expect(await hashes(card)).toEqual([undefined]);
+    write(THEME, ":root { --brand: #123456; }\n");
+    expect(await hashes(card)).toEqual([expect.any(String)]);
     execFileSync("git", ["init", "-q"], { cwd: dir });
     write(".gitignore", "src/theme.css\n");
+    expect(await hashes(card)).toEqual([undefined]);
+  });
+});
+
+describe("a package of the same repository", () => {
+  const PALETTE = "../packages/sdk/dist/palette.css";
+  beforeEach(() => {
+    execFileSync("git", ["init", "-q"], { cwd: parent });
+    write("../.gitignore", "dist\n");
+    write(
+      "../packages/sdk/package.json",
+      JSON.stringify({
+        name: "@acme/sdk",
+        exports: {
+          ".": "./src/index.ts",
+          "./palette.css": "./dist/palette.css",
+          "./types": { types: "./types.d.ts" },
+        },
+      }),
+    );
+    write("../packages/sdk/src/index.ts", 'export * from "./logo.js";\n');
+    write(
+      "../packages/sdk/src/logo.tsx",
+      'import "x";\nexport const Logo = 1;\n',
+    );
+    write("../node_modules/x/package.json", '{ "name": "x" }');
+    write("../node_modules/x/index.js", "");
+    write(PALETTE, ":root { --brand: red; --other: red; }\n");
+    mkdirSync(join(dir, "node_modules/@acme"), { recursive: true });
+    symlinkSync(
+      join(parent, "packages/sdk"),
+      join(dir, "node_modules/@acme/sdk"),
+    );
+  });
+  const missing = async (...items: ReviewItem[]) => {
+    const found = await reader.read(items);
+    return items.map(({ id }) => found[id]!.missing);
+  };
+  const NO_PALETTE = [
+    { file: "packages/sdk/dist/palette.css", package: "@acme/sdk" },
+  ];
+
+  it("gives its files, also those that Git ignores", async () => {
+    const card = component(
+      "card",
+      'import { Logo } from "@acme/sdk";\nimport "@acme/sdk/palette.css";\nimport type { T } from "@acme/sdk/types";',
+    );
+    expect((await read(card)).card!.files).toEqual([
+      "../packages/sdk/dist/palette.css",
+      "../packages/sdk/src/index.ts",
+      "../packages/sdk/src/logo.tsx",
+      "src/ui/card.tsx",
+    ]);
+    expect(await missing(card)).toEqual([undefined]);
+  });
+
+  it("gives its files for a relative path too", async () => {
+    const card = component("card", 'import "../../../packages/sdk/src/logo";');
+    expect((await read(card)).card!.files).toEqual([
+      "../packages/sdk/src/logo.tsx",
+      "src/ui/card.tsx",
+    ]);
+  });
+
+  it("leaves out an ignored file of the app, as before", async () => {
+    write("dist/a.ts", "");
+    expect(
+      (await read(component("card", 'import "../../dist/a";'))).card!.files,
+    ).toEqual(["src/ui/card.tsx"]);
+  });
+
+  it("gives nothing outside a repository", async () => {
+    rmSync(join(parent, ".git"), { recursive: true });
+    expect(
+      (await read(component("card", 'import "@acme/sdk/palette.css";'))).card!
+        .files,
+    ).toEqual(["src/ui/card.tsx"]);
+  });
+
+  it("notices when a file changes, goes, and comes back", async () => {
+    const card = component("card", 'import "@acme/sdk/palette.css";');
+    const hash = async () => (await reader.read([card])).card!.files[PALETTE];
+    const before = await hash();
+    expect(before).toBe(sha256(readFileSync(join(dir, PALETTE))));
+    const text = readFileSync(join(dir, PALETTE), "utf8");
+    rmSync(join(dir, PALETTE));
     expect(await hash()).toBeUndefined();
+    expect(await missing(card)).toEqual([NO_PALETTE]);
+    write(PALETTE, text);
+    expect(await hash()).toBe(before);
+    expect(await missing(card)).toEqual([undefined]);
+  });
+
+  it.each([
+    [
+      "an export without a target",
+      'import "@acme/sdk/gone";',
+      "@acme/sdk/gone",
+    ],
+    [
+      "a relative path",
+      'import "../../../packages/sdk/src/gone";',
+      "packages/sdk/src/gone",
+    ],
+  ])("names the package for %s", async (_, code, file) => {
+    expect(await missing(component("card", code))).toEqual([
+      [{ file, package: "@acme/sdk" }],
+    ]);
+  });
+
+  it("names a file that is missing behind another package file", async () => {
+    write(
+      "../packages/sdk/src/logo.tsx",
+      'import "./gone";\nimport "@acme/icons";\nexport const Logo = 1;\n',
+    );
+    const card = component("card", 'import { Logo } from "@acme/sdk";');
+    // No package in the repository has the name @acme/icons.
+    expect(await missing(card)).toEqual([
+      [{ file: "packages/sdk/src/gone", package: "@acme/sdk" }],
+    ]);
+  });
+
+  it("gives theme files that follow the rules of the theme", async () => {
+    write("src/theme.css", '@import "@acme/sdk/palette.css";\n');
+    const items = [
+      component("card", 'const box = "text-brand";'),
+      component("tabs"),
+    ];
+    const keys = async () =>
+      Object.values(await reader.read(items)).map(
+        ({ files }) => files[PALETTE],
+      );
+    const before = await keys();
+    expect(before).toEqual([expect.any(String), undefined]);
+    write(PALETTE, ":root { --brand: red; --other: blue; }\n");
+    expect(await keys()).toEqual(before);
+    write(PALETTE, ":root { --brand: blue; --other: blue; }\n");
+    expect((await keys())[0]).not.toBe(before[0]);
+  });
+
+  it("is missing for every item when the theme or .storybook needs it", async () => {
+    const items = [component("card"), component("tabs")];
+    rmSync(join(dir, PALETTE));
+    write("src/theme.css", '@import "@acme/sdk/palette.css";\n');
+    expect(await missing(...items)).toEqual([NO_PALETTE, NO_PALETTE]);
+    write("src/theme.css", "");
+    expect(await missing(...items)).toEqual([undefined, undefined]);
+    write(".storybook/preview.ts", 'import "@acme/sdk/palette.css";\n');
+    expect(await missing(...items)).toEqual([NO_PALETTE, NO_PALETTE]);
+  });
+
+  it("can have the theme itself", async () => {
+    reader = createReader({ theme: PALETTE });
+    const [card, tabs] = [
+      component("card", 'const box = "text-brand";'),
+      component("tabs"),
+    ];
+    const found = await read(card, tabs);
+    expect(found.card!.files).toEqual([PALETTE, "src/ui/card.tsx"]);
+    expect(found.tabs!.files).toEqual(["src/ui/tabs.tsx"]);
   });
 });
 

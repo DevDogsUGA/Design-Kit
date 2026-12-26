@@ -224,9 +224,16 @@ export interface ApprovalState {
  * files: a file of the item changed. decision: a decision changed or is gone.
  * size: a preview size changed. variations: a story or theme is new. blocked: the
  * item has a problem in its files. checks: a check failed after the approval.
+ * missing: another package in the repository is not built.
  */
 export type OutdatedReason =
-  "files" | "decision" | "size" | "variations" | "blocked" | "checks";
+  | "files"
+  | "decision"
+  | "size"
+  | "variations"
+  | "blocked"
+  | "checks"
+  | "missing";
 
 export interface ReviewState {
   /** Grows with every change, also one in the app's files. */

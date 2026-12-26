@@ -89,7 +89,9 @@ function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
       id,
       {
         approvedAt: approval?.at ?? null,
-        isOutdated: (approval?.reasons.length ?? 0) > 0,
+        // A package that is not built says nothing new about the item.
+        isOutdated:
+          approval?.reasons.some((reason) => reason !== "missing") ?? false,
       },
     ];
   });

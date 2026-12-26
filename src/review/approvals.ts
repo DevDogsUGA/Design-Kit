@@ -38,6 +38,7 @@ import {
   formatApproval,
   hashSource,
   parseApproval,
+  placeOf,
   readApprovalFiles,
   updateApproval,
 } from "./approval-file";
@@ -48,8 +49,10 @@ import {
   DESIGN_FILE_NAME,
 } from "./contract";
 import { idAfterMove, renameInDesignFile } from "./design-ids";
+import { changedFiles, missingTexts } from "./file-changes";
 import type { ReviewItem } from "./items";
-import { createSourceReader } from "./sources";
+import { fileAt } from "./repository";
+import { createSourceReader, type ItemSources } from "./sources";
 
 export interface ApprovalOptions {
   appDir: string;
@@ -117,8 +120,10 @@ export async function planApproval(
   let id = item.id;
   if (component !== null) {
     const sources = await createSourceReader({ appDir, config }).read([item]);
-    const unseen = describeUnseen(item, component, sources[item.id]?.files);
-    if (unseen) return { files: [], problem: unseen };
+    const found = sources[item.id];
+    const problem =
+      describeMissing(found) ?? describeUnseen(item, component, found?.files);
+    if (problem) return { files: [], problem };
     const result = await promote(appDir, component, { dryRun: true }, deps);
     if (!result.ok) return { files: [], problem: describe(result).error };
     // A dry run does not look for the test setup.
@@ -150,7 +155,7 @@ export async function planApproval(
       return { files: [], problem: messageOf(error) };
     }
     const { contents } = await readApprovalFiles(appDir);
-    for (const { path } of renameInApprovals(contents, item.id, id))
+    for (const { path } of renameInApprovals(appDir, contents, item.id, id))
       if (!files.some((file) => file.path === path))
         files.push({ path, change: "update" });
   }
@@ -208,8 +213,15 @@ export async function runApproval(
       const moved = { ...item, file };
       const others = options.items.filter(({ id }) => id !== item.id);
       const sources = await reader.read([...others, moved]);
+      const problem = describeMissing(sources[item.id]);
+      if (problem)
+        throw new CommandFailure(
+          1,
+          errorDiagnostic("approve.files-missing", problem),
+        );
       return sources[item.id]?.files ?? {};
     };
+    const place = placeOf(appDir);
     const createApproval = (
       id: string,
       storyFile: string,
@@ -259,6 +271,7 @@ export async function runApproval(
         ]),
       );
       for (const { path, text, before } of renameInApprovals(
+        appDir,
         current,
         item.id,
         id,
@@ -280,14 +293,14 @@ export async function runApproval(
       const file = join(appDir, path);
       transaction.write(
         file,
-        formatApproval(approval),
+        formatApproval(approval, place),
         transaction.writes.get(file) ?? contents.get(path) ?? null,
       );
       return approval;
     };
 
     // A record that the reader would refuse must not cost the checks.
-    formatApproval(createApproval(item.id, item.file, reviewed));
+    formatApproval(createApproval(item.id, item.file, reviewed), place);
 
     if (component === null) {
       onStep("write");
@@ -404,12 +417,18 @@ function describeUnseen(
     : `${file} does not import ${path}, so the review does not show the component that Approve would move. Import it in the story, and review the item again.`;
 }
 
+/** Without a file of another package, nobody saw the item as it will be. */
+function describeMissing(found: ItemSources | undefined): string | null {
+  const texts = missingTexts(found?.missing, false);
+  return texts.length > 0 ? `${texts.join(". ")}.` : null;
+}
+
 /** Reads files without a look at what they import. */
 function hashBytes(appDir: string, files: readonly string[]): Hashes {
   return Object.fromEntries(
     files.flatMap((path) => {
-      const file = join(appDir, path);
-      return existsSync(file) ? [[path, hashSource(readFileSync(file))]] : [];
+      const file = fileAt(appDir, path);
+      return file === null ? [] : [[path, hashSource(readFileSync(file))]];
     }),
   );
 }
@@ -444,7 +463,11 @@ export async function removeApproval(
       const problem = describeFailure(recovery);
       if (problem !== null) return problem;
       const bytes = existsSync(file) ? readFileSync(file) : null;
-      const found = parseApproval(`${bytes ?? ""}`, approval.item);
+      const found = parseApproval(
+        `${bytes ?? ""}`,
+        approval.item,
+        placeOf(appDir),
+      );
       if (
         bytes === null ||
         !found.ok ||
@@ -482,16 +505,6 @@ function changedText(
 ): string {
   const show = (file: string) => toPosixPath(relative(appDir, file));
   return `${show(path)} changed meanwhile, so nothing was ${what}.${copy === null ? "" : ` The file with that change is ${show(copy)}.`} Try again.`;
-}
-
-/** Paths whose hash differs, or that only one of the two lists has. */
-export function changedFiles(
-  before: Record<string, string>,
-  after: Record<string, string>,
-): string[] {
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])]
-    .filter((path) => before[path] !== after[path])
-    .sort();
 }
 
 /** Git's user.name in the app, or a text that says how to set it. */
@@ -670,15 +683,18 @@ function renameInDesigns(
  * new id, the change would count as not built in the moved item.
  */
 function renameInApprovals(
+  appDir: string,
   contents: ReadonlyMap<string, Buffer>,
   from: string,
   to: string,
 ): { path: string; text: string; before: Buffer }[] {
   if (from === to) return [];
+  const place = placeOf(appDir);
   return [...contents].flatMap(([path, before]) => {
     const parsed = parseApproval(
       before.toString("utf8"),
       posix.basename(path, ".json"),
+      place,
     );
     if (
       !parsed.ok ||
@@ -689,10 +705,11 @@ function renameInApprovals(
     const decisions = parsed.approval.decisions.map((decision) =>
       renameInQuestion(decision, from, to),
     );
-    const text = updateApproval(before.toString("utf8"), {
-      ...parsed.approval,
-      decisions,
-    });
+    const text = updateApproval(
+      before.toString("utf8"),
+      { ...parsed.approval, decisions },
+      place,
+    );
     return [{ path, text, before }];
   });
 }

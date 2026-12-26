@@ -15,7 +15,7 @@ import {
   type ComponentsConfig,
   type ResolvedProjectPaths,
   chooseAliasTarget,
-  findAliasTargets,
+  createAliasFinder,
   findImportedFile,
   SCRIPT_EXTENSION,
   withoutScriptExtension,
@@ -1574,7 +1574,15 @@ export function syntaxErrors(content: string, fileName: string): string[] {
 }
 
 export function hasSyntaxErrors(content: string, fileName: string): boolean {
-  return syntaxErrors(content, fileName).length > 0;
+  // The parser already has the errors, and `transpileModule` is slow. Its types
+  // leave out this list.
+  const found: unknown = Reflect.get(
+    parseSource(loadTs(), content, fileName),
+    "parseDiagnostics",
+  );
+  return Array.isArray(found)
+    ? found.length > 0
+    : syntaxErrors(content, fileName).length > 0;
 }
 
 /** Several readers look at one file, one after another. */
@@ -1638,9 +1646,10 @@ export function createProjectImports(
     ] as const
   ).filter((entry): entry is [string, string] => entry[0] !== undefined);
   const cache = new Map<string, string[]>();
+  const findAliases = createAliasFinder(paths.appDir);
 
   const findTargets = (specifier: string): string[] => {
-    const targets = findAliasTargets(paths.appDir, specifier);
+    const targets = findAliases(specifier);
     if (targets.length > 0) return targets;
     const match = folders.find(([alias]) => specifier.startsWith(`${alias}/`));
     return match ? [join(match[1], specifier.slice(match[0].length + 1))] : [];

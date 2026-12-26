@@ -209,12 +209,31 @@ export function createThemeTracer({
     ...[...classes.values()].flatMap(({ words }) => words),
   ]);
 
+  /** What a package names of this theme. Most packages name nothing of it. */
+  const found = new Map<
+    PackageNames,
+    { tokens: number[]; classes: string[] }
+  >();
+  const themeNames = [...classes.keys(), ...gates.map(({ gate }) => gate.name)];
+  function readPackage(entry: PackageNames) {
+    let names = found.get(entry);
+    if (!names) {
+      names = {
+        tokens: [...entry.tokens].flatMap(readTokens),
+        classes: themeNames.filter((name) => entry.classes.has(name)),
+      };
+      found.set(entry, names);
+    }
+    return names;
+  }
+
   function countParts({ words, packages }: ItemNames): Uint8Array {
     const counted = new Uint8Array(parts.length);
     const countedTokens = new Uint8Array(tokens.length);
     const openGates = new Uint8Array(gates.length);
-    const isSetByPackage = (name: string) =>
-      packages.some((entry) => entry.classes.has(name));
+    const inPackages = packages.map(readPackage);
+    const setByPackages = new Set(inPackages.flatMap(({ classes }) => classes));
+    const isSetByPackage = (name: string) => setByPackages.has(name);
     const possible = new Map<string, boolean>();
     const isPossible = (name: string) => {
       let found = possible.get(name);
@@ -260,8 +279,7 @@ export function createThemeTracer({
     tokens.forEach(({ words: lists }, index) => {
       if (isNamedBy(lists, words)) countToken(index);
     });
-    for (const entry of packages)
-      for (const name of entry.tokens) readTokens(name).forEach(countToken);
+    for (const entry of inPackages) entry.tokens.forEach(countToken);
     parts.forEach((_, index) => check(index));
     for (let index = queue.pop(); index !== undefined; index = queue.pop()) {
       links[index]!.tokens.forEach(countToken);

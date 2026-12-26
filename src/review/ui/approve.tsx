@@ -35,7 +35,7 @@ function dateOf(text: string): string {
 /** Who approved the item, and why that no longer counts. */
 export function ApprovalNote({
   review,
-  approval: { by, at, outdated },
+  approval: { by, at, outdated, reasons },
 }: {
   review: ItemReview;
   approval: ApprovalState;
@@ -61,9 +61,11 @@ export function ApprovalNote({
   return (
     <div className="notice">
       <p>
-        {isCovered(review)
-          ? `${by} approved this version on ${dateOf(at)}. The approval does not count while a check fails:`
-          : `${by} approved an earlier version on ${dateOf(at)}. The approval no longer counts:`}
+        {reasons.every((reason) => reason === "missing")
+          ? `${by} approved this item on ${dateOf(at)}. The approval does not count now:`
+          : isCovered(review)
+            ? `${by} approved this version on ${dateOf(at)}. The approval does not count while a check fails:`
+            : `${by} approved an earlier version on ${dateOf(at)}. The approval no longer counts:`}
       </p>
       <ul>
         {outdated.map((reason) => (

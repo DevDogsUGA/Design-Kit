@@ -782,6 +782,58 @@ describe("changed files", () => {
   });
 });
 
+describe("a file of another package that is missing", () => {
+  const PALETTE = "../../packages/sdk/palette.css";
+  const missing = [{ file: "packages/sdk/palette.css", package: "@acme/sdk" }];
+  const TEXT =
+    "packages/sdk/palette.css is missing. Build @acme/sdk, and the approval counts again";
+  const files = {
+    [PALETTE]: "1",
+    "src/card.css": "1",
+    "src/card.tsx": "1",
+    "src/theme.css": "1",
+  };
+  const given = (now: Record<string, string>, isApproved = true) =>
+    facts({
+      items: [item("card", "Card")],
+      sources: { card: { uses: [], files: now, source: "2", missing } },
+      approvals: isApproved ? { card: { ...approval("card"), files } } : {},
+    });
+
+  it("suspends an approval, and says what to build", () => {
+    const shown = show(
+      given({ "src/card.css": "1", "src/card.tsx": "1", "src/theme.css": "2" }),
+      "card",
+    );
+    expect(shown.approval).toMatchObject({
+      outdated: [TEXT],
+      reasons: ["missing"],
+    });
+    expect(shown.status).toBe("building");
+    expect(shown.missing).toEqual([{ step: "changes", text: `${TEXT}.` }]);
+  });
+
+  it("does not promise that a changed item counts again", () => {
+    const shown = show(given({ "src/card.tsx": "2" }), "card");
+    expect(shown.approval).toMatchObject({
+      outdated: [
+        "src/card.tsx changed",
+        "packages/sdk/palette.css is missing. Build @acme/sdk",
+      ],
+      reasons: ["files", "missing"],
+    });
+  });
+
+  it("stops the first approval of an item", () => {
+    const shown = show(given({ "src/card.tsx": "1" }, false), "card");
+    expect(shown.approval).toBeNull();
+    expect(shown.missing).toContainEqual({
+      step: "changes",
+      text: "packages/sdk/palette.css is missing. Build @acme/sdk.",
+    });
+  });
+});
+
 describe("another device size", () => {
   const given = facts({
     approvals: { button: approval("button") },

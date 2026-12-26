@@ -8,11 +8,12 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runDoctor } from "../../src/cli/doctor";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
@@ -56,14 +57,19 @@ const record: ApprovalRecord = {
   waived: [{ story: "default", rule: "color-contrast" }],
 };
 
+/** The repository. */
+let root: string;
+/** The app in it. */
 let dir: string;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "design-kit-approve-"));
+  root = mkdtempSync(join(tmpdir(), "design-kit-approve-"));
+  dir = join(root, "apps/web");
+  mkdirSync(dir, { recursive: true });
   // The global config of this computer must not name the reviewer.
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(dir, "no-config"));
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["init", "-q"], { cwd: root });
   git("config", "user.name", "Ada Lovelace");
   git("config", "user.email", "ada@example.com");
   write("package.json", '{ "name": "app", "packageManager": "pnpm@12.21.0" }');
@@ -87,7 +93,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true });
 });
 
 const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });
@@ -199,7 +205,7 @@ function readTree(): Record<string, string> {
         ),
       }))
       .filter(({ path }) => !path.startsWith(".git"))
-      .map(({ entry, path }) => [path, entry.isDirectory() ? "" : read(path)]),
+      .map(({ entry, path }) => [path, entry.isFile() ? read(path) : ""]),
   );
 }
 
@@ -945,11 +951,13 @@ describe("design-review.json", () => {
   });
 });
 
-it("ends every approval when a color of the theme changes", async () => {
+it("ends each approval that a changed color of the theme reaches", async () => {
   write("src/app.css", '@import "./colors.css";\n');
   write("src/colors.css", ":root { --brand: #123456; }\n");
   const button = component(DRAFT, "button");
-  const page = component("src/routes", "home");
+  const page = component("src/routes", "home", {
+    code: 'const box = "bg-brand";\n',
+  });
   for (const target of [button, page]) {
     const { outcome } = await approve(target);
     expect(outcome).toMatchObject({ ok: true });
@@ -957,7 +965,6 @@ it("ends every approval when a color of the theme changes", async () => {
   expect(await warnings()).toEqual([]);
   write("src/colors.css", ":root { --brand: #654321; }\n");
   expect(await warnings()).toEqual([
-    "Button is not the version that Ada Lovelace approved: src/colors.css changed.",
     "Button is not the version that Ada Lovelace approved: src/colors.css changed.",
   ]);
 });
@@ -973,7 +980,7 @@ it("approves a draft whose stylesheet the theme imports by its path", async () =
   const theme = '@import "./components/ui/button.css";\n';
   expect(read("src/app.css")).toBe(theme);
   const { files } = (await readApprovals(dir)).approvals["ui-button"]!;
-  expect(files["src/app.css"]).toBe(sha256(theme));
+  expect(files).toHaveProperty(["src/app.css"]);
   expect(Object.keys(files)).toContain(`${UI}/button.css`);
 });
 
@@ -1041,6 +1048,169 @@ it.each([DRAFT, "src/routes"])(
     );
   },
 );
+
+describe("a file of another package in the repository", () => {
+  const PALETTE = "../../packages/sdk/dist/palette.css";
+  const MISSING = "packages/sdk/dist/palette.css is missing. Build @acme/sdk.";
+  const CSS = ":root { --brand: red; --other: red; }\n";
+  beforeEach(() => {
+    write("../../.gitignore", "dist\n");
+    write(
+      "../../packages/sdk/package.json",
+      '{ "name": "@acme/sdk", "exports": { "./*": "./dist/*" } }',
+    );
+    write(PALETTE, CSS);
+    write("node_modules/.keep", "");
+    mkdirSync(join(dir, "node_modules/@acme"));
+    symlinkSync(
+      join(root, "packages/sdk"),
+      join(dir, "node_modules/@acme/sdk"),
+    );
+  });
+  const page = () =>
+    component("src/routes", "home", {
+      code: 'import "@acme/sdk/palette.css";\nimport "~/components/ui-draft/button";\n',
+    });
+
+  it("is in the approval, and stays there when a promotion moves a draft", async () => {
+    const draft = component(DRAFT, "button");
+    const home = page();
+    const items = [home, draft];
+    const { outcome } = await approve(home, undefined, {}, { items });
+    if (!outcome.ok) throw new Error(outcome.error);
+    expect(outcome.approval.files[PALETTE]).toBe(sha256(CSS));
+    expect(await warnings()).toEqual([]);
+
+    // Its own approval, and the other one with a new path.
+    const moved = await approve(draft, undefined, {}, { items });
+    expect(moved.outcome).toMatchObject({ ok: true });
+    const { approvals, problems } = await readApprovals(dir);
+    expect(problems).toEqual([]);
+    const { files } = approvals["routes-home"]!;
+    expect(files[PALETTE]).toBe(sha256(CSS));
+    expect(files).toHaveProperty(`${UI}/button.tsx`);
+    expect(read(PALETTE)).toBe(CSS);
+    expect(await warnings()).toEqual([]);
+  });
+
+  it("changes, and doctor names it", async () => {
+    await approve(page());
+    write(PALETTE, ":root { --brand: blue; }\n");
+    expect(await warnings()).toEqual([
+      `Button is not the version that Ada Lovelace approved: ${PALETTE} changed.`,
+    ]);
+  });
+
+  it("is missing, and doctor says what to do", async () => {
+    await approve(page());
+    rmSync(join(dir, PALETTE));
+    expect(await warnings()).toEqual([
+      "The approval of Button cannot be checked. packages/sdk/dist/palette.css is missing. Build @acme/sdk, and the approval counts again.",
+    ]);
+    write(PALETTE, CSS);
+    expect(await warnings()).toEqual([]);
+  });
+
+  it("stops an approval while it is missing", async () => {
+    const home = page();
+    const draft = component(DRAFT, "card", {
+      code: 'import "@acme/sdk/palette.css";\n',
+    });
+    rmSync(join(dir, PALETTE));
+    expect((await expectFailure(home)).error).toBe(MISSING);
+    expect((await expectFailure(draft)).error).toBe(MISSING);
+    expect(
+      await planApproval(options(), draft, { runCommand: runner() }),
+    ).toEqual({ files: [], problem: MISSING });
+  });
+
+  it("changes during the approval, and stops it", async () => {
+    const home = page();
+    const { outcome } = await approve(
+      home,
+      undefined,
+      {},
+      {
+        confirm: async () => {
+          write(PALETTE, ":root {}\n");
+          return null;
+        },
+      },
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`${PALETTE} changed during the approval`),
+    });
+  });
+
+  it("follows the rules of the theme in the theme", async () => {
+    write("src/app.css", '@import "@acme/sdk/palette.css";\n');
+    write("src/design/Foundations.mdx", "# Foundations\n");
+    write("src/design/Colors.mdx", "# Colors\n");
+    const home = component("src/routes", "home", {
+      code: 'const box = "bg-brand";\n',
+    });
+    const other = component("src/routes", "other");
+    const docs = item(
+      "src/design/Foundations.mdx",
+      "foundations--docs",
+      "docs",
+    );
+    const items = [
+      home,
+      other,
+      docs,
+      item("src/design/Colors.mdx", "colors", "docs"),
+    ];
+    for (const target of [home, docs]) {
+      const { outcome } = await approve(target, undefined, {}, { items });
+      if (!outcome.ok) throw new Error(outcome.error);
+    }
+    // The hash of a theme file is not the one of its bytes.
+    expect(await warnings()).toEqual([]);
+    write(PALETTE, ":root { --brand: red; --other: blue; }\n");
+    expect(await warnings()).toEqual([
+      `Button is not the version that Ada Lovelace approved: ${PALETTE} changed.`,
+    ]);
+    rmSync(join(dir, "design-approvals/foundations--docs.json"));
+    rmSync(join(dir, PALETTE));
+    // Without the palette, the theme gives this item other parts.
+    expect(await warnings()).toEqual([
+      "The approval of Button cannot be checked. packages/sdk/dist/palette.css is missing. Build @acme/sdk, and the approval counts again.",
+    ]);
+  });
+
+  it("is refused when the path leaves the repository", async () => {
+    await approve(page());
+    const path = "design-approvals/routes-home.json";
+    const secret = `${root}-secret`;
+    write(path, read(path).replace(PALETTE, `../../../${basename(secret)}`));
+    expect((await readApprovals(dir)).problems).toEqual([
+      expect.stringContaining(
+        "files must be relative paths in this repository",
+      ),
+    ]);
+  });
+});
+
+it("keeps the approval of a page when a promotion changes the theme", async () => {
+  write(
+    "src/app.css",
+    `@source "./components/ui-draft/button.tsx";\n:root { --brand: red; }\n`,
+  );
+  const draft = component(DRAFT, "button");
+  const home = component("src/routes", "home", {
+    code: 'import "~/components/ui-draft/button";\nconst box = "bg-brand";\n',
+  });
+  const items = [home, draft];
+  const { outcome } = await approve(home, undefined, {}, { items });
+  if (!outcome.ok) throw new Error(outcome.error);
+  expect(await approve(draft, undefined, {}, { items })).toMatchObject({
+    outcome: { ok: true },
+  });
+  expect(read("src/app.css")).toContain("./components/ui/button.tsx");
+  expect(await warnings()).toEqual([]);
+});
 
 describe("a listed ui component", () => {
   const listed = () => {

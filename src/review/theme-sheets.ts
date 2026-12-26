@@ -1,0 +1,101 @@
+/** Finds the style sheets that make up the theme, and splits each one. */
+import { STYLE_FILE, withoutQuery } from "../core/imports";
+import type { PackageImport } from "./package-names";
+import type { MissingFile } from "./repository";
+import {
+  type OpenFiles,
+  replaceSpecifiers,
+  type SourceFiles,
+} from "./source-files";
+import { splitTheme, type ThemePart } from "./theme-parts";
+import type { ThemeSheet } from "./theme-trace";
+
+export interface ThemeSheets {
+  sheets: ThemeSheet[];
+  /** Packages in node_modules that the theme loads. */
+  packages: PackageImport[];
+  missing: MissingFile[];
+  /**
+   * True when Tailwind searches a package for classes. A class there can read
+   * any token without its full name.
+   */
+  isPackageSearched: boolean;
+}
+
+export interface ThemeSheetReader {
+  /** Without a sheet when no approval covers the theme. */
+  read: (theme: string, files: OpenFiles) => ThemeSheets;
+}
+
+export function createThemeSheetReader({
+  pathInHash,
+}: Pick<SourceFiles, "pathInHash">): ThemeSheetReader {
+  const cache = new Map<string, { text: string; parts: ThemePart[] }>();
+
+  function split(file: string, text: string): ThemePart[] {
+    let known = cache.get(file);
+    if (known?.text !== text) {
+      known = { text, parts: splitTheme(text) };
+      cache.set(file, known);
+    }
+    return known.parts;
+  }
+
+  return {
+    read(theme, { load, resolve, isFollowed }) {
+      const result: ThemeSheets = {
+        sheets: [],
+        packages: [],
+        missing: [],
+        isPackageSearched: false,
+      };
+      const queue = new Set(isFollowed(theme) ? [theme] : []);
+      for (const file of queue) {
+        const { css, imports = [] } = load(file) ?? {};
+        if (typeof css !== "string") continue;
+        const targets = new Map<string, string>();
+        /**
+         * The path of a file as an approval has it. A promotion that changes
+         * the path in the theme then changes no hash.
+         */
+        const text = replaceSpecifiers(css, imports, (specifier) => {
+          const { text: path, isSearched } = specifier;
+          const target = resolve(path, file);
+          if (isSearched) result.isPackageSearched ||= isInPackage(path);
+          else if (target.kind === "missing")
+            result.missing.push(target.missing);
+          else if (target.kind === "package")
+            result.packages.push({
+              path: withoutQuery(path),
+              from: file,
+              isStyle: true,
+            });
+          if (target.kind !== "file") return path;
+          const query = path.slice(withoutQuery(path).length);
+          const key = quotable(pathInHash(target.file)) + query;
+          if (!isSearched) targets.set(key, target.file);
+          return key;
+        });
+        const parts = split(file, text);
+        const filesOf = (part: ThemePart) =>
+          part.paths.flatMap((path) => targets.get(path) ?? []);
+        result.sheets.push({ file, parts, filesOf });
+        for (const part of parts) {
+          if (!part.isImport) continue;
+          for (const target of filesOf(part))
+            if (STYLE_FILE.test(target)) queue.add(target);
+        }
+      }
+      return result;
+    },
+  };
+}
+
+const isInPackage = (path: string) => /(^|\/)node_modules(\/|$)/.test(path);
+
+/** `url()` may have no quotes around the path. */
+const quotable = (path: string): string =>
+  encodeURI(path).replace(
+    /['()]/g,
+    (character) => `%${character.charCodeAt(0).toString(16)}`,
+  );

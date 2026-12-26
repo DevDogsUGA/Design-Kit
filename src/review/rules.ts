@@ -7,7 +7,7 @@
  */
 import { sha256 } from "../core/transaction";
 import type { ColorScheme } from "../theme/types";
-import { type ApprovalRecord, changedFiles } from "./approvals";
+import type { ApprovalRecord } from "./approvals";
 import type { ReviewEvent } from "./comments";
 import {
   isSameChoice,
@@ -37,6 +37,7 @@ import {
   type VariationKey,
 } from "./contract";
 import { createGraph, type ItemGraph } from "./graph";
+import { listFileChanges, missingTexts } from "./file-changes";
 import type { ReviewItem, ReviewStory } from "./items";
 import {
   DEVICE_IDS,
@@ -44,6 +45,7 @@ import {
   type DeviceSize,
   isSameSize,
 } from "./project";
+import type { MissingFile } from "./repository";
 import {
   commentTexts,
   openComments,
@@ -62,6 +64,8 @@ export interface ItemFacts {
   files: Record<string, string>;
   /** Changes with `files`. */
   source: string;
+  /** As in `ItemSources`. */
+  missing?: MissingFile[];
 }
 
 export interface Facts {
@@ -342,15 +346,20 @@ function applyRules(
           ),
           ...because(
             "files",
-            describeChanges(approval.files, source?.files ?? {}),
+            describeChanges(approval.files, source ?? { files: {} }),
           ),
         ];
     const blocked = own(facts.blocked, item.id) ?? [];
     const shared = sharedIdText(item);
+    const unbuilt = missingTexts(
+      source?.missing,
+      !!approval && changed.length === 0,
+    );
     const uncovered = !approval
       ? []
       : [
           ...changed,
+          ...because("missing", unbuilt),
           // The other reasons have no full stop.
           ...because(
             "blocked",
@@ -380,6 +389,7 @@ function applyRules(
       mine,
       blocked,
       shared,
+      unbuilt,
       comments,
       variations,
       failures,
@@ -493,6 +503,7 @@ function applyRules(
       mine,
       blocked,
       shared,
+      unbuilt,
       comments,
       outdated,
       isCovered,
@@ -504,6 +515,7 @@ function applyRules(
     const requested = changes.filter(({ items }) => items.includes(item.id));
     const isReviewable =
       item.isBuilt &&
+      unbuilt.length === 0 &&
       open.length === 0 &&
       requested.every(({ state }) => state === "addressed" || state === "done");
     const variations = isReviewable ? found.variations : [];
@@ -551,6 +563,10 @@ function applyRules(
             },
           ]),
       ...shared.map((text) => ({ step: "changes" as const, text })),
+      ...unbuilt.map((text) => ({
+        step: "changes" as const,
+        text: `${text}.`,
+      })),
       ...used.flatMap((other) => {
         const text = dependencyText(other);
         return text === null ? [] : [{ step: "dependencies" as const, text }];
@@ -889,13 +905,12 @@ function changedDecisions(
 }
 
 function describeChanges(
-  before: Record<string, string>,
-  after: Record<string, string>,
+  before: ApprovalFile["files"],
+  after: Pick<ItemFacts, "files" | "missing">,
 ): string[] {
-  return changedFiles(before, after).map((path) => {
-    if (!Object.hasOwn(before, path)) return `${path} is new`;
-    return Object.hasOwn(after, path) ? `${path} changed` : `${path} is gone`;
-  });
+  return listFileChanges(before, after).map(({ path, kind }) =>
+    kind === "changed" ? `${path} changed` : `${path} is ${kind}`,
+  );
 }
 
 function changedSizes(

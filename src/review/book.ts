@@ -939,8 +939,8 @@ const sourceOf = (files: ItemFacts["files"]): string =>
   sha256(JSON.stringify(Object.entries(files)));
 
 function describeSources(sources: ItemSources | undefined): ItemFacts {
-  const { files, uses } = sources ?? { files: {}, uses: [] };
-  return { uses, files, source: sourceOf(files) };
+  const { files, uses, missing } = sources ?? { files: {}, uses: [] };
+  return { uses, files, source: sourceOf(files), ...(missing && { missing }) };
 }
 
 /** Reads design-kit.json again when it changed. An approval can change it. */

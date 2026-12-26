@@ -134,6 +134,7 @@ describe("the package finder", () => {
         exports: {
           "./brand": { types: "./brand.d.ts", import: "./dist/brand.js" },
           "./brand/*.css": "./dist/*.css",
+          "./types": { types: "./types.d.ts" },
         },
       }),
     );
@@ -143,6 +144,11 @@ describe("the package finder", () => {
       name: "@acme/sdk",
       folder,
       target: join(folder, "dist/brand.js"),
+      isType: false,
+    });
+    expect(find("@acme/sdk/types")).toMatchObject({
+      target: null,
+      isType: true,
     });
     expect(find("@acme/sdk/brand/palette.css", true)?.target).toBe(
       join(folder, "dist/palette.css"),
@@ -151,6 +157,7 @@ describe("the package finder", () => {
       name: "@acme/sdk",
       folder,
       target: null,
+      isType: false,
     });
     expect(find("nobody")).toBeNull();
     expect(find("./a")).toBeNull();

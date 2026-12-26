@@ -13,6 +13,7 @@ import {
 import { sha256 } from "../core/transaction";
 import { isComplete } from "./choices";
 import { type ApprovalFile, APPROVALS_FOLDER } from "./contract";
+import { findRepository, isPackagePath, leavesApp } from "./repository";
 import {
   isRecord,
   isVariationKey,
@@ -61,13 +62,18 @@ export interface FileChange {
  * The files of an item after the changes. A file that did not have the content
  * from before a change keeps its hash, so it still differs from the disk. An
  * index file keeps its hash too, because a promotion does not change the names
- * behind that hash.
+ * behind that hash. A file of another package stays, because no command of
+ * Design-Kit changes one.
  */
 export function followChanges(
   files: ApprovalFile["files"],
   changes: readonly FileChange[],
 ): ApprovalFile["files"] {
-  const byPath = new Map(changes.map((change) => [change.from, change]));
+  const byPath = new Map(
+    changes
+      .filter(({ from, to }) => !leavesApp(from) && !leavesApp(to))
+      .map((change) => [change.from, change]),
+  );
   return Object.fromEntries(
     Object.entries(files)
       .map(([path, hash]) => {
@@ -96,11 +102,15 @@ function isItemId(value: string): boolean {
 
 /**
  * The text that Prettier would also write. Throws for an approval that nobody
- * could read again, because its item would never count as approved.
+ * could read again, because its item would never count as approved. `place` is
+ * as in `parseApproval`.
  */
-export function formatApproval(approval: ApprovalFile): string {
+export function formatApproval(
+  approval: ApprovalFile,
+  place: string | null = null,
+): string {
   const text = `${joinShortArrays(JSON.stringify(approval, null, 2))}\n`;
-  const parsed = parseApproval(text, approval.item);
+  const parsed = parseApproval(text, approval.item, place);
   if (!parsed.ok)
     throw new Error(
       `Design-Kit cannot write the approval of ${approval.name}. ${parsed.reason}`,
@@ -112,9 +122,13 @@ export function formatApproval(approval: ApprovalFile): string {
  * The text of a changed approval. `before` is its old text. A field that
  * Design-Kit does not know stays, such as a note that a person added.
  */
-export function updateApproval(before: string, approval: ApprovalFile): string {
+export function updateApproval(
+  before: string,
+  approval: ApprovalFile,
+  place: string | null = null,
+): string {
   const all: unknown = JSON.parse(before);
-  return formatApproval({ ...(isRecord(all) ? all : {}), ...approval });
+  return formatApproval({ ...(isRecord(all) ? all : {}), ...approval }, place);
 }
 
 /** Reads every approval. A missing folder holds none. */
@@ -128,6 +142,7 @@ export async function readApprovalFiles(
     },
   );
   const contents = new Map<string, Buffer>();
+  const place = placeOf(appDir);
   const read = await Promise.all(
     names
       .filter((name) => name.endsWith(".json") && !name.startsWith("."))
@@ -139,7 +154,7 @@ export async function readApprovalFiles(
           contents.set(file, bytes);
           return {
             file,
-            ...parseApproval(bytes.toString("utf8"), name.slice(0, -5)),
+            ...parseApproval(bytes.toString("utf8"), name.slice(0, -5), place),
           };
         } catch (error) {
           // Someone may delete a file after the folder was read.
@@ -181,8 +196,20 @@ function isMissing(error: unknown): boolean {
 type Parsed =
   { ok: true; approval: ApprovalFile } | { ok: false; reason: string };
 
-/** Checks every field, because people edit and merge these files. */
-export function parseApproval(text: string, item: string): Parsed {
+/** The folder of the app in its repository. Null without a repository. */
+export const placeOf = (appDir: string): string | null =>
+  findRepository(appDir)?.place ?? null;
+
+/**
+ * Checks every field, because people edit and merge these files. A path may
+ * only lead out of the app when `place` from `placeOf` is given, and only to
+ * another package in the repository.
+ */
+export function parseApproval(
+  text: string,
+  item: string,
+  place: string | null = null,
+): Parsed {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -231,8 +258,11 @@ export function parseApproval(text: string, item: string): Parsed {
   if (movedFrom !== undefined && !(isText(movedFrom) && isItemId(movedFrom))) {
     return wrong("movedFrom", "the id of a draft");
   }
-  if (!isHashes(files)) {
-    return wrong("files", "relative paths with SHA-256 hashes");
+  if (!isHashes(files, place)) {
+    return wrong(
+      "files",
+      "relative paths in this repository with SHA-256 hashes",
+    );
   }
   return {
     ok: true,
@@ -294,12 +324,16 @@ function isPath(path: string, pattern: RegExp): boolean {
   return pattern.test(path) && !path.includes("\0");
 }
 
-function isHashes(value: unknown): value is Record<string, string> {
+function isHashes(
+  value: unknown,
+  place: string | null,
+): value is Record<string, string> {
   return (
     isRecord(value) &&
     Object.entries(value).every(
       ([path, hash]) =>
-        isPath(path, PROJECT_PATH) &&
+        (isPath(path, PROJECT_PATH) ||
+          (place !== null && isPackagePath(path, place))) &&
         typeof hash === "string" &&
         SHA_256.test(hash),
     )

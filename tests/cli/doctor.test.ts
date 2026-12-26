@@ -512,11 +512,8 @@ describe("approvals", () => {
   const story = `${paths.ui}/button.stories.tsx`;
   const storyCode =
     'import { Button } from "./button";\nexport default { component: Button, tags: ["agreed"] };\n';
-  /** Every approval of the button covers its story file and the theme. */
-  const always = {
-    [story]: sha256(storyCode),
-    [paths.theme]: sha256("@theme {\n  --text-sm: 0.8rem;\n}\n"),
-  };
+  /** Every approval of the button covers its story file. */
+  const always = { [story]: sha256(storyCode) };
   const approval = {
     schemaVersion: 1,
     item: "ui-button",

@@ -5,9 +5,11 @@ import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   approvalPath,
+  followChanges,
   formatApproval,
   parseApproval,
   readApprovalFiles,
+  updateApproval,
 } from "../../src/review/approval-file";
 import type { ApprovalFile, Choice } from "../../src/review/contract";
 import { mergeDevices } from "../../src/review/project";
@@ -153,6 +155,55 @@ describe("parseApproval", () => {
     expect(
       parseApproval(JSON.stringify({ ...approval, decisions }), "ui-button"),
     ).toMatchObject({ ok: false });
+  });
+});
+
+describe("a path that leads out of the app", () => {
+  const SDK = "../../packages/sdk/palette.css";
+  const HASH = "a".repeat(64);
+  const parse = (path: string, place: string | null) =>
+    parseApproval(
+      JSON.stringify({ ...approval, files: { [path]: HASH } }),
+      approval.item,
+      place,
+    );
+
+  it("may lead to another package of the repository", () => {
+    const parsed = parse(SDK, "apps/web");
+    expect(parsed.ok && parsed.approval.files).toEqual({ [SDK]: HASH });
+  });
+
+  it.each([
+    [SDK, null],
+    [SDK, "web"],
+    [SDK, ""],
+    ["../../../etc/passwd", "apps/web"],
+    ["../../.git/config", "apps/web"],
+    ["../web/src/app.css", "apps/web"],
+    ["../other/../../../secret", "apps/web"],
+  ])("may not be %s for an app in %s", (path, place) => {
+    expect(parse(path, place)).toEqual({
+      ok: false,
+      reason: expect.stringContaining("files must be"),
+    });
+  });
+
+  it("stays when a promotion changes files", () => {
+    const change = { from: SDK, to: "src/b.css", before: HASH, after: "b" };
+    expect(followChanges({ [SDK]: HASH }, [change])).toEqual({ [SDK]: HASH });
+    expect(
+      followChanges({ "src/a.css": HASH }, [
+        { ...change, from: "src/a.css", to: SDK },
+      ]),
+    ).toEqual({ "src/a.css": HASH });
+  });
+
+  it("can be written only when it can be read again", () => {
+    const outside = { ...approval, files: { [SDK]: HASH } };
+    expect(formatApproval(outside, "apps/web")).toContain(SDK);
+    expect(() => formatApproval(outside)).toThrow("files must be");
+    const before = formatApproval(outside, "apps/web");
+    expect(updateApproval(before, outside, "apps/web")).toBe(before);
   });
 });
 

@@ -175,15 +175,22 @@ export function chooseAliasTarget(targets: readonly string[]): string | null {
 
 /** Every path that `alias` can mean, in the order of tsconfig.json. */
 export function findAliasTargets(appDir: string, alias: string): string[] {
-  for (const { base, paths } of readTsconfigPaths(
-    join(resolve(appDir), "tsconfig.json"),
-  )) {
-    const targets = matchPathPattern(alias, paths)?.map((target) =>
-      resolve(base, target),
-    );
-    if (targets?.length) return targets;
-  }
-  return [];
+  return createAliasFinder(appDir)(alias);
+}
+
+/** As `findAliasTargets`. It reads tsconfig.json once, for the first alias. */
+export function createAliasFinder(appDir: string): (alias: string) => string[] {
+  let entries: TsconfigPaths[] | null = null;
+  return (alias) => {
+    entries ??= readTsconfigPaths(join(resolve(appDir), "tsconfig.json"));
+    for (const { base, paths } of entries) {
+      const targets = matchPathPattern(alias, paths)?.map((target) =>
+        resolve(base, target),
+      );
+      if (targets?.length) return targets;
+    }
+    return [];
+  };
 }
 
 export const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;

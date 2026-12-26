@@ -31,6 +31,8 @@ export interface FoundPackage {
   folder: string;
   /** What the import stands for. Null when the package does not export it. */
   target: string | null;
+  /** True when the package exports only types under this path. */
+  isType: boolean;
 }
 
 export interface PackageFinder {
@@ -84,39 +86,50 @@ export function createPackageFinder(): PackageFinder {
     }
   }
 
-  function findFolder(name: string, start: string): string | null {
-    const key = `${name}\n${start}`;
+  /** Looks in `node_modules` of this folder, and then of each one above it. */
+  function findFolder(name: string, folder: string): string | null {
+    const key = `${name}\n${folder}`;
     let found = folders.get(key);
-    if (found !== undefined) return found;
-    found = null;
-    // A package can import itself by its name.
-    const own = packageOf(join(start, "file"));
-    if (own?.name === name) found = own.folder;
-    for (let folder = start; found === null; folder = dirname(folder)) {
+    if (found === undefined) {
       const candidate = join(folder, "node_modules", name);
-      if (readManifest(candidate)) found = realpathSync(candidate);
-      if (folder === dirname(folder)) break;
+      const above = dirname(folder);
+      found = readManifest(candidate)
+        ? realpathSync.native(candidate)
+        : above === folder
+          ? null
+          : findFolder(name, above);
+      folders.set(key, found);
     }
-    folders.set(key, found);
     return found;
   }
 
-  function findTarget(folder: string, subpath: string, isStyle: boolean) {
+  function findTarget(
+    folder: string,
+    subpath: string,
+    isStyle: boolean,
+  ): Pick<FoundPackage, "target" | "isType"> {
     const manifest = readManifest(folder) ?? {};
-    if (manifest.exports !== undefined) {
+    const { exports } = manifest;
+    if (exports !== undefined) {
       const target = resolveExportsSubpath(
-        manifest.exports,
+        exports,
         subpath,
         isStyle ? STYLE_CONDITIONS : SCRIPT_CONDITIONS,
       );
-      return target?.startsWith("./") ? join(folder, target) : null;
+      return target?.startsWith("./")
+        ? { target: join(folder, target), isType: false }
+        : {
+            target: null,
+            isType: resolveExportsSubpath(exports, subpath, ["types"]) !== null,
+          };
     }
-    if (subpath !== ".") return join(folder, subpath);
+    if (subpath !== ".")
+      return { target: join(folder, subpath), isType: false };
     const main = [
       ...(isStyle ? [manifest.style] : [manifest.module]),
       manifest.main,
     ].find((entry) => typeof entry === "string");
-    return join(folder, main ?? "index.js");
+    return { target: join(folder, main ?? "index.js"), isType: false };
   }
 
   return {
@@ -126,13 +139,18 @@ export function createPackageFinder(): PackageFinder {
       let answer = answers.get(key);
       if (answer !== undefined) return answer;
       const parts = splitPackageSpecifier(path);
-      const folder = parts && findFolder(parts.name, start);
+      // A package can import itself by its name.
+      const own = parts && packageOf(from);
+      const folder =
+        own?.name === parts?.name
+          ? own?.folder
+          : parts && findFolder(parts.name, start);
       answer =
         parts && folder
           ? {
               name: parts.name,
               folder,
-              target: findTarget(folder, parts.subpath, isStyle),
+              ...findTarget(folder, parts.subpath, isStyle),
             }
           : null;
       answers.set(key, answer);

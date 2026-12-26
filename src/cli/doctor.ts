@@ -53,6 +53,8 @@ import {
   readApprovalFiles,
 } from "../review/approval-file";
 import type { ApprovalFile } from "../review/contract";
+import { listFileChanges, missingTexts } from "../review/file-changes";
+import { fileAt } from "../review/repository";
 import { createSourceReader, type ItemSources } from "../review/sources";
 import { parseTheme } from "../theme/parse";
 import { checkStoryCoverage } from "../vitest/story-coverage";
@@ -884,12 +886,22 @@ async function checkApprovals(
   const hashOf = (path: string): string | null => {
     let hash = hashes.get(path);
     if (hash === undefined) {
-      const file = join(appDir, path);
-      hash = isFile(file) ? hashSource(readFileSync(file)) : null;
+      const file = fileAt(appDir, path);
+      hash = file === null ? null : hashSource(readFileSync(file));
       hashes.set(path, hash);
     }
     return hash;
   };
+  const bytesOf = (
+    paths: string[],
+  ): Pick<ItemSources, "files" | "missing"> => ({
+    files: Object.fromEntries(
+      paths.flatMap((path) => {
+        const hash = hashOf(path);
+        return hash === null ? [] : [[path, hash]];
+      }),
+    ),
+  });
   const present: ApprovalFile[] = [];
   for (const approval of Object.values(approvals)) {
     const { item, name, storyFile, files } = approval;
@@ -919,25 +931,25 @@ async function checkApprovals(
 
   const reached = await readApprovedFiles(appDir, config, present);
   for (const { item, name, approvedBy, storyFile, files } of present) {
-    const now = storyFile === undefined ? undefined : reached[storyFile]?.files;
-    const changes = [
-      ...new Set([...Object.keys(files), ...Object.keys(now ?? {})]),
-    ]
-      .sort()
-      .flatMap((path) => {
-        const current = hashOf(path);
-        if (current === null) return [`${path} is gone`];
-        if (!Object.hasOwn(files, path)) return [`${path} is new`];
-        // For an index file, only the reader knows the hash of the used names.
-        if (files[path] !== current && files[path] !== now?.[path])
-          return [`${path} changed`];
-        return now === undefined || Object.hasOwn(now, path)
-          ? []
-          : [`${path} is not used any more`];
-      });
-    if (changes.length === 0) continue;
-    const more = changes.length - MAX_NAMED_FILES;
+    // An old approval names no story. Only the bytes of its files say something.
+    const now =
+      (storyFile === undefined ? undefined : reached[storyFile]) ??
+      bytesOf(Object.keys(files));
+    const changes = listFileChanges(files, now).map(({ path, kind }) => {
+      if (kind !== "gone") return `${path} ${kind === "new" ? "is new" : kind}`;
+      return `${path} is ${hashOf(path) === null ? "gone" : "not used any more"}`;
+    });
     const file = approvalPath(item) ?? undefined;
+    if (changes.length === 0) {
+      const missing = missingTexts(now.missing, true);
+      if (missing.length > 0)
+        warn("approvals.unbuilt", {
+          message: `The approval of ${name} cannot be checked. ${missing.join(". ")}.`,
+          file,
+        });
+      continue;
+    }
+    const more = changes.length - MAX_NAMED_FILES;
     warn("approvals.outdated", {
       message: `${name} is not the version that ${approvedBy} approved: ${changes.slice(0, MAX_NAMED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
       file,

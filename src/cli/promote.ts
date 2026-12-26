@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { stripVTControlCharacters } from "node:util";
 import {
   findNodeAtLocation,
@@ -21,6 +22,7 @@ import {
   fileSpecifiers,
   MDX_FILE,
   SCRIPT_FILE,
+  STYLE_FILE,
   withoutQuery,
 } from "../core/imports";
 import { removeChild } from "../core/json-edit";
@@ -65,6 +67,7 @@ import {
   followChanges,
   updateApproval,
   hashSource,
+  placeOf,
   readApprovalFiles,
 } from "../review/approval-file";
 import { DESIGN_FILE_NAME } from "../review/contract";
@@ -742,34 +745,36 @@ async function planPromotion(
     before: hashSource(sources.get(from)!),
     after: hashSource(Buffer.from(content)),
   }));
-  const isIndex = (path: string) =>
-    SCRIPT_FILE.test(path) &&
-    fileExports(sources.get(join(paths.appDir, path))!.toString("utf8"), path)
-      .isIndex;
+  /**
+   * The hash of an index file or of the theme is not the one of its bytes, and
+   * it stays. So does the hash of a style sheet that someone changed after the
+   * approval, and then the approval still does not count.
+   */
+  const keepsHash = (path: string) =>
+    STYLE_FILE.test(path) ||
+    (SCRIPT_FILE.test(path) &&
+      fileExports(sources.get(join(paths.appDir, path))!.toString("utf8"), path)
+        .isIndex);
+  const place = placeOf(paths.appDir);
   const { approvals, contents } = await readApprovalFiles(paths.appDir);
   for (const approval of Object.values(approvals)) {
     const isApproved = ({ from, before }: FileChange) =>
       approval.files[from] === before;
-    // The hash of an index file is not the one of its bytes, and it stays.
-    const touched = changes.filter(
+    // Someone changed the file after the approval, so it does not count.
+    const isStale = changes.some(
       (change) =>
         Object.hasOwn(approval.files, change.from) &&
-        (isApproved(change) || !isIndex(change.from)),
+        !isApproved(change) &&
+        !keepsHash(change.from),
     );
+    const files = followChanges(approval.files, changes);
     // Null for a file that a person gave a name that is no item id.
     const path = approvalPath(approval.item);
-    if (
-      path === null ||
-      touched.length === 0 ||
-      // Someone changed the file after the approval, so it does not count.
-      !touched.every(isApproved)
-    ) {
+    if (path === null || isStale || isDeepStrictEqual(files, approval.files))
       continue;
-    }
-    const files = followChanges(approval.files, changes);
     update(
       join(paths.appDir, path),
-      (before) => updateApproval(before, { ...approval, files }),
+      (before) => updateApproval(before, { ...approval, files }, place),
       contents.get(path),
     );
   }

@@ -1,6 +1,6 @@
 /**
  * Finds what packages in node_modules take from the app's theme: custom
- * properties such as \`--rdp-accent-color\`, and classes that the theme can style.
+ * properties such as `--rdp-accent-color`, and classes that the theme can style.
  *
  * It follows the imports inside the packages, because reading whole folders
  * takes seconds. An icon package has an index file with thousands of icons, so
@@ -30,11 +30,11 @@ export interface FoundNames extends PackageNames {
 }
 
 /**
- * These read nothing from an app's theme, and they are large. Storybook and
- * Design-Kit draw their own pages with their own tokens.
+ * These read nothing from an app's theme and set no class, and they are large.
+ * Storybook and Design-Kit draw their own pages with their own tokens.
  */
 const PLAIN_PACKAGE =
-  /^(react|react-dom|scheduler|next|vite|vitest|axe-core|storybook|@storybook\/.+|@devdogsuga\/design-kit)$/;
+  /^(react|react-dom|scheduler|next|vite|vitest|axe-core|storybook|@storybook\/.+|@devdogsuga\/design-kit|motion|framer-motion|tailwind-merge|tslib|postcss-selector-parser|@phosphor-icons\/.+|@floating-ui\/.+|@tanstack\/.+)$/;
 const SCANNED_FILE = /\.([cm]?[jt]sx?|css)$/;
 const SUFFIXES = [
   "",
