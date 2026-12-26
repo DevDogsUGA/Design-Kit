@@ -5,6 +5,7 @@ import type { ReviewItem } from "../items";
 import { FailureNote, useAction, useStudio } from "./context";
 import { type Failure, useApprovalPlan } from "./data";
 import { Dialog } from "./dialog";
+import { isCovered } from "./status";
 import { StudioLink } from "./ui";
 
 /** The last approval that this page started. It can run for a minute. */
@@ -26,8 +27,13 @@ function dateOf(text: string): string {
 }
 
 /** Who approved the item, and why that no longer counts. */
-export function ApprovalNote({ approval }: { approval: ApprovalState }) {
-  const { by, at, outdated } = approval;
+export function ApprovalNote({
+  review,
+  approval: { by, at, outdated },
+}: {
+  review: ItemReview;
+  approval: ApprovalState;
+}) {
   if (outdated.length === 0)
     return (
       <p className="approvalNote">
@@ -41,8 +47,9 @@ export function ApprovalNote({ approval }: { approval: ApprovalState }) {
   return (
     <div className="notice">
       <p>
-        {by} approved an earlier version on {dateOf(at)}. The approval no longer
-        counts:
+        {isCovered(review)
+          ? `${by} approved this version on ${dateOf(at)}. The approval does not count while a check fails:`
+          : `${by} approved an earlier version on ${dateOf(at)}. The approval no longer counts:`}
       </p>
       <ul>
         {outdated.map((reason) => (
@@ -70,10 +77,16 @@ export function ApproveStep({
   const isRunning = running?.item === item.id || mine?.isRunning === true;
   return (
     <div className="approve">
-      {review.approval && <ApprovalNote approval={review.approval} />}
+      {review.approval && (
+        <ApprovalNote review={review} approval={review.approval} />
+      )}
       {review.missing.length > 0 && (
         <>
-          <p>Before you can approve {item.name}:</p>
+          <p>
+            {isCovered(review)
+              ? "Before the approval counts again:"
+              : `Before you can approve ${item.name}:`}
+          </p>
           <ul className="missing">
             {review.missing.map(({ step, text }) => (
               <li key={step + text}>
@@ -173,9 +186,10 @@ export function ApproveButton({
   item: ReviewItem;
   review: ItemReview;
   approval: Approval | null;
-  onApprove: () => void;
+  onApprove: (source: string) => void;
 }) {
-  const [isOpen, setOpen] = useState(false);
+  /** The source when the dialog opened. The reviewer decided about that one. */
+  const [opened, setOpened] = useState<string | null>(null);
   const isRunning =
     approval?.isRunning === true || useStudio().state?.approving != null;
   return (
@@ -184,16 +198,16 @@ export function ApproveButton({
         type="button"
         className="primary"
         disabled={review.missing.length > 0 || isRunning}
-        onClick={() => setOpen(true)}
+        onClick={() => setOpened(review.source)}
       >
         <Check />
         Approve
       </button>
-      {isOpen && (
+      {opened !== null && (
         <ApproveDialog
           item={item}
-          onClose={() => setOpen(false)}
-          onApprove={onApprove}
+          onClose={() => setOpened(null)}
+          onApprove={() => onApprove(opened)}
         />
       )}
     </>

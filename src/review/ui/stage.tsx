@@ -44,8 +44,7 @@ export function Stage({
   onIsolate: (frame: Frame) => void;
   full: { isOn: boolean; set: (full: boolean) => void };
 }) {
-  const { project, state } = useStudio();
-  const isApproving = state?.approving != null;
+  const { project, reloads, reload } = useStudio();
   const { nameOf } = useDesigns();
   const [host, area] = useSize();
   const [sizes, setSizes] = useState<Readonly<Record<string, Size>>>({});
@@ -136,8 +135,9 @@ export function Stage({
                     .filter(Boolean)
                     .join(", ")}
                   args={edits[story.id] ?? NO_ARGS}
-                  // An approval moves files, so a story renders again after it.
-                  needsCheck={variation?.issues === null && !isApproving}
+                  source={(variation && review?.source) ?? null}
+                  needsCheck={variation?.issues === null}
+                  reload={reloads[item.id]}
                   onPrepared={({ storyId, ...rest }) =>
                     onPrepared(storyId, rest)
                   }
@@ -146,7 +146,12 @@ export function Stage({
                   }
                   onResult={(result) => {
                     if (variation && result.storyId === story.id)
-                      report(item.id, variation.key, result);
+                      report({
+                        item: item.id,
+                        variation: variation.key,
+                        result,
+                        again: () => reload(item.id),
+                      });
                   }}
                 />
               </section>

@@ -124,7 +124,7 @@ function ReviewStatus({
   return (
     <div className="itemStatus">
       {isApproved && review.approval ? (
-        <ApprovalNote approval={review.approval} />
+        <ApprovalNote review={review} approval={review.approval} />
       ) : (
         <strong>{ITEM_STATUSES[review.status]}</strong>
       )}

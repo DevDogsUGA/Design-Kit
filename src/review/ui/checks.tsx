@@ -72,13 +72,15 @@ export function useScreenName(): (variation: Variation) => string {
 
 export function Findings({
   item,
+  review,
   variations,
-  isReadOnly = false,
 }: {
   item: ReviewItem;
+  review: ItemReview;
+  /** The ones to show. */
   variations: readonly Variation[];
-  isReadOnly?: boolean;
 }) {
+  const hasApproval = isCovered(review);
   const { run, isRunning, failure } = useAction();
   const screenOf = useScreenName();
   const findings = findingsIn(variations);
@@ -100,7 +102,9 @@ export function Findings({
                   {rule} on {listNames(where.map(screenOf))}
                 </small>
               </div>
-              {!isReadOnly && (
+              {/* The approval file has the waiver. A check that failed later
+                  has none yet. */}
+              {!(hasApproval && isWaived) && (
                 <button
                   type="button"
                   className="link"
@@ -115,6 +119,7 @@ export function Findings({
                     void run({
                       type: "waive",
                       item: item.id,
+                      source: review.source,
                       ...{ story, rule },
                       isWaived: !isWaived,
                     })
@@ -208,11 +213,7 @@ export function Checks({
         </p>
       )}
       <FailureNote failure={reports.failure} />
-      <Findings
-        item={item}
-        variations={variations}
-        isReadOnly={isCovered(review)}
-      />
+      <Findings {...{ item, review, variations }} />
     </div>
   );
 }

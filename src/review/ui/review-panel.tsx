@@ -34,7 +34,7 @@ interface ReviewPanelProps {
   checks: CheckRun;
   reports: Reports;
   approval: Approval | null;
-  onApprove: () => void;
+  onApprove: (source: string) => void;
 }
 
 export function ReviewPanel(props: ReviewPanelProps) {

@@ -131,11 +131,7 @@ export function Variations({
               </li>
             ))}
           </ul>
-          <Findings
-            item={item}
-            variations={shown}
-            isReadOnly={current.isCovered}
-          />
+          <Findings item={item} review={review} variations={shown} />
         </div>
       )}
       <p className="keys">

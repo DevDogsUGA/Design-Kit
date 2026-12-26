@@ -18,6 +18,9 @@ export interface Studio {
   /** Null until the server's first answer. */
   state: ReviewState | null;
   act: Act;
+  /** How often the previews of each item were loaded again, by item id. */
+  reloads: Readonly<Record<string, number>>;
+  reload: (item: string) => void;
   links: StudioLinks;
 }
 

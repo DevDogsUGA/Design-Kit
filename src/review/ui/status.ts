@@ -65,12 +65,17 @@ export function isStepDone(review: ItemReview, step: ReviewStep): boolean {
 }
 
 /**
- * True while the approval covers the item. The server then refuses to take back
- * a variation or to change a waiver. An item that waits for another one is
- * covered too.
+ * True while the approval file covers the item as it is. The server then refuses
+ * to take back a variation. An item that waits for another one is covered too,
+ * and so is one with a check that failed after the approval. A waiver ends that.
  */
-export function isCovered({ approval }: ItemReview): boolean {
-  return approval !== null && approval.outdated.length === 0;
+export function isCovered({ approval, missing }: ItemReview): boolean {
+  if (!approval) return false;
+  const failures = missing.flatMap(({ step, text }) =>
+    step === "checks" ? [text] : [],
+  );
+  // The server gives a failed check in both lists, and other reasons in one.
+  return approval.outdated.every((reason) => failures.includes(`${reason}.`));
 }
 
 /** Approve comes last, so it opens when nothing else is missing. */
