@@ -40,6 +40,8 @@ const config = JSON.parse(configText);
 const isVinext = config.framework !== "vite";
 const stateFolder = join(app, ".design-kit");
 const hadState = existsSync(stateFolder);
+const publicFolder = join(app, "public");
+const hadPublic = existsSync(publicFolder);
 
 /** Every file of the app that no tool may touch, with its content. */
 function snapshot() {
@@ -113,6 +115,14 @@ export function Forward() {
   }, []);
   return <p>One moment</p>;
 }
+/** Two pages for two sizes, which send each other's visitors away. */
+export function Sized({ isWide }: { isWide: boolean }) {
+  useEffect(() => {
+    if (window.innerWidth >= 600 !== isWide)
+      window.location.replace(isWide ? "/site-check/small" : "/site-check/wide");
+  }, [isWide]);
+  return <h1>{isWide ? "Check wide" : "Check small"}</h1>;
+}
 `;
 const cardFile = `${components}/site-check-card.tsx`;
 const partsFile = `${components}/site-check-parts.tsx`;
@@ -142,6 +152,14 @@ export default function Page() { return (${about}); }
       "site-check/old/page.tsx": `${load("Forward", partsFile, 1)}
 export default function Page() { return ${old}; }
 `,
+      ...Object.fromEntries(
+        ["wide", "small"].map((name) => [
+          `site-check/${name}/page.tsx`,
+          `${load("Sized", partsFile, 1)}
+export default function Page() { return <Sized isWide={${name === "wide"}} />; }
+`,
+        ]),
+      ),
       "site-check/[id]/page.tsx": `
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -172,6 +190,17 @@ ${load("Forward", partsFile)}
 export const Route = createFileRoute("/site-check/old")({ component: Page });
 function Page() { return ${old}; }
 `,
+      ...Object.fromEntries(
+        ["wide", "small"].map((name) => [
+          `site-check.${name}.tsx`,
+          `import { createFileRoute } from "@tanstack/react-router";
+${load("Sized", partsFile)}
+export const Route = createFileRoute("/site-check/${name}")({
+  component: () => <Sized isWide={${name === "wide"}} />,
+});
+`,
+        ]),
+      ),
       "site-check.$id.tsx": `import { createFileRoute } from "@tanstack/react-router";
 export const Route = createFileRoute("/site-check/$id")({ component: Page });
 function Page() {
@@ -197,6 +226,9 @@ const written = Object.entries({
   [`${components}/site-check-card.stories.tsx`]: `import { SiteCard } from "./site-check-card";
 export default { title: "Check/Site card", component: SiteCard, tags: ["proposed"] };
 export const Plain = { args: { title: "Card in a story" } };
+`,
+  // Vite sends this as it is, so it has no script of the studio.
+  "public/site-check-plain.html": `<!doctype html><title>Plain</title><h1>Check plain</h1>
 `,
   ...Object.fromEntries(
     Object.entries(files).map(([name, text]) => [`${routes}/${name}`, text]),
@@ -232,6 +264,7 @@ function restore() {
     if (text === undefined) rmSync(join(app, name));
     else writeFileSync(join(app, name), Buffer.from(text, "base64"));
   }
+  if (!hadPublic) rmSync(publicFolder, { recursive: true, force: true });
   if (!hadState) rmSync(stateFolder, { recursive: true, force: true });
 }
 
@@ -521,6 +554,31 @@ try {
   await shows("Check item 7", 1);
   await page.goBack();
   await ready(0);
+
+  // Pages that do not follow as the others do.
+  await page.goto(`${url}/site/site-check-plain.html?screen=desktop,phone`);
+  await Promise.all([shows("Check plain", 0), shows("Check plain", 1)]);
+  await field.click();
+  await field.fill("about");
+  await page.keyboard.press("Enter");
+  await Promise.all([shows("Check about", 0), shows("Check about", 1)]);
+  check(
+    "A page without the script shows, and another one opens after it",
+    true,
+  );
+  await page.goto(`${url}/site/site-check/wide?screen=desktop,phone`);
+  await page.getByText("they stopped following each other").waitFor();
+  await Promise.all([shows("Check wide", 0), shows("Check small", 1)]);
+  const [calmPath, calmEntries] = [await path(), await entries()];
+  await sleep(1500);
+  await Promise.all([shows("Check wide", 0), shows("Check small", 1)]);
+  check(
+    "Two devices that send each other away come to rest",
+    (await path()) === calmPath && (await entries()) === calmEntries,
+    calmPath,
+  );
+  await page.goto(`${url}/site/site-check?screen=desktop,phone`);
+  await Promise.all([ready(0), ready(1)]);
 
   // Several pages.
   await button("Compare").click();
