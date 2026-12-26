@@ -171,9 +171,10 @@ export function listSteps(
   designs: readonly Design[],
   items: readonly string[],
 ): string[] {
+  // The text can be a whole sentence, so it is a quote.
   const options = designs.flatMap(({ id, name }) => {
     const text = own(decision.options, id);
-    return text === undefined ? [] : [{ id, label: `${text} (${name})` }];
+    return text === undefined ? [] : [{ id, label: `${name} ("${text}")` }];
   });
   const isKept = ({ id }: { id: string }) => choice.keep.includes(id);
   const kept = options.filter(isKept);

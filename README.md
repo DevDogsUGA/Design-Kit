@@ -201,7 +201,7 @@ Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestam
 }
 ```
 
-The ids of items and versions are the component ids of Storybook.
+The ids of items and versions are the component ids of Storybook. A component that is a version of an item is not in the lists on its own. To compare real components that need their own review, such as a badge and a tag that may become one, write a story for each design and name those stories as the versions.
 
 A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 

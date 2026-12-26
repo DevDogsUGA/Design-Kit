@@ -1202,14 +1202,14 @@ describe("a decision", () => {
     const steps = (choice: Choice) =>
       createReview(given, run(given, [decide(choice)])).changes[0]?.steps;
     expect(steps(orbit)).toEqual([
-      "Use Red banner (Orbit) in Card.",
+      'Use Orbit ("Red banner") in Card.',
       "Update the stories and tests that show another option.",
-      "Remove Green ticket (Field) and Blue block (Broad) from the code, stories and tests.",
+      'Remove Field ("Green ticket") and Broad ("Blue block") from the code, stories and tests.',
     ]);
     expect(
       steps({ keep: ["orbit", "field", "broad"], as: "prop", split: {} }),
     ).toEqual([
-      "Add a prop to Card that selects Red banner (Orbit), Green ticket (Field), and Blue block (Broad).",
+      'Add a prop to Card that selects Orbit ("Red banner"), Field ("Green ticket"), and Broad ("Blue block").',
       "Add a story for each option.",
       "Test each option and the default.",
     ]);
@@ -1220,7 +1220,7 @@ describe("a decision", () => {
         split: { orbit: 30, field: 70 },
       })?.[0],
     ).toBe(
-      "Run an A/B test in Card with Red banner (Orbit) at 30% and Green ticket (Field) at 70%.",
+      'Run an A/B test in Card with Orbit ("Red banner") at 30% and Field ("Green ticket") at 70%.',
     );
   });
   it.each<[string, Choice, string]>([

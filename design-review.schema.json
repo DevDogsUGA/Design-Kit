@@ -44,7 +44,7 @@
           },
           "name": { "$ref": "#/definitions/text" },
           "versions": {
-            "description": "Maps a design id to the Storybook component id that shows the item in that design.",
+            "description": "Maps a design id to the Storybook component id that shows the item in that design. The lists do not show that component as an item of its own, so do not name a component here that needs its own review now.",
             "type": "object",
             "additionalProperties": { "$ref": "#/definitions/text" }
           }
@@ -70,7 +70,7 @@
             "uniqueItems": true
           },
           "options": {
-            "description": "Maps a design id to a short text for what that design does here.",
+            "description": "Maps a design id to a short text for what that design does here. The requested change quotes it after the name of the design.",
             "type": "object",
             "additionalProperties": { "$ref": "#/definitions/text" },
             "minProperties": 1
