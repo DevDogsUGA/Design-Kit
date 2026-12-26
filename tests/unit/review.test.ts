@@ -571,10 +571,6 @@ describe("readMessage", () => {
     expect(readMessage({ channel: REVIEW_CHANNEL, type: "updated" })).toEqual({
       kind: "updated",
     });
-    for (const type of ["focused", "entered"])
-      expect(readMessage({ channel: REVIEW_CHANNEL, type })).toEqual({
-        kind: type,
-      });
   });
   it("reads a failure, without the colors of a terminal", () => {
     const red = String.fromCharCode(27) + "[31m";

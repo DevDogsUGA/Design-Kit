@@ -94,7 +94,7 @@ The Review tab lists every item that is not approved. An item goes through six s
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
 3. Dependencies. Approve the items that this one uses first.
 4. Variations. Approve each story on each device and in each theme. Approve waits until the preview has rendered the current code at the current size. When a file changes just after you approve a variation, the studio takes that approval back and asks you to look again. A story that fails to render cannot be approved.
-5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
+5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. A play function that needs the keyboard focus can fail here and pass in Storybook, because Chrome gives a story in the studio no focus. Look at the story in Storybook before you waive it. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
 6. Approve.
 
 Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
@@ -302,7 +302,7 @@ pnpm fixture vinext-cloudflare test
 
 If a step fails, the command prints the folder and leaves it in place. Run one fixture at a time, because each run rebuilds `dist`.
 
-`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-focus-check.mjs` needs no app, and checks who has the keyboard focus. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end.
+`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 

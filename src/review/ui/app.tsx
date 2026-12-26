@@ -38,7 +38,6 @@ import {
 import { type Act, useProject, useReview } from "./data";
 import { Details } from "./details";
 import { type Side, useDrawer } from "./drawer";
-import { useFocusMemory } from "./focus";
 import { Header } from "./header";
 import { Library } from "./library";
 import { Palette } from "./palette";
@@ -67,7 +66,6 @@ const COMPACT_WIDTH = 900;
 const TOAST_MS = 6000;
 
 export function App() {
-  useFocusMemory();
   const review = useReview();
   const { project, error: projectError } = useProject(review.state);
   // A stopped server gives both the same error.

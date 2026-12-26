@@ -30,10 +30,6 @@ export type FrameMessage =
   | { kind: "aborted"; storyId: string }
   /** A file changed that the page has loaded. */
   | { kind: "updated" }
-  /** A story took the focus, and the user did not click into it. */
-  | { kind: "focused" }
-  /** The user clicked into the page. */
-  | { kind: "entered" }
   /**
    * The story or its play function failed. Storybook shows an error inside the
    * frame. Only a failure that `isLast` has no "finished" after it.
@@ -236,8 +232,6 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
   switch (data.type) {
     case "ready":
     case "updated":
-    case "focused":
-    case "entered":
       return { kind: data.type };
     case "content": {
       const { rect } = data;
@@ -284,4 +278,3 @@ export function storybookMessage({ type, ...arg }: StorybookRequest): string {
 }
 
 export const watchContent = { channel: REVIEW_CHANNEL, type: "watch-content" };
-export const restoreFocus = { channel: REVIEW_CHANNEL, type: "restore-focus" };

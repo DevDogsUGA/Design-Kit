@@ -18,7 +18,6 @@ import {
   REVIEW_CHANNEL,
   type ReviewRect,
 } from "../review/frame-messages";
-import { keepFocus } from "./review-focus";
 
 export { REVIEW_CHANNEL, type ReviewRect };
 
@@ -45,7 +44,6 @@ type Request =
   | { type: "track"; pins: { id: string; path: string }[] }
   | { type: "pause"; active: boolean }
   | { type: "measure" }
-  | { type: "restore-focus" }
   /** Reports the area that the content covers, now and after each change. */
   | { type: "watch-content" };
 
@@ -68,10 +66,6 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
   document.documentElement.dataset.designKitReview = "";
   const send = (message: Record<string, unknown>) =>
     window.parent.postMessage({ channel: REVIEW_CHANNEL, ...message }, origin);
-  const focus = keepFocus({
-    onTake: () => send({ type: "focused" }),
-    onEnter: () => send({ type: "entered" }),
-  });
 
   let inspecting = false;
   let hovered: Element | null = null;
@@ -181,12 +175,6 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
     window.addEventListener(type, press, true);
   window.addEventListener("message", (event) => {
     if (event.origin !== origin || event.source !== window.parent) return;
-    // Storybook reads these. Each one starts a story, with its play function.
-    if (typeof event.data === "string") {
-      if (/"type":"(setCurrentStory|forceRemount)"/.test(event.data))
-        focus.restart();
-      return;
-    }
     const request = event.data as Request & { channel?: string };
     if (request?.channel !== REVIEW_CHANNEL) return;
     if (request.type === "inspect") {
@@ -199,8 +187,6 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
       follow();
     } else if (request.type === "pause") {
       pause(request.active);
-    } else if (request.type === "restore-focus") {
-      focus.restore();
     } else if (request.type === "measure") {
       const { scrollWidth, clientWidth } = document.documentElement;
       send({ type: "measured", overflow: scrollWidth - clientWidth });

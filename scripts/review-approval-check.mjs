@@ -169,8 +169,7 @@ export function Sidebar({ title = "Sidebar", children }: { title?: string; child
   return <Panel title={title}>{children}</Panel>;
 }
 `,
-  [`${folder}/sidebar.stories.tsx`]: `import { expect, userEvent } from "storybook/test";
-import { Sidebar } from "./sidebar";
+  [`${folder}/sidebar.stories.tsx`]: `import { Sidebar } from "./sidebar";
 export default { title: "Approval/Sidebar", component: Sidebar };
 export const Plain = {};
 export const PaleText = {
@@ -188,29 +187,10 @@ export const Broken = {
     throw new Error("Broken on purpose.");
   },
 };
-// Other previews and the studio take the focus while it plays.
 export const TakesFocus = {
-  args: { children: <><button type="button">Open</button><input aria-label="Name" /></> },
-  play: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
-    const [button, input] = [...canvasElement.querySelectorAll<HTMLElement>("button, input")];
-    if (!button || !input) throw new Error("Nothing rendered.");
-    const seen: string[] = [];
-    for (const type of ["click", "focusin", "focusout"])
-      canvasElement.addEventListener(type, ({ target }) => {
-        seen.push(type + " " + (target as Element).localName);
-      });
-    await userEvent.click(button);
-    await new Promise((done) => setTimeout(done, 200));
-    await userEvent.keyboard(" ");
-    await userEvent.tab();
-    await new Promise((done) => setTimeout(done, 200));
-    await userEvent.keyboard("Ada");
-    await expect(input).toHaveValue("Ada");
-    await expect(input).toHaveFocus();
-    await expect(seen).toEqual([
-      "focusin button", "click button", "click button", "focusout button", "focusin input",
-    ]);
-  },
+  args: { children: <input aria-label="Name" /> },
+  play: ({ canvasElement }: { canvasElement: HTMLElement }) =>
+    canvasElement.querySelector("input")?.focus(),
 };
 export const SlowPlay = {
   play: () => new Promise((done) => setTimeout(done, 5000)),
