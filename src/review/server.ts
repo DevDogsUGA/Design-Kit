@@ -38,7 +38,7 @@ export interface ReviewServerOptions {
   /** Folder of the app, with design-kit.json. */
   appDir: string;
   config: DesignKitConfig;
-  project: Pick<ReviewProject, "name" | "colorSchemes">;
+  project: Pick<ReviewProject, "name">;
   /** Replacements for the app's files and for Git in tests. */
   files?: AppFiles;
   runCommand?: RunCommand;
@@ -91,7 +91,6 @@ export async function startReviewServer(
   const book = createReviewBook({
     appDir: options.appDir,
     config: options.config,
-    colorSchemes: options.project.colorSchemes,
     readIndex: () => ask("/index.json"),
     ...(options.files && { files: options.files }),
     ...(options.runCommand && { runCommand: options.runCommand }),
@@ -171,10 +170,11 @@ export async function startReviewServer(
       return;
     }
     if (pathname === "/api/project") {
-      const { items, devices } = await book.readProject();
+      const { items, devices, colorSchemes } = await book.readProject();
       sendJson(response, 200, {
         ...options.project,
         storybook: storybook ?? "",
+        colorSchemes,
         devices,
         items,
       } satisfies ReviewProject);

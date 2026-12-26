@@ -4,7 +4,7 @@
  */
 import type { ColorScheme } from "../theme/types";
 import type { CheckIssue, Choice, VariationKey } from "./contract";
-import { DEVICE_IDS, type Device } from "./project";
+import { DEVICE_IDS, type Device, type DeviceSize } from "./project";
 
 const MAX_ID_LENGTH = 300;
 const MAX_TEXT_LENGTH = 2000;
@@ -54,7 +54,7 @@ export function readList<T>(
 /** An id, a slug or the name of a rule. */
 export function readId(value: unknown): string | null {
   return typeof value === "string" &&
-    value.length > 0 &&
+    value.trim() !== "" &&
     value.length <= MAX_ID_LENGTH
     ? value
     : null;
@@ -62,6 +62,24 @@ export function readId(value: unknown): string | null {
 
 export function isDevice(value: unknown): value is Device {
   return DEVICE_IDS.some((id) => id === value);
+}
+
+export function readDevices(value: unknown): Record<Device, DeviceSize> | null {
+  if (!isRecord(value)) return null;
+  const [desktop, tablet, phone] = [
+    readSize(value.desktop),
+    readSize(value.tablet),
+    readSize(value.phone),
+  ];
+  return desktop && tablet && phone ? { desktop, tablet, phone } : null;
+}
+
+function readSize(value: unknown): DeviceSize | null {
+  if (!isRecord(value)) return null;
+  const { width, height } = value;
+  const isLength = (length: unknown): length is number =>
+    typeof length === "number" && Number.isInteger(length) && length > 0;
+  return isLength(width) && isLength(height) ? { width, height } : null;
 }
 
 function isColorScheme(value: unknown): value is ColorScheme {

@@ -17,10 +17,10 @@ import type { ItemFacts } from "./rules";
 
 const STYLE_FILE = /\.css$/;
 
-/** Where the source of an item was, and where it is now. */
+/** `ItemFacts.source` before and after a move. */
 export interface MovedSource {
-  from: Pick<ItemFacts, "source" | "checkedSource">;
-  to: Pick<ItemFacts, "source" | "checkedSource">;
+  from: string;
+  to: string;
 }
 
 /**

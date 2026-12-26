@@ -9,7 +9,8 @@ import {
   parseApproval,
   readApprovalFiles,
 } from "../../src/review/approval-file";
-import type { ApprovalFile } from "../../src/review/contract";
+import type { ApprovalFile, Choice } from "../../src/review/contract";
+import { mergeDevices } from "../../src/review/project";
 
 const approval: ApprovalFile = {
   schemaVersion: 1,
@@ -21,10 +22,15 @@ const approval: ApprovalFile = {
     {
       id: "shape",
       name: "Shape",
-      choice: { keep: ["round", "square"], as: "test", split: { round: 50 } },
+      choice: {
+        keep: ["round", "square"],
+        as: "test",
+        split: { round: 50, square: 50 },
+      },
     },
   ],
   variations: ["default/desktop/light", "outline/phone/dark"],
+  devices: mergeDevices(),
   waived: [{ story: "default", rule: "color-contrast" }],
   storyFile: "src/ui/button.stories.tsx",
   files: { "src/ui/button.tsx": "a".repeat(64) },
@@ -73,10 +79,17 @@ describe("parseApproval", () => {
     ["decisions", [{ id: "a", name: "A", choice: { keep: [], as: "x" } }]],
     ["variations", ["default/watch/light"]],
     ["variations", {}],
+    ["devices", undefined],
+    ["devices", { ...mergeDevices(), phone: undefined }],
+    ["devices", { ...mergeDevices(), phone: { width: 375, height: 0 } }],
+    ["devices", { ...mergeDevices(), phone: { width: "375", height: 812 } }],
     ["waived", [{ story: "a" }]],
+    ["waived", [{ story: "a", rule: " " }]],
     ["storyFile", "/etc/passwd"],
+    ["storyFile", "a\u0000.stories.tsx"],
     ["files", { "../secret": "a".repeat(64) }],
     ["files", { "a.ts": "abc" }],
+    ["files", { "a\u0000b": "a".repeat(64) }],
     ["files", undefined],
   ])("refuses the %s %j", (key, value) => {
     const result = parseApproval(
@@ -87,6 +100,40 @@ describe("parseApproval", () => {
       ok: false,
       reason: expect.stringMatching(new RegExp(`^${key} must be `)),
     });
+  });
+  it.each<[string, Choice]>([
+    ["no design", { keep: [], as: "test", split: {} }],
+    ["no way to ship", { keep: ["a", "b"], as: null, split: {} }],
+    ["the same design twice", { keep: ["a", "a"], as: "prop", split: {} }],
+    [
+      "a way to ship one design",
+      { keep: ["a"], as: "test", split: { a: 100 } },
+    ],
+    ["no shares", { keep: ["a", "b"], as: "test", split: {} }],
+    [
+      "shares below 100",
+      { keep: ["a", "b"], as: "test", split: { a: 50, b: 40 } },
+    ],
+    [
+      "a share for another design",
+      { keep: ["a", "b"], as: "test", split: { a: 50, c: 50 } },
+    ],
+  ])("refuses a choice with %s", (_, choice) => {
+    const decisions = [{ id: "shape", name: "Shape", choice }];
+    expect(
+      parseApproval(JSON.stringify({ ...approval, decisions }), "ui-button"),
+    ).toMatchObject({ ok: false });
+  });
+});
+
+describe("formatApproval", () => {
+  it("throws instead of writing a file that nobody can read", () => {
+    expect(() =>
+      formatApproval({
+        ...approval,
+        waived: [{ story: "default", rule: " " }],
+      }),
+    ).toThrow("Design-Kit cannot write the approval of Button. waived must be");
   });
 });
 

@@ -29,6 +29,7 @@ import {
   runApproval,
 } from "../../src/review/approvals";
 import type { ReviewItem } from "../../src/review/items";
+import { mergeDevices } from "../../src/review/project";
 
 const { draft: DRAFT, ui: UI } = DEFAULT_PATHS;
 const OK: CommandOutput = { status: 0, signal: null, stdout: "", stderr: "" };
@@ -41,6 +42,7 @@ const record: ApprovalRecord = {
     },
   ],
   variations: ["default/desktop/light"],
+  devices: mergeDevices(),
   waived: [{ story: "default", rule: "color-contrast" }],
 };
 

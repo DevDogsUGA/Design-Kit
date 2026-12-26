@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -11,8 +12,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
+import { hashSource } from "../../src/review/approval-file";
 import * as appFunctions from "../../src/review/approvals";
 import {
+  type Actor,
   type AppFiles,
   createReviewBook,
   type ReviewBook,
@@ -23,13 +26,19 @@ import type {
   ReviewState,
   VariationKey,
 } from "../../src/review/contract";
+import { takeLock } from "../../src/review/lock";
+import { mergeDevices } from "../../src/review/project";
+import type { SavedReview } from "../../src/review/rules";
 import { createSourceReader } from "../../src/review/sources";
+import { createReviewStore } from "../../src/review/store";
+import { type Asked, withSource } from "./review-asked";
 
 const reviewer = { role: "reviewer" } as const;
 const config: DesignKitConfig = {
   schemaVersion: 1,
   kitVersion: "0.4.1",
   framework: "vite",
+  colorSchemes: ["light"],
   paths: {
     draft: "src/draft",
     ui: "src/ui",
@@ -122,7 +131,13 @@ const files: AppFiles = {
     return Promise.resolve();
   },
 };
-const writeApproval: AppFiles["runApproval"] = ({ item, record }) => {
+const writeApproval: AppFiles["runApproval"] = async ({
+  item,
+  record,
+  confirm,
+}) => {
+  const problem = await confirm?.();
+  if (problem) return { ok: false, error: problem };
   const path = item.file.replace(".stories", "");
   const approval: ApprovalFile = {
     schemaVersion: 1,
@@ -134,14 +149,13 @@ const writeApproval: AppFiles["runApproval"] = ({ item, record }) => {
     files: { [path]: read(path) },
   };
   write(`design-approvals/${item.id}.json`, JSON.stringify(approval));
-  return Promise.resolve({ ok: true, item: item.id, approval });
+  return { ok: true, item: item.id, approval };
 };
 
 function open(appFiles: AppFiles | undefined = files): ReviewBook {
   const book = createReviewBook({
     appDir: app,
     config,
-    colorSchemes: ["light"],
     readIndex: () =>
       isStorybookBroken
         ? Promise.reject(new Error("Storybook returned HTTP 500."))
@@ -151,8 +165,19 @@ function open(appFiles: AppFiles | undefined = files): ReviewBook {
   books.push(book);
   return book;
 }
-async function act(book: ReviewBook, action: ReviewAction) {
-  const result = await book.act(action, reviewer);
+async function ask(
+  book: ReviewBook,
+  action: Asked<ReviewAction>,
+  actor: Actor = reviewer,
+) {
+  const { items } = await book.readState();
+  return book.act(
+    withSource<ReviewAction>(action, (id) => items[id]?.source),
+    actor,
+  );
+}
+async function act(book: ReviewBook, action: Asked<ReviewAction>) {
+  const result = await ask(book, action);
   if (!result.ok) throw new Error(result.error);
   return result;
 }
@@ -189,6 +214,16 @@ function holdApproval(run: AppFiles["runApproval"] = writeApproval) {
   return { begun, release };
 }
 const statusOf = ({ items }: ReviewState, id: string) => items[id]?.status;
+const textsOf = ({ items }: ReviewState, id: string) =>
+  items[id]?.missing.map(({ text }) => text);
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Another studio writes. It has the lock, so every other one waits. */
+async function holdReview() {
+  const lock = await takeLock(join(app, ".design-kit/review-lock"));
+  if (!lock) throw new Error("The review has a lock already.");
+  return lock;
+}
+const savedText = () => read(".design-kit/review.json");
 
 beforeEach(() => {
   app = mkdtempSync(join(tmpdir(), "design-kit-book-"));
@@ -230,6 +265,21 @@ describe("the state", () => {
       uses: ["button"],
     });
   });
+  it("needs every variation again when its story file changed", async () => {
+    const book = open();
+    await finish(book, "button");
+    expect(statusOf(await book.readState(), "button")).toBe("ready");
+    write("src/ui/button.stories.tsx", "Another picture.");
+    expect(textsOf(await book.readState(), "button")).toEqual([
+      "Approve 3 more variations.",
+      "Check 3 more variations.",
+    ]);
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+      ok: false,
+    });
+    write("src/ui/button.stories.tsx", "1");
+    expect(textsOf(await book.readState(), "button")).toEqual([]);
+  });
   it("gets a new revision only when a file or the review changed", async () => {
     const book = open();
     let last = (await book.readState()).revision;
@@ -247,6 +297,7 @@ describe("the state", () => {
               approvedAt: "2026-01-01T00:00:00.000Z",
               decisions: [],
               variations: keys,
+              devices: mergeDevices(),
               waived: [],
               files: { "src/ui/button.tsx": "22" },
             }),
@@ -277,10 +328,7 @@ describe("the state", () => {
     write("design-review.json", "{");
     const broken = await book.readState();
     expect(broken.problems[0]).toContain("not valid JSON");
-    const refused = await book.act(
-      { type: "approve", item: "button" },
-      reviewer,
-    );
+    const refused = await ask(book, { type: "approve", item: "button" });
     expect(refused).toMatchObject({
       ok: false,
       error: "Button is not ready. Fix the errors in design-review.json.",
@@ -304,6 +352,54 @@ describe("the state", () => {
     const state = await book.readState();
     expect(statusOf(state, "button")).toBe("decide");
     expect(state.problems).toEqual([expect.stringContaining('"gone"')]);
+  });
+  it("blocks an item while its decision names an unknown design", async () => {
+    const book = open();
+    await finish(book, "button");
+    write(
+      "design-review.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        designs: [{ id: "blue", name: "Blue" }],
+        items: [],
+        decisions: [
+          {
+            id: "color",
+            name: "Color",
+            items: ["button"],
+            options: { red: "Red" },
+          },
+        ],
+      }),
+    );
+    const problem =
+      'In design-review.json, the decision "color" has an option for "red", which is not in designs. Add the design or remove the option.';
+    const refused = await ask(book, { type: "approve", item: "button" });
+    expect(refused).toMatchObject({
+      ok: false,
+      error: `Button is not ready. ${problem}`,
+    });
+    expect(refused.state.problems).toEqual([problem]);
+  });
+  it("needs the variations of a theme that the app gets later", async () => {
+    write(
+      "design-kit.json",
+      JSON.stringify({ ...config, colorSchemes: undefined }),
+    );
+    write("src/app.css", ":root { --background: #fff; }");
+    const book = open();
+    await finish(book, "button");
+    expect(textsOf(await book.readState(), "button")).toEqual([]);
+    expect((await book.readProject()).colorSchemes).toEqual(["light"]);
+    write(
+      "src/app.css",
+      ":root { --background: #fff; }\n.dark { --background: #000; }",
+    );
+    expect(textsOf(await book.readState(), "button")).toEqual([
+      "Approve 3 more variations.",
+      "Check 3 more variations.",
+    ]);
+    expect((await book.readProject()).colorSchemes).toEqual(["light", "dark"]);
   });
   it("follows design-kit.json, and keeps the last one while it is broken", async () => {
     const book = open();
@@ -363,40 +459,265 @@ describe("two studios of one app", () => {
     const [one, two] = [open(), open()];
     await finish(one, "button");
     const { begun, release } = holdApproval();
-    const first = one.act({ type: "approve", item: "button" }, reviewer);
+    const first = ask(one, { type: "approve", item: "button" });
     await begun;
-    expect(
-      await two.act({ type: "approve", item: "button" }, reviewer),
-    ).toMatchObject({
+    expect(await ask(two, { type: "approve", item: "button" })).toMatchObject({
       ok: false,
-      error: expect.stringContaining("Another studio"),
+      error: expect.stringContaining(
+        "The approval of Button is running in another studio.",
+      ),
     });
     release();
     expect((await first).ok).toBe(true);
     expect(statusOf(await two.readState(), "button")).toBe("approved");
   });
+  it("refuse a change to the item that the other one approves", async () => {
+    const [one, two] = [open(), open()];
+    await finish(one, "button");
+    await two.readState();
+    const { begun, release } = holdApproval();
+    const running = ask(one, { type: "approve", item: "button" });
+    await begun;
+    // The files move, and the other studio keeps what it showed before.
+    write("src/ui/button.tsx", "moving");
+    const during = await two.readState();
+    expect(during.approving).toEqual({
+      item: "button",
+      step: "Running in another studio",
+    });
+    expect(textsOf(during, "button")).toEqual([]);
+    const refused: Asked<ReviewAction>[] = [
+      {
+        type: "mark-variations",
+        item: "button",
+        variations: keys,
+        isApproved: false,
+      },
+      {
+        type: "report-checks",
+        item: "button",
+        results: [
+          {
+            variation: "default/phone/light",
+            issues: [{ rule: "play", text: "x" }],
+          },
+        ],
+      },
+      {
+        type: "waive",
+        item: "button",
+        story: "default",
+        rule: "x",
+        isWaived: true,
+      },
+      { type: "withdraw", item: "button" },
+    ];
+    for (const action of refused)
+      expect(await ask(two, action), action.type).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("The approval of Button is running"),
+      });
+    expect(await two.planApproval("card")).toMatchObject({
+      problem: expect.stringContaining("is running"),
+    });
+    await act(two, {
+      type: "mark-variations",
+      item: "card",
+      variations: ["default/phone/light"],
+      isApproved: true,
+    });
+    write("src/ui/button.tsx", "1");
+    release();
+    const { ok, state } = await running;
+    expect([ok, statusOf(state, "button")]).toEqual([true, "approved"]);
+    const after = await two.readState();
+    expect([after.approving, statusOf(after, "button")]).toEqual([
+      null,
+      "approved",
+    ]);
+  });
+  it("see an action that the other one accepted before the approval", async () => {
+    const book = open();
+    await finish(book, "button");
+    approve = () => Promise.reject(new Error("It must not run."));
+    const lock = await holdReview();
+    const running = ask(book, { type: "approve", item: "button" });
+    while (!existsSync(join(app, ".design-kit/approval-lock"))) await pause(5);
+    await pause(100);
+    const saved = JSON.parse(savedText()) as SavedReview;
+    write(
+      ".design-kit/review.json",
+      JSON.stringify({ ...saved, approved: {} }),
+    );
+    await lock.release();
+    expect(await running).toMatchObject({
+      ok: false,
+      error: "Button is not ready. Approve 3 more variations.",
+      state: { approving: null },
+    });
+    expect(existsSync(join(app, ".design-kit/approval-lock"))).toBe(false);
+  });
+  it.each<[string, (saved: SavedReview) => SavedReview, string]>([
+    [
+      "is not ready any more",
+      (saved) => ({ ...saved, approved: {} }),
+      "Button is not ready. Approve 3 more variations.",
+    ],
+    [
+      "has another waiver",
+      (saved) => ({
+        ...saved,
+        waived: {
+          button: { rules: [{ story: "default", rule: "x" }], at: Date.now() },
+        },
+      }),
+      "The review of Button changed during the approval. Look at it again.",
+    ],
+  ])("approve nothing that %s at the end", async (_, change, error) => {
+    const book = open();
+    await finish(book, "button");
+    approve = async (options) => {
+      await createReviewStore(app).update(change);
+      return writeApproval(options);
+    };
+    const result = await ask(book, { type: "approve", item: "button" });
+    expect(result).toMatchObject({ ok: false, error });
+    expect(result.state.items.button?.approval).toBeNull();
+  });
+});
+
+describe("an answer about something that changed since then", () => {
+  it("is refused as a whole, and changes nothing", async () => {
+    const book = open();
+    await finish(book, "button");
+    const source = (await book.readState()).items.button?.source ?? "";
+    const before = savedText();
+    write("src/ui/button.tsx", "22");
+    approve = () => Promise.reject(new Error("It must not run."));
+    const late: ReviewAction[] = [
+      {
+        type: "mark-variations",
+        item: "button",
+        source,
+        variations: keys,
+        isApproved: true,
+      },
+      {
+        type: "report-checks",
+        item: "button",
+        source,
+        results: keys.map((variation) => ({ variation, issues: [] })),
+      },
+      {
+        type: "waive",
+        item: "button",
+        source,
+        story: "default",
+        rule: "x",
+        isWaived: true,
+      },
+      { type: "approve", item: "button", source },
+    ];
+    for (const action of late)
+      expect(await book.act(action, reviewer), action.type).toMatchObject({
+        ok: false,
+        error: "Button changed after you opened it. Look at it again.",
+      });
+    expect(savedText()).toBe(before);
+  });
+  it("is also refused when it changed while the action waited", async () => {
+    write(
+      "design-review.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        designs: [
+          { id: "a", name: "A" },
+          { id: "b", name: "B" },
+        ],
+        items: [],
+        decisions: [
+          {
+            id: "shape",
+            name: "Shape",
+            items: ["button"],
+            options: { a: "Round", b: "Square" },
+          },
+        ],
+      }),
+    );
+    const book = open();
+    const choose = async (design: string) => {
+      await act(book, {
+        type: "decide",
+        decision: "shape",
+        choice: { keep: [design], as: null, split: {} },
+      });
+      await act(book, {
+        type: "confirm-change",
+        decision: "shape",
+        isDone: true,
+      });
+      return savedText();
+    };
+    const second = await choose("b");
+    const first = await choose("a");
+    expect(first).not.toBe(second);
+    const lock = await holdReview();
+    const waiting = ask(book, {
+      type: "mark-variations",
+      item: "button",
+      variations: keys,
+      isApproved: true,
+    });
+    await pause(150);
+    write(".design-kit/review.json", second);
+    await lock.release();
+    expect(await waiting).toMatchObject({
+      ok: false,
+      error: "Button changed after you opened it. Look at it again.",
+    });
+    expect(savedText()).toBe(second);
+  });
 });
 
 describe("approve", () => {
+  it("gives the approval every item, and what the reviewer looked at", async () => {
+    const book = open();
+    await finish(book, "button");
+    const given: Parameters<AppFiles["runApproval"]>[0][] = [];
+    approve = (options) => {
+      given.push(options);
+      return writeApproval(options);
+    };
+    await act(book, { type: "approve", item: "button" });
+    expect(given[0]?.items?.map(({ id }) => id).sort()).toEqual([
+      "button",
+      "card",
+    ]);
+    expect(given[0]?.reviewed).toEqual({
+      files: { "src/ui/button.tsx": "1" },
+      story: hashSource(Buffer.from("1")),
+    });
+    expect(given[0]?.record.devices).toEqual(mergeDevices());
+  });
   it("needs a complete review", async () => {
     const book = open();
     approve = () => Promise.reject(new Error("It must not run."));
-    expect(
-      await book.act({ type: "approve", item: "button" }, reviewer),
-    ).toMatchObject({
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
       ok: false,
       error:
         "Button is not ready. Approve 3 more variations. Check 3 more variations.",
     });
-    expect(
-      await book.act({ type: "approve", item: "x" }, reviewer),
-    ).toMatchObject({ ok: false, error: 'There is no item "x".' });
+    expect(await ask(book, { type: "approve", item: "x" })).toMatchObject({
+      ok: false,
+      error: 'There is no item "x".',
+    });
   });
   it("answers other requests while it runs", async () => {
     const book = open();
     await finish(book, "button");
     const { begun, release } = holdApproval();
-    const running = book.act({ type: "approve", item: "button" }, reviewer);
+    const running = ask(book, { type: "approve", item: "button" });
     await begun;
     // The files move and Storybook has an error, but the state stays as it was.
     isStorybookBroken = true;
@@ -419,7 +740,7 @@ describe("approve", () => {
     expect(state.items.card?.missing.map(({ text }) => text)).toContain(
       "Approve 2 more variations.",
     );
-    const refused: ReviewAction[] = [
+    const refused: Asked<ReviewAction>[] = [
       { type: "approve", item: "card" },
       { type: "withdraw", item: "button" },
       { type: "report-checks", item: "card", results: [] },
@@ -431,7 +752,7 @@ describe("approve", () => {
       },
     ];
     for (const action of refused)
-      expect(await book.act(action, reviewer), action.type).toMatchObject({
+      expect(await ask(book, action), action.type).toMatchObject({
         ok: false,
         error: expect.stringContaining("is running"),
       });
@@ -442,9 +763,10 @@ describe("approve", () => {
     expect(result).toMatchObject({ ok: true, item: "button" });
     expect(result.state.approving).toBeNull();
     expect(statusOf(result.state, "button")).toBe("approved");
-    expect(
-      await book.act({ type: "approve", item: "button" }, reviewer),
-    ).toMatchObject({ ok: false, error: "Button is already approved." });
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+      ok: false,
+      error: "Button is already approved.",
+    });
   });
   it("records the review, and the change needs a new one", async () => {
     const book = open();
@@ -472,10 +794,7 @@ describe("approve", () => {
         error: "A test fails.",
         details: "1 !== 2",
       });
-    const failed = await book.act(
-      { type: "approve", item: "button" },
-      reviewer,
-    );
+    const failed = await ask(book, { type: "approve", item: "button" });
     expect(failed).toMatchObject({
       ok: false,
       error: "A test fails.",
@@ -483,9 +802,10 @@ describe("approve", () => {
       state: { approving: null },
     });
     approve = () => Promise.reject(new Error("The disk is full."));
-    expect(
-      await book.act({ type: "approve", item: "button" }, reviewer),
-    ).toMatchObject({ ok: false, error: "The disk is full." });
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+      ok: false,
+      error: "The disk is full.",
+    });
     approve = writeApproval;
     await act(book, { type: "approve", item: "button" });
   });
@@ -502,7 +822,7 @@ describe("approve", () => {
         }, 300);
         return Promise.resolve({ ok: false, error: "The story tests failed." });
       };
-      return book.act({ type: "approve", item: "button" }, reviewer);
+      return ask(book, { type: "approve", item: "button" });
     };
     for (const problem of [
       () => (index = {}),
@@ -522,10 +842,7 @@ describe("approve", () => {
       isStorybookBroken = true;
       return Promise.resolve({ ok: false, error: "The story tests failed." });
     };
-    const result = await book.act(
-      { type: "approve", item: "button" },
-      reviewer,
-    );
+    const result = await ask(book, { type: "approve", item: "button" });
     expect(result).toMatchObject({
       ok: false,
       error: "The story tests failed.",
@@ -570,11 +887,34 @@ describe("approve", () => {
     expect(statusOf(result.state, "button")).toBe("approved");
     await expect(book.readState()).rejects.toThrow("HTTP 500");
   });
+  it("ends before the book closes, also when it has only been asked for", async () => {
+    const book = open();
+    await finish(book, "button");
+    const source = (await book.readState()).items.button?.source ?? "";
+    const { begun, release } = holdApproval();
+    const running = book.act(
+      { type: "approve", item: "button", source },
+      reviewer,
+    );
+    let isClosed = false;
+    const closing = book.close().then(() => {
+      isClosed = true;
+    });
+    await begun;
+    await pause(30);
+    expect(isClosed).toBe(false);
+    release();
+    expect((await running).ok).toBe(true);
+    await closing;
+    await expect(book.act({ type: "send-changes" }, reviewer)).rejects.toThrow(
+      "The studio is closing.",
+    );
+  });
   it("ends before the book closes", async () => {
     const book = open();
     await finish(book, "button");
     const { begun, release } = holdApproval();
-    const running = book.act({ type: "approve", item: "button" }, reviewer);
+    const running = ask(book, { type: "approve", item: "button" });
     await begun;
     let isClosed = false;
     const closing = book.close().then(() => {
@@ -743,12 +1083,12 @@ describe("with the app's real files", () => {
 describe("withdraw", () => {
   it("deletes the approval and keeps the rest of the review", async () => {
     const book = open();
-    expect(
-      await book.act({ type: "withdraw", item: "button" }, reviewer),
-    ).toMatchObject({
-      ok: false,
-      error: "Button has no approval to withdraw.",
-    });
+    expect(await ask(book, { type: "withdraw", item: "button" })).toMatchObject(
+      {
+        ok: false,
+        error: "Button has no approval to withdraw.",
+      },
+    );
     for (const id of ["button", "card"]) {
       await finish(book, id);
       await act(book, { type: "approve", item: id });
@@ -826,8 +1166,8 @@ describe("an agent", () => {
       { type: "report-checks", item: "button", results: [] },
       { type: "confirm-change", decision: "shape", isDone: true },
       { type: "decide", decision: "shape", choice: null },
-    ] satisfies ReviewAction[])
-      expect(await book.act(action, agent), action.type).toMatchObject({
+    ] satisfies Asked<ReviewAction>[])
+      expect(await ask(book, action, agent), action.type).toMatchObject({
         ok: false,
         error: expect.stringContaining("Only the reviewer"),
       });

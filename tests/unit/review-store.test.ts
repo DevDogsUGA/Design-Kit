@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -11,8 +11,19 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
+import { build } from "vite";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
+import { takeLock } from "../../src/review/lock";
+import { mergeDevices } from "../../src/review/project";
 import { EMPTY_REVIEW, type SavedReview } from "../../src/review/rules";
 import { createReviewStore } from "../../src/review/store";
 
@@ -55,7 +66,7 @@ const full: SavedReview = {
   approved: {
     button: {
       source: "s",
-      widths: { desktop: 1280, tablet: 768, phone: 375 },
+      devices: mergeDevices(),
       variations: ["default/phone/dark"],
       at: 2,
     },
@@ -63,7 +74,7 @@ const full: SavedReview = {
   checks: {
     button: {
       source: "s",
-      widths: { desktop: 1280, tablet: 768, phone: 375 },
+      devices: mergeDevices(),
       results: {
         "default/phone/dark": [{ rule: "region", text: "x", target: "h1" }],
       },
@@ -76,7 +87,11 @@ const full: SavedReview = {
 describe("the review store", () => {
   it("writes nothing until something changes", async () => {
     const store = createReviewStore(app);
-    expect(await store.read()).toEqual({ saved: EMPTY_REVIEW, problems: [] });
+    expect(await store.read()).toEqual({
+      saved: EMPTY_REVIEW,
+      problems: [],
+      approvingElsewhere: null,
+    });
     expect(existsSync(path(""))).toBe(false);
     await store.update((saved) => saved);
     expect(existsSync(path("review.json"))).toBe(false);
@@ -143,47 +158,170 @@ describe("the review store", () => {
 });
 
 describe("the locks", () => {
+  const lock = (name: string, owner: string, note = "") => {
+    mkdirSync(path(name), { recursive: true });
+    writeFileSync(path(`${name}/${owner}`), note);
+  };
   /** A process that has ended, so no other process has its id. */
   const deadPid = () =>
-    new Promise<number>((resolve, reject) => {
+    new Promise<number>((done, reject) => {
       const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
       child.once("error", reject);
-      child.once("exit", () => resolve(child.pid ?? 0));
+      child.once("exit", () => done(child.pid ?? 0));
     });
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  const isSettled = async (job: Promise<unknown>) => {
+    let done = false;
+    void job.then(() => (done = true));
+    await pause(150);
+    return done;
+  };
+
   it("removes the lock of a studio that crashed", async () => {
-    put("review.lock", `${await deadPid()} x`);
+    lock("review-lock", `${await deadPid()}-0a`);
     await createReviewStore(app).update(add("a"));
-    expect(existsSync(path("review.lock"))).toBe(false);
+    expect(readdirSync(path("")).sort()).toEqual([".gitignore", "review.json"]);
   });
-  it("removes a lock that is too old for a change", async () => {
-    put("review.lock", `${process.pid} x`);
-    const past = new Date(Date.now() - 60_000);
-    utimesSync(path("review.lock"), past, past);
+  it("removes the lock of an earlier process with the id of this one", async () => {
+    lock("review-lock", `${process.pid}-0a`);
     await createReviewStore(app).update(add("a"));
   });
-  it("waits for a studio that is writing", async () => {
-    put("review.lock", `${process.pid} x`);
-    let isDone = false;
-    const change = createReviewStore(app)
-      .update(add("a"))
-      .then(() => {
-        isDone = true;
-      });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(isDone).toBe(false);
-    rmSync(path("review.lock"));
+  it("waits for a live studio, however old its lock is", async () => {
+    lock("review-lock", `${process.ppid}-0a`);
+    const past = new Date(Date.now() - 3_600_000);
+    utimesSync(path(`review-lock/${process.ppid}-0a`), past, past);
+    utimesSync(path("review-lock"), past, past);
+    const change = createReviewStore(app).update(add("a"));
+    expect(await isSettled(change)).toBe(false);
+    rmSync(path("review-lock"), { recursive: true });
     await change;
   });
-  it("lets one studio approve at a time, for as long as it takes", async () => {
+  it("gives a dead owner's lock to only one of several takers", async () => {
+    const dead = await deadPid();
+    for (let round = 0; round < 20; round++) {
+      lock("x", `${dead}-0a`);
+      const taken = await Promise.all(
+        Array.from({ length: 6 }, () => takeLock(path("x"))),
+      );
+      const [winner, ...others] = taken.filter((entry) => entry !== null);
+      expect(others).toEqual([]);
+      expect(winner?.isHeld()).toBe(true);
+      await winner?.release();
+    }
+    expect(existsSync(path("x"))).toBe(false);
+  });
+  it("writes nothing after it lost the lock", async () => {
+    const store = createReviewStore(app);
+    await store.update(add("a"));
+    const before = readFileSync(path("review.json"), "utf8");
+    await expect(
+      store.update((saved) => {
+        rmSync(path("review-lock"), { recursive: true });
+        return add("b")(saved);
+      }),
+    ).rejects.toThrow("nothing was saved");
+    expect(readFileSync(path("review.json"), "utf8")).toBe(before);
+    expect(readdirSync(path("")).sort()).toEqual([".gitignore", "review.json"]);
+  });
+  it("lets one studio approve at a time, and the others see the item", async () => {
     const [one, two] = [createReviewStore(app), createReviewStore(app)];
-    const release = await one.lockApproval();
+    const release = await one.lockApproval("button");
     expect(release).not.toBeNull();
-    const past = new Date(Date.now() - 3_600_000);
-    utimesSync(path("approval.lock"), past, past);
-    expect(await two.lockApproval()).toBeNull();
-    // The review itself stays open for changes.
-    await two.update(add("a"));
+    expect(await two.lockApproval("card")).toBeNull();
+    expect((await one.read()).approvingElsewhere).toBeNull();
+    expect((await two.read()).approvingElsewhere).toBe("button");
+    // The review itself stays open for changes, and each one knows about it.
+    const seen: (string | null)[] = [];
+    await two.update((saved, elsewhere) => {
+      seen.push(elsewhere);
+      return add("a")(saved);
+    });
+    expect(seen).toEqual(["button"]);
     await release?.();
-    expect(await two.lockApproval()).not.toBeNull();
+    expect((await two.read()).approvingElsewhere).toBeNull();
+    expect(await two.lockApproval(null)).not.toBeNull();
+    // A lock without an item is only for a moment.
+    expect((await one.read()).approvingElsewhere).toBeNull();
+  });
+
+  describe("between processes", () => {
+    let folder: string;
+    /** Adds one entry for each id. With a gate, it stops inside the change. */
+    const source = `
+      import { existsSync, writeFileSync } from "node:fs";
+      import { createReviewStore } from ${JSON.stringify(resolve("src/review/store.ts"))};
+      const [app, gate, ...ids] = process.argv.slice(2);
+      const store = createReviewStore(app);
+      for (const id of ids)
+        await store.update((saved) => {
+          if (gate) {
+            writeFileSync(gate + ".reached", "");
+            const wait = new Int32Array(new SharedArrayBuffer(4));
+            while (!existsSync(gate)) Atomics.wait(wait, 0, 0, 10);
+          }
+          return { ...saved, ended: { ...saved.ended, [id]: { approvedAt: "x", reason: id } } };
+        });
+    `;
+    beforeAll(async () => {
+      // Below node_modules, so that the writer finds the packages.
+      const cache = resolve("node_modules/.cache");
+      mkdirSync(cache, { recursive: true });
+      folder = mkdtempSync(join(cache, "design-kit-writer-"));
+      writeFileSync(join(folder, "writer.ts"), source);
+      await build({
+        configFile: false,
+        logLevel: "silent",
+        build: {
+          ssr: join(folder, "writer.ts"),
+          outDir: folder,
+          emptyOutDir: false,
+          rolldownOptions: { output: { entryFileNames: "writer.mjs" } },
+        },
+      });
+    });
+    const children = new Set<ChildProcess>();
+    afterEach(() => {
+      for (const child of children) child.kill("SIGKILL");
+      children.clear();
+    });
+    afterAll(() => rmSync(folder, { recursive: true, force: true }));
+    const write = (gate: string, ids: string[]) =>
+      new Promise<void>((done, reject) => {
+        const child = spawn(
+          process.execPath,
+          [join(folder, "writer.mjs"), app, gate, ...ids],
+          { stdio: ["ignore", "ignore", "inherit"] },
+        );
+        children.add(child);
+        child.once("error", reject);
+        child.once("exit", (code) =>
+          code === 0 ? done() : reject(new Error(`Exit code ${code}`)),
+        );
+      });
+
+    it("keeps the change of a writer that was paused for a long time", async () => {
+      const gate = join(folder, "gate");
+      const first = write(gate, ["first"]);
+      while (!existsSync(`${gate}.reached`)) await pause(10);
+      const past = new Date(Date.now() - 11_000);
+      const name = readdirSync(path("")).find((entry) => /lock$/.test(entry));
+      utimesSync(path(name ?? ""), past, past);
+      const second = createReviewStore(app).update(add("second"));
+      const wasEarly = await isSettled(second);
+      writeFileSync(gate, "");
+      await Promise.all([first, second]);
+      const { saved } = await createReviewStore(app).read();
+      expect(Object.keys(saved.ended)).toEqual(["first", "second"]);
+      expect(wasEarly).toBe(false);
+    });
+    it("loses no change after a crash", async () => {
+      lock("review-lock", `${await deadPid()}-0a`);
+      const ids = ["a", "b", "c", "d"].map((name) =>
+        Array.from({ length: 15 }, (_, index) => `${name}${index}`),
+      );
+      await Promise.all(ids.map((list) => write("", list)));
+      const { saved } = await createReviewStore(app).read();
+      expect(Object.keys(saved.ended).sort()).toEqual(ids.flat().sort());
+    });
   });
 });

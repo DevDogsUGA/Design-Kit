@@ -6,7 +6,8 @@ export interface ItemGraph {
   withUsers: (ids: readonly string[]) => Set<string>;
   /**
    * The items that need an approval before this one. Items that use each other
-   * do not wait for each other, because then nobody could approve either.
+   * do not wait for each other, because then nobody could approve either. An
+   * item outside such a circle shows all of it, so it waits for every member.
    */
   waitsFor: (id: string) => string[];
   /** The items that this one uses and that also use it, at any depth. */
@@ -35,9 +36,16 @@ export function createGraph(
       for (const other of next.get(id) ?? []) found.add(other);
     return found;
   };
-  const circleOf = (id: string) => {
-    const users = reach([id], usedBy);
-    return [...reach([id], uses)].filter((other) => users.has(other));
+  const circles = new Map<string, string[]>();
+  /** With the item itself. */
+  const circleOf = (id: string): string[] => {
+    let circle = circles.get(id);
+    if (!circle) {
+      const users = reach([id], usedBy);
+      circle = [...reach([id], uses)].filter((other) => users.has(other));
+      circles.set(id, circle);
+    }
+    return circle;
   };
   return {
     uses: (id) => uses.get(id) ?? [],
@@ -45,9 +53,10 @@ export function createGraph(
     withUsers: (list) => reach(list, usedBy),
     waitsFor: (id) => {
       const circle = circleOf(id);
-      return [
-        ...new Set(circle.flatMap((member) => uses.get(member) ?? [])),
-      ].filter((other) => !circle.includes(other));
+      const outside = circle
+        .flatMap((member) => uses.get(member) ?? [])
+        .filter((other) => !circle.includes(other));
+      return [...new Set(outside.flatMap(circleOf))];
     },
     circle: (id) => circleOf(id).filter((other) => other !== id),
   };
