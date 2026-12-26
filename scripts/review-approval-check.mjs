@@ -1525,6 +1525,22 @@ try {
     chipText.replace("{label}", "{label} in blue"),
   );
   let withOld = 0;
+  // What the reviewer sees at each A. The last one is the approval.
+  await page.evaluate(() => {
+    window.approvalPresses = [];
+    window.addEventListener(
+      "keydown",
+      ({ key }) => {
+        if (key === "a")
+          window.approvalPresses.push(
+            document.querySelectorAll(
+              ".preview iframe.old, .frame .preview[data-loading]",
+            ).length,
+          );
+      },
+      { capture: true },
+    );
+  });
   while (!(await path()).includes("story=strong")) {
     await page.keyboard.press("a");
     withOld += await page.locator(".preview iframe.old").count();
@@ -1534,6 +1550,9 @@ try {
   await at(`/review/${moved}/variations?story=strong`);
   await settled(perStory);
   const strongTexts = await currentTexts();
+  const oldAtApproval = await page.evaluate(() =>
+    window.approvalPresses.at(-1),
+  );
   // The checks end after the render, and their results travel together later.
   await allPassed();
   const current = await stateWith(
@@ -1558,6 +1577,8 @@ try {
   const conditions = {
     "the next group is new": strongTexts.every(isNew),
     "the approved group is new": plainTexts.every(isNew),
+    "no old picture showed at the approval": oldAtApproval === 0,
+    "hot updates were late": heldUpdates.length > 0,
     "the new code got the approval": sources.pop() === newSource,
     "only old code was refused": sources.every(
       (source) => source === oldSource,
