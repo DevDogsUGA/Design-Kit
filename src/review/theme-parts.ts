@@ -71,9 +71,21 @@ export function splitTheme(css: string): ThemePart[] {
     ];
   }
   const parts: ThemePart[] = [];
+  numberLayers(root);
   addLayers(root, parts);
   visit(root, { text: "", gates: [], reads: [], applies: [] }, parts);
   return parts;
+}
+
+/**
+ * Each `@layer` block without a name is a layer of its own. With a number for a
+ * name, a rule that moves from one to another gets a new text.
+ */
+function numberLayers(root: Container): void {
+  let count = 0;
+  root.walkAtRules(/^layer$/i, (node) => {
+    if (node.nodes && tidy(node.params) === "") node.params = `${(count += 1)}`;
+  });
 }
 
 /**
@@ -91,8 +103,7 @@ function addLayers(root: Container, parts: ThemePart[]): void {
       const isLayer =
         name === "layer" || (IMPORTS.has(name) && /\blayer\b/.test(head));
       const place = `${around}${head};`;
-      if (isLayer && (head === "@layer" || !order.includes(place)))
-        order.push(place);
+      if (isLayer && !order.includes(place)) order.push(place);
       if (node.nodes) visitLayers(node, `${around}${head}{`);
     }
   };

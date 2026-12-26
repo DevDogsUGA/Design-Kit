@@ -324,6 +324,28 @@ describe("the order of layers", () => {
     const [before, after] = [first("one"), first("two")];
     expect(reopens(before + rules, after + rules, "a", others)).toBe(true);
   });
+  it.each([
+    [
+      "the rules",
+      (one: string, two: string) => `@layer { ${one} } @layer { ${two} }`,
+    ],
+    [
+      "a layer inside them",
+      (one: string, two: string) =>
+        `@layer { @layer in { ${one} } } @layer /* two */ { @layer in { ${two} } }`,
+    ],
+  ])("tells two layers without a name apart by %s", (_, css) => {
+    const first = ".card.card { color: red; }";
+    const [blue, other] = [".card { color: blue; }", ".b { top: 0; }"];
+    const before = css(first, `${blue} ${other}`);
+    expect(reopens(before, css(`${first} ${blue}`, other), "card")).toBe(true);
+    // An edit inside a layer reaches only the items that use the rule.
+    const options = { others: "b" };
+    const after = css(first, `${blue} .b { top: 1px; }`);
+    expect(reopens(before, after, "card", options)).toBe(false);
+    expect(reopens(before, after, "b", options)).toBe(true);
+  });
+
   it("is not what a layer has in it", () => {
     const css = (top: number) => `@layer one { .b { top: ${top}; } } ${rules}`;
     expect(reopens(css(0), css(1), "a", others)).toBe(false);
