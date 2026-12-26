@@ -2,19 +2,16 @@
  * An approval moves a draft, and the files that import it get a new import
  * path. The code stays the same, so the review of those items must stay too.
  */
-import { readFile } from "node:fs/promises";
-import { join, posix } from "node:path";
-import {
-  fileSpecifiers,
-  MDX_FILE,
-  SCRIPT_FILE,
-  withoutQuery,
-} from "../core/imports";
 import { sha256 } from "../core/transaction";
-import { hashSource } from "./approval-file";
 import type { ItemFacts } from "./rules";
 
-const STYLE_FILE = /\.css$/;
+/** One file that an approval wrote or moved, with its hash before and after. */
+export interface FileChange {
+  from: string;
+  to: string;
+  before: string;
+  after: string;
+}
 
 /** `ItemFacts.source` before and after a move. */
 export interface MovedSource {
@@ -22,43 +19,32 @@ export interface MovedSource {
   to: string;
 }
 
-/**
- * A hash of the item's files that leaves out the folder of each file and of
- * each import path. Null when a file is not the one that the facts describe.
- */
-export async function hashWithoutFolders(
-  appDir: string,
-  { files }: ItemFacts,
-): Promise<string | null> {
-  try {
-    const hashes = await Promise.all(
-      Object.entries(files).map(async ([path, expected]) => {
-        const content = await readFile(join(appDir, path));
-        if (expected !== hashSource(content))
-          throw new Error(`${path} changed.`);
-        return `${posix.basename(path)} ${sha256(withoutFolders(content, path))}`;
-      }),
-    );
-    return sha256(hashes.sort().join("\n"));
-  } catch {
-    return null;
-  }
+/** `ItemFacts.source` of these files. */
+export function sourceOf(files: ItemFacts["files"]): string {
+  return sha256(
+    JSON.stringify(
+      Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    ),
+  );
 }
 
-function withoutFolders(content: Buffer, path: string): string {
-  if (![SCRIPT_FILE, MDX_FILE, STYLE_FILE].some((kind) => kind.test(path)))
-    return content.toString("base64");
-  const text = content.toString("utf8");
-  let result = "";
-  let end = 0;
-  const specifiers = fileSpecifiers(text, path);
-  for (const each of specifiers.sort((a, b) => a.start - b.start)) {
-    const target = withoutQuery(each.text);
-    result +=
-      text.slice(end, each.start) +
-      posix.basename(target) +
-      each.text.slice(target.length);
-    end = each.end;
-  }
-  return result + text.slice(end);
+/**
+ * The source that an item has when nothing except these changes happens to its
+ * files. Any other edit gives another source, and the item needs a new review.
+ * Null when a change began from a file that the reviewer did not see.
+ */
+export function moveSource(
+  { files, source }: ItemFacts,
+  changes: readonly FileChange[],
+): MovedSource | null {
+  const mine = changes.filter(({ from }) => Object.hasOwn(files, from));
+  if (mine.some(({ from, before }) => files[from] !== before)) return null;
+  const moved = new Set(mine.map(({ from }) => from));
+  const to = sourceOf(
+    Object.fromEntries([
+      ...Object.entries(files).filter(([path]) => !moved.has(path)),
+      ...mine.map((change) => [change.to, change.after] as const),
+    ]),
+  );
+  return { from: source, to };
 }

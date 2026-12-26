@@ -9,10 +9,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
 import { type RunCommand, runCommand } from "../../src/core/transaction";
+import { hashSource } from "../../src/review/approval-file";
 import * as appFunctions from "../../src/review/approvals";
 import {
   type Actor,
@@ -27,6 +28,7 @@ import type {
   VariationKey,
 } from "../../src/review/contract";
 import { takeLock } from "../../src/review/lock";
+import type { FileChange } from "../../src/review/moves";
 import { mergeDevices } from "../../src/review/project";
 import type { SavedReview } from "../../src/review/rules";
 import { createSourceReader } from "../../src/review/sources";
@@ -942,6 +944,40 @@ describe("approve", () => {
 
 describe("with the app's real files", () => {
   const real: AppFiles = { ...appFunctions, createSourceReader };
+  /** The hash of every file in `src`. */
+  const hashFiles = () =>
+    new Map(
+      readdirSync(join(app, "src"), { recursive: true, withFileTypes: true })
+        .filter((file) => file.isFile())
+        .map(({ parentPath, name }) => {
+          const path = relative(app, join(parentPath, name));
+          return [
+            path.replaceAll("\\", "/"),
+            hashSource(readFileSync(join(app, path))),
+          ];
+        }),
+    );
+  /** What a transaction reports. A file keeps its name when it moves. */
+  function changesSince(before: Map<string, string>): FileChange[] {
+    const after = hashFiles();
+    const nameOf = (path: string) => path.split("/").at(-1);
+    return [...after].flatMap(([to, hash]) => {
+      if (before.get(to) === hash) return [];
+      const from = before.has(to)
+        ? to
+        : [...before.keys()].find(
+            (path) => !after.has(path) && nameOf(path) === nameOf(to),
+          );
+      return [
+        {
+          from: from ?? to,
+          to,
+          before: before.get(from ?? to) ?? "",
+          after: hash,
+        },
+      ];
+    });
+  }
   beforeEach(() => {
     write(
       "components.json",
@@ -1007,9 +1043,14 @@ describe("with the app's real files", () => {
   });
   describe("when a draft moves", () => {
     /** Moves the Button to another folder, as an approval of a draft does. */
-    const moveButton = (alsoChange = () => {}): AppFiles => ({
+    const moveButton = (
+      alsoChange = () => {},
+      changeFirst = () => {},
+    ): AppFiles => ({
       ...real,
       runApproval: async (options) => {
+        changeFirst();
+        const before = hashFiles();
         for (const name of ["button.tsx", "button.stories.tsx"]) {
           write(`src/ui/${name}`, read(`src/components/${name}`));
           rmSync(join(app, `src/components/${name}`));
@@ -1018,12 +1059,13 @@ describe("with the app's real files", () => {
           const path = `src/components/${name}`;
           write(path, read(path).replace('"./button"', '"../ui/button"'));
         }
+        const changes = changesSince(before);
         alsoChange();
         index = {
           ...index,
           ...entry("button", "Button", "./src/ui/button.stories.tsx"),
         };
-        return real.runApproval({
+        const outcome = await real.runApproval({
           ...options,
           item: { ...options.item, file: "src/ui/button.stories.tsx" },
           reviewed: Object.fromEntries(
@@ -1033,9 +1075,17 @@ describe("with the app's real files", () => {
             ]),
           ),
         });
+        return { ...outcome, changes };
       },
     });
     beforeEach(() => {
+      rmSync(join(app, "src/ui"), { recursive: true });
+      write("src/red/value.ts", "export const value = 1;\n");
+      write("src/blue/value.ts", "export const value = 2;\n");
+      write(
+        "src/components/card.tsx",
+        'import { value as red } from "../red/value";\nimport { value as blue } from "../blue/value";\nimport { Button } from "./button";\nexport const Card = () => [Button(), red, blue];\n',
+      );
       write(
         "src/components/card.stories.tsx",
         'import { Button } from "./button";\nimport { Card } from "./card";\nexport default { component: Card, subcomponents: { Button } };\nexport const Default = {};\n',
@@ -1065,6 +1115,20 @@ describe("with the app's real files", () => {
           ),
       ],
       [
+        "which folder an import names",
+        () => {
+          const path = "src/components/card.tsx";
+          // Two modules with one name. The text has the same words as before.
+          write(
+            path,
+            read(path)
+              .replace("../red/value", "../?/value")
+              .replace("../blue/value", "../red/value")
+              .replace("../?/value", "../blue/value"),
+          );
+        },
+      ],
+      [
         "an import of another module",
         () =>
           write(
@@ -1088,6 +1152,19 @@ describe("with the app's real files", () => {
         ]);
       },
     );
+    it("asks for a new review when an agent changed the file before the move", async () => {
+      const path = "src/components/card.tsx";
+      const book = open(
+        moveButton(undefined, () => write(path, `${read(path)}// Later.\n`)),
+      );
+      await finish(book, "button");
+      await finish(book, "card");
+      const { state } = await act(book, { type: "approve", item: "button" });
+      expect(textsOf(state, "card")).toEqual([
+        "Approve 3 more variations.",
+        "Check 3 more variations.",
+      ]);
+    });
   });
   it("keeps the decisions and the marks of a draft that gets another id", async () => {
     const designs = (id: string) =>
@@ -1152,7 +1229,11 @@ describe("with the app's real files", () => {
         ...real,
         planApproval: (options, item) =>
           appFunctions.planApproval(options, item, passes),
-        runApproval: (options) => appFunctions.runApproval(options, passes),
+        runApproval: async (options) => {
+          const before = hashFiles();
+          const outcome = await appFunctions.runApproval(options, passes);
+          return { ...outcome, changes: changesSince(before) };
+        },
       },
     });
     books.push(book);
@@ -1219,7 +1300,7 @@ describe("with the app's real files", () => {
       item: "ui-chip",
     });
     expect(withdrawn.decisions[0]?.isSettled).toBe(true);
-    expect(textsOf(withdrawn, "ui-chip")).toEqual(["Check 3 more variations."]);
+    expect(textsOf(withdrawn, "ui-chip")).toEqual([]);
   });
   it("shows a damaged approval file as a problem", async () => {
     write("design-approvals/button.json", "{");

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { detectColorSchemes } from "../cli/doctor";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
-import { type RunCommand, runCommand, sha256 } from "../core/transaction";
+import { type RunCommand, runCommand } from "../core/transaction";
 import {
   type Actor,
   affectedItems,
@@ -39,7 +39,12 @@ import type {
 import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
 import { listItems, type ReviewItem } from "./items";
-import { hashWithoutFolders, type MovedSource } from "./moves";
+import {
+  type FileChange,
+  type MovedSource,
+  moveSource,
+  sourceOf,
+} from "./moves";
 import { mergeDevices } from "./project";
 import {
   createReview,
@@ -48,6 +53,7 @@ import {
   type ItemFacts,
   recordApproval,
   type Review,
+  type SavedReview,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
 import { createReviewStore, type StoredReview } from "./store";
@@ -75,12 +81,15 @@ export interface ReviewBook {
   close: () => Promise<void>;
 }
 
+/** Without `changes`, only the approval file counts after a move. */
+type Outcome = ApprovalOutcome & { changes?: FileChange[] };
+
 /** The functions that read and write the app's files. Tests replace them. */
 export interface AppFiles {
   createSourceReader: typeof createSourceReader;
   readApprovals: typeof readApprovals;
   planApproval: typeof planApproval;
-  runApproval: typeof runApproval;
+  runApproval: (options: Parameters<typeof runApproval>[0]) => Promise<Outcome>;
   removeApproval: typeof removeApproval;
 }
 
@@ -347,7 +356,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   async function approve(id: string, source: string): Promise<ActionResult> {
     const begun = await enqueue(() => beginApproval(id, source));
     if ("result" in begun) return begun.result;
-    const { item, current, users, unlock } = begun;
+    const { item, current, unlock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
     const record = recordApproval(current.review, id);
     const work = files
@@ -364,7 +373,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         },
         listItems: readBuiltItems,
       })
-      .catch((error: unknown): ApprovalOutcome => ({
+      .catch((error: unknown): Outcome => ({
         ok: false,
         error: error instanceof Error ? error.message : String(error),
       }));
@@ -374,11 +383,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       approving = null;
       frozen = null;
       try {
-        if (outcome.ok && outcome.item !== id)
-          await store.update((saved) => renameItem(saved, id, outcome.item));
+        if (outcome.ok)
+          await store.update((saved) =>
+            followMove(saved, current.snapshot, id, outcome),
+          );
         // Storybook can still have an error after the files moved. The reviewer
         // must hear how the approval ended, and not about Storybook.
-        const next = await refreshAfterMove(current, users).catch(async () =>
+        const next = await refresh().catch(async () =>
           publish(
             outcome.ok
               ? {
@@ -462,48 +473,19 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  /** Every item that uses this one, with a hash that a move does not change. */
-  async function hashUsers(
-    { review: { facts, graph } }: Current,
+  /** The approved item can have a new id, and other items a new import path. */
+  function followMove(
+    saved: SavedReview,
+    { facts }: Snapshot,
     id: string,
-  ): Promise<Map<string, string>> {
-    const using = graph.withUsers([id]);
-    const hashes = await Promise.all(
-      facts.items.map(async (item) => {
-        const source = facts.sources[item.id];
-        return item.id === id || !source || !using.has(item.id)
-          ? null
-          : ([item.id, await hashWithoutFolders(appDir, source)] as const);
-      }),
-    );
-    return new Map(
-      hashes.flatMap((entry) =>
-        entry?.[1] ? [[entry[0], entry[1]] as const] : [],
-      ),
-    );
-  }
-
-  /** Reads the app, and keeps the review of items that only got a new import. */
-  async function refreshAfterMove(
-    before: Current,
-    users: Map<string, string>,
-  ): Promise<Current> {
-    const next = await refresh();
-    const { items, sources: now } = next.snapshot.facts;
+    { item, changes = [] }: Extract<Outcome, { ok: true }>,
+  ): SavedReview {
     const moved: Record<string, MovedSource> = {};
-    for (const item of items) {
-      const from = before.snapshot.facts.sources[item.id];
-      const to = now[item.id];
-      const hash = users.get(item.id);
-      if (!hash || !from || !to || from.source === to.source) continue;
-      if ((await hashWithoutFolders(appDir, to)) === hash)
-        moved[item.id] = { from: from.source, to: to.source };
+    for (const [each, source] of Object.entries(facts.sources)) {
+      const change = moveSource(source, changes);
+      if (change) moved[each === id ? item : each] = change;
     }
-    if (Object.keys(moved).length === 0) return next;
-    return publish(
-      next.snapshot,
-      await store.update((saved) => moveSources(saved, moved)),
-    );
+    return moveSources(renameItem(saved, id, item), moved);
   }
 
   async function beginApproval(
@@ -514,7 +496,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     | {
         item: ReviewItem;
         current: Current;
-        users: Map<string, string>;
         unlock: () => Promise<void>;
       }
   > {
@@ -541,11 +522,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (found.source !== source) return refused(current, changedText(item));
       if (found.missing.length > 0)
         return refused(current, notReadyText(item, found.missing));
-      const users = await hashUsers(current, id);
       approving = { item: id, step: "Starting" };
       frozen = snapshot;
       hasBegun = true;
-      return { item, current, users, unlock };
+      return { item, current, unlock };
     } finally {
       if (!hasBegun) await unlock();
     }
@@ -639,7 +619,7 @@ function hideDrafts(result: ActionResult, actor: Actor): ActionResult {
 
 function describeSources(sources: ItemSources | undefined): ItemFacts {
   const { files, uses } = sources ?? { files: {}, uses: [] };
-  return { uses, files, source: sha256(JSON.stringify(Object.entries(files))) };
+  return { uses, files, source: sourceOf(files) };
 }
 
 /** Reads design-kit.json again when it changed. An approval can change it. */
