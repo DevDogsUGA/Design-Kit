@@ -13,6 +13,7 @@ import {
   visit,
 } from "jsonc-parser";
 import { DEVICE_IDS, type Device, type DeviceSize } from "../review/project";
+import { SITE_PAGE } from "../review/site";
 import type { ColorScheme } from "../theme/types";
 // paths.ts also imports this module. Both use the imports only inside
 // functions, so the cycle is safe.
@@ -377,8 +378,6 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 export const SHA_256 = /^[0-9a-f]{64}$/;
 export const RELATIVE_PATH = /^(?!\/)(?![A-Za-z]:)[^\\]+$/;
-/** A path of the app's own site. Two slashes would lead to another host. */
-export const SITE_PAGE = /^\/(?!\/)[^\\\s]*$/;
 export const PROJECT_PATH = /^(?!\/)(?![A-Za-z]:)(?!(.*\/)?\.\.(\/|$))[^\\]+$/;
 
 const PATH_KEYS = [

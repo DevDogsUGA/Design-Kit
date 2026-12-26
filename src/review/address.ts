@@ -4,6 +4,7 @@
  *
  *   /library/ui-button?story=outline,ghost&screen=phone&theme=dark
  *   /review/ui-button/decisions?design=field,orbit
+ *   /site/events/42?screen=desktop,phone&with=/about
  *
  * A value that equals the default stays out of the address. The defaults depend
  * on the step, so a link to a step shows what that step needs.
@@ -12,6 +13,7 @@ import type { ColorScheme } from "../theme/types";
 import { REVIEW_STEPS, type ReviewStep } from "./contract";
 import type { ReviewItem, ReviewStory } from "./items";
 import { DEVICE_IDS, type Device, type ReviewProject } from "./project";
+import { SITE_PAGE } from "./site";
 
 export const LIBRARY_PATH = "/library/";
 export const REVIEW_PATH = "/review/";
@@ -226,6 +228,82 @@ export function formatAddress(
   const base = area === "library" ? LIBRARY_PATH : REVIEW_PATH;
   const path = base + encodeURIComponent(item.id) + (step ? `/${step}` : "");
   return query ? `${path}?${query}` : path;
+}
+
+// ---- The site
+
+/** The site preview. A page is its path with its own query and hash. */
+export interface SiteView {
+  pages: NonEmpty<string>;
+  devices: NonEmpty<Device>;
+  themes: NonEmpty<ColorScheme>;
+  /** Id of the item that the pages outline. */
+  item: string | null;
+}
+
+interface Schemes {
+  colorSchemes: readonly ColorScheme[];
+}
+
+/**
+ * `query` holds the query and the hash of the first page, so its names cannot be
+ * mistaken for the studio's own. `with` holds each other page. Null for an
+ * address of another view.
+ */
+export function readSiteAddress(
+  { pathname, search }: { pathname: string; search: string },
+  { colorSchemes }: Schemes,
+): SiteView | null {
+  if (!pathname.startsWith(SITE_PATH)) return null;
+  const params = new URLSearchParams(search);
+  const path = pathname.slice(SITE_PATH.length - 1);
+  const query = params.get("query") ?? "";
+  const asked = [
+    /^[?#]/.test(query) ? path + query : path,
+    ...params.getAll("with"),
+  ].filter((page) => SITE_PAGE.test(page));
+  const pages = [...new Set(asked)];
+  const usual = defaultScreens({ step: null }, colorSchemes);
+  const devices = read(params, "screen", DEVICE_IDS);
+  const themes = read(params, "theme", colorSchemes);
+  return {
+    pages: isNonEmpty(pages) ? pages : ["/"],
+    devices: isNonEmpty(devices) ? devices : usual.devices,
+    themes: isNonEmpty(themes) ? themes : usual.themes,
+    item: params.get("item") || null,
+  };
+}
+
+export function formatSiteAddress(
+  {
+    pages: [first = "/", ...others],
+    item = null,
+    ...lists
+  }: Partial<Pick<SiteView, "item">> & {
+    pages: readonly string[];
+    devices?: readonly Device[];
+    themes?: readonly ColorScheme[];
+  },
+  { colorSchemes }: Schemes,
+): string {
+  const usual = defaultScreens({ step: null }, colorSchemes);
+  const [path = "/"] = first.split(/[?#]/, 1);
+  const query = first.slice(path.length);
+  const encode = (value: string) =>
+    encodeURIComponent(value).replaceAll("%2F", "/");
+  const devices = DEVICE_IDS.filter((id) => lists.devices?.includes(id));
+  const themes = colorSchemes.filter((id) => lists.themes?.includes(id));
+  const isNew = (list: readonly string[], known: readonly string[]) =>
+    list.length > 0 && list.join() !== known.join();
+  const values = [
+    ...(query ? [`query=${encode(query)}`] : []),
+    ...others.map((page) => `with=${encode(page)}`),
+    ...(item ? [`item=${encodeURIComponent(item)}`] : []),
+    ...(isNew(devices, usual.devices) ? [`screen=${devices.join(",")}`] : []),
+    ...(isNew(themes, usual.themes) ? [`theme=${themes.join(",")}`] : []),
+  ];
+  const address = SITE_PATH.slice(0, -1) + path;
+  return values.length > 0 ? `${address}?${values.join("&")}` : address;
 }
 
 /**

@@ -31,3 +31,19 @@ export interface SiteState {
   error: string | null;
   pages: SitePage[];
 }
+
+/** A path of the app's site. Two slashes would lead to another host. */
+export const SITE_PAGE = /^\/(?!\/)[^\\\s]*$/;
+
+/**
+ * The pages on screen after a link in `from` led to `to`. Null when nothing
+ * changes, as for a page that the reviewer closed meanwhile.
+ */
+export function followPages(
+  pages: readonly string[],
+  from: string,
+  to: string,
+): string[] | null {
+  if (from === to || !pages.includes(from)) return null;
+  return [...new Set(pages.map((page) => (page === from ? to : page)))];
+}
