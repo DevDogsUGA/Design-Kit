@@ -180,6 +180,18 @@ describe("the queue of check results", () => {
       ...{ results: [[phone, "contrast"]], asked: [phone] },
     });
   });
+  it("keeps the reviewer's request of a result that could not be saved", async () => {
+    const page = start();
+    page.refuse("Another command is changing the files.");
+    page.rerun([play]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    page.refuse(null);
+    await page.report([]);
+    expect(page.requests[1]).toMatchObject({
+      ...{ results: [[phone, "play"]], asked: [phone] },
+    });
+  });
   it("keeps a failed play function that a later preview does not have", async () => {
     const page = start();
     page.add([play]);

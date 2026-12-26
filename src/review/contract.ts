@@ -296,7 +296,10 @@ export type ReviewAction =
       variations: VariationKey[];
       isApproved: boolean;
     }
-  /** What the previews reported. A later result replaces an earlier one. */
+  /**
+   * What the previews reported. A later result replaces an earlier one, except a
+   * failed play function. Only its story test or `isAsked` clears that.
+   */
   | {
       type: "report-checks";
       item: string;
