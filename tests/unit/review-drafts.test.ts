@@ -47,7 +47,7 @@ describe("text typed while a save is on its way", () => {
     const now = draftOf(comment(), "One two");
     expect(draftAfterSave(sent, now, saved, true)).toEqual({
       ...{ text: "One two", severity: "suggestion", comment: saved },
-      base: { severity: "suggestion", version: "v2" },
+      base: { severity: "suggestion", version: "v2", isSent: false },
     });
     const same = draftOf(comment(), "One");
     expect(draftAfterSave(sent, same, saved, true)).toBeNull();
@@ -64,7 +64,7 @@ describe("a refused edit", () => {
     const next = takeOver(draftOf(comment(), "New text"), blocked);
     expect(next.text).toBe("New text");
     expect(next.severity).toBe("blocking");
-    expect(next.base).toEqual({ severity: "blocking", version: "v2" });
+    expect(next.base).toMatchObject({ severity: "blocking", version: "v2" });
     // The editor compares with it, to say what changed.
     expect(next.comment.severity).toBe("suggestion");
   });
@@ -80,6 +80,15 @@ describe("a refused edit", () => {
     } as const;
     const other = comment({ text: "Other", version: "v2" });
     expect(takeOver(chosen, other).severity).toBe("blocking");
+  });
+});
+
+describe("a reply that began while the comment was private", () => {
+  it("says so until the reviewer has seen that agents can read it", () => {
+    const draft = draftOf(comment(), "Only for me");
+    expect(draft.base.isSent).toBe(false);
+    const next = takeOver(draft, comment({ isSent: true }));
+    expect(next).toMatchObject({ text: "Only for me", base: { isSent: true } });
   });
 });
 

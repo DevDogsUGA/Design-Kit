@@ -330,7 +330,7 @@ function Editor({
             type: "edit-comment",
             ...{ comment: id, text, severity, version: base.version },
           }
-        : { type: "reply", comment: id, text },
+        : { type: "reply", comment: id, text, isSent: base.isSent },
     );
     if (!outcome.ok) return;
     const now = readDrafts().get(key);
@@ -344,7 +344,9 @@ function Editor({
   }
   // After a refused save the reviewer sees the new thread, and can save again.
   useEffect(() => {
-    if (!failure || draft.base.version === comment.version) return;
+    const { version, isSent } = draft.base;
+    if (!failure) return;
+    if (version === comment.version && isSent === comment.isSent) return;
     setDraft(key, takeOver(draft, comment));
   }, [failure, draft, comment, key]);
   const action = isEdit ? "Save" : "Reply";

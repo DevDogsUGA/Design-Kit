@@ -10,13 +10,17 @@ export interface Written {
 export interface Draft extends Written {
   /** The comment that the reviewer saw when they began. */
   comment: Comment;
-  /** The severity and the version that the next save is about. */
-  base: Pick<Comment, "severity" | "version">;
+  /** What the next save is about. Agents can read a reply to a sent comment. */
+  base: Pick<Comment, "severity" | "version" | "isSent">;
 }
+
+const baseOf = ({ severity, version, isSent }: Comment): Draft["base"] => ({
+  ...{ severity, version, isSent },
+});
 
 export const draftOf = (comment: Comment, text: string): Draft => ({
   ...{ text, severity: comment.severity, comment },
-  base: { severity: comment.severity, version: comment.version },
+  base: baseOf(comment),
 });
 
 /**
@@ -24,12 +28,11 @@ export const draftOf = (comment: Comment, text: string): Draft => ({
  * that the reviewer did not touch is the new one, so a second save keeps it.
  */
 export function takeOver(draft: Draft, comment: Comment): Draft {
-  const { severity, version } = comment;
   const isChosen = draft.severity !== draft.base.severity;
   return {
     ...draft,
-    severity: isChosen ? draft.severity : severity,
-    base: { severity, version },
+    severity: isChosen ? draft.severity : comment.severity,
+    base: baseOf(comment),
   };
 }
 
