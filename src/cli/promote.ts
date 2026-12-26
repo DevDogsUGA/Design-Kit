@@ -839,7 +839,7 @@ function filesChanged(
  * a story. An empty list goes away together with its key. A list without
  * comments goes on one line when it fits, as Prettier formats it.
  */
-function removeExcludes(text: string, files: readonly string[]): string {
+export function removeExcludes(text: string, files: readonly string[]): string {
   const isPromoted = ({ value }: JsonNode) =>
     files.includes(posix.normalize(String(value).replaceAll("\\", "/")));
   let result = text;

@@ -11,6 +11,8 @@
  *   POST /_design-kit/review                     StudioAction in, ActionResult out
  *   GET  /_design-kit/review/approval?item=<id>  ApprovalPlan
  *
+ * `settings-form.ts` has the addresses under /_design-kit/settings.
+ *
  * This file is safe to load in a browser.
  */
 import type { ColorScheme } from "../theme/types";

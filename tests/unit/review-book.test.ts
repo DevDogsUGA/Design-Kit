@@ -41,6 +41,7 @@ import type {
 import { takeLock } from "../../src/review/lock";
 import { mergeDevices } from "../../src/review/project";
 import type { SavedReview } from "../../src/review/rules";
+import { readSettings } from "../../src/review/settings";
 import { createSourceReader } from "../../src/review/sources";
 import { createReviewStore, parseSaved } from "../../src/review/store";
 import { type Asked, withSeen } from "./review-asked";
@@ -1575,6 +1576,72 @@ describe("with the app's real files", () => {
       expect.stringContaining("design-approvals/button.json"),
     ]);
     expect(items.button?.approval).toBeNull();
+  });
+});
+
+describe("the settings", () => {
+  const phone = { width: 402, height: 874 };
+  const save = (book: ReviewBook) =>
+    book.saveSettings({
+      version: readSettings(app).version,
+      changes: { sizes: { phone } },
+    });
+
+  it("are refused while this studio or another one approves", async () => {
+    const [book, other] = [open(), open()];
+    await finish(book, "button");
+    const { begun, release } = holdApproval();
+    const approving = ask(book, { type: "approve", item: "button" });
+    await begun;
+    const before = read("design-kit.json");
+    expect(await save(book)).toEqual({
+      kind: "refused",
+      error: "An approval is running. Save again when it ends.",
+    });
+    expect(await save(other)).toMatchObject({
+      kind: "refused",
+      error: expect.stringMatching(/^An approval is running in another studio/),
+    });
+    expect(read("design-kit.json")).toBe(before);
+    release();
+    expect((await approving).ok).toBe(true);
+    expect((await save(book)).kind).toBe("saved");
+  });
+
+  it("are saved while Storybook has an error", async () => {
+    const book = open();
+    isStorybookBroken = true;
+    expect((await save(book)).kind).toBe("saved");
+  });
+
+  it("open again what they say before the save", async () => {
+    const book = open();
+    await finish(book, "button");
+    await act(book, { type: "approve", item: "button" });
+    await finish(book, "card");
+    const count = async () => {
+      const { items } = await book.readState();
+      const all = Object.values(items);
+      return {
+        variations: all.flatMap(({ variations }) =>
+          variations.filter(({ isApproved }) => isApproved),
+        ).length,
+        items: all.filter(({ status }) => status === "approved").length,
+      };
+    };
+    const before = await count();
+    const same = await book.countReopened(mergeDevices());
+    expect(same).toEqual({ variations: 0, items: 0 });
+    const reopened = await book.countReopened(mergeDevices({ phone }));
+    await save(book);
+    const after = await count();
+    expect(before.items).toBe(1);
+    expect(reopened).toEqual({
+      variations: before.variations - after.variations,
+      items: before.items - after.items,
+    });
+    expect(reopened?.items).toBe(1);
+    expect(reopened?.variations).toBeGreaterThan(0);
   });
 });
 

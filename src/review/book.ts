@@ -47,7 +47,7 @@ import { recordEvents, seenNow } from "./events";
 import { changedFiles } from "./file-changes";
 import { listItems, type ReviewItem } from "./items";
 import { listPlayTests, saveAnswers } from "./play-answers";
-import { mergeDevices } from "./project";
+import { type Device, type DeviceSize, mergeDevices } from "./project";
 import {
   createAgentReview,
   createReview,
@@ -61,6 +61,12 @@ import {
   type Review,
   type SavedReview,
 } from "./rules";
+import { countReopened, saveSettings } from "./settings";
+import type {
+  Reopened,
+  SettingsAnswer,
+  SettingsRequest,
+} from "./settings-form";
 import { createSourceReader, type ItemSources } from "./sources";
 import { createStoryTester, type StoryTesterOptions } from "./story-tests";
 import {
@@ -108,6 +114,12 @@ export interface ReviewBook {
   noteAgent: () => void;
   /** Null for an item that does not exist. */
   planApproval: (item: string) => Promise<ApprovalPlan | null>;
+  /** Writes design-kit.json, but not while an approval or a command runs. */
+  saveSettings: (request: SettingsRequest) => Promise<SettingsAnswer>;
+  /** What other preview sizes open again. Null while nobody can say that. */
+  countReopened: (
+    devices: Record<Device, DeviceSize>,
+  ) => Promise<Reopened | null>;
   /** Refuses new requests, and waits for every one that it has. */
   close: () => Promise<void>;
 }
@@ -927,6 +939,25 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
+  /** Reads no review, because a wrong setting can be why Storybook has an error. */
+  async function writeSettings(
+    request: SettingsRequest,
+  ): Promise<SettingsAnswer> {
+    const lock = approving ? null : await store.lockApproval(null);
+    if (!lock)
+      return {
+        kind: "refused",
+        error: approving
+          ? "An approval is running. Save again when it ends."
+          : "An approval is running in another studio. Save again when it ends. If no other studio runs, delete the folder .design-kit/approval-lock.",
+      };
+    try {
+      return await saveSettings(appDir, request);
+    } finally {
+      await lock.release();
+    }
+  }
+
   /**
    * Someone who has a cursor hears about everything after it. So nobody gets one
    * before the review that they saw is saved, for this studio and every other.
@@ -1014,6 +1045,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         const blocked = blockedText(current);
         if (blocked !== null) return { files: [], problem: blocked };
         return files.planApproval({ appDir, config: snapshot.config }, item);
+      }),
+    saveSettings: (request) =>
+      track(() => enqueue(() => writeSettings(request))),
+    countReopened: (devices) =>
+      track(async () => {
+        const { snapshot, stored, isVerified } = await readCurrent();
+        return isVerified
+          ? countReopened(snapshot.facts, stored.saved, devices)
+          : null;
       }),
     close: async () => {
       isClosed = true;

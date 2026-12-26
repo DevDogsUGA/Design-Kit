@@ -14,6 +14,7 @@ import { PAGE_PATHS } from "./address";
 import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
 import { PRIVATE_FOLDER } from "./contract";
 import type { StudioProject } from "./project";
+import { parseSettingsRequest, readSettings, readSizes } from "./settings";
 
 const ASSETS: Readonly<Record<string, string>> = {
   "studio.js": "text/javascript; charset=utf-8",
@@ -23,6 +24,7 @@ const STORYBOOK_TIMEOUT_MS = 60_000;
 const MAX_BODY_BYTES = 1024 * 1024;
 /** For agents. It has a token of its own, and never reads the cookie. */
 export const MCP_PATH = "/mcp";
+const SETTINGS_PATH = `${PRIVATE_FOLDER}/settings`;
 const STARTING = "Storybook is still starting.";
 
 class HttpError extends Error {
@@ -155,7 +157,8 @@ export async function startReviewServer(
     const { pathname } = url;
     if (pathname === MCP_PATH) return answerAgent(request, response);
     const isAction =
-      request.method === "POST" && pathname === `${PRIVATE_FOLDER}/review`;
+      request.method === "POST" &&
+      (pathname === `${PRIVATE_FOLDER}/review` || pathname === SETTINGS_PATH);
     if (request.method !== "GET" && !isAction)
       throw new HttpError(405, "Only GET is allowed.");
     const cookie = `design_kit_review_${new URL(origin).port}`;
@@ -213,7 +216,14 @@ export async function startReviewServer(
       // sends it. The browser adds this header, and no page can change it.
       if (request.headers.origin !== origin)
         throw new HttpError(403, "Only the studio can send an action.");
-      const action = parseAction(await readJson(request, response));
+      const body = await readJson(request, response);
+      if (pathname === SETTINGS_PATH) {
+        const settings = parseSettingsRequest(body);
+        if (!settings.ok) throw new HttpError(400, settings.error);
+        sendJson(response, 200, await book.saveSettings(settings.request));
+        return;
+      }
+      const action = parseAction(body);
       if (!action.ok) throw new HttpError(400, action.error);
       sendJson(
         response,
@@ -242,6 +252,17 @@ export async function startReviewServer(
       const plan = await book.planApproval(url.searchParams.get("item") ?? "");
       if (!plan) throw new HttpError(404, "There is no such item.");
       sendJson(response, 200, plan);
+      return;
+    }
+    if (pathname === SETTINGS_PATH) {
+      sendJson(response, 200, readSettings(options.appDir));
+      return;
+    }
+    if (pathname === `${SETTINGS_PATH}/reopened`) {
+      const sizes = readSizes(options.config, url.searchParams);
+      sendJson(response, 200, {
+        reopened: sizes && (await book.countReopened(sizes)),
+      });
       return;
     }
     if (pathname === `${PRIVATE_FOLDER}/props`) {
