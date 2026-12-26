@@ -1,7 +1,7 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { DesignKitConfig } from "../core/config";
 import {
@@ -25,7 +25,7 @@ import {
   storyComponentImport,
   toPosixPath,
 } from "../core/stories";
-import { runCommand } from "../core/transaction";
+import { runCommand, sha256 } from "../core/transaction";
 import { hashSource } from "./approval-file";
 import type { ReviewItem } from "./items";
 
@@ -55,6 +55,16 @@ interface SourceFile {
   exports: FileExports;
   /** For a story, the import of the component that its meta names. */
   component: { specifier: string; name: string | null } | null;
+}
+
+/** What the imports of one file lead to. */
+interface Reached {
+  files: string[];
+  /**
+   * How each name goes through an index file: the name there, the name in the
+   * next file, and that file.
+   */
+  links: [index: string, line: string][];
 }
 
 /** Settings that decide where an import leads. */
@@ -90,6 +100,13 @@ export function createSourceReader({
     state: string;
     result: Record<string, ItemSources>;
   } | null = null;
+
+  /** A draft counts as moved, because a promotion must not end an approval. */
+  function afterPromotion(file: string): string {
+    const folder = file.startsWith(paths.draft + sep) ? paths.draft : null;
+    const path = folder ? join(paths.ui, file.slice(folder.length)) : file;
+    return toPosixPath(relative(paths.appDir, path));
+  }
 
   function readSettings(): Settings {
     const stamp = readdirSync(paths.appDir)
@@ -264,7 +281,7 @@ export function createSourceReader({
 
       const { load, resolve, isFollowed } = openFiles(current);
       const owners = findOwners();
-      const targets = new Map<string, string[]>();
+      const targets = new Map<string, Reached>();
 
       function findOwners() {
         const byFile = new Map<string, Set<string>>();
@@ -299,7 +316,7 @@ export function createSourceReader({
           if (!target) return [];
           const names = component.name === null ? undefined : [component.name];
           return behind(target, names, ownersOf)
-            .filter((file) => !ownersOf(file))
+            .files.filter((file) => !ownersOf(file))
             .map((file) => ({ id, file }));
         });
         for (const { id, file } of claimed) add(byFile, file, id);
@@ -312,42 +329,51 @@ export function createSourceReader({
        * not reach the others.
        */
       function behind(
-        file: string,
+        start: string,
         names: readonly string[] | undefined,
         ownersOf: (file: string) => Set<string> | undefined,
-        seen = new Set<string>(),
-      ): string[] {
-        const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
-        if (!isIndex || ownersOf(file)) return [file];
-        const follow = (specifier: string, wanted?: readonly string[]) => {
-          const target = resolve(specifier, file);
-          return target ? behind(target, wanted, ownersOf, seen) : [];
+      ): Reached {
+        const files = new Set<string>();
+        const links: Reached["links"] = [];
+        const seen = new Set<string>();
+        const visit = (file: string, wanted?: readonly string[]) => {
+          const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
+          if (!isIndex || ownersOf(file)) {
+            files.add(file);
+            return;
+          }
+          for (const name of wanted ?? [null]) {
+            const key = `${file}\n${name ?? ""}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const found = name === null ? reExports : holdersOf(name);
+            // A name that is gone needs a line too.
+            if (found.length === 0) links.push([file, `${name}`]);
+            for (const { specifier, name: exported, source } of found) {
+              const target = resolve(specifier, file);
+              // `export *` passes the name on.
+              const next = exported === null ? name : source;
+              links.push([
+                file,
+                `${name ?? exported} ${next} ${target ? afterPromotion(target) : specifier}`,
+              ]);
+              if (target) visit(target, next === null ? undefined : [next]);
+            }
+          }
+
+          function holdersOf(name: string) {
+            const named = reExports.find((entry) => entry.name === name);
+            if (named) return [named];
+            const stars = reExports.filter((entry) => entry.name === null);
+            const holders = stars.filter(({ specifier }) => {
+              const target = resolve(specifier, file);
+              return target !== null && hasExport(target, name);
+            });
+            return holders.length > 0 ? holders : stars;
+          }
         };
-        return (names ?? [null]).flatMap((name) => {
-          const key = `${file}\n${name ?? ""}`;
-          if (seen.has(key)) return [];
-          seen.add(key);
-          if (name === null) {
-            return reExports.flatMap(({ specifier, source }) =>
-              follow(specifier, source === null ? undefined : [source]),
-            );
-          }
-          const named = reExports.find((entry) => entry.name === name);
-          if (named) {
-            return follow(
-              named.specifier,
-              named.source === null ? undefined : [named.source],
-            );
-          }
-          const stars = reExports.filter((entry) => entry.name === null);
-          const holders = stars.filter(({ specifier }) => {
-            const target = resolve(specifier, file);
-            return target !== null && hasExport(target, name);
-          });
-          return (holders.length > 0 ? holders : stars).flatMap(
-            ({ specifier }) => follow(specifier, [name]),
-          );
-        });
+        visit(start, names);
+        return { files: [...files], links };
       }
 
       function hasExport(
@@ -367,27 +393,30 @@ export function createSourceReader({
         });
       }
 
-      const importsOf = (file: string): string[] => {
+      const importsOf = (file: string): Reached => {
         let found = targets.get(file);
         if (!found) {
-          found = [
-            ...new Set(
-              (load(file)?.imports ?? []).flatMap(({ text, names }) => {
-                const target = resolve(text, file);
-                return target ? behind(target, names, owners) : [];
-              }),
-            ),
-          ];
+          const each = (load(file)?.imports ?? []).flatMap(
+            ({ text, names }) => {
+              const target = resolve(text, file);
+              return target ? [behind(target, names, owners)] : [];
+            },
+          );
+          found = {
+            files: [...new Set(each.flatMap(({ files }) => files))],
+            links: each.flatMap(({ links }) => links),
+          };
           targets.set(file, found);
         }
         return found;
       };
 
-      const reach = (start: string): Set<string> => {
-        const reached = new Set([start]);
+      /** Every file that the start files lead to. */
+      const reach = (...starts: string[]): Set<string> => {
+        const reached = new Set(starts);
         // A set also visits what the loop adds.
         for (const file of reached) {
-          for (const target of importsOf(file)) reached.add(target);
+          for (const target of importsOf(file).files) reached.add(target);
         }
         return reached;
       };
@@ -402,7 +431,7 @@ export function createSourceReader({
           const uses = new Set<string>();
           const own = new Set([entry]);
           for (const file of own) {
-            for (const target of importsOf(file)) {
+            for (const target of importsOf(file).files) {
               const ids = owners(target);
               if (!ids || ids.has(id)) own.add(target);
               else for (const other of ids) uses.add(other);
@@ -415,14 +444,25 @@ export function createSourceReader({
       return result;
 
       function hashes(files: Iterable<string>): Record<string, string> {
+        const found = new Map<string, string>();
+        const lines = new Map<string, Set<string>>();
+        for (const file of files) {
+          const source = load(file);
+          if (source && file.startsWith(root)) found.set(file, source.hash);
+          for (const [index, line] of importsOf(file).links) {
+            const known = lines.get(index);
+            if (known) known.add(line);
+            else lines.set(index, new Set([line]));
+          }
+        }
+        for (const [index, used] of lines)
+          found.set(index, sha256([...used].sort().join("\n")));
         return Object.fromEntries(
-          [...files]
-            .flatMap((file): [string, string][] => {
-              const source = load(file);
-              return source && file.startsWith(root)
-                ? [[toPosixPath(file.slice(root.length)), source.hash]]
-                : [];
-            })
+          [...found]
+            .map(
+              ([file, hash]) =>
+                [toPosixPath(file.slice(root.length)), hash] as const,
+            )
             .sort(([a], [b]) => (a < b ? -1 : 1)),
         );
       }

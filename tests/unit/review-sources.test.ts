@@ -421,8 +421,115 @@ describe("index files", () => {
       "src/routes",
     );
     expect((await read(...items, page)).page).toEqual({
-      files: ["src/routes/page.tsx", "src/ui/card.tsx", "src/ui/dialog.tsx"],
+      files: [
+        "src/routes/page.tsx",
+        "src/ui/card.tsx",
+        "src/ui/dialog.tsx",
+        "src/ui/index.ts",
+      ],
       uses: ["card", "dialog"],
+    });
+  });
+
+  describe("the hash of the used names", () => {
+    const INDEX = "src/lib/index.ts";
+    const hashWith = async (
+      text: string,
+      code = 'import { Color } from "~/lib";',
+    ) => {
+      write(INDEX, text);
+      const page = component("page", code, "src/routes");
+      return (await reader.read([page])).page!.files[INDEX];
+    };
+    beforeEach(() => {
+      write(
+        "src/lib/colors.ts",
+        "export const Red = 1, Blue = 2, Color = 3;\n",
+      );
+      write("src/lib/a/value.ts", "export const n = 1;\n");
+      write("src/lib/b/value.ts", "export const n = 1;\n");
+    });
+
+    it.each([
+      [
+        "another export of the same file",
+        'export { Red as Color } from "./colors";',
+        'export { Blue as Color } from "./colors";',
+        true,
+      ],
+      [
+        "a file with the same name in another folder",
+        'export { n as Color } from "./a/value";\nexport { n } from "./b/value";',
+        'export { n as Color } from "./b/value";\nexport { n } from "./a/value";',
+        true,
+      ],
+      [
+        "another package",
+        'export { Color } from "red";',
+        'export { Color } from "blue";',
+        true,
+      ],
+      [
+        "a name that is gone",
+        'export * from "./colors";',
+        'export {} from "./colors";',
+        true,
+      ],
+      [
+        "a new name that nobody uses",
+        'export { Red as Color } from "./colors";',
+        '// New\nexport { Blue } from "./colors";\nexport { Red as Color } from "./colors";',
+        false,
+      ],
+      [
+        "a new file that nobody uses",
+        'export * from "./colors";',
+        'export * from "./a/value";\nexport * from "./colors";',
+        false,
+      ],
+      [
+        "an explicit name for the same export",
+        'export * from "./colors";',
+        'export { Color } from "./colors";',
+        false,
+      ],
+    ])("compares %s", async (_name, before, after, changes) => {
+      const old = await hashWith(before);
+      expect(old).toMatch(/^[0-9a-f]{64}$/);
+      expect((await hashWith(after)) !== old).toBe(changes);
+    });
+
+    it("covers an index file behind another one", async () => {
+      write(INDEX, 'export * from "./more";\n');
+      write(
+        "src/lib/more/index.ts",
+        'export { Red as Color } from "../colors";\n',
+      );
+      const page = component(
+        "page",
+        'import { Color } from "~/lib";',
+        "src/routes",
+      );
+      const files = async () => (await reader.read([page])).page!.files;
+      const before = await files();
+      write(
+        "src/lib/more/index.ts",
+        'export { Blue as Color } from "../colors";\n',
+      );
+      const after = await files();
+      expect(after[INDEX]).toBe(before[INDEX]);
+      expect(after["src/lib/more/index.ts"]).not.toBe(
+        before["src/lib/more/index.ts"],
+      );
+    });
+
+    it("stays when the draft behind it moves to the ui folder", async () => {
+      const draft = DEFAULT_PATHS.draft;
+      write(`${draft}/card.tsx`, "export const Color = 1;\n");
+      write("src/ui/card.tsx", "export const Color = 1;\n");
+      expect(await hashWith(`export * from "../../${draft}/card";`)).toBe(
+        await hashWith('export * from "../ui/card";'),
+      );
     });
   });
 

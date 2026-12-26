@@ -57,7 +57,9 @@ export interface FileChange {
 
 /**
  * The files of an item after the changes. A file that did not have the content
- * from before a change keeps its hash, so it still differs from the disk.
+ * from before a change keeps its hash, so it still differs from the disk. An
+ * index file keeps its hash too, because a promotion does not change the names
+ * behind that hash.
  */
 export function followChanges(
   files: ApprovalFile["files"],

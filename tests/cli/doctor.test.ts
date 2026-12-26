@@ -29,10 +29,14 @@ import {
   sha256,
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
-import { type DesignKitConfig } from "../../src/core/config";
+import {
+  type DesignKitConfig,
+  readDesignKitConfig,
+} from "../../src/core/config";
 import { KIT_VERSION } from "../../src/core/version";
 import { designKit } from "../../src/eslint/index";
 import { mergeDevices } from "../../src/review/project";
+import { createSourceReader } from "../../src/review/sources";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -591,30 +595,36 @@ describe("approvals", () => {
 
   describe("a component that imports a file with only exports", () => {
     const tokens = "src/lib/tokens.ts";
-    beforeEach(() => {
+    beforeEach(async () => {
       const text = 'import { n } from "../../lib/tokens";\nexport { n };\n';
       write(component, text);
       write(tokens, 'export { n } from "./old";\n');
-      write("src/lib/old.ts", "export const n = 1;\n");
+      write("src/lib/old.ts", "export const n = 1, other = 2;\n");
       write("src/lib/new.ts", "export const n = 2;\n");
-      writeJson(FILE, {
-        ...approval,
-        files: {
-          [component]: sha256(text),
-          "src/lib/old.ts": sha256("export const n = 1;\n"),
-          ...always,
-        },
-      });
+      const config = readDesignKitConfig(app);
+      const sources = await createSourceReader({ appDir: app, config }).read([
+        { id: "button", kind: "component", file: story },
+      ]);
+      writeJson(FILE, { ...approval, files: sources.button!.files });
     });
 
-    it("says nothing about the file with the exports", async () => {
+    it("says nothing about an export that the component does not use", async () => {
       expect((await doctor({ strict: true })).diagnostics).toEqual([]);
+      write(tokens, 'export * from "./new";\nexport { n } from "./old";\n');
+      expect((await doctor({ strict: true })).diagnostics).toEqual([]);
+    });
+
+    it("approvals.outdated finds another export of the same file", async () => {
+      write(tokens, 'export { other as n } from "./old";\n');
+      expect((await onlyDiagnostic()).message).toBe(
+        `Button is not the version that Ada approved: ${tokens} changed.`,
+      );
     });
 
     it("approvals.outdated finds an export that leads to another file", async () => {
       write(tokens, 'export { n } from "./new";\n');
       expect((await onlyDiagnostic()).message).toBe(
-        "Button is not the version that Ada approved: src/lib/new.ts is new, src/lib/old.ts is not used any more.",
+        "Button is not the version that Ada approved: src/lib/new.ts is new, src/lib/old.ts is not used any more, src/lib/tokens.ts changed.",
       );
     });
   });

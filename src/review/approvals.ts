@@ -226,7 +226,11 @@ export async function runApproval(
       id: string,
       storyFile: string,
       files: Hashes,
+      when: string,
     ): Promise<ApprovalFile> => {
+      // The hash of an index file is not the one of its bytes.
+      const seen = hashBytes(appDir, Object.keys(files));
+      assertSame(files, await readFiles(storyFile), when);
       const problem = await options.confirm();
       if (problem) {
         throw new CommandFailure(
@@ -234,7 +238,11 @@ export async function runApproval(
           errorDiagnostic("approve.stopped", problem),
         );
       }
-      assertSame(files, rehash(appDir, files), "during the approval");
+      assertSame(
+        seen,
+        hashBytes(appDir, Object.keys(files)),
+        "during the approval",
+      );
       const approval = createApproval(id, storyFile, files);
       const path = approvalPath(id);
       if (path === null) throw new Error(badId(id));
@@ -262,13 +270,18 @@ export async function runApproval(
       return await withFilesLock(appDir, async (recovery) => {
         const problem = recovery.find(({ severity }) => severity === "error");
         if (problem) throw new CommandFailure(1, problem);
-        assertSame(reviewed, await readFiles(item.file), "after the review");
         return await withFileTransaction(
           [],
           async (transaction): Promise<ApprovalOutcome> => ({
             ok: true,
             item: item.id,
-            approval: await finish(transaction, item.id, item.file, reviewed),
+            approval: await finish(
+              transaction,
+              item.id,
+              item.file,
+              reviewed,
+              "after the review",
+            ),
             changes: listChanges({ transaction, moved: [] }, appDir),
           }),
           {
@@ -314,12 +327,13 @@ export async function runApproval(
           }
           onStep("write");
           // The checks take a while, and an agent may edit a file meanwhile.
-          assertSame(
+          approval = await finish(
+            change.transaction,
+            id,
+            storyFile,
             expected,
-            await readFiles(storyFile),
             "during the approval",
           );
-          approval = await finish(change.transaction, id, storyFile, expected);
           changes = listChanges(change, appDir);
         },
       },
@@ -365,10 +379,10 @@ function describeUnseen(
     : `${file} does not import ${path}, so the review does not show the component that Approve would move. Import it in the story, and review the item again.`;
 }
 
-/** Reads the same files again, without a look at what they import. */
-function rehash(appDir: string, files: Hashes): Hashes {
+/** Reads files without a look at what they import. */
+function hashBytes(appDir: string, files: readonly string[]): Hashes {
   return Object.fromEntries(
-    Object.keys(files).flatMap((path) => {
+    files.flatMap((path) => {
       const file = join(appDir, path);
       return existsSync(file) ? [[path, hashSource(readFileSync(file))]] : [];
     }),

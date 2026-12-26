@@ -691,6 +691,51 @@ describe("the approval of another item", () => {
     }
   });
 
+  it("stays valid behind an index file that the promotion changes", async () => {
+    const draft = component(DRAFT, "button");
+    write(`${UI}/index.ts`, 'export * from "../ui-draft/button";\n');
+    const page = component("src/routes", "home", {
+      code: 'import { Button as Base } from "~/components/ui";\nexport { Base };\n',
+    });
+    const items = [draft, page];
+    await approve(page, undefined, {}, { items });
+    const before = JSON.parse(read(FILE)) as ApprovalFile;
+    expect(Object.keys(before.files)).toContain(`${UI}/index.ts`);
+    const { outcome } = await approve(draft, undefined, {}, { items });
+    expect(outcome).toMatchObject({ ok: true });
+    expect(read(`${UI}/index.ts`)).toBe('export * from "./button";\n');
+    const after = JSON.parse(read(FILE)) as ApprovalFile;
+    expect(after.files).toEqual(await reviewOf(page));
+    expect(await warnings()).toEqual([]);
+    expect(outcome.ok && followChanges(before.files, outcome.changes)).toEqual(
+      after.files,
+    );
+  });
+
+  it("stops when an index file changes during the last question", async () => {
+    write("src/lib/index.ts", 'export { a } from "./values";\n');
+    write("src/lib/values.ts", "export const a = 1, b = 2;\n");
+    const page = component("src/routes", "home", {
+      code: 'import { a } from "~/lib";\n',
+    });
+    const { outcome } = await approve(
+      page,
+      undefined,
+      {},
+      {
+        confirm: async () => {
+          write("src/lib/index.ts", 'export { b as a } from "./values";\n');
+          return null;
+        },
+      },
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("src/lib/index.ts changed"),
+    });
+    expect(exists(FILE)).toBe(false);
+  });
+
   it("stays as it is when its file name is no item id", async () => {
     const { draft } = await approvePage();
     const text = read(FILE).replace('"routes-home"', '"routes.home"');
