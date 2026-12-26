@@ -468,6 +468,44 @@ describe("an approval of a draft that was compared with another", () => {
   });
 });
 
+describe("an approval of a draft that shares a decision", () => {
+  it("stops when a design of the other item is in two files by then", async () => {
+    const special = "src/draft/special.stories.tsx";
+    component("draft/chip");
+    component("ui/badge");
+    component("draft/bold");
+    write("design-review.json", {
+      ...designs(["draft-chip", "ui-badge"]),
+      items: [
+        {
+          ...{ id: "ui-badge", name: "Badge" },
+          versions: { one: "ui-badge", two: "draft-bold" },
+        },
+      ],
+    });
+    const book = open();
+    await choose(book, "two");
+    await finish(book, "draft-chip");
+    duringChecks = () => {
+      write(special, "export default {};\nexport const Special = {};\n");
+      storyFiles = { "draft-bold--special": special };
+    };
+    const during = await ask(book, { type: "approve", item: "draft-chip" });
+    const before = await ask(book, { type: "approve", item: "draft-chip" });
+    for (const result of [during, before])
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(
+          `its stories are in src/draft/bold.stories.tsx and ${special}`,
+        ),
+      });
+    expect(exists("design-approvals/ui-chip.json")).toBe(false);
+    storyFiles = {};
+    const { item } = await act(book, { type: "approve", item: "draft-chip" });
+    expect(item).toBe("ui-chip");
+  });
+});
+
 describe("a comment during an approval in another studio", () => {
   const events = () => {
     const text = readFileSync(join(app, ".design-kit/review.json"), "utf8");
