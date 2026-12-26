@@ -213,6 +213,12 @@ function replace<T extends SavedThreads>(saved: T, next: SavedComment): T {
   };
 }
 
+/** True for a comment on the item, and for one made in its preview. */
+export const isCommentAbout = (
+  { item, place }: SavedComment,
+  id: string,
+): boolean => item === id || (place?.view === "library" && place.item === id);
+
 /** The comments of an item that has another id now. */
 export function renameInComments(
   comments: readonly SavedComment[],

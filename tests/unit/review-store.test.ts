@@ -121,6 +121,7 @@ const full: SavedReview = {
     },
   ],
   lastEvent: 7,
+  endedMoves: ["button 2026-01-01"],
   seen: {
     comments: {
       c1: { asked: "h", replies: 1, addressedAt: 7, isResolved: false },

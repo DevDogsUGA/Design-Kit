@@ -97,6 +97,11 @@ export interface SavedReview extends SavedThreads {
   lastEvent: number;
   /** Null until there is something to compare. */
   seen: SeenReview | null;
+  /**
+   * Promotions whose draft id belongs to a later draft now. New comments with
+   * that id are about the later one. From `moveKey`.
+   */
+  endedMoves: string[];
 }
 
 /** What agents saw when the last event was worked out. See `events.ts`. */
@@ -176,6 +181,7 @@ export const EMPTY_REVIEW: SavedReview = {
   events: [],
   lastEvent: 0,
   seen: null,
+  endedMoves: [],
 };
 
 // ---- The review

@@ -285,6 +285,10 @@ export function parseSaved(text: string): SavedReview | null {
       ...events.map(({ id }) => id),
     ),
     seen: readSeen(value.seen),
+    endedMoves:
+      readList(value.endedMoves ?? [], (key) =>
+        typeof key === "string" ? key : null,
+      ) ?? [],
   };
 }
 

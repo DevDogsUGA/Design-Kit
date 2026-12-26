@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -1787,6 +1788,23 @@ describe("events", () => {
       { type: "item.approved", item: "button", by: { name: "Ada" } },
     ]);
   });
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "tell about it also when the first review could not be saved",
+    async () => {
+      const book = open();
+      const folder = join(app, ".design-kit");
+      mkdirSync(folder, { mode: 0o500 });
+      const { cursor } = await book.waitForEvents({
+        ...{ after: null, milliseconds: 0 },
+      });
+      expect(readdirSync(folder)).toEqual([]);
+      chmodSync(folder, 0o700);
+      const file = "design-approvals/button.json";
+      write(file, JSON.stringify(approvalOf("button")));
+      const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
+      expect(next.events).toMatchObject([{ type: "item.approved" }]);
+    },
+  );
   it.each([
     ["is still there", false],
     ["was put back by another studio meanwhile", true],
@@ -1917,10 +1935,10 @@ describe("a comment on a draft that got another id", () => {
       JSON.stringify({ ...approvalOf(to), files: readPair(built), ...more }),
     );
   /** The files after an approval, without the end that saves the review. */
-  function promoteDraft() {
+  function promoteDraft(approvedAt = new Date().toISOString()) {
     drop(from);
     list(to, built);
-    approveBuilt({ movedFrom: from, approvedAt: new Date().toISOString() });
+    approveBuilt({ movedFrom: from, approvedAt });
   }
 
   it("follows it when the studio stopped before it saved the move", async () => {
@@ -1952,15 +1970,46 @@ describe("a comment on a draft that got another id", () => {
     list(from, draft);
     expect(statusOf(await book.readState(), from)).toBe("feedback");
   });
-  it("stays on a later draft with the same id", async () => {
+  it("follows it when it came during the last checks", async () => {
+    list(from, draft);
+    const approvedAt = new Date().toISOString();
+    await pause(5);
+    await add(open());
+    promoteDraft(approvedAt);
+    expect(await about(open())).toEqual([[to, to]]);
+  });
+  it("follows it when Storybook lists neither id for a moment", async () => {
     promoteDraft();
     const book = open();
     await book.readState();
-    await pause(5);
+    drop(to);
+    await add(book);
+    expect(await about(book)).toEqual([[from, from]]);
+    list(to, built);
+    expect(await about(open())).toEqual([[to, to]]);
+    expect(statusOf(await book.readState(), to)).toBe("feedback");
+  });
+  it("stays on a later draft with the same id", async () => {
+    promoteDraft();
     list(from, draft);
+    const book = open();
+    await book.readState();
+    // The file is there, and Storybook leaves it out for a moment.
+    drop(from);
+    await add(book);
+    expect(await about(open())).toEqual([[from, from]]);
+    list(from, draft);
+    expect(statusOf(await book.readState(), from)).toBe("feedback");
+    expect(statusOf(await book.readState(), to)).not.toBe("feedback");
+  });
+  it("still follows it while Storybook lists the moved file twice", async () => {
+    promoteDraft();
+    index = { ...index, ...entry(from, "Chip", `./${draft}`) };
+    rmSync(join(app, draft), { force: true });
+    const book = open();
     await add(book);
     drop(from);
-    expect(await about(book)).toEqual([[from, from]]);
+    expect(await about(book)).toEqual([[to, to]]);
   });
 });
 

@@ -55,6 +55,7 @@ import {
   recordApproval,
   type Review,
   type SavedReview,
+  type SeenReview,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
 import {
@@ -62,8 +63,12 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
-import { renameInComments } from "./threads";
+import { isCommentAbout, renameInComments } from "./threads";
 import { own } from "./values";
+
+/** One promotion. Another one of the same component has another time. */
+const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
+  `${item} ${approvedAt}`;
 
 const REVIEWER_AGE_MS = 10_000;
 /** How long Storybook may take to list a story file that a failure put back. */
@@ -190,6 +195,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
    * it ends the app is in a state that means nothing for a review.
    */
   let frozen: Snapshot | null = null;
+  /** What agents saw first, when it could not be saved. */
+  let unsavedSeen: SeenReview | null = null;
   /** The last snapshot from before another studio or command began. */
   let last: Snapshot | null = null;
 
@@ -353,7 +360,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     };
     const note = (before: SavedReview) => {
       const saved = followPromotions(before, facts);
-      return recordEvents(facts, saved, saved, cause, Date.now());
+      return recordEvents(facts, saved, saved, cause, Date.now(), unsavedSeen);
     };
     if (note(stored.saved) === stored.saved) return stored;
     try {
@@ -369,35 +376,32 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   /**
    * An approval gives a draft another id, and its comments follow. The studio can
    * stop between the two, and another page can save a comment with the old id
-   * after it. Then the comment would hold up nothing. A later draft can have the
-   * same id, so only these two kinds follow.
+   * after it. Then the comment would hold up nothing. This goes on until
+   * Storybook lists a later draft with the same id.
    */
   function followPromotions(
     saved: SavedReview,
     { items, approvals }: Facts,
-    /** The review before an action that saves a comment. */
-    before: SavedReview = saved,
   ): SavedReview {
-    const has = (id: string) => items.some((item) => item.id === id);
-    const known = new Set(before.comments.map(({ id }) => id));
-    let { comments } = saved;
-    for (const { item: to, movedFrom: from, approvedAt } of Object.values(
-      approvals,
-    )) {
-      if (from === undefined || has(from) || !has(to)) continue;
-      const moved = Date.parse(approvedAt);
-      comments = comments.map((comment) => {
-        const isAbout =
-          comment.item === from ||
-          (comment.place?.view === "library" && comment.place.item === from);
-        return isAbout && (comment.at <= moved || !known.has(comment.id))
-          ? renameInComments([comment], from, to)[0]!
-          : comment;
-      });
+    let { comments, endedMoves } = saved;
+    for (const approval of Object.values(approvals)) {
+      const { item: to, movedFrom: from } = approval;
+      const key = moveKey(approval);
+      if (from === undefined || endedMoves.includes(key)) continue;
+      const later = items.find(({ id }) => id === from);
+      if (later) {
+        // Storybook can list the old file for a moment after it moved.
+        if (existsSync(join(appDir, later.file)))
+          endedMoves = [...endedMoves, key];
+      } else if (
+        items.some(({ id }) => id === to) &&
+        comments.some((comment) => isCommentAbout(comment, from))
+      )
+        comments = renameInComments(comments, from, to);
     }
-    return comments.every((comment, index) => comment === saved.comments[index])
+    return comments === saved.comments && endedMoves === saved.endedMoves
       ? saved
-      : { ...saved, comments };
+      : { ...saved, comments, endedMoves };
   }
 
   /** Gives the state its revision, which grows when anything changed. */
@@ -522,8 +526,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         return change.saved === saved
           ? saved
           : recordEvents(
-              ...[facts, saved, followPromotions(change.saved, facts, saved)],
-              ...[cause, now],
+              ...[facts, saved, followPromotions(change.saved, facts)],
+              ...[cause, now, unsavedSeen],
             );
       }
       error = change.error;
@@ -809,14 +813,21 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   async function keepSeen({
     snapshot: { facts },
     stored,
+    running,
   }: Current): Promise<StoredReview> {
     if (stored.saved.seen !== null) return stored;
+    // An approval that is not finished can still go back.
+    if (running !== null || stored.approvingElsewhere !== null) return stored;
+    unsavedSeen ??= seenNow(facts, stored.saved);
+    const seen = unsavedSeen;
     try {
-      return await store.update((saved) =>
-        saved.seen === null ? { ...saved, seen: seenNow(facts, saved) } : saved,
+      return await store.update((saved, approvingElsewhere) =>
+        saved.seen === null && approvingElsewhere === null
+          ? { ...saved, seen }
+          : saved,
       );
     } catch {
-      // Without the lock the next request tries again.
+      // This studio still knows it, and the next request tries again.
       return stored;
     }
   }
