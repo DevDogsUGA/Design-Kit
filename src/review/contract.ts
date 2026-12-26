@@ -84,7 +84,7 @@ export interface DecisionState extends Decision {
   isSettled: boolean;
   /**
    * Changes with everything that a reviewer sees of the decision and of its
-   * change: the texts, the choice, and how far the change is.
+   * change: the texts, the designs, the choice, and how far the change is.
    */
   version: string;
 }
@@ -188,7 +188,8 @@ export interface ItemReview {
   status: ItemStatus;
   /**
    * Changes with what a reviewer sees of the item: its files, the device sizes,
-   * and its decisions with their texts, choices and the stories of each design.
+   * and its decisions with their texts, choices and the stories and files of each
+   * design.
    */
   source: string;
   /**

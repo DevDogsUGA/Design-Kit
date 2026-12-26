@@ -430,6 +430,58 @@ describe("an approval of a draft that was compared with another", () => {
     const { state } = await act(book, { type: "approve", item: "draft-chip" });
     expect(state.items["ui-chip"]?.status).toBe("approved");
   });
+  it.each(["before the click", "while the approval begins"])(
+    "is refused when the other changes %s",
+    async (when) => {
+      const book = await compare('import "./chip";');
+      const seen = await book.readState();
+      const edit = () => {
+        onIndex = () => {};
+        write(late, 'import "./chip";\nexport const Bold = () => 1;\n');
+      };
+      if (when === "before the click") edit();
+      else
+        onIndex = () => {
+          if (exists(".design-kit/approval-lock")) edit();
+        };
+      const approve = { type: "approve", item: "draft-chip" } as const;
+      const result = await book.act(withSeen(approve, seen), reviewer);
+      expect(result).toMatchObject({
+        ok: false,
+        error: "chip changed after you opened it. Look at it again.",
+      });
+      expect(readFileSync(join(app, late), "utf8")).toContain("=> 1");
+      expect(exists("src/draft/chip.tsx")).toBe(true);
+      // The page gets the edit, and its answer to the designs is an old one.
+      expect(result.state.revision).toBeGreaterThan(seen.revision);
+      const decide: Asked<StudioAction> = {
+        ...{ type: "decide", decision: "color" },
+        choice: { keep: ["one"], as: null, split: {} },
+      };
+      expect(await book.act(withSeen(decide, seen), reviewer)).toMatchObject({
+        ok: false,
+        error: "Color changed after you opened it. Look at it again.",
+      });
+      await act(book, approve);
+    },
+  );
+  it("stops when a new file changes an import of the other at the end", async () => {
+    write("src/draft/tone/index.ts", 'export const tone = "Red";\n');
+    const book = await compare('import { tone } from "./tone";');
+    duringChecks = () => {
+      onIndex = () => {
+        const isLast =
+          exists("src/ui/chip.tsx") &&
+          readFileSync(join(app, "design-review.json"), "utf8").includes(
+            "ui-chip",
+          );
+        // This path comes before the folder with the same name.
+        if (isLast)
+          write("src/draft/tone.ts", 'export const tone = "Green";\n');
+      };
+    };
+    await expectStopped(book, "The design Two changed during the approval.");
+  });
   it("stops when the other changes during the checks", async () => {
     const book = await compare();
     duringChecks = () => write(late, "export const Bold = () => 1;\n");
