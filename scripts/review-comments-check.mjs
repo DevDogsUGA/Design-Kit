@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, innerWidth, location, navigator, window */
+/* global document, fetch, getComputedStyle, innerWidth, location, navigator, window */
 // Points at elements in the previews of a real app and comments on them:
 //
 //   node scripts/review-comments-check.mjs <app directory> [--screenshots <folder>]
@@ -277,6 +277,16 @@ try {
     );
   }
 
+  /** The frame reports the place of an element in a message. */
+  async function outlineAt(one, element) {
+    let off = Infinity;
+    for (let i = 0; i < 40 && off > 3; i += 1) {
+      off = await distance(one, element).catch(() => Infinity);
+      if (off > 3) await page.waitForTimeout(50);
+    }
+    return off;
+  }
+
   /** The thread with this number in the panel. */
   const thread = (number) =>
     page.getByRole("article", { name: `Comment ${number}`, exact: true });
@@ -318,8 +328,8 @@ try {
   await preview.getByRole("button", { name: "Not now" }).click({ force: true });
   // Both buttons have the same label, so the outline tells them apart.
   const disabled = preview.getByRole("button", { name: "Not now" });
-  for (let i = 0; i < 40 && (await distance(outline, disabled)) > 3; i += 1)
-    await page.waitForTimeout(50);
+  const moved = await outlineAt(outline, disabled);
+  check("The outline moves to the other element", moved < 3, `${moved} px off`);
   check(
     "The text stays when the reviewer picks another element, also a disabled one",
     (await field.inputValue()) === "Use a verb\naf1",
@@ -377,6 +387,22 @@ try {
     (await box.innerText()).includes(
       "The comment appears in the review of Badge.",
     ),
+  );
+  const scope = page.locator(".pickOutline.scope");
+  const badgeOff = await outlineAt(
+    scope,
+    preview.locator("strong").filter({ hasText: "One badge" }),
+  );
+  await parts.getByRole("button", { name: "Row" }).click();
+  const rowOff = await outlineAt(
+    scope,
+    preview.locator("p").filter({ hasText: "One badge" }),
+  );
+  await parts.getByRole("button", { name: "Badge" }).click();
+  check(
+    "The outline of the part moves to another part",
+    badgeOff < 3 && rowOff < 3,
+    `${badgeOff}, ${rowOff} px off`,
   );
   await look("popover-parts");
   await field.fill("Too small");
@@ -887,6 +913,256 @@ try {
     true,
   );
   await page.setViewportSize({ width: 1500, height: 900 });
+
+  // ---- Text while a save is on its way. Another tab acts with a request.
+
+  const reviewUrl = `${origin}/_design-kit/review`;
+  /** Holds the saves of the page until the returned function runs. */
+  function holdSaves() {
+    let release;
+    saves = new Promise((done) => (release = done));
+    return release;
+  }
+  let saves = null;
+  await page.route(reviewUrl, async (route) => {
+    await saves;
+    await route.continue();
+  });
+  const elsewhere = async (action) => {
+    const status = await page.evaluate(
+      async ([address, body]) =>
+        (
+          await fetch(address, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+          })
+        ).status,
+      [reviewUrl, JSON.stringify(action)],
+    );
+    if (status !== 200) throw new Error(`${action.type} gave ${status}`);
+  };
+  const newest = async () => (await readComments()).at(-1);
+
+  await open("/library/comments-board?story=plain");
+  await title.click();
+  await field.fill("First");
+  let releaseSaves = holdSaves();
+  await field.press("Enter");
+  await field.pressSequentially(" and second");
+  releaseSaves();
+  await toast.getByText("Comment added to Board.").waitFor();
+  const first = await newest();
+  check(
+    "Text typed during the save of a comment stays for the next one",
+    first.text === "First" && (await field.inputValue()) === "and second",
+    `${first.text}, ${await field.inputValue()}`,
+  );
+  await box.getByRole("button", { name: "Cancel" }).click();
+  await act(first.number, "Reply").click();
+  const answer = thread(first.number).getByRole("textbox", { name: "Reply" });
+  await answer.fill("One");
+  releaseSaves = holdSaves();
+  await answer.press("Enter");
+  await answer.pressSequentially(" two");
+  releaseSaves();
+  await thread(first.number).locator(".thread").waitFor();
+  const nextReply = await answer.inputValue();
+  await act(first.number, "Cancel").click();
+  await act(first.number, "Edit").click();
+  const change = thread(first.number).getByRole("textbox", {
+    name: "Edit comment",
+  });
+  await change.fill("Changed");
+  releaseSaves = holdSaves();
+  await change.press("Enter");
+  await change.pressSequentially(" more");
+  releaseSaves();
+  for (let i = 0; i < 40 && (await newest()).text !== "Changed"; i += 1)
+    await page.waitForTimeout(50);
+  const wholeEdit = await change.inputValue();
+  await change.press("Enter");
+  await change.waitFor({ state: "detached" });
+  check(
+    "The same is true for a reply, and an edit stays open with all of it",
+    nextReply === "two" &&
+      wholeEdit === "Changed more" &&
+      (await newest()).text === "Changed more" &&
+      (await newest()).replies.map(({ text }) => text).join() === "One",
+    `${nextReply}, ${wholeEdit}, ${(await newest()).text}`,
+  );
+
+  // ---- Two tabs
+
+  await act(first.number, "Edit").click();
+  await change.fill("Only the text");
+  const { id: about, version, text } = await newest();
+  await elsewhere({
+    ...{ type: "edit-comment", comment: about, version, text },
+    severity: "suggestion",
+  });
+  await change.press("Enter");
+  await thread(first.number).getByRole("alert").waitFor();
+  await thread(first.number)
+    .getByText("Someone changed the severity to Suggestion.")
+    .waitFor();
+  const keptText = await change.inputValue();
+  await look("severity-changed", [1500, 900]);
+  await change.press("Enter");
+  await change.waitFor({ state: "detached" });
+  check(
+    "A second save after a refusal keeps the severity of someone else",
+    keptText === "Only the text" &&
+      (await newest()).text === "Only the text" &&
+      (await newest()).severity === "suggestion",
+  );
+  await act(first.number, "Reply").click();
+  await answer.fill("Not saved yet");
+  await elsewhere({
+    ...{ type: "delete-comment", comment: about },
+    version: (await newest()).version,
+  });
+  const lostText = page.getByRole("textbox", {
+    name: `Unfinished reply to comment ${first.number}`,
+  });
+  await lostText.waitFor();
+  const hasLostFocus = await lostText.evaluate(
+    (node) => node === document.activeElement,
+  );
+  await look("lost-reply", [1500, 900]);
+  const lostDraft = page.locator(".lostDraft");
+  await lostDraft.getByRole("button", { name: "Copy text" }).click();
+  await lostDraft.getByText("Copied").waitFor();
+  const copied = await clipboard();
+  await lostDraft.getByRole("button", { name: "Discard" }).click();
+  await lostDraft.waitFor({ state: "detached" });
+  check(
+    "A reply to a deleted comment stays until the reviewer discards it",
+    copied === "Not saved yet" && hasLostFocus,
+    `${copied}, ${hasLostFocus}`,
+  );
+
+  // ---- A pick that comes after its story
+
+  /** The page reads the source of an element with these. */
+  let reads = 0;
+  let releaseReads;
+  const readsGate = new Promise((done) => (releaseReads = done));
+  const holdReads = async (route) => {
+    if (route.request().resourceType() === "fetch") {
+      reads += 1;
+      await readsGate;
+    }
+    // Its page can be gone.
+    await route.continue().catch(() => {});
+  };
+  const sources = /comments-check/;
+  await open("/library/comments-board?story=plain");
+  await preview
+    .locator("#design-kit-review-inspecting")
+    .waitFor({ state: "attached" });
+  await page.route(sources, holdReads);
+  await title.click();
+  for (let i = 0; i < 40 && reads === 0; i += 1) await page.waitForTimeout(50);
+  const isHeld = reads > 0 && (await box.count()) === 0;
+  await page
+    .getByRole("toolbar", { name: "Preview", exact: true })
+    .getByText("Plays", { exact: true })
+    .click();
+  await preview.getByText("Clicked 1").waitFor();
+  await settled();
+  releaseReads();
+  await page.waitForTimeout(700);
+  const lateBoxes = await box.count();
+  await title.click();
+  await box.waitFor();
+  await page.keyboard.press("Escape");
+  check(
+    "A pick that arrives after another story opened is dropped",
+    isHeld && lateBoxes === 0,
+    `${reads} reads held, ${lateBoxes} boxes`,
+  );
+
+  // ---- News over a panel that covers the page
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.getByRole("button", { name: "Details", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "Details" });
+  await panel.waitFor();
+  await agentReplies(number, "Is it better now?");
+  const openComment = toast.getByRole("button", { name: "Open comment" });
+  await openComment.waitFor();
+  await openComment.focus();
+  const stops = [];
+  for (let i = 0; i < 4; i += 1) {
+    await page.keyboard.press("Tab");
+    stops.push(
+      await page.evaluate(() =>
+        document.activeElement === document.body
+          ? "page"
+          : document.activeElement.closest("[aria-modal]")
+            ? "panel"
+            : "outside",
+      ),
+    );
+  }
+  const isInside = (await panel.locator(".toast").count()) === 1;
+  await look("news-panel", [375]);
+  check(
+    "The button of a message is inside the panel that covers the page",
+    isInside && !stops.includes("outside"),
+    stops.join(),
+  );
+  await page.setViewportSize({ width: 1500, height: 900 });
+
+  // ---- An item that leaves the app
+
+  await open("/library/comments-row", null);
+  await preview.getByText("Alone", { exact: true }).click();
+  await field.fill("Lonely");
+  await field.press("Enter");
+  await box.waitFor({ state: "detached" });
+  const lonely = (await newest()).number;
+  rmSync(join(app, folder, "row.stories.tsx"));
+  const strays = page.getByRole("button", { name: /^Comments on missing/ });
+  await strays.waitFor({ timeout: 30_000 });
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Send all");
+  const canSendAll = await page
+    .getByRole("option", { name: /Send all feedback/ })
+    .count();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.locator(".palette").waitFor({ state: "detached" });
+  await strays.click();
+  const missing = page.getByRole("dialog", {
+    name: "Comments on missing items",
+  });
+  await thread(lonely).waitFor();
+  await look("missing-items", [1500, 375]);
+  await act(lonely, "Edit").click();
+  const lonelyText = missing.getByRole("textbox", { name: "Edit comment" });
+  await lonelyText.press("Escape");
+  await lonelyText.waitFor({ state: "detached" });
+  const staysOpen = await missing.isVisible();
+  await missing.getByRole("button", { name: /^Send feedback/ }).click();
+  for (let i = 0; i < 40 && !(await newest()).isSent; i += 1)
+    await page.waitForTimeout(50);
+  const wasSent = (await newest()).isSent;
+  await act(lonely, "Delete").click();
+  await act(lonely, "Delete comment").click();
+  await missing.getByText("No comments are left here.").waitFor();
+  await missing.getByRole("button", { name: "Done" }).click();
+  await missing.waitFor({ state: "detached" });
+  check(
+    "Comments on a missing item have a dialog, and Send all leaves them out",
+    canSendAll === 0 &&
+      staysOpen &&
+      wasSent &&
+      (await strays.count()) === 0 &&
+      (await readComments()).every((comment) => comment.number !== lonely),
+    `${canSendAll}, ${staysOpen}, ${wasSent}`,
+  );
 
   check("axe finds nothing", found.length === 0, found.join("\n      "));
   check(

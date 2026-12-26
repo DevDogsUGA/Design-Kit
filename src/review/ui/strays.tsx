@@ -1,5 +1,5 @@
 /** What the reviewer wrote about a comment or an item that is gone. */
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { unsentStrays } from "../feedback";
 import { strayComments } from "../places";
 import type { Annotations } from "./annotations";
@@ -24,29 +24,45 @@ export function useLostDrafts(item: string | null): [DraftKey, Draft][] {
 }
 
 export function LostDrafts({ item }: { item: string | null }) {
-  return useLostDrafts(item).map(([key, { comment, text }]) => {
-    const kind = key.startsWith("edit") ? "edit of" : "reply to";
-    return (
-      <div key={key} className="lostDraft">
-        <p>
-          Comment {comment.number} was deleted. This is your unfinished {kind}{" "}
-          it.
-        </p>
-        <textarea
-          readOnly
-          rows={3}
-          aria-label={`Unfinished ${kind} comment ${comment.number}`}
-          value={text}
-        />
-        <div className="row">
-          <CopyButton text={() => text}>Copy text</CopyButton>
-          <button type="button" onClick={() => setDraft(key, null)}>
-            Discard
-          </button>
-        </div>
+  return useLostDrafts(item).map(([key, draft]) => (
+    <LostDraft key={key} name={key} draft={draft} />
+  ));
+}
+
+function LostDraft({
+  name,
+  draft: { comment, text },
+}: {
+  name: DraftKey;
+  draft: Draft;
+}) {
+  const kind = name.startsWith("edit") ? "edit of" : "reply to";
+  const field = useRef<HTMLTextAreaElement>(null);
+  // The editor had the focus and is gone. Without this, the next letters that
+  // the reviewer types are shortcuts, and one of them approves.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) field.current?.focus();
+  }, []);
+  return (
+    <div className="lostDraft">
+      <p>
+        Comment {comment.number} was deleted. This is your unfinished {kind} it.
+      </p>
+      <textarea
+        ref={field}
+        readOnly
+        rows={3}
+        aria-label={`Unfinished ${kind} comment ${comment.number}`}
+        value={text}
+      />
+      <div className="row">
+        <CopyButton text={() => text}>Copy text</CopyButton>
+        <button type="button" onClick={() => setDraft(name, null)}>
+          Discard
+        </button>
       </div>
-    );
-  });
+    </div>
+  );
 }
 
 /** How much the dialog below lists. */

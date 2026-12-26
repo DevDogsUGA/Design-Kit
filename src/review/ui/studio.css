@@ -700,9 +700,13 @@ body {
     flex: none;
     margin: 8px 10px;
     justify-content: flex-start;
+    font-size: 12px;
+    text-align: left;
+    white-space: normal;
   }
-  .strays .count {
-    margin-left: auto;
+  .strays span {
+    flex: 1;
+    min-width: 0;
   }
   .library > footer .row {
     justify-content: space-between;

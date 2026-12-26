@@ -93,7 +93,7 @@ export function Library({
       {strays.count > 0 && (
         <button type="button" className="strays" onClick={strays.open}>
           <MessageSquare />
-          Comments on missing items
+          <span>Comments on missing items</span>
           <b className="count">{strays.count}</b>
         </button>
       )}
