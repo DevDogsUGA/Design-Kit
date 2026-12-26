@@ -44,6 +44,7 @@ import {
   dropForGood,
   findAside,
   type FoundAside,
+  hasCode,
   isFile,
   isFolder,
   listTree,
@@ -322,9 +323,10 @@ export function findOpenRecoveries(appDir: string): OpenRecovery[] {
       ...[...journal.files]
         .filter(([path, { original, written }]) => {
           const copy = original && join(folder, original.copy);
+          const bytes =
+            copy && isFile(copy) ? unlessGone(() => readFileSync(copy)) : null;
           // The recovery reports a copy that is gone.
-          if (copy !== null && !isFile(copy)) return true;
-          const bytes = copy === null ? null : readFileSync(copy);
+          if (copy !== null && bytes === null) return true;
           return stateOf(path, bytes, written) !== "original";
         })
         .map(([path]) => path),
@@ -538,8 +540,8 @@ function listAbandoned(
   appDir: string,
 ): { folder: string; journal: JournalContent | "damaged" | null }[] {
   const root = join(resolve(appDir), STATE_FOLDER, RECOVERY_FOLDER);
-  if (!isFolder(root)) return [];
-  return readdirSync(root)
+  const names = isFolder(root) ? unlessGone(() => readdirSync(root)) : null;
+  return (names ?? [])
     .sort()
     .reverse()
     .flatMap((name) => {
@@ -555,13 +557,30 @@ function listAbandoned(
     });
 }
 
+/**
+ * Null for a file or folder that is gone. A studio looks for killed commands
+ * without the lock, so another process can end a recovery between a check and a
+ * read.
+ */
+function unlessGone<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch (error) {
+    if (hasCode(error, "ENOENT")) return null;
+    throw error;
+  }
+}
+
 /** Null when there is no journal. */
 function readJournal(
   folder: string,
   appDir: string,
 ): JournalContent | "damaged" | null {
   const file = join(folder, JOURNAL_FILE);
-  if (!isFile(file)) return null;
+  const lines = isFile(file)
+    ? unlessGone(() => readFileSync(file, "utf8").split("\n"))
+    : null;
+  if (lines === null) return null;
   const content: JournalContent = {
     appDir,
     id: "",
@@ -582,7 +601,7 @@ function readJournal(
     return entry;
   };
   let isStarted = false;
-  for (const text of readFileSync(file, "utf8").split("\n")) {
+  for (const text of lines) {
     const line = parseLine(text);
     // A kill can cut a line. The change after it did not happen.
     if (line === null) continue;

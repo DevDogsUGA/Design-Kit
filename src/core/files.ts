@@ -400,7 +400,7 @@ function place(from: string, to: string): void {
 
 const isTaken = (error: unknown): boolean => hasCode(error, "EEXIST");
 
-function hasCode(error: unknown, code: string): boolean {
+export function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
