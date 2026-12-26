@@ -46,12 +46,11 @@ export type Actor = { role: "reviewer" } | { role: "agent"; name: string };
 
 /**
  * The only place that decides who may do what. Returns the reason for a refusal.
- * An agent can report facts. Every judgment belongs to the reviewer.
+ * An agent can only say that a change is built. It cannot report checks, because
+ * an empty report would hide a failure as a waiver does.
  */
 export function refuseActor(actor: Actor, action: BookAction): string | null {
   switch (action.type) {
-    case "report-checks":
-      return null;
     case "mark-addressed":
       return actor.role === "agent"
         ? null
@@ -60,6 +59,7 @@ export function refuseActor(actor: Actor, action: BookAction): string | null {
     case "send-changes":
     case "confirm-change":
     case "mark-variations":
+    case "report-checks":
     case "waive":
     case "approve":
     case "withdraw":

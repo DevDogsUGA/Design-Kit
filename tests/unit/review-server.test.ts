@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
+import type { AppFiles } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
 import { REVIEW_PROPS_PATH } from "../../src/storybook/review-plugin";
@@ -41,12 +42,32 @@ let storybook: Server;
 let broken = false;
 let cookie = "";
 
+/** The routes do not depend on how the app's files are read. */
+const files: AppFiles = {
+  createSourceReader: () => ({
+    read: (items) =>
+      Promise.resolve(
+        Object.fromEntries(
+          items.map(({ id }) => [id, { files: {}, uses: [] }]),
+        ),
+      ),
+  }),
+  readApprovals: () => Promise.resolve({ approvals: {}, problems: [] }),
+  planApproval: (_, { id }) =>
+    Promise.resolve({
+      files: [{ path: `design-approvals/${id}.json`, change: "create" }],
+      problem: null,
+    }),
+  runApproval: () => Promise.resolve({ ok: false, error: "Not in this test." }),
+  removeApproval: () => Promise.resolve(),
+};
 const options = (port: number) => ({
   port,
   assets,
   appDir: app,
   config,
   project: { name: "app", colorSchemes: ["dark" as const] },
+  files,
   runCommand: () => ({ status: 0, signal: null, stdout: "Ada\n", stderr: "" }),
 });
 
@@ -269,7 +290,10 @@ describe("the review server", () => {
   it("shows what an approval would do", async () => {
     expect(
       await (await get("/api/review/approval?item=ui-button")).json(),
-    ).toHaveProperty("files");
+    ).toEqual({
+      files: [{ path: "design-approvals/ui-button.json", change: "create" }],
+      problem: null,
+    });
     expect((await get("/api/review/approval?item=x")).status).toBe(404);
     expect((await get("/api/review/approval")).status).toBe(404);
   });

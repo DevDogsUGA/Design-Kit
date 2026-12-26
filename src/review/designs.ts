@@ -22,7 +22,7 @@ export function placeDesigns(
 ): PlacedDesigns {
   const problems: string[] = [];
   const report = (where: string, text: string) =>
-    problems.push(`design-review.json: ${where} ${text}`);
+    problems.push(`In design-review.json, ${where} ${text}`);
   const components = new Map(listed.map((item) => [item.id, item]));
   const designIds = new Set(file.designs.map(({ id }) => id));
   const planned = new Set(file.items.map(({ id }) => id));

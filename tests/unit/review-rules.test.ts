@@ -822,12 +822,12 @@ describe("agents", () => {
     "report-checks": { type: "report-checks", item: "x", results: [] },
     "mark-addressed": { type: "mark-addressed", decision: "x", text: "x" },
   };
-  it("can only report checks and changes", () => {
+  it("can only say that a change is built", () => {
     const allowed = (actor: Actor) =>
       Object.values(actions)
         .filter((action) => refuseActor(actor, action) === null)
         .map(({ type }) => type);
-    expect(allowed(agent)).toEqual(["report-checks", "mark-addressed"]);
+    expect(allowed(agent)).toEqual(["mark-addressed"]);
     expect(allowed(reviewer)).toHaveLength(8);
   });
   it("cannot see or finish a draft", () => {

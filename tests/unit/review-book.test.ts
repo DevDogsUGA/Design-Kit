@@ -586,6 +586,10 @@ describe("an agent", () => {
     });
     const hidden = await book.readState(agent);
     expect(hidden.changes).toEqual([]);
+    expect(hidden.decisions[0]).toMatchObject({
+      choice: null,
+      isSettled: false,
+    });
     expect(hidden.items.button?.changes).toEqual([]);
     expect((await book.readState()).changes).toHaveLength(1);
     expect(
@@ -608,6 +612,7 @@ describe("an agent", () => {
     for (const action of [
       { type: "approve", item: "button" },
       { type: "withdraw", item: "button" },
+      { type: "report-checks", item: "button", results: [] },
       { type: "confirm-change", decision: "shape", isDone: true },
       { type: "decide", decision: "shape", choice: null },
     ] satisfies ReviewAction[])

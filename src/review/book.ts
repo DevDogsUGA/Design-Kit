@@ -442,23 +442,22 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   };
 }
 
-/** Only the reviewer sees a change before it is sent. */
+/** Only the reviewer sees a choice and its change before the change is sent. */
 function withoutDrafts(state: ReviewState): ReviewState {
-  const isDraft = new Set(
-    state.changes
-      .filter((change) => change.state === "draft")
-      .map(({ decision }) => decision),
-  );
+  const changes = state.changes.filter((change) => change.state !== "draft");
+  const sent = new Set(changes.map(({ decision }) => decision));
   return {
     ...state,
-    changes: state.changes.filter(({ decision }) => !isDraft.has(decision)),
+    decisions: state.decisions.map((decision) =>
+      sent.has(decision.id)
+        ? decision
+        : { ...decision, choice: null, isSettled: false },
+    ),
+    changes,
     items: Object.fromEntries(
       Object.entries(state.items).map(([id, item]) => [
         id,
-        {
-          ...item,
-          changes: item.changes.filter((other) => !isDraft.has(other)),
-        },
+        { ...item, changes: item.changes.filter((other) => sent.has(other)) },
       ]),
     ),
   };
