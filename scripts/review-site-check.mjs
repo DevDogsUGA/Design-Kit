@@ -286,6 +286,24 @@ function siteProcesses() {
     return [];
   }
 }
+/**
+ * The site's servers so far. Each one leads a group with the id of its process,
+ * and a program that it started, such as workerd, stays in that group.
+ */
+const groups = new Set();
+function groupProcesses() {
+  for (const pid of siteProcesses()) groups.add(pid);
+  if (groups.size === 0) return [];
+  try {
+    return execFileSync("pgrep", ["-g", [...groups].join(",")], {
+      encoding: "utf8",
+    })
+      .trim()
+      .split("\n");
+  } catch {
+    return [];
+  }
+}
 const answers = (origin) =>
   fetch(origin).then(
     () => true,
@@ -742,8 +760,16 @@ try {
 
   // A failure.
   const [server] = siteProcesses();
+  groupProcesses();
   process.kill(server, "SIGKILL");
   await button("Try again").waitFor();
+  await sleep(300);
+  const orphans = groupProcesses();
+  check(
+    "A server that crashed leaves no process",
+    orphans.length === 0,
+    orphans.join(", "),
+  );
   await shot("failure");
   await button("Try again").click();
   await page.locator(".sitePage iframe").waitFor({ timeout: 45_000 });
@@ -762,6 +788,7 @@ try {
 } finally {
   await page?.close();
   // The hardest end. Nothing in the command can clean up after itself.
+  groupProcesses();
   studio.kill("SIGKILL");
   await exited;
   if (site) {
@@ -769,7 +796,7 @@ try {
     for (let i = 0; i < 40 && isLeft; i += 1) {
       await sleep(250);
       isLeft =
-        siteProcesses().length > 0 ||
+        groupProcesses().length > 0 ||
         (await answers(site)) ||
         (await answers(storybook));
     }
