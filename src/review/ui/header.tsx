@@ -67,7 +67,7 @@ export function Header({
         <button
           type="button"
           className="searchButton"
-          aria-label="Search and commands"
+          aria-label={`Search ${PALETTE_KEY}`}
           {...tip(
             "Search and commands",
             "Find an item, story, step or command.",
@@ -76,8 +76,7 @@ export function Header({
           onClick={onSearch}
         >
           <Search />
-          <span>Search</span>
-          <kbd>{PALETTE_KEY}</kbd>
+          <span>Search</span> <kbd>{PALETTE_KEY}</kbd>
         </button>
         <Icon
           icon={isDark ? Sun : Moon}
@@ -136,13 +135,18 @@ function Views({ area, item }: { area: Area; item: ReviewItem | null }) {
           className={cls(id === area && "active")}
           aria-current={id === area ? "page" : undefined}
           aria-label={
-            id === "review" && open > 0 ? `${name}, ${open} open` : name
+            id === "review" && open > 0 ? `${name} ${open} open` : name
           }
           {...tip(name, hint)}
         >
           <Glyph />
           <span>{name}</span>
-          {id === "review" && open > 0 && <b className="count">{open}</b>}
+          {id === "review" && open > 0 && (
+            <>
+              {/* Without the space, a label check reads one word. */}{" "}
+              <b className="count">{open}</b>
+            </>
+          )}
         </StudioLink>
       ))}
     </nav>

@@ -46,7 +46,7 @@ function messageOf(error: unknown): string {
  * returned function runs it at once.
  */
 function usePolling(
-  refresh: (signal: AbortSignal) => Promise<void>,
+  refresh: (signal: AbortSignal) => Promise<unknown>,
   everyMs: number,
 ): () => void {
   const again = useRef<() => void>(() => {});
@@ -83,24 +83,37 @@ function usePolling(
 export function useProject(): {
   project: ReviewProject | null;
   error: string | null;
-  refresh: () => void;
+  /** Resolves with the new list, or with null after an error. */
+  refresh: () => Promise<ReviewProject | null>;
 } {
   const [project, setProject] = useState<ReviewProject | null>(null);
   const [error, setError] = useState<string | null>(null);
   const last = useRef("");
+  /** Numbers of the newest request, and of the one whose answer shows. */
+  const started = useRef(0);
+  const taken = useRef(0);
   const load = useCallback(async (signal: AbortSignal) => {
+    // The studio's own server wrote it.
+    let found: ReviewProject | null = null;
+    started.current += 1;
+    const number = started.current;
     try {
       const value = await getJson("/api/project", signal);
+      found = value as ReviewProject;
+      if (number < taken.current) return found;
+      taken.current = number;
       const text = JSON.stringify(value);
       // The same list keeps its identity, so nothing renders again.
-      if (text !== last.current) setProject(value as ReviewProject);
+      if (text !== last.current) setProject(found);
       last.current = text;
       setError(null);
     } catch (failure) {
       if (!signal.aborted) setError(messageOf(failure));
     }
+    return found;
   }, []);
-  const refresh = usePolling(load, PROJECT_MS);
+  usePolling(load, PROJECT_MS);
+  const refresh = useCallback(() => load(new AbortController().signal), [load]);
   return { project, error, refresh };
 }
 
@@ -111,7 +124,9 @@ export interface Failure {
 }
 
 export type Outcome =
-  Extract<ActionResult, { ok: true }> | ({ ok: false } & Failure);
+  | Extract<ActionResult, { ok: true }>
+  /** No state when the server did not answer. */
+  | ({ ok: false; state?: ReviewState } & Failure);
 
 export type Act = (action: ReviewAction) => Promise<Outcome>;
 
@@ -151,7 +166,12 @@ async function post(action: ReviewAction): Promise<{
       ? { details: body.details }
       : {};
   return {
-    outcome: { ok: false, error: errorIn(body, status), ...details },
+    outcome: {
+      ok: false,
+      error: errorIn(body, status),
+      ...details,
+      ...(state && { state }),
+    },
     state,
   };
 }

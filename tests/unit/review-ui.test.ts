@@ -21,8 +21,10 @@ import {
   searchCommands,
 } from "../../src/review/ui/palette-search";
 import {
+  findAfterMove,
   firstOpenStep,
   firstToReview,
+  isCovered,
   isStepDone,
   nextDependency,
   reopenedBy,
@@ -236,6 +238,29 @@ describe("the review list", () => {
     expect(isStepDone(undecided, "dependencies")).toBe(true);
     expect(isStepDone(review("ready"), "changes")).toBe(true);
     expect(isStepDone(review("ready"), "approve")).toBe(false);
+  });
+  it("lets the reviewer change what an outdated approval no longer covers", () => {
+    const approval = { by: "Ada", at: "2026-12-25T10:00:00Z", outdated: [] };
+    expect(isCovered(review("ready"))).toBe(false);
+    expect(isCovered(review("approved", { approval }))).toBe(true);
+    expect(isCovered(review("waiting", { approval }))).toBe(true);
+    const outdated = ["A check fails"];
+    expect(
+      isCovered(review("outdated", { approval: { ...approval, outdated } })),
+    ).toBe(false);
+  });
+  it("finds a draft again after its approval moved it", () => {
+    const draft = { id: "ui-draft-tag", file: "src/ui-draft/tag.stories.tsx" };
+    const moved: ReviewItem = {
+      ...item("ui-tag"),
+      group: "UI components",
+      file: "src/ui/tag.stories.tsx",
+    };
+    const other: ReviewItem = { ...moved, id: "old-tag" };
+    expect(findAfterMove(draft, [...items, moved])).toBe(moved);
+    expect(findAfterMove({ ...draft, id: "a" }, items)?.id).toBe("a");
+    expect(findAfterMove(draft, [moved, other])).toBeNull();
+    expect(findAfterMove(draft, [{ ...moved, group: "Drafts" }])).toBeNull();
   });
   it("finds the approved items that a change reaches", () => {
     const linked = state({

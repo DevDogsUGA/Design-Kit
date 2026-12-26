@@ -175,7 +175,7 @@ body {
     font-weight: 440;
     line-height: 1.5;
   }
-  h3 {
+  .section > h2 {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
@@ -294,7 +294,17 @@ body {
   }
   .primary .count {
     margin: 0 -4px 0 2px;
-    background: #ffffff33;
+    background: #fff;
+    color: #3147c2;
+  }
+  /* A screen reader reads it, and nobody sees it. */
+  .hiddenText {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .failure {
     padding: 8px 10px;
@@ -585,6 +595,10 @@ body {
     flex: 1;
     position: relative;
   }
+  /* Its parts are the columns of the shell. */
+  main.middle {
+    display: contents;
+  }
   aside,
   .workspace {
     display: flex;
@@ -637,7 +651,7 @@ body {
   .resizer:is(:hover, :active, :focus-visible)::after {
     background: #7085ef;
   }
-  .section > h3 {
+  .section > h2 {
     align-items: center;
   }
   .sectionTitle {
@@ -737,7 +751,7 @@ body {
   .library .scroll > p {
     padding: 10px;
   }
-  .library h3 {
+  .library h2 {
     padding: 7px 4px 0;
     color: var(--soft);
     font-size: 12px;
@@ -1739,6 +1753,7 @@ body {
     overflow-wrap: anywhere;
   }
   .findings .link {
+    flex: none;
     min-height: 20px;
   }
   .reviewStrip {

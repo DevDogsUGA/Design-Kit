@@ -45,7 +45,7 @@ import { Resizer, usePanels } from "./panels";
 import { ReviewPanel } from "./review-panel";
 import { readSaved, save } from "./saved";
 import { Stage } from "./stage";
-import { firstOpenStep, firstToReview } from "./status";
+import { findAfterMove, firstOpenStep, firstToReview } from "./status";
 import { Tooltips } from "./tooltips";
 import { cls, Icon, StudioLink, useSize } from "./ui";
 import { currentAddress, navigate, useAddress } from "./use-address";
@@ -169,14 +169,20 @@ function useRedirects(view: View) {
   }, [view, project, state, links]);
 }
 
-/** Runs an approval, which can take a minute, whatever the page shows. */
+/**
+ * Runs an approval, which can take a minute, whatever the page shows. Another
+ * studio in the same app can run one too, and the page follows it the same way.
+ */
 function useApproval({
   act,
   onDone,
+  refreshProject,
 }: {
   act: Act;
   onDone: (item: ReviewItem, state: ReviewState, newId: string) => void;
+  refreshProject: () => Promise<ReviewProject | null>;
 }): { approval: Approval | null; approve: (item: ReviewItem) => void } {
+  const { project, state } = useStudio();
   const [approval, setApproval] = useState<Approval | null>(null);
   const done = useRef(onDone);
   useLayoutEffect(() => {
@@ -192,6 +198,29 @@ function useApproval({
     setApproval(null);
     done.current(item, outcome.state, outcome.item ?? item.id);
   }
+  const watched = useRef<{ item: ReviewItem; isOwn: boolean } | null>(null);
+  useEffect(() => {
+    if (!state) return;
+    if (state.approving) {
+      const { item: id } = state.approving;
+      // The draft leaves the project when the approval ends.
+      const item =
+        watched.current?.item.id === id
+          ? watched.current.item
+          : project.items.find((other) => other.id === id);
+      const isOwn = approval?.isRunning === true && approval.item === id;
+      watched.current = item ? { item, isOwn } : null;
+      return;
+    }
+    const ended = watched.current;
+    watched.current = null;
+    if (!ended || ended.isOwn) return;
+    void refreshProject().then((next) => {
+      const now = next && findAfterMove(ended.item, next.items);
+      if (now && state.items[now.id]?.status === "approved")
+        done.current(ended.item, state, now.id);
+    });
+  }, [state, project, approval, refreshProject]);
   return { approval, approve: (item) => void approve(item) };
 }
 
@@ -202,7 +231,7 @@ function Workspace({
 }: {
   view: View;
   error: string | null;
-  refreshProject: () => void;
+  refreshProject: () => Promise<ReviewProject | null>;
 }) {
   const studio = useStudio();
   const { project, state, act, links } = studio;
@@ -239,13 +268,16 @@ function Workspace({
   const { frames: checkFrames, ...checks } = useCheckRun(
     project,
     reports.report,
+    state?.approving != null,
   );
   const { approval, approve } = useApproval({
     act,
+    refreshProject,
     onDone(approved, next, newId) {
       setToast(`${approved.name} is approved.`);
-      refreshProject();
-      if (view.item?.id !== approved.id) return;
+      const refreshed = refreshProject();
+      // The list can lose the draft's old id before this answer comes.
+      if ((view.item?.id ?? view.requested) !== approved.id) return;
       if (area === "review" && step === "approve") {
         const following = firstToReview(project.items, next);
         const its = following && next.items[following.id];
@@ -256,12 +288,14 @@ function Workspace({
           "push",
         );
       } else if (newId !== approved.id)
-        navigate(
-          currentAddress().replace(
-            `/${encodeURIComponent(approved.id)}`,
-            `/${encodeURIComponent(newId)}`,
+        void refreshed.then(() =>
+          navigate(
+            currentAddress().replace(
+              `/${encodeURIComponent(approved.id)}`,
+              `/${encodeURIComponent(newId)}`,
+            ),
+            "replace",
           ),
-          "replace",
         );
     },
   });
@@ -408,51 +442,57 @@ function Workspace({
         {bars && open.left && (
           <Library area={area} current={item} onClose={closeDrawer} />
         )}
-        {bars && open.left && !isCompact && (
-          <Resizer panels={panels} side="left" label="Width of the item list" />
-        )}
-        <main className="workspace">
-          {item && bars && (
-            <ViewBar
-              view={view}
-              item={item}
-              variations={current && (review?.variations ?? null)}
-              isMulti={isMulti}
-              setMulti={setMulti}
-              onDesign={picks.design}
-              onStory={picks.story}
-              onDevice={picks.device}
-              onTheme={picks.theme}
+        <main className="middle">
+          {bars && open.left && !isCompact && (
+            <Resizer
+              panels={panels}
+              side="left"
+              label="Width of the item list"
             />
           )}
-          {item ? (
-            <Stage
-              {...{ view, item, review, current, edits }}
-              report={reports.report}
-              full={{ isOn: isFull, set: setFull }}
-              onIsolate={isolate}
-              onPrepared={(id, next) =>
-                setPrepared((before) => ({ ...before, [id]: next }))
-              }
-            />
-          ) : (
-            <NoItem view={view} />
-          )}
-          {item && review && current && (
-            <ReviewStrip
-              item={item}
-              total={review.variations.length}
-              current={current}
+          <div className="workspace">
+            {item && bars && (
+              <ViewBar
+                view={view}
+                item={item}
+                variations={current && (review?.variations ?? null)}
+                isMulti={isMulti}
+                setMulti={setMulti}
+                onDesign={picks.design}
+                onStory={picks.story}
+                onDevice={picks.device}
+                onTheme={picks.theme}
+              />
+            )}
+            {item ? (
+              <Stage
+                {...{ view, item, review, current, edits }}
+                report={reports.report}
+                full={{ isOn: isFull, set: setFull }}
+                onIsolate={isolate}
+                onPrepared={(id, next) =>
+                  setPrepared((before) => ({ ...before, [id]: next }))
+                }
+              />
+            ) : (
+              <NoItem view={view} />
+            )}
+            {item && review && current && (
+              <ReviewStrip
+                item={item}
+                total={review.variations.length}
+                current={current}
+              />
+            )}
+          </div>
+          {bars && item && open.right && !isCompact && (
+            <Resizer
+              panels={panels}
+              side="right"
+              label={`Width of the ${rightTitle.toLowerCase()}`}
             />
           )}
         </main>
-        {bars && item && open.right && !isCompact && (
-          <Resizer
-            panels={panels}
-            side="right"
-            label={`Width of the ${rightTitle.toLowerCase()}`}
-          />
-        )}
         {bars && item && open.right && (
           <aside className="details" aria-label={rightTitle}>
             {closeDrawer && (

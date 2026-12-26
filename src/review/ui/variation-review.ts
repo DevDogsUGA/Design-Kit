@@ -7,12 +7,14 @@ import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
-import { firstOpenStep } from "./status";
+import { firstOpenStep, isCovered } from "./status";
 import { currentAddress, navigate } from "./use-address";
 
 export interface VariationReview {
   /** The variations on screen. */
   shown: Variation[];
+  /** The item is approved, so nothing can be taken back. */
+  isCovered: boolean;
   pending: Variation[];
   isRunning: boolean;
   failure: Failure | null;
@@ -44,7 +46,9 @@ export function useVariationReview(
   const { project, links } = useStudio();
   const { run, isRunning, failure } = useAction();
   const { item } = view;
-  const variations = (item && state?.items[item.id]?.variations) ?? [];
+  const review = item ? state?.items[item.id] : undefined;
+  const variations = review?.variations ?? [];
+  const hasApproval = review !== undefined && isCovered(review);
   const isOpen =
     view.area === "review" &&
     view.step === "variations" &&
@@ -128,7 +132,9 @@ export function useVariationReview(
       "replace",
     );
   }
-  const undo = () => void mark(shown, false);
+  function undo() {
+    if (!hasApproval) void mark(shown, false);
+  }
 
   const press = useRef<(event: KeyboardEvent) => void>(() => {});
   useLayoutEffect(() => {
@@ -158,6 +164,7 @@ export function useVariationReview(
   const pending = variations.filter(({ isApproved }) => !isApproved);
   return {
     ...{ shown, pending, isRunning, failure, pick, undo },
+    isCovered: hasApproval,
     mark: (changing, isApproved) => void mark(changing, isApproved),
     approveNext: () => void approveNext(),
     next: pending.some(({ key }) => !keys.has(key)) ? next : null,

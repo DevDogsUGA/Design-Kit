@@ -237,6 +237,7 @@ export function Canvas({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+  const percent = Math.round((zoom ?? 1) * 100);
   return (
     <div
       className={cls(
@@ -270,7 +271,7 @@ export function Canvas({
         <button
           type="button"
           className="zoomLevel"
-          aria-label="Zoom to 100%"
+          aria-label={`${percent}%, zoom to 100%`}
           {...tip(
             "Zoom to 100%",
             "Show the actual size.",
@@ -278,7 +279,7 @@ export function Canvas({
           )}
           onClick={() => zoomTo(1)}
         >
-          {Math.round((zoom ?? 1) * 100)}%
+          {percent}%
         </button>
         <Icon
           icon={Plus}

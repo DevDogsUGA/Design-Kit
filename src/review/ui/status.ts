@@ -64,6 +64,15 @@ export function isStepDone(review: ItemReview, step: ReviewStep): boolean {
   return review.missing.every((missing) => missing.step !== step);
 }
 
+/**
+ * True while the approval covers the item. The server then refuses to take back
+ * a variation or to change a waiver. An item that waits for another one is
+ * covered too.
+ */
+export function isCovered({ approval }: ItemReview): boolean {
+  return approval !== null && approval.outdated.length === 0;
+}
+
 /** Approve comes last, so it opens when nothing else is missing. */
 export function firstOpenStep(review: ItemReview): ReviewStep {
   return (
@@ -96,6 +105,23 @@ export function emphasisOf(status: ItemStatus): Emphasis {
       return _exhaustive;
     }
   }
+}
+
+/**
+ * The item after its approval. A draft moves to another folder, and Storybook
+ * can give it a new id. Its story file keeps its name.
+ */
+export function findAfterMove(
+  { id, file }: Pick<ReviewItem, "id" | "file">,
+  items: readonly ReviewItem[],
+): ReviewItem | null {
+  const same = items.find((item) => item.id === id);
+  if (same) return same;
+  const nameOf = (path: string) => path.split("/").at(-1);
+  const [found, ...others] = items.filter(
+    (item) => item.group !== "Drafts" && nameOf(item.file) === nameOf(file),
+  );
+  return found && others.length === 0 ? found : null;
 }
 
 /** The approved items that a change to these items would open again. */

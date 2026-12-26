@@ -58,6 +58,9 @@ export function useReports(act: Act, state: ReviewState | null): Reports {
     const batches = [...waiting.current];
     waiting.current = new Map();
     for (const [item, found] of batches) {
+      // During an approval the files move, so no result says anything. The
+      // previews render again when it ends.
+      if (latest.current?.approving) return;
       const known = latest.current?.items[item]?.variations ?? [];
       const results = [...found].flatMap(([variation, issues]) => {
         const old = known.find(({ key }) => key === variation);
@@ -67,7 +70,18 @@ export function useReports(act: Act, state: ReviewState | null): Reports {
       });
       if (results.length === 0) continue;
       const outcome = await act({ type: "report-checks", item, results });
-      setFailure(outcome.ok ? null : outcome);
+      // The review can change on the way. The server then refuses the results
+      // and sends the new state, which says what is still unchecked.
+      const isStale =
+        !outcome.ok &&
+        outcome.state !== undefined &&
+        (outcome.state.approving !== null ||
+          !results.every(({ variation }) =>
+            outcome.state?.items[item]?.variations.some(
+              ({ key }) => key === variation,
+            ),
+          ));
+      setFailure(outcome.ok || isStale ? null : outcome);
     }
   }, [act]);
   const report = useCallback<Reports["report"]>(
@@ -104,6 +118,7 @@ interface Running {
 export function useCheckRun(
   { storybook, colorSchemes, devices }: ReviewProject,
   report: Reports["report"],
+  isPaused: boolean,
 ): CheckRun & { frames: ReactNode } {
   const [running, setRunning] = useState<Running | null>(null);
   const [missed, setMissed] = useState<CheckRun["missed"]>(null);
@@ -144,7 +159,8 @@ export function useCheckRun(
       done: running.total - running.left.length,
       total: running.total,
     },
-    frames: running && (
+    // A paused run loads its current stories again.
+    frames: running && !isPaused && (
       <CheckFrames>
         {[...lanes].slice(0, LANES).map(([lane, variation]) => (
           <CheckLane

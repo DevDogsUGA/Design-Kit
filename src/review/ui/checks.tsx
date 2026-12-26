@@ -4,6 +4,7 @@ import type { ReviewItem } from "../items";
 import { DEVICE_IDS, DEVICES } from "../project";
 import type { CheckRun, Reports } from "./check-run";
 import { count, FailureNote, listNames, useAction, useStudio } from "./context";
+import { isCovered } from "./status";
 import { cls } from "./ui";
 
 export const openIssues = ({ issues }: Variation) =>
@@ -134,7 +135,7 @@ export function Findings({
 
 export function Checks({
   item,
-  review: { variations },
+  review,
   checks,
   reports,
 }: {
@@ -143,13 +144,17 @@ export function Checks({
   checks: CheckRun;
   reports: Reports;
 }) {
-  const { project } = useStudio();
+  const { project, state } = useStudio();
+  const { variations } = review;
   const { progress, missed } = checks;
+  // The files move during an approval, so a story can fail for no reason.
+  const isApproving = state?.approving != null;
   const mine = progress?.item === item.id ? progress : null;
   const unchecked = variations.filter(({ issues }) => issues === null);
   const { failed } = countChecks(variations);
   const widths = DEVICE_IDS.map((id) => String(project.devices[id].width));
   function statusText() {
+    if (isApproving) return "Checks wait until the approval ends.";
     if (mine) return "";
     if (progress) return "The checks of another item are running.";
     if (unchecked.length > 0)
@@ -174,7 +179,7 @@ export function Checks({
       <div className="row">
         <button
           type="button"
-          disabled={progress !== null}
+          disabled={progress !== null || isApproving}
           onClick={() =>
             checks.start(item, unchecked.length > 0 ? unchecked : variations)
           }
@@ -203,7 +208,11 @@ export function Checks({
         </p>
       )}
       <FailureNote failure={reports.failure} />
-      <Findings item={item} variations={variations} />
+      <Findings
+        item={item}
+        variations={variations}
+        isReadOnly={isCovered(review)}
+      />
     </div>
   );
 }

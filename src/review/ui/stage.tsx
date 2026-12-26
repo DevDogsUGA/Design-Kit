@@ -44,7 +44,8 @@ export function Stage({
   onIsolate: (frame: Frame) => void;
   full: { isOn: boolean; set: (full: boolean) => void };
 }) {
-  const { project } = useStudio();
+  const { project, state } = useStudio();
+  const isApproving = state?.approving != null;
   const { nameOf } = useDesigns();
   const [host, area] = useSize();
   const [sizes, setSizes] = useState<Readonly<Record<string, Size>>>({});
@@ -103,7 +104,7 @@ export function Stage({
                       <ApproveToggle
                         label={label}
                         isApproved={variation.isApproved}
-                        isDisabled={current.isRunning}
+                        isDisabled={current.isRunning || current.isCovered}
                         onChange={(isApproved) =>
                           current.mark([variation], isApproved)
                         }
@@ -135,7 +136,8 @@ export function Stage({
                     .filter(Boolean)
                     .join(", ")}
                   args={edits[story.id] ?? NO_ARGS}
-                  needsCheck={variation?.issues === null}
+                  // An approval moves files, so a story renders again after it.
+                  needsCheck={variation?.issues === null && !isApproving}
                   onPrepared={({ storyId, ...rest }) =>
                     onPrepared(storyId, rest)
                   }

@@ -50,8 +50,13 @@ export function Details({
   const { project, state } = useStudio();
   // A design of the item is another component of the app's Storybook.
   const component = story.id.slice(0, story.id.lastIndexOf("--"));
-  const docgen = useProps(item.kind === "component" ? component : null);
   const review = state?.items[item.id];
+  // Storybook cannot read the props of a draft while an approval moves it.
+  const isMoving =
+    state !== null && (state.approving?.item === item.id || !review);
+  const docgen = useProps(
+    item.kind === "component" && !isMoving ? component : null,
+  );
   const page = item.kind === "docs" ? "docs" : "story";
   return (
     <div className="scroll">

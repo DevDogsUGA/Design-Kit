@@ -54,8 +54,9 @@ export function Variations({
   return (
     <div className="variations">
       <p>
-        This is the built version. Click a variation to approve it. Select more
-        stories, devices or themes above the preview to approve several at once.
+        {current.isCovered
+          ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`
+          : "This is the built version. Click a variation to approve it. Select more stories, devices or themes above the preview to approve several at once."}
       </p>
       <table
         ref={table}
@@ -87,13 +88,9 @@ export function Variations({
                 colorSchemes.map((theme) => {
                   const name = theme === "dark" ? "Dark" : "Light";
                   return (
-                    <th
-                      key={device + theme}
-                      scope="col"
-                      title={name}
-                      aria-label={name}
-                    >
+                    <th key={device + theme} scope="col" title={name}>
                       {theme === "dark" ? <Moon /> : <Sun />}
+                      <span className="hiddenText">{name}</span>
                     </th>
                   );
                 }),
@@ -128,13 +125,17 @@ export function Variations({
                   {isOneStory ? screenOf(variation) : nameOf(variation)}
                 </strong>
                 <span className={cls(variation.isApproved && "done")}>
-                  {variation.isApproved ? "Approved" : "Not approved"}
+                  {variation.isApproved ? "Approved" : "Pending"}
                 </span>
                 <CheckResult variation={variation} />
               </li>
             ))}
           </ul>
-          <Findings item={item} variations={shown} />
+          <Findings
+            item={item}
+            variations={shown}
+            isReadOnly={current.isCovered}
+          />
         </div>
       )}
       <p className="keys">
@@ -237,20 +238,22 @@ export function ReviewStrip({
           {shown.length > 0 && approvable === 0 && (
             <span className="done">
               <Check /> Approved
-              <button
-                type="button"
-                className="link"
-                disabled={isRunning}
-                {...tip(
-                  "Undo approval",
-                  "Take back the approval of what is on screen.",
-                  "U",
-                )}
-                aria-label="Undo approval"
-                onClick={current.undo}
-              >
-                Undo
-              </button>
+              {!current.isCovered && (
+                <button
+                  type="button"
+                  className="link"
+                  disabled={isRunning}
+                  {...tip(
+                    "Undo approval",
+                    "Take back the approval of what is on screen.",
+                    "U",
+                  )}
+                  aria-label="Undo approval"
+                  onClick={current.undo}
+                >
+                  Undo
+                </button>
+              )}
             </span>
           )}
           {hasFailed && (
