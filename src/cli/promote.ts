@@ -60,11 +60,13 @@ import {
 } from "../core/transaction";
 import {
   approvalPath,
+  type FileChange,
+  followChanges,
   formatApproval,
   hashSource,
   readApprovalFiles,
 } from "../review/approval-file";
-import { type ApprovalFile, DESIGN_FILE_NAME } from "../review/contract";
+import { DESIGN_FILE_NAME } from "../review/contract";
 import { parseDesignFile } from "../review/design-file";
 import {
   designFileIds,
@@ -127,6 +129,28 @@ export interface PromotedChange {
   /** Takes further changes, which a failure then also restores. */
   transaction: FileTransaction;
   moved: CommandResult["moved"];
+}
+
+/** Every file that the transaction wrote or moved. */
+export function listChanges(
+  { transaction, moved }: PromotedChange,
+  appDir: string,
+): FileChange[] {
+  return [...transaction.writes].flatMap(([file, bytes]) => {
+    // The new path of a file that moved has its own entry.
+    if (bytes === null) return [];
+    const to = displayPath({ appDir }, file);
+    const from = moved.find((move) => move.to === to)?.from ?? to;
+    const before = transaction.original(join(appDir, from));
+    return [
+      {
+        from,
+        to,
+        before: before === null ? "" : hashSource(before),
+        after: hashSource(bytes),
+      },
+    ];
+  });
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
@@ -692,21 +716,35 @@ async function planPromotion(
     );
   }
 
-  const changes = new Map<string, FileChange>();
-  const addChange = (from: string, to: string, content: string | Buffer) =>
-    changes.set(displayPath(paths, from), {
-      path: displayPath(paths, to),
-      before: hashSource(sources.get(from)!),
-      after: hashSource(Buffer.from(content)),
-    });
-  for (const { from, to, content } of moves) addChange(from, to, content);
-  for (const [file, content] of updates) addChange(file, file, content);
+  const changes = [
+    ...moves,
+    ...[...updates].map(([file, content]) => ({
+      from: file,
+      to: file,
+      content,
+    })),
+  ].map(({ from, to, content }): FileChange => ({
+    from: displayPath(paths, from),
+    to: displayPath(paths, to),
+    before: hashSource(sources.get(from)!),
+    after: hashSource(Buffer.from(content)),
+  }));
   const { approvals, contents } = await readApprovalFiles(paths.appDir);
   for (const approval of Object.values(approvals)) {
-    const files = followChanges(approval.files, changes);
+    const touched = changes.filter(({ from }) =>
+      Object.hasOwn(approval.files, from),
+    );
     // Null for a file that a person gave a name that is no item id.
     const path = approvalPath(approval.item);
-    if (files === null || path === null) continue;
+    if (
+      path === null ||
+      touched.length === 0 ||
+      // Someone changed the file after the approval, so it does not count.
+      touched.some(({ from, before }) => approval.files[from] !== before)
+    ) {
+      continue;
+    }
+    const files = followChanges(approval.files, changes);
     update(
       join(paths.appDir, path),
       () => formatApproval({ ...approval, files }),
@@ -730,40 +768,6 @@ async function planPromotion(
     return next;
   });
   return { moves, updates, sources };
-}
-
-/** What the promotion does to one file, with the hashes of its content. */
-interface FileChange {
-  /** The path after the promotion. */
-  path: string;
-  before: string;
-  after: string;
-}
-
-/**
- * The files of an approval after the promotion. Only Design-Kit changes them, so
- * the approval still counts. Null when it has none of the changed files, or when
- * one of them was not the approved version before.
- */
-function followChanges(
-  files: ApprovalFile["files"],
-  changes: ReadonlyMap<string, FileChange>,
-): ApprovalFile["files"] | null {
-  const changed = Object.entries(files).filter(([path]) => changes.has(path));
-  if (
-    changed.length === 0 ||
-    changed.some(([path, hash]) => changes.get(path)!.before !== hash)
-  ) {
-    return null;
-  }
-  return Object.fromEntries(
-    Object.entries(files)
-      .map(([path, hash]) => {
-        const change = changes.get(path);
-        return change ? [change.path, change.after] : [path, hash];
-      })
-      .sort(([a = ""], [b = ""]) => (a < b ? -1 : 1)),
-  );
 }
 
 /**

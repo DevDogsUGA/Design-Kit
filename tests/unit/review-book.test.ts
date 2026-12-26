@@ -144,7 +144,7 @@ const writeApproval: AppFiles["runApproval"] = async ({
     files: readPair(item.file),
   };
   write(`design-approvals/${item.id}.json`, JSON.stringify(approval));
-  return { ok: true, item: item.id, approval };
+  return { ok: true, item: item.id, approval, changes: [] };
 };
 
 function open(appFiles: AppFiles | undefined = files): ReviewBook {

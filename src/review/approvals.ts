@@ -13,6 +13,7 @@ import {
 } from "../cli/add";
 import {
   findMissingTestSetup,
+  listChanges,
   type PromoteDeps,
   type PromotedChange,
   type PromoteStep,
@@ -32,6 +33,8 @@ import {
 import { LOADED_STORY } from "../vitest/story-coverage";
 import {
   approvalPath,
+  type FileChange,
+  followChanges,
   formatApproval,
   hashSource,
   readApprovalFiles,
@@ -58,7 +61,13 @@ export type ApprovalRecord = Pick<
 
 export type ApprovalOutcome =
   /** `item` is the id after the move. */
-  | { ok: true; item: string; approval: ApprovalFile }
+  | {
+      ok: true;
+      item: string;
+      approval: ApprovalFile;
+      /** Every file that the approval wrote or moved. */
+      changes: FileChange[];
+    }
   | { ok: false; error: string; details?: string };
 
 /** Replacements for child processes and waiting times in tests. */
@@ -237,7 +246,7 @@ export async function runApproval(
       transaction.write(
         file,
         formatApproval(approval),
-        transaction.written(file) ?? contents.get(path) ?? null,
+        transaction.writes.get(file) ?? contents.get(path) ?? null,
       );
       return approval;
     };
@@ -251,21 +260,26 @@ export async function runApproval(
         const problem = recovery.find(({ severity }) => severity === "error");
         if (problem) throw new CommandFailure(1, problem);
         assertSame(reviewed, await readFiles(item.file), "after the review");
-        const approval = await withFileTransaction(
+        return await withFileTransaction(
           [],
-          (transaction) => finish(transaction, item.id, item.file, reviewed),
+          async (transaction): Promise<ApprovalOutcome> => ({
+            ok: true,
+            item: item.id,
+            approval: await finish(transaction, item.id, item.file, reviewed),
+            changes: listChanges({ transaction, moved: [] }, appDir),
+          }),
           {
             journal: { appDir: project.paths.appDir, command: "review" },
             ...deps.transaction,
           },
         );
-        return { ok: true, item: item.id, approval };
       });
     }
 
     let expected = reviewed;
     let storyFile = item.file;
     let approval: ApprovalFile | undefined;
+    let changes: FileChange[] = [];
     const result = await promote(
       appDir,
       component,
@@ -275,7 +289,8 @@ export async function runApproval(
           assertSame(reviewed, await readFiles(item.file), "after the review"),
         afterMove: async (change) => {
           storyFile = movedPath(item.file, change);
-          expected = afterMove(reviewed, change, appDir);
+          // Only the transaction may make a difference.
+          expected = followChanges(reviewed, listChanges(change, appDir));
           assertSame(
             expected,
             await readFiles(storyFile),
@@ -300,6 +315,7 @@ export async function runApproval(
             "during the approval",
           );
           approval = await finish(change.transaction, id, storyFile, expected);
+          changes = listChanges(change, appDir);
         },
       },
       deps,
@@ -311,7 +327,7 @@ export async function runApproval(
         error: `design-kit promote did not change ${component}, so nothing was approved. Reload the studio and try again.`,
       };
     }
-    return { ok: true, item: approval.item, approval };
+    return { ok: true, item: approval.item, approval, changes };
   } catch (error) {
     return {
       ok: false,
@@ -328,27 +344,6 @@ type Hashes = Record<string, string>;
 
 const movedPath = (from: string, { moved }: PromotedChange): string =>
   moved.find((move) => move.from === from)?.to ?? from;
-
-/**
- * The reviewed files at their new place. Only the transaction may make a
- * difference, so the hashes come from what it wrote and not from the disk.
- */
-function afterMove(
-  files: Hashes,
-  change: PromotedChange,
-  appDir: string,
-): Hashes {
-  return Object.fromEntries(
-    Object.entries(files)
-      .map(([from, hash]) => {
-        const path = movedPath(from, change);
-        const written = change.transaction.written(join(appDir, path));
-        return [path, written ? hashSource(written) : hash] as const;
-      })
-      // The source reader has this order too.
-      .sort(([a], [b]) => (a < b ? -1 : 1)),
-  );
-}
 
 /** Reads the same files again, without a look at what they import. */
 function rehash(appDir: string, files: Hashes): Hashes {

@@ -45,6 +45,38 @@ export function hashSource(content: Buffer): string {
   );
 }
 
+/** What an approval or a promotion did to one file. */
+export interface FileChange {
+  /** Paths as in `ApprovalFile.files`. They differ for a file that moved. */
+  from: string;
+  to: string;
+  /** From `hashSource`. Empty for a new file. */
+  before: string;
+  after: string;
+}
+
+/**
+ * The files of an item after the changes. A file that did not have the content
+ * from before a change keeps its hash, so it still differs from the disk.
+ */
+export function followChanges(
+  files: ApprovalFile["files"],
+  changes: readonly FileChange[],
+): ApprovalFile["files"] {
+  const byPath = new Map(changes.map((change) => [change.from, change]));
+  return Object.fromEntries(
+    Object.entries(files)
+      .map(([path, hash]) => {
+        const change = byPath.get(path);
+        return change
+          ? ([change.to, hash === change.before ? change.after : hash] as const)
+          : ([path, hash] as const);
+      })
+      // The source reader has this order too.
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+}
+
 /**
  * Path of an item's approval, relative to the app directory. Null for an id that
  * is not a plain file name, because an id can come from a request.

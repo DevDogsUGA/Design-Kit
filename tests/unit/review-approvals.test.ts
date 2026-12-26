@@ -29,6 +29,7 @@ import {
   removeApproval,
   runApproval,
 } from "../../src/review/approvals";
+import { followChanges, hashSource } from "../../src/review/approval-file";
 import type { ApprovalFile } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
@@ -231,7 +232,18 @@ describe("an item that stays in its place", () => {
     const before = readTree();
     const { outcome, steps } = await approve(page);
     const path = "design-approvals/routes-home.json";
-    expect(outcome).toMatchObject({ ok: true, item: "routes-home" });
+    expect(outcome).toMatchObject({
+      ok: true,
+      item: "routes-home",
+      changes: [
+        {
+          from: path,
+          to: path,
+          before: "",
+          after: hashSource(readFileSync(join(dir, path))),
+        },
+      ],
+    });
     expect(steps).toEqual(["Writing the approval file"]);
     const { [path]: text, "design-approvals": _, ...rest } = readTree();
     expect(rest).toEqual(before);
@@ -632,6 +644,25 @@ describe("the approval of another item", () => {
     expect(after).toEqual({ ...before, files: await reviewOf(page) });
     expect(Object.keys(after.files)).toContain(`${UI}/button.tsx`);
     expect(await warnings()).toEqual([]);
+    if (!outcome.ok) return;
+    // The list accounts for every difference in the files of the page.
+    expect(followChanges(before.files, outcome.changes)).toEqual(after.files);
+    expect(
+      outcome.changes.map(({ from, to }) => `${from} > ${to}`).sort(),
+    ).toEqual(
+      [
+        ...["button.css", "button.stories.tsx", "button.tsx"].map(
+          (name) => `${DRAFT}/${name} > ${UI}/${name}`,
+        ),
+        `${FILE} > ${FILE}`,
+        "design-approvals/ui-button.json > design-approvals/ui-button.json",
+        `${STORY} > ${STORY}`,
+      ].sort(),
+    );
+    for (const { to, before: old, after: hash } of outcome.changes) {
+      expect(hash).toBe(hashSource(readFileSync(join(dir, to))));
+      expect(old === "").toBe(to === "design-approvals/ui-button.json");
+    }
   });
 
   it("stays as it is when its file name is no item id", async () => {

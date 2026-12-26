@@ -371,9 +371,9 @@ export class FileTransaction {
     ]);
   }
 
-  /** What the transaction wrote to a path. Undefined when it wrote nothing. */
-  written(path: string): Buffer | null | undefined {
-    return this.#written.get(resolve(path));
+  /** Every file that the transaction wrote or deleted, by absolute path. */
+  get writes(): ReadonlyMap<string, Buffer | null> {
+    return this.#written;
   }
 
   /**
