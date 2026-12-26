@@ -47,7 +47,7 @@ export function useChecks(
   const [queue] = useState(() =>
     createReportQueue(act, {
       onFailure: setFailure,
-      onInterrupted: (reports) => setAsked((before) => [...before, ...reports]),
+      onUnsaved: (reports) => setAsked((before) => [...before, ...reports]),
     }),
   );
   useLayoutEffect(() => {

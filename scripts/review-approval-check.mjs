@@ -110,6 +110,11 @@ const plan = {
   ],
 };
 const toDraft = posix.relative(folder, draft);
+/** A step can stop every story with this loader before it renders. */
+const waitText = `const wait = async () => {
+  while (localStorage.getItem("approval-hold"))
+    await new Promise((done) => setTimeout(done, 50));
+};`;
 const files = {
   // Storybook makes its id from the folder, so an approval changes it.
   [`${draft}/approval-chip.tsx`]: `export function Chip({ label, isStrong = false }: { label: string; isStrong?: boolean }) {
@@ -117,11 +122,7 @@ const files = {
 }
 `,
   [`${draft}/approval-chip.stories.tsx`]: `import { Chip } from "./approval-chip";
-// A step can stop every story here before it renders.
-const wait = async () => {
-  while (localStorage.getItem("approval-hold"))
-    await new Promise((done) => setTimeout(done, 50));
-};
+${waitText}
 export default { component: Chip, tags: ["proposed"], loaders: [wait] };
 export const Plain = { args: { label: "Chip" } };
 export const Strong = { args: { label: "Strong chip", isStrong: true } };
@@ -156,7 +157,8 @@ export function Panel({ title, children }: { title: string; children?: ReactNode
 }
 `,
   [`${draft}/approval-panel.stories.tsx`]: `import { Panel } from "./approval-panel";
-export default { title: "Approval/Panel", component: Panel, tags: ["proposed"] };
+${waitText}
+export default { title: "Approval/Panel", component: Panel, tags: ["proposed"], loaders: [wait] };
 export const Plain = { args: { title: "Panel" } };
 export const WithText = { args: { title: "Panel", children: <p>Some text</p> } };
 `,
@@ -874,6 +876,44 @@ try {
   await panel.getByText("1 / 1").waitFor();
   await look("dependencies");
   await panel.getByRole("link", { name: "Review variations" }).click();
+  // Another reviewer decides again while a click waits for its preview.
+  await at("/review/approval-panel/variations?story=plain");
+  await settled(perStory);
+  const panelBefore = (await readState()).items["approval-panel"];
+  const marksThen = marks();
+  await holdStories(true);
+  const clicked = panel.getByRole("button", { name: /^With text/ }).first();
+  await clicked.click();
+  await panel.getByRole("button", { name: /Waits for its preview/ }).waitFor();
+  const hearDecision = await deafen();
+  await send({
+    type: "decide",
+    decision: "layout",
+    version: await versionOf("layout"),
+    choice: { keep: ["field"], as: null, split: {} },
+  });
+  await send({
+    type: "confirm-change",
+    decision: "layout",
+    version: await versionOf("layout"),
+    isDone: true,
+  });
+  await hearDecision();
+  await page.getByText("A decision about Panel changed").waitFor();
+  await look("decided-during-click", [1500, 375]);
+  await holdStories(false);
+  await clicked.and(page.locator(":not([aria-label*=Waits])")).waitFor();
+  await canApprove();
+  await page.waitForTimeout(500);
+  const panelAfter = (await readState()).items["approval-panel"];
+  check(
+    "A click that waits is canceled when its decision changes",
+    panelAfter.code === panelBefore.code &&
+      panelAfter.source !== panelBefore.source &&
+      marks() === marksThen,
+    `${marks() - marksThen} marks`,
+  );
+  await page.goto(`${origin}/review/approval-panel/variations?story=plain`);
   for (const story of ["plain", "with-text"]) {
     await at(`/review/approval-panel/variations?story=${story}`);
     await settled(perStory);
@@ -1114,14 +1154,26 @@ try {
   mkdirSync(filesLock);
   writeFileSync(join(filesLock, `${process.pid}-abcdef`), "\nadd");
   await page.getByText('"design-kit add" is changing').waitFor();
-  await rerun("approval-sidebar--last", true);
+  const postsBefore = posted.length;
+  await rerun("approval-sidebar--last");
   await panel.getByRole("alert").getByText("Try again when it ends").waitFor();
-  const held = (await readState()).items["approval-sidebar"].missing.length;
+  // The refused result is a pass. The story fails from now on.
+  await storybookPage().evaluate(() =>
+    localStorage.setItem("approval-check", "on"),
+  );
+  await page.waitForTimeout(6000);
+  const heldPosts = posted.length - postsBefore;
   rmSync(filesLock, { recursive: true });
   await panel.getByText("1 failed").waitFor();
+  const laterPosts = posted.slice(postsBefore + heldPosts);
   check(
-    "A result that another command holds up is sent when that ends",
-    held === 0 && (await panel.getByRole("alert").count()) === 0,
+    "A check that another command holds up runs again when that ends",
+    heldPosts === 1 &&
+      laterPosts.length === 1 &&
+      laterPosts[0].results.length === 1 &&
+      laterPosts[0].results[0].issues.length > 0 &&
+      (await panel.getByRole("alert").count()) === 0,
+    `${heldPosts} and ${laterPosts.length} requests`,
   );
   await rerun("approval-sidebar--last");
   await panel.getByText(`${all} passed`).waitFor();

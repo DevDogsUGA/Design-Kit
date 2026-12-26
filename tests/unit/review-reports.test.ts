@@ -52,7 +52,7 @@ function start() {
     answer: () => void;
   }[] = [];
   const failures: (string | null)[] = [];
-  const interrupted: VariationKey[] = [];
+  const again: VariationKey[] = [];
   let refusal: string | null = null;
   function act(action: ReviewAction): Promise<Outcome> {
     if (action.type !== "report-checks") throw new Error(action.type);
@@ -83,8 +83,8 @@ function start() {
   }
   const queue = createReportQueue(act, {
     onFailure: (failure) => failures.push(failure && failure.error),
-    onInterrupted: (reports) =>
-      interrupted.push(...reports.map(({ variation }) => variation)),
+    onUnsaved: (reports) =>
+      again.push(...reports.map(({ variation }) => variation)),
   });
   const read = () => queue.update(state());
   read();
@@ -92,7 +92,7 @@ function start() {
   const add = (issues: CheckIssue[], variation: VariationKey = phone) =>
     queue.add({ item, variation, result: { code, issues } });
   return {
-    ...{ queue, requests, failures, interrupted, read, add, saved },
+    ...{ queue, requests, failures, again, read, add, saved },
     async report(issues: CheckIssue[], variation?: VariationKey) {
       add(issues, variation);
       await vi.advanceTimersByTimeAsync(300);
@@ -115,6 +115,8 @@ function start() {
       approving = isRunning ? { item: "chip", step: "Running" } : null;
       revision += 1;
     },
+    /** Something else in the review, such as the end of a command. */
+    change: () => (revision += 1),
     refuse: (error: string | null) => (refusal = error),
     connect: (isOn: boolean) => (isReachable = isOn),
   };
@@ -145,13 +147,15 @@ describe("the queue of check results", () => {
     await page.answer();
     expect(page.requests[1]?.results).toEqual([[phone, "contrast"], [desktop]]);
   });
-  it("sends a result again when only a decision changed", async () => {
+  it("runs a check again when a decision changed on the way", async () => {
     const page = start();
     await page.report([contrast]);
     page.decide("b");
     await page.answer();
-    await page.answer();
-    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(page.requests).toHaveLength(1);
+    expect(page.again).toEqual([phone]);
+    // Nothing failed that the reviewer should know.
     expect(page.failures).toEqual([null]);
   });
   it("sends no result about other code", async () => {
@@ -163,22 +167,70 @@ describe("the queue of check results", () => {
     expect(page.failures).toEqual([null]);
     expect(page.rulesOf(phone)).toBeUndefined();
   });
-  it("keeps a result until the server has saved it", async () => {
+  it("runs a check again when the command that held it up has ended", async () => {
+    const page = start();
+    page.refuse("Another command is changing the files.");
+    await page.report([]);
+    await page.report([contrast], desktop);
+    await page.answer();
+    await page.answer();
+    page.read();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(page.again).toEqual([]);
+    expect(page.failures.at(-1)).toBe("Another command is changing the files.");
+    // Another studio saves a newer failure as soon as the command has ended.
+    page.refuse(null);
+    page.saved.set(phone, [contrast]);
+    page.change();
+    page.read();
+    expect(page.again).toEqual([phone, desktop]);
+    expect(page.failures.at(-1)).toBeNull();
+    page.change();
+    page.read();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(page.again).toHaveLength(2);
+    expect(page.requests).toHaveLength(2);
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+  });
+  it("runs a check again a little later when the server gave no answer", async () => {
     const page = start();
     page.connect(false);
     await page.report([contrast]);
     await page.answer();
     expect(page.failures).toEqual(["No answer."]);
+    expect(page.again).toEqual([]);
     page.connect(true);
-    page.refuse("The review file is locked.");
     await vi.advanceTimersByTimeAsync(6000);
+    expect(page.again).toEqual([phone]);
+    expect(page.requests).toHaveLength(1);
+  });
+  it("lets no approval start before such a check has a new result", async () => {
+    const page = start();
+    const approve = async () => {
+      const done = page.queue.flush();
+      await page.answer();
+      return (await done)?.error ?? null;
+    };
+    page.refuse("Another command is changing the files.");
+    await page.report([contrast]);
     await page.answer();
-    expect(page.failures.at(-1)).toBe("The review file is locked.");
+    expect(await approve()).toBe("Another command is changing the files.");
     page.refuse(null);
-    await vi.advanceTimersByTimeAsync(6000);
-    await page.answer();
-    expect(page.rulesOf(phone)).toEqual(["contrast"]);
-    expect(page.failures.at(-1)).toBeNull();
+    page.change();
+    page.read();
+    expect(await approve()).toContain("runs again");
+    page.add([], desktop);
+    expect(await approve()).toContain("runs again");
+    page.add([]);
+    expect(await approve()).toBeNull();
+    expect(page.requests).toHaveLength(3);
+    // The new code has no results at all, so the server refuses the approval.
+    page.decide("b");
+    page.add([]);
+    expect(await approve()).toContain("runs again");
+    page.edit("two");
+    page.read();
+    expect(await approve()).toBeNull();
   });
   it("says before an approval whether everything is saved", async () => {
     const page = start();
@@ -209,15 +261,15 @@ describe("the queue of check results", () => {
     await page.answer();
     await page.report([], desktop);
     expect(page.requests).toHaveLength(1);
-    expect(page.interrupted).toEqual([]);
+    expect(page.again).toEqual([]);
     expect(page.failures.every((failure) => failure === null)).toBe(true);
     // A draft has other code, and perhaps another id.
     page.edit("two");
     page.approve(false);
     page.read();
-    expect(page.interrupted).toEqual([phone, desktop]);
+    expect(page.again).toEqual([phone, desktop]);
     page.read();
-    expect(page.interrupted).toHaveLength(2);
+    expect(page.again).toHaveLength(2);
   });
   it("opens a check again when an edit comes just after its result", async () => {
     const page = start();

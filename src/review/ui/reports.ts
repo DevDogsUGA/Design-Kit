@@ -11,7 +11,7 @@ import type { StoryResult } from "./story-frame";
 
 /** Frames of one group finish together, so their results travel together. */
 const GATHER_MS = 250;
-/** Time until a result that could not be saved is sent again. */
+/** Time until a check runs again after the server gave no answer. */
 const AGAIN_MS = 5000;
 /** How long an edit can come after the page that it makes old. */
 const LATE_MS = 5000;
@@ -29,6 +29,11 @@ export interface Report {
 
 /** The text of a check that stays open, because axe should have sent a report. */
 export const NO_AXE_REPORT = "Axe sent no report.";
+
+const RUNS_AGAIN: Failure = {
+  error:
+    "The result of a check could not be saved, so the check runs again. Approve when it has ended.",
+};
 
 /** What a story that ended says about its checks. */
 export function issuesOf(story: {
@@ -73,91 +78,127 @@ export interface ReportQueue {
 export function createReportQueue(
   act: Act,
   handlers: {
-    /** Null when everything is saved. */
+    /** Null when nothing failed, or when the checks run again. */
     onFailure: (failure: Failure | null) => void;
     /**
-     * Results from the time of an approval. The files moved, so they can be
-     * wrong, and a draft can have a new id.
+     * Results that the server did not save. An approval or a command moved the
+     * files, or another studio found something newer. So nobody may send them
+     * again, and their checks must run again. A draft can have a new id.
      */
-    onInterrupted: (reports: Report[]) => void;
+    onUnsaved: (reports: Report[]) => void;
   },
 ): ReportQueue {
   let state: ReviewState | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<Failure | null> | null = null;
-  /** The last result of each variation that is not saved. */
+  /** The last result of each variation that is not sent. */
   const waiting = new Map<string, Report>();
-  let interrupted: Report[] = [];
+  /** Results that are not saved, until the variation has a new one. */
+  const unsaved = new Map<string, Report & { runsAgain: boolean }>();
+  /** Why. The checks can run again when the review is newer than this. */
+  let failure: (Failure & { revision: number }) | null = null;
+  let pause: ReturnType<typeof setTimeout> | undefined;
   let recent: (Report & { at: number })[] = [];
+
+  const nameOf = ({ item, variation }: Report) => `${item.id} ${variation}`;
+  const isOther = (now: ReviewState, { item, result }: Report) =>
+    now.items[item.id]?.code !== result.code;
 
   /** An answer to a request can be older than what the page has read since. */
   function take(next: ReviewState | undefined) {
     if (next && next.revision >= (state?.revision ?? 0)) state = next;
-    if (state?.approving) {
-      interrupted.push(...waiting.values());
+    if (!state) return;
+    if (state.approving) {
+      for (const report of waiting.values()) lose(report);
       waiting.clear();
-    } else if (interrupted.length > 0) {
-      handlers.onInterrupted(interrupted);
-      interrupted = [];
+      return;
     }
+    if (!failure || state.revision > failure.revision) runAgain();
+  }
+  function lose(report: Report) {
+    unsaved.set(nameOf(report), { ...report, runsAgain: false });
+  }
+  function runAgain() {
+    clearTimeout(pause);
+    if (failure) handlers.onFailure(null);
+    failure = null;
+    const reports = [...unsaved.values()].filter(({ runsAgain }) => !runsAgain);
+    for (const report of reports)
+      unsaved.set(nameOf(report), { ...report, runsAgain: true });
+    if (reports.length > 0) handlers.onUnsaved(reports);
   }
   /** Everything about the first item that waits. */
   function nextBatch(now: ReviewState) {
-    for (const [name, { item, result }] of waiting)
+    for (const [name, report] of waiting)
       // The code changed since, and its previews load again.
-      if (now.items[item.id]?.code !== result.code) waiting.delete(name);
+      if (isOther(now, report)) waiting.delete(name);
     const [first] = waiting.values();
     const review = first && now.items[first.item.id];
     return review
       ? {
           review,
           item: first.item.id,
-          batch: [...waiting].filter(
-            ([, { item }]) => item.id === first.item.id,
+          batch: [...waiting.values()].filter(
+            ({ item }) => item.id === first.item.id,
           ),
         }
       : null;
   }
-  async function sendAll(): Promise<Failure | null> {
+  async function sendAll(): Promise<void> {
     for (;;) {
       take(undefined);
       const next = state && nextBatch(state);
-      if (!next) return null;
+      if (!next) return;
       const { item, review, batch } = next;
+      for (const report of batch) waiting.delete(nameOf(report));
       const outcome = await act({
         type: "report-checks",
+        // The server wants the newest one. A result depends on the code only.
         ...{ item, source: review.source },
-        results: batch.map(([, { variation, result }]) => ({
+        results: batch.map(({ variation, result }) => ({
           variation,
           issues: result.issues,
         })),
       });
-      if (outcome.ok)
-        // A newer result can wait under the same name.
-        for (const [name, report] of batch)
-          if (waiting.get(name) === report) waiting.delete(name);
-      const before = state;
-      take(outcome.state);
-      if (outcome.ok) continue;
-      // A decision changes the source and not the code. The result still counts.
-      const now = outcome.state?.items[item];
-      const isOther = now?.source !== review.source || outcome.state?.approving;
-      if (!outcome.state || state === before || !isOther) return outcome;
+      const now = outcome.state;
+      if (!outcome.ok) {
+        for (const report of batch)
+          // A newer result can wait under the same name.
+          if (!waiting.has(nameOf(report)) && !(now && isOther(now, report)))
+            lose(report);
+        // A decision changed, or an approval began. The reviewer need not know.
+        const isKnown =
+          now && (now.approving || now.items[item]?.source !== review.source);
+        if (!isKnown) {
+          failure = {
+            error: outcome.error,
+            ...(outcome.details !== undefined && { details: outcome.details }),
+            revision: now?.revision ?? Infinity,
+          };
+          clearTimeout(pause);
+          // A poll brings no state when nothing changed.
+          if (!now) pause = setTimeout(runAgain, AGAIN_MS);
+        }
+      }
+      take(now);
     }
   }
   function flush(): Promise<Failure | null> {
     clearTimeout(timer);
     timer = undefined;
-    running ??= sendAll().then((failure) => {
+    running ??= sendAll().then(() => {
       running = null;
       handlers.onFailure(failure);
-      if (waiting.size > 0) timer ??= setTimeout(() => void flush(), AGAIN_MS);
-      return failure;
+      for (const [name, report] of unsaved)
+        if (report.runsAgain && state && isOther(state, report))
+          unsaved.delete(name);
+      return failure ?? (unsaved.size > 0 ? RUNS_AGAIN : null);
     });
     return running;
   }
   function add(report: Report) {
-    waiting.set(`${report.item.id} ${report.variation}`, report);
+    unsaved.delete(nameOf(report));
+    waiting.set(nameOf(report), report);
     timer ??= setTimeout(() => void flush(), GATHER_MS);
   }
 
@@ -176,6 +217,9 @@ export function createReportQueue(
     },
     flush,
     update: take,
-    stop: () => clearTimeout(timer),
+    stop() {
+      clearTimeout(timer);
+      clearTimeout(pause);
+    },
   };
 }
