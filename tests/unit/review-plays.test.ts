@@ -725,6 +725,24 @@ describe("a review with story tests", () => {
     await wait(() => runs[0]?.signal.aborted === true);
     expect(await readIssues()).toBeNull();
   });
+  it("saves no answer when a sheet begins to reach it during the run", async () => {
+    const runs = open();
+    write("src/ui/box.tsx", 'export const Box = () => <i className="box" />;');
+    write("src/app.css", '@import "./extra.css";\n.box { color: red; }');
+    write("src/extra.css", "@theme { --color-unused: red; }");
+    await fail();
+    await wait(() => runs.length === 1);
+    // Nothing in this sheet counts for the item yet, so the run does not watch it.
+    expect(runs[0]?.test.files).not.toContain("src/extra.css");
+    write("src/extra.css", ".box { margin: 1px; }");
+    runs[0]?.end();
+    await pause(100);
+    expect(await readIssues()).toBeNull();
+    await fail();
+    await wait(() => runs.length === 2);
+    expect(runs[1]?.test.files).toContain("src/extra.css");
+    expect(await readIssues()).toMatchObject([running]);
+  });
   it("continues after a restart", async () => {
     open();
     await fail();
