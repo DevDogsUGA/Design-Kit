@@ -19,6 +19,7 @@ import {
   readChoice,
   readDevices,
   readId,
+  readList,
   readQuestion,
 } from "./values";
 
@@ -194,7 +195,8 @@ export function parseApproval(text: string, item: string): Parsed {
     reason: `${key} must be ${rule}.`,
   });
   const { schemaVersion, name, approvedBy, approvedAt, storyFile } = value;
-  const { decisions, variations, waived, files } = value;
+  const { variations, waived, files } = value;
+  const decisions = readList(value.decisions, readDecision);
   const devices = readDevices(value.devices);
   if (schemaVersion !== 1) return wrong("schemaVersion", "1");
   if (value.item !== item) {
@@ -205,7 +207,7 @@ export function parseApproval(text: string, item: string): Parsed {
   if (!isText(approvedAt) || Number.isNaN(Date.parse(approvedAt))) {
     return wrong("approvedAt", "an ISO 8601 time");
   }
-  if (!isListOf(decisions, isDecision)) {
+  if (!decisions) {
     return wrong(
       "decisions",
       "a list of decisions with their options and a settled choice",
@@ -258,21 +260,17 @@ function isListOf<T>(
   return Array.isArray(value) && value.every(isEntry);
 }
 
-function isDecision(
+/** Keeps a field that Design-Kit does not know, such as a person's note. */
+function readDecision(
   value: unknown,
-): value is ApprovalFile["decisions"][number] {
-  return (
-    isRecord(value) &&
-    readId(value.id) !== null &&
-    isText(value.name) &&
-    readQuestion(value) !== null &&
-    isChoice(value.choice)
-  );
-}
-
-function isChoice(value: unknown): boolean {
-  const choice = readChoice(value);
-  return choice !== null && isComplete(choice);
+): ApprovalFile["decisions"][number] | null {
+  if (!isRecord(value) || !isText(value.name)) return null;
+  const id = readId(value.id);
+  const question = readQuestion(value);
+  const choice = readChoice(value.choice);
+  return id !== null && question && choice && isComplete(choice)
+    ? { ...value, id, ...question, choice }
+    : null;
 }
 
 function isWaiver(value: unknown): value is ApprovalFile["waived"][number] {

@@ -72,6 +72,22 @@ describe("parseApproval", () => {
     ).toEqual({ ok: true, approval: rest });
   });
 
+  it("reads a decision without the names of its designs, and keeps its note", () => {
+    const [{ designs: _, ...older }] = approval.decisions as [
+      ApprovalFile["decisions"][number],
+    ];
+    const noted = { ...older, note: "Ask Ben" };
+    expect(
+      parseApproval(
+        JSON.stringify({ ...approval, decisions: [noted] }),
+        "ui-button",
+      ),
+    ).toEqual({
+      ok: true,
+      approval: { ...approval, decisions: [{ ...noted, designs: {} }] },
+    });
+  });
+
   it.each<[string, unknown]>([
     ["schemaVersion", 2],
     ["item", "ui-card"],
@@ -122,7 +138,7 @@ describe("parseApproval", () => {
       { keep: ["a", "b"], as: "test", split: { a: 50, c: 50 } },
     ],
   ])("refuses a choice with %s", (_, choice) => {
-    const decisions = [{ id: "shape", name: "Shape", choice }];
+    const decisions = [{ ...approval.decisions[0], choice }];
     expect(
       parseApproval(JSON.stringify({ ...approval, decisions }), "ui-button"),
     ).toMatchObject({ ok: false });
