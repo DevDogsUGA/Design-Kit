@@ -189,6 +189,14 @@ try {
     return { page, frame, send, next };
   }
 
+  // On a first start Vite reloads the page when it finds new dependencies. A
+  // reloaded page cannot find its studio. The studio then opens a new frame,
+  // and this page does not.
+  const first = await open(studio.origin, linked.url, "spike--row");
+  await first.frame.getByText("Hack night").waitFor();
+  await first.page.waitForLoadState("networkidle");
+  await first.page.close();
+
   const row = await open(studio.origin, linked.url, "spike--row", {
     scale: 0.5,
   });
@@ -237,7 +245,7 @@ try {
   );
 
   // The pin must match the element's real place after its frame changes size.
-  const first = await row.next("pins", () =>
+  const before = await row.next("pins", () =>
     row.send({ type: "track", pins: [{ id: "a", path: second.path }] }),
   );
   const moved = await row.next("pins", () =>
@@ -248,7 +256,7 @@ try {
   const box = await row.frame.locator(second.path).boundingBox();
   check(
     "A pin follows its element",
-    moved.pins[0].rect.y - first.pins[0].rect.y === 70 &&
+    moved.pins[0].rect.y - before.pins[0].rect.y === 70 &&
       Math.abs(moved.pins[0].rect.y * 0.5 - box.y) < 1,
   );
 

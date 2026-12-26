@@ -117,7 +117,12 @@ const files = {
 }
 `,
   [`${draft}/approval-chip.stories.tsx`]: `import { Chip } from "./approval-chip";
-export default { component: Chip, tags: ["proposed"] };
+// A step can stop every story here before it renders.
+const wait = async () => {
+  while (localStorage.getItem("approval-hold"))
+    await new Promise((done) => setTimeout(done, 50));
+};
+export default { component: Chip, tags: ["proposed"], loaders: [wait] };
 export const Plain = { args: { label: "Chip" } };
 export const Strong = { args: { label: "Strong chip", isStrong: true } };
 `,
@@ -420,8 +425,37 @@ try {
   const panel = page.getByRole("complementary", { name: "Review panel" });
   const list = page.getByRole("complementary", { name: "Items" });
   const strip = page.getByRole("toolbar", { name: "Variation review" });
+  const approveNext = strip.getByRole("button", { name: /Approve & Next/ });
+  /** Approve waits until every preview has rendered. */
+  const canApprove = () => approveNext.and(page.locator(":enabled")).waitFor();
+  const marks = () =>
+    posted.filter(({ type }) => type === "mark-variations").length;
+  const storybookPage = () =>
+    page.frames().find((frame) => frame.url().includes("/iframe.html"));
+  /** Every page of Storybook has the same storage. */
+  const holdStories = (isOn) =>
+    storybookPage().evaluate((isOn) => {
+      if (isOn) localStorage.setItem("approval-hold", "on");
+      else localStorage.removeItem("approval-hold");
+    }, isOn);
+  /** From now on, the page only knows what its own actions return. */
+  async function deafen() {
+    let release;
+    const held = new Promise((done) => (release = done));
+    const address = /\/_design-kit\/review(\?.*)?$/;
+    async function hold(route) {
+      if (route.request().method() === "GET") await held;
+      return route.fallback();
+    }
+    await page.route(address, hold);
+    return async () => {
+      await page.unroute(address, hold);
+      release();
+    };
+  }
   const bar = page.getByRole("toolbar", { name: "Preview" });
-  const dialog = page.getByRole("dialog");
+  // In a narrow window, a side panel also has the role of a dialog.
+  const dialog = page.locator("dialog[open]");
   const step = (name) =>
     panel.getByRole("link", { name: new RegExp(`^(Done|\\d) ?${name}`) });
   const button = (name) =>
@@ -478,7 +512,7 @@ try {
   await strip.getByText(`${total - 1} of ${total} pending`).waitFor();
   check("One preview of a group can be approved by itself", true);
   const length = await entries();
-  await strip.getByRole("button", { name: /Approve & Next/ }).click();
+  await approveNext.click();
   await at(`/review/${chip.id}/variations?story=strong`);
   check(
     "Approve & Next approves the group and opens the next one",
@@ -490,11 +524,13 @@ try {
   await strip.getByText("Approved", { exact: false }).first().waitFor();
   await page.keyboard.press("u");
   await strip.getByText(`${total} of ${total} pending`).waitFor();
+  await canApprove();
   await page.keyboard.press("a");
   await at(`/review/${chip.id}/variations?story=strong`);
   check("Back returns to a group, and the keys U and A work", true);
   await panel.getByText(`${total} passed`).waitFor({ timeout: 30_000 });
   check("Previews report their checks while the user reviews", true);
+  await canApprove();
   await page.keyboard.press("a");
   await at(`/review/${chip.id}/approve`);
   check("After the last variation, the next unfinished step opens", true);
@@ -606,8 +642,9 @@ try {
     file.endsWith("approval-tag.stories.tsx"),
   );
   const send = async (action) => {
-    const item = action.item ?? tag.id;
-    const { source } = (await readState()).items[item];
+    // An action about a decision names no item.
+    const item = action.decision ? undefined : (action.item ?? tag.id);
+    const source = item && (await readState()).items[item].source;
     const answer = await context.request.post(`${origin}/_design-kit/review`, {
       headers: { origin },
       data: { item, source, ...action },
@@ -616,6 +653,8 @@ try {
     const { ok, error } = await answer.json();
     if (!ok) throw new Error(error);
   };
+  const versionOf = async (decision) =>
+    (await readState()).decisions.find(({ id }) => id === decision).version;
   const keysOf = async (item) =>
     (await readState()).items[item].variations.map(({ key }) => key);
   const markAll = async (item) =>
@@ -645,6 +684,9 @@ try {
   const isWaiting = await button("Approve").isDisabled();
   await openNextOf(tag.name);
   await other;
+  const tagNow = (await readState()).project.items.find(({ file }) =>
+    file.endsWith("approval-tag.stories.tsx"),
+  ).id;
   check(
     "The page follows an approval that another studio runs",
     isWaiting && !(await path()).includes("approval-tag"),
@@ -676,6 +718,22 @@ try {
     "A failed action shows its error where the user acted",
     (await layout.getByRole("alert").count()) === 1,
   );
+  const hearChoice = await deafen();
+  await send({
+    type: "decide",
+    decision: "layout",
+    version: await versionOf("layout"),
+    choice: { keep: ["orbit"], as: null, split: {} },
+  });
+  await option(layout, /Fieldwork/).click();
+  await layout.getByText("Layout changed after you opened it").waitFor();
+  const isNewer =
+    (await option(layout, /Orbit/).isChecked()) &&
+    !(await option(layout, /Fieldwork/).isChecked());
+  await hearChoice();
+  check("A click on an old decision is refused, and shows the newer", isNewer);
+  await option(layout, /Orbit/).click();
+  await layout.getByText("Undecided").waitFor();
   await option(layout, /Fieldwork/).click();
   await layout.getByText("One design").waitFor();
   await option(layout, /Orbit/).click();
@@ -717,6 +775,20 @@ try {
     .click();
   await change("Layout").getByText("With agents").waitFor();
   await agentAddresses("layout", "The title now has the prop.");
+  await change("Layout").getByRole("button", { name: "Confirm" }).waitFor();
+  const hearChange = await deafen();
+  await send({
+    type: "confirm-change",
+    decision: "layout",
+    version: await versionOf("layout"),
+    isDone: false,
+  });
+  await change("Layout").getByRole("button", { name: "Confirm" }).click();
+  await change("Layout").getByText("Layout changed after you").waitFor();
+  const isBack = await change("Layout").getByText("With agents").isVisible();
+  await hearChange();
+  check("An old confirmation is refused, next to the newer change", isBack);
+  await agentAddresses("layout", "The title has the prop again.");
   await change("Layout").getByRole("button", { name: "Confirm" }).click();
   await change("Corners").getByRole("button", { name: "Confirm" }).click();
   await panel.getByText("2 / 2 done").waitFor();
@@ -734,7 +806,7 @@ try {
       .getByText("Checks passed")
       .nth(perStory - 1)
       .waitFor({ timeout: 30_000 });
-    await strip.getByRole("button", { name: /Approve & Next/ }).click();
+    await approveNext.click();
   }
   await at("/review/approval-panel/approve");
   await button("Approve").click();
@@ -812,6 +884,70 @@ try {
   await panel.getByText(`${all} passed`).waitFor();
   check("A rule can be waived and the waiver undone", true);
 
+  // A story that fails to render gets no approval, so an agent repairs it.
+  await step("Variations").click();
+  await at("/review/approval-sidebar/variations?story=plain");
+  await settled(perStory);
+  const marksBefore = marks();
+  const cell = (name) => panel.getByRole("button", { name }).first();
+  await cell(/^Broken · Desktop/).click();
+  await at("/review/approval-sidebar/variations?story=broken");
+  await strip.getByText("did not render").first().waitFor();
+  await strip.getByText("is not approved").waitFor();
+  await page.keyboard.press("a");
+  await page.waitForTimeout(300);
+  const isBrokenOff = await approveNext.isDisabled();
+  await look("broken", [1500, 375]);
+  check(
+    "A story that fails to render cannot be approved",
+    isBrokenOff && marks() === marksBefore,
+  );
+  await page.setViewportSize({ width: 375, height: 800 });
+  await bar.getByRole("button", { name: "Plain" }).click();
+  await settled(perStory);
+  await canApprove();
+  const opener = page.getByRole("button", { name: "Review panel" });
+  await opener.click();
+  const cover = page.getByRole("dialog", { name: "Review panel" });
+  await cover.waitFor();
+  await page.keyboard.press("a");
+  await page.keyboard.press("f");
+  let outside = 0;
+  for (let i = 0; i < 40; i += 1) {
+    await page.keyboard.press("Tab");
+    outside += await page.evaluate(() =>
+      document.activeElement === document.body ||
+      document.activeElement.closest("[aria-modal]")
+        ? 0
+        : 1,
+    );
+  }
+  const isStill = await cover.isVisible();
+  await page.keyboard.press("Escape");
+  await cover.waitFor({ state: "detached" });
+  check(
+    "In a narrow window, the panel keeps the keyboard until Escape",
+    isStill &&
+      outside === 0 &&
+      marks() === marksBefore &&
+      (await opener.evaluate((node) => node === document.activeElement)),
+    `${outside} times outside`,
+  );
+  await opener.click();
+  await look("drawer", [375]);
+  const sidebarStories = `${folder}/sidebar.stories.tsx`;
+  const thrown = `  render: () => {
+    throw new Error("Broken on purpose.");
+  },
+`;
+  files[sidebarStories] = files[sidebarStories].replace(thrown, "");
+  writeFileSync(join(app, sidebarStories), files[sidebarStories]);
+  await step("Checks").click();
+  // The old result stays on the page until it knows about the edit.
+  await panel.getByText(`${all} passed`).waitFor({ state: "detached" });
+  await button(/^Run (checks|again)$/).click();
+  await panel.getByText(`${all} passed`).waitFor({ timeout: 60_000 });
+
   // A larger group. The next one has the same size.
   await step("Variations").click();
   await at("/review/approval-sidebar/variations?story=plain");
@@ -820,7 +956,6 @@ try {
     .click({ modifiers: ["Control"] });
   await settled(perStory * 2);
   await look("batch");
-  const approveNext = strip.getByRole("button", { name: /Approve & Next/ });
   await approveNext.click();
   await at("/review/approval-sidebar/variations?story=failing-play,broken");
   await strip.getByRole("button", { name: "Next Pending Variation" }).click();
@@ -866,8 +1001,6 @@ try {
   const approvalOf = (id) =>
     readFileSync(join(approvals, `${id}.json`), "utf8");
   const sidebarFile = approvalOf("approval-sidebar");
-  const storybookPage = () =>
-    page.frames().find((frame) => frame.url().includes("/iframe.html"));
   await storybookPage().evaluate(() =>
     localStorage.setItem("approval-check", "on"),
   );
@@ -876,6 +1009,42 @@ try {
   await panel.getByText("The play function of Last fails").first().waitFor();
   await look("late-failure", [1500, 375]);
   const suspended = (await readState()).items["approval-sidebar"].status;
+  const outcomes = [];
+  async function slowly(route) {
+    const request = route.request();
+    const action = request.method() === "POST" ? request.postDataJSON() : null;
+    if (action?.type === "report-checks") {
+      outcomes.push(action.results[0].issues.length);
+      if (outcomes.length === 1) await sleep(2500);
+    }
+    return route.fallback();
+  }
+  await page.route(`${origin}/_design-kit/review`, slowly);
+  async function runAgain(fails) {
+    const count = await storybookPage().evaluate(async (fails) => {
+      if (fails) localStorage.setItem("approval-check", "on");
+      else localStorage.removeItem("approval-check");
+      const channel = window.__STORYBOOK_ADDONS_CHANNEL__;
+      const storyId = "approval-sidebar--last";
+      const start = Date.now();
+      const ended = new Promise((done) => channel.once("storyFinished", done));
+      channel.emit("forceRemount", { storyId });
+      await ended;
+      return Date.now() - start;
+    }, fails);
+    await page.waitForTimeout(300);
+    return count;
+  }
+  const times = [await runAgain(false), await runAgain(true)];
+  await stateWith(() => outcomes.length === 2);
+  await page.waitForTimeout(500);
+  const repeated = (await readState()).items["approval-sidebar"].status;
+  await page.unroute(`${origin}/_design-kit/review`, slowly);
+  check(
+    "A failure that repeats while a pass is on its way counts",
+    outcomes.join() === "0,1" && repeated === "outdated",
+    `${outcomes.join()}, ${repeated}, ${times.join(" and ")} ms`,
+  );
   await panel.getByRole("link", { name: "Open checks" }).click();
   await button("Waive play in Last").click();
   await panel.getByRole("link", { name: "Open in Library" }).waitFor();
@@ -941,7 +1110,6 @@ try {
   );
 
   // An edited story can show something else, so it opens an approved item.
-  const sidebarStories = `${folder}/sidebar.stories.tsx`;
   writeFileSync(
     join(app, sidebarStories),
     `${files[sidebarStories]}// One more line\n`,
@@ -1014,6 +1182,20 @@ try {
     !existsSync(join(approvals, approvalFile)),
   );
 
+  await page.goto(`${origin}/review/${tagNow}/approve`);
+  await button("Withdraw approval").click();
+  const hearApproval = await deafen();
+  await send({
+    type: "withdraw",
+    item: tagNow,
+    approvedAt: (await readState()).items[tagNow].approval.at,
+  });
+  await dialog.getByRole("button", { name: "Withdraw approval" }).click();
+  await panel.getByRole("alert").getByText("has no approval").waitFor();
+  await dialog.waitFor({ state: "hidden" });
+  await hearApproval();
+  check("An old withdrawal is refused, and the panel says why", true);
+
   // The reviewer clicks before the page knows that the code changed.
   await page.goto(`${origin}/review/${moved}/variations?story=plain`);
   await settled(perStory);
@@ -1023,14 +1205,7 @@ try {
   const allPassed = () => passed.nth(perStory - 1).waitFor({ timeout: 30_000 });
   await allPassed();
   const old = (await readState()).items[moved].source;
-  let release;
-  const held = new Promise((done) => (release = done));
-  const stateAddress = /\/_design-kit\/review(\?.*)?$/;
-  async function hold(route) {
-    if (route.request().method() === "GET") await held;
-    return route.fallback();
-  }
-  await page.route(stateAddress, hold);
+  const hear = await deafen();
   edit("Three");
   await stateWith(({ items }) => items[moved].source !== old);
   const pages = [];
@@ -1041,7 +1216,7 @@ try {
   const refused = (await readState()).items[moved];
   await settled(perStory);
   page.off("frameattached", count);
-  release();
+  await hear();
   await allPassed();
   check(
     "A click on an old version is refused, and its previews load again",
@@ -1080,6 +1255,61 @@ try {
   );
   await allPassed();
   check("Another tablet size opens only the tablet variations", true);
+
+  // The page knows the next size before the previews show it.
+  await holdStories(true);
+  const seen = marks();
+  writeFileSync(
+    join(app, "design-kit.json"),
+    JSON.stringify({
+      ...config,
+      review: { breakpoints: { tablet: { width: 840, height: 1000 } } },
+    }),
+  );
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll(".frame iframe")].some(
+      ({ style }) => style.width === "840px",
+    ),
+  );
+  await page.keyboard.press("a");
+  await strip.getByText(/^Loading \d+ previews?/).waitFor();
+  await page.waitForTimeout(300);
+  const isEarly = marks() !== seen || (await approveNext.isEnabled());
+  await look("loading", [1500, 375]);
+  await holdStories(false);
+  await canApprove();
+  await page.keyboard.press("a");
+  const themes = config.colorSchemes.length;
+  await strip.getByText(`${total / 3 - themes} of ${total} pending`).waitFor();
+  const shownSource = posted.findLast(
+    ({ type }) => type === "mark-variations",
+  ).source;
+  check(
+    "Approve waits until the previews show the new size",
+    !isEarly &&
+      marks() === seen + 1 &&
+      shownSource === (await readState()).items[moved].source,
+  );
+
+  // A click on a cell shows the variation first.
+  await page.goto(
+    `${origin}/review/${moved}/variations?story=strong&screen=phone`,
+  );
+  await settled(themes);
+  await holdStories(true);
+  const marked = marks();
+  const strong = panel.getByRole("button", { name: /^Strong · Tablet/ });
+  await strong.first().click();
+  await page.waitForTimeout(1500);
+  const waits = await strong.first().getAttribute("aria-label");
+  const isTooEarly = marks() !== marked;
+  await holdStories(false);
+  await strong.first().and(page.locator(".approved")).waitFor();
+  check(
+    "A clicked variation is approved after its preview has rendered",
+    !isTooEarly && waits.includes("Waits for its preview"),
+    waits,
+  );
 
   // A docs page has one story, and a result for each device and theme.
   const docs = known.find(({ kind }) => kind === "docs");

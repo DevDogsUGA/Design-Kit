@@ -1799,7 +1799,8 @@ body {
   }
   .onScreen small {
     display: flex;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 0 10px;
     min-height: 18px;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
@@ -1998,20 +1999,23 @@ body {
 #studio .panelHost {
   display: contents;
 }
+/* It has the size of its panel, because a screen reader outlines it. */
 #studio .panelHost[aria-modal] {
-  display: block;
-  outline: none;
-}
-#studio .compact aside {
+  display: grid;
   position: absolute;
   z-index: 25;
   inset-block: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   width: min(330px, 88vw);
   background: var(--white);
+  outline: none;
   box-shadow: 0 0 40px #10193350;
 }
-#studio .compact .details {
+#studio .panelHost[aria-modal]:has(> .details) {
   right: 0;
+}
+#studio .panelHost[aria-modal] > aside {
+  width: auto;
 }
 @container workspace (width < 560px) {
   /* The stories take a row of their own. */
@@ -2063,8 +2067,10 @@ body {
   #studio .head .actions {
     gap: 0;
   }
-  #studio .compact aside {
+  #studio .panelHost[aria-modal] {
     width: 100%;
+  }
+  #studio .panelHost[aria-modal] > aside {
     border: 0;
   }
 }
