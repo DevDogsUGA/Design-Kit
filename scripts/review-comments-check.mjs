@@ -2,6 +2,7 @@
 // Points at elements in the previews of a real app and comments on them:
 //
 //   node scripts/review-comments-check.mjs <app directory> [--screenshots <folder>]
+//     [--port <number>]
 //
 // The app needs a design-kit.json, an installed Storybook, a Git repository and
 // this build of the kit. The script writes three components with their stories.
@@ -22,9 +23,14 @@ import { chromium } from "playwright";
 import { startAgent } from "./review-agent.mjs";
 
 const app = resolve(process.argv[2]);
-const flag = process.argv.indexOf("--screenshots");
-const shots = flag === -1 ? null : resolve(process.argv[flag + 1]);
+const option = (name) => {
+  const at = process.argv.indexOf(name);
+  return at === -1 ? null : process.argv[at + 1];
+};
+const target = option("--screenshots");
+const shots = target && resolve(target);
 if (shots) mkdirSync(shots, { recursive: true });
+const port = option("--port");
 
 const config = JSON.parse(readFileSync(join(app, "design-kit.json"), "utf8"));
 const folder = posix.join(config.paths.components, "comments-check");
@@ -128,7 +134,8 @@ try {
   for (const [name, text] of Object.entries(files))
     writeFileSync(join(app, folder, name), text);
   const kit = join(app, "node_modules/@devdogsuga/design-kit/dist/cli.js");
-  studio = spawn(process.execPath, [kit, "review", "--no-open"], {
+  const args = ["review", "--no-open", ...(port ? ["--port", port] : [])];
+  studio = spawn(process.execPath, [kit, ...args], {
     cwd: app,
     env: { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1" },
     stdio: ["ignore", "pipe", "pipe"],

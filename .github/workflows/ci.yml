@@ -82,3 +82,38 @@ jobs:
       - name: Storybook build and dev server
         if: matrix.fixture == 'vinext-cloudflare'
         run: pnpm fixture vinext-cloudflare storybook:smoke
+
+  # Each fixture has a job of its own, so both run at the same time.
+  browser:
+    name: Review studio in ${{ matrix.fixture }}
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [vite-tanstack, vinext-cloudflare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      # The script installs the Chromium of the fixture, if that is another one.
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+      # The limit ends this step and not the job, so the next step still runs.
+      - name: Browser checks
+        timeout-minutes: 40
+        run: node scripts/browser-checks.mjs ${{ matrix.fixture }} --screenshots "$RUNNER_TEMP/screenshots"
+      - name: Keep the screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: screenshots-${{ matrix.fixture }}
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+          retention-days: 7

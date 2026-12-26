@@ -2,9 +2,11 @@
 // Checks the script inside the previews of "design-kit review" in a real app:
 //
 //   node scripts/review-frame-check.mjs <app directory> <folder for the test component>
+//     [--screenshots <folder>]
 //
 // The app needs Storybook and this build of the kit. The script writes a test
-// component, starts Storybook, and acts as the studio from another port.
+// component, starts Storybook on free ports, and acts as the studio from another
+// port. It takes a screenshot of every open page only when a check fails.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -21,6 +23,8 @@ import { chromium } from "playwright";
 
 const app = resolve(process.argv[2]);
 const folder = process.argv[3];
+const flag = process.argv.indexOf("--screenshots");
+const shots = flag === -1 ? null : resolve(process.argv[flag + 1]);
 const file = `${folder}/spike.tsx`;
 mkdirSync(join(app, folder), { recursive: true });
 const component = `import { useState } from "react";
@@ -501,6 +505,14 @@ try {
 } catch (error) {
   check("The check ran to the end", false, error.stack);
 } finally {
+  if (shots && !results.every(Boolean)) {
+    mkdirSync(shots, { recursive: true });
+    const pages = browser.contexts().flatMap((context) => context.pages());
+    for (const [index, page] of pages.entries())
+      await page
+        .screenshot({ path: join(shots, `page-${index + 1}.png`) })
+        .catch(() => {});
+  }
   await browser.close();
   stopAll();
   studio.server.close();
