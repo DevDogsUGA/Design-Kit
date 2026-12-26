@@ -72,7 +72,7 @@ const files: AppFiles = {
       problem: null,
     }),
   runApproval: () => Promise.resolve({ ok: false, error: "Not in this test." }),
-  removeApproval: () => Promise.resolve(),
+  removeApproval: () => Promise.resolve(null),
 };
 const options = (port: number) => ({
   port,

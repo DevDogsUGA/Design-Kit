@@ -1,8 +1,8 @@
 /** The approval files, and what Approve does to the app. */
 import { existsSync, readFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { basename, dirname, join, posix, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   CommandFailure,
   displayPath,
@@ -20,7 +20,7 @@ import {
   runPromote,
 } from "../cli/promote";
 import { withFilesLock } from "../cli/recover";
-import type { CommandResult } from "../core/cli-types";
+import type { CommandResult, Diagnostic } from "../core/cli-types";
 import type { DesignKitConfig } from "../core/config";
 import { toPosixPath } from "../core/stories";
 import {
@@ -37,6 +37,7 @@ import {
   followChanges,
   formatApproval,
   hashSource,
+  parseApproval,
   readApprovalFiles,
 } from "./approval-file";
 import {
@@ -269,9 +270,8 @@ export async function runApproval(
     if (component === null) {
       onStep("write");
       return await withFilesLock(appDir, async (recovery, isHeld) => {
-        const problem = recovery.find(({ severity }) => severity === "error");
-        if (problem)
-          return { ok: false, error: `${problem.message} ${problem.fix}` };
+        const problem = describeFailure(recovery);
+        if (problem !== null) return { ok: false, error: problem };
         return await withFileTransaction(
           [],
           async (transaction): Promise<ApprovalOutcome> => ({
@@ -355,7 +355,7 @@ export async function runApproval(
       ok: false,
       error:
         error instanceof FileConflict
-          ? `${toPosixPath(relative(appDir, error.path))} changed during the approval, so nothing was approved. Try again.`
+          ? changedText(appDir, error, "approved")
           : messageOf(error),
     };
   }
@@ -404,14 +404,62 @@ function assertSame(expected: Hashes, current: Hashes, when: string): void {
   );
 }
 
-/** Deletes the file. Does nothing when there is none. */
+/**
+ * Deletes the approval file, unless it differs from `approval`. `beforeCommit`
+ * saves the review that stays. When it fails, the file is back. Returns why
+ * nothing was withdrawn, or null.
+ */
 export async function removeApproval(
   appDir: string,
-  item: string,
-): Promise<void> {
-  const path = approvalPath(item);
-  if (path === null) throw new Error(badId(item));
-  await rm(join(appDir, path), { force: true });
+  approval: ApprovalFile,
+  beforeCommit: () => Promise<void>,
+): Promise<string | null> {
+  const path = approvalPath(approval.item);
+  if (path === null) throw new Error(badId(approval.item));
+  const file = join(appDir, path);
+  try {
+    return await withFilesLock(appDir, async (recovery, isHeld) => {
+      const problem = describeFailure(recovery);
+      if (problem !== null) return problem;
+      const bytes = existsSync(file) ? readFileSync(file) : null;
+      const found = parseApproval(`${bytes ?? ""}`, approval.item);
+      if (
+        bytes === null ||
+        !found.ok ||
+        !isDeepStrictEqual(found.approval, approval)
+      )
+        return changedText(appDir, new FileConflict(file), "withdrawn");
+      await withFileTransaction(
+        [],
+        async (transaction) => {
+          transaction.remove(file, bytes);
+          transaction.assertHeld();
+          await beforeCommit();
+        },
+        { journal: { appDir, command: "review" }, isHeld },
+      );
+      return null;
+    });
+  } catch (error) {
+    return error instanceof FileConflict
+      ? changedText(appDir, error, "withdrawn")
+      : messageOf(error);
+  }
+}
+
+/** Why the files are not ready for a change, or null. */
+function describeFailure(recovery: readonly Diagnostic[]): string | null {
+  const problem = recovery.find(({ severity }) => severity === "error");
+  return problem ? `${problem.message} ${problem.fix}` : null;
+}
+
+function changedText(
+  appDir: string,
+  { path, copy }: FileConflict,
+  what: "approved" | "withdrawn",
+): string {
+  const show = (file: string) => toPosixPath(relative(appDir, file));
+  return `${show(path)} changed meanwhile, so nothing was ${what}.${copy === null ? "" : ` The file with that change is ${show(copy)}.`} Try again.`;
 }
 
 /** Paths whose hash differs, or that only one of the two lists has. */

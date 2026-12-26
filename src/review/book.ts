@@ -605,13 +605,16 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         return fail(current, `${item.name} has no approval to withdraw.`);
       if (approval.approvedAt !== approvedAt)
         return fail(current, changedText(item));
-      // First, so that a failure loses nothing.
-      await store.update((saved) =>
-        keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
-      );
-      if (!lock.isHeld()) return fail(current, LOST_LOCK);
-      await files.removeApproval(appDir, id);
-      return { ok: true, state: (await refresh()).state };
+      const problem = await files.removeApproval(appDir, approval, async () => {
+        if (!lock.isHeld()) throw new Error(LOST_LOCK);
+        await store.update((saved) =>
+          keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
+        );
+      });
+      const next = await refresh();
+      return problem === null
+        ? { ok: true, state: next.state }
+        : fail(next, problem);
     } finally {
       await lock.release();
     }

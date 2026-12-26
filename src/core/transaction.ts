@@ -424,9 +424,10 @@ export class FileTransaction {
     this.#replace(path, { bytes: Buffer.from(content) }, expected);
   }
 
-  remove(path: string): void {
+  /** `expected` works as in `write`. */
+  remove(path: string, expected?: Buffer): void {
     const file = this.#prepare(path, null);
-    this.#change(() => setAside(file, this.#checkOf(file)).drop());
+    this.#change(() => setAside(file, this.#checkOf(file, expected)).drop());
     this.#written.set(file, null);
   }
 
