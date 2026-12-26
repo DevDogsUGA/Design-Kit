@@ -54,7 +54,12 @@ interface IndexEntry {
   name: string;
   importPath: string;
   tags: string[];
+  /** "test" for a test that belongs to a story. */
+  subtype?: unknown;
 }
+
+/** Storybook's tags for a page that a person wrote in MDX. */
+const WRITTEN_TAGS = ["attached-mdx", "unattached-mdx"];
 
 function isEntry(value: unknown): value is IndexEntry {
   if (typeof value !== "object" || value === null) return false;
@@ -90,8 +95,14 @@ export function listItems(
 
   const items = new Map<string, ReviewItem>();
   for (const entry of Object.values(entries).filter(isEntry)) {
-    const written = entry.type === "docs" && !entry.tags.includes("autodocs");
+    // A written page can have the "autodocs" tag too, from its component or from
+    // the project.
+    const written =
+      entry.type === "docs" &&
+      (!entry.tags.includes("autodocs") ||
+        WRITTEN_TAGS.some((tag) => entry.tags.includes(tag)));
     if (entry.type === "docs" && !written) continue;
+    if (entry.subtype === "test") continue;
     const split = entry.id.lastIndexOf("--");
     if (split < 1) continue;
     const story = {
@@ -107,10 +118,14 @@ export function listItems(
       item.stories.push(story);
       continue;
     }
+    const title = entry.title.split("/").at(-1)?.trim() || entry.title;
     const file = entry.importPath.replace(/^\.\//, "");
     items.set(id, {
       id,
-      name: entry.title.split("/").at(-1)?.trim() || entry.title,
+      // A page of a component has the component's title.
+      name: entry.tags.includes("attached-mdx")
+        ? `${title}: ${entry.name}`
+        : title,
       group: groupOf(file, paths),
       kind: written ? "docs" : "component",
       file,

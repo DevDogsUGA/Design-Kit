@@ -4,9 +4,16 @@
 //   node scripts/review-check.mjs <app directory> [--screenshots <folder>]
 //
 // The app needs a design-kit.json, an installed Storybook and this build of the
-// kit. The script writes one story file and removes it at the end.
+// kit. The script writes one story file and edits .storybook/preview, and undoes
+// both at the end.
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
@@ -52,6 +59,33 @@ export function Links() {
       <form>
         <button>Send</button>
       </form>
+      <a href="/top" target="_top">Top link</a>{" "}
+      <span onClick={(event) => event.stopPropagation()}>
+        <a href="/quiet">Quiet link</a>
+      </span>
+      <button type="button" onClick={() => (location.href = "/script")}>
+        Script
+      </button>
+      <button type="button" onClick={() => history.back()}>Go back</button>
+      <button
+        type="button"
+        onClick={(event) => {
+          const { currentTarget } = event;
+          void navigator.clipboard
+            .writeText("copied")
+            .then(() => (currentTarget.textContent = "Copied"));
+        }}
+      >
+        Copy
+      </button>
+      <dialog open>
+        <form method="dialog">
+          <button>Close dialog</button>
+        </form>
+      </dialog>
+      <button type="button" onClick={() => (location.hash = "part")}>
+        Hash
+      </button>
       <p id="part">Part</p>
     </nav>
   );
@@ -76,6 +110,11 @@ export const SlowPlay = {
 export const LongPage = { render: () => <Tall />, args: { title: "" } };
 `,
 );
+
+const previewFile = ["ts", "tsx"]
+  .map((type) => join(app, `.storybook/preview.${type}`))
+  .find((file) => existsSync(file));
+const previewText = readFileSync(previewFile, "utf8");
 
 const results = [];
 function check(name, ok, detail = "") {
@@ -115,6 +154,7 @@ try {
   browser = await chromium.launch();
   const context = await browser.newContext({
     viewport: { width: 1500, height: 900 },
+    permissions: ["clipboard-read", "clipboard-write"],
   });
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
@@ -205,6 +245,18 @@ try {
     (await preview().locator("[data-tone=loud]").count()) === 1 &&
       (await preview().getByRole("button", { name: "Close" }).count()) === 0,
   );
+
+  // A preview that opens with edits must also take the reset.
+  await details.getByLabel("title").fill("Edited again");
+  await preview().getByRole("heading", { name: "Edited again" }).waitFor();
+  await button("Phone").click({ modifiers: ["Control"] });
+  await settled(2);
+  await preview(1).getByRole("heading", { name: "Edited again" }).waitFor();
+  await details.getByRole("button", { name: "Reset" }).click();
+  await preview(1).getByRole("heading", { name: "Watch out" }).waitFor();
+  check("Reset also reaches a preview that opened with edits", true);
+  await page.getByTitle("Show only Desktop").click();
+  await settled(1);
 
   // Selection. None of it adds to the history.
   const before = await entries();
@@ -312,17 +364,28 @@ try {
   await page.getByRole("button", { name: "Fit to view" }).click();
   await page.waitForTimeout(300);
   const count = await entries();
-  for (const name of ["Router", "Send"])
-    await preview().getByRole("button", { name }).click();
-  for (const name of ["Page link", "Part link"])
-    await preview().getByRole("link", { name }).click();
+  const press = (role, name) =>
+    preview().getByRole(role, { name, exact: true }).click();
+  await press("button", "Close dialog");
+  const closes = (await preview().locator("dialog[open]").count()) === 0;
+  await press("button", "Copy");
+  await preview().getByRole("button", { name: "Copied" }).waitFor();
+  check("A story can close its dialog and copy text", closes);
+  for (const name of ["Router", "Send", "Script", "Go back"])
+    await press("button", name);
+  for (const name of ["Page link", "Top link", "Quiet link"])
+    await press("link", name);
+  await page.waitForTimeout(500);
+  await press("link", "Part link");
+  await press("button", "Hash");
   await page.waitForTimeout(500);
   const hash = await preview()
     .locator("html")
     .evaluate(() => location.hash);
   check(
-    "Links, routers and forms in a story add no history",
+    "Links, routers, forms and scripts in a story stay in it",
     (await entries()) === count &&
+      (await path()).startsWith("/library/check-notice?story=with-links") &&
       hash === "#part" &&
       (await preview().getByText("Page link").count()) === 1,
     `${count} and ${await entries()}`,
@@ -409,6 +472,22 @@ try {
   check("The preview script stays off in Storybook itself", !taken);
   await alone.close();
 
+  // An edit to Storybook's config makes Vite load the previews again.
+  await page.goto(`${origin}/library/check-notice?story=loud`);
+  await settled(1);
+  await preview()
+    .locator("html")
+    .evaluate((html) => (html.dataset.old = ""));
+  writeFileSync(previewFile, `${previewText}\n// review check\n`);
+  await preview().locator("html:not([data-old])").waitFor();
+  await settled(1);
+  await bar.getByRole("button", { name: "Plain" }).click();
+  await settled(1);
+  await preview().getByRole("heading", { name: "Hello" }).waitFor();
+  await details.getByLabel("title").fill("After the reload");
+  await preview().getByRole("heading", { name: "After the reload" }).waitFor();
+  check("The studio finds a preview again after it loads again", true);
+
   await page.setViewportSize({ width: 390, height: 800 });
   await button("Item list").click();
   await list.waitFor();
@@ -441,5 +520,6 @@ try {
     );
   rmSync(component);
   rmSync(stories);
+  writeFileSync(previewFile, previewText);
 }
 process.exit(results.length > 0 && results.every(Boolean) ? 0 : 1);
