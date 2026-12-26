@@ -34,6 +34,7 @@ import { describeReplacement, findDeprecatedUses } from "../core/deprecations";
 import {
   type ComponentsConfig,
   detectPackageManager,
+  findGitRoot,
   formatDesignKitCommand,
   isYarnClassic,
   localExecPrefix,
@@ -890,7 +891,7 @@ function nameFiles(files: readonly string[]): string {
 
 /**
  * Checks the folder where `review` keeps its files on this computer. An app
- * without the folder starts no Git.
+ * without the folder starts Git only in a repository.
  */
 async function checkReviewFolder(
   appDir: string,
@@ -907,8 +908,8 @@ async function checkReviewFolder(
     });
     return;
   }
-  if (!existsSync(join(appDir, STATE_FOLDER))) return;
-
+  const hasFolder = existsSync(join(appDir, STATE_FOLDER));
+  if (!hasFolder && findGitRoot(appDir) === null) return;
   const listed = async (...flags: string[]) => {
     const { exitCode, stdout } = await run(
       "git",
@@ -923,8 +924,11 @@ async function checkReviewFolder(
           .filter((file) => file && file !== `${STATE_FOLDER}/.gitignore`)
       : [];
   };
+  // The next commit has these, also after someone deleted the folder.
   const added = await listed("--cached");
-  const files = [...added, ...(await listed("--others", "--exclude-standard"))];
+  const files = hasFolder
+    ? [...added, ...(await listed("--others", "--exclude-standard"))]
+    : added;
   if (files.length === 0) return;
   diagnostics.push({
     id: "review.not-ignored",

@@ -74,7 +74,7 @@ Do not edit the files at `paths.theme` or `paths.ui` in this step. Do not use `P
 2. Ask the user to start `npx --no -- design-kit review`. Ask them to comment on all variants first, to say in each comment what to keep, change, or drop, to choose a design for each decision, and then to press Send feedback once.
 3. Call `list_work`, then `get_item` with the `item` id. Without these tools, ask the user to add `npx --no -- design-kit mcp` to your MCP servers, or to paste the text from Copy as Markdown.
 4. Read every comment and every requested change before you edit anything. If two comments conflict, ask the user which one wins.
-5. After you made and tested a change, call `mark_addressed` with the `comment` id, the `version` from `get_item`, and a `summary`. For a requested change, call `mark_change_addressed` with the `change` id instead. Only the user resolves, decides, and approves.
+5. After you made and tested a change, call `mark_addressed` with the `comment` id, the `version` from `get_item`, and a `summary`. For a requested change, call `mark_change_addressed` with the `change` id, the `version` of that change, and a `summary`. Only the user resolves, decides, and approves. Do not create, edit, or delete a file in `design-approvals/`.
 
 ## 3. Plan the synthesis
 
@@ -100,7 +100,7 @@ Re-skin a borrowed layout or component with the winning token layer. Do not copy
 2. Calculate the WCAG contrast ratio of every text, icon, and control border pair. Text needs 4.5. Large text, icons, and control borders need 3.
 3. List every custom `--text-*` and `--spacing-*` name. Check that each one is defined once in the winning token layer, and that no class uses an undefined name.
 4. Write stories for the candidate with a title of its own, and ask the user to comment on them in the studio. Fix the comments, and repeat until none is open.
-5. Ask the user to approve the candidate. Silence is not approval.
+5. Ask the user to approve the design of the candidate in the chat. Approve in the studio is for the drafts of the next step, because it writes an approval file for a story, and you delete the story of the candidate. Silence is not approval.
 
 ## 5. Hand off to Design-Kit
 
@@ -109,5 +109,5 @@ Re-skin a borrowed layout or component with the winning token layer. Do not copy
 3. Create or split the `Foundations*.mdx` pages. Tag a page `proposed` when its values are chosen, and `open` when a question remains. Never write the `agreed` tag yourself.
 4. Install each base component with `npx --no -- design-kit add <name> --json`. Do not run `shadcn add`.
 5. Rebuild the base components as drafts that use the theme tokens. Pages cannot import a draft until it is promoted.
-6. Delete `src/prototypes/<slug>/` once the drafts and their stories show the approved design. Remove its designs, items, and decisions from `design-review.json`, or delete the file if nothing is left.
+6. Delete `src/prototypes/<slug>/` once the drafts and their stories show the approved design. If the user approved a prototype in the studio, ask them first to click Withdraw approval there. Remove its designs, items, and decisions from `design-review.json`, or delete the file if nothing is left.
 7. Switch to the `design-system` skill for the review of the drafts. Approve in the studio also promotes a draft. Run `npx --no -- design-kit promote <name> --json` only if the user approves the component without the studio.

@@ -5,7 +5,7 @@
 //     [--port <number>]
 //
 // The app needs a design-kit.json, an installed Storybook and this build of the
-// kit. The script writes two story files and edits .storybook/preview and
+// kit. The script writes a component and two story files and edits .storybook/preview and
 // design-kit.json, and undoes all of it at the end.
 import { spawn } from "node:child_process";
 import {
@@ -18,6 +18,7 @@ import {
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { refuseExisting } from "./refuse-existing.mjs";
 
 const app = resolve(process.argv[2]);
 const option = (name) => {
@@ -39,6 +40,7 @@ const component = join(app, config.paths.components, "review-check.tsx");
 const stories = join(app, config.paths.components, "review-check.stories.tsx");
 // The history checks need a second component, and a new app has none.
 const second = join(app, config.paths.components, "review-other.stories.tsx");
+refuseExisting([component, stories, second]);
 writeFileSync(
   second,
   `export default { title: "Check/Second", tags: ["proposed"] };

@@ -765,11 +765,12 @@ describe("the folder of the review", () => {
     write(".design-kit/studio-1.json", "{}");
   };
 
-  it("does not ask Git in an app that never used review", async () => {
+  it("says nothing in an app that never used review", async () => {
+    const outside = runWithGit();
+    expect((await doctor({}, outside)).diagnostics).toEqual([]);
+    expect(asksGit(outside)).toBe(false);
     await git("init", "--quiet");
-    const run = runWithGit();
-    expect((await doctor({}, run)).diagnostics).toEqual([]);
-    expect(asksGit(run)).toBe(false);
+    expect((await doctor({}, runWithGit())).diagnostics).toEqual([]);
   });
 
   it("says nothing while Git ignores the folder", async () => {
@@ -811,6 +812,11 @@ describe("the folder of the review", () => {
     expect(found).toEqual(warning("review.not-ignored"));
     expect(found.message).not.toContain("studio-1.json");
     expect(found.fix).toContain("git rm -r --cached .design-kit");
+    // The next commit has the file, although the folder is gone.
+    rmSync(join(app, ".design-kit"), { recursive: true });
+    expect((await onlyDiagnostic(runWithGit())).message).toContain(
+      ".design-kit/review.json",
+    );
   });
 
   it("review.not-ignored works in an app below the root of the repository", async () => {

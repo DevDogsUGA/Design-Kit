@@ -47,6 +47,10 @@ describe("annotations", () => {
       'export default createStorybookPreview({ "annotations": true });',
     ],
     [
+      "a part of the options",
+      "const shared = { annotations: true };\nexport default createStorybookPreview({ ...shared, tags: [] });",
+    ],
+    [
       "an object of its own",
       "const options = { annotations: isDev };\nexport default createStorybookPreview(options);",
     ],
@@ -68,6 +72,10 @@ describe("annotations", () => {
     [
       "with it in a string",
       "export default createStorybookPreview({ parameters: { note: 'annotations: true' } });",
+    ],
+    [
+      "with another option of that name",
+      "export default createStorybookPreview({ parameters: { annotations: true }, tags: [] });",
     ],
     [
       "with a longer name",
@@ -121,6 +129,10 @@ describe("PrototypeCanvas", () => {
       "only its types",
       `import type { PrototypeCanvasProps } from "${MODULE}";`,
     ],
+    [
+      "its types and a component of the app",
+      `import { type PrototypeCanvas as Kit, formatPrototypeBatch } from "${MODULE}";\nimport type { PrototypeCanvasProps } from "${MODULE}";\nexport function PrototypeCanvas() {}`,
+    ],
     ["only a helper", `import { formatPrototypeBatch } from "${MODULE}";`],
     ["a comment", `// import { PrototypeCanvas } from "${MODULE}";`],
     ["a component of the app", 'import { PrototypeCanvas } from "./canvas";'],
@@ -128,6 +140,28 @@ describe("PrototypeCanvas", () => {
     write(FILE, `${text}\n`);
     expect(find()).toEqual([]);
   });
+
+  it("is found in an MDX page", () => {
+    write(
+      "src/compare.mdx",
+      `import { PrototypeCanvas } from "${MODULE}";\n\n# It's a page\n\n<PrototypeCanvas variants={[]} />\n`,
+    );
+    expect(find()).toEqual(["prototype.canvas-deprecated src/compare.mdx"]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "is found beside a folder that this user may not read",
+    () => {
+      write(FILE, `import { PrototypeCanvas } from "${MODULE}";\n`);
+      write("private/a.ts", "");
+      fs.chmodSync(join(app, "private"), 0);
+      try {
+        expect(find()).toEqual(FOUND);
+      } finally {
+        fs.chmodSync(join(app, "private"), 0o700);
+      }
+    },
+  );
 
   it("looks outside src, and in no folder with packages or output", () => {
     const text = `import { PrototypeCanvas } from "${MODULE}";\n`;
@@ -164,7 +198,11 @@ describe("the built /storybook entry", () => {
       [
         "--input-type=module",
         "--eval",
-        `import { createStorybookMain } from ${JSON.stringify(entry)}; createStorybookMain();`,
+        `import { createStorybookMain } from ${JSON.stringify(entry)};
+import { copyFileSync } from "node:fs";
+createStorybookMain();
+copyFileSync("src/page.tsx", "src/other.tsx");
+createStorybookMain();`,
       ],
       {
         cwd: app,

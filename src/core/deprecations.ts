@@ -31,10 +31,18 @@ const CANVAS = {
   id: "prototype.canvas-deprecated",
   message: "PrototypeCanvas is deprecated.",
 };
-const CANVAS_MODULE = /["'`]@devdogsuga\/design-kit\/prototype["'`]/;
+const CANVAS_MODULE = String.raw`["'\`]@devdogsuga\/design-kit\/prototype["'\`]`;
+/** `import` or `export`, then "type" or nothing, and what stands before `from`. */
+const CANVAS_IMPORTS = new RegExp(
+  String.raw`\b(?:import|export)\s+(type\s)?((?:(?!\b(?:import|export)\b)[^;"'\`])*?)\bfrom\s*${CANVAS_MODULE}`,
+  "g",
+);
+const CANVAS_ON_DEMAND = new RegExp(
+  String.raw`\b(?:import|require)\s*\(\s*${CANVAS_MODULE}\s*\)`,
+);
 
 const PREVIEW_FILE = /^\.storybook\/preview\.[cm]?[jt]sx?$/;
-const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
+const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|mdx)$/;
 const SKIPPED_FOLDERS = new Set([
   "node_modules",
   "dist",
@@ -68,11 +76,11 @@ export function findDeprecatedUses(
   });
 }
 
-/** One text for each deprecated option that the app uses. */
+/** One entry for each deprecated option that the app uses. */
 export function describeDeprecatedUses(
   host: DeprecationHost,
   appDir: string,
-): string[] {
+): { id: string; text: string }[] {
   const uses = findDeprecatedUses(host, appDir);
   if (uses.length === 0) return [];
   const replacement = describeReplacement(
@@ -82,14 +90,19 @@ export function describeDeprecatedUses(
     const files = uses.filter((use) => use.id === id).map(({ file }) => file);
     return files.length === 0
       ? []
-      : [`${message} ${replacement} Used in ${files.join(", ")}.`];
+      : [
+          {
+            id,
+            text: `${message} ${replacement} Used in ${files.join(", ")}.`,
+          },
+        ];
   });
 }
 
 const hasPrinted = new Set<string>();
 
 /**
- * Prints each text of `describeDeprecatedUses` once to stderr. It does nothing
+ * Prints one text for each deprecated option to stderr, once. It does nothing
  * outside development, where a build or a story test loads the same config. It
  * never throws, because a warning must not stop Storybook.
  */
@@ -103,9 +116,9 @@ export function warnAboutDeprecatedUses(appDir: string): void {
       fs: process.getBuiltinModule("node:fs"),
       path: process.getBuiltinModule("node:path"),
     };
-    for (const text of describeDeprecatedUses(host, appDir)) {
-      if (hasPrinted.has(text)) continue;
-      hasPrinted.add(text);
+    for (const { id, text } of describeDeprecatedUses(host, appDir)) {
+      if (hasPrinted.has(id)) continue;
+      hasPrinted.add(id);
       console.error(text);
     }
   } catch {
@@ -116,9 +129,14 @@ export function warnAboutDeprecatedUses(appDir: string): void {
 function listScripts({ fs, path }: DeprecationHost, appDir: string): string[] {
   const files: string[] = [];
   const visit = (folder: string) => {
-    const entries = fs.readdirSync(path.join(appDir, folder), {
-      withFileTypes: true,
-    });
+    let entries: ReturnType<typeof fs.readdirSync> = [];
+    try {
+      entries = fs.readdirSync(path.join(appDir, folder), {
+        withFileTypes: true,
+      });
+    } catch {
+      // This user may not read the folder. The others still count.
+    }
     for (const entry of entries) {
       const file = folder ? `${folder}/${entry.name}` : entry.name;
       const isHidden = entry.name.startsWith(".") && file !== ".storybook";
@@ -136,26 +154,50 @@ function listScripts({ fs, path }: DeprecationHost, appDir: string): string[] {
   return files.sort();
 }
 
+const ANNOTATIONS_KEY = /(?<![\w$.])annotations\s*(?:,|\}|:(?!\s*false\b))/;
+
 function usesAnnotations(source: string): boolean {
   if (!source.includes("annotations")) return false;
-  const code = withoutComments(source);
-  return (
-    /\bcreateStorybookPreview\b/.test(code) &&
-    /(?<![\w$.])annotations\s*(?:,|\}|:(?!\s*false\b))/.test(
-      // A quoted key counts, and other texts do not.
-      withoutTexts(
-        code.replaceAll(/(["'])annotations\1(?=\s*:)/g, "annotations"),
-      ),
-    )
+  const code = withoutTexts(
+    // A quoted key counts, and other texts do not.
+    withoutComments(source).replaceAll(
+      /(["'])annotations\1(?=\s*:)/g,
+      "annotations",
+    ),
   );
+  if (!/\bcreateStorybookPreview\b/.test(code)) return false;
+  const [, options] =
+    /\bcreateStorybookPreview\s*\(\s*(\{[^]*)/.exec(code) ?? [];
+  const own = options === undefined ? null : ownKeysOf(options);
+  // The options can come from an object that the file has somewhere else.
+  return ANNOTATIONS_KEY.test(own === null || own.includes("...") ? code : own);
+}
+
+/** The text of the first object in the code, without what is nested in it. */
+function ownKeysOf(code: string): string {
+  let depth = 0;
+  let own = "";
+  for (const sign of code) {
+    if ("{[(".includes(sign)) depth += 1;
+    if (depth === 1) own += sign;
+    if ("}])".includes(sign)) depth -= 1;
+    if (depth === 0) break;
+  }
+  return own;
 }
 
 function usesCanvas(source: string): boolean {
   if (!source.includes("PrototypeCanvas")) return false;
   const code = withoutComments(source);
-  return (
-    CANVAS_MODULE.test(code) && /\bPrototypeCanvas\b/.test(withoutTexts(code))
-  );
+  const isNamed = /\bPrototypeCanvas\b/.test(withoutTexts(code));
+  if (isNamed && CANVAS_ON_DEMAND.test(code)) return true;
+  return [...code.matchAll(CANVAS_IMPORTS)].some(([, type, names = ""]) => {
+    if (type) return false;
+    if (names.includes("*")) return /\.\s*PrototypeCanvas\b/.test(code);
+    return names
+      .split(/[{},]/)
+      .some((name) => /^PrototypeCanvas(\s+as\s|$)/.test(name.trim()));
+  });
 }
 
 // TypeScript would read the code exactly, but the /storybook entry must not

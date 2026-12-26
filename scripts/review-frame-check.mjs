@@ -20,12 +20,19 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { refuseExisting } from "./refuse-existing.mjs";
 
 const app = resolve(process.argv[2]);
 const folder = process.argv[3];
 const flag = process.argv.indexOf("--screenshots");
 const shots = flag === -1 ? null : resolve(process.argv[flag + 1]);
 const file = `${folder}/spike.tsx`;
+refuseExisting(
+  [
+    ...["spike.tsx", "spike.stories.tsx", "spike-word", "spike-word.ts"],
+    ...["spike-other.tsx", "spike-other.stories.tsx"],
+  ].map((name) => join(app, folder, name)),
+);
 mkdirSync(join(app, folder), { recursive: true });
 const component = `import { useState } from "react";
 import { createPortal } from "react-dom";

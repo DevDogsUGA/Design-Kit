@@ -6,7 +6,7 @@ The package is published on npm as [`@devdogsuga/design-kit`](https://www.npmjs.
 
 ## Get started
 
-You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Node 22.20, 24, or 26 and later. The commands use npm. [Package managers](#package-managers) has the ones for pnpm, Yarn and Bun.
+You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Node 22.20, 24, or 26 and later. The commands use npm. [Package managers](#package-managers) has the ones for pnpm, Yarn and Bun, with another one for the first install.
 
 1. **Set up the app.** Run this in the app directory:
 
@@ -22,6 +22,8 @@ You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Nod
    ```sh
    npm run review
    ```
+
+   If `package.json` had another script `review` before, `init` kept it. Run `npx --no -- design-kit review` then.
 
 3. **Approve a first component.** Open the Review tab and choose a draft. Go through its steps, approve each variation, run the checks, and click Approve. The studio moves the component from the draft folder to the `ui` folder. Approve needs your `user.name` in Git.
 
@@ -62,15 +64,15 @@ When `components.json` points `aliases.utils` at an existing local helper file t
 
 ### Package managers
 
-The `design-kit` commands in this README use npm. Replace the start of each command with the one of your package manager. `init`, `update`, and `design-kit skill` write the commands in the skills with the runner of the project.
+The `design-kit` commands in this README use npm. Replace `npx --no --` with the start for your package manager. The first `init` needs a command that downloads the package, and every later command runs the one that the app installed. `init`, `update`, and `design-kit skill` write the commands in the skills with the runner of the project.
 
-| Project          | Start of each command   |
-| :--------------- | :---------------------- |
-| npm              | `npx --no --`           |
-| pnpm             | `pnpm exec`             |
-| Yarn 2 and later | `yarn exec`             |
-| Yarn 1           | `yarn --silent exec --` |
-| Bun              | `bunx --no-install`     |
+| Project          | First install                          | Start of each later command |
+| :--------------- | :------------------------------------- | :-------------------------- |
+| npm              | `npx @devdogsuga/design-kit init`      | `npx --no --`               |
+| pnpm             | `pnpm dlx @devdogsuga/design-kit init` | `pnpm exec`                 |
+| Yarn 2 and later | `yarn dlx @devdogsuga/design-kit init` | `yarn exec`                 |
+| Yarn 1           | `npx @devdogsuga/design-kit init`      | `yarn --silent exec --`     |
+| Bun              | `bunx @devdogsuga/design-kit init`     | `bunx --no-install`         |
 
 `npx --no --` runs the `design-kit` that the app installed, and the `--` passes every later flag, such as `--json`, to `design-kit`. In Yarn 1, `--silent` keeps the Yarn banner out of stdout, so `--json` output still parses, and `--` passes every later flag to `design-kit`.
 
@@ -114,17 +116,19 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
 | `storybook.annotations-deprecated` | Warning  | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)             |
 | `prototype.canvas-deprecated`      | Warning  | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                  |
 
+The last two read the source of the app and can miss a use, such as options that `.storybook/preview` imports from another file. They do not look for `createAgentationDecorator`, which is deprecated too.
+
 ## Adopt existing components
 
 A component that was in the `ui` folder before Design-Kit can stay there. While `storyCoverage.exclude` in `design-kit.json` lists it, its story may be missing, `proposed`, or `open`. `promote` requires `proposed`, so settle the questions in an `open` story and change its tag to `proposed` first. Pass `design-kit doctor --strict --allow-baseline` in CI to fail on errors and other warnings while still allowing the adoption exclusion list.
 
 1. Run `npx --no -- design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
 2. Edit the story to show the component's real states, and have a person review it.
-3. Approve it in the [review studio](#review-studio), or run `npx --no -- design-kit promote <name>` after the review. Both do the same: the command leaves the component in place, changes the story's tag to `agreed`, and removes the component from `storyCoverage.exclude`.
+3. Approve it in the [review studio](#review-studio), or run `npx --no -- design-kit promote <name>` after the review. Both leave the component in place, change the story's tag to `agreed`, and remove the component from `storyCoverage.exclude`. Only the studio also writes an approval file, so only then does `doctor` report a later change of the component.
 
 ## Review studio
 
-`design-kit review` opens a page that shows every story of the app. It starts the app's Storybook on a free port, prints a private link to stderr, and opens the link in a browser. Press Ctrl+C to stop both.
+`design-kit review` opens a page that shows every story of the app. It starts the app's Storybook on a free port, prints a private link to stderr, and opens the link in a browser. It opens no browser in CI, with `--json`, or without an interactive terminal. Press Ctrl+C to stop both.
 
 ```sh
 npx --no -- design-kit review
@@ -246,9 +250,9 @@ A new name, description or option text opens a decision again, and so does a new
 
 ### Preview the site
 
-Site preview, in the top bar, shows the app's own pages at the size of each device. The studio starts the app's Vite server on a free port when you open the view, so your own dev server can keep running. A link that you follow on one device opens on every device that shows the same page. The Back and Forward buttons of the browser move between pages.
+Site preview, in the top bar, shows the app's own pages at the size of each device. The studio starts the app's Vite server on a free port when you open the view, so your own dev server can keep running. A link that you click on one device opens on every device that shows the same page. The Back and Forward buttons of the browser move between pages.
 
-- The page selector lists the pages from the app's route files. In the search with Ctrl+K, `/` lists them too, and `!` lists the review steps. A route with parameters needs an example path in `design-kit.json`:
+- The page selector lists the pages from the route files of TanStack Router or vinext, in the folder `paths.routes`. An app with another router shows its start page and what its links open, and its selector is empty. In the search with Ctrl+K, `/` lists them too, and `!` lists the review steps. A route with a required parameter needs an example path in `design-kit.json`:
 
   ```json
   { "review": { "pages": { "/events/$id": "/events/42" } } }
@@ -258,7 +262,7 @@ Site preview, in the top bar, shows the app's own pages at the size of each devi
 - Inspect and comments work as in the Library. A comment belongs to the component that you choose, or to the page when the page is an item of the review. Its pin shows only on the device and theme where you wrote it.
 - A link to another site does not open. The studio shows where it leads.
 - The site gets the environment of the command, so `with-env design-kit review` works. The preview does not sign in for you, and a form can change real data that the app reaches. With Cloudflare, it works on a copy of the local data from its start.
-- The theme sets `prefers-color-scheme` and the class or attribute that `.storybook/preview` sets. It does not change a theme that the app keeps in local storage.
+- The theme sets `prefers-color-scheme` and the class or attribute that `.storybook/preview` sets. The studio reads that from the source, so `withThemeByClassName` or `withThemeByDataAttribute` needs its `themes` written out in the call. It does not change a theme that the app keeps in local storage.
 
 The preview does not support a Vite `base` other than `/`, and does not list the `@slot` pages of vinext. A form that sends data with POST adds a history entry of its own. While you type in a field that changes the address, the other devices load the page again.
 
@@ -444,7 +448,7 @@ Install the new version, then run `npx --no -- design-kit update`. To add the sc
 
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.
-- The key `review.breakpoints` in `design-kit.json`.
+- The keys `review.breakpoints` and `review.pages` in `design-kit.json`.
 - The entry `@devdogsuga/design-kit/storybook/review-frame`. The studio adds it to the previews, and apps do not import it.
 - The variables `DESIGN_KIT_WEBHOOK_URL` and `DESIGN_KIT_WEBHOOK_SECRET`.
 - The checks of `doctor` in [Check the setup](#check-the-setup). An app that uses a deprecated option now gets a warning, which fails `doctor --strict`.
@@ -470,7 +474,7 @@ If a step fails, the command prints the folder and leaves it in place. Run one f
 
 `node scripts/browser-checks.mjs <fixture>` sets up a copy of a fixture with `init` and runs the browser checks of the studio in it, as CI does. It takes about seven minutes. Names of checks after the fixture, such as `studio frame`, run only those. Chromium comes from `pnpm exec playwright install --only-shell chromium`. To add a check, add its script to the list in that file.
 
-Each check is also a script of its own. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. All five take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
+Each check is also a script of its own. They write files into the app and remove them at the end, so use a copy of an app. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. All five take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 
