@@ -5,6 +5,7 @@ import {
   type SiteView,
 } from "../../src/review/address";
 import { arrangePages } from "../../src/review/arrange";
+import { readMessage } from "../../src/review/channel";
 import { followPages } from "../../src/review/site";
 
 const project = { colorSchemes: ["light", "dark"] as const };
@@ -113,5 +114,58 @@ describe("a link in a page", () => {
   it("changes nothing for a page that is no longer on screen", () => {
     expect(followPages(["/b"], "/a", "/c")).toBeNull();
     expect(followPages(["/a"], "/a", "/a")).toBeNull();
+  });
+});
+
+describe("the messages of a page", () => {
+  const send = (data: object) =>
+    readMessage({ channel: "design-kit-review", ...data });
+
+  it("name a path of the site", () => {
+    expect(send({ type: "arrived", path: "/events?tab=map#a" })).toEqual({
+      ...{ kind: "arrived", path: "/events?tab=map#a" },
+    });
+    expect(send({ type: "navigated", path: "/a", how: "push" })).toEqual({
+      ...{ kind: "navigated", path: "/a", how: "push" },
+    });
+    // Only a click of the reviewer adds an entry to the history.
+    expect(send({ type: "navigated", path: "/a", how: "other" })).toEqual({
+      ...{ kind: "navigated", path: "/a", how: "replace" },
+    });
+  });
+
+  it.each([
+    "//example.com",
+    "https://example.com",
+    "",
+    "/a b",
+    4,
+    "/" + "a".repeat(5000),
+  ])("cannot name %j", (path) => {
+    expect(send({ type: "arrived", path })).toBeNull();
+    expect(send({ type: "navigated", path, how: "push" })).toBeNull();
+  });
+
+  it("say where a link to another site leads", () => {
+    const outside = (url: unknown) => send({ type: "outside", url });
+    expect(outside("https://example.com/a?b=c")).toEqual({
+      ...{ kind: "outside", url: "https://example.com/a?b=c" },
+    });
+    expect(outside("mailto:team@example.com")).toMatchObject({
+      url: "mailto:team@example.com",
+    });
+    expect(outside("javascript:alert(1)")).toBeNull();
+    expect(outside("nothing")).toBeNull();
+    expect(outside(`https://example.com/${"a".repeat(900)}`)).toMatchObject({
+      url: expect.stringMatching(/^.{300}…$/),
+    });
+  });
+
+  it("list the elements of a component", () => {
+    const found = (elements: unknown) => send({ type: "found", elements });
+    expect(
+      found([{ path: "main > a", name: "a", extra: 1 }, { path: 4 }, null]),
+    ).toEqual({ kind: "found", elements: [{ path: "main > a", name: "a" }] });
+    expect(found("all")).toEqual({ kind: "found", elements: [] });
   });
 });

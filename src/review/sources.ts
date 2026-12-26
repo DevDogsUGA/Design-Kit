@@ -36,6 +36,22 @@ export interface SourceReader {
   read: (items: readonly SourceItem[]) => Promise<Record<string, ItemSources>>;
 }
 
+/** The items that a page of the site shows. */
+export interface PageSources {
+  /** The item whose component the page is. */
+  item: string | null;
+  /** Every other item that it imports, also through one of them. */
+  uses: string[];
+}
+
+export interface PageSourceReader {
+  /** Each page is its file and the layouts around it, relative to the app. */
+  readPages: (
+    items: readonly SourceItem[],
+    pages: readonly (readonly string[])[],
+  ) => Promise<PageSources[]>;
+}
+
 /** What the imports of one file lead to. */
 interface Reached {
   files: string[];
@@ -63,7 +79,7 @@ export function createSourceReader({
 }: {
   appDir: string;
   config: DesignKitConfig;
-}): SourceReader {
+}): SourceReader & PageSourceReader {
   const finder = createPackageFinder();
   const scanner = createPackageScanner(finder);
   const sourceFiles = createSourceFiles({ appDir, config }, finder);
@@ -92,12 +108,35 @@ export function createSourceReader({
       last = { state, result };
       return result;
     },
+    async readPages(items, pages) {
+      const inApp = (file: string) => join(paths.appDir, file);
+      const entries = items.map(({ file }) => inApp(file));
+      const files = pages.map((page) => page.map(inApp));
+      const opened = await sourceFiles.open([...entries, ...files.flat()]);
+      let found: PageSources[] = [];
+      describeItems(items, entries, opened, (reach, owners) => {
+        found = files.map((page) => {
+          const [item = null] = owners(page[0] ?? "") ?? [];
+          const ids = [...reach(page)].flatMap((file) => [
+            ...(owners(file) ?? []),
+          ]);
+          const uses = new Set(ids.filter((id) => id !== item));
+          return { item, uses: [...uses].sort() };
+        });
+      });
+      return found;
+    },
   };
 
   function describeItems(
     items: readonly SourceItem[],
     entries: readonly string[],
     { files, storybook }: { files: OpenFiles; storybook: string[] },
+    /** Asks only about pages, so no item is described. */
+    forPages?: (
+      reach: (starts: Iterable<string>) => Set<string>,
+      owners: (file: string) => Set<string> | undefined,
+    ) => void,
   ): Record<string, ItemSources> {
     const { load } = files;
     const theme = themeSheets.read(paths.theme, files);
@@ -266,6 +305,10 @@ export function createSourceReader({
       return reached;
     }
 
+    if (forPages) {
+      forPages(reach, owners);
+      return {};
+    }
     const reached = entries.map((entry) => reach([entry]));
     const setup = reach(storybook);
     const itemTheme = createItemTheme({

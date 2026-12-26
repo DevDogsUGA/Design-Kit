@@ -4,6 +4,7 @@ import type { Comment, CommentPlace } from "./comments";
 import type { ItemReview, VariationKey } from "./contract";
 import type { FramePart } from "./frame-messages";
 import type { ReviewItem, ReviewStory } from "./items";
+import { isComponentOf } from "./story-file";
 
 /** `story` is a slug, so a comment keeps its place when a draft moves. */
 export type LibraryPlace = Extract<CommentPlace, { view: "library" }>;
@@ -15,14 +16,6 @@ export interface Part {
   /** Tag of the element at `path`. */
   name: string | null;
 }
-
-const withoutSuffix = (file: string) =>
-  file.replace(/(\.stories)?\.[^./]+$/, "");
-
-/** A component is next to its story and has the same name. */
-const isFileOf = (file: string, item: ReviewItem) =>
-  !/\.stories\.[^./]+$/.test(file) &&
-  `/${withoutSuffix(file)}`.endsWith(`/${withoutSuffix(item.file)}`);
 
 /**
  * The items around an element, from the one in the preview inward. The others
@@ -50,7 +43,7 @@ export function partsAt(
   const others = items.filter(({ id }) => used.has(id));
   const inner = new Map<string, Part>();
   for (const { file, path, name } of found) {
-    const match = others.find((other) => isFileOf(file, other));
+    const match = others.find((other) => isComponentOf(file, other.file));
     if (match && !inner.has(match.id))
       inner.set(match.id, { item: match, path, name });
   }

@@ -35,6 +35,8 @@ export default defineConfig([
       cli: "src/cli/index.ts",
       eslint: "src/eslint/index.ts",
       vitest: "src/vitest/index.ts",
+      // `design-kit review` starts it as a child process.
+      "review-site-server": "src/review/site-server.ts",
     },
     deps: {
       // The tools for agents. Only an `import()` reaches them, so they are in
@@ -88,6 +90,17 @@ export default defineConfig([
       onlyBundle: ["react-grab", "bippy"],
       onlyImport: declaredPackages,
     },
+  },
+  {
+    // The script for the app's own pages in the site preview. The child process
+    // reads this file, so it has no imports.
+    ...shared,
+    name: "site-frame",
+    platform: "browser",
+    outDir: "dist/review",
+    entry: { "site-frame": "src/review/site-frame.ts" },
+    dts: false,
+    deps: { onlyBundle: ["react-grab", "bippy"], alwaysBundle: [/./] },
   },
   {
     // Runs in the browser, in the story tests that `design-kit review` starts.

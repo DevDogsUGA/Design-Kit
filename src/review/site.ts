@@ -8,6 +8,8 @@
  * This file is safe to load in a browser.
  */
 
+import type { ColorScheme } from "../theme/types";
+
 export interface SitePage {
   /** As the router writes it, such as "/events/$id" or "/events/[id]". */
   route: string;
@@ -21,6 +23,8 @@ export interface SitePage {
   path: string | null;
   /** The item whose component this page is. */
   item: string | null;
+  /** Ids of the items that it imports, also through its layouts. */
+  uses: string[];
 }
 
 export interface SiteState {
@@ -30,6 +34,19 @@ export interface SiteState {
   /** The last output of a server that failed. */
   error: string | null;
   pages: SitePage[];
+}
+
+/**
+ * How the app's Storybook config sets a theme, read from its preview file. The
+ * pages get the same class or attribute.
+ */
+export interface ThemeSwitch {
+  /** Selector of the element that gets it. */
+  parent: string;
+  /** "class", or the name of an attribute. */
+  attribute: string;
+  /** Classes separated by spaces, or the value of the attribute. */
+  values: Partial<Record<ColorScheme, string>>;
 }
 
 /** A path of the app's site. Two slashes would lead to another host. */

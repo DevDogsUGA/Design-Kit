@@ -10,6 +10,7 @@ import {
   type ReviewRect,
 } from "./frame-messages";
 import type { PropValue } from "./props";
+import { SITE_PAGE } from "./site";
 import type { ReviewSource } from "../storybook/frame-elements";
 
 const STORYBOOK_CHANNEL = "storybook-channel";
@@ -60,7 +61,16 @@ export type FrameMessage =
       shift: boolean;
     }
   | { kind: "key"; key: FrameKey }
-  | { kind: "report"; report: FrameReport };
+  | { kind: "report"; report: FrameReport }
+  | SiteMessage;
+
+/** From a page of the site. A path always belongs to the site itself. */
+export type SiteMessage =
+  | { kind: "arrived"; path: string }
+  | { kind: "navigated"; path: string; how: "push" | "replace" }
+  /** `url` is only a text to show. */
+  | { kind: "outside"; url: string }
+  | { kind: "found"; elements: { path: string; name: string }[] };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -264,11 +274,49 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
       const key = readKey(data);
       return key && { kind: "key", key };
     }
+    case "arrived": {
+      const path = readPath(data.path);
+      return path === null ? null : { kind: "arrived", path };
+    }
+    case "navigated": {
+      const path = readPath(data.path);
+      const how = data.how === "push" ? "push" : "replace";
+      return path === null ? null : { kind: "navigated", path, how };
+    }
+    case "outside": {
+      const url = readOutside(data.url);
+      return url === null ? null : { kind: "outside", url };
+    }
+    case "found":
+      return { kind: "found", elements: listOf(data.elements, readFound) };
     default: {
       const report = readReport(data);
       return report && { kind: "report", report };
     }
   }
+}
+
+/** Longer than any address that a browser and a server both accept. */
+const LONGEST_PATH = 4000;
+const LONGEST_URL = 300;
+
+const readPath = (path: unknown): string | null =>
+  typeof path === "string" &&
+  path.length <= LONGEST_PATH &&
+  SITE_PAGE.test(path)
+    ? path
+    : null;
+
+function readOutside(url: unknown): string | null {
+  if (typeof url !== "string" || !URL.canParse(url)) return null;
+  const { protocol, href } = new URL(url);
+  if (!/^(https?|mailto|tel|sms):$/.test(protocol)) return null;
+  return href.length > LONGEST_URL ? `${href.slice(0, LONGEST_URL)}…` : href;
+}
+
+function readFound(value: unknown): { path: string; name: string } | null {
+  if (!isRecord(value) || !hasTexts(value, ["path", "name"])) return null;
+  return { path: value.path, name: value.name };
 }
 
 function readKey(data: Record<string, unknown>): FrameKey | null {

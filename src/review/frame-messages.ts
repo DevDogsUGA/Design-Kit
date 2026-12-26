@@ -1,5 +1,6 @@
 /** Shared by the studio and the script inside a preview frame. */
 import type { ReviewElement } from "../storybook/frame-elements";
+import type { ColorScheme } from "../theme/types";
 
 export const REVIEW_CHANNEL = "design-kit-review";
 
@@ -58,7 +59,26 @@ export type FrameRequest =
   | { type: "reveal"; path: string; name?: string }
   | { type: "measure" }
   /** Reports the area that the content covers, now and after each change. */
-  | { type: "watch-content" };
+  | { type: "watch-content" }
+  // Only a page of the site takes these.
+  /** Opens another page in place of this one, without a history entry. */
+  | { type: "visit"; path: string }
+  | { type: "theme"; theme: ColorScheme }
+  /**
+   * Reports the elements of the component whose story file this is, now and
+   * after each change. Null ends that.
+   */
+  | { type: "find"; file: string | null };
+
+/** What a page of the site says about where it is. */
+export type SiteReport =
+  /** A page has loaded. */
+  | { type: "arrived"; path: string }
+  /** "push" when a click or a key of the reviewer led there. */
+  | { type: "navigated"; path: string; how: "push" | "replace" }
+  /** The page wanted to open another site. It did not. */
+  | { type: "outside"; url: string }
+  | { type: "found"; elements: Required<Omit<TrackedElement, "id">>[] };
 
 /**
  * Lowercase names of the keys that a frame sends to the studio. None of them
