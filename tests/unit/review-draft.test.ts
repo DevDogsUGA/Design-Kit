@@ -21,6 +21,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { withFilesLock } from "../../src/cli/recover";
 import type * as Recover from "../../src/cli/recover";
 import type { Diagnostic } from "../../src/core/cli-types";
 import type { DesignKitConfig } from "../../src/core/config";
@@ -430,6 +431,58 @@ describe("an approval of a draft that was compared with another", () => {
     const { state } = await act(book, { type: "approve", item: "draft-chip" });
     expect(state.items["ui-chip"]?.status).toBe("approved");
   });
+  it.each(["before the click", "while the approval begins"])(
+    "is refused when the other changes %s",
+    async (when) => {
+      const book = await compare('import "./chip";');
+      const seen = await book.readState();
+      const edit = () => {
+        onIndex = () => {};
+        write(late, 'import "./chip";\nexport const Bold = () => 1;\n');
+      };
+      if (when === "before the click") edit();
+      else
+        onIndex = () => {
+          if (exists(".design-kit/approval-lock")) edit();
+        };
+      const approve = { type: "approve", item: "draft-chip" } as const;
+      const result = await book.act(withSeen(approve, seen), reviewer);
+      expect(result).toMatchObject({
+        ok: false,
+        error: "chip changed after you opened it. Look at it again.",
+      });
+      expect(readFileSync(join(app, late), "utf8")).toContain("=> 1");
+      expect(exists("src/draft/chip.tsx")).toBe(true);
+      // The page gets the edit, and its answer to the designs is an old one.
+      expect(result.state.revision).toBeGreaterThan(seen.revision);
+      const decide: Asked<StudioAction> = {
+        ...{ type: "decide", decision: "color" },
+        choice: { keep: ["one"], as: null, split: {} },
+      };
+      expect(await book.act(withSeen(decide, seen), reviewer)).toMatchObject({
+        ok: false,
+        error: "Color changed after you opened it. Look at it again.",
+      });
+      await act(book, approve);
+    },
+  );
+  it("stops when a new file changes an import of the other at the end", async () => {
+    write("src/draft/tone/index.ts", 'export const tone = "Red";\n');
+    const book = await compare('import { tone } from "./tone";');
+    duringChecks = () => {
+      onIndex = () => {
+        const isLast =
+          exists("src/ui/chip.tsx") &&
+          readFileSync(join(app, "design-review.json"), "utf8").includes(
+            "ui-chip",
+          );
+        // This path comes before the folder with the same name.
+        if (isLast)
+          write("src/draft/tone.ts", 'export const tone = "Green";\n');
+      };
+    };
+    await expectStopped(book, "The design Two changed during the approval.");
+  });
   it("stops when the other changes during the checks", async () => {
     const book = await compare();
     duringChecks = () => write(late, "export const Bold = () => 1;\n");
@@ -468,6 +521,44 @@ describe("an approval of a draft that was compared with another", () => {
   });
 });
 
+describe("an approval of a draft that shares a decision", () => {
+  it("stops when a design of the other item is in two files by then", async () => {
+    const special = "src/draft/special.stories.tsx";
+    component("draft/chip");
+    component("ui/badge");
+    component("draft/bold");
+    write("design-review.json", {
+      ...designs(["draft-chip", "ui-badge"]),
+      items: [
+        {
+          ...{ id: "ui-badge", name: "Badge" },
+          versions: { one: "ui-badge", two: "draft-bold" },
+        },
+      ],
+    });
+    const book = open();
+    await choose(book, "two");
+    await finish(book, "draft-chip");
+    duringChecks = () => {
+      write(special, "export default {};\nexport const Special = {};\n");
+      storyFiles = { "draft-bold--special": special };
+    };
+    const during = await ask(book, { type: "approve", item: "draft-chip" });
+    const before = await ask(book, { type: "approve", item: "draft-chip" });
+    for (const result of [during, before])
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(
+          `its stories are in src/draft/bold.stories.tsx and ${special}`,
+        ),
+      });
+    expect(exists("design-approvals/ui-chip.json")).toBe(false);
+    storyFiles = {};
+    const { item } = await act(book, { type: "approve", item: "draft-chip" });
+    expect(item).toBe("ui-chip");
+  });
+});
+
 describe("a comment during an approval in another studio", () => {
   const events = () => {
     const text = readFileSync(join(app, ".design-kit/review.json"), "utf8");
@@ -503,6 +594,116 @@ describe("a comment during an approval in another studio", () => {
     await other.readState();
     expect(events()).toEqual([...during, "item.approved ui-tag"]);
   });
+  it.each<[string, boolean, string[]]>([
+    ["confirmed", false, ["change.confirmed"]],
+    ["sent and confirmed", true, ["feedback.sent", "change.confirmed"]],
+  ])("reports a change that is %s meanwhile", async (_, isSent, expected) => {
+    component("draft/chip");
+    component("ui/badge");
+    write("design-review.json", designs(["ui-badge"]));
+    const [book, other] = [open(), open()];
+    await finish(book, "draft-chip");
+    await other.waitForEvents({ after: null, milliseconds: 0 });
+    await act(other, {
+      ...{ type: "decide", decision: "color" },
+      choice: { keep: ["two"], as: null, split: {} },
+    });
+    duringChecks = async () => {
+      if (isSent) await act(other, { type: "send-feedback" });
+      await act(other, {
+        ...{ type: "confirm-change", decision: "color", isDone: true },
+      });
+    };
+    await act(book, { type: "approve", item: "draft-chip" });
+    await other.readState();
+    expect(events().map((event) => event.split(" ")[0])).toEqual([
+      ...expected,
+      "item.approved",
+    ]);
+  });
+  it("reports the first comment of a review once", async () => {
+    component("ui/badge");
+    const [book, other] = [open(), open()];
+    await other.readState();
+    await withFilesLock(app, "promote", async () => {
+      const result = await other.act(
+        {
+          ...{ type: "report-comment", item: "ui-badge" },
+          ...{ text: "The label is cut.", severity: "suggestion" },
+        },
+        { role: "agent", name: "Codex" },
+      );
+      expect(result.ok).toBe(true);
+    });
+    await other.readState();
+    await book.readState();
+    expect(events()).toEqual(["comment.added ui-badge"]);
+    const { events: found } = await other.waitForEvents({
+      ...{ after: 0, milliseconds: 0 },
+    });
+    expect(found).toHaveLength(1);
+  });
+  it.each(["approve", "withdraw"] as const)(
+    "reports no opposite event when the other one ends %s before the save",
+    async (type) => {
+      component("ui/chip");
+      component("ui/badge");
+      const book = open();
+      await finish(book, "ui-chip");
+      if (type === "withdraw")
+        await act(book, { type: "approve", item: "ui-chip" });
+      // Runs after the studio read the approvals, and before Storybook answers.
+      let afterRead: (() => Promise<unknown>) | null = null;
+      let hasRead = () => {};
+      const other = createReviewBook({
+        ...{ appDir: app, config },
+        readIndex: async () => {
+          const index = await readIndex();
+          const change = afterRead;
+          if (change) {
+            await new Promise<void>((resolve) => {
+              hasRead = resolve;
+            });
+            afterRead = null;
+            await change();
+          }
+          return index;
+        },
+        files: {
+          ...files,
+          readApprovals: async (folder) => {
+            const found = await files.readApprovals(folder);
+            hasRead();
+            return found;
+          },
+        },
+      });
+      books.push(other);
+      await other.waitForEvents({ after: null, milliseconds: 0 });
+      const before = type === "withdraw" ? events() : [];
+      afterRead = () => act(book, { type, item: "ui-chip" });
+      const result = await other.act(
+        {
+          ...{ type: "report-comment", item: "ui-badge" },
+          ...{ text: "The label is cut.", severity: "suggestion" },
+        },
+        { role: "agent", name: "Codex" },
+      );
+      expect(result.ok).toBe(true);
+      expect(afterRead).toBeNull();
+      // The answer shows the approval as it is now.
+      expect(result.state.items["ui-chip"]?.approval === null).toBe(
+        type === "withdraw",
+      );
+      await book.readState();
+      await other.readState();
+      expect(events()).toEqual([
+        ...before,
+        `item.${type === "approve" ? "approved" : "withdrawn"} ui-chip`,
+        "comment.added ui-badge",
+      ]);
+    },
+  );
 });
 
 describe("comments on a draft", () => {
@@ -544,6 +745,96 @@ describe("comments on a draft", () => {
       isResolved: false,
     });
     expect((await book.readState()).items["ui-chip"]?.status).toBe("feedback");
+  });
+  it("follow it from an old page after a second approval", async () => {
+    component("draft/chip");
+    const old = open();
+    const before = await old.readState();
+    const book = open();
+    await finish(book, "draft-chip");
+    await act(book, { type: "approve", item: "draft-chip" });
+    const approveAgain = async (code: string) => {
+      write("src/ui/chip.tsx", `export const Chip = () => ${code};\n`);
+      await finish(book, "ui-chip");
+      await act(book, { type: "approve", item: "ui-chip" });
+    };
+    await approveAgain("1");
+    // Another draft with the old id. Its comments know the first approval.
+    component("draft/chip", "// The second one");
+    storyFiles = { "ui-chip--default": "src/ui/chip.stories.tsx" };
+    await act(book, comment("suggestion"));
+    await approveAgain("2");
+    await old.act(withSeen(comment("blocking"), before), reviewer);
+    const state = await open().readState();
+    expect(state.comments.map(({ item }) => item)).toEqual([
+      "draft-chip",
+      "ui-chip",
+    ]);
+    expect(state.items["ui-chip"]?.status).toBe("feedback");
+  });
+  it.each<[string, () => () => void]>([
+    [
+      "Storybook does not list that one",
+      () => {
+        stories = [];
+        return () => stories.push("src/ui/tag.stories.tsx");
+      },
+    ],
+    [
+      "its approval cannot be read",
+      () => {
+        const file = join(app, "design-approvals/ui-tag.json");
+        const text = readFileSync(file, "utf8");
+        writeFileSync(file, "{");
+        return () => writeFileSync(file, text);
+      },
+    ],
+  ])("wait for an earlier draft with its id while %s", async (_, hide) => {
+    component("draft/chip");
+    const first = open();
+    await act(first, comment("suggestion"));
+    await act(first, { type: "send-feedback" });
+    // As after a pull: someone else moved this draft to another name.
+    component("ui/tag");
+    const elsewhere = open();
+    await finish(elsewhere, "ui-tag");
+    const { state } = await act(elsewhere, { type: "approve", item: "ui-tag" });
+    expect(state.items["ui-tag"]?.status).toBe("approved");
+    const file = join(app, "design-approvals/ui-tag.json");
+    const approval: object = JSON.parse(readFileSync(file, "utf8"));
+    write("design-approvals/ui-tag.json", {
+      ...approval,
+      movedFrom: "draft-chip",
+    });
+    rmSync(join(app, "src/draft/chip.tsx"));
+    rmSync(join(app, "src/draft/chip.stories.tsx"));
+    const show = hide();
+    component("draft/chip", "// The second one");
+    const book = open();
+    await act(book, comment("suggestion"));
+    await finish(book, "draft-chip");
+    await act(book, { type: "approve", item: "draft-chip" });
+    const items = async (from: ReviewBook) =>
+      (await from.readState()).comments.map(({ item }) => item);
+    expect(await items(book)).toEqual(["draft-chip", "ui-chip"]);
+    const saved = readFileSync(join(app, ".design-kit/review.json"), "utf8");
+    const { events }: { events: { type: string; item?: string }[] } =
+      JSON.parse(saved);
+    expect(events.find(({ type }) => type === "feedback.sent")?.item).toBe(
+      "draft-chip",
+    );
+    show();
+    expect(await items(open())).toEqual(["ui-tag", "ui-chip"]);
+  });
+  it("follow it when it replaces an approval that cannot be read", async () => {
+    component("draft/chip");
+    write("design-approvals/ui-chip.json", "{");
+    const book = open();
+    await act(book, comment("suggestion"));
+    await finish(book, "draft-chip");
+    const { state } = await act(book, { type: "approve", item: "draft-chip" });
+    expect(state.comments.map(({ item }) => item)).toEqual(["ui-chip"]);
+    expect(state.items["ui-chip"]?.status).toBe("approved");
   });
   it("stop the approval when they arrive during the checks", async () => {
     component("draft/chip");

@@ -222,7 +222,7 @@ export function parseApproval(
     reason: `${key} must be ${rule}.`,
   });
   const { schemaVersion, name, approvedBy, approvedAt, storyFile } = value;
-  const { variations, waived, files, movedFrom } = value;
+  const { variations, waived, files, movedFrom, movedAt } = value;
   const decisions = readList(value.decisions, readDecision);
   const devices = readDevices(value.devices);
   if (schemaVersion !== 1) return wrong("schemaVersion", "1");
@@ -231,7 +231,7 @@ export function parseApproval(
   }
   if (!isText(name)) return wrong("name", "a text");
   if (!isText(approvedBy)) return wrong("approvedBy", "a name");
-  if (!isText(approvedAt) || Number.isNaN(Date.parse(approvedAt))) {
+  if (!isTime(approvedAt)) {
     return wrong("approvedAt", "an ISO 8601 time");
   }
   if (!decisions) {
@@ -258,6 +258,9 @@ export function parseApproval(
   if (movedFrom !== undefined && !(isText(movedFrom) && isItemId(movedFrom))) {
     return wrong("movedFrom", "the id of a draft");
   }
+  if (movedAt !== undefined && !isTime(movedAt)) {
+    return wrong("movedAt", "an ISO 8601 time");
+  }
   if (!isHashes(files, place)) {
     return wrong(
       "files",
@@ -278,6 +281,7 @@ export function parseApproval(
       waived,
       ...(storyFile !== undefined && { storyFile }),
       ...(movedFrom !== undefined && { movedFrom }),
+      ...(movedAt !== undefined && { movedAt }),
       files,
     },
   };
@@ -286,6 +290,9 @@ export function parseApproval(
 function isText(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "";
 }
+
+const isTime = (value: unknown): value is string =>
+  isText(value) && !Number.isNaN(Date.parse(value));
 
 function isListOf<T>(
   value: unknown,

@@ -54,6 +54,7 @@ import {
   describeReview,
   type Facts,
   type ItemFacts,
+  type DesignSource,
   type DesignStory,
   listDesignFiles,
   listShownDesigns,
@@ -61,14 +62,14 @@ import {
   type Review,
   type SavedReview,
 } from "./rules";
-import { createSourceReader, type ItemSources } from "./sources";
+import { createSourceReader } from "./sources";
 import { createStoryTester, type StoryTesterOptions } from "./story-tests";
 import {
   type ApprovalLock,
   createReviewStore,
   type StoredReview,
 } from "./store";
-import { findEarlierMoves, followMoves } from "./moves";
+import { findEarlierMoves, followMoves, waitingComments } from "./moves";
 import { own } from "./values";
 
 const UNVERIFIED =
@@ -194,6 +195,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   );
   const config = createConfigReader(appDir, options.config);
   let sources = files.createSourceReader({ appDir, config: options.config });
+  let designSources = files.createSourceReader({
+    appDir,
+    config: options.config,
+  });
   let sourcesConfig = options.config;
 
   // A page can stay open while the studio restarts, so numbers never repeat.
@@ -297,6 +302,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const { config: current, problem: configProblem } = config();
     if (current !== sourcesConfig) {
       sources = files.createSourceReader({ appDir, config: current });
+      designSources = files.createSourceReader({ appDir, config: current });
       sourcesConfig = current;
     }
     const [placed, found, reviewer] = await Promise.all([
@@ -305,6 +311,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       readReviewer(),
     ]);
     const read = await sources.read(placed.items);
+    const compared = await readDesignSources(placed);
     const built = new Set(
       placed.items.flatMap(({ isBuilt, file }) => (isBuilt ? [file] : [])),
     );
@@ -335,6 +342,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           ];
         }),
       ),
+      designSources: compared,
       approvals: found.approvals,
       unreadApprovals: found.unread,
       earlierMoves: findEarlierMoves(
@@ -366,6 +374,34 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         ...found.problems,
       ],
     };
+  }
+
+  /**
+   * The items have a reader of their own, because a draft that is only a design
+   * must not become something that an item uses.
+   */
+  async function readDesignSources({
+    items,
+    decisions,
+  }: Pick<Facts, "items" | "decisions">): Promise<
+    Record<string, DesignSource>
+  > {
+    const decided = new Set(decisions.flatMap((decision) => decision.items));
+    const stories = new Set(
+      items
+        .filter(({ id }) => decided.has(id))
+        .flatMap(({ versions }) => versions.map(({ file }) => file)),
+    );
+    if (stories.size === 0) return {};
+    const read = await designSources.read(
+      [...stories].map((file) => ({ id: file, kind: "component", file })),
+    );
+    return Object.fromEntries(
+      Object.entries(read).map(([story, { files }]) => [
+        story,
+        { files, source: sourceOf(files) },
+      ]),
+    );
   }
 
   /** What a recovery did, for as long as this studio runs. */
@@ -412,17 +448,16 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     // What it left is not true yet, so the files go back and are read again.
     // Another studio can also have put them back in between.
     const isNew = snapshot.fingerprint !== last?.fingerprint;
-    if (
+    const isOld =
       hasAbandonedChanges(appDir) ||
-      (isNew && !(await hasSameApprovals(snapshot)))
-    ) {
+      (isNew && !(await hasSameApprovals(snapshot)));
+    const noted = isOld ? null : await noteChanges(snapshot, stored);
+    if (noted === null) {
       if (attempt < MAX_READS) return refresh(attempt + 1);
       return publish(last ?? snapshot, stored);
     }
     last = snapshot;
-    return publish(snapshot, await noteChanges(snapshot, stored), {
-      isVerified: true,
-    });
+    return publish(snapshot, noted, { isVerified: true });
   }
 
   async function hasSameApprovals({ facts }: Snapshot): Promise<boolean> {
@@ -430,11 +465,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     return JSON.stringify(approvals) === JSON.stringify(facts.approvals);
   }
 
-  /** Saves the events of a file edit, or of an approval that ended. */
+  /**
+   * Saves the events of a file edit, or of an approval that ended. Null when
+   * another studio changed an approval after this one read the files. Then
+   * `snapshot` is old, and its events would tell the opposite.
+   */
   async function noteChanges(
     snapshot: Snapshot,
     stored: StoredReview,
-  ): Promise<StoredReview> {
+  ): Promise<StoredReview | null> {
     const { facts, reviewer } = snapshot;
     const cause = {
       by: authorOf(nameActor({ role: "reviewer" }, reviewer)),
@@ -446,14 +485,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return recordEvents(facts, saved, saved, cause, Date.now());
     };
     if (note(stored.saved) === stored.saved) return stored;
-    // Another studio can withdraw an approval after this one read it.
-    if (!(await hasSameApprovals(snapshot))) return stored;
+    if (!(await hasSameApprovals(snapshot))) return null;
     try {
-      return await store.update((saved, approvingElsewhere) =>
-        approvingElsewhere === null && hasSameItems(saved, stored.saved)
-          ? note(saved)
-          : saved,
-      );
+      let isCurrent = false;
+      const noted = await store.update((saved, approvingElsewhere) => {
+        isCurrent =
+          approvingElsewhere === null && hasSameItems(saved, stored.saved);
+        return isCurrent ? note(saved) : saved;
+      });
+      return isCurrent ? noted : null;
     } catch {
       // Reading works without the lock. The next request tries again.
       return stored;
@@ -636,9 +676,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const { facts, config: approvedConfig } = current.snapshot;
     const record = recordApproval(current.review, id);
     const designs = listDesignFiles(current.review, id);
-    const run = async (): Promise<ApprovalOutcome> => {
-      const code = await readDesignCode(approvedConfig, designs);
-      return files.runApproval({
+    const run = async (): Promise<ApprovalOutcome> =>
+      files.runApproval({
         appDir,
         config: approvedConfig,
         item,
@@ -646,35 +685,25 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         record,
         reviewed: facts.sources[id]?.files ?? {},
         confirm: async (approval, changes) => {
-          const moved = designs.map(({ design, file }) => ({
-            design,
-            file: movedPath(file, changes),
-          }));
-          const paths = Object.values(code).flatMap(({ files }) =>
-            Object.keys(followChanges(files, changes)),
+          const paths = designs.flatMap(({ file }) =>
+            Object.keys(followChanges(filesOfDesign(facts, file), changes)),
           );
           const bytes = hashBytes(appDir, paths);
-          const after = await readDesignCode(approvedConfig, moved);
-          const problem =
-            findDesignEdit(designs, code, after, changes) ??
-            (await findChange(
-              { current, item, record, changes, lock },
-              approval,
-            ));
-          if (problem !== null) return problem;
-          // Storybook can take a while to answer, and an agent may edit a
-          // design meanwhile.
+          const problem = await findChange(
+            { current, item, record, designs, changes, lock },
+            approval,
+          );
+          // An agent may edit a design until the last moment.
           const edited = changedFiles(bytes, hashBytes(appDir, paths));
           return edited.length > 0
             ? `${edited.join(", ")} changed during the approval. Compare the designs again.`
-            : null;
+            : problem;
         },
         onStep: (step) => {
           approving = { item: id, step };
         },
         listItems: readBuiltItems,
       });
-    };
     const outcome = await run().catch((error: unknown): ApprovalOutcome => ({
       ok: false,
       error: error instanceof Error ? error.message : String(error),
@@ -717,23 +746,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   /**
-   * The files behind each story file that shows a design. The review has no
-   * entry for a draft that is only a design, so this reads them on its own.
-   */
-  async function readDesignCode(
-    current: DesignKitConfig,
-    designs: readonly DesignStory[],
-  ): Promise<Record<string, ItemSources>> {
-    if (designs.length === 0) return {};
-    const stories = new Set(designs.map(({ file }) => file));
-    return files
-      .createSourceReader({ appDir, config: current })
-      .read(
-        [...stories].map((file) => ({ id: file, kind: "component", file })),
-      );
-  }
-
-  /**
    * Reads everything again after the checks. Null when the app and the saved
    * review of this moment, with the approval in them, show the item as approved.
    */
@@ -742,12 +754,14 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       current: before,
       item,
       record,
+      designs,
       changes,
       lock,
     }: {
       current: Current;
       item: ReviewItem;
       record: ApprovalRecord;
+      designs: readonly DesignStory[];
       changes: readonly FileChange[];
       lock: ApprovalLock;
     },
@@ -791,6 +805,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       JSON.stringify(listShownDesigns(review, id)) !== JSON.stringify(shown)
     )
       return `The review of ${item.name} changed during the approval. Look at it again.`;
+    const edited = findDesignEdit({
+      designs,
+      changes,
+      before: before.snapshot.facts,
+      after: facts,
+    });
+    if (edited !== null) return edited;
     const after = createReview(
       { ...facts, approvals: { ...others, [id]: approval } },
       moved,
@@ -823,7 +844,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   /**
    * Marks count for one source. This gives them the source that an item has when
    * the approval accounts for every difference in its files. After any other
-   * edit the item has another source, and needs a new review.
+   * edit the item has another source, and needs a new review. The comments of an
+   * earlier draft with the same id stay, and wait for the approval of that one.
    */
   function followMove(
     saved: SavedReview,
@@ -837,7 +859,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         { from: source, to: sourceOf(followChanges(files, changes)) },
       ]),
     );
-    return moveSources(renameItem(saved, id, item), moved);
+    const waiting = waitingComments(saved.comments, id, facts);
+    return moveSources(renameItem(saved, id, item, waiting), moved);
   }
 
   async function beginApproval(
@@ -1048,21 +1071,29 @@ function viewOf({ snapshot, stored, state }: Current, actor: Actor) {
  * The reviewer compared the designs before they approved. An edit of one during
  * the checks can change their answer.
  */
-function findDesignEdit(
-  designs: readonly DesignStory[],
-  before: Record<string, ItemSources>,
-  after: Record<string, ItemSources>,
-  changes: readonly FileChange[],
-): string | null {
+function findDesignEdit({
+  designs,
+  before,
+  after,
+  changes,
+}: {
+  designs: readonly DesignStory[];
+  before: Facts;
+  after: Facts;
+  changes: readonly FileChange[];
+}): string | null {
   const edited = designs.find(({ file }) => {
-    const to = movedPath(file, changes);
-    const expected = followChanges(before[file]?.files ?? {}, changes);
-    return sourceOf(expected) !== sourceOf(after[to]?.files ?? {});
+    const expected = followChanges(filesOfDesign(before, file), changes);
+    const found = filesOfDesign(after, movedPath(file, changes));
+    return sourceOf(expected) !== sourceOf(found);
   });
   return edited
     ? `The design ${edited.design} changed during the approval. Compare the designs again.`
     : null;
 }
+
+const filesOfDesign = ({ designSources = {} }: Facts, story: string) =>
+  own(designSources, story)?.files ?? {};
 
 const movedPath = (path: string, changes: readonly FileChange[]): string =>
   changes.find(({ from }) => from === path)?.to ?? path;

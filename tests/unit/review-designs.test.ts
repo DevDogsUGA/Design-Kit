@@ -108,6 +108,29 @@ describe("placeDesigns", () => {
     const chip = placed.items.find(({ id }) => id === "chip");
     expect(chip).toMatchObject({ isBuilt: false, name: "Chip" });
   });
+  it("blocks every item of a decision that shows a design in two files", () => {
+    const [banner] = file().decisions;
+    const other = "src/orbit-card-2.stories.tsx";
+    const placed = placeDesigns(
+      [...listed, item("chip", "Chip")].map((one) =>
+        one.id === "orbit-card" ? { ...one, otherFiles: [other] } : one,
+      ),
+      file({
+        decisions: [
+          { ...banner!, items: ["ui-button", "card"] },
+          { ...banner!, id: "icon", items: ["card", "ui-button"] },
+          { ...banner!, id: "gap", items: ["chip"] },
+        ],
+      }),
+    );
+    expect(placed.problems).toEqual([
+      expect.stringContaining(`src/orbit-card.stories.tsx and ${other}`),
+    ]);
+    expect(placed.blocked).toEqual({
+      card: placed.problems,
+      "ui-button": placed.problems,
+    });
+  });
   it("reports ids that name nothing, and uses the rest", () => {
     const placed = placeDesigns(
       listed,

@@ -84,7 +84,7 @@ export interface DecisionState extends Decision {
   isSettled: boolean;
   /**
    * Changes with everything that a reviewer sees of the decision and of its
-   * change: the texts, the choice, and how far the change is.
+   * change: the texts, the designs, the choice, and how far the change is.
    */
   version: string;
 }
@@ -189,7 +189,7 @@ export interface ItemReview {
   /**
    * Changes with what a reviewer sees of the item: its files, the device sizes,
    * whether previews get a theme, and its decisions with their texts, choices and
-   * the stories of each design.
+   * the stories and files of each design.
    */
   source: string;
   /**
@@ -392,6 +392,11 @@ export interface ApprovalFile {
   storyFile?: string;
   /** The id of the draft, when this approval promoted it. Comments follow it. */
   movedFrom?: string;
+  /**
+   * ISO 8601. When the draft moved, in an approval that replaced the one that
+   * moved it. Without it, the draft moved at `approvedAt`.
+   */
+  movedAt?: string;
   /**
    * SHA-256 of the story file or MDX page, of everything in the app that it
    * imports, and of the theme stylesheet with the local files that it imports.

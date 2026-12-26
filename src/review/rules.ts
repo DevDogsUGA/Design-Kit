@@ -70,12 +70,19 @@ export interface ItemFacts {
   missing?: MissingFile[];
 }
 
+export type DesignSource = Pick<ItemFacts, "files" | "source">;
+
 export interface Facts {
   items: readonly ReviewItem[];
   designs: Design[];
   decisions: readonly Decision[];
   /** By item id. */
   sources: Record<string, ItemFacts>;
+  /**
+   * By story file. The files behind each design that a decision compares. A
+   * draft that is only a design has no item, so `sources` does not have it.
+   */
+  designSources?: Record<string, DesignSource>;
   /** By item id. */
   approvals: Record<string, ApprovalFile>;
   /** By item id, as `ItemReview.earlierMoves`. Missing for most items. */
@@ -272,9 +279,17 @@ function applyRules(
   const progressFor = (decision: Decision) =>
     progress.get(decision.id) ?? NO_PROGRESS;
   const nameOf = (id: string) => items.get(id)?.name ?? id;
-  /** The stories that show each design, because the reviewer compares them. */
+  /**
+   * The stories that show each design, and the code behind them, because the
+   * reviewer compares them.
+   */
   const versionsOf = (ids: readonly string[]) =>
-    ids.map((id) => storiesOfDesigns(items.get(id)));
+    ids.map((id) =>
+      storiesOfDesigns(items.get(id)).map((shown) => ({
+        ...shown,
+        source: own(facts.designSources ?? {}, shown.file)?.source,
+      })),
+    );
 
   const decisions = facts.decisions.map((decision): DecisionState => {
     const { choice, isSent, addressed, isDone } = progressFor(decision);
@@ -727,7 +742,7 @@ function storiesOfDesigns(
 /**
  * The story file and the stories that show each design in the item's decisions.
  * The approval file does not have them, so an approval compares them before the
- * write.
+ * write. A promotion can change the code behind them, so `source` is not here.
  */
 export function listShownDesigns(review: Review, id: string): ShownDesigns[] {
   const mine = review.review(id).decisions;

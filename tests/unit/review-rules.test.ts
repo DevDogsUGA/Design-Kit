@@ -877,6 +877,40 @@ describe("a file of another package that is missing", () => {
   });
 });
 
+describe("an action while the files may have changed", () => {
+  it("says nothing about a decision that its studio does not know yet", () => {
+    const now = facts({ decisions: [banner] });
+    const saved: SavedReview = {
+      ...EMPTY_REVIEW,
+      decisions: {
+        banner: {
+          ...{ question: questionOf(banner, now.designs), choice: orbit },
+          ...{ isSent: true, addressed: null, isDone: false, at: NOW },
+        },
+      },
+    };
+    // Another studio read the new design-review.json, and told about it.
+    const before = { ...saved, seen: seenNow(now, saved) };
+    const old = facts();
+    const result = send(
+      createReview(old, before),
+      {
+        ...{ type: "report-comment", item: "card", text: "Too small." },
+        severity: "suggestion",
+      },
+      agent,
+      NOW,
+    );
+    if (!result.ok) throw new Error(result.error);
+    const by = { role: "agent", name: "Codex" } as const;
+    const cause = { by, isAction: true, isCurrent: false };
+    const next = recordEvents(old, before, result.saved, cause, NOW);
+    expect(next.events.map(({ type }) => type)).toEqual(["comment.added"]);
+    expect(next.seen?.changes).toEqual(before.seen.changes);
+    expect(Object.keys(before.seen.changes)).toEqual(["banner"]);
+  });
+});
+
 describe("another device size", () => {
   const given = facts({
     approvals: { button: approval("button") },

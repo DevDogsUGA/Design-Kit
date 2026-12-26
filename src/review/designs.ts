@@ -18,7 +18,8 @@ export interface PlacedDesigns {
   /**
    * By item id. The problems with an option of a decision about the item, which
    * the reviewer cannot answer as it was asked, and with a design whose stories
-   * are in several files. Nobody can approve the item.
+   * are in several files. That design blocks every item of a decision that shows
+   * it. Nobody can approve a blocked item.
    */
   blocked: Record<string, string[]>;
 }
@@ -49,6 +50,8 @@ export function placeDesigns(
   const components = new Map(listed.map((item) => [item.id, item]));
   const designIds = new Set(file.designs.map(({ id }) => id));
   const planned = new Set(file.items.map(({ id }) => id));
+  /** By item id. The problems with designs whose stories are in several files. */
+  const split = new Map<string, string[]>();
   const items = new Map(components);
 
   for (const { id, name, versions: named } of file.items) {
@@ -72,13 +75,13 @@ export function placeDesigns(
         );
         continue;
       }
-      if (shown.otherFiles.length > 0)
-        (blocked[id] ??= []).push(
-          report(
-            where,
-            `names "${component}" for "${design}", and its stories are in ${new Intl.ListFormat("en").format([shown.file, ...shown.otherFiles])}. Put them in one file, or give each file its own title.`,
-          ),
+      if (shown.otherFiles.length > 0) {
+        const problem = report(
+          where,
+          `names "${component}" for "${design}", and its stories are in ${new Intl.ListFormat("en").format([shown.file, ...shown.otherFiles])}. Put them in one file, or give each file its own title.`,
         );
+        split.set(id, [...(split.get(id) ?? []), problem]);
+      }
       first ??= shown;
       versions.push({ design, file: shown.file, stories: shown.stories });
       if (!planned.has(component) && !OWN_GROUPS.includes(shown.group))
@@ -121,6 +124,14 @@ export function placeDesigns(
       },
     ];
   });
+
+  // An approval covers the designs of every item in its decisions.
+  for (const [id, texts] of split) {
+    const shownIn = decisions.filter((decision) => decision.items.includes(id));
+    const affected = [id, ...shownIn.flatMap((decision) => decision.items)];
+    for (const other of new Set(affected))
+      (blocked[other] ??= []).push(...texts);
+  }
 
   return {
     items: sortItems([...items.values()]),

@@ -748,11 +748,15 @@ export function keepApproval(
   };
 }
 
-/** A promoted draft can get another id. Its entries move with it. */
+/**
+ * A promoted draft can get another id. Its entries move with it. `waiting` has
+ * the ids of comments that are about another draft with the same id.
+ */
 export function renameItem(
   saved: SavedReview,
   from: string,
   to: string,
+  waiting: ReadonlySet<string> = new Set(),
 ): SavedReview {
   const move = <T>(record: Record<string, T>): Record<string, T> => {
     const entry = own(record, from);
@@ -763,9 +767,9 @@ export function renameItem(
   return {
     ...saved,
     comments: saved.comments.map((comment) =>
-      renameInComment(comment, from, to),
+      waiting.has(comment.id) ? comment : renameInComment(comment, from, to),
     ),
-    ...renameInEvents(saved, from, to),
+    ...renameInEvents(saved, from, to, waiting),
     decisions: Object.fromEntries(
       Object.entries(saved.decisions).map(([id, { question, ...progress }]) => [
         id,

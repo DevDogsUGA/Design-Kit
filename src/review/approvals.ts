@@ -232,6 +232,7 @@ export async function runApproval(
       return sources[item.id]?.files ?? {};
     };
     const place = placeOf(appDir);
+    const replaced = contents.get(start.path);
     const createApproval = (
       id: string,
       storyFile: string,
@@ -247,7 +248,9 @@ export async function runApproval(
         renameInQuestion(decision, item.id, id),
       ),
       storyFile,
-      ...(id !== item.id && { movedFrom: item.id }),
+      ...(id === item.id
+        ? replaced && findMove(replaced, id, place)
+        : { movedFrom: item.id }),
       files,
     });
     /**
@@ -409,6 +412,21 @@ export async function runApproval(
           : messageOf(error),
     };
   }
+}
+
+/**
+ * A second approval of a promoted draft replaces the one that moved it. A
+ * comment that someone wrote before the move can still come later.
+ */
+function findMove(
+  replaced: Buffer,
+  item: string,
+  place: string | null,
+): Pick<ApprovalFile, "movedFrom" | "movedAt"> {
+  const found = parseApproval(replaced.toString("utf8"), item, place);
+  if (!found.ok || found.approval.movedFrom === undefined) return {};
+  const { movedFrom, approvedAt, movedAt = approvedAt } = found.approval;
+  return { movedFrom, movedAt };
 }
 
 /** As in `ApprovalFile.files`. */

@@ -30,7 +30,8 @@ export interface Cause {
   isAction: boolean;
   /**
    * False when the approvals or the code may have changed since `facts`. Then
-   * only the comments are news, and the next read tells about the rest.
+   * only the comments and the requested changes of this action are news, and the
+   * next read tells about the rest.
    */
   isCurrent: boolean;
 }
@@ -46,24 +47,42 @@ export function recordEvents(
   cause: Cause,
   now: number,
 ): SavedReview {
-  if (!cause.isCurrent && before.seen === null) return after;
   const last = before.seen ?? seenNow(facts, before);
   const { seen: found, comments, changes } = describe(facts, after, last);
-  const seen = cause.isCurrent ? found : { ...last, comments: found.comments };
+  // With the same facts, only the action makes a difference.
+  const had = cause.isCurrent
+    ? null
+    : describe(facts, before, last).seen.changes;
+  const isNews = (id: string) =>
+    had === null ||
+    JSON.stringify(own(had, id)) !== JSON.stringify(own(found.changes, id));
   const news = [
     ...commentEvents(comments, last.comments, cause.by),
+    ...changeEvents(
+      changes.filter(({ decision }) => isNews(decision)),
+      filterKeys(last.changes, isNews),
+      cause,
+    ),
     ...(cause.isCurrent
-      ? [
-          ...changeEvents(changes, last.changes, cause),
-          ...itemEvents(facts, seen.items, last.items, cause),
-        ]
+      ? itemEvents(facts, found.items, last.items, cause)
       : []),
   ];
+  const seen = cause.isCurrent
+    ? found
+    : // The first state has to come from files that are not about to change.
+      before.seen && {
+        ...last,
+        comments: found.comments,
+        changes: {
+          ...filterKeys(last.changes, (id) => !isNews(id)),
+          ...filterKeys(found.changes, isNews),
+        },
+      };
   const isSame =
     news.length === 0 && JSON.stringify(seen) === JSON.stringify(before.seen);
   // Reading a review that has nothing yet writes no file.
   const isFirstRead = before.seen === null && after === before;
-  if (isSame || (isFirstRead && isEmpty(seen))) return after;
+  if (isSame || (isFirstRead && seen && isEmpty(seen))) return after;
   const events = news.map((event, index) => ({
     id: after.lastEvent + index + 1,
     at: now,
@@ -83,6 +102,12 @@ export const seenNow = (facts: Facts, saved: SavedReview): SeenReview =>
 
 type News = Omit<ReviewEvent, "id" | "at">;
 
+const filterKeys = <T>(
+  record: Record<string, T>,
+  accept: (key: string) => boolean,
+): Record<string, T> =>
+  Object.fromEntries(Object.entries(record).filter(([key]) => accept(key)));
+
 function isEmpty({ comments, changes, items }: SeenReview): boolean {
   return (
     Object.keys(comments).length + Object.keys(changes).length === 0 &&
@@ -94,16 +119,20 @@ function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
   const review = createAgentReview(facts, saved);
   const { comments } = review.saved;
   const { changes } = review;
-  const items = facts.items.map(({ id }): [string, SeenItem] => {
+  const items = facts.items.flatMap(({ id }): [string, SeenItem][] => {
+    // Nobody knows what a damaged approval file says about its item.
+    if (facts.unreadApprovals?.includes(id)) return [];
     const approval = review.review(id).approval;
     return [
-      id,
-      {
-        approvedAt: approval?.at ?? null,
-        // A package that is not built says nothing new about the item.
-        isOutdated:
-          approval?.reasons.some((reason) => reason !== "missing") ?? false,
-      },
+      [
+        id,
+        {
+          approvedAt: approval?.at ?? null,
+          // A package that is not built says nothing new about the item.
+          isOutdated:
+            approval?.reasons.some((reason) => reason !== "missing") ?? false,
+        },
+      ],
     ];
   });
   const seen: SeenReview = {
@@ -124,7 +153,8 @@ function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
         { state, addressedAt: addressed?.at ?? null },
       ]),
     ),
-    // Storybook can leave out an item for a moment, while someone edits it.
+    // Storybook can leave out an item for a moment, while someone edits it. That
+    // item, and one with a damaged approval, stays as agents saw it last.
     items: { ...last?.items, ...Object.fromEntries(items) },
   };
   return { seen, comments, changes };
@@ -264,16 +294,22 @@ function itemEvents(
   });
 }
 
-/** An approval can give a draft another id. */
+/**
+ * An approval can give a draft another id. The events of the comments in
+ * `waiting` keep the old one, as those comments do.
+ */
 export function renameInEvents(
   { events, seen }: Pick<SavedReview, "events" | "seen">,
   from: string,
   to: string,
+  waiting: ReadonlySet<string>,
 ): Pick<SavedReview, "events" | "seen"> {
   const rename = (id: string) => (id === from ? to : id);
   return {
     events: events.map((event) =>
-      event.item === undefined ? event : { ...event, item: rename(event.item) },
+      event.item === undefined || waiting.has(event.comment ?? "")
+        ? event
+        : { ...event, item: rename(event.item) },
     ),
     seen: seen && {
       ...seen,
