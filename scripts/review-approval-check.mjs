@@ -873,7 +873,7 @@ try {
   await page.goto(`${origin}/review/approval-sidebar/approve?story=last`);
   await panel.getByText("does not count while a check fails").waitFor();
   await panel.getByText("The play function of Last fails").first().waitFor();
-  await look("late-failure");
+  await look("late-failure", [1500, 375]);
   const suspended = (await readState()).items["approval-sidebar"].status;
   await panel.getByRole("link", { name: "Open checks" }).click();
   await button("Waive play in Last").click();
@@ -1050,7 +1050,7 @@ try {
       (await page.getByRole("alert").count()) === 1,
     `${pages.length} pages`,
   );
-  await look("refused");
+  await look("refused", [1500, 375]);
   await one.click();
   await strip.getByText(`${total - 1} of ${total} pending`).waitFor();
   check("The next click approves the new version", true);
