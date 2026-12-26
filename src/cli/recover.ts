@@ -214,7 +214,11 @@ function describeKept(
   }
   return {
     severity: "warning",
-    message: `${show(path)} has a change that Design-Kit did not make, so it stays as it is. ${
+    message: `${show(path)} ${
+      existsSync(path)
+        ? "has a change that Design-Kit did not make, so it stays as it is"
+        : "was deleted, and Design-Kit did not do that, so it stays deleted"
+    }. ${
       original === null
         ? "There was no such file before the command."
         : `The version from before the command is in ${show(original)}.`

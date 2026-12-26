@@ -2346,6 +2346,31 @@ describe("checks", () => {
     expect(exists(`${UI}/button.tsx`)).toBe(false);
   });
 
+  it("names a file that someone deletes during the checks, and leaves it out", async () => {
+    const ROUTE_FILE = "src/routes/index.tsx";
+    draft("button");
+    write(ROUTE_FILE, 'import "~/components/ui-draft/button";\n');
+    const result = await promote(
+      "button",
+      {},
+      {
+        runCommand: () => {
+          rmSync(join(dir, ROUTE_FILE), { force: true });
+          return { ...OK, status: 1 };
+        },
+      },
+    );
+    expect(exists(ROUTE_FILE)).toBe(false);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+    const kept = result.diagnostics.find(
+      ({ id }) => id === "promote.file-kept",
+    );
+    expect(kept?.file).toBe(ROUTE_FILE);
+    expect(kept?.message).toMatch(
+      `${ROUTE_FILE} was deleted, and Design-Kit did not do that, so it stays deleted. The version from before the command is in .design-kit/recovery/`,
+    );
+  });
+
   it("writes nothing to stdout", async () => {
     draft("button");
     const stdout = vi.spyOn(process.stdout, "write");

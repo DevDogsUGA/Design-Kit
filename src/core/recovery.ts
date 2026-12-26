@@ -43,6 +43,7 @@ import {
   contentOf,
   dropForGood,
   findAside,
+  type FoundAside,
   isFile,
   isFolder,
   listTree,
@@ -97,6 +98,11 @@ type Line =
   | { type: "file"; path: string; original: OriginalLine | null }
   /** Written before the change. A null hash stands for a deletion. */
   | { type: "write"; path: string; hash: string | null }
+  /**
+   * Written after a new file is at its path. When the path is empty later, and
+   * no later turn took the file away, someone else deleted it.
+   */
+  | { type: "placed"; path: string; turn: number }
   /** A folder that the transaction creates for its files. */
   | { type: "folder"; path: string }
   /** A path that commands of the transaction can also fill. */
@@ -162,6 +168,14 @@ export class Journal {
     this.#open(this.#options);
     this.#append(added.map(([path, hash]) => ({ type: "write", path, hash })));
     for (const [path, hash] of added) this.#recorded.set(path, hash);
+  }
+
+  /**
+   * Call it when the new file is at its path. A kill right before it leaves a
+   * doubt, and then the recovery puts the old file back.
+   */
+  recordPlaced(path: string, turn: number): void {
+    if (this.#file !== null) this.#append([{ type: "placed", path, turn }]);
   }
 
   /**
@@ -381,8 +395,8 @@ function endCommit(folder: string, journal: JournalContent): KeptFile[] {
       return hash === original?.hash || written.has(hash);
     };
     try {
-      for (const aside of listAside(folder, journal, path)) {
-        const copy = dropForGood(aside, path, isKnown);
+      for (const { file } of listAside(folder, journal, path)) {
+        const copy = dropForGood(file, path, isKnown);
         if (copy !== null) kept.push({ path, original: null, copy });
       }
     } catch {
@@ -398,15 +412,16 @@ function listAside(
   folder: string,
   { id, appDir }: JournalContent,
   path: string,
-): string[] {
+): FoundAside[] {
   const root = join(folder, ASIDE_FOLDER);
   const turns = isFolder(root) ? readdirSync(root).map(Number) : [];
   return findAside(
     path,
     id,
-    turns
-      .sort((a, b) => b - a)
-      .map((turn) => asidePath(folder, turn, appDir, path)),
+    turns.map((turn) => ({
+      file: asidePath(folder, turn, appDir, path),
+      turn,
+    })),
   );
 }
 
@@ -417,7 +432,7 @@ function restoreAll(
   const restored: string[] = [];
   const kept: KeptFile[] = [];
   const problems: string[] = [];
-  for (const [path, { original, written }] of journal.files) {
+  for (const [path, { original, written, placed }] of journal.files) {
     try {
       const copy = original && join(folder, original.copy);
       const bytes = copy === null ? null : readFileSync(copy);
@@ -428,9 +443,20 @@ function restoreAll(
       const before = stateOf(path, bytes, written);
       const accepts = (current: Buffer | null) =>
         contentOf(current, bytes, written) !== "foreign";
-      for (const aside of listAside(folder, journal, path)) {
-        for (const edit of bringBack(aside, path, { id: journal.id, accepts }))
-          kept.push({ path, original: null, copy: edit });
+      const aside = listAside(folder, journal, path);
+      // The transaction itself took the file away when that was a later turn.
+      const isDeleted =
+        !existsSync(path) && placed !== null && placed >= (aside[0]?.turn ?? 0);
+      for (const { file } of aside) {
+        const edits = isDeleted
+          ? [dropForGood(file, path, accepts)]
+          : bringBack(file, path, { id: journal.id, accepts });
+        for (const edit of edits)
+          if (edit !== null) kept.push({ path, original: null, copy: edit });
+      }
+      if (isDeleted) {
+        if (bytes !== null) kept.push({ path, original: copy });
+        continue;
       }
       switch (stateOf(path, bytes, written)) {
         case "original":
@@ -495,7 +521,12 @@ interface JournalContent {
   owner: { pid: number; start: string | null } | null;
   files: Map<
     string,
-    { original: OriginalLine | null; written: Set<string | null> }
+    {
+      original: OriginalLine | null;
+      written: Set<string | null>;
+      /** The last turn whose new file got to the path. */
+      placed: number | null;
+    }
   >;
   folders: string[];
   tracked: string[];
@@ -545,7 +576,7 @@ function readJournal(
   const entryOf = (path: string) => {
     let entry = content.files.get(path);
     if (!entry) {
-      entry = { original: null, written: new Set() };
+      entry = { original: null, written: new Set(), placed: null };
       content.files.set(path, entry);
     }
     return entry;
@@ -571,6 +602,9 @@ function readJournal(
         break;
       case "write":
         entryOf(resolve(appDir, line.path)).written.add(line.hash);
+        break;
+      case "placed":
+        entryOf(resolve(appDir, line.path)).placed = line.turn;
         break;
       case "folder":
         content.folders.push(resolve(appDir, line.path));
@@ -623,6 +657,10 @@ function parseLine(text: string): Line | null {
       return hash === null || typeof hash === "string"
         ? { type, path, hash }
         : null;
+    }
+    case "placed": {
+      const { turn } = value;
+      return typeof turn === "number" ? { type, path, turn } : null;
     }
     case "file": {
       const { original } = value;

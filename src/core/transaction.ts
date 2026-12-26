@@ -303,7 +303,8 @@ const EXIT_POLL_MS = 20;
  *
  * `write`, `remove`, and `move` save the file that they change. A rollback
  * restores it only when it still has the content that the transaction wrote. The
- * edit of someone else stays, and `kept` names the file. They also throw
+ * edit of someone else stays, a file that someone deleted stays deleted, and
+ * `kept` names both. They also throw
  * `FileConflict` when a file does not have the content that the transaction
  * saved or wrote. A program can have a file open while the transaction takes it
  * away, and save later. So the file stays under another name until the commit,
@@ -614,13 +615,12 @@ export class FileTransaction {
     expected?: Buffer | null,
   ): void {
     const file = this.#prepare(path, content.bytes);
+    const options = this.#checkOf(file, expected);
     this.#change(() =>
-      this.#dropLater(
-        file,
-        replaceFile(file, content, this.#checkOf(file, expected)),
-      ),
+      this.#dropLater(file, replaceFile(file, content, options)),
     );
     this.#setWritten(file, content.bytes);
+    if (options.aside) this.#journal.recordPlaced(file, options.aside.turn);
   }
 
   #setWritten(file: string, content: Buffer | null): void {
@@ -655,6 +655,18 @@ export class FileTransaction {
     const original = this.#files.get(path)?.bytes ?? null;
     const hashes = this.#hashes.get(path) ?? new Set();
     return (current) => contentOf(current, original, hashes) !== "foreign";
+  }
+
+  /**
+   * Whether someone deleted what the transaction wrote. Null in `#written`
+   * stands for a file that the transaction itself took away.
+   */
+  #isDeleted(path: string): boolean {
+    return (
+      Boolean(this.#written.get(path)) &&
+      !this.#isTracked(path) &&
+      !existsSync(path)
+    );
   }
 
   /** Remembers where an edit is that could not stay at its path. */
@@ -836,10 +848,14 @@ export class FileTransaction {
     for (const entry of [...this.#aside].reverse()) {
       const { path, file } = entry;
       attempt(() => {
-        const options = { id: this.#id, accepts: this.#acceptsOwn(path) };
-        const copies = existsSync(file) ? bringBack(file, path, options) : [];
+        const accepts = this.#acceptsOwn(path);
+        const copies = this.#isDeleted(path)
+          ? [dropForGood(file, path, accepts)]
+          : existsSync(file)
+            ? bringBack(file, path, { id: this.#id, accepts })
+            : [];
         for (const copy of copies)
-          this.#edits.push({ path, original: null, copy });
+          if (copy !== null) this.#edits.push({ path, original: null, copy });
         this.#aside.delete(entry);
       });
     }
@@ -847,6 +863,10 @@ export class FileTransaction {
     for (const [path, saved] of this.#files) {
       attempt(() => {
         const original = saved?.bytes ?? null;
+        if (this.#isDeleted(path)) {
+          if (saved !== null) kept.push([path, saved]);
+          return;
+        }
         try {
           restoreFile(path, saved, {
             id: this.#id,
@@ -939,7 +959,7 @@ function reportKept(files: readonly KeptFile[]): void {
     console.error(
       copy !== undefined
         ? `${path} changed while Design-Kit replaced it. The file with that change is ${copy}.`
-        : `${path} changed while the command ran, so it keeps its new content.${original === null ? "" : ` The version from before the command is in ${original}.`}`,
+        : `${path} ${existsSync(path) ? "changed while the command ran, so it keeps its new content" : "was deleted while the command ran, so it stays deleted"}.${original === null ? "" : ` The version from before the command is in ${original}.`}`,
     );
   }
 }

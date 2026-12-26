@@ -704,6 +704,25 @@ describe("the approval of another item", () => {
     }
   });
 
+  it("does not come back when someone deletes it during failed checks", async () => {
+    const { draft } = await approvePage();
+    const { outcome } = await approve(draft, undefined, {
+      runCommand: runner(() => {
+        rmSync(join(dir, FILE), { force: true });
+        return { ...OK, status: 1 };
+      }),
+    });
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`${FILE} was deleted`),
+    });
+    expect(exists(FILE)).toBe(false);
+    expect(await approve(draft)).toMatchObject({ outcome: { ok: true } });
+    expect(Object.keys((await readApprovals(dir)).approvals)).toEqual([
+      "ui-button",
+    ]);
+  });
+
   it("stays valid behind an index file that the promotion changes", async () => {
     const draft = component(DRAFT, "button");
     write(`${UI}/index.ts`, 'export * from "../ui-draft/button";\n');

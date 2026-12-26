@@ -342,6 +342,29 @@ describe("a promote that was killed", () => {
   }, 30_000);
 });
 
+it("leaves design-kit.json deleted after a kill, and says where the old one is", async () => {
+  const config = JSON.stringify({
+    ...JSON.parse(read("design-kit.json")),
+    storyCoverage: { exclude: [`${UI}/button.tsx`] },
+  });
+  write("design-kit.json", config);
+  const kill = await startPromote();
+  expect(read("design-kit.json")).not.toBe(config);
+  rmSync(join(dir, "design-kit.json"));
+  await kill();
+  const { exitCode, diagnostics } = await promote();
+  expect(exitCode).not.toBe(0);
+  expect(exists("design-kit.json")).toBe(false);
+  expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+  const kept = diagnostics.find(({ id }) => id === "recovery.file-kept");
+  const original = / before the command is in (\S+)\.$/.exec(
+    kept!.message,
+  )?.[1];
+  expect(read(original!)).toBe(config);
+  // The recovery is done, and the next command still finds no config.
+  expect(ids(await promote())).not.toContain("recovery.file-kept");
+}, 30_000);
+
 describe("a promote that was killed in the middle of a move", () => {
   /** The present name of the draft. */
   const findAside = () =>

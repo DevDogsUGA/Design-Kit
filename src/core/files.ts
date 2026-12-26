@@ -308,7 +308,7 @@ export function bringBack(
 }
 
 /**
- * Deletes a file that was set aside, now that the change is final. An edit gets
+ * Deletes a file that was set aside and that nobody needs any more. An edit gets
  * a file of its own beside the path, even when it comes right before the
  * deletion. Returns that file.
  */
@@ -320,6 +320,7 @@ export function dropForGood(
   if (!existsSync(aside)) return null;
   const copy = copyName(linkTarget(path));
   if (!accepts(readFileSync(aside))) {
+    mkdirSync(dirname(copy), { recursive: true });
     renameBusy(aside, copy);
     return copy;
   }
@@ -329,11 +330,18 @@ export function dropForGood(
     // The open file still shows what came between the check and the deletion.
     const bytes = readFileSync(open);
     if (accepts(bytes)) return null;
+    mkdirSync(dirname(copy), { recursive: true });
     writeDurably(copy, bytes, { flag: "wx" });
     return copy;
   } finally {
     closeSync(open);
   }
+}
+
+/** A file that a killed transaction set aside, and the turn of that change. */
+export interface FoundAside {
+  file: string;
+  turn: number;
 }
 
 /**
@@ -344,11 +352,14 @@ export function dropForGood(
 export function findAside(
   path: string,
   id: string,
-  places: readonly string[],
-): string[] {
+  places: readonly FoundAside[],
+): FoundAside[] {
   const file = linkTarget(path);
   const folder = dirname(file);
-  if (!isFolder(folder)) return places.filter((place) => existsSync(place));
+  const newestFirst = (a: FoundAside, b: FoundAside) =>
+    a.turn < b.turn ? 1 : -1;
+  const found = places.filter((place) => existsSync(place.file));
+  if (!isFolder(folder)) return found.sort(newestFirst);
   rmSync(temporaryName(file, id, "new"), { force: true });
   const start = `.${basename(file)}.${id}-old`;
   // The one without a number is of a change that was undone.
@@ -357,10 +368,9 @@ export function findAside(
   return [
     ...readdirSync(folder)
       .filter((name) => name.startsWith(start) && name.endsWith(".tmp"))
-      .sort((a, b) => (turnOf(a) < turnOf(b) ? 1 : -1))
-      .map((name) => join(folder, name)),
-    ...places.filter((place) => existsSync(place)),
-  ];
+      .map((name) => ({ file: join(folder, name), turn: turnOf(name) })),
+    ...found,
+  ].sort(newestFirst);
 }
 
 /** No program takes a hidden file with this ending for a source file. */

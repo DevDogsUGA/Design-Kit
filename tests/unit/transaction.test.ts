@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type * as Fs from "node:fs";
 import {
   chmodSync,
   closeSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -11,6 +12,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -752,6 +754,180 @@ describe("FileTransaction", () => {
       expect(readFileSync(file, "utf8")).toMatch(/^edited/);
     },
   );
+
+  describe.each([
+    ["in .design-kit", { isOtherDisk: false, hasNoLinks: false }],
+    ["on another disk", { isOtherDisk: true, hasNoLinks: false }],
+    ["on a disk without links", { isOtherDisk: false, hasNoLinks: true }],
+  ])("a new file that someone deletes, with the old one %s", (_name, disk) => {
+    const DRAFT = "draft/button.tsx";
+    const UI = "ui/button.tsx";
+    const MANIFEST = "package.json";
+    let killed: string;
+
+    beforeEach(() => {
+      project();
+      write(UI, "old button\n");
+      killed = mkdtempSync(join(tmpdir(), "design-kit-killed-"));
+      Object.assign(fault, disk);
+    });
+    afterEach(() => rmSync(killed, { recursive: true, force: true }));
+
+    /** The app as it would be if the process had died now. */
+    function copyKilled(edit: (journal: string) => string = (text) => text) {
+      cpSync(dir, killed, { recursive: true });
+      const recovery = join(killed, ".design-kit", "recovery");
+      const [name] = readdirSync(recovery);
+      const { pid } = spawnSync(process.execPath, ["--version"]);
+      const folder = join(recovery, name!.replace(/_\d+_/, `_${pid}_`));
+      renameSync(join(recovery, name!), folder);
+      const journal = join(folder, "journal.jsonl");
+      writeFileSync(journal, edit(readFileSync(journal, "utf8")));
+    }
+    /** What a rollback leaves, and what a recovery leaves in the copy. */
+    function undo(transaction: FileTransaction) {
+      copyKilled();
+      transaction.rollback();
+      return [
+        { root: dir, kept: transaction.kept },
+        { root: killed, kept: recoverFiles(killed).flatMap((r) => r.kept) },
+      ];
+    }
+    const contentIn = (root: string, path: string) =>
+      existsSync(join(root, path))
+        ? readFileSync(join(root, path), "utf8")
+        : null;
+    const begin = () =>
+      new FileTransaction({ journal: { appDir: dir, command: "test" } });
+    const at = (path: string) => join(dir, path);
+
+    const ways: [string, string, (t: FileTransaction) => void][] = [
+      ["an update", MANIFEST, (t) => t.write(at(MANIFEST), "written")],
+      [
+        "two updates",
+        MANIFEST,
+        (t) => {
+          t.write(at(MANIFEST), "written");
+          t.write(at(MANIFEST), "written again");
+        },
+      ],
+      [
+        "a deletion and a new file",
+        MANIFEST,
+        (t) => {
+          t.remove(at(MANIFEST));
+          t.write(at(MANIFEST), "written");
+        },
+      ],
+      [
+        "a move over another file",
+        UI,
+        (t) => {
+          t.prepare(new Map([[at(UI), "moved"]]));
+          t.move(at(DRAFT), at(UI), "moved");
+        },
+      ],
+    ];
+    it.each(ways)("stays deleted after %s", (_way, path, change) => {
+      const original = readFileSync(at(path), "utf8");
+      const transaction = begin();
+      change(transaction);
+      rmSync(at(path));
+      for (const { root, kept } of undo(transaction)) {
+        expect(contentIn(root, path)).toBeNull();
+        expect(kept).toEqual([
+          { path: join(root, path), original: expect.any(String) },
+        ]);
+        expect(readFileSync(kept[0]!.original!, "utf8")).toBe(original);
+        expect(contentIn(root, DRAFT)).toBe("button\n");
+      }
+    });
+
+    const own: [string, string, (t: FileTransaction) => void][] = [
+      [
+        "deleted it after a write",
+        MANIFEST,
+        (t) => {
+          t.write(at(MANIFEST), "written");
+          t.remove(at(MANIFEST));
+        },
+      ],
+      [
+        "moved it after a write",
+        DRAFT,
+        (t) => {
+          t.write(at(DRAFT), "written");
+          t.move(at(DRAFT), at("ui/new.tsx"));
+        },
+      ],
+      [
+        "moved it, and someone deleted the moved file",
+        DRAFT,
+        (t) => {
+          t.move(at(DRAFT), at("ui/new.tsx"));
+          rmSync(at("ui/new.tsx"));
+        },
+      ],
+    ];
+    it.each(own)("comes back when the transaction %s", (_way, path, change) => {
+      const original = readFileSync(at(path), "utf8");
+      const transaction = begin();
+      change(transaction);
+      for (const { root, kept } of undo(transaction)) {
+        expect(contentIn(root, path)).toBe(original);
+        expect(contentIn(root, "ui/new.tsx")).toBeNull();
+        expect(kept).toEqual([]);
+      }
+    });
+
+    // On another disk, the old files go away together with their folder.
+    it.skipIf(disk.isOtherDisk)(
+      "comes back when its folder is gone after the transaction deleted it",
+      () => {
+        const transaction = begin();
+        for (let turn = 0; turn < 6; turn += 1) {
+          transaction.write(at(UI), `written ${turn}`);
+          transaction.remove(at(UI));
+        }
+        rmSync(at("ui"), { recursive: true });
+        for (const { root, kept } of undo(transaction)) {
+          expect(contentIn(root, UI)).toBe("old button\n");
+          expect(kept).toEqual([]);
+        }
+      },
+    );
+
+    it("leaves the edit of the old file in a copy, also without the folder", () => {
+      const descriptor = openSync(at(UI), "r+");
+      const transaction = begin();
+      transaction.write(at(UI), "written");
+      writeSync(descriptor, "edited", 0);
+      closeSync(descriptor);
+      if (disk.isOtherDisk) rmSync(at(UI));
+      else rmSync(at("ui"), { recursive: true });
+      for (const { root, kept } of undo(transaction)) {
+        expect(contentIn(root, UI)).toBeNull();
+        expect(kept).toHaveLength(2);
+        expect(kept).toContainEqual({
+          path: join(root, UI),
+          original: expect.any(String),
+        });
+        const copy = kept.find((file) => file.copy !== undefined)?.copy;
+        expect(readFileSync(copy!, "utf8")).toMatch(/^edited/);
+      }
+    });
+
+    it("comes back when the kill came before the journal had the new file", () => {
+      const transaction = begin();
+      transaction.write(at(MANIFEST), "written");
+      rmSync(at(MANIFEST));
+      copyKilled((journal) => journal.replace(/^.*"placed".*\n/m, ""));
+      transaction.rollback();
+      const [recovery] = recoverFiles(killed);
+      expect(recovery).toMatchObject({ kept: [], problems: [] });
+      expect(contentIn(killed, MANIFEST)).toBe('{ "name": "app" }\n');
+    });
+  });
 
   it("gives its temporary files names that nobody else has", () => {
     project();
