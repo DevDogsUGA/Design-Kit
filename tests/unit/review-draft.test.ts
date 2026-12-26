@@ -21,6 +21,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { withFilesLock } from "../../src/cli/recover";
 import type * as Recover from "../../src/cli/recover";
 import type { Diagnostic } from "../../src/core/cli-types";
 import type { DesignKitConfig } from "../../src/core/config";
@@ -592,6 +593,55 @@ describe("a comment during an approval in another studio", () => {
     expect(during).toEqual(["item.approved ui-chip", "comment.added ui-badge"]);
     await other.readState();
     expect(events()).toEqual([...during, "item.approved ui-tag"]);
+  });
+  it.each<[string, boolean, string[]]>([
+    ["confirmed", false, ["change.confirmed"]],
+    ["sent and confirmed", true, ["feedback.sent", "change.confirmed"]],
+  ])("reports a change that is %s meanwhile", async (_, isSent, expected) => {
+    component("draft/chip");
+    component("ui/badge");
+    write("design-review.json", designs(["ui-badge"]));
+    const [book, other] = [open(), open()];
+    await finish(book, "draft-chip");
+    await other.waitForEvents({ after: null, milliseconds: 0 });
+    await act(other, {
+      ...{ type: "decide", decision: "color" },
+      choice: { keep: ["two"], as: null, split: {} },
+    });
+    duringChecks = async () => {
+      if (isSent) await act(other, { type: "send-feedback" });
+      await act(other, {
+        ...{ type: "confirm-change", decision: "color", isDone: true },
+      });
+    };
+    await act(book, { type: "approve", item: "draft-chip" });
+    await other.readState();
+    expect(events().map((event) => event.split(" ")[0])).toEqual([
+      ...expected,
+      "item.approved",
+    ]);
+  });
+  it("reports the first comment of a review once", async () => {
+    component("ui/badge");
+    const [book, other] = [open(), open()];
+    await other.readState();
+    await withFilesLock(app, "promote", async () => {
+      const result = await other.act(
+        {
+          ...{ type: "report-comment", item: "ui-badge" },
+          ...{ text: "The label is cut.", severity: "suggestion" },
+        },
+        { role: "agent", name: "Codex" },
+      );
+      expect(result.ok).toBe(true);
+    });
+    await other.readState();
+    await book.readState();
+    expect(events()).toEqual(["comment.added ui-badge"]);
+    const { events: found } = await other.waitForEvents({
+      ...{ after: 0, milliseconds: 0 },
+    });
+    expect(found).toHaveLength(1);
   });
   it.each(["approve", "withdraw"] as const)(
     "reports no opposite event when the other one ends %s before the save",
