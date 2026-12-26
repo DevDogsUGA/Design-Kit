@@ -2,7 +2,9 @@ import { ChevronRight, ExternalLink, RotateCcw, Shapes } from "lucide-react";
 import type { MouseEvent } from "react";
 import { ITEM_STATUSES, type ItemReview, type ReviewState } from "../contract";
 import type { ReviewItem, ReviewStory } from "../items";
+import { unsentFeedback } from "../feedback";
 import { countOpenThreads, threadsOf } from "../places";
+import { useLostDrafts } from "./strays";
 import { listFields, type PropField, type PropValue } from "../props";
 import type { Annotations } from "./annotations";
 import type { Prepared } from "./app";
@@ -169,10 +171,11 @@ function ReviewDetails({
 }) {
   const threads = threadsOf(item.id, state.comments);
   const open = countOpenThreads(threads);
+  const lost = useLostDrafts(item.id).length;
   const isAsked = threads.some(({ id }) => id === tool.focused);
   return (
     <>
-      {threads.length > 0 && (
+      {threads.length + lost > 0 && (
         <Section
           id="details.comments"
           title="Comments"
@@ -180,7 +183,11 @@ function ReviewDetails({
           meta={<small>{open > 0 ? `${open} open` : "None open"}</small>}
         >
           <Comments key={item.id} item={item} tool={tool} />
-          <SendFeedback key={`send ${item.id}`} {...{ item, state, onSent }} />
+          <SendFeedback
+            key={`send ${item.id}`}
+            {...{ state, onSent }}
+            unsent={unsentFeedback(state, item.id)}
+          />
         </Section>
       )}
       {review.decisions.length > 0 && (

@@ -130,7 +130,7 @@ Inspect is on when the Library or the Review opens. Point at an element to see i
 - A click on a pin opens the thread. There you can reply, edit, resolve or delete the comment. A click on the place in the thread restores the story, the design, the device, the theme and the props.
 - The switches in the upper left corner of the canvas turn Inspect, the animations and the pins on and off.
 
-Agents see a comment only after you click Send feedback. The button sends the comments that the item's panel lists, and the item's requested changes. Send all feedback, in the search with Ctrl+K, sends those of every item. The studio shows a message when an agent replies or says that it addressed a comment. You still resolve the comment yourself.
+Agents see a comment only after you click Send feedback. The button sends the comments that the item's panel lists, and the item's requested changes. Send all feedback, in the search with Ctrl+K, sends those of every item. When the app loses an item, the item list gets a button that opens its comments, and Send all feedback leaves them out. The studio shows a message when an agent replies or says that it addressed a comment. You still resolve the comment yourself.
 
 ### Work with agents
 

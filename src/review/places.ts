@@ -105,6 +105,15 @@ export const threadsOf = (
   ...commentsInside(item, comments),
 ];
 
+/** Comments that no item's panel lists, because the app lost their item. */
+export const strayComments = (
+  items: readonly Pick<ReviewItem, "id">[],
+  comments: readonly Comment[],
+): Comment[] =>
+  comments.filter((comment) =>
+    items.every(({ id }) => threadsOf(id, [comment]).length === 0),
+  );
+
 export const countOpenThreads = (comments: readonly Comment[]): number =>
   comments.filter(({ isResolved }) => !isResolved).length;
 

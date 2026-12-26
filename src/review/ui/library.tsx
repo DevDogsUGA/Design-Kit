@@ -1,4 +1,4 @@
-import { Search, X } from "lucide-react";
+import { MessageSquare, Search, X } from "lucide-react";
 import { useState } from "react";
 import type { Area } from "../address";
 import { ITEM_STATUSES } from "../contract";
@@ -12,10 +12,13 @@ import { cls, Icon, Section, StudioLink } from "./ui";
 export function Library({
   area,
   current,
+  strays,
   onClose,
 }: {
   area: Area;
   current: ReviewItem | null;
+  /** Comments whose item the list cannot have. */
+  strays: { count: number; open: () => void };
   /** Set when the list covers the workspace in a narrow window. */
   onClose?: () => void;
 }) {
@@ -87,6 +90,13 @@ export function Library({
         ))}
         {sections.length === 0 && <p>{emptyText()}</p>}
       </nav>
+      {strays.count > 0 && (
+        <button type="button" className="strays" onClick={strays.open}>
+          <MessageSquare />
+          Comments on missing items
+          <b className="count">{strays.count}</b>
+        </button>
+      )}
       {area === "library" && state && <StatusBar items={items} state={state} />}
     </aside>
   );
