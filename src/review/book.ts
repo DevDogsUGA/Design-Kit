@@ -72,7 +72,7 @@ const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
 const UNVERIFIED =
   "The app's files change at the moment. Try again when the approval or the command ends.";
 const NOT_READY =
-  "The app's files change at the moment, so agents cannot begin. Try again when the approval or the command ends.";
+  "The app's files change at the moment, so agents cannot begin. Try again with list_work when the approval or the command ends.";
 
 const REVIEWER_AGE_MS = 10_000;
 /** How long Storybook may take to list a story file that a failure put back. */
