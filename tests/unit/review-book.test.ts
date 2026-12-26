@@ -489,6 +489,49 @@ describe("approve", () => {
     approve = writeApproval;
     await act(book, { type: "approve", item: "button" });
   });
+  it("waits until Storybook lists the item again after a failure", async () => {
+    const book = open();
+    await finish(book, "button");
+    const listed = index;
+    const returnsAfter = (problem: () => void) => {
+      approve = () => {
+        problem();
+        setTimeout(() => {
+          index = listed;
+          isStorybookBroken = false;
+        }, 300);
+        return Promise.resolve({ ok: false, error: "The story tests failed." });
+      };
+      return book.act({ type: "approve", item: "button" }, reviewer);
+    };
+    for (const problem of [
+      () => (index = {}),
+      () => (isStorybookBroken = true),
+    ]) {
+      const { state, ...result } = await returnsAfter(problem);
+      expect(result).toEqual({ ok: false, error: "The story tests failed." });
+      expect(state.approving).toBeNull();
+      expect(statusOf(state, "button")).toBe("ready");
+    }
+  });
+  it("reports a failure when the story file is gone", async () => {
+    const book = open();
+    await finish(book, "button");
+    approve = () => {
+      rmSync(join(app, "src/ui/button.stories.tsx"));
+      isStorybookBroken = true;
+      return Promise.resolve({ ok: false, error: "The story tests failed." });
+    };
+    const result = await book.act(
+      { type: "approve", item: "button" },
+      reviewer,
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: "The story tests failed.",
+      state: { approving: null },
+    });
+  });
   it("keeps the review of an item that gets another id", async () => {
     const book = open();
     await finish(book, "button");

@@ -2,8 +2,10 @@
  * The one writer of a review. It reads the app, applies the rules, and answers
  * the studio. A later MCP server uses the same book as an agent.
  */
+import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { type RunCommand, runCommand, sha256 } from "../core/transaction";
 import type { ColorScheme } from "../theme/types";
@@ -48,6 +50,9 @@ import { createSourceReader, type ItemSources } from "./sources";
 import { createReviewStore, type StoredReview } from "./store";
 
 const REVIEWER_AGE_MS = 10_000;
+/** How long Storybook may take to list a story file that a failure put back. */
+const RETURN_TIMEOUT_MS = 10_000;
+const RETURN_POLL_MS = 100;
 
 export type { Actor } from "./actions";
 
@@ -166,6 +171,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       designProblem: designs.problem,
     };
   }
+
+  const readItems = async () => (await placeItems(config().config.paths)).items;
 
   async function takeSnapshot(): Promise<Snapshot> {
     const { config: current, problem: configProblem } = config();
@@ -311,44 +318,59 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         onStep: (step) => {
           approving = { item: id, step };
         },
-        listItems: async () => (await placeItems(config().config.paths)).items,
+        listItems: readItems,
       })
       .catch((error: unknown): ApprovalOutcome => ({
         ok: false,
         error: error instanceof Error ? error.message : String(error),
       }));
-    const finished = work.then((outcome) =>
-      enqueue(async (): Promise<ActionResult> => {
+    const finished = work.then(async (outcome) => {
+      if (!outcome.ok) await waitForReturn(item);
+      return enqueue(async (): Promise<ActionResult> => {
         approving = null;
         frozen = null;
         await unlock();
         if (outcome.ok && outcome.item !== id)
           await store.update((saved) => renameItem(saved, id, outcome.item));
-        const next = await refresh().catch(async (error: unknown) => {
-          // Storybook can need a moment after a move. The approval is done, so
-          // the reviewer must hear about that and not about Storybook.
-          if (!outcome.ok) throw error;
-          return publish(
-            {
-              ...current.snapshot,
-              facts: {
-                ...facts,
-                approvals: {
-                  ...facts.approvals,
-                  [outcome.item]: outcome.approval,
-                },
-              },
-            },
+        // Storybook can still have an error after the files moved. The reviewer
+        // must hear how the approval ended, and not about Storybook.
+        const next = await refresh().catch(async () =>
+          publish(
+            outcome.ok
+              ? {
+                  ...current.snapshot,
+                  facts: {
+                    ...facts,
+                    approvals: {
+                      ...facts.approvals,
+                      [outcome.item]: outcome.approval,
+                    },
+                  },
+                }
+              : current.snapshot,
             await store.read(),
-          );
-        });
+          ),
+        );
         return outcome.ok
           ? { ok: true, state: next.state, item: outcome.item }
           : fail(next, outcome.error, outcome.details);
-      }),
-    );
+      });
+    });
     approval = finished.catch(() => {});
     return finished;
+  }
+
+  /**
+   * A failed approval moves the files back. Until Storybook lists the story
+   * again, the item would be missing from the review.
+   */
+  async function waitForReturn({ id, file }: ReviewItem): Promise<void> {
+    const deadline = Date.now() + RETURN_TIMEOUT_MS;
+    while (existsSync(join(appDir, file)) && Date.now() < deadline) {
+      const items = await readItems().catch(() => []);
+      if (items.some((item) => item.id === id && item.file === file)) return;
+      await sleep(RETURN_POLL_MS);
+    }
   }
 
   async function beginApproval(
