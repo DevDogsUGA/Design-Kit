@@ -6,10 +6,13 @@ import {
   type FramePart,
   type FrameReport,
   type FrameRequest,
+  type PageChange,
   REVIEW_CHANNEL,
   type ReviewRect,
+  STUDIO_KEYS,
 } from "./frame-messages";
 import type { PropValue } from "./props";
+import { SITE_PAGE } from "./site";
 import type { ReviewSource } from "../storybook/frame-elements";
 
 const STORYBOOK_CHANNEL = "storybook-channel";
@@ -60,7 +63,16 @@ export type FrameMessage =
       shift: boolean;
     }
   | { kind: "key"; key: FrameKey }
-  | { kind: "report"; report: FrameReport };
+  | { kind: "report"; report: FrameReport }
+  | SiteMessage;
+
+/** From a page of the site. A path always belongs to the site itself. */
+export type SiteMessage =
+  | { kind: "arrived"; path: string; isRestored: boolean }
+  | { kind: "navigated"; path: string; how: PageChange }
+  /** `url` is only a text to show. */
+  | { kind: "outside"; url: string }
+  | { kind: "found"; elements: { path: string; name: string }[] };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -264,6 +276,23 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
       const key = readKey(data);
       return key && { kind: "key", key };
     }
+    case "arrived": {
+      const path = readPath(data.path);
+      const isRestored = data.isRestored === true;
+      return path === null ? null : { kind: "arrived", path, isRestored };
+    }
+    case "navigated": {
+      const path = readPath(data.path);
+      const how =
+        data.how === "push" || data.how === "restore" ? data.how : "replace";
+      return path === null ? null : { kind: "navigated", path, how };
+    }
+    case "outside": {
+      const url = readOutside(data.url);
+      return url === null ? null : { kind: "outside", url };
+    }
+    case "found":
+      return { kind: "found", elements: listOf(data.elements, readFound) };
     default: {
       const report = readReport(data);
       return report && { kind: "report", report };
@@ -271,11 +300,36 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
   }
 }
 
+/** Longer than any address that a browser and a server both accept. */
+const LONGEST_PATH = 4000;
+const LONGEST_URL = 300;
+
+const readPath = (path: unknown): string | null =>
+  typeof path === "string" &&
+  path.length <= LONGEST_PATH &&
+  SITE_PAGE.test(path)
+    ? path
+    : null;
+
+function readOutside(url: unknown): string | null {
+  if (typeof url !== "string" || !URL.canParse(url)) return null;
+  const { protocol, href } = new URL(url);
+  if (!/^(https?|mailto|tel|sms):$/.test(protocol)) return null;
+  return href.length > LONGEST_URL ? `${href.slice(0, LONGEST_URL)}…` : href;
+}
+
+function readFound(value: unknown): { path: string; name: string } | null {
+  if (!isRecord(value) || !hasTexts(value, ["path", "name"])) return null;
+  return { path: value.path, name: value.name };
+}
+
 function readKey(data: Record<string, unknown>): FrameKey | null {
   const { event, key } = data;
   if (event === "blur") return { type: "key", event };
   if (event !== "keydown" && event !== "keyup") return null;
   if (typeof key !== "string") return null;
+  // The page has the same list, but a script of the app can send any key.
+  if (!STUDIO_KEYS.includes(key.toLowerCase())) return null;
   return {
     ...{ type: "key", event, key },
     ctrlKey: data.ctrlKey === true,

@@ -13,6 +13,7 @@ import {
   visit,
 } from "jsonc-parser";
 import { DEVICE_IDS, type Device, type DeviceSize } from "../review/project";
+import { SITE_PAGE } from "../review/site";
 import type { ColorScheme } from "../theme/types";
 // paths.ts also imports this module. Both use the imports only inside
 // functions, so the cycle is safe.
@@ -40,6 +41,11 @@ export interface DesignKitConfig {
   review?: {
     /** Sizes of the preview frames. A missing device keeps its default size. */
     breakpoints?: Partial<Record<Device, DeviceSize>>;
+    /**
+     * A path that opens each route, for the site preview. A route with
+     * parameters needs one, such as "/events/42" for "/events/$id".
+     */
+    pages?: Record<string, string>;
   };
   /** SHA-256 hashes of template files written by init/update so untouched wrappers can update safely. */
   templateHashes?: Record<string, string>;
@@ -459,9 +465,26 @@ function checkReview(review: unknown, errors: string[]): void {
     errors.push("review must be an object.");
     return;
   }
-  checkKeys(review, "review.", errors, { optional: ["breakpoints"] });
-  if (!("breakpoints" in review)) return;
-  const { breakpoints } = review;
+  checkKeys(review, "review.", errors, { optional: ["breakpoints", "pages"] });
+  if ("breakpoints" in review) checkBreakpoints(review.breakpoints, errors);
+  if ("pages" in review) checkPages(review.pages, errors);
+}
+
+function checkPages(pages: unknown, errors: string[]): void {
+  if (!isRecord(pages)) {
+    errors.push("review.pages must be an object from a route to a path.");
+    return;
+  }
+  for (const [route, path] of Object.entries(pages)) {
+    const label = `review.pages[${JSON.stringify(route)}]`;
+    if (!SITE_PAGE.test(route))
+      errors.push(`${label} must start with one slash and have no spaces.`);
+    if (!matches(path, SITE_PAGE))
+      errors.push(`${label} must be a path of the site, such as "/events/42".`);
+  }
+}
+
+function checkBreakpoints(breakpoints: unknown, errors: string[]): void {
   if (!isRecord(breakpoints)) {
     errors.push("review.breakpoints must be an object.");
     return;

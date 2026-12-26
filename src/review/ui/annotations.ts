@@ -6,11 +6,23 @@ import {
   useRef,
   useState,
 } from "react";
-import { BUILT, formatAddress, type View } from "../address";
-import type { Comment } from "../comments";
+import {
+  BUILT,
+  formatAddress,
+  formatSiteAddress,
+  type SiteView,
+  type View,
+} from "../address";
+import type { Comment, CommentPlace } from "../comments";
 import type { FrameReport } from "../frame-messages";
 import type { ReviewItem } from "../items";
-import { findPreview, type LibraryPlace, type Part, partsAt } from "../places";
+import {
+  findPreview,
+  type LibraryPlace,
+  type Part,
+  partsAt,
+  partsOnPage,
+} from "../places";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { typedSince, type Written } from "./drafts";
@@ -19,12 +31,13 @@ import { INSPECT_KEY, isTyping, useIsHeld } from "./shortcuts";
 import { navigate, useAddress } from "./use-address";
 
 export interface Picked {
-  place: LibraryPlace;
+  place: CommentPlace;
   element: NonNullable<Comment["element"]>;
   label: string;
-  parts: [Part, ...Part[]];
-  /** The one that the comment belongs to. */
-  part: Part;
+  /** Empty on a page that is no item, with no item around the element. */
+  parts: readonly Part[];
+  /** The one that the comment belongs to. Null when there is none. */
+  part: Part | null;
   /** Where the click was in the element, from 0 to 1. */
   point: { x: number; y: number };
   /**
@@ -51,7 +64,7 @@ export interface Annotations {
   anchor: RefObject<HTMLElement | null>;
   pick: (
     report: FrameReport & { type: "pick" },
-    place: LibraryPlace,
+    place: CommentPlace,
     focus: () => void,
   ) => void;
   choosePart: (part: Part) => void;
@@ -96,7 +109,7 @@ const TAP_MS = 250;
  * Inspect as in the developer tools of a browser. The button or a tap of the key
  * arms it for one pick. While the reviewer holds the key, every click picks.
  */
-function useInspect(area: View["area"]) {
+function useInspect(area: View["area"] | "site") {
   const [isArmed, setArmed] = useState(false);
   const isHeld = useIsHeld(INSPECT_KEY);
   const press = useRef<{ at: number; wasOn: boolean } | null>(null);
@@ -137,24 +150,27 @@ export const labelOf = ({
 
 export function useAnnotations({
   view,
+  site,
   onAdded,
   openPanel,
   onShow,
 }: {
   view: View;
+  /** Set while the pages of the site are on screen. */
+  site: SiteView | null;
   onAdded: (about: ReviewItem) => void;
   /** Without `isAsked`, only next to the preview and not over it. */
   openPanel: (isAsked: boolean) => void;
   /** Before the page opens the address of a comment's preview. */
   onShow: (to: {
     address: string;
-    storyId: string;
-    props: LibraryPlace["props"];
+    /** Null for a page of the site. */
+    story: { id: string; props: LibraryPlace["props"] } | null;
   }) => void;
 }): Annotations {
   const { area, item, step } = view;
   const { project, state } = useStudio();
-  const inspect = useInspect(area);
+  const inspect = useInspect(site ? "site" : area);
   const [isPaused, setPaused] = useState(false);
   const [picked, setPicked] = useState<Picked | null>(null);
   /** It outlives the box, so choosing another element keeps the text. */
@@ -185,14 +201,14 @@ export function useAnnotations({
   }
   async function save() {
     const text = draft.text.trim();
-    if (!picked || !text || isSaving) return;
+    if (!picked?.part || !text || isSaving) return;
     const { place, element, part, sources, earlierMoves } = picked;
     const outcome = await run({
       type: "add-comment",
       item: part.item.id,
       ...{ place, element, text, severity: draft.severity },
       source: sources[part.item.id] ?? null,
-      earlierMoves: [part.item.id, place.item].flatMap(
+      earlierMoves: [part.item.id, place.item ?? ""].flatMap(
         (id) => earlierMoves[id] ?? [],
       ),
     });
@@ -214,13 +230,19 @@ export function useAnnotations({
     setOpened((count) => count + 1);
     openPanel(isAsked);
   }
-  function show(comment: Comment) {
-    const found = findPreview(comment.place, project.items);
-    if (!found) return;
-    const { place, story } = found;
-    const hasProps = Object.keys(place.props).length > 0;
+  /** The preview of a comment. Null when the app no longer has it. */
+  function targetOf({ place }: Comment): Parameters<typeof onShow>[0] | null {
+    if (place?.view === "site") {
+      const { path, device, theme } = place;
+      const shown = { pages: [path], devices: [device], themes: [theme] };
+      return { address: formatSiteAddress(shown, project), story: null };
+    }
+    const found = findPreview(place, project.items);
+    if (!found) return null;
+    const { props, design, device, theme } = found.place;
+    const hasProps = Object.keys(props).length > 0;
     const isVariation =
-      step === "variations" && item?.id === place.item && !place.design;
+      step === "variations" && item?.id === found.item.id && !design;
     const address = formatAddress(
       {
         item: found.item,
@@ -228,17 +250,22 @@ export function useAnnotations({
         ...(area === "library" || hasProps
           ? { area: "library" }
           : { area, step: isVariation ? step : "comments" }),
-        ...{ designs: [place.design ?? BUILT], stories: [place.story] },
-        ...{ devices: [place.device], themes: [place.theme] },
+        ...{ designs: [design ?? BUILT], stories: [found.place.story] },
+        ...{ devices: [device], themes: [theme] },
       },
       project,
     );
+    return { address, story: { id: found.story.id, props } };
+  }
+  function show(comment: Comment) {
+    const target = targetOf(comment);
+    if (!target) return;
     setFocused(comment.id);
     setPins(true);
     const until = Date.now() + REVEAL_MS;
     revealing.current = { comment: comment.id, until, isAsked: false };
-    onShow({ address, storyId: story.id, props: place.props });
-    navigate(address, "push");
+    onShow(target);
+    navigate(target.address, "push");
   }
 
   const press = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -269,16 +296,25 @@ export function useAnnotations({
     ...{ isSaving, failure, escape, focused, opened, show },
     ...{ hasPins, setPins, revealing, takesFocus },
     open: (comment) => openThread(comment, true),
-    canShow: ({ place }) => findPreview(place, project.items) !== null,
+    canShow: (comment) => targetOf(comment) !== null,
     pick(report, place, focus) {
       inspect.disarm();
-      if (!item || !state?.items[item.id] || isSaving) return;
+      if (!state || isSaving) return;
+      const { items } = project;
+      let parts: Part[];
+      if (place.view === "site") {
+        const own = items.find(({ id }) => id === place.item) ?? null;
+        parts = partsOnPage(report.parts, { item: own, items });
+      } else {
+        if (!item || !state.items[item.id]) return;
+        parts = partsAt(report.parts, { item, items, reviews: state.items });
+      }
+      // Inside the outline, the reviewer looks at that component.
+      const part =
+        parts.find((one) => one.item.id === site?.item) ?? parts[0] ?? null;
       const { rect: _, ...element } = report.element;
-      const parts = partsAt(report.parts, {
-        ...{ item, items: project.items, reviews: state.items },
-      });
       setPicked({
-        ...{ place, element, parts, part: parts[0], point: report.point },
+        ...{ place, element, parts, part, point: report.point },
         label: labelOf({
           name: element.name,
           component: element.sources[0]?.component,

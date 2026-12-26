@@ -4,6 +4,7 @@ import type { ReviewState, ReviewStep, StudioAction } from "../contract";
 import type { ReviewItem } from "../items";
 import type { ReviewProject } from "../project";
 import type { Act, Failure, Outcome } from "./data";
+import type { Site } from "./site-data";
 
 export const BUILT_NAME = "Built version";
 
@@ -11,6 +12,10 @@ export interface StudioLinks {
   library: (item: ReviewItem) => string;
   /** Without a step, the first one that is not done. */
   review: (item: ReviewItem, step?: ReviewStep) => string;
+  /** A page of the site, with an outline around an item. */
+  site: (path: string, outlined?: ReviewItem) => string;
+  /** The site as the reviewer left it, or its first page. */
+  siteStart: string;
 }
 
 export interface Studio {
@@ -19,6 +24,7 @@ export interface Studio {
   state: ReviewState | null;
   act: Act;
   links: StudioLinks;
+  site: Site;
 }
 
 const Context = createContext<Studio | null>(null);

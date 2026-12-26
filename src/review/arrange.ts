@@ -75,15 +75,70 @@ export function arrange(selected: {
   };
 }
 
+/** One page of the site on one device. */
+export interface PageFrame {
+  /** Stays the same when only the page changes, so its window stays open. */
+  id: string;
+  at: number;
+  /** Path of the page, with its query. */
+  page: string;
+  device: Device;
+  theme: ColorScheme;
+}
+
+export interface PageArrangement {
+  frames: PageFrame[];
+  places: number;
+  columns: number[];
+  varying: ("device" | "theme" | "page")[];
+}
+
+/** The devices of one page stay together, then the themes of one page. */
+export function arrangePages(selected: {
+  pages: readonly string[];
+  devices: readonly Device[];
+  themes: readonly ColorScheme[];
+}): PageArrangement {
+  const { pages } = selected;
+  const devices = DEVICE_IDS.filter((id) => selected.devices.includes(id));
+  const themes = (["light", "dark"] as const).filter((id) =>
+    selected.themes.includes(id),
+  );
+  const frames = pages.flatMap((page, index) =>
+    themes.flatMap((theme) =>
+      devices.map((device) => ({
+        id: `${index}/${theme}/${device}`,
+        ...{ page, device, theme },
+      })),
+    ),
+  );
+  const columns = [1];
+  for (const { length } of [devices, themes, pages])
+    if (length > 1) columns.push((columns.at(-1) ?? 1) * length);
+  const varying: PageArrangement["varying"] = [];
+  if (devices.length > 1) varying.push("device");
+  if (themes.length > 1) varying.push("theme");
+  if (pages.length > 1) varying.push("page");
+  return {
+    frames: frames.map((frame, at) => ({ ...frame, at })),
+    places: frames.length,
+    ...{ columns, varying },
+  };
+}
+
 export interface Size {
   width: number;
   height: number;
 }
 
 /** The column count that shows the frames at the largest scale. */
-export function bestColumns(
-  { frames, places, columns }: Omit<Arrangement, "varying">,
-  sizeOf: (frame: Frame) => Size,
+export function bestColumns<Shown>(
+  {
+    frames,
+    places,
+    columns,
+  }: { frames: readonly Shown[] } & Pick<Arrangement, "places" | "columns">,
+  sizeOf: (frame: Shown) => Size,
   area: Size,
 ): number {
   const sizes = frames.map(sizeOf);

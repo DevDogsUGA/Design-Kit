@@ -95,6 +95,12 @@
             "tablet": { "$ref": "#/definitions/deviceSize" },
             "phone": { "$ref": "#/definitions/deviceSize" }
           }
+        },
+        "pages": {
+          "description": "A path that opens each route in the site preview, keyed by the route as the router writes it. A route with parameters needs one, such as \"/events/42\" for \"/events/$id\" or \"/events/[id]\".",
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/sitePage" },
+          "additionalProperties": { "$ref": "#/definitions/sitePage" }
         }
       }
     },
@@ -135,6 +141,11 @@
       "description": "Relative path with forward slashes that stays inside the app directory.",
       "type": "string",
       "pattern": "^(?!/)(?![A-Za-z]:)(?!(.*/)?\\.\\.(/|$))[^\\\\]+$"
+    },
+    "sitePage": {
+      "description": "Path of the app's own site, with its query.",
+      "type": "string",
+      "pattern": "^/(?!/)[^\\\\\\s]*$"
     },
     "deviceSize": {
       "type": "object",

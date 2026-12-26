@@ -223,7 +223,7 @@ function replace<T extends SavedThreads>(saved: T, next: SavedComment): T {
 export const isCommentAbout = (
   { item, place }: SavedComment,
   id: string,
-): boolean => item === id || (place?.view === "library" && place.item === id);
+): boolean => item === id || place?.item === id;
 
 /** A comment on an item that has another id now. */
 export function renameInComment(
@@ -232,9 +232,7 @@ export function renameInComment(
   to: string,
 ): SavedComment {
   const rename = (place: CommentPlace | null): CommentPlace | null =>
-    place?.view === "library" && place.item === from
-      ? { ...place, item: to }
-      : place;
+    place?.item === from ? { ...place, item: to } : place;
   return {
     ...comment,
     item: comment.item === from ? to : comment.item,

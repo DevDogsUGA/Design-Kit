@@ -30,7 +30,7 @@ import { BUILT_NAME, Swatch, useDesigns, useStudio } from "./context";
 import { tip } from "./tooltips";
 import { cls, Icon } from "./ui";
 
-function Labelled({
+export function Labelled({
   label,
   className,
   children,
@@ -48,7 +48,7 @@ function Labelled({
 }
 
 /** True when a click adds to the selection and does not replace it. */
-type Pick<T> = (value: T, event: MouseEvent) => void;
+type OnPick<T> = (value: T, event: MouseEvent) => void;
 
 function Choices<T extends string>({
   label,
@@ -59,7 +59,7 @@ function Choices<T extends string>({
   label: string;
   options: readonly { id: T; title: string; hint: string; icon: LucideIcon }[];
   selected: readonly T[];
-  onPick: Pick<T>;
+  onPick: OnPick<T>;
 }) {
   return (
     <div className="seg" role="group" aria-label={label}>
@@ -82,7 +82,7 @@ function DesignSwitch({
 }: {
   item: ReviewItem;
   view: View;
-  onPick: Pick<string>;
+  onPick: OnPick<string>;
 }) {
   const { nameOf, aboutOf } = useDesigns();
   if (showsOnlyBuilt(item, view.step))
@@ -129,7 +129,7 @@ function StoryChips({
   selected: readonly string[];
   /** Set while the reviewer approves them. */
   variations: readonly Variation[] | null;
-  onPick: Pick<string>;
+  onPick: OnPick<string>;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState({ start: false, end: false });
@@ -239,34 +239,19 @@ export const THEMES = {
   },
 } as const;
 
-export function ViewBar({
+/** The devices and the themes on the canvas. */
+export function ScreenChoices({
   view,
-  item,
-  variations,
-  onDesign,
   onDevice,
   onTheme,
-  onStory,
 }: {
-  view: View;
-  item: ReviewItem;
-  variations: readonly Variation[] | null;
-  onDesign: Pick<string>;
-  onDevice: Pick<Device>;
-  onTheme: Pick<ColorScheme>;
-  onStory: Pick<string>;
+  view: Pick<View, "devices" | "themes">;
+  onDevice: OnPick<Device>;
+  onTheme: OnPick<ColorScheme>;
 }) {
   const { colorSchemes, devices } = useStudio().project;
-  const stories = storiesOf(
-    versionsOf(item).filter(({ design }) => view.designs.includes(design)),
-  );
   return (
-    <div className="bar" role="toolbar" aria-label="Preview">
-      {item.versions.length > 0 && (
-        <Labelled label="Design">
-          <DesignSwitch item={item} view={view} onPick={onDesign} />
-        </Labelled>
-      )}
+    <>
       <Labelled label="Device">
         <Choices
           label="Device"
@@ -290,6 +275,38 @@ export function ViewBar({
           />
         </Labelled>
       )}
+    </>
+  );
+}
+
+export function ViewBar({
+  view,
+  item,
+  variations,
+  onDesign,
+  onDevice,
+  onTheme,
+  onStory,
+}: {
+  view: View;
+  item: ReviewItem;
+  variations: readonly Variation[] | null;
+  onDesign: OnPick<string>;
+  onDevice: OnPick<Device>;
+  onTheme: OnPick<ColorScheme>;
+  onStory: OnPick<string>;
+}) {
+  const stories = storiesOf(
+    versionsOf(item).filter(({ design }) => view.designs.includes(design)),
+  );
+  return (
+    <div className="bar" role="toolbar" aria-label="Preview">
+      {item.versions.length > 0 && (
+        <Labelled label="Design">
+          <DesignSwitch item={item} view={view} onPick={onDesign} />
+        </Labelled>
+      )}
+      <ScreenChoices {...{ view, onDevice, onTheme }} />
       {stories.length > 1 && (
         <Labelled label="Story" className="storyGroup">
           <StoryChips

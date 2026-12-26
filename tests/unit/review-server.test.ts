@@ -82,6 +82,7 @@ const options = (port: number) => ({
   appDir: app,
   config,
   project: { name: "app" },
+  siteProgram: join(assets, "site.mjs"),
   files,
   runCommand: () => ({ status: 0, signal: null, stdout: "Ada\n", stderr: "" }),
 });
@@ -94,6 +95,16 @@ beforeAll(async () => {
   writeFileSync(join(app, "src/ui/button.stories.tsx"), "export default {};");
   writeFileSync(join(assets, "studio.js"), "// studio");
   writeFileSync(join(assets, "secret.txt"), "secret");
+  writeFileSync(
+    join(assets, "site.mjs"),
+    'import { createServer } from "node:http"; createServer((_, r) => r.end("page")).listen(JSON.parse(process.argv[2]).port, "127.0.0.1");',
+  );
+  mkdirSync(join(app, "src/routes"), { recursive: true });
+  writeFileSync(
+    join(app, "src/routes/events.$id.tsx"),
+    'import { Button } from "../ui/button"; export const Route = createFileRoute("/events/$id")({ component: Button });',
+  );
+  writeFileSync(join(app, "src/ui/button.tsx"), "export const Button = 1;");
   storybook = createServer((incoming, response) => {
     if (broken) {
       response.statusCode = 500;
@@ -144,7 +155,7 @@ describe("the review server", () => {
     for (const headers of visitors) {
       for (const path of [
         ...["project", "review", "review/approval", "props"],
-        ...["settings", "settings/reopened"],
+        ...["settings", "settings/reopened", "site"],
       ]) {
         const closed = await get(`/_design-kit/${path}`, headers);
         expect(closed.status).toBe(401);
@@ -401,6 +412,64 @@ describe("the review server", () => {
         reopened: { variations: 0, items: 0 },
       });
       expect(await ask("2x874")).toEqual({ reopened: null });
+    });
+  });
+  describe("the site", () => {
+    const read = async () => (await get("/_design-kit/site")).json();
+    const send = (body: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${server.origin}/_design-kit/site`, {
+        method: "POST",
+        headers: {
+          ...studio(),
+          "content-type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+
+    it("can only be started by the browser of the reviewer", async () => {
+      const agent = { authorization: `Bearer ${server.agentToken}` };
+      const start = { type: "start" };
+      expect((await get("/_design-kit/site", agent)).status).toBe(401);
+      expect((await send(start, { cookie: "", ...agent })).status).toBe(401);
+      for (const origin of ["http://127.0.0.1:1", "null", ""])
+        expect((await send(start, { origin })).status).toBe(403);
+      expect((await send(start, { "content-type": "text/plain" })).status).toBe(
+        415,
+      );
+      for (const wrong of [null, {}, { type: "restart" }, "start"])
+        expect((await send(wrong)).status).toBe(400);
+      expect(await read()).toEqual({
+        ...{ status: "off", origin: null, error: null },
+        pages: [
+          {
+            ...{ route: "/events/$id", name: "$id", path: null, item: null },
+            file: "src/routes/events.$id.tsx",
+            uses: ["ui-button"],
+          },
+        ],
+      });
+    });
+
+    it("shows in the frames that the page allowed before it started", async () => {
+      const page = await get("/site/events/42?screen=phone");
+      expect(page.status).toBe(200);
+      const policy = page.headers.get("content-security-policy") ?? "";
+      expect(await (await send({ type: "start" })).json()).toMatchObject({
+        status: "starting",
+      });
+      let state: { status: string; origin: string | null };
+      do state = await read();
+      while (state.status === "starting");
+      expect(state).toMatchObject({
+        status: "ready",
+        origin: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
+      });
+      const [, sources = ""] = /frame-src ([^;]+)/.exec(policy) ?? [];
+      expect(sources.split(" ")).toContain(state.origin);
+      expect(await (await send({ type: "stop" })).json()).toMatchObject({
+        status: "off",
+      });
     });
   });
   it("passes on Storybook's error", async () => {

@@ -35,7 +35,7 @@ const LATE_ENTRIES = [
  * file in the app updates the styles, and Storybook then stops a story whose
  * play function still runs.
  */
-const REVIEW_FILES = [
+export const REVIEW_FILES = [
   "**/.design-kit/**",
   `**/${APPROVALS_FOLDER}/**`,
   `**/${DESIGN_FILE_NAME}`,
@@ -259,8 +259,13 @@ function followEdits(server: ViteDevServer): () => Promise<number> {
   };
 }
 
-/** The command cannot stop Storybook when something kills the command itself. */
-function stopWithReview() {
+/**
+ * The command cannot stop Storybook, or the server of the site preview, when
+ * something kills the command itself.
+ */
+export function stopWithReview(
+  stop: () => void = () => process.kill(process.pid, "SIGTERM"),
+) {
   const review = Number(process.env[REVIEW_PROCESS_VARIABLE]);
   if (!Number.isInteger(review) || review <= 0) return;
   setInterval(() => {
@@ -268,7 +273,7 @@ function stopWithReview() {
       // Signal 0 only asks whether the process exists.
       process.kill(review, 0);
     } catch {
-      process.kill(process.pid, "SIGTERM");
+      stop();
     }
   }, PROCESS_CHECK_MS).unref();
 }

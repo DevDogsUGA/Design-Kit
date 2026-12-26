@@ -15,15 +15,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS, type DesignKitPaths } from "../../src/core/config";
 import { sha256 } from "../../src/core/transaction";
 import type { ReviewItem } from "../../src/review/items";
-import {
-  createSourceReader,
-  type SourceReader,
-} from "../../src/review/sources";
+import { createSourceReader } from "../../src/review/sources";
 
 /** Holds the app folder, and files outside the app. */
 let parent: string;
 let dir: string;
-let reader: SourceReader;
+let reader: ReturnType<typeof createSourceReader>;
 
 beforeEach(() => {
   parent = mkdtempSync(join(tmpdir(), "design-kit-sources-"));
@@ -400,6 +397,40 @@ const load = () => import("../lib/lazy");`,
     expect(await read(item("card", "src/ui/card.stories.tsx"))).toEqual({
       card: { files: [], uses: [] },
     });
+  });
+});
+
+describe("the items of a page", () => {
+  it("are what it imports, through layouts and index files", async () => {
+    const button = component("button");
+    const card = component("card", 'import { Button } from "./button";');
+    const nav = component("nav");
+    const page = component(
+      "home",
+      'import { Card } from "../ui";',
+      "src/routes",
+    );
+    const unused = component("unused");
+    write(
+      "src/ui/index.ts",
+      'export * from "./card";\nexport * from "./unused";',
+    );
+    write("src/routes/about.tsx", 'import { helper } from "../lib/helper";');
+    write("src/routes/__root.tsx", 'import { Nav } from "../ui/nav";');
+    write("src/lib/helper.ts", "export const helper = 1;");
+    const items = [button, card, nav, page, unused];
+    const root = "src/routes/__root.tsx";
+    expect(
+      await reader.readPages(items, [
+        ["src/routes/home.tsx", root],
+        ["src/routes/about.tsx", root],
+        ["src/routes/gone.tsx"],
+      ]),
+    ).toEqual([
+      { item: "home", uses: ["button", "card", "nav"] },
+      { item: null, uses: ["nav"] },
+      { item: null, uses: [] },
+    ]);
   });
 });
 

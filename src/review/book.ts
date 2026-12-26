@@ -68,7 +68,9 @@ import type {
   SettingsAnswer,
   SettingsRequest,
 } from "./settings-form";
-import { createSourceReader } from "./sources";
+import type { SitePage } from "./site";
+import { readPages } from "./site-pages";
+import { createSourceReader, type SourceReader } from "./sources";
 import { createStoryTester, type StoryTesterOptions } from "./story-tests";
 import {
   type ApprovalLock,
@@ -121,6 +123,8 @@ export interface ReviewBook {
   countReopened: (
     devices: Record<Device, DeviceSize>,
   ) => Promise<Reopened | null>;
+  /** The pages of the site, with the items that each one shows. */
+  readSitePages: () => Promise<SitePage[]>;
   /** Refuses new requests, and waits for every one that it has. */
   close: () => Promise<void>;
 }
@@ -146,7 +150,9 @@ export interface EventAnswer {
 
 /** The functions that read and write the app's files. Tests replace them. */
 export interface AppFiles {
-  createSourceReader: typeof createSourceReader;
+  createSourceReader: (
+    options: Parameters<typeof createSourceReader>[0],
+  ) => SourceReader;
   readApprovals: typeof readApprovals;
   planApproval: typeof planApproval;
   runApproval: typeof runApproval;
@@ -212,6 +218,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     config: options.config,
   });
   let sourcesConfig = options.config;
+  let pageSources: {
+    config: DesignKitConfig;
+    reader: ReturnType<typeof createSourceReader>;
+  } | null = null;
 
   // A page can stay open while the studio restarts, so numbers never repeat.
   let revision = Date.now();
@@ -1077,6 +1087,24 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         return isVerified
           ? countReopened(snapshot.facts, stored.saved, devices)
           : null;
+      }),
+    readSitePages: () =>
+      track(async () => {
+        const { facts, config: current } = (await readCurrent()).snapshot;
+        const pages = readPages(appDir, current);
+        if (pageSources?.config !== current)
+          pageSources = {
+            config: current,
+            reader: createSourceReader({ appDir, config: current }),
+          };
+        const found = await pageSources.reader.readPages(
+          facts.items,
+          pages.map(({ files }) => files),
+        );
+        return pages.map(({ files: _, ...page }, index) => ({
+          ...page,
+          ...(found[index] ?? { item: null, uses: [] }),
+        }));
       }),
     close: async () => {
       isClosed = true;

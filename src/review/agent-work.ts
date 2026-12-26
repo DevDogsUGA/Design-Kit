@@ -2,7 +2,7 @@
  * What a tool tells an agent about the review. Everything comes from the state
  * that agents may see. The texts are short, because an agent pays for each one.
  */
-import { BUILT, formatAddress } from "./address";
+import { BUILT, formatAddress, formatSiteAddress } from "./address";
 import type { Comment, ReviewEvent } from "./comments";
 import {
   ITEM_STATUSES,
@@ -87,7 +87,11 @@ function describePlace(
 ) {
   if (place.view === "site") {
     const { path, device, theme } = place;
-    return { page: path, device, theme };
+    const shown = { pages: [path], devices: [device], themes: [theme] };
+    return {
+      ...{ page: path, device, theme },
+      open: origin + formatSiteAddress(shown, state.project),
+    };
   }
   const { story, design, device, theme, props } = place;
   const item = itemOf(state, place.item);

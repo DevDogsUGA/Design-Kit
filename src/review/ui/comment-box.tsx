@@ -1,8 +1,9 @@
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Globe } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { ReviewState } from "../contract";
 import type { Area } from "../address";
 import type { Part } from "../places";
+import { pagesOf } from "../site";
 import type { Annotations, Picked } from "./annotations";
 import { count, FailureNote, useStudio } from "./context";
 import { SeverityChoice } from "./severity";
@@ -21,6 +22,7 @@ function noteOn(
   isBlocking: boolean,
   state: ReviewState,
 ): string | null {
+  if (!part) return null;
   const { id, name } = part.item;
   const reopened = isBlocking ? reopenedBy([id], state) : [];
   const others = reopened.filter((other) => other !== id).length;
@@ -43,9 +45,10 @@ export function CommentBox({
   picked: Picked;
   area: Area;
 }) {
-  const { state, links } = useStudio();
+  const { state, links, site } = useStudio();
   const form = useRef<HTMLFormElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const closer = useRef<HTMLButtonElement>(null);
   const { anchor, draft, setDraft, isSaving } = tool;
 
   // The element moves with the page and with the canvas, and neither says so.
@@ -75,10 +78,15 @@ export function CommentBox({
     return () => cancelAnimationFrame(request);
   }, [anchor]);
   // A hidden field takes no focus, so this comes after the first placement.
-  useEffect(() => field.current?.focus(), [picked.element]);
+  useEffect(() => (field.current ?? closer.current)?.focus(), [picked.element]);
 
   const [outer] = picked.parts;
   const { part } = picked;
+  const isOnSite = picked.place.view === "site";
+  const page =
+    part && !isOnSite
+      ? pagesOf(part.item.id, site.pages).find(({ path }) => path !== null)
+      : null;
   const note = state && noteOn(picked, draft.severity === "blocking", state);
   return (
     <form
@@ -93,50 +101,81 @@ export function CommentBox({
     >
       <strong>{picked.label}</strong>
       <PartPath {...{ picked, note, choose: tool.choosePart }} />
-      {part !== outer && (
+      {part && (part !== outer || isOnSite || page) && (
         <div className="partActions">
-          <button
-            type="button"
-            onClick={() => navigate(links[area](part.item), "push")}
-          >
-            <ArrowRight />
-            Open {part.item.name}
-          </button>
+          {(part !== outer || isOnSite) && (
+            <button
+              type="button"
+              onClick={() => navigate(links[area](part.item), "push")}
+            >
+              <ArrowRight />
+              Open {part.item.name}
+            </button>
+          )}
+          {page?.path && (
+            <button
+              type="button"
+              onClick={() =>
+                navigate(links.site(page.path ?? "/", part.item), "push")
+              }
+            >
+              <Globe />
+              See it on the site
+            </button>
+          )}
         </div>
       )}
-      <textarea
-        ref={field}
-        aria-label="Comment"
-        placeholder="What should change?"
-        rows={3}
-        value={draft.text}
-        onChange={({ target }) => setDraft({ ...draft, text: target.value })}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.shiftKey) return;
-          if (event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          tool.save();
-        }}
-      />
-      <SeverityChoice
-        value={draft.severity}
-        isDisabled={isSaving}
-        onChange={(severity) => setDraft({ ...draft, severity })}
-      />
-      <FailureNote failure={tool.failure} />
-      <div className="row">
-        <small>Shift+Enter for a new line</small>
-        <button type="button" onClick={tool.cancel}>
-          Cancel
-        </button>
-        <button
-          type="submit"
-          className="primary"
-          disabled={!draft.text.trim() || isSaving}
-        >
-          Add
-        </button>
-      </div>
+      {part ? (
+        <>
+          <textarea
+            ref={field}
+            aria-label="Comment"
+            placeholder="What should change?"
+            rows={3}
+            value={draft.text}
+            onChange={({ target }) =>
+              setDraft({ ...draft, text: target.value })
+            }
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey) return;
+              if (event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              tool.save();
+            }}
+          />
+          <SeverityChoice
+            value={draft.severity}
+            isDisabled={isSaving}
+            onChange={(severity) => setDraft({ ...draft, severity })}
+          />
+          <FailureNote failure={tool.failure} />
+          <div className="row">
+            <small>Shift+Enter for a new line</small>
+            <button type="button" onClick={tool.cancel}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="primary"
+              disabled={!draft.text.trim() || isSaving}
+            >
+              Add
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p>
+            This page is not an item of the library, and no item is around this
+            element. So it takes no comment.
+          </p>
+          <div className="row">
+            <button ref={closer} type="button" onClick={tool.escape}>
+              Close
+            </button>
+          </div>
+        </>
+      )}
     </form>
   );
 }

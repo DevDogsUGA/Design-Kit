@@ -674,6 +674,10 @@ describe("readMessage", () => {
     });
     expect(readMessage({ channel, ...key, event: "keypress" })).toBeNull();
     expect(readMessage({ channel, ...key, key: 1 })).toBeNull();
+    // A page can send any key by itself, and some keys approve.
+    for (const other of ["a", "A", "Enter", "Escape", "k", ""])
+      expect(readMessage({ channel, ...key, key: other })).toBeNull();
+    expect(readMessage({ channel, ...key, key: "I" })).not.toBeNull();
   });
   it.each([null, 4, "text", "{}", '{"key":"storybook-channel"}', {}, []])(
     "ignores %j",

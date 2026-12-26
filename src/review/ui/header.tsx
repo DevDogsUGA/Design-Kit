@@ -1,4 +1,5 @@
 import {
+  Globe,
   LayoutGrid,
   ListChecks,
   PanelLeft,
@@ -6,7 +7,7 @@ import {
   Search,
   Settings,
 } from "lucide-react";
-import { type Area, REVIEW_PATH } from "../address";
+import { type Area, LIBRARY_PATH, REVIEW_PATH } from "../address";
 import type { ReviewItem } from "../items";
 import { count, useStudio } from "./context";
 import { PALETTE_KEY } from "./palette";
@@ -18,13 +19,16 @@ export function Header({
   inert,
   area,
   item,
+  returnTo,
   panels,
   onSearch,
   onSettings,
 }: {
   inert: boolean;
-  area: Area;
+  area: Area | "site";
   item: ReviewItem | null;
+  /** The item that the other views show, when it is not this one. */
+  returnTo: ReviewItem | null;
   panels: Record<"left" | "right", { open: boolean; toggle: () => void }>;
   onSearch: () => void;
   onSettings: () => void;
@@ -62,7 +66,7 @@ export function Header({
           </div>
         )}
       </div>
-      <Views area={area} item={item} />
+      <Views area={area} item={returnTo ?? item} />
       <div className="row actions">
         <button
           type="button"
@@ -102,17 +106,23 @@ export function Header({
   );
 }
 
-function Views({ area, item }: { area: Area; item: ReviewItem | null }) {
+function Views({
+  area,
+  item,
+}: {
+  area: Area | "site";
+  item: ReviewItem | null;
+}) {
   const { project, state, links } = useStudio();
   const open = state ? countOpen(state) : 0;
   const first = item ?? project.items[0];
-  if (!first) return <span />;
+  if (!first && area !== "site") return <span />;
   const views = [
     {
       id: "library",
       name: "Library",
       icon: LayoutGrid,
-      href: links.library(first),
+      href: first ? links.library(first) : LIBRARY_PATH,
       hint: "Browse every item with its stories, props and designs.",
     },
     {
@@ -126,6 +136,13 @@ function Views({ area, item }: { area: Area; item: ReviewItem | null }) {
           : state
             ? "Every item is approved."
             : "Review and approve the items.",
+    },
+    {
+      id: "site",
+      name: "Site preview",
+      icon: Globe,
+      href: links.siteStart,
+      hint: "Use the app's own pages on each device.",
     },
   ] as const;
   return (

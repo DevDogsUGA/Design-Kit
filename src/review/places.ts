@@ -4,9 +4,11 @@ import type { Comment, CommentPlace } from "./comments";
 import type { ItemReview, VariationKey } from "./contract";
 import type { FramePart } from "./frame-messages";
 import type { ReviewItem, ReviewStory } from "./items";
+import { isComponentOf } from "./story-file";
 
 /** `story` is a slug, so a comment keeps its place when a draft moves. */
 export type LibraryPlace = Extract<CommentPlace, { view: "library" }>;
+export type SitePlace = Extract<CommentPlace, { view: "site" }>;
 
 /** An item around an element. The path is null for the item in the preview. */
 export interface Part {
@@ -15,14 +17,6 @@ export interface Part {
   /** Tag of the element at `path`. */
   name: string | null;
 }
-
-const withoutSuffix = (file: string) =>
-  file.replace(/(\.stories)?\.[^./]+$/, "");
-
-/** A component is next to its story and has the same name. */
-const isFileOf = (file: string, item: ReviewItem) =>
-  !/\.stories\.[^./]+$/.test(file) &&
-  `/${withoutSuffix(file)}`.endsWith(`/${withoutSuffix(item.file)}`);
 
 /**
  * The items around an element, from the one in the preview inward. The others
@@ -48,22 +42,55 @@ export function partsAt(
     for (const next of reviews[id]?.uses ?? []) used.add(next);
   used.delete(item.id);
   const others = items.filter(({ id }) => used.has(id));
+  return [{ item, path: null, name: null }, ...innerParts(found, others)];
+}
+
+/**
+ * The items around an element of a page. Everything on a page belongs to the
+ * app, so each item counts. Empty when the page is no item and none is around
+ * the element.
+ */
+export function partsOnPage(
+  /** From the inner component outward. */
+  found: readonly FramePart[],
+  { item, items }: { item: ReviewItem | null; items: readonly ReviewItem[] },
+): Part[] {
+  const others = items.filter(({ id }) => id !== item?.id);
+  return [
+    ...(item ? [{ item, path: null, name: null }] : []),
+    ...innerParts(found, others),
+  ];
+}
+
+function innerParts(
+  found: readonly FramePart[],
+  others: readonly ReviewItem[],
+): Part[] {
   const inner = new Map<string, Part>();
   for (const { file, path, name } of found) {
-    const match = others.find((other) => isFileOf(file, other));
+    const match = others.find((other) => isComponentOf(file, other.file));
     if (match && !inner.has(match.id))
       inner.set(match.id, { item: match, path, name });
   }
-  return [{ item, path: null, name: null }, ...[...inner.values()].reverse()];
+  return [...inner.values()].reverse();
 }
 
 const sorted = (props: LibraryPlace["props"]) =>
   JSON.stringify(Object.entries(props).sort(([a], [b]) => (a < b ? -1 : 1)));
 
-export const isSamePlace = (a: LibraryPlace, b: LibraryPlace): boolean =>
-  (["item", "story", "design", "device", "theme"] as const).every(
-    (key) => a[key] === b[key],
-  ) && sorted(a.props) === sorted(b.props);
+/** A hash only moves the page. */
+const withoutHash = (path: string) => path.replace(/#.*$/, "");
+
+export function isSamePlace(a: CommentPlace, b: CommentPlace): boolean {
+  if (a.device !== b.device || a.theme !== b.theme) return false;
+  if (a.view === "site")
+    return b.view === "site" && withoutHash(a.path) === withoutHash(b.path);
+  return (
+    b.view === "library" &&
+    (["item", "story", "design"] as const).every((key) => a[key] === b[key]) &&
+    sorted(a.props) === sorted(b.props)
+  );
+}
 
 /** Null when the app no longer has the preview. */
 export function findPreview(
@@ -86,14 +113,16 @@ export const commentsOn = (
   comments: readonly Comment[],
 ): Comment[] => comments.filter((comment) => comment.item === item);
 
-/** Comments on components inside the item's preview. They hold up those. */
+/**
+ * Comments on components inside the item's preview, or inside the page that the
+ * item is. They hold up those.
+ */
 export const commentsInside = (
   item: string,
   comments: readonly Comment[],
 ): Comment[] =>
   comments.filter(
-    ({ item: about, place }) =>
-      about !== item && place?.view === "library" && place.item === item,
+    ({ item: about, place }) => about !== item && place?.item === item,
   );
 
 /** Every comment that the item's panel lists. */
@@ -117,16 +146,16 @@ export const strayComments = (
 export const countOpenThreads = (comments: readonly Comment[]): number =>
   comments.filter(({ isResolved }) => !isResolved).length;
 
-/** The open comments that have a pin in this preview. */
+/** The open comments that have a pin in this preview, or on this page. */
 export const pinsIn = (
-  preview: LibraryPlace,
+  preview: CommentPlace,
   comments: readonly Comment[],
 ): Pinned[] =>
   comments.filter(
     (comment): comment is Pinned =>
       !comment.isResolved &&
       comment.element !== null &&
-      comment.place?.view === "library" &&
+      comment.place !== null &&
       isSamePlace(comment.place, preview),
   );
 export type Pinned = Comment & { element: NonNullable<Comment["element"]> };

@@ -24,6 +24,7 @@ const checks = {
   frame: ["review-frame-check.mjs", "src/components"],
   approval: ["review-approval-check.mjs"],
   comments: ["review-comments-check.mjs"],
+  site: ["review-site-check.mjs"],
 };
 
 const names = Object.keys(checks);

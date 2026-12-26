@@ -16,6 +16,9 @@ import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
 import { PRIVATE_FOLDER } from "./contract";
 import type { StudioProject } from "./project";
 import { parseSettingsRequest, readSettings, readSizes } from "./settings";
+import type { SiteState } from "./site";
+import { createSiteProcess, type SiteProcess } from "./site-process";
+import { readThemeSwitch } from "./site-theme";
 
 const ASSETS: Readonly<Record<string, string>> = {
   "studio.js": "text/javascript; charset=utf-8",
@@ -26,6 +29,13 @@ const MAX_BODY_BYTES = 1024 * 1024;
 /** For agents. It has a token of its own, and never reads the cookie. */
 export const MCP_PATH = "/mcp";
 const SETTINGS_PATH = `${PRIVATE_FOLDER}/settings`;
+const SITE_STATE_PATH = `${PRIVATE_FOLDER}/site`;
+/** The studio changes something through these. */
+const ACTION_PATHS = [
+  `${PRIVATE_FOLDER}/review`,
+  SETTINGS_PATH,
+  SITE_STATE_PATH,
+];
 const STARTING = "Storybook is still starting.";
 
 class HttpError extends Error {
@@ -49,6 +59,8 @@ export interface ReviewServerOptions {
   /** Replacements for the app's files and for Git in tests. */
   files?: AppFiles;
   runCommand?: RunCommand;
+  /** Another program than the built one for the site, in tests. */
+  siteProgram?: string;
 }
 
 export interface ReviewServer {
@@ -106,6 +118,13 @@ export async function startReviewServer(
     ...(options.runCommand && { runCommand: options.runCommand }),
   });
 
+  let site: SiteProcess | null = null;
+  async function readSite(): Promise<SiteState> {
+    if (!site) throw new HttpError(503, "The studio is still starting.");
+    const pages = await book.readSitePages();
+    return { ...site.state(), pages };
+  }
+
   async function answerAgent(
     request: IncomingMessage,
     response: ServerResponse,
@@ -158,8 +177,7 @@ export async function startReviewServer(
     const { pathname } = url;
     if (pathname === MCP_PATH) return answerAgent(request, response);
     const isAction =
-      request.method === "POST" &&
-      (pathname === `${PRIVATE_FOLDER}/review` || pathname === SETTINGS_PATH);
+      request.method === "POST" && ACTION_PATHS.includes(pathname);
     if (request.method !== "GET" && !isAction)
       throw new HttpError(405, "Only GET is allowed.");
     const cookie = `design_kit_review_${new URL(origin).port}`;
@@ -185,7 +203,7 @@ export async function startReviewServer(
     if (pathname === "/" || isPagePath(pathname)) {
       response.setHeader(
         "Content-Security-Policy",
-        `default-src 'self'; img-src 'self' data:; frame-src ${storybook ?? "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+        `default-src 'self'; img-src 'self' data:; frame-src ${[storybook, site?.origin].filter(Boolean).join(" ") || "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
       );
       send(response, 200, "text/html; charset=utf-8", STUDIO_PAGE);
       return;
@@ -224,6 +242,17 @@ export async function startReviewServer(
         sendJson(response, 200, await book.saveSettings(settings.request));
         return;
       }
+      if (pathname === SITE_STATE_PATH) {
+        const type =
+          typeof body === "object" && body !== null && "type" in body
+            ? body.type
+            : null;
+        if (type === "start") site?.start();
+        else if (type === "stop") await site?.stop();
+        else throw new HttpError(400, '"type" must be "start" or "stop".');
+        sendJson(response, 200, await readSite());
+        return;
+      }
       const action = parseAction(body);
       if (!action.ok) throw new HttpError(400, action.error);
       sendJson(
@@ -258,6 +287,10 @@ export async function startReviewServer(
     }
     if (pathname === SETTINGS_PATH) {
       sendJson(response, 200, readSettings(options.appDir));
+      return;
+    }
+    if (pathname === SITE_STATE_PATH) {
+      sendJson(response, 200, await readSite());
       return;
     }
     if (pathname === `${SETTINGS_PATH}/reopened`) {
@@ -299,6 +332,13 @@ export async function startReviewServer(
     throw new Error("The review server has no port.");
   host = `127.0.0.1:${address.port}`;
   origin = `http://${host}`;
+  site = await createSiteProcess({
+    ...{ appDir: options.appDir, studioOrigin: origin },
+    program:
+      options.siteProgram ?? join(options.assets, "../review-site-server.js"),
+    script: join(options.assets, "site-frame.js"),
+    readTheme: () => readThemeSwitch(options.appDir),
+  });
 
   return {
     origin,
@@ -313,7 +353,7 @@ export async function startReviewServer(
         server.close(() => resolve());
         server.closeAllConnections();
       });
-      await book.close();
+      await Promise.all([book.close(), site?.close()]);
     },
   };
 }

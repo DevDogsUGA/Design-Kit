@@ -5,6 +5,7 @@ import {
   SquareMousePointer,
 } from "lucide-react";
 import { type ComponentProps, useEffect, useRef, useState } from "react";
+import type { CommentPlace } from "../comments";
 import type {
   ElementSpot,
   FrameReport,
@@ -18,12 +19,13 @@ import { revealOnCanvas } from "./canvas";
 import { useStudio } from "./context";
 import { SEVERITIES } from "./severity";
 import { COMPARE_KEY, INSPECT_KEY, useIsHeld, useShortcuts } from "./shortcuts";
-import { StoryFrame } from "./story-frame";
+import { type FrameTools, StoryFrame } from "./story-frame";
 import { cls, Icon, Tool } from "./ui";
 
 /** Ids of what the popover is about. A comment's id is never one of these. */
 const PICKED = "picked";
 const PART = "part";
+const OUTLINED = "outlined ";
 
 /** While it is on, each click adds a preview and replaces none. */
 export interface Compare {
@@ -40,6 +42,25 @@ export function AnnotatedStory({
   tool: Annotations;
   place: LibraryPlace;
 } & Omit<ComponentProps<typeof StoryFrame>, "tools">) {
+  return <StoryFrame {...story} tools={useFrameTools({ tool, place })} />;
+}
+
+/** Elements that the reviewer asked to see, such as one component of a page. */
+export interface Outlined {
+  label: string;
+  elements: readonly Omit<TrackedElement, "id">[];
+}
+
+/** The outlines, the pins and the picks of one frame. */
+export function useFrameTools({
+  tool,
+  place,
+  outlined,
+}: {
+  tool: Annotations;
+  place: CommentPlace;
+  outlined?: Outlined | null;
+}): FrameTools {
   const [hovered, setHovered] =
     useState<(FrameReport & { type: "hover" })["element"]>(null);
   const [spots, setSpots] = useState<ReadonlyMap<string, ElementSpot>>(
@@ -52,11 +73,14 @@ export function AnnotatedStory({
   const tracked: TrackedElement[] = pins.map(({ id, element }) => ({
     ...{ id, path: element.path, name: element.name },
   }));
+  outlined?.elements.forEach((element, index) =>
+    tracked.push({ id: `${OUTLINED}${index}`, ...element }),
+  );
   if (picked) {
     const { path, name } = picked.element;
     tracked.push({ id: PICKED, path, name });
     const { part } = picked;
-    if (part.path !== null && part.name !== null)
+    if (part && part.path !== null && part.name !== null)
       tracked.push({ id: PART, path: part.path, name: part.name });
   }
 
@@ -84,6 +108,13 @@ export function AnnotatedStory({
     const part = picked && spots.get(PART)?.rect;
     return (
       <div className="annotationLayer" ref={drawn}>
+        {outlined?.elements.map((_, index) => {
+          const rect = spots.get(`${OUTLINED}${index}`)?.shown;
+          const label = index === 0 ? outlined.label : undefined;
+          return (
+            rect && <Outline key={index} {...{ area, rect, label }} isPart />
+          );
+        })}
         {picked && element && (
           <>
             <Outline area={area} rect={element} label={picked.label} />
@@ -106,38 +137,33 @@ export function AnnotatedStory({
       </div>
     );
   }
-  return (
-    <StoryFrame
-      {...story}
-      tools={{
-        isInspecting: tool.isInspecting,
-        isPaused: tool.isPaused,
-        tracked,
-        onReport(report, frame) {
-          ask.current = frame.ask;
-          switch (report.type) {
-            case "hover":
-              setHovered(report.element);
-              break;
-            case "pick":
-              tool.pick(report, place, frame.focus);
-              break;
-            case "pins":
-              setSpots(new Map(report.pins.map((spot) => [spot.id, spot])));
-              break;
-            case "escape":
-              tool.escape();
-              break;
-            default: {
-              const _exhaustive: never = report;
-              return _exhaustive;
-            }
-          }
-        },
-        layer,
-      }}
-    />
-  );
+  return {
+    isInspecting: tool.isInspecting,
+    isPaused: tool.isPaused,
+    tracked,
+    onReport(report, frame) {
+      ask.current = frame.ask;
+      switch (report.type) {
+        case "hover":
+          setHovered(report.element);
+          break;
+        case "pick":
+          tool.pick(report, place, frame.focus);
+          break;
+        case "pins":
+          setSpots(new Map(report.pins.map((spot) => [spot.id, spot])));
+          break;
+        case "escape":
+          tool.escape();
+          break;
+        default: {
+          const _exhaustive: never = report;
+          return _exhaustive;
+        }
+      }
+    },
+    layer,
+  };
 }
 
 function Outline({

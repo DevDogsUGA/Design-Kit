@@ -26,7 +26,7 @@ import {
 import { hasCode } from "./lock";
 import type { PlayAnswer, PlayAnswers, PlayTest } from "./play-answers";
 import { fileAt } from "./repository";
-import { stopTree } from "./storybook";
+import { stopTree } from "./child-server";
 import { lockStoryTests } from "./test-lock";
 
 /** A first run can prepare the packages of the app for the browser. */

@@ -204,6 +204,20 @@ export async function describe(element: Element): Promise<ReviewElement> {
   return found;
 }
 
+/**
+ * A component's file is where it wrote its own JSX. What it got as children
+ * belongs to another one.
+ */
+function fileOf(component: Fiber): string | null {
+  const own = traverseFiber(component.child, (node) => {
+    const owner = ownerOf(node);
+    return Boolean(
+      owner && (owner === component || owner === component.alternate),
+    );
+  });
+  return (own && jsxOf(own)?.file) ?? null;
+}
+
 /** The components around an element, from the inner one outward. */
 export function partsOf(element: Element): FramePart[] {
   const parts: FramePart[] = [];
@@ -214,23 +228,76 @@ export function partsOf(element: Element): FramePart[] {
       continue;
     }
     if (!isCompositeFiber(fiber)) continue;
-    const component = fiber;
-    // A component's file is where it wrote its own JSX. What it got as children
-    // belongs to another one.
-    const own = traverseFiber(component.child, (node) => {
-      const owner = ownerOf(node);
-      return Boolean(
-        owner && (owner === component || owner === component.alternate),
-      );
-    });
-    const file = own && jsxOf(own)?.file;
+    const file = fileOf(fiber);
     if (!file) continue;
     parts.push({
-      component: getDisplayName(component.type),
+      component: getDisplayName(fiber.type),
       file,
       path: pathTo(host),
       name: host.localName,
     });
   }
   return parts;
+}
+
+const isFiber = (value: unknown): value is Fiber =>
+  typeof value === "object" && value !== null && "stateNode" in value;
+
+const hasReactKey = (node: Node, name: "Container" | "Fiber") =>
+  Object.keys(node).some((key) => key.startsWith(`__react${name}$`));
+
+/**
+ * True when an attribute of the element can change. React compares the page that
+ * the server sent with its own, and reports an attribute that it does not know.
+ */
+export const canChange = (element: Element): boolean =>
+  hasReactKey(document, "Container")
+    ? hasReactKey(element, "Fiber")
+    : rootsOf().length > 0;
+
+/** React keeps the start of its tree on the element that it renders into. */
+function rootsOf(): Fiber[] {
+  const { documentElement, body } = document;
+  const places = [document, documentElement, ...body.querySelectorAll("*")];
+  return places.flatMap((place) => {
+    const key = Object.keys(place).find((name) =>
+      name.startsWith("__reactContainer$"),
+    );
+    if (!key) return [];
+    const start: unknown = Reflect.get(place, key);
+    const current: unknown = isFiber(start) && start.stateNode?.current;
+    return isFiber(current) ? [current] : [];
+  });
+}
+
+/**
+ * The elements that the components of a file render, the outer one of each
+ * component. A component inside another one of the same file is left out.
+ */
+export function elementsOf(
+  isWanted: (file: string) => boolean,
+  limit: number,
+): { path: string; name: string }[] {
+  const found = new Set<Element>();
+  const next = rootsOf();
+  for (
+    let fiber = next.pop();
+    fiber && found.size < limit;
+    fiber = next.pop()
+  ) {
+    if (fiber.sibling) next.push(fiber.sibling);
+    const file = isCompositeFiber(fiber) ? fileOf(fiber) : null;
+    if (file && isWanted(file)) {
+      const host = traverseFiber(fiber.child, isHostFiber);
+      if (host?.stateNode instanceof Element) {
+        found.add(host.stateNode);
+        continue;
+      }
+    }
+    if (fiber.child) next.push(fiber.child);
+  }
+  return [...found].map((element) => ({
+    path: pathTo(element),
+    name: element.localName,
+  }));
 }

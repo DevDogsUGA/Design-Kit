@@ -8,6 +8,8 @@
  * This file is safe to load in a browser.
  */
 
+import type { ColorScheme } from "../theme/types";
+
 export interface SitePage {
   /** As the router writes it, such as "/events/$id" or "/events/[id]". */
   route: string;
@@ -21,6 +23,8 @@ export interface SitePage {
   path: string | null;
   /** The item whose component this page is. */
   item: string | null;
+  /** Ids of the items that it imports, also through its layouts. */
+  uses: string[];
 }
 
 export interface SiteState {
@@ -31,3 +35,69 @@ export interface SiteState {
   error: string | null;
   pages: SitePage[];
 }
+
+/**
+ * How the app's Storybook config sets a theme, read from its preview file. The
+ * pages get the same class or attribute.
+ */
+export interface ThemeSwitch {
+  /** Selector of the element that gets it. */
+  parent: string;
+  /** "class", or the name of an attribute. */
+  attribute: string;
+  /** Classes separated by spaces, or the value of the attribute. */
+  values: Partial<Record<ColorScheme, string>>;
+}
+
+/** A path of the app's site. Two slashes would lead to another host. */
+export const SITE_PAGE = /^\/(?!\/)[^\\\s]*$/;
+
+/**
+ * The pages on screen after a link in `from` led to `to`. Null when nothing
+ * changes, as for a page that the reviewer closed meanwhile.
+ */
+export function followPages(
+  pages: readonly string[],
+  from: string,
+  to: string,
+): string[] | null {
+  if (from === to || !pages.includes(from)) return null;
+  return [...new Set(pages.map((page) => (page === from ? to : page)))];
+}
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** As the two routers write a part of a route. */
+function patternOf(segment: string): string {
+  if (/^\[\[\.{3}.*\]\]$|^\{?\$\}?$/.test(segment)) return "(?:/.*)?";
+  if (/^\[\.{3}.*\]$/.test(segment)) return "/.+";
+  if (/^\{-\$.*\}$/.test(segment)) return "(?:/[^/]+)?";
+  if (/^\$|^\[.*\]$/.test(segment)) return "/[^/]+";
+  // A parameter with fixed text around it, such as "{$name}.xml".
+  const [start = "", ...rest] = segment.split(/\{\$[^}]*\}/);
+  return `/${[start, ...rest].map(escape).join("[^/]+")}`;
+}
+
+/** The page that a path of the site opens. The first one that fits counts. */
+export function pageAt<Page extends Pick<SitePage, "route">>(
+  pages: readonly Page[],
+  path: string,
+): Page | null {
+  const [plain = "/"] = path.split(/[?#]/, 1);
+  let wanted = plain;
+  try {
+    wanted = decodeURIComponent(plain);
+  } catch {
+    // It stays as it is, and only a parameter can fit it.
+  }
+  return (
+    pages.find(({ route }) => {
+      const parts = route.split("/").filter(Boolean).map(patternOf);
+      return new RegExp(`^${parts.join("")}/?$`).test(wanted);
+    }) ?? null
+  );
+}
+
+/** The pages whose component the item is, or that import it. */
+export const pagesOf = (item: string, pages: readonly SitePage[]): SitePage[] =>
+  pages.filter((page) => page.item === item || page.uses.includes(item));

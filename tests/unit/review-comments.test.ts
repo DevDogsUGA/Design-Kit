@@ -696,12 +696,22 @@ describe("parseAction", () => {
       device: "phone",
       theme: "dark",
     };
-    expect(
-      parseAction({ ...add, item: null, element: null, source: null, place }),
-    ).toMatchObject({
+    const read = (given: object) =>
+      parseAction({
+        ...{ ...add, item: null, element: null, source: null },
+        place: given,
+      });
+    expect(read(place)).toMatchObject({
       ok: true,
       action: { item: null, element: null, source: null, place },
     });
+    // An older build saved no item.
+    expect(read(place)).not.toHaveProperty("action.place.item");
+    expect(read({ ...place, item: "events" })).toHaveProperty(
+      "action.place.item",
+      "events",
+    );
+    expect(read({ ...place, item: 7 })).not.toHaveProperty("action.place.item");
   });
   it.each([
     [{ text: "   " }, '"text"'],

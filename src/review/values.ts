@@ -177,10 +177,14 @@ export function readPlace(value: unknown): CommentPlace | null {
   if (!isRecord(value)) return null;
   const { view, device, theme, path } = value;
   if (!isDevice(device) || !isColorScheme(theme)) return null;
-  if (view === "site")
-    return typeof path === "string"
-      ? { view, path: path.slice(0, MAX_TEXT_LENGTH), device, theme }
-      : null;
+  if (view === "site") {
+    if (typeof path !== "string") return null;
+    const item = readId(value.item);
+    return {
+      ...{ view, path: path.slice(0, MAX_TEXT_LENGTH), device, theme },
+      ...(item !== null && { item }),
+    };
+  }
   if (view !== "library") return null;
   const [item, story] = [readId(value.item), readId(value.story)];
   const design = value.design === null ? null : readId(value.design);

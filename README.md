@@ -244,6 +244,24 @@ The stories of a design have to be in one file. Otherwise nobody can approve the
 
 A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 
+### Preview the site
+
+Site preview, in the top bar, shows the app's own pages at the size of each device. The studio starts the app's Vite server on a free port when you open the view, so your own dev server can keep running. A link that you follow on one device opens on every device that shows the same page. The Back and Forward buttons of the browser move between pages.
+
+- The page selector lists the pages from the app's route files. In the search with Ctrl+K, `/` lists them too, and `!` lists the review steps. A route with parameters needs an example path in `design-kit.json`:
+
+  ```json
+  { "review": { "pages": { "/events/$id": "/events/42" } } }
+  ```
+
+- See it on the site, in the panel of a component, lists the pages that import it and outlines it on the page. Two components in one file get their outlines together.
+- Inspect and comments work as in the Library. A comment belongs to the component that you choose, or to the page when the page is an item of the review. Its pin shows only on the device and theme where you wrote it.
+- A link to another site does not open. The studio shows where it leads.
+- The site gets the environment of the command, so `with-env design-kit review` works. The preview does not sign in for you, and a form can change real data that the app reaches. With Cloudflare, it works on a copy of the local data from its start.
+- The theme sets `prefers-color-scheme` and the class or attribute that `.storybook/preview` sets. It does not change a theme that the app keeps in local storage.
+
+The preview does not support a Vite `base` other than `/`, and does not list the `@slot` pages of vinext. A form that sends data with POST adds a history entry of its own. While you type in a field that changes the address, the other devices load the page again.
+
 ### Device sizes
 
 `review.breakpoints` in `design-kit.json` sets the preview sizes in CSS pixels. You can also change them in the settings of the studio, which say how many approved variations and items the new sizes open again. A device that is missing keeps its default size: 1280 by 800 for `desktop`, 768 by 1024 for `tablet`, and 375 by 812 for `phone`.
@@ -450,9 +468,9 @@ pnpm fixture vinext-cloudflare test
 
 If a step fails, the command prints the folder and leaves it in place. Run one fixture at a time, because each run rebuilds `dist`.
 
-`node scripts/browser-checks.mjs <fixture>` sets up a copy of a fixture with `init` and runs the browser checks of the studio in it, as CI does. It takes about six minutes. Names of checks after the fixture, such as `studio frame`, run only those. Chromium comes from `pnpm exec playwright install --only-shell chromium`. To add a check, add its script to the list in that file.
+`node scripts/browser-checks.mjs <fixture>` sets up a copy of a fixture with `init` and runs the browser checks of the studio in it, as CI does. It takes about seven minutes. Names of checks after the fixture, such as `studio frame`, run only those. Chromium comes from `pnpm exec playwright install --only-shell chromium`. To add a check, add its script to the list in that file.
 
-Each check is also a script of its own. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. All four take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
+Each check is also a script of its own. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. All five take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 
