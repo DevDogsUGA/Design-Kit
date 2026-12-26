@@ -225,19 +225,19 @@ export const isCommentAbout = (
   id: string,
 ): boolean => item === id || (place?.view === "library" && place.item === id);
 
-/** The comments of an item that has another id now. */
-export function renameInComments(
-  comments: readonly SavedComment[],
+/** A comment on an item that has another id now. */
+export function renameInComment(
+  comment: SavedComment,
   from: string,
   to: string,
-): SavedComment[] {
+): SavedComment {
   const rename = (place: CommentPlace | null): CommentPlace | null =>
     place?.view === "library" && place.item === from
       ? { ...place, item: to }
       : place;
-  return comments.map((comment) => ({
+  return {
     ...comment,
     item: comment.item === from ? to : comment.item,
     place: rename(comment.place),
-  }));
+  };
 }

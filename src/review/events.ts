@@ -28,6 +28,11 @@ export interface Cause {
   by: Author;
   /** False when the files changed, and not the saved review. */
   isAction: boolean;
+  /**
+   * False when the approvals or the code may have changed since `facts`. Then
+   * only the comments are news, and the next read tells about the rest.
+   */
+  isCurrent: boolean;
 }
 
 /**
@@ -41,19 +46,25 @@ export function recordEvents(
   cause: Cause,
   now: number,
 ): SavedReview {
+  if (!cause.isCurrent && before.seen === null) return after;
   const last = before.seen ?? seenNow(facts, before);
-  const { seen, comments, changes } = describe(facts, after, last);
-  const found = [
+  const { seen: found, comments, changes } = describe(facts, after, last);
+  const seen = cause.isCurrent ? found : { ...last, comments: found.comments };
+  const news = [
     ...commentEvents(comments, last.comments, cause.by),
-    ...changeEvents(changes, last.changes, cause),
-    ...itemEvents(facts, seen.items, last.items, cause),
+    ...(cause.isCurrent
+      ? [
+          ...changeEvents(changes, last.changes, cause),
+          ...itemEvents(facts, seen.items, last.items, cause),
+        ]
+      : []),
   ];
   const isSame =
-    found.length === 0 && JSON.stringify(seen) === JSON.stringify(before.seen);
+    news.length === 0 && JSON.stringify(seen) === JSON.stringify(before.seen);
   // Reading a review that has nothing yet writes no file.
   const isFirstRead = before.seen === null && after === before;
   if (isSame || (isFirstRead && isEmpty(seen))) return after;
-  const events = found.map((event, index) => ({
+  const events = news.map((event, index) => ({
     id: after.lastEvent + index + 1,
     at: now,
     ...event,

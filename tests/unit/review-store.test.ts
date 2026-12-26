@@ -170,6 +170,7 @@ const full: SavedReview = {
     button: {
       source: "s",
       devices: mergeDevices(),
+      isThemed: true,
       results: {
         "default/phone/dark": [{ rule: "region", text: "x", target: "h1" }],
       },

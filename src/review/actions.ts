@@ -20,7 +20,7 @@ import {
 import { renameInEvents } from "./events";
 import type { ReviewItem } from "./items";
 import { forgetAsked } from "./play-answers";
-import { DEVICE_IDS, isSameSize } from "./project";
+import { DEVICE_IDS, isSameSize, isThemed } from "./project";
 import {
   isWaived,
   type Progress,
@@ -37,7 +37,7 @@ import {
   deleteComment,
   editComment,
   nameComments,
-  renameInComments,
+  renameInComment,
   resolveComment,
   type SavedComment,
   sendComments,
@@ -575,7 +575,11 @@ function reportChecks(
   if ("error" in found) return refuse(found.error);
   const source = own(review.facts.sources, id)?.source ?? "";
   const { devices } = review.facts;
-  const before = own(review.saved.checks, id);
+  const saved = own(review.saved.checks, id);
+  const before =
+    saved?.source === source && saved.isThemed === isThemed(review.facts)
+      ? saved
+      : null;
   return accept({
     ...review.saved,
     checks: {
@@ -583,19 +587,19 @@ function reportChecks(
       [id]: {
         source,
         devices,
+        isThemed: isThemed(review.facts),
         results: {
-          ...(before?.source === source ? keepSizes(before, devices) : {}),
+          ...(before ? keepSizes(before, devices) : {}),
           ...Object.fromEntries(
             results.map(({ variation, issues }) => [variation, issues]),
           ),
         },
-        plays:
-          before?.source === source
-            ? forgetAsked(
-                keepSizes({ ...before, results: before.plays ?? {} }, devices),
-                results,
-              )
-            : {},
+        plays: before
+          ? forgetAsked(
+              keepSizes({ ...before, results: before.plays ?? {} }, devices),
+              results,
+            )
+          : {},
       },
     },
   });
@@ -754,7 +758,9 @@ export function renameItem(
   };
   return {
     ...saved,
-    comments: renameInComments(saved.comments, from, to),
+    comments: saved.comments.map((comment) =>
+      renameInComment(comment, from, to),
+    ),
     ...renameInEvents(saved, from, to),
     decisions: Object.fromEntries(
       Object.entries(saved.decisions).map(([id, { question, ...progress }]) => [

@@ -5,7 +5,8 @@
  */
 import type { ApprovalFile } from "./contract";
 import type { ReviewItem } from "./items";
-import { isCommentAbout, renameInComments, type SavedComment } from "./threads";
+import type { Facts } from "./rules";
+import { isCommentAbout, renameInComment, type SavedComment } from "./threads";
 
 const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
   `${item} ${approvedAt}`;
@@ -44,28 +45,48 @@ export function findEarlierMoves(
  * can stop between an approval and the save of its comments, another page can
  * save a comment with the old id later, and an approval can come from Git.
  * Returns the same list when nothing moves.
+ *
+ * Two drafts can have had the same id. Then a comment belongs to the first
+ * approval that it does not know. While Storybook does not list that item, or
+ * nobody can read an approval file that may be older, the comment waits. A wrong
+ * move would be saved, and nothing could find it again.
  */
 export function followMoves(
   comments: SavedComment[],
-  items: readonly Pick<ReviewItem, "id">[],
-  approvals: readonly ApprovalFile[],
+  { items, approvals, unreadApprovals = [] }: MoveFacts,
 ): SavedComment[] {
   const listed = new Set(items.map(({ id }) => id));
-  let found = comments;
-  // Two drafts can have had the same id. The older comments go first.
-  for (const approval of approvals.toSorted((a, b) =>
-    a.approvedAt < b.approvedAt ? -1 : 1,
-  )) {
-    const { item: to, movedFrom: from } = approval;
-    if (from === undefined || !listed.has(to)) continue;
-    const isMoved = (comment: SavedComment) =>
-      isCommentAbout(comment, from) &&
-      !comment.earlierMoves.includes(moveKey(approval)) &&
-      !comment.earlierMoves.includes(unreadKey(to));
-    if (found.some(isMoved))
-      found = found.flatMap((comment) =>
-        isMoved(comment) ? renameInComments([comment], from, to) : [comment],
-      );
-  }
-  return found;
+  const moves = Object.values(approvals)
+    .flatMap((approval) => {
+      const { item: to, movedFrom: from, approvedAt } = approval;
+      return from === undefined
+        ? []
+        : [{ from, to, approvedAt, key: moveKey(approval) }];
+    })
+    .toSorted((a, b) => (a.approvedAt < b.approvedAt ? -1 : 1));
+
+  const follow = (first: SavedComment): SavedComment => {
+    const { earlierMoves } = first;
+    const isOrderKnown = unreadApprovals.every((item) =>
+      earlierMoves.includes(unreadKey(item)),
+    );
+    let comment = first;
+    for (const { from, to, key } of moves) {
+      if (
+        !isCommentAbout(comment, from) ||
+        earlierMoves.includes(key) ||
+        earlierMoves.includes(unreadKey(to))
+      )
+        continue;
+      if (!isOrderKnown || !listed.has(to)) return comment;
+      comment = renameInComment(comment, from, to);
+    }
+    return comment;
+  };
+  const followed = comments.map(follow);
+  return followed.some((comment, index) => comment !== comments[index])
+    ? followed
+    : comments;
 }
+
+type MoveFacts = Pick<Facts, "items" | "approvals" | "unreadApprovals">;

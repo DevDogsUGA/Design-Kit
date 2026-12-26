@@ -27,6 +27,7 @@ import { type FileChange, followChanges } from "./approval-file";
 import {
   type ApprovalOutcome,
   type ApprovalRecord,
+  hashBytes,
   planApproval,
   readApprovals,
   readReviewer as readGitReviewer,
@@ -43,6 +44,7 @@ import type { ReviewEvent } from "./comments";
 import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
 import { recordEvents, seenNow } from "./events";
+import { changedFiles } from "./file-changes";
 import { listItems, type ReviewItem } from "./items";
 import { listPlayTests, saveAnswers } from "./play-answers";
 import { mergeDevices } from "./project";
@@ -260,7 +262,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
             if (approvingElsewhere !== null) return saved;
             const next = saveAnswers(createReview(facts, saved), test, answers);
             isSaved = next !== saved;
-            const cause = { by, isAction: true };
+            const isCurrent = isCurrentFor(saved, current);
+            const cause = { by, isAction: true, isCurrent };
             return isSaved
               ? recordEvents(facts, saved, next, cause, Date.now())
               : saved;
@@ -333,6 +336,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         }),
       ),
       approvals: found.approvals,
+      unreadApprovals: found.unread,
       earlierMoves: findEarlierMoves(
         placed.items,
         Object.values(found.approvals),
@@ -435,15 +439,20 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const cause = {
       by: authorOf(nameActor({ role: "reviewer" }, reviewer)),
       isAction: false,
+      isCurrent: true,
     };
     const note = (before: SavedReview) => {
       const saved = followPromotions(before, facts);
       return recordEvents(facts, saved, saved, cause, Date.now());
     };
     if (note(stored.saved) === stored.saved) return stored;
+    // Another studio can withdraw an approval after this one read it.
+    if (!(await hasSameApprovals(snapshot))) return stored;
     try {
       return await store.update((saved, approvingElsewhere) =>
-        approvingElsewhere === null ? note(saved) : saved,
+        approvingElsewhere === null && hasSameItems(saved, stored.saved)
+          ? note(saved)
+          : saved,
       );
     } catch {
       // Reading works without the lock. The next request tries again.
@@ -451,12 +460,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  function followPromotions(
-    saved: SavedReview,
-    { items, approvals }: Facts,
-  ): SavedReview {
-    const given = Object.values(approvals);
-    const comments = followMoves(saved.comments, items, given);
+  function followPromotions(saved: SavedReview, facts: Facts): SavedReview {
+    const comments = followMoves(saved.comments, facts);
     return comments === saved.comments ? saved : { ...saved, comments };
   }
 
@@ -585,13 +590,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       const now = Date.now();
       const change = applyAction(review, action, named, now);
       if (change.ok) {
-        const cause = { by: authorOf(named), isAction: true };
-        return change.saved === saved
-          ? saved
-          : recordEvents(
-              ...[facts, saved, followPromotions(change.saved, facts)],
-              ...[cause, now],
-            );
+        if (change.saved === saved) return saved;
+        // The next read finds the drafts that moved since this one.
+        const isCurrent =
+          approvingElsewhere === null && isCurrentFor(saved, current);
+        const next = isCurrent
+          ? followPromotions(change.saved, facts)
+          : change.saved;
+        const cause = { by: authorOf(named), isAction: true, isCurrent };
+        return recordEvents(facts, saved, next, cause, now);
       }
       error = change.error;
       return saved;
@@ -641,13 +648,26 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         confirm: async (approval, changes) => {
           const moved = designs.map(({ design, file }) => ({
             design,
-            file: changes.find(({ from }) => from === file)?.to ?? file,
+            file: movedPath(file, changes),
           }));
-          const after = await readDesignCode(approvedConfig, moved);
-          return (
-            findDesignEdit(designs, code, after, changes) ??
-            (await findChange(current, item, record, approval, lock))
+          const paths = Object.values(code).flatMap(({ files }) =>
+            Object.keys(followChanges(files, changes)),
           );
+          const bytes = hashBytes(appDir, paths);
+          const after = await readDesignCode(approvedConfig, moved);
+          const problem =
+            findDesignEdit(designs, code, after, changes) ??
+            (await findChange(
+              { current, item, record, changes, lock },
+              approval,
+            ));
+          if (problem !== null) return problem;
+          // Storybook can take a while to answer, and an agent may edit a
+          // design meanwhile.
+          const edited = changedFiles(bytes, hashBytes(appDir, paths));
+          return edited.length > 0
+            ? `${edited.join(", ")} changed during the approval. Compare the designs again.`
+            : null;
         },
         onStep: (step) => {
           approving = { item: id, step };
@@ -718,11 +738,20 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
    * review of this moment, with the approval in them, show the item as approved.
    */
   async function findChange(
-    before: Current,
-    item: ReviewItem,
-    record: ApprovalRecord,
+    {
+      current: before,
+      item,
+      record,
+      changes,
+      lock,
+    }: {
+      current: Current;
+      item: ReviewItem;
+      record: ApprovalRecord;
+      changes: readonly FileChange[];
+      lock: ApprovalLock;
+    },
     approval: ApprovalFile,
-    lock: ApprovalLock,
   ): Promise<string | null> {
     const { facts } = await takeSnapshot();
     const { saved } = await store.update((same) => same);
@@ -751,8 +780,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         : story;
     const shown = listShownDesigns(before.review, item.id).map((given) => ({
       item: given.item === item.id ? id : given.item,
-      designs: given.designs.map(({ design, stories }) => ({
+      designs: given.designs.map(({ design, file, stories }) => ({
         design,
+        file: movedPath(file, changes),
         stories: stories.map(renamed),
       })),
     }));
@@ -1025,7 +1055,7 @@ function findDesignEdit(
   changes: readonly FileChange[],
 ): string | null {
   const edited = designs.find(({ file }) => {
-    const to = changes.find(({ from }) => from === file)?.to ?? file;
+    const to = movedPath(file, changes);
     const expected = followChanges(before[file]?.files ?? {}, changes);
     return sourceOf(expected) !== sourceOf(after[to]?.files ?? {});
   });
@@ -1033,6 +1063,21 @@ function findDesignEdit(
     ? `The design ${edited.design} changed during the approval. Compare the designs again.`
     : null;
 }
+
+const movedPath = (path: string, changes: readonly FileChange[]): string =>
+  changes.find(({ from }) => from === path)?.to ?? path;
+
+const hasSameItems = (a: SavedReview, b: SavedReview): boolean =>
+  JSON.stringify(a.seen?.items) === JSON.stringify(b.seen?.items);
+
+/**
+ * True when what `current` found is still true for `saved`. A studio with an old
+ * approval in memory would report a withdrawal that did not happen.
+ */
+const isCurrentFor = (
+  saved: SavedReview,
+  { isVerified, stored }: Current,
+): boolean => isVerified && hasSameItems(saved, stored.saved);
 
 const sourceOf = (files: ItemFacts["files"]): string =>
   sha256(JSON.stringify(Object.entries(files)));

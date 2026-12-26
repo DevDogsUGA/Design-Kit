@@ -590,8 +590,14 @@ describe("a check that fails after the approval", () => {
       "Withdraw",
     );
   });
-  it("counts again when the check passes", () => {
-    const fixed = run(given, [report("button", [], one)], failed);
+  it("counts again when the reviewer runs the check and it passes", () => {
+    const again: AskedAction = {
+      ...{ type: "report-checks", item: "button" },
+      results: one.map((variation) => ({
+        ...{ variation, issues: [], isAsked: true },
+      })),
+    };
+    const fixed = run(given, [again], failed);
     expect(show(given, "button", fixed).status).toBe("approved");
     expect(show(given, "card", fixed).status).toBe("approved");
   });
@@ -851,7 +857,7 @@ describe("a file of another package that is missing", () => {
         now,
         seen,
         seen,
-        { by: FILE_EDIT, isAction: false },
+        { by: FILE_EDIT, isAction: false, isCurrent: true },
         NOW,
       ).events.map(({ type }) => type);
     const { [PALETTE]: _palette, ...rest } = files;

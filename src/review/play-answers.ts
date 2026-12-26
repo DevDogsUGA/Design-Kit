@@ -9,7 +9,7 @@ import {
   UNCHECKED,
   type VariationKey,
 } from "./contract";
-import type { Device, DeviceSize } from "./project";
+import { type Device, type DeviceSize, isThemed } from "./project";
 import type { Review, SavedReview } from "./rules";
 import { isRecord, own, readIssue } from "./values";
 
@@ -40,11 +40,17 @@ export interface PlayTest {
 /** By variation key. */
 export type PlayAnswers = Record<string, PlayAnswer>;
 
-/** The issues of one variation, with the answer in place of a failed play. */
+/**
+ * The issues of one variation, with the answer in place of a failed play. A test
+ * that failed counts until the reviewer runs the checks again, also when a later
+ * preview finds nothing.
+ */
 export function applyAnswer(
   issues: readonly CheckIssue[],
   answer: PlayAnswer | undefined,
 ): CheckIssue[] {
+  if (answer?.result === "failed" && !issues.some(({ rule }) => rule === PLAY))
+    return [...issues, { rule: PLAY, text: answer.text }];
   return issues.flatMap((issue): CheckIssue[] => {
     if (issue.rule !== PLAY) return [issue];
     if (!answer) return [{ rule: UNCHECKED, text: STORY_TEST_RUNNING }];
@@ -82,7 +88,7 @@ export function listPlayTests({ facts, review }: Review): PlayTest[] {
           storyFiles: [item.file, ...item.otherFiles],
           files: Object.keys(own(facts.sources, item.id)?.files ?? {}),
           size: facts.devices[device],
-          theme: facts.colorSchemes.length > 1 ? theme : null,
+          theme: isThemed(facts) ? theme : null,
           stories: [asked],
         });
     }
@@ -100,6 +106,7 @@ export function saveAnswers(
   if (
     !checks ||
     !item(test.item) ||
+    checks.isThemed !== isThemed(facts) ||
     review(test.item).code !== test.code ||
     checks.source !== own(facts.sources, test.item)?.source
   )

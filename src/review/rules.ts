@@ -45,6 +45,7 @@ import {
   type Device,
   type DeviceSize,
   isSameSize,
+  isThemed,
 } from "./project";
 import type { MissingFile } from "./repository";
 import {
@@ -79,6 +80,8 @@ export interface Facts {
   approvals: Record<string, ApprovalFile>;
   /** By item id, as `ItemReview.earlierMoves`. Missing for most items. */
   earlierMoves?: Record<string, string[]>;
+  /** Items whose approval file is damaged. */
+  unreadApprovals?: string[];
   devices: Record<Device, DeviceSize>;
   colorSchemes: readonly ColorScheme[];
   /** False while design-review.json has errors. */
@@ -152,6 +155,8 @@ export interface SavedApprovals extends Stamp {
 }
 
 export interface SavedChecks extends Stamp {
+  /** `isThemed` of the app at that time. */
+  isThemed: boolean;
   /** By variation key, as the previews reported them. */
   results: Record<string, CheckIssue[]>;
   /**
@@ -406,6 +411,7 @@ function applyRules(
         JSON.stringify([
           source?.source ?? "",
           DEVICE_IDS.map((device) => facts.devices[device]),
+          isThemed(facts),
         ]),
       ),
       source: sha256(
@@ -434,7 +440,10 @@ function applyRules(
     kept: readonly Waiver[],
   ): Variation[] {
     const checks = own(saved.checks, id);
-    const isUsable = checks && checks.source === own(facts.sources, id)?.source;
+    const isUsable =
+      checks &&
+      checks.isThemed === isThemed(facts) &&
+      checks.source === own(facts.sources, id)?.source;
     return keys.map((variation) => {
       const { key, story, device, theme } = variation;
       const issues =
@@ -701,21 +710,23 @@ export function recordApproval(review: Review, id: string): ApprovalRecord {
 
 interface ShownDesigns {
   item: string;
-  designs: { design: string; stories: string[] }[];
+  designs: { design: string; file: string; stories: string[] }[];
 }
 
 function storiesOfDesigns(
   item: ReviewItem | undefined,
 ): ShownDesigns["designs"] {
-  return (item?.versions ?? []).map(({ design, stories }) => ({
+  return (item?.versions ?? []).map(({ design, file, stories }) => ({
     design,
+    file,
     stories: stories.map((story) => story.id),
   }));
 }
 
 /**
- * The stories that show each design in the item's decisions. The approval file
- * does not have them, so an approval compares them before the write.
+ * The story file and the stories that show each design in the item's decisions.
+ * The approval file does not have them, so an approval compares them before the
+ * write.
  */
 export function listShownDesigns(review: Review, id: string): ShownDesigns[] {
   const mine = review.review(id).decisions;

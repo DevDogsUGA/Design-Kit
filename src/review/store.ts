@@ -436,7 +436,12 @@ function readChecks(value: unknown): SavedChecks | null {
   // Without them, the story tests only run again.
   const plays = readRecord(value.plays ?? {}, readPlayAnswer) ?? {};
   return stamp && results
-    ? { ...stamp, results, ...(value.plays !== undefined && { plays }) }
+    ? {
+        ...stamp,
+        isThemed: value.isThemed === true,
+        results,
+        ...(value.plays !== undefined && { plays }),
+      }
     : null;
 }
 

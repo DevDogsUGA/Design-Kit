@@ -439,7 +439,7 @@ function describeMissing(found: ItemSources | undefined): string | null {
 }
 
 /** Reads files without a look at what they import. */
-function hashBytes(appDir: string, files: readonly string[]): Hashes {
+export function hashBytes(appDir: string, files: readonly string[]): Hashes {
   return Object.fromEntries(
     files.flatMap((path) => {
       const file = fileAt(appDir, path);

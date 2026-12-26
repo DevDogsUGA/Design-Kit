@@ -67,6 +67,10 @@ let stories: string[];
 let books: ReviewBook[];
 /** Runs once, while ESLint checks the moved files. */
 let duringChecks: () => unknown;
+/** Runs before each answer of Storybook. It can change the story files. */
+let onIndex: () => unknown;
+/** By story id. Storybook finds these stories in another file. */
+let storyFiles: Record<string, string>;
 
 const write = (path: string, text: string | object) => {
   mkdirSync(dirname(join(app, path)), { recursive: true });
@@ -90,29 +94,29 @@ function component(path: string, code = ""): string {
   return path.replaceAll("/", "-");
 }
 /** As Storybook, which makes an id from the folder of the story file. */
-const readIndex = () => {
+const readIndex = async () => {
+  await onIndex();
   const paths = stories.flatMap((path) =>
     [path, path.replace("src/draft/", "src/ui/")].filter(exists).slice(0, 1),
   );
-  return Promise.resolve({
+  const found = Object.fromEntries(
+    paths.map((path) => [
+      `${path.replace(/^src\/|\.stories\.tsx$/g, "").replaceAll("/", "-")}--default`,
+      path,
+    ]),
+  );
+  return {
     entries: Object.fromEntries(
-      paths.map((path) => {
-        const id = `${path.replace(/^src\/|\.stories\.tsx$/g, "").replaceAll("/", "-")}--default`;
-        const title = path.split("/").at(-1)?.split(".")[0] ?? "";
-        return [
-          id,
-          {
-            id,
-            type: "story",
-            title,
-            name: "Default",
-            importPath: `./${path}`,
-            tags: ["proposed"],
-          },
-        ];
-      }),
+      Object.entries({ ...found, ...storyFiles }).map(([id, path]) => [
+        id,
+        {
+          ...{ id, type: "story", importPath: `./${path}`, tags: ["proposed"] },
+          title: id.split("--")[0]?.split("-").at(-1) ?? "",
+          name: "Default",
+        },
+      ]),
     ),
-  });
+  };
 };
 const files: AppFiles = {
   ...appFunctions,
@@ -192,6 +196,8 @@ beforeEach(() => {
   stories = [];
   books = [];
   duringChecks = () => {};
+  onIndex = () => {};
+  storyFiles = {};
   recovery.result = null;
   write("design-kit.json", config);
   write("package.json", "{}");
@@ -385,6 +391,117 @@ describe("an approval of a draft", () => {
     });
     expect(exists("design-approvals/ui-chip.json")).toBe(true);
     expect(exists("design-approvals/other.json")).toBe(false);
+  });
+});
+
+describe("an approval of a draft that was compared with another", () => {
+  const special = "src/draft/special.stories.tsx";
+  const late = "src/draft/bold.tsx";
+  /** Compares Chip with Bold, and leaves only Approve. */
+  async function compare(boldCode = ""): Promise<ReviewBook> {
+    component("draft/chip");
+    component("draft/bold", boldCode);
+    write("design-review.json", {
+      ...designs(["draft-chip"]),
+      items: [
+        {
+          ...{ id: "draft-chip", name: "Chip" },
+          versions: { one: "draft-chip", two: "draft-bold" },
+        },
+      ],
+    });
+    const book = open();
+    await choose(book, "two");
+    await finish(book, "draft-chip");
+    return book;
+  }
+  const expectStopped = async (book: ReviewBook, error: string) => {
+    const result = await ask(book, { type: "approve", item: "draft-chip" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(error),
+    });
+    expect(exists("src/draft/chip.tsx")).toBe(true);
+    expect(exists("design-approvals/ui-chip.json")).toBe(false);
+  };
+
+  it("ends although the promotion changes an import of the other", async () => {
+    const book = await compare('import "./chip";');
+    const { state } = await act(book, { type: "approve", item: "draft-chip" });
+    expect(state.items["ui-chip"]?.status).toBe("approved");
+  });
+  it("stops when the other changes during the checks", async () => {
+    const book = await compare();
+    duringChecks = () => write(late, "export const Bold = () => 1;\n");
+    await expectStopped(book, "The design Two changed during the approval.");
+  });
+  it("stops when the other changes while Storybook answers last", async () => {
+    const book = await compare();
+    duringChecks = () => {
+      onIndex = () => {
+        const isLast =
+          exists("src/ui/chip.tsx") &&
+          readFileSync(join(app, "design-review.json"), "utf8").includes(
+            "ui-chip",
+          );
+        if (isLast) write(late, "export const Bold = () => 1;\n");
+      };
+    };
+    await expectStopped(book, `${late} changed during the approval.`);
+  });
+  it("stops when another file has the story of the other now", async () => {
+    const book = await compare();
+    duringChecks = () => {
+      write(special, "export default {};\nexport const Default = {};\n");
+      storyFiles = { "draft-bold--default": special };
+    };
+    await expectStopped(book, "The review of chip changed");
+  });
+  it("cannot begin while the other has stories in two files", async () => {
+    const book = await compare();
+    write(special, "export default {};\nexport const Special = {};\n");
+    storyFiles = { "draft-bold--special": special };
+    await expectStopped(
+      book,
+      `names "draft-bold" for "two", and its stories are in src/draft/bold.stories.tsx and ${special}.`,
+    );
+  });
+});
+
+describe("a comment during an approval in another studio", () => {
+  const events = () => {
+    const text = readFileSync(join(app, ".design-kit/review.json"), "utf8");
+    const saved: { events: { type: string; item?: string }[] } =
+      JSON.parse(text);
+    return saved.events.map(({ type, item }) => `${type} ${item}`);
+  };
+  it("reports nothing about the approvals that its studio did not read", async () => {
+    component("ui/chip");
+    component("ui/badge");
+    component("draft/tag");
+    const other = open();
+    await other.waitForEvents({ after: null, milliseconds: 0 });
+    const book = open();
+    await finish(book, "ui-chip");
+    await finish(book, "draft-tag");
+    await act(book, { type: "approve", item: "ui-chip" });
+    let during: string[] = [];
+    duringChecks = async () => {
+      const result = await other.act(
+        {
+          ...{ type: "report-comment", item: "ui-badge" },
+          ...{ text: "The label is cut.", severity: "suggestion" },
+        },
+        { role: "agent", name: "Codex" },
+      );
+      expect(result.ok).toBe(true);
+      during = events();
+    };
+    await act(book, { type: "approve", item: "draft-tag" });
+    // An agent hears about the comment before the approval ends.
+    expect(during).toEqual(["item.approved ui-chip", "comment.added ui-badge"]);
+    await other.readState();
+    expect(events()).toEqual([...during, "item.approved ui-tag"]);
   });
 });
 

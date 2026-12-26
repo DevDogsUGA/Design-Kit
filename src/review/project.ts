@@ -57,3 +57,13 @@ export function mergeDevices(
     phone: size("phone"),
   };
 }
+
+/**
+ * True when each preview and each story test gets a theme. An app with one color
+ * scheme gets none, so a result for its "dark" says nothing after it has two.
+ */
+export const isThemed = ({
+  colorSchemes,
+}: {
+  colorSchemes: readonly unknown[];
+}) => colorSchemes.length > 1;

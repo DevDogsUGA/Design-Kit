@@ -212,6 +212,36 @@ describe("a play function that failed in a preview", () => {
       expect(testsOf(facts, opened)).toEqual([]);
     }
   });
+  it("stays failed after a later preview that finds nothing", () => {
+    const text = "Failed in the test";
+    const saved = answer(facts, failed, {
+      [phone]: { result: "failed", text },
+    });
+    const opened = report(facts, [{ key: phone, issues: [] }], saved);
+    expect(issuesOf(facts, opened)).toEqual([{ rule: "play", text }]);
+    const asked = [{ key: phone, issues: [], isAsked: true }];
+    expect(issuesOf(facts, report(facts, asked, opened))).toEqual([]);
+  });
+  it("is tested again when the app gets a second color scheme", () => {
+    const key: VariationKey = "default/phone/dark";
+    const dark = factsOf({ colorSchemes: ["dark"] });
+    const saved = answer(dark, report(dark, [{ key }]), {
+      [key]: { result: "passed" },
+    });
+    expect(issuesOf(dark, saved, key)).toEqual([]);
+    const both = factsOf({ colorSchemes: ["light", "dark"] });
+    expect(issuesOf(both, saved, key)).toBeNull();
+    // A test that began before the change says nothing about the new theme.
+    const { code } = createReview(dark, saved).review("ui-box");
+    const late = saveAnswers(
+      createReview(both, saved),
+      { item: "ui-box", code },
+      { [key]: { result: "passed" } },
+    );
+    const again = report(both, [{ key }], late);
+    expect(issuesOf(both, again, key)).toEqual([running]);
+    expect(testsOf(both, again)).toMatchObject([{ theme: "dark" }]);
+  });
   it("is tested again when the reviewer runs a check that did not pass", () => {
     const answered = answer(facts, failed, {
       [phone]: { result: "unknown", text: "x" },

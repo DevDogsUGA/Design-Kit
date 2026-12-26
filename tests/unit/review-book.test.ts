@@ -430,9 +430,10 @@ describe("the state", () => {
       "src/app.css",
       ":root { --background: #fff; }\n.dark { --background: #000; }",
     );
+    // Until now, no preview got a theme. So the old results say nothing.
     expect(textsOf(await book.readState(), "button")).toEqual([
       "Approve 3 more variations.",
-      "Check 3 more variations.",
+      "Check 6 more variations.",
     ]);
     expect((await book.readState()).project.colorSchemes).toEqual([
       "light",
@@ -2200,6 +2201,42 @@ describe("a comment on a draft that got another id", () => {
       [to, to],
       ["library-tag", "library-tag"],
     ]);
+  });
+  it.each<[string, (file: string) => () => void]>([
+    [
+      "Storybook does not list the first item",
+      () => {
+        drop(to);
+        return () => list(to, built);
+      },
+    ],
+    [
+      "nobody can read the first approval",
+      (file) => {
+        const text = read(file);
+        write(file, "{");
+        return () => write(file, text);
+      },
+    ],
+  ])("waits for its own draft while %s", async (_, hide) => {
+    list(from, draft);
+    const book = open();
+    const first = await book.readState();
+    promoteDraft("2026-01-01T00:00:00.000Z");
+    list("library-tag", "src/ui/tag.stories.tsx");
+    write(
+      "design-approvals/library-tag.json",
+      JSON.stringify({
+        ...approvalOf("library-tag"),
+        ...{ movedFrom: from, approvedAt: "2026-02-01T00:00:00.000Z" },
+      }),
+    );
+    const show = hide(`design-approvals/${to}.json`);
+    await add(book, first);
+    expect(await about(book)).toEqual([[from, from]]);
+    show();
+    expect(await about(book)).toEqual([[to, to]]);
+    expect(await about(open())).toEqual([[to, to]]);
   });
   it("still follows it while Storybook lists the moved file twice", async () => {
     promoteDraft();

@@ -461,7 +461,7 @@ describe("the review list", () => {
           ...EMPTY_REVIEW,
           checks: {
             "ui-tag": {
-              ...{ source: hash, devices },
+              ...{ source: hash, devices, isThemed: false },
               results: { "default/phone/light": issues },
               plays: {
                 "default/phone/light": { result: "failed", text: "Closed." },

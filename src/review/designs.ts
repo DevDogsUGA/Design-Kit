@@ -16,8 +16,9 @@ export interface PlacedDesigns {
   /** Ids in the file that name nothing. */
   problems: string[];
   /**
-   * By item id. The problems with an option of a decision about the item. The
-   * reviewer cannot answer it as it was asked, so nobody can approve the item.
+   * By item id. The problems with an option of a decision about the item, which
+   * the reviewer cannot answer as it was asked, and with a design whose stories
+   * are in several files. Nobody can approve the item.
    */
   blocked: Record<string, string[]>;
 }
@@ -71,6 +72,13 @@ export function placeDesigns(
         );
         continue;
       }
+      if (shown.otherFiles.length > 0)
+        (blocked[id] ??= []).push(
+          report(
+            where,
+            `names "${component}" for "${design}", and its stories are in ${new Intl.ListFormat("en").format([shown.file, ...shown.otherFiles])}. Put them in one file, or give each file its own title.`,
+          ),
+        );
       first ??= shown;
       versions.push({ design, file: shown.file, stories: shown.stories });
       if (!planned.has(component) && !OWN_GROUPS.includes(shown.group))
