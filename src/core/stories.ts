@@ -16,6 +16,7 @@ import {
   type ResolvedProjectPaths,
   resolveTsconfigAlias,
 } from "./paths";
+import { STATUS_TAGS, type StatusTag } from "./status-tags";
 import {
   LUCIDE_REACT_VERSION,
   STORY_REGISTRY,
@@ -28,8 +29,7 @@ type Expression = TsMorph.ts.Expression;
 type SourceFile = TsMorph.ts.SourceFile;
 type TypeNode = TsMorph.ts.TypeNode;
 
-export const STATUS_TAGS = ["open", "proposed", "agreed"] as const;
-export type StatusTag = (typeof STATUS_TAGS)[number];
+export { STATUS_TAGS, type StatusTag };
 
 const PREVIEW_IMPORT = "#.storybook/preview";
 const DOWNLOAD_TIMEOUT_MS = 15_000;

@@ -11,15 +11,9 @@ import {
   parseStack,
 } from "bippy/source";
 import { getElementAtPoint, getElementSelector } from "react-grab/primitives";
+import { REVIEW_CHANNEL, type ReviewRect } from "../review/frame-messages";
 
-export const REVIEW_CHANNEL = "design-kit-review";
-
-export interface ReviewRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+export { REVIEW_CHANNEL, type ReviewRect };
 
 /** A line of JSX, and the component that contains it. */
 export interface ReviewSource {
@@ -43,10 +37,14 @@ type Request =
   | { type: "inspect"; active: boolean }
   | { type: "track"; pins: { id: string; path: string }[] }
   | { type: "pause"; active: boolean }
-  | { type: "measure" };
+  | { type: "measure" }
+  /** Reports the area that the content covers, now and after each change. */
+  | { type: "watch-content" };
 
 export function startReviewFrame(origin: string): void {
   if (window.parent === window) return;
+  // The studio has its own comments, so the Agentation decorator stays off.
+  document.documentElement.dataset.designKitReview = "";
   const send = (message: Record<string, unknown>) =>
     window.parent.postMessage({ channel: REVIEW_CHANNEL, ...message }, origin);
 
@@ -55,6 +53,10 @@ export function startReviewFrame(origin: string): void {
   let pins: { id: string; path: string }[] = [];
   let lastPins = "";
   let loop = 0;
+
+  let watching = false;
+  let lastContent = "";
+  let queued = false;
 
   const at = (event: MouseEvent) =>
     getElementAtPoint(event.clientX, event.clientY);
@@ -92,6 +94,57 @@ export function startReviewFrame(origin: string): void {
     loop = pins.length > 0 ? requestAnimationFrame(follow) : 0;
   }
 
+  function reportContent() {
+    queued = false;
+    const rect = contentRect();
+    const next = JSON.stringify(rect);
+    if (next !== lastContent) send({ type: "content", rect });
+    lastContent = next;
+  }
+  function watchContent() {
+    lastContent = "";
+    reportContent();
+    if (watching) return;
+    watching = true;
+    const later = () => {
+      if (!queued) requestAnimationFrame(reportContent);
+      queued = true;
+    };
+    const sizes = new ResizeObserver(later);
+    // A dialog renders outside the story's root.
+    new MutationObserver(() => {
+      for (const element of contentRoots()) sizes.observe(element);
+      later();
+    }).observe(document.body, {
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden", "open", "data-state"],
+      childList: true,
+      subtree: true,
+    });
+    for (const element of contentRoots()) sizes.observe(element);
+    for (const type of ["load", "transitionend", "animationend"])
+      document.addEventListener(type, later, true);
+  }
+  /** The studio's canvas zooms, and it moves when the page cannot scroll. */
+  function wheel(event: WheelEvent) {
+    const zoom = event.ctrlKey || event.metaKey;
+    if (!zoom && canScroll(event)) return;
+    event.preventDefault();
+    const { clientX: x, clientY: y, deltaX, deltaY, deltaMode } = event;
+    const { shiftKey: shift } = event;
+    const scale = deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 16;
+    send({
+      type: "wheel",
+      x,
+      y,
+      deltaX: deltaX * scale,
+      deltaY: deltaY * scale,
+      zoom,
+      shift,
+    });
+  }
+
+  window.addEventListener("wheel", wheel, { passive: false });
   window.addEventListener("pointermove", hover, true);
   for (const type of [
     "pointerdown",
@@ -118,9 +171,76 @@ export function startReviewFrame(origin: string): void {
     } else if (request.type === "measure") {
       const { scrollWidth, clientWidth } = document.documentElement;
       send({ type: "measured", overflow: scrollWidth - clientWidth });
+    } else if (request.type === "watch-content") {
+      watchContent();
     }
   });
   send({ type: "ready" });
+}
+
+/** The story's root, and what it renders into the body, such as a dialog. */
+function contentRoots(): Element[] {
+  return [...document.body.children].filter(
+    (element) =>
+      !["SCRIPT", "STYLE", "LINK", "TEMPLATE"].includes(element.tagName) &&
+      !/(^|\s)sb-/.test(element.getAttribute("class") ?? ""),
+  );
+}
+
+/**
+ * The part of the window that has content, so the studio can hide the empty
+ * rest without changing the window's size.
+ */
+function contentRect(): ReviewRect {
+  const full = { x: 0, y: 0, width: innerWidth, height: innerHeight };
+  const { body, documentElement } = document;
+  if (/sb-show-(errordisplay|nopreview)/.test(body.className)) return full;
+  let [left, top, right, bottom] = [innerWidth, innerHeight, 0, 0];
+  const elements = contentRoots().flatMap((root) =>
+    root.id === "storybook-root" || root.id === "storybook-docs"
+      ? [...root.querySelectorAll("*")]
+      : [root, ...root.querySelectorAll("*")],
+  );
+  for (const element of elements.slice(0, 3000)) {
+    const rect = element.getBoundingClientRect();
+    // Text for screen readers is one pixel wide.
+    if (rect.width < 2 || rect.height < 2) continue;
+    if (!element.checkVisibility({ visibilityProperty: true })) continue;
+    left = Math.min(left, rect.left);
+    top = Math.min(top, rect.top);
+    right = Math.max(right, rect.right);
+    bottom = Math.max(bottom, rect.bottom);
+  }
+  if (right <= left || bottom <= top) return full;
+  const scrolls = documentElement.scrollHeight > innerHeight + 1;
+  if (scrolls) [top, bottom] = [0, innerHeight];
+  const x = Math.max(0, Math.floor(left));
+  const y = Math.max(0, Math.floor(top));
+  return {
+    x,
+    y,
+    width: Math.min(innerWidth, Math.ceil(right)) - x,
+    height: Math.min(innerHeight, Math.ceil(bottom)) - y,
+  };
+}
+
+function canScroll({ target, deltaX, deltaY }: WheelEvent): boolean {
+  const vertical = Math.abs(deltaY) >= Math.abs(deltaX);
+  for (
+    let node = target instanceof Element ? target : null;
+    node;
+    node = node.parentElement
+  ) {
+    const root = node === document.documentElement;
+    const overflow =
+      getComputedStyle(node)[vertical ? "overflowY" : "overflowX"];
+    if (!root && !/auto|scroll/.test(overflow)) continue;
+    const [position, visible, full, delta] = vertical
+      ? [node.scrollTop, node.clientHeight, node.scrollHeight, deltaY]
+      : [node.scrollLeft, node.clientWidth, node.scrollWidth, deltaX];
+    if (delta < 0 ? position > 0 : position + visible < full - 1) return true;
+  }
+  return false;
 }
 
 function rectOf(element: Element): ReviewRect {

@@ -1,0 +1,381 @@
+/* global document, fetch, history, innerWidth, location */
+// Runs "design-kit review" in a real app and checks the studio in a browser:
+//
+//   node scripts/review-check.mjs <app directory> [--screenshots <folder>]
+//
+// The app needs a design-kit.json, an installed Storybook and this build of the
+// kit. The script writes one story file and removes it at the end.
+import { spawn } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const app = resolve(process.argv[2]);
+const at = process.argv.indexOf("--screenshots");
+const shots = at === -1 ? null : resolve(process.argv[at + 1]);
+if (shots) mkdirSync(shots, { recursive: true });
+
+const config = JSON.parse(readFileSync(join(app, "design-kit.json"), "utf8"));
+const component = join(app, config.paths.components, "review-check.tsx");
+const stories = join(app, config.paths.components, "review-check.stories.tsx");
+writeFileSync(
+  component,
+  `import type { ReactNode } from "react";
+
+interface Props {
+  /** Color of the notice. */
+  tone?: "calm" | "loud";
+  title: string;
+  count?: number;
+  closable?: boolean;
+  children?: ReactNode;
+}
+export function Notice({ tone = "calm", title, count, closable, children }: Props) {
+  return (
+    <section data-tone={tone} style={{ width: 300, padding: 16, border: "1px solid" }}>
+      <h2>{title}</h2>
+      <p>{count === undefined ? "No count" : "Count " + count}</p>
+      <p data-testid="wide">{matchMedia("(min-width: 600px)").matches ? "Wide" : "Narrow"}</p>
+      {closable && <button type="button">Close</button>}
+      {children}
+    </section>
+  );
+}
+export function Tall() {
+  return <div style={{ height: 3000 }}>Tall page</div>;
+}
+`,
+);
+writeFileSync(
+  stories,
+  `import { Notice, Tall } from "./review-check";
+export default { title: "Check/Notice", component: Notice, tags: ["proposed"] };
+export const Plain = { args: { title: "Hello" } };
+export const Loud = { args: { title: "Watch out", tone: "loud", count: 3 } };
+export const WithElement = { args: { title: "Element", children: <b>Bold</b> } };
+export const LongPage = { render: () => <Tall />, args: { title: "" } };
+`,
+);
+
+const results = [];
+function check(name, ok, detail = "") {
+  results.push(Boolean(ok));
+  console.log(`${ok ? "pass" : "FAIL"}  ${name}${detail ? `  ${detail}` : ""}`);
+}
+
+const kit = join(app, "node_modules/@devdogsuga/design-kit/dist/cli.js");
+const studio = spawn(process.execPath, [kit, "review", "--no-open"], {
+  cwd: app,
+  env: { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let output = "";
+studio.stdout.on("data", (text) => (output += text));
+studio.stderr.on("data", (text) => (output += text));
+const exited = new Promise((done) => studio.once("exit", done));
+// A stopped check must not leave Storybook behind.
+for (const name of ["SIGINT", "SIGTERM"])
+  process.once(name, () => studio.kill("SIGTERM"));
+
+async function link() {
+  while (studio.exitCode === null) {
+    const found = /Review studio: (\S+)/.exec(output)?.[1];
+    if (found) return found;
+    await sleep(100);
+  }
+  throw new Error(`The command stopped.\n${output}`);
+}
+
+let browser;
+let storybook;
+let page;
+try {
+  const url = await link();
+  const { origin } = new URL(url);
+  browser = await chromium.launch();
+  const context = await browser.newContext({
+    viewport: { width: 1500, height: 900 },
+  });
+  page = await context.newPage();
+  page.setDefaultTimeout(12_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error" && message.location().url.startsWith(origin))
+      errors.push(message.text());
+  });
+  const shot = (name) =>
+    shots && page.screenshot({ path: join(shots, `${name}.png`) });
+  const path = () => page.evaluate(() => location.pathname + location.search);
+  const entries = () => page.evaluate(() => history.length);
+  const settled = async (count) => {
+    await page.waitForFunction(
+      (count) =>
+        document.querySelectorAll(".preview").length === count &&
+        !document.querySelector(".preview[data-loading]"),
+      count,
+    );
+    await page.waitForTimeout(400);
+  };
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const preview = (index = 0) =>
+    page.locator(".preview iframe").nth(index).contentFrame();
+
+  // Access.
+  const closed = await fetch(`${origin}/library/check-notice`);
+  const api = await fetch(`${origin}/api/project`);
+  check(
+    "Nothing opens without the private link",
+    closed.status === 401 && api.status === 401,
+  );
+  await page.goto(`${url}/library/check-notice?story=loud`);
+  // The first start also prepares the app's packages for the browser.
+  await page
+    .locator(".preview:not([data-loading])")
+    .waitFor({ timeout: 45_000 });
+  await settled(1);
+  check(
+    "The private link opens the page that was asked for",
+    (await path()) === "/library/check-notice?story=loud",
+    await path(),
+  );
+  const project = await page.evaluate(() =>
+    fetch("/api/project").then((response) => response.json()),
+  );
+  storybook = project.storybook;
+  const notice = project.items.find(({ id }) => id === "check-notice");
+  check(
+    "The list has components and written docs pages, without autodocs",
+    notice.group === "Components" &&
+      notice.status === "proposed" &&
+      notice.stories.length === 4 &&
+      project.items.some(({ kind }) => kind === "docs") &&
+      project.items.every(({ stories }) =>
+        stories.every(({ id }) => id !== "check-notice--docs"),
+      ),
+    `${project.items.length} items`,
+  );
+
+  // Props.
+  const details = page.getByRole("complementary", { name: "Details" });
+  await details.getByLabel("title").waitFor();
+  const labels = await details.locator(".prop > span").allInnerTexts();
+  check(
+    "Props come from the component's types and the story",
+    ["tone", "title", "count", "closable"].every((name) =>
+      labels.includes(name),
+    ) && !labels.includes("children"),
+    labels.join(", "),
+  );
+  await shot("props");
+  await details.getByLabel("title").fill("Edited title");
+  await details.getByLabel("tone").selectOption({ label: "calm" });
+  await details.getByLabel("closable").check();
+  await preview().getByRole("heading", { name: "Edited title" }).waitFor();
+  await preview().getByRole("button", { name: "Close" }).waitFor();
+  check(
+    "Edits show in the preview",
+    (await preview().locator("[data-tone=calm]").count()) === 1,
+  );
+  await details.getByLabel("count").fill("");
+  await details.getByRole("button", { name: "Reset" }).click();
+  await preview().getByRole("heading", { name: "Watch out" }).waitFor();
+  check(
+    "Reset brings the story back",
+    (await preview().locator("[data-tone=loud]").count()) === 1 &&
+      (await preview().getByRole("button", { name: "Close" }).count()) === 0,
+  );
+
+  // Selection. None of it adds to the history.
+  const before = await entries();
+  const bar = page.getByRole("toolbar", { name: "Preview" });
+  await bar.getByRole("button", { name: "Plain" }).click();
+  await preview().getByRole("heading", { name: "Hello" }).waitFor();
+  await button("Phone").click();
+  await settled(1);
+  const narrow = await preview().getByTestId("wide").innerText();
+  const width = await preview()
+    .locator("html")
+    .evaluate(() => innerWidth);
+  check(
+    "A phone preview has the real width of a phone",
+    narrow === "Narrow" && width === 375,
+    `${width} px`,
+  );
+  await button("Desktop").click({ modifiers: ["Control"] });
+  await settled(2);
+  await page.getByRole("switch", { name: "Multi-select" }).click();
+  await bar.getByRole("button", { name: "Loud" }).click();
+  await settled(4);
+  await shot("four");
+  check(
+    "Multi-select shows every combination",
+    (await path()) ===
+      "/library/check-notice?story=plain,loud&screen=desktop,phone" &&
+      (await page.locator(".frameLabel").allInnerTexts()).includes(
+        "Phone, Loud",
+      ),
+    await path(),
+  );
+  await details.getByLabel("title").fill("Only loud");
+  await preview(2).getByRole("heading", { name: "Only loud" }).waitFor();
+  await preview(3).getByRole("heading", { name: "Only loud" }).waitFor();
+  check(
+    "An edit reaches every preview of that story and no other",
+    (await preview(0).getByRole("heading", { name: "Hello" }).count()) === 1,
+  );
+  await page.getByRole("switch", { name: "Multi-select" }).click();
+  await page.getByRole("button", { name: "Desktop, Plain" }).click();
+  await settled(1);
+  check(
+    "Stories, devices and frames add no history",
+    (await entries()) === before,
+    `${before} and ${await entries()}`,
+  );
+
+  if (project.colorSchemes.length > 1) {
+    const isDark = (index) =>
+      preview(index)
+        .locator("html")
+        .evaluate((node) => node.classList.contains("dark"));
+    await button("Dark theme").click({ modifiers: ["Control"] });
+    await settled(2);
+    await shot("themes");
+    check(
+      "Each preview has its own theme",
+      !(await isDark(0)) && (await isDark(1)),
+      await path(),
+    );
+    await page.getByRole("button", { name: "Light", exact: true }).click();
+    await settled(1);
+  }
+
+  // The view is cropped to the content, and a long page scrolls inside.
+  const size = await page.locator(".preview").evaluate((node) => ({
+    width: node.offsetWidth,
+    height: node.offsetHeight,
+  }));
+  check(
+    "A small component has a small frame",
+    size.width < 400 && size.height < 500,
+    `${size.width} by ${size.height}`,
+  );
+  await bar.getByRole("button", { name: "Long Page" }).click();
+  await preview().getByText("Tall page").waitFor();
+  await page.waitForFunction(
+    () => document.querySelector(".preview").offsetHeight === 800,
+  );
+  const zoom = () =>
+    page.getByRole("button", { name: "Zoom to 100%" }).innerText();
+  const first = await zoom();
+  const box = await page.locator(".preview").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 300);
+  await page.waitForTimeout(300);
+  const still = await page.locator(".preview").boundingBox();
+  const scrolled = await preview()
+    .locator("html")
+    .evaluate((n) => n.scrollTop);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -200);
+  await page.keyboard.up("Control");
+  await page.waitForTimeout(300);
+  check(
+    "The wheel scrolls a long page, and Control zooms the canvas",
+    scrolled === 300 && still.y === box.y && (await zoom()) !== first,
+    `${scrolled} px, ${first} to ${await zoom()}`,
+  );
+
+  // History.
+  const list = page.getByRole("navigation", { name: "Library" });
+  const others = project.items.filter(({ id }) => id !== "check-notice");
+  const [docs] = others.filter(({ kind }) => kind === "docs");
+  const [other] = others.filter(({ kind }) => kind !== "docs");
+  const open = (item) =>
+    list.getByRole("link", { name: item.name, exact: true }).first().click();
+  const heading = (item) =>
+    page.getByRole("heading", { level: 1, name: item.name }).waitFor();
+  const from = await path();
+  await open(other);
+  await heading(other);
+  await settled(1);
+  await shot("component");
+  await open(docs);
+  await heading(docs);
+  await settled(1);
+  await shot("docs");
+  check("Each item adds one entry", (await entries()) === before + 2);
+  await page.goBack();
+  await heading(other);
+  await page.goBack();
+  await heading(notice);
+  check("Back returns to the item and its story", (await path()) === from);
+  await preview().getByText("Tall page").waitFor();
+  await page.goForward();
+  await heading(other);
+  check("Forward works", (await path()).startsWith(`/library/${other.id}`));
+  await page.reload();
+  await heading(other);
+  await settled(1);
+  check("A reload keeps the item", true);
+  const [tab] = await Promise.all([
+    context.waitForEvent("page"),
+    list
+      .getByRole("link", { name: docs.name, exact: true })
+      .first()
+      .click({ modifiers: ["Control"] }),
+  ]);
+  await tab.getByRole("heading", { level: 1, name: docs.name }).waitFor();
+  check("Control and click opens a new tab", true);
+  await tab.close();
+  await page.goto(`${origin}/library/not-here`);
+  await page.getByText('no item named "not-here"').waitFor();
+  check("A wrong address says so", true);
+
+  // A new story file shows without a reload.
+  await page.goto(`${origin}/library/check-notice`);
+  await settled(1);
+  writeFileSync(
+    stories,
+    readFileSync(stories, "utf8") +
+      'export const Added = { args: { title: "New" } };\n',
+  );
+  await bar.getByRole("button", { name: "Added" }).click();
+  await preview().getByRole("heading", { name: "New" }).waitFor();
+  check("A new story appears by itself", true);
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await button("Item list").click();
+  await list.waitFor();
+  await shot("narrow");
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - innerWidth,
+  );
+  check("The studio fits a narrow window", overflow <= 0, `${overflow} px`);
+  check("No errors in the studio", errors.length === 0, errors.join(" | "));
+} catch (error) {
+  check("The check ran to the end", false, error.stack);
+  if (shots) await page?.screenshot({ path: join(shots, "failure.png") });
+  console.log(output);
+} finally {
+  await browser?.close();
+  const start = Date.now();
+  studio.kill("SIGINT");
+  const code = await exited;
+  const alive = storybook
+    ? await fetch(storybook).then(
+        () => true,
+        () => false,
+      )
+    : false;
+  if (storybook)
+    check(
+      "Ctrl+C stops the command and Storybook",
+      code === 0 && !alive,
+      `exit ${code}, ${Date.now() - start} ms`,
+    );
+  rmSync(component);
+  rmSync(stories);
+}
+process.exit(results.length > 0 && results.every(Boolean) ? 0 : 1);

@@ -49,7 +49,10 @@ export function createAgentationDecorator(
   } = options;
 
   return (Story, context) =>
-    isDev && context?.viewMode === "story" && !isInsidePrototypeCanvas() ? (
+    isDev &&
+    context?.viewMode === "story" &&
+    !isInsidePrototypeCanvas() &&
+    !isInsideReviewStudio() ? (
       <AgentationFrame
         load={loadAgentation}
         storyId={context.id ?? storyIdFromUrl()}
@@ -84,6 +87,14 @@ function isInsidePrototypeCanvas(): boolean {
   } catch {
     return false;
   }
+}
+
+/** review-frame.ts sets this in a preview of `design-kit review`. */
+function isInsideReviewStudio(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    document.documentElement?.dataset?.designKitReview !== undefined
+  );
 }
 
 function storyIdFromUrl(): string {

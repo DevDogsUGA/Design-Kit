@@ -73,4 +73,23 @@ export default defineConfig([
       onlyImport: declaredPackages,
     },
   },
+  {
+    // The studio page of `design-kit review`. The review server sends it to the
+    // browser as it is, so the file holds React and the icons.
+    ...shared,
+    name: "review-studio",
+    platform: "browser",
+    outDir: "dist/review",
+    entry: { studio: "src/review/ui/main.tsx" },
+    dts: false,
+    minify: true,
+    define: { "process.env.NODE_ENV": '"production"' },
+    copy: ["src/review/ui/studio.css"],
+    // lucide-react marks its files with "use client", which a page ignores.
+    inputOptions: { checks: { moduleLevelDirective: false } },
+    deps: {
+      onlyBundle: ["react", "react-dom", "scheduler", "lucide-react"],
+      alwaysBundle: [/./],
+    },
+  },
 ]);

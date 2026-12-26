@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { packageRoot } from "../core/package-root";
 import {
   detectPackageManager,
   isYarnClassic,
@@ -22,22 +22,6 @@ const SKILL_ALIASES: ReadonlyMap<string, BundledSkillName> = new Map([
 export type RunSkillResult =
   | { ok: true; exitCode: 0; content: string }
   | { ok: false; exitCode: 2; message: string };
-
-/**
- * The nearest directory above this module that has a package.json. The walk
- * works from src/cli/ and from dist/, whose depths differ.
- */
-function packageRoot(): string {
-  let dir = dirname(fileURLToPath(import.meta.url));
-  while (!existsSync(join(dir, "package.json"))) {
-    const parent = dirname(dir);
-    if (parent === dir) {
-      throw new Error("Cannot find the @devdogsuga/design-kit package root.");
-    }
-    dir = parent;
-  }
-  return dir;
-}
 
 /** Text of a skill that ships in the installed package. */
 export function readBundledSkill(

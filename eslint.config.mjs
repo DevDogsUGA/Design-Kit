@@ -25,7 +25,12 @@ export default defineConfig([
     },
   },
   {
-    files: ["src/prototype/**", "src/storybook/**", "src/theme/**"],
+    files: [
+      "src/prototype/**",
+      "src/storybook/**",
+      "src/theme/**",
+      "src/review/ui/**",
+    ],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -34,7 +39,7 @@ export default defineConfig([
             {
               group: ["node:*"],
               message:
-                "Storybook loads this code in the browser. Read files in src/vitest or src/cli.",
+                "This code runs in the browser. Read files in src/vitest or src/cli.",
             },
             {
               group: [

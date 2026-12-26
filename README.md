@@ -8,7 +8,7 @@ The package is published on npm as [`@devdogsuga/design-kit`](https://www.npmjs.
 
 | Part                               | Purpose                                                                |
 | :--------------------------------- | :--------------------------------------------------------------------- |
-| `design-kit` command               | `init`, `add`, `promote`, `update`, `doctor`, and `skill`              |
+| `design-kit` command               | `init`, `add`, `review`, `promote`, `update`, `doctor`, and `skill`    |
 | `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story |
 | `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                       |
 | `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages  |
@@ -65,6 +65,25 @@ A component that was in the `ui` folder before Design-Kit can stay there. While 
 1. Run `npx --no -- design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
 2. Edit the story to show the component's real states, and have a person review it.
 3. Run `npx --no -- design-kit promote <name>`. It leaves the component in place, changes the story's tag to `agreed`, and removes the component from `storyCoverage.exclude`.
+
+## Review studio
+
+`design-kit review` opens a page that shows every story of the app. It starts the app's Storybook on a free port, prints a private link to stderr, and opens the link in a browser. Press Ctrl+C to stop both.
+
+```sh
+npx --no -- design-kit review
+```
+
+- The list on the left has each component and each MDX page. The folders in `design-kit.json` decide the groups.
+- The bar above the previews picks the device, the theme, and the story. Turn on Multi-select, or hold Ctrl or Command and click, to compare several.
+- The panel on the right edits the props of a story. An edit changes the preview and not the code.
+- The address keeps the item, its stories, devices, and themes. The Back and Forward buttons of the browser move between items, and a link opens the same view while the studio runs.
+
+Each preview is a page of Storybook at the real width and height of the device, so media queries work as they do in the app. The studio hides the empty space around a small component.
+
+The studio uses port 4400, or a free port when 4400 is in use. `--port <number>` picks another one. `--no-open` leaves the browser closed. Only this computer can open the studio, and only with the private link of the current run.
+
+The Agentation toolbar stays off in the studio's previews.
 
 ## ESLint options
 
@@ -199,6 +218,8 @@ pnpm fixture vinext-cloudflare test
 ```
 
 If a step fails, the command prints the folder and leaves it in place. Run one fixture at a time, because each run rebuilds `dist`.
+
+`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 

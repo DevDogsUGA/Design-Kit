@@ -1,13 +1,13 @@
 /* global addEventListener, document, fetch, window */
-// Phase 0 spike. Checks the review frame script in a real app:
+// Checks the script inside the previews of "design-kit review" in a real app:
 //
-//   node scripts/review-spike.mjs <app directory> <folder for the test component>
+//   node scripts/review-frame-check.mjs <app directory> <folder for the test component>
 //
 // The app needs Storybook and this build of the kit. The script writes a test
 // component, starts Storybook, and acts as the studio from another port.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -45,8 +45,9 @@ export function Faint() {
 }
 `;
 writeFileSync(join(app, file), component);
+const stories = join(app, `${folder}/spike.stories.tsx`);
 writeFileSync(
-  join(app, `${folder}/spike.stories.tsx`),
+  stories,
   `import { EventRow, Faint } from "./spike";
 export default { title: "Spike", tags: ["proposed"] };
 export const Row = { render: () => <EventRow /> };
@@ -61,6 +62,22 @@ function check(name, ok, detail = "") {
   results.push(ok);
   console.log(`${ok ? "pass" : "FAIL"}  ${name}${detail ? `  ${detail}` : ""}`);
 }
+
+/** An interrupted check must not leave Storybook behind. */
+const running = new Set();
+function stopAll() {
+  for (const { pid } of running)
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // It has ended.
+    }
+}
+for (const name of ["SIGINT", "SIGTERM"])
+  process.once(name, () => {
+    stopAll();
+    process.exit(1);
+  });
 
 async function host() {
   const server = createServer((_, response) => {
@@ -81,6 +98,8 @@ async function storybook(port, origin) {
     ],
     { cwd: app, env, detached: true, stdio: ["ignore", "pipe", "pipe"] },
   );
+  running.add(child);
+  child.once("exit", () => running.delete(child));
   let output = "";
   for (const stream of [child.stdout, child.stderr])
     stream.on("data", (text) => (output += text));
@@ -88,13 +107,9 @@ async function storybook(port, origin) {
   for (let i = 0; i < 200; i += 1) {
     if (child.exitCode !== null) throw new Error(output);
     if ((await fetch(url + "/index.json").catch(() => null))?.ok)
-      return {
-        url,
-        stop: () => child.exitCode ?? process.kill(-child.pid, "SIGKILL"),
-      };
+      return { url };
     await sleep(250);
   }
-  child.kill();
   throw new Error(`Storybook did not start.\n${output}`);
 }
 
@@ -108,14 +123,11 @@ async function freePort() {
 }
 const ports = [await freePort(), await freePort()];
 const browser = await chromium.launch();
-const cleanup = [];
 try {
   const [linked, plain] = await Promise.all([
     storybook(ports[0], studio.origin),
     storybook(ports[1]).catch((error) => error),
   ]);
-  cleanup.push(linked.stop);
-  if (plain.stop) cleanup.push(plain.stop);
 
   async function open(origin, url, story, { scale = 1, width = 700 } = {}) {
     const page = await browser.newPage({
@@ -303,7 +315,7 @@ try {
       (await other.frame.getByRole("button", { name: "Clicked 1" }).count()) ===
         1,
   );
-  if (plain.stop) {
+  if (plain.url) {
     const html = await (await fetch(plain.url + "/iframe.html")).text();
     check(
       "No script without the variable",
@@ -316,12 +328,13 @@ try {
       plain.message.slice(0, 300),
     );
 } catch (error) {
-  check("The spike ran to the end", false, error.stack);
+  check("The check ran to the end", false, error.stack);
 } finally {
   await browser.close();
-  for (const stop of cleanup) stop();
+  stopAll();
   studio.server.close();
   stranger.server.close();
-  writeFileSync(join(app, file), component);
+  rmSync(join(app, file));
+  rmSync(stories);
 }
 process.exit(results.every(Boolean) ? 0 : 1);

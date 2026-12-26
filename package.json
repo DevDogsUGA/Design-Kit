@@ -182,6 +182,7 @@
     "eslint": "10.17.0",
     "eslint-v9": "npm:eslint@9.39.5",
     "eslint-v9-minimum": "npm:eslint@9.30.0",
+    "lucide-react": "1.94.0",
     "playwright": "1.65.0",
     "prettier": "3.10.3",
     "react": "19.3.1",
