@@ -254,8 +254,17 @@ export interface ApprovalFile {
   variations: VariationKey[];
   waived: { story: string; rule: string }[];
   /**
+   * `ReviewItem.file` at the time of the approval. `design-kit doctor` runs
+   * without Storybook, so this file tells it whether the item still exists.
+   */
+  storyFile?: string;
+  /**
    * SHA-256 of the component's files and everything in the app that they import,
    * with LF line ends. The story file is not here, because `variations` covers it.
+   * An MDX page is here, because it is the item itself. Three kinds of files are
+   * left out: those that Git ignores, because another checkout does not have
+   * them, those in `.storybook`, and index files that only export from other
+   * files, because `design-kit promote` adds lines to one.
    * Paths are relative to design-kit.json and sorted.
    */
   files: Record<string, string>;
