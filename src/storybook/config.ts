@@ -11,6 +11,7 @@ import {
 // holds only the theme values, and it is the same file in Node.
 import { create, themes } from "storybook/theming/create";
 import type { ColorScheme } from "../theme/types";
+import { warnAboutDeprecatedUses } from "../core/deprecations";
 import { readKitDriftNotice } from "../core/version";
 import {
   type AgentationDecoratorOptions,
@@ -56,13 +57,16 @@ export interface CreateStorybookMainOptions extends FilterPluginsOptions {
 
 /**
  * Returns the config for `.storybook/main.ts`. Prints a notice to stderr when
- * design-kit.json was written by an older Design-Kit.
+ * design-kit.json was written by an older Design-Kit. When Storybook starts in
+ * development, it also prints a warning for each deprecated option that the app
+ * uses.
  */
 export function createStorybookMain(
   options: CreateStorybookMainOptions = {},
 ): Record<string, unknown> {
   const notice = readKitDriftNotice(process.cwd());
   if (notice) console.error(notice);
+  warnAboutDeprecatedUses(process.cwd());
 
   const { colorSchemes, hasDarkMode } = options;
   const hasThemeSwitcher = colorSchemes
@@ -115,6 +119,10 @@ export interface CreateStorybookPreviewOptions {
   /**
    * Default: false. True or an options object adds the Agentation toolbar to
    * stories in dev mode. It needs the optional `agentation` package.
+   *
+   * @deprecated Use the review studio, which `design-kit review` starts. There a
+   * reviewer comments on stories without a package or an option. This option
+   * works in 0.5.x.
    */
   annotations?: boolean | AgentationDecoratorOptions;
 }

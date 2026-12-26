@@ -908,6 +908,52 @@ describe("createStorybookMain", () => {
     });
   });
 
+  describe("deprecated options", () => {
+    const write = (file: string, text: string) => {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    };
+    beforeEach(() => {
+      write(
+        ".storybook/preview.ts",
+        'import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";\nexport default createStorybookPreview({ annotations: true });\n',
+      );
+      write(
+        "src/a.tsx",
+        'import { PrototypeCanvas } from "@devdogsuga/design-kit/prototype";\n',
+      );
+      write(
+        "src/b.tsx",
+        'import { PrototypeCanvas } from "@devdogsuga/design-kit/prototype";\n',
+      );
+    });
+
+    it("get one warning each when Storybook starts in development", () => {
+      vi.stubEnv("NODE_ENV", "development");
+      createStorybookMain();
+      const texts = stderr.mock.calls.map((call: unknown[]) => String(call[0]));
+      expect(texts).toHaveLength(2);
+      expect(texts[0]).toContain("annotations");
+      expect(texts[0]).toContain(".storybook/preview.ts");
+      expect(texts[1]).toContain("PrototypeCanvas");
+      expect(texts[1]).toContain("src/a.tsx, src/b.tsx");
+      for (const text of texts)
+        expect(text).toContain("npx --no -- design-kit review");
+      // Storybook can load its config more than once.
+      createStorybookMain();
+      expect(stderr).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["production", "test", undefined])(
+      "get no warning when NODE_ENV is %s",
+      (mode) => {
+        vi.stubEnv("NODE_ENV", mode);
+        createStorybookMain();
+        expect(stderr).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it("prints the drift notice to stderr", () => {
     writeFileSync(join(dir, "design-kit.json"), '{ "kitVersion": "0.0.1" }');
     createStorybookMain();

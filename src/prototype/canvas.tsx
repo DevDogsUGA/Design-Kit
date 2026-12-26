@@ -120,6 +120,10 @@ const isValidZoom = (zoom: number) => Number.isFinite(zoom) && zoom > 0;
  * Shows prototype variants side by side, each in its own `<iframe>`. In
  * development it mounts one Agentation toolbar that can annotate every frame,
  * and it turns each sent batch into a report grouped by variant and viewport.
+ *
+ * @deprecated Use the review studio, which `design-kit review` starts. Write one
+ * story for each variant and list the designs in design-review.json. This
+ * component works in 0.5.x.
  */
 export function PrototypeCanvas({
   variants,

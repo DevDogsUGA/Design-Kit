@@ -1,0 +1,143 @@
+import * as fs from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { findDeprecatedUses } from "../../src/core/deprecations";
+
+let app: string;
+
+beforeEach(() => {
+  app = mkdtempSync(join(tmpdir(), "design-kit-deprecations-"));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  rmSync(app, { recursive: true, force: true });
+});
+
+const write = (file: string, text: string) => {
+  mkdirSync(dirname(join(app, file)), { recursive: true });
+  writeFileSync(join(app, file), text);
+};
+const find = () =>
+  findDeprecatedUses({ fs, path }, app).map(({ id, file }) => `${id} ${file}`);
+
+describe("annotations", () => {
+  const PREVIEW = ".storybook/preview.tsx";
+  const FOUND = [`storybook.annotations-deprecated ${PREVIEW}`];
+  const config = (options: string) =>
+    `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";\n${options}\n`;
+
+  it.each([
+    ["true", "export default createStorybookPreview({ annotations: true });"],
+    [
+      "an options object",
+      'export default createStorybookPreview({\n  tags: ["a"],\n  annotations: { endpoint: "http://localhost:4747" },\n});',
+    ],
+    [
+      "a shorthand",
+      "const annotations = true;\nexport default createStorybookPreview({ annotations });",
+    ],
+    [
+      "a quoted key",
+      'export default createStorybookPreview({ "annotations": true });',
+    ],
+    [
+      "an object of its own",
+      "const options = { annotations: isDev };\nexport default createStorybookPreview(options);",
+    ],
+  ])("is found as %s", (_name, options) => {
+    write(PREVIEW, config(options));
+    expect(find()).toEqual(FOUND);
+  });
+
+  it.each([
+    ["without it", "export default createStorybookPreview();"],
+    [
+      "that turns it off",
+      "export default createStorybookPreview({ annotations: false });",
+    ],
+    [
+      "with it in a comment",
+      "// createStorybookPreview({ annotations: true })\n/* annotations: true */\nexport default createStorybookPreview();",
+    ],
+    [
+      "with it in a string",
+      "export default createStorybookPreview({ parameters: { note: 'annotations: true' } });",
+    ],
+    [
+      "with a longer name",
+      "export default createStorybookPreview({ parameters: { myannotations: true, annotationsOf: 1 } });",
+    ],
+  ])("is not found in a config %s", (_name, options) => {
+    write(PREVIEW, config(options));
+    expect(find()).toEqual([]);
+  });
+
+  it("is not found in a preview that does not use Design-Kit", () => {
+    write(PREVIEW, "export default { annotations: true };\n");
+    expect(find()).toEqual([]);
+  });
+
+  it("keeps the text after a URL and a glob", () => {
+    write(
+      PREVIEW,
+      config(
+        'const url = "https://example.com"; const glob = "../src/**/*.ts"; export default createStorybookPreview({ annotations: true });',
+      ),
+    );
+    expect(find()).toEqual(FOUND);
+  });
+});
+
+describe("PrototypeCanvas", () => {
+  const FILE = "src/prototypes/list.tsx";
+  const FOUND = [`prototype.canvas-deprecated ${FILE}`];
+  const MODULE = "@devdogsuga/design-kit/prototype";
+
+  it.each([
+    ["an import", `import { PrototypeCanvas } from "${MODULE}";`],
+    ["another name", `import { PrototypeCanvas as Canvas } from '${MODULE}';`],
+    [
+      "a namespace",
+      `import * as kit from "${MODULE}";\nexport const Page = kit.PrototypeCanvas;`,
+    ],
+    [
+      "an import on demand",
+      `const Page = lazy(() => import("${MODULE}").then((m) => ({ default: m.PrototypeCanvas })));`,
+    ],
+    ["an export", `export { PrototypeCanvas } from "${MODULE}";`],
+  ])("is found as %s", (_name, text) => {
+    write(FILE, `${text}\n`);
+    expect(find()).toEqual(FOUND);
+  });
+
+  it.each([
+    [
+      "only its types",
+      `import type { PrototypeCanvasProps } from "${MODULE}";`,
+    ],
+    ["only a helper", `import { formatPrototypeBatch } from "${MODULE}";`],
+    ["a comment", `// import { PrototypeCanvas } from "${MODULE}";`],
+    ["a component of the app", 'import { PrototypeCanvas } from "./canvas";'],
+  ])("is not found in a file with %s", (_name, text) => {
+    write(FILE, `${text}\n`);
+    expect(find()).toEqual([]);
+  });
+
+  it("looks outside src, and in no folder with packages or output", () => {
+    const text = `import { PrototypeCanvas } from "${MODULE}";\n`;
+    write("app/compare.jsx", text);
+    for (const folder of [
+      "node_modules/a",
+      "dist",
+      "storybook-static",
+      ".next",
+    ])
+      write(`${folder}/page.js`, text);
+    write("notes.md", text);
+    expect(find()).toEqual(["prototype.canvas-deprecated app/compare.jsx"]);
+  });
+});
