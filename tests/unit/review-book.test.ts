@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
-import { hashSource } from "../../src/review/approval-file";
 import * as appFunctions from "../../src/review/approvals";
 import {
   type Actor,
@@ -78,28 +77,24 @@ const entry = (id: string, title: string, importPath: string) => ({
   },
 });
 
-/** Reads one file for each item. A Card uses the Button. */
+/** A component and its story, with their text in place of a hash. */
+const readPair = (story: string) =>
+  Object.fromEntries(
+    [story, story.replace(".stories", "")].flatMap((path) =>
+      existsSync(join(app, path)) ? [[path, read(path)]] : [],
+    ),
+  );
+
+/** Reads two files for each item. A Card uses the Button. */
 const files: AppFiles = {
   createSourceReader: () => ({
     read: (items) =>
       Promise.resolve(
         Object.fromEntries(
-          items.map(({ id, file }) => {
-            const path = file.replace(".stories", "");
-            let text = "";
-            try {
-              text = read(path);
-            } catch {
-              // The file is moving.
-            }
-            return [
-              id,
-              {
-                files: { [path]: text },
-                uses: id === "card" ? ["button"] : [],
-              },
-            ];
-          }),
+          items.map(({ id, file }) => [
+            id,
+            { files: readPair(file), uses: id === "card" ? ["button"] : [] },
+          ]),
         ),
       ),
   }),
@@ -138,7 +133,6 @@ const writeApproval: AppFiles["runApproval"] = async ({
 }) => {
   const problem = await confirm?.();
   if (problem) return { ok: false, error: problem };
-  const path = item.file.replace(".stories", "");
   const approval: ApprovalFile = {
     schemaVersion: 1,
     item: item.id,
@@ -146,7 +140,7 @@ const writeApproval: AppFiles["runApproval"] = async ({
     approvedBy: "Ada",
     approvedAt: new Date().toISOString(),
     ...record,
-    files: { [path]: read(path) },
+    files: readPair(item.file),
   };
   write(`design-approvals/${item.id}.json`, JSON.stringify(approval));
   return { ok: true, item: item.id, approval };
@@ -695,8 +689,8 @@ describe("approve", () => {
       "card",
     ]);
     expect(given[0]?.reviewed).toEqual({
-      files: { "src/ui/button.tsx": "1" },
-      story: hashSource(Buffer.from("1")),
+      "src/ui/button.stories.tsx": "1",
+      "src/ui/button.tsx": "1",
     });
     expect(given[0]?.record.devices).toEqual(mergeDevices());
   });
@@ -1013,15 +1007,12 @@ describe("with the app's real files", () => {
         return real.runApproval({
           ...options,
           item: { ...options.item, file: "src/ui/button.stories.tsx" },
-          reviewed: {
-            ...options.reviewed,
-            files: Object.fromEntries(
-              Object.entries(options.reviewed.files).map(([path, hash]) => [
-                path.replace("src/components/button", "src/ui/button"),
-                hash,
-              ]),
-            ),
-          },
+          reviewed: Object.fromEntries(
+            Object.entries(options.reviewed).map(([path, hash]) => [
+              path.replace("src/components/button", "src/ui/button"),
+              hash,
+            ]),
+          ),
         });
       },
     });

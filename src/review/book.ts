@@ -3,7 +3,6 @@
  * the studio. A later MCP server uses the same book as an agent.
  */
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { detectColorSchemes } from "../cli/doctor";
@@ -22,7 +21,6 @@ import {
   renameItem,
   type SavedAction,
 } from "./actions";
-import { hashSource } from "./approval-file";
 import {
   type ApprovalOutcome,
   planApproval,
@@ -134,7 +132,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     appDir,
     options.runCommand ?? runCommand,
   );
-  const hashStory = createStoryHasher(appDir);
   const config = createConfigReader(appDir, options.config);
   let sources = files.createSourceReader({ appDir, config: options.config });
   let sourcesConfig = options.config;
@@ -205,19 +202,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       files.readApprovals(appDir),
       readReviewer(),
     ]);
-    const [read, stories] = await Promise.all([
-      sources.read(placed.items),
-      Promise.all(placed.items.map(({ file }) => hashStory(file))),
-    ]);
+    const read = await sources.read(placed.items);
     const facts: Facts = {
       items: placed.items,
       designs: placed.designs,
       decisions: placed.decisions,
       sources: Object.fromEntries(
-        placed.items.map((item, index) => [
-          item.id,
-          describeSources(read[item.id], stories[index] ?? ""),
-        ]),
+        placed.items.map(({ id }) => [id, describeSources(read[id])]),
       ),
       approvals: found.approvals,
       devices: mergeDevices(current.review?.breakpoints),
@@ -354,7 +345,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const { item, current, users, unlock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
     const record = recordApproval(current.review, id);
-    const { files: reviewedFiles = {}, story = "" } = facts.sources[id] ?? {};
     const work = files
       .runApproval({
         appDir,
@@ -362,7 +352,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         item,
         items: facts.items,
         record,
-        reviewed: { files: reviewedFiles, story },
+        reviewed: facts.sources[id]?.files ?? {},
         confirm: async () => {
           const { saved } = await store.update((same) => same);
           const now = createReview(facts, saved);
@@ -442,10 +432,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         const source = facts.sources[item.id];
         return item.id === id || !source || !using.has(item.id)
           ? null
-          : ([
-              item.id,
-              await hashWithoutFolders(appDir, item, source),
-            ] as const);
+          : ([item.id, await hashWithoutFolders(appDir, source)] as const);
       }),
     );
     return new Map(
@@ -468,7 +455,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       const to = now[item.id];
       const hash = users.get(item.id);
       if (!hash || !from || !to || from.source === to.source) continue;
-      if ((await hashWithoutFolders(appDir, item, to)) === hash)
+      if ((await hashWithoutFolders(appDir, to)) === hash)
         moved[item.id] = { from: from.source, to: to.source };
     }
     if (Object.keys(moved).length === 0) return next;
@@ -617,23 +604,9 @@ function hideDrafts(result: ActionResult, actor: Actor): ActionResult {
     : result;
 }
 
-/**
- * The approval file does not list the story file, because a new story shows as a
- * new variation. A local mark or check depends on it, because an edited story
- * can show something else.
- */
-function describeSources(
-  sources: ItemSources | undefined,
-  story: string,
-): ItemFacts {
+function describeSources(sources: ItemSources | undefined): ItemFacts {
   const { files, uses } = sources ?? { files: {}, uses: [] };
-  const entries = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1));
-  return {
-    uses,
-    files,
-    story,
-    source: sha256(JSON.stringify([entries, story])),
-  };
+  return { uses, files, source: sha256(JSON.stringify(Object.entries(files))) };
 }
 
 /** Reads design-kit.json again when it changed. An approval can change it. */
@@ -651,26 +624,6 @@ function createConfigReader(appDir: string, first: DesignKitConfig) {
         config: last,
         problem: error instanceof Error ? error.message : String(error),
       };
-    }
-  };
-}
-
-/** Hashes story files. Unchanged files come from a cache. */
-function createStoryHasher(appDir: string) {
-  const known = new Map<string, { version: string; hash: string }>();
-  return async (file: string): Promise<string> => {
-    try {
-      const path = join(appDir, file);
-      const { mtimeMs, ctimeMs, size } = await stat(path);
-      const version = `${mtimeMs} ${ctimeMs} ${size}`;
-      const before = known.get(file);
-      if (before?.version === version) return before.hash;
-      const hash = hashSource(await readFile(path));
-      known.set(file, { version, hash });
-      return hash;
-    } catch {
-      // Storybook can still list a story file that is gone.
-      return "";
     }
   };
 }

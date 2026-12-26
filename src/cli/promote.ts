@@ -59,6 +59,13 @@ import {
   type RunCommand,
   runCommand,
 } from "../core/transaction";
+import {
+  approvalPath,
+  formatApproval,
+  hashSource,
+  readApprovalFiles,
+} from "../review/approval-file";
+import type { ApprovalFile } from "../review/contract";
 import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
@@ -133,7 +140,8 @@ const SKIPPED_FOLDERS = new Set([
  * updates every import of them, and checks the result. A component that is
  * already in the `ui` folder and in `storyCoverage.exclude` stays in its folder.
  * The command sets the `agreed` tag in its story and removes its entry from the
- * list. A failure restores every file.
+ * list. An approval of another item follows the files that move or get a new
+ * import. A failure restores every file.
  */
 export async function runPromote(
   options: PromoteOptions,
@@ -621,6 +629,23 @@ async function planPromotion(
     );
   }
 
+  const changes = new Map<string, FileChange>();
+  const addChange = (from: string, to: string, content: string | Buffer) =>
+    changes.set(displayPath(paths, from), {
+      path: displayPath(paths, to),
+      before: hashSource(sources.get(from)!),
+      after: hashSource(Buffer.from(content)),
+    });
+  for (const { from, to, content } of moves) addChange(from, to, content);
+  for (const [file, content] of updates) addChange(file, file, content);
+  const { approvals } = await readApprovalFiles(paths.appDir);
+  for (const approval of Object.values(approvals)) {
+    const files = followChanges(approval.files, changes);
+    if (files === null) continue;
+    const file = join(paths.appDir, approvalPath(approval.item)!);
+    update(file, () => formatApproval({ ...approval, files }));
+  }
+
   const promoted = [
     ...selection.files.keys(),
     ...selection.inPlace.keys(),
@@ -637,6 +662,40 @@ async function planPromotion(
     return next;
   });
   return { moves, updates, sources };
+}
+
+/** What the promotion does to one file, with the hashes of its content. */
+interface FileChange {
+  /** The path after the promotion. */
+  path: string;
+  before: string;
+  after: string;
+}
+
+/**
+ * The files of an approval after the promotion. Only Design-Kit changes them, so
+ * the approval still counts. Null when it has none of the changed files, or when
+ * one of them was not the approved version before.
+ */
+function followChanges(
+  files: ApprovalFile["files"],
+  changes: ReadonlyMap<string, FileChange>,
+): ApprovalFile["files"] | null {
+  const changed = Object.entries(files).filter(([path]) => changes.has(path));
+  if (
+    changed.length === 0 ||
+    changed.some(([path, hash]) => changes.get(path)!.before !== hash)
+  ) {
+    return null;
+  }
+  return Object.fromEntries(
+    Object.entries(files)
+      .map(([path, hash]) => {
+        const change = changes.get(path);
+        return change ? [change.path, change.after] : [path, hash];
+      })
+      .sort(([a = ""], [b = ""]) => (a < b ? -1 : 1)),
+  );
 }
 
 /**

@@ -29,6 +29,7 @@ import {
   removeApproval,
   runApproval,
 } from "../../src/review/approvals";
+import type { ApprovalFile } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import { createSourceReader } from "../../src/review/sources";
@@ -152,10 +153,7 @@ const options = () => ({ appDir: dir, config: readDesignKitConfig(dir) });
 /** What the studio showed to the reviewer. */
 async function reviewOf(target: ReviewItem, items = [target]) {
   const sources = await createSourceReader(options()).read(items);
-  return {
-    files: sources[target.id]!.files,
-    story: exists(target.file) ? sha256(read(target.file)) : "",
-  };
+  return sources[target.id]!.files;
 }
 
 async function approve(
@@ -206,6 +204,24 @@ async function expectFailure(...args: Parameters<typeof approve>) {
   return outcome;
 }
 
+/** What doctor says about the approvals. */
+async function warnings(): Promise<string[]> {
+  const { diagnostics } = await runDoctor(
+    {
+      cwd: dir,
+      yes: true,
+      json: true,
+      dryRun: false,
+      strict: false,
+      skipStorybook: true,
+    },
+    { run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+  );
+  return diagnostics
+    .filter(({ id }) => id.startsWith("approvals."))
+    .map(({ message }) => message);
+}
+
 describe("an item that stays in its place", () => {
   it("gets only the file", async () => {
     write("src/lib/a.ts", "// a\n");
@@ -229,6 +245,9 @@ describe("an item that stays in its place", () => {
       storyFile: "src/routes/home.stories.tsx",
       files: {
         "src/lib/a.ts": sha256("// a\n"),
+        "src/routes/home.stories.tsx": sha256(
+          read("src/routes/home.stories.tsx"),
+        ),
         "src/routes/home.tsx": sha256(read("src/routes/home.tsx")),
       },
     });
@@ -536,6 +555,83 @@ describe("the last question", () => {
   );
 });
 
+it("ends an approval when its story file changes", async () => {
+  await approve(component("src/routes", "home"));
+  expect(await warnings()).toEqual([]);
+  const story = "src/routes/home.stories.tsx";
+  write(story, `${read(story)}Default.args = { label: "Other" };\n`);
+  expect(await warnings()).toEqual([
+    `Button is not the version that Ada Lovelace approved: ${story} changed.`,
+  ]);
+});
+
+describe("the approval of another item", () => {
+  const FILE = "design-approvals/routes-home.json";
+  const STORY = "src/routes/home.stories.tsx";
+
+  /** Only the story of the page imports the draft. */
+  async function approvePage() {
+    const draft = component(DRAFT, "button");
+    write(
+      `${DRAFT}/button.css`,
+      '@import "../ui/base.css";\n.button { color: red; }\n',
+    );
+    write(`${UI}/base.css`, "");
+    write(
+      `${DRAFT}/button.tsx`,
+      `import "./button.css";\n${read(`${DRAFT}/button.tsx`)}`,
+    );
+    const page = component("src/routes", "home");
+    write(STORY, `import "~/components/ui-draft/button";\n${read(STORY)}`);
+    const { outcome } = await approve(
+      page,
+      undefined,
+      {},
+      { items: [draft, page] },
+    );
+    expect(outcome).toMatchObject({ ok: true });
+    return { draft, page };
+  }
+
+  it("follows the draft that its story imports", async () => {
+    const { draft, page } = await approvePage();
+    const before = JSON.parse(read(FILE)) as ApprovalFile;
+    expect(
+      await planApproval(options(), draft, { runCommand: runner() }),
+    ).toMatchObject({
+      problem: null,
+      files: expect.arrayContaining([{ path: FILE, change: "update" }]),
+    });
+    const { outcome } = await approve(draft);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(read(STORY)).toContain("~/components/ui/button");
+    const after = JSON.parse(read(FILE)) as ApprovalFile;
+    expect(after).toEqual({ ...before, files: await reviewOf(page) });
+    expect(Object.keys(after.files)).toContain(`${UI}/button.tsx`);
+    expect(await warnings()).toEqual([]);
+  });
+
+  it("goes back when a check fails", async () => {
+    const { draft } = await approvePage();
+    await expectFailure(draft, undefined, {
+      runCommand: runner(() => ({ ...OK, status: 1 })),
+    });
+  });
+
+  it.each([STORY, `${DRAFT}/button.tsx`])(
+    "stays as it is when %s had changed before",
+    async (path) => {
+      const { draft } = await approvePage();
+      write(path, `${read(path)}// edited\n`);
+      const before = read(FILE);
+      const { outcome } = await approve(draft);
+      expect(outcome).toMatchObject({ ok: true });
+      expect(read(FILE)).toBe(before);
+      expect(await warnings()).toEqual([expect.stringContaining(STORY)]);
+    },
+  );
+});
+
 it("ends every approval when a color of the theme changes", async () => {
   write("src/app.css", '@import "./colors.css";\n');
   write("src/colors.css", ":root { --brand: #123456; }\n");
@@ -545,22 +641,6 @@ it("ends every approval when a color of the theme changes", async () => {
     const { outcome } = await approve(target);
     expect(outcome).toMatchObject({ ok: true });
   }
-  const warnings = async () => {
-    const { diagnostics } = await runDoctor(
-      {
-        cwd: dir,
-        yes: true,
-        json: true,
-        dryRun: false,
-        strict: false,
-        skipStorybook: true,
-      },
-      { run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
-    );
-    return diagnostics
-      .filter(({ id }) => id.startsWith("approvals."))
-      .map(({ message }) => message);
-  };
   expect(await warnings()).toEqual([]);
   write("src/colors.css", ":root { --brand: #654321; }\n");
   expect(await warnings()).toEqual([
@@ -573,8 +653,10 @@ it("approves a draft whose stylesheet the theme imports by its path", async () =
   write("src/app.css", '@import "./components/ui-draft/button.css";\n');
   const target = component(DRAFT, "button");
   write(`${DRAFT}/button.css`, ".button { color: red; }\n");
+  await approve(component("src/routes", "home"));
   const { outcome } = await approve(target);
   expect(outcome).toMatchObject({ ok: true });
+  expect(await warnings()).toEqual([]);
   const theme = '@import "./components/ui/button.css";\n';
   expect(read("src/app.css")).toBe(theme);
   const { files } = (await readApprovals(dir)).approvals["ui-button"]!;
@@ -683,6 +765,7 @@ describe("a listed ui component", () => {
       { runCommand: runner() },
     );
     expect(outcome.ok && outcome.approval.files).toEqual({
+      [`${UI}/button.stories.tsx`]: sha256(read(`${UI}/button.stories.tsx`)),
       [`${UI}/button.tsx`]: sha256("export const Button = () => 1;\n"),
     });
   });

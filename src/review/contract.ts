@@ -140,9 +140,9 @@ export type ReviewStep = (typeof REVIEW_STEPS)[number];
 export interface ItemReview {
   status: ItemStatus;
   /**
-   * Changes with what a reviewer sees of the item: its files, its story file,
-   * the device sizes and its settled decisions. An action sends it back, so the
-   * server can refuse an answer about something that changed since then.
+   * Changes with what a reviewer sees of the item: its files, the device sizes
+   * and its settled decisions. An action sends it back, so the server can refuse
+   * an answer about something that changed since then.
    */
   source: string;
   /** Items that this one imports directly, and the reverse. */
@@ -277,13 +277,15 @@ export interface ApprovalFile {
    */
   storyFile?: string;
   /**
-   * SHA-256 of the component's files and everything in the app that they import,
-   * with LF line ends. The story file is not here, because `variations` covers it.
-   * An MDX page is here, because it is the item itself. Three kinds of files are
-   * left out: those that Git ignores, because another checkout does not have
-   * them, those in `.storybook`, and index files that only export from other
-   * files, because `design-kit promote` adds lines to one.
-   * Paths are relative to design-kit.json and sorted.
+   * SHA-256 of the story file or MDX page, of everything in the app that it
+   * imports, and of the theme stylesheet with the local files that it imports.
+   * The preview loads the theme (`paths.theme` in design-kit.json) for every
+   * item. The hashes are for LF line ends. Three kinds of files are left out:
+   * those that Git ignores, because another checkout does not have them, those in
+   * `.storybook`, and index files that only export from other files, because
+   * `design-kit promote` adds lines to one.
+   * Paths are relative to design-kit.json and sorted. When `design-kit promote`
+   * moves or edits an approved file, it updates the path and the hash here.
    */
   files: Record<string, string>;
 }

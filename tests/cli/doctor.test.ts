@@ -505,8 +505,12 @@ describe("approvals", () => {
   const FILE = "design-approvals/ui-button.json";
   const component = `${paths.ui}/button.tsx`;
   const code = 'import "../../lib/a";\nexport const Button = () => null;\n';
-  /** Every approval covers the theme. */
-  const theme = {
+  const story = `${paths.ui}/button.stories.tsx`;
+  const storyCode =
+    'import { Button } from "./button";\nexport default { component: Button, tags: ["agreed"] };\n';
+  /** Every approval of the button covers its story file and the theme. */
+  const always = {
+    [story]: sha256(storyCode),
     [paths.theme]: sha256("@theme {\n  --text-sm: 0.8rem;\n}\n"),
   };
   const approval = {
@@ -519,21 +523,18 @@ describe("approvals", () => {
     variations: ["default/desktop/light"],
     devices: mergeDevices(),
     waived: [],
-    storyFile: `${paths.ui}/button.stories.tsx`,
+    storyFile: story,
   };
   beforeEach(() => {
     write(component, code);
-    write(
-      approval.storyFile,
-      'import { Button } from "./button";\nexport default { component: Button, tags: ["agreed"] };\n',
-    );
+    write(story, storyCode);
     write("src/lib/a.ts", "// a\n");
     writeJson(FILE, {
       ...approval,
       files: {
         [component]: sha256(code),
         "src/lib/a.ts": sha256("// a\n"),
-        ...theme,
+        ...always,
       },
     });
   });
@@ -558,6 +559,13 @@ describe("approvals", () => {
       message: `Button is not the version that Ada approved: ${component} changed, src/lib/a.ts is gone.`,
       fix: 'Review it again with "npx --no -- design-kit review".',
     });
+  });
+
+  it("approvals.outdated finds a changed story file", async () => {
+    write(story, `${storyCode}export const Other = {};\n`);
+    expect((await onlyDiagnostic()).message).toBe(
+      `Button is not the version that Ada approved: ${story} changed.`,
+    );
   });
 
   it("approvals.orphaned covers a component that is gone, whatever else changed", async () => {
@@ -594,7 +602,7 @@ describe("approvals", () => {
         files: {
           [component]: sha256(text),
           "src/lib/old.ts": sha256("export const n = 1;\n"),
-          ...theme,
+          ...always,
         },
       });
     });
@@ -621,7 +629,7 @@ describe("approvals", () => {
       [component]: sha256(text),
       "src/components/icon.tsx": sha256('export { Icon } from "../lib/a";\n'),
       "src/lib/a.ts": sha256("// a\n"),
-      ...theme,
+      ...always,
     };
     writeJson(FILE, { ...approval, files });
     expect((await doctor({ strict: true })).diagnostics).toEqual([]);

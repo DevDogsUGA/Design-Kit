@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,7 +55,13 @@ const files: AppFiles = {
     read: (items) =>
       Promise.resolve(
         Object.fromEntries(
-          items.map(({ id }) => [id, { files: {}, uses: [] }]),
+          items.map(({ id, file }) => [
+            id,
+            {
+              files: { [file]: readFileSync(join(app, file), "utf8") },
+              uses: [],
+            },
+          ]),
         ),
       ),
   }),
