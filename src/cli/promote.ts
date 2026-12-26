@@ -63,7 +63,7 @@ import {
   approvalPath,
   type FileChange,
   followChanges,
-  formatApproval,
+  updateApproval,
   hashSource,
   readApprovalFiles,
 } from "../review/approval-file";
@@ -763,7 +763,7 @@ async function planPromotion(
     const files = followChanges(approval.files, changes);
     update(
       join(paths.appDir, path),
-      () => formatApproval({ ...approval, files }),
+      (before) => updateApproval(before, { ...approval, files }),
       contents.get(path),
     );
   }

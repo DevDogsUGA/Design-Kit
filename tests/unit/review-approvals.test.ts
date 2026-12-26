@@ -44,6 +44,7 @@ const record: ApprovalRecord = {
       name: "Shape",
       items: ["ui-draft-button"],
       options: { round: "A pill" },
+      designs: { round: "Round" },
       choice: { keep: ["round"], as: null, split: {} },
     },
   ],
@@ -808,6 +809,8 @@ describe("design-review.json", () => {
     const card = component(UI, "card");
     expect((await approve(card)).outcome).toMatchObject({ ok: true });
     const path = "design-approvals/ui-card.json";
+    // A person can add a field of their own.
+    write(path, read(path).replace("{", '{ "note": "Ask Ada first.",'));
     const before = JSON.parse(read(path)) as ApprovalFile;
     const draft = component(DRAFT, "button");
     const plan = await planApproval(options(), draft, { runCommand: runner() });

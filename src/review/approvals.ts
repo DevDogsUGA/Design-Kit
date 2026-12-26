@@ -39,6 +39,7 @@ import {
   hashSource,
   parseApproval,
   readApprovalFiles,
+  updateApproval,
 } from "./approval-file";
 import { renameInQuestion } from "./choices";
 import {
@@ -687,7 +688,10 @@ function renameInApprovals(
     const decisions = parsed.approval.decisions.map((decision) =>
       renameInQuestion(decision, from, to),
     );
-    const text = formatApproval({ ...parsed.approval, decisions });
+    const text = updateApproval(before.toString("utf8"), {
+      ...parsed.approval,
+      decisions,
+    });
     return [{ path, text, before }];
   });
 }

@@ -107,6 +107,15 @@ export function formatApproval(approval: ApprovalFile): string {
   return text;
 }
 
+/**
+ * The text of a changed approval. `before` is its old text. A field that
+ * Design-Kit does not know stays, such as a note that a person added.
+ */
+export function updateApproval(before: string, approval: ApprovalFile): string {
+  const all: unknown = JSON.parse(before);
+  return formatApproval({ ...(isRecord(all) ? all : {}), ...approval });
+}
+
 /** Reads every approval. A missing folder holds none. */
 export async function readApprovalFiles(
   appDir: string,

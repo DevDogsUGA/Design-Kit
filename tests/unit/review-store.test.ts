@@ -53,6 +53,7 @@ const full: SavedReview = {
         name: "Banner",
         items: ["button"],
         options: { a: "Red", b: "Blue" },
+        designs: { a: "Alpha", b: "Beta" },
       },
       choice: { keep: ["a", "b"], as: "test", split: { a: 40, b: 60 } },
       isSent: true,
@@ -61,7 +62,12 @@ const full: SavedReview = {
       at: 3,
     },
     icon: {
-      question: { name: "Icon", items: ["button"], options: { a: "Star" } },
+      question: {
+        name: "Icon",
+        items: ["button"],
+        options: { a: "Star" },
+        designs: { a: "Alpha" },
+      },
       choice: null,
       isSent: false,
       addressed: null,

@@ -8,19 +8,24 @@ export interface Question extends Pick<
   "name" | "description" | "options"
 > {
   items: string[];
+  /** The name of each option's design, because the page shows both. */
+  designs: Record<string, string>;
 }
 
-export function questionOf({
-  name,
-  description,
-  items,
-  options,
-}: Question): Question {
+export function questionOf(
+  { name, description, items, options }: Omit<Question, "designs">,
+  designs: readonly Design[],
+): Question {
   return {
     name,
     ...(description !== undefined && { description }),
     items,
     options,
+    designs: Object.fromEntries(
+      designs
+        .filter(({ id }) => Object.hasOwn(options, id))
+        .map((design) => [design.id, design.name]),
+    ),
   };
 }
 
@@ -29,12 +34,22 @@ export function questionOf({
  * the choice, but nobody built it in them yet.
  */
 export function isSameQuestion(a: Question, b: Question): boolean {
-  const ids = Object.keys(a.options);
   return (
     a.name === b.name &&
     a.description === b.description &&
-    ids.length === Object.keys(b.options).length &&
-    ids.every((id) => own(a.options, id) === own(b.options, id))
+    hasSameTexts(a.options, b.options) &&
+    hasSameTexts(a.designs, b.designs)
+  );
+}
+
+function hasSameTexts(
+  a: Record<string, string>,
+  b: Record<string, string>,
+): boolean {
+  const ids = Object.keys(a);
+  return (
+    ids.length === Object.keys(b).length &&
+    ids.every((id) => own(a, id) === own(b, id))
   );
 }
 

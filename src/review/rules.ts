@@ -157,7 +157,7 @@ export interface Review {
 }
 
 const NO_PROGRESS: Progress = {
-  question: { name: "", items: [], options: {} },
+  question: { name: "", items: [], options: {}, designs: {} },
   choice: null,
   isSent: false,
   addressed: null,
@@ -191,9 +191,8 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       isSettled: isSettled(choice),
       version: sha256(
         JSON.stringify([
-          decision,
-          // The steps of the change name the designs.
-          facts.designs.map(({ id, name }) => [id, name]),
+          decision.id,
+          questionOf(decision, facts.designs),
           ...[choice, isSent, addressed, isDone],
         ]),
       ),
@@ -251,7 +250,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
           // A changed decision also ends the approval, with the same reason.
           ...new Set([
             ...(end?.approvedAt === approval.approvedAt ? [end.reason] : []),
-            ...changedDecisions(approval, mine, progressFor),
+            ...changedDecisions(approval, mine, facts.designs, progressFor),
             ...describeChanges(approval.files, source?.files ?? {}),
           ]),
         ];
@@ -302,7 +301,11 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
           DEVICE_IDS.map((device) => facts.devices[device]),
           mine.map((decision) => {
             const { choice } = progressFor(decision);
-            return [decision, isSettled(choice) ? choice : null];
+            return [
+              decision.id,
+              questionOf(decision, facts.designs),
+              isSettled(choice) ? choice : null,
+            ];
           }),
         ]),
       ),
@@ -520,7 +523,13 @@ export function recordApproval(review: Review, id: string): ApprovalRecord {
   return {
     decisions: review.decisions.flatMap(({ choice, ...decision }) =>
       choice && decisions.includes(decision.id)
-        ? [{ id: decision.id, ...questionOf(decision), choice }]
+        ? [
+            {
+              id: decision.id,
+              ...questionOf(decision, review.facts.designs),
+              choice,
+            },
+          ]
         : [],
     ),
     variations: variations.map(({ key }) => key),
@@ -595,7 +604,7 @@ function progressOf(
       ? { ...recorded, isSent: true, addressed: null, isDone: true }
       : entry;
   if (!found?.choice) return found ?? NO_PROGRESS;
-  if (!isSameQuestion(found.question, decision))
+  if (!isSameQuestion(found.question, questionOf(decision, designs)))
     return { ...NO_PROGRESS, at: found.at };
   const choice = readSavedChoice(found.choice, decision, designs);
   if (!choice) return { ...NO_PROGRESS, at: found.at };
@@ -685,6 +694,7 @@ function listVariations(
 function changedDecisions(
   approval: ApprovalFile,
   decisions: readonly Decision[],
+  designs: readonly Design[],
   progress: (decision: Decision) => Progress,
 ): string[] {
   const isGone = ({ id }: { id: string }) =>
@@ -693,7 +703,7 @@ function changedDecisions(
     ...decisions.flatMap((decision) => {
       const before = approval.decisions.find(({ id }) => id === decision.id);
       if (!before) return [`The decision ${decision.name} is new`];
-      return isSameQuestion(before, decision) &&
+      return isSameQuestion(before, questionOf(decision, designs)) &&
         isSameChoice(before.choice, progress(decision).choice)
         ? []
         : [`The decision ${decision.name} changed`];

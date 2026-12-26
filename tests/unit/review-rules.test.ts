@@ -15,6 +15,7 @@ import type {
   Decision,
   VariationKey,
 } from "../../src/review/contract";
+import { questionOf } from "../../src/review/choices";
 import { createGraph } from "../../src/review/graph";
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
@@ -114,6 +115,7 @@ const answered = (choice: Choice): ApprovalFile["decisions"][number] => ({
   name: banner.name,
   items: banner.items,
   options: banner.options,
+  designs: { orbit: "Orbit", field: "Field", broad: "Broad" },
   choice,
 });
 
@@ -1063,7 +1065,7 @@ describe("a decision", () => {
     ],
   ])("is not settled by a saved choice with %s", (_, choice) => {
     const progress = {
-      question: banner,
+      question: questionOf(banner, facts().designs),
       choice,
       isSent: true,
       addressed: null,
@@ -1324,15 +1326,31 @@ describe("a decision that changes after its answer", () => {
       shown({ items: ["ui-card"] }, renameItem(built, "card", "ui-card")),
     ).toEqual([orbit, "done"]);
   });
-  it("has another version after a design got another name", () => {
-    const names = ["Orbit", "Comet"].map(
-      (name) =>
-        createReview(
-          { ...given, designs: [{ id: "orbit", name }, given.designs[1]!] },
-          built,
-        ).decisions[0]!.version,
+  it("is open again after a design got another name", () => {
+    const [first, second, third] = given.designs;
+    const swapped = {
+      ...given,
+      designs: [
+        { ...first!, name: second!.name },
+        { ...second!, name: first!.name },
+        third!,
+      ],
+    };
+    const [before, after] = [given, swapped].map((each) =>
+      createReview(each, built),
     );
-    expect(names[0]).not.toBe(names[1]);
+    expect(before!.changes[0]?.state).toBe("done");
+    expect(after!.decisions[0]).toMatchObject({ choice: null });
+    expect(after!.decisions[0]!.version).not.toBe(
+      before!.decisions[0]!.version,
+    );
+    expect(after!.review("card").source).not.toBe(
+      before!.review("card").source,
+    );
+    const approvals = {
+      card: approval("card", { decisions: [answered(orbit)] }),
+    };
+    expect(show({ ...swapped, approvals }, "card").status).toBe("decide");
   });
 });
 

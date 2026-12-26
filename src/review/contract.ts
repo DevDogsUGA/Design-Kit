@@ -322,6 +322,8 @@ export interface ApprovalFile {
     description?: string;
     items: string[];
     options: Record<string, string>;
+    /** The name of each option's design, by design id. */
+    designs: Record<string, string>;
     choice: Choice;
   }[];
   variations: VariationKey[];
