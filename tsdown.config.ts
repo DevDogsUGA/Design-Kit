@@ -43,6 +43,7 @@ export default defineConfig([
         "@modelcontextprotocol/sdk",
         "ajv",
         "ajv-formats",
+        "content-type",
         "fast-deep-equal",
         "fast-uri",
         "json-schema-traverse",
