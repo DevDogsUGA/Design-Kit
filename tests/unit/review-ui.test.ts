@@ -192,6 +192,8 @@ const state = (items: Record<string, ItemReview>): ReviewState => ({
   decisions: [],
   changes: [],
   items,
+  comments: [],
+  hasAgent: false,
   approving: null,
   problems: [],
 });
@@ -332,7 +334,12 @@ describe("the review list", () => {
     expect(isStepDone(review("ready"), "approve")).toBe(false);
   });
   it("lets the reviewer change what an outdated approval no longer covers", () => {
-    const approval = { by: "Ada", at: "2026-12-25T10:00:00Z", outdated: [] };
+    const approval = {
+      by: "Ada",
+      at: "2026-12-25T10:00:00Z",
+      outdated: [],
+      reasons: [],
+    };
     expect(isCovered(review("ready"))).toBe(false);
     expect(isCovered(review("approved", { approval }))).toBe(true);
     expect(isCovered(review("waiting", { approval }))).toBe(true);

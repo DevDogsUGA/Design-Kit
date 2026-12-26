@@ -307,6 +307,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         colorSchemes: [...facts.colorSchemes],
       },
       ...describeReview(review),
+      // TODO(comments): The server half of phase 3 fills both.
+      comments: [],
+      hasAgent: false,
       approving:
         approving ??
         (stored.approvingElsewhere === null

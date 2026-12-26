@@ -165,6 +165,8 @@ function Meta({
     }
     case "checks":
       return variations.length > 0 && <CheckSummary variations={variations} />;
+    case "comments":
+      return "None";
     case "approve":
       return review.status === "approved" && "Approved";
     default: {
@@ -205,6 +207,9 @@ function Body({
     case "checks":
       if (isLocked(review, step)) return <LockReason review={review} />;
       return <Checks {...{ item, review, checks, reports }} />;
+    // TODO(comments): The interface half of phase 3 lists the threads here.
+    case "comments":
+      return <p>{item.name} has no comments.</p>;
     case "approve":
       return <ApproveStep key={item.id} {...{ item, review, approval }} />;
     default: {
@@ -275,6 +280,8 @@ function Next({
         return go("Review variations");
       case "checks":
         return go("Open checks");
+      case "comments":
+        return go("Open comments");
       case "approve":
         return step === "approve" ? (
           <ApproveButton {...{ item, review, approval, onApprove }} />

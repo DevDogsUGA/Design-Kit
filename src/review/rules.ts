@@ -340,6 +340,8 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
           issues?.map((issue) => ({
             ...issue,
             isWaived: isWaived(waivers, story, issue.rule),
+            // TODO(comments): The server half of phase 3 fills this.
+            canUndoWaiver: false,
           })) ?? null,
       };
     });
@@ -799,7 +801,8 @@ function describeApproval(
   { approvedBy, approvedAt }: ApprovalFile,
   outdated: string[],
 ): ApprovalState {
-  return { by: approvedBy, at: approvedAt, outdated };
+  // TODO(comments): The server half of phase 3 fills the reasons.
+  return { by: approvedBy, at: approvedAt, outdated, reasons: [] };
 }
 
 const count = (total: number) =>

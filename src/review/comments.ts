@@ -60,8 +60,19 @@ export interface Comment {
   /** An agent says that it is fixed. The reviewer still has to agree. */
   addressed: { by: string; text: string; at: number } | null;
   isResolved: boolean;
+  /**
+   * Changes with everything that a reader sees of the thread: the text, the
+   * severity, the replies, `addressed` and `isResolved`.
+   */
+  version: string;
+  /** The item changed between the click on the element and the save. */
+  isAboutOldCode: boolean;
 }
 
+/**
+ * `version` is `Comment.version` from the state that was on screen. The server
+ * refuses an old one, so nobody resolves a reply that they did not see.
+ */
 export type CommentAction =
   | {
       type: "add-comment";
@@ -70,13 +81,37 @@ export type CommentAction =
       element: Comment["element"];
       text: string;
       severity: Severity;
+      /**
+       * `ItemReview.source` of `item` from when the reviewer picked the element.
+       * Null without an item. An old one is not refused, because that would lose
+       * the text. It sets `isAboutOldCode`.
+       */
+      source: string | null;
     }
-  | { type: "edit-comment"; comment: string; text: string; severity: Severity }
-  | { type: "delete-comment"; comment: string }
+  | {
+      type: "edit-comment";
+      comment: string;
+      version: string;
+      text: string;
+      severity: Severity;
+    }
+  | { type: "delete-comment"; comment: string; version: string }
   | { type: "reply"; comment: string; text: string }
-  | { type: "resolve-comment"; comment: string; isResolved: boolean }
-  /** Sends every unsent comment and draft change of the item, or of all. */
-  | { type: "send-feedback"; item: string | null };
+  | {
+      type: "resolve-comment";
+      comment: string;
+      version: string;
+      isResolved: boolean;
+    }
+  /**
+   * Sends the unsent comments and draft changes that the reviewer saw. All of
+   * them, or none. The version of a change is `DecisionState.version`.
+   */
+  | {
+      type: "send-feedback";
+      comments: { comment: string; version: string }[];
+      changes: { decision: string; version: string }[];
+    };
 
 // ---- Events, for agents that wait and for the webhook
 

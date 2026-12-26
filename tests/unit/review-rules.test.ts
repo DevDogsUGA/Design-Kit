@@ -472,7 +472,7 @@ describe("a check", () => {
     const review = createReview(facts(), waived);
     expect(review.review("button").missing).toEqual([]);
     expect(review.review("button").variations.at(-1)?.issues).toEqual([
-      { ...issue, isWaived: true },
+      { ...issue, isWaived: true, canUndoWaiver: false },
     ]);
     expect(recordApproval(review, "button").waived).toEqual([
       { story: "default", rule: "color-contrast" },

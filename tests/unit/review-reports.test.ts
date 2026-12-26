@@ -31,6 +31,8 @@ function start() {
     designs: [],
     decisions: [],
     changes: [],
+    comments: [],
+    hasAgent: false,
     items: {
       tag: {
         status: "ready",

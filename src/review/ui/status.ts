@@ -25,6 +25,7 @@ export const STEP_NAMES = {
   dependencies: "Dependencies",
   variations: "Variations",
   checks: "Checks",
+  comments: "Comments",
   approve: "Approve",
 } as const satisfies Record<ReviewStep, string>;
 

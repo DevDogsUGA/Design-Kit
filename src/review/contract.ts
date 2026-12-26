@@ -8,12 +8,13 @@
  *   GET  /_design-kit/project                    StudioProject
  *   GET  /_design-kit/review?revision=<n>        ReviewState, or 204 when <n> is
  *                                                current
- *   POST /_design-kit/review                     ReviewAction in, ActionResult out
+ *   POST /_design-kit/review                     StudioAction in, ActionResult out
  *   GET  /_design-kit/review/approval?item=<id>  ApprovalPlan
  *
  * This file is safe to load in a browser.
  */
 import type { ColorScheme } from "../theme/types";
+import type { Comment, CommentAction } from "./comments";
 import type { Device, DeviceSize, ShownProject } from "./project";
 
 /**
@@ -137,7 +138,16 @@ export interface Variation {
   theme: ColorScheme;
   isApproved: boolean;
   /** Null until a preview reported a result for the current source. */
-  issues: (CheckIssue & { isWaived: boolean })[] | null;
+  issues: ShownIssue[] | null;
+}
+
+export interface ShownIssue extends CheckIssue {
+  isWaived: boolean;
+  /**
+   * False for a waiver that the approval file has. It ends with the approval.
+   * False also without a waiver.
+   */
+  canUndoWaiver: boolean;
 }
 
 // ---- Items
@@ -161,6 +171,7 @@ export const REVIEW_STEPS = [
   "dependencies",
   "variations",
   "checks",
+  "comments",
   "approve",
 ] as const;
 export type ReviewStep = (typeof REVIEW_STEPS)[number];
@@ -203,7 +214,17 @@ export interface ApprovalState {
    * counts.
    */
   outdated: string[];
+  /** The kinds of reasons in `outdated`, each one once. */
+  reasons: OutdatedReason[];
 }
+
+/**
+ * files: a file of the item changed. decision: a decision changed or is gone.
+ * size: a preview size changed. variations: a story or theme is new. blocked: the
+ * item has a problem in its files. checks: a check failed after the approval.
+ */
+export type OutdatedReason =
+  "files" | "decision" | "size" | "variations" | "blocked" | "checks";
 
 export interface ReviewState {
   /** Grows with every change, also one in the app's files. */
@@ -215,6 +236,10 @@ export interface ReviewState {
   designs: Design[];
   decisions: DecisionState[];
   changes: RequestedChange[];
+  /** All of them, also resolved ones, in the order of their numbers. */
+  comments: Comment[];
+  /** True after an agent has connected to this studio since it started. */
+  hasAgent: boolean;
   /** By item id. It has every item of `project`. */
   items: Record<string, ItemReview>;
   /**
@@ -278,6 +303,9 @@ export type ReviewAction =
   | { type: "approve"; item: string; source: string }
   /** Deletes the approval file. It moves no component back. */
   | { type: "withdraw"; item: string; approvedAt: string };
+
+/** Everything that the studio sends. */
+export type StudioAction = ReviewAction | CommentAction;
 
 export type ActionResult =
   | {
