@@ -3,17 +3,19 @@
  * at a time, so each change reads the file again while it holds a lock.
  */
 import { randomBytes } from "node:crypto";
-import {
-  mkdir,
-  open,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-} from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { mkdir, open, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import {
+  hasCode,
+  type Lock,
+  readLock,
+  readText,
+  RETRY_MS,
+  retryBusy,
+  takeLock,
+} from "./lock";
 import type {
   EndedApproval,
   Progress,
@@ -38,32 +40,40 @@ import {
 
 export const STATE_FOLDER = ".design-kit";
 const STATE_FILE = "review.json";
-const LOCK_FILE = "review.lock";
-const APPROVAL_LOCK_FILE = "approval.lock";
+const LOCK_FOLDER = "review-lock";
+const APPROVAL_LOCK_FOLDER = "approval-lock";
 const DAMAGED_FILE = /^review-damaged-.+\.json$/;
 
-/** A change takes a few milliseconds. An older lock belongs to a dead studio. */
-const LOCK_AGE_MS = 10_000;
+/** A change takes a few milliseconds. */
 const LOCK_WAIT_MS = 15_000;
-const RETRY_MS = 15;
-const RENAME_TRIES = 20;
 
 export interface StoredReview {
   saved: SavedReview;
   problems: string[];
+  /** The item that another studio is approving. */
+  approvingElsewhere: string | null;
 }
 
 export interface ReviewStore {
   read: () => Promise<StoredReview>;
   /**
    * Runs one change at a time, also across studios. `change` gets the newest
-   * review. The file stays as it is when `change` returns the same object.
+   * review, and the item that another studio is approving at that moment. The
+   * file stays as it is when `change` returns the same object.
    */
   update: (
-    change: (saved: SavedReview) => SavedReview,
+    change: (
+      saved: SavedReview,
+      approvingElsewhere: string | null,
+    ) => SavedReview,
   ) => Promise<StoredReview>;
-  /** Null while another studio runs an approval. */
-  lockApproval: () => Promise<(() => Promise<void>) | null>;
+  /**
+   * For everything that changes approval files. Null while another studio holds
+   * it. The other studios see `item`, unless it is null. An `update` that ran
+   * before is part of the next `update`, so a caller that reads the review with
+   * `update` after it has this lock misses no accepted change.
+   */
+  lockApproval: (item: string | null) => Promise<(() => Promise<void>) | null>;
 }
 
 export function createReviewStore(appDir: string): ReviewStore {
@@ -71,6 +81,7 @@ export function createReviewStore(appDir: string): ReviewStore {
   const path = join(folder, STATE_FILE);
   let lastText: string | null = null;
   let last: SavedReview = EMPTY_REVIEW;
+  let approvalLock: Lock | null = null;
 
   /** Null for a damaged file. */
   async function readSaved(): Promise<SavedReview | null> {
@@ -94,33 +105,40 @@ export function createReviewStore(appDir: string): ReviewStore {
     }
   }
 
-  async function withLock<T>(action: () => Promise<T>): Promise<T> {
+  async function withLock<T>(action: (lock: Lock) => Promise<T>): Promise<T> {
     await prepareFolder();
     const deadline = Date.now() + LOCK_WAIT_MS;
     for (;;) {
-      const release = await takeLock(join(folder, LOCK_FILE), LOCK_AGE_MS);
-      if (release) {
+      const lock = await takeLock(join(folder, LOCK_FOLDER));
+      if (lock) {
         try {
-          return await action();
+          return await action(lock);
         } finally {
-          await release();
+          await lock.release();
         }
       }
       if (Date.now() > deadline)
         throw new Error(
-          `Another studio holds ${STATE_FOLDER}/${LOCK_FILE}. Stop it, or delete the file.`,
+          `Another studio holds ${STATE_FOLDER}/${LOCK_FOLDER}. Stop it. If no other studio runs, delete that folder.`,
         );
       await sleep(RETRY_MS);
     }
   }
 
-  /** Call it only with the lock. Another studio may have moved the file. */
-  async function readOrMoveDamaged(): Promise<SavedReview> {
+  /** Another studio may have moved the file before this one got the lock. */
+  async function readOrMoveDamaged(lock: Lock): Promise<SavedReview> {
     const saved = await readSaved();
     if (saved) return saved;
     const name = `review-damaged-${new Date().toISOString().replaceAll(":", "-")}.json`;
-    await replaceFile(path, join(folder, name));
+    await replaceFile(path, join(folder, name), lock);
     return EMPTY_REVIEW;
+  }
+
+  async function findApprovalElsewhere(): Promise<string | null> {
+    const found = await readLock(join(folder, APPROVAL_LOCK_FOLDER));
+    return found && found.owner !== approvalLock?.owner && found.note
+      ? found.note
+      : null;
   }
 
   async function listProblems(): Promise<string[]> {
@@ -137,53 +155,51 @@ export function createReviewStore(appDir: string): ReviewStore {
       );
   }
 
+  const describe = async (saved: SavedReview): Promise<StoredReview> => ({
+    saved,
+    problems: await listProblems(),
+    approvingElsewhere: await findApprovalElsewhere(),
+  });
+
   return {
-    read: async () => {
-      const saved = (await readSaved()) ?? (await withLock(readOrMoveDamaged));
-      return { saved, problems: await listProblems() };
-    },
-    update: async (change) => {
-      const saved = await withLock(async () => {
-        const before = await readOrMoveDamaged();
-        const next = change(before);
-        if (next === before) return before;
-        const text = `${JSON.stringify({ schemaVersion: 1, ...next }, null, 2)}\n`;
-        await writeAtomic(path, text);
-        [lastText, last] = [text, next];
-        return next;
-      });
-      return { saved, problems: await listProblems() };
-    },
-    lockApproval: async () => {
+    read: async () =>
+      describe((await readSaved()) ?? (await withLock(readOrMoveDamaged))),
+    update: async (change) =>
+      describe(
+        await withLock(async (lock) => {
+          const before = await readOrMoveDamaged(lock);
+          const next = change(before, await findApprovalElsewhere());
+          if (next === before) return before;
+          const text = `${JSON.stringify({ schemaVersion: 1, ...next }, null, 2)}\n`;
+          await writeAtomic(path, text, lock);
+          [lastText, last] = [text, next];
+          return next;
+        }),
+      ),
+    lockApproval: async (item) => {
       await prepareFolder();
-      // An approval can take minutes, so only its process says if it still runs.
-      return takeLock(join(folder, APPROVAL_LOCK_FILE), Infinity);
+      const lock = await takeLock(
+        join(folder, APPROVAL_LOCK_FOLDER),
+        item ?? "",
+      );
+      if (!lock) return null;
+      approvalLock = lock;
+      return async () => {
+        await lock.release();
+        approvalLock = null;
+      };
     },
   };
 }
 
 // ---- Files
 
-function hasCode(error: unknown, ...codes: string[]): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    codes.includes(error.code)
-  );
-}
-
-async function readText(path: string): Promise<string | null> {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    if (hasCode(error, "ENOENT")) return null;
-    throw error;
-  }
-}
-
 /** A crash leaves the old file or the new one, never a part of one. */
-async function writeAtomic(path: string, text: string): Promise<void> {
+async function writeAtomic(
+  path: string,
+  text: string,
+  lock: Lock,
+): Promise<void> {
   const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     const file = await open(temporary, "wx", 0o600);
@@ -193,89 +209,29 @@ async function writeAtomic(path: string, text: string): Promise<void> {
     } finally {
       await file.close();
     }
-    await replaceFile(temporary, path);
+    await replaceFile(temporary, path, lock);
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;
   }
 }
 
-/** Windows answers this for a file that a program holds or is deleting. */
-function isBusy(error: unknown): boolean {
-  return (
-    process.platform === "win32" && hasCode(error, "EPERM", "EACCES", "EBUSY")
-  );
-}
-
-async function replaceFile(from: string, to: string): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await rename(from, to);
-      return;
-    } catch (error) {
-      if (attempt === RENAME_TRIES || !isBusy(error)) throw error;
-      await sleep(RETRY_MS);
-    }
-  }
-}
-
 /**
- * Creates a lock file with the id of this process. Returns null while another
- * process holds it. A lock of a dead process, or an older one, is removed.
+ * Nobody takes the lock of a live process. Someone can still delete it by hand,
+ * and a studio in another container cannot see this process.
  */
-async function takeLock(
-  path: string,
-  maxAgeMs: number,
-): Promise<(() => Promise<void>) | null> {
-  const mark = `${process.pid} ${randomBytes(6).toString("hex")}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const file = await open(path, "wx", 0o600);
-      try {
-        await file.writeFile(mark);
-      } finally {
-        await file.close();
-      }
-      return async () => {
-        if ((await readText(path)) === mark) await rm(path, { force: true });
-      };
-    } catch (error) {
-      if (isBusy(error)) return null;
-      if (!hasCode(error, "EEXIST")) throw error;
-    }
-    try {
-      const held = await readText(path);
-      if (held === null) continue;
-      if (!(await isAbandoned(path, held, maxAgeMs))) return null;
-      // Another studio can have removed it and taken the lock since then.
-      if ((await readText(path)) === held) await rm(path, { force: true });
-    } catch (error) {
-      if (isBusy(error)) return null;
-      throw error;
-    }
-  }
-  return null;
-}
-
-async function isAbandoned(
-  path: string,
-  held: string,
-  maxAgeMs: number,
-): Promise<boolean> {
-  const age = await stat(path).then(
-    ({ mtimeMs }) => Date.now() - mtimeMs,
-    () => 0,
-  );
-  const pid = Number(held.split(" ")[0]);
-  // A new lock is empty until its process writes the id.
-  if (!Number.isInteger(pid) || pid <= 0) return age > LOCK_AGE_MS;
-  if (age > maxAgeMs) return true;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return hasCode(error, "ESRCH");
-  }
+async function replaceFile(
+  from: string,
+  to: string,
+  lock: Lock,
+): Promise<void> {
+  await retryBusy(() => {
+    if (!lock.isHeld())
+      throw new Error(
+        "Another studio took the lock of the review, so nothing was saved. Try again.",
+      );
+    renameSync(from, to);
+  });
 }
 
 // ---- The format

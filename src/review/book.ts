@@ -454,12 +454,12 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         ),
       };
     const users = await hashUsers(current, id);
-    const unlock = await store.lockApproval();
+    const unlock = await store.lockApproval(id);
     if (!unlock)
       return {
         result: fail(
           current,
-          "Another studio runs an approval in this app. Wait until it ends. If no other studio runs, delete .design-kit/approval.lock.",
+          "Another studio runs an approval in this app. Wait until it ends. If no other studio runs, delete the folder .design-kit/approval-lock.",
         ),
       };
     approving = { item: id, step: "Starting" };
