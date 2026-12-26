@@ -178,6 +178,24 @@ export const EMPTY_REVIEW: SavedReview = {
   seen: null,
 };
 
+/**
+ * What agents may know. An unsent comment is not there. A decision with an unsent
+ * choice looks open, so agents stop work on the old choice and see no new one.
+ * The rules run on this, so no status and no sentence tells more.
+ */
+export const withoutDrafts = (saved: SavedReview): SavedReview => ({
+  ...saved,
+  comments: saved.comments.filter(({ isSent }) => isSent),
+  decisions: Object.fromEntries(
+    Object.entries(saved.decisions).map(([id, progress]) => [
+      id,
+      progress.isSent || progress.isDone
+        ? progress
+        : { ...progress, choice: null },
+    ]),
+  ),
+});
+
 // ---- The review
 
 export interface Review {

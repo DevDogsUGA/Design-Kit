@@ -20,19 +20,16 @@ const MAX_COMMENTS = 2000;
 const MAX_REPLIES = 200;
 
 export const versionOf = ({
+  isSent,
   text,
   severity,
   replies,
   addressed,
   isResolved,
 }: SavedComment): string =>
-  sha256(JSON.stringify([text, severity, replies, addressed, isResolved]));
-
-/** What agents may know: only what the reviewer sent, and what agents wrote. */
-export const withoutUnsent = <T extends SavedThreads>(saved: T): T => ({
-  ...saved,
-  comments: saved.comments.filter(({ isSent }) => isSent),
-});
+  sha256(
+    JSON.stringify([isSent, text, severity, replies, addressed, isResolved]),
+  );
 
 /** The comments that hold up an item. */
 export const openComments = (

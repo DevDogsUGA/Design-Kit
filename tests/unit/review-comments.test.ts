@@ -351,6 +351,19 @@ describe("a comment that changed on another screen", () => {
       errorOf(facts(), next, { type: "reply", comment: "no", text: "x" }),
     ).toBe("There is no comment with this id.");
   });
+  it("takes no private text after it was sent", () => {
+    const saved = run(facts(), [comment()]);
+    const old = shown(saved).version;
+    const id = first(saved);
+    const sent = run(facts(), [{ type: "send-feedback" }], saved);
+    expect(first(sent)).toBe(id);
+    expect(
+      errorOf(facts(), sent, {
+        ...{ type: "edit-comment", comment: id, version: old },
+        ...{ text: "Only for me.", severity: "blocking" },
+      }),
+    ).toBe("Comment 1 changed after you opened it. Look at it again.");
+  });
   it("gets a version for each thing that a reader sees", () => {
     const saved = run(facts(), [comment()]);
     const id = first(saved);

@@ -53,6 +53,7 @@ import {
   recordApproval,
   type Review,
   type SavedReview,
+  withoutDrafts,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
 import {
@@ -60,7 +61,6 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
-import { withoutUnsent } from "./threads";
 import { own } from "./values";
 
 const REVIEWER_AGE_MS = 10_000;
@@ -818,36 +818,10 @@ const notReadyText = (
 ): string =>
   `${name} is not ready. ${missing.map(({ text }) => text).join(" ")}`;
 
-/**
- * What the actor may see. The rules run again without the unsent comments, so no
- * status and no sentence tells an agent about one.
- */
 function viewOf({ snapshot, stored, state }: Current, actor: Actor) {
   if (actor.role === "reviewer") return state;
-  const review = createReview(snapshot.facts, withoutUnsent(stored.saved));
-  return withoutDrafts({ ...state, ...describeReview(review) });
-}
-
-/** Only the reviewer sees a choice and its change before the change is sent. */
-function withoutDrafts(state: ReviewState): ReviewState {
-  const changes = state.changes.filter((change) => change.state !== "draft");
-  const sent = new Set(changes.map(({ decision }) => decision));
-  return {
-    ...state,
-    decisions: state.decisions.map((decision) =>
-      sent.has(decision.id)
-        ? decision
-        : // The version is a hash of the choice, and there are few choices.
-          { ...decision, choice: null, isSettled: false, version: "" },
-    ),
-    changes,
-    items: Object.fromEntries(
-      Object.entries(state.items).map(([id, item]) => [
-        id,
-        { ...item, changes: item.changes.filter((other) => sent.has(other)) },
-      ]),
-    ),
-  };
+  const review = createReview(snapshot.facts, withoutDrafts(stored.saved));
+  return { ...state, ...describeReview(review) };
 }
 
 const sourceOf = (files: ItemFacts["files"]): string =>

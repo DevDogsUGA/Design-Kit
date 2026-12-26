@@ -16,8 +16,8 @@ import {
   type SeenComment,
   type SeenItem,
   type SeenReview,
+  withoutDrafts,
 } from "./rules";
-import { withoutUnsent } from "./threads";
 import { own } from "./values";
 
 export const MAX_EVENTS = 500;
@@ -77,25 +77,16 @@ function isEmpty({ comments, changes, items }: SeenReview): boolean {
 }
 
 function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
-  const review = createReview(facts, withoutUnsent(saved));
+  const review = createReview(facts, withoutDrafts(saved));
   const { comments } = review.saved;
-  const changes = review.changes.filter(({ state }) => state !== "draft");
-  const hasDrafts = changes.length < review.changes.length;
+  const { changes } = review;
   const items = facts.items.map(({ id }): [string, SeenItem] => {
     const approval = review.review(id).approval;
-    const before = last && own(last.items, id);
-    // A draft ends approvals. Agents hear of that when they can see the change.
-    const isPrivate =
-      hasDrafts &&
-      approval?.reasons.length === 1 &&
-      approval.reasons[0] === "decision";
     return [
       id,
       {
         approvedAt: approval?.at ?? null,
-        isOutdated: isPrivate
-          ? (before?.isOutdated ?? false)
-          : (approval?.reasons.length ?? 0) > 0,
+        isOutdated: (approval?.reasons.length ?? 0) > 0,
       },
     ];
   });

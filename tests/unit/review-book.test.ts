@@ -1695,7 +1695,7 @@ describe("events", () => {
       ["item.withdrawn", "Ada Lovelace"],
     ]);
   });
-  it("say nothing about a draft that ends an approval", async () => {
+  it("say that a decision opened again, and not what a draft keeps", async () => {
     const book = open();
     for (const id of ["button", "card"]) {
       if (id === "card") {
@@ -1718,12 +1718,27 @@ describe("events", () => {
         .slice(before)
         .map(([type]) => type);
     // Agents knew the old change. Nothing says yet what replaces it.
-    expect(since()).toEqual(["change.withdrawn"]);
+    expect(since()).toEqual(["change.withdrawn", "item.outdated"]);
+    const seen = await book.readState({ role: "agent", name: "Codex" });
+    expect(seen.items.card).toMatchObject({
+      status: "decide",
+      approval: { reasons: ["decision"] },
+    });
+    expect(JSON.stringify(seen.items)).not.toContain("Send the change");
+    // It looks the same without any choice.
+    await act(book, { type: "decide", decision: "shape", choice: null });
+    const reopened = await book.readState({ role: "agent", name: "Codex" });
+    expect(reopened.items).toEqual(seen.items);
+    expect(reopened.decisions).toEqual(seen.decisions);
+    await act(book, {
+      ...{ type: "decide", decision: "shape" },
+      choice: { keep: ["field"], as: null, split: {} },
+    });
     await act(book, { type: "send-feedback" });
     expect(since()).toEqual([
       "change.withdrawn",
-      "feedback.sent",
       "item.outdated",
+      "feedback.sent",
     ]);
   });
   it("reach an agent that waits, also after a file edit", async () => {
@@ -1863,6 +1878,7 @@ describe("an agent", () => {
   });
   it("sees a change once it is sent, and says when it is built", async () => {
     const book = open();
+    const before = await book.readState(agent);
     await act(book, {
       type: "decide",
       decision: "shape",
@@ -1870,10 +1886,10 @@ describe("an agent", () => {
     });
     const hidden = await book.readState(agent);
     expect(hidden.changes).toEqual([]);
-    expect(hidden.decisions[0]).toMatchObject({
-      choice: null,
-      isSettled: false,
-      version: "",
+    expect(hidden.decisions).toEqual(before.decisions);
+    expect(hidden.items.button).toMatchObject({
+      status: "decide",
+      missing: before.items.button?.missing,
     });
     expect(hidden.items.button?.changes).toEqual([]);
     expect((await book.readState()).changes).toHaveLength(1);

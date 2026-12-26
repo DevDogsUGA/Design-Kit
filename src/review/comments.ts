@@ -62,7 +62,8 @@ export interface Comment {
   isResolved: boolean;
   /**
    * Changes with everything that a reader sees of the thread: the text, the
-   * severity, the replies, `addressed` and `isResolved`.
+   * severity, the replies, `isSent`, `addressed` and `isResolved`. So nobody
+   * writes a private text into a comment that agents already see.
    */
   version: string;
   /** The item changed between the click on the element and the save. */

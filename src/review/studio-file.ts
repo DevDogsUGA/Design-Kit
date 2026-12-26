@@ -4,7 +4,7 @@
  * other's. The token in it is only for agents.
  */
 import { randomBytes } from "node:crypto";
-import { readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { prepareStateFolder } from "../core/recovery";
 import { hasCode, isRunning, readText, retryBusy } from "./lock";
@@ -24,17 +24,27 @@ async function listFiles(
   appDir: string,
 ): Promise<{ path: string; pid: number }[]> {
   const folder = join(appDir, STATE_FOLDER);
-  const names = await readdir(folder).catch((error: unknown) => {
-    if (hasCode(error, "ENOENT") || hasCode(error, "ENOTDIR")) return [];
-    throw error;
-  });
-  return names.flatMap((name) => {
-    const pid = FILE.exec(name)?.[1];
+  if (await isLink(folder)) return [];
+  const entries = await readdir(folder, { withFileTypes: true }).catch(
+    (error: unknown) => {
+      if (hasCode(error, "ENOENT") || hasCode(error, "ENOTDIR")) return [];
+      throw error;
+    },
+  );
+  return entries.flatMap((entry) => {
+    const pid = entry.isFile() ? FILE.exec(entry.name)?.[1] : undefined;
     return pid === undefined
       ? []
-      : [{ path: join(folder, name), pid: Number(pid) }];
+      : [{ path: join(folder, entry.name), pid: Number(pid) }];
   });
 }
+
+/** A link can lead to the studio of another app. */
+const isLink = (path: string): Promise<boolean> =>
+  lstat(path).then(
+    (found) => found.isSymbolicLink(),
+    () => false,
+  );
 
 /** Replaces the file at once. Only this user can read it. */
 export async function writePrivate(path: string, text: string): Promise<void> {
@@ -54,6 +64,8 @@ export async function writeStudioFile(
   { url, token }: Pick<StudioAddress, "url" | "token">,
 ): Promise<() => Promise<void>> {
   const folder = prepareStateFolder(appDir);
+  if (await isLink(folder))
+    throw new Error(`${STATE_FOLDER} is a link. Replace it with a folder.`);
   // A killed studio leaves its file. A client would try it for nothing.
   for (const { path, pid } of await listFiles(appDir))
     if (pid === process.pid || !isRunning(pid)) await rm(path, { force: true });
@@ -64,13 +76,16 @@ export async function writeStudioFile(
 }
 
 /**
- * The studios of an app, the newest first. A file can be left from a killed one,
- * so a caller has to try each address.
+ * The studios of an app, the newest first. A killed one leaves its file, and
+ * another program can have its port now. So its process has to run. A caller still
+ * has to try each address, because a process id can come back.
  */
 export async function findStudios(appDir: string): Promise<StudioAddress[]> {
   const files = await listFiles(appDir);
   const found = await Promise.all(
-    files.map(async ({ path }) => readAddress(await readText(path))),
+    files
+      .filter(({ pid }) => isRunning(pid))
+      .map(async ({ path }) => readAddress(await readText(path))),
   );
   return found
     .filter((address) => address !== null)

@@ -50,11 +50,12 @@ const state = {
 /** A book that only has events. */
 const book: WebhookOptions["book"] = {
   readState: () => Promise.resolve(state),
-  waitForEvents: async ({ after, signal }) => {
+  waitForEvents: async ({ after, milliseconds, signal }) => {
+    const deadline = Date.now() + milliseconds;
     const last = () => events.at(-1)?.id ?? 0;
     const from = after ?? last();
     const found = () => events.filter(({ id }) => id > from);
-    while (found().length === 0 && !signal?.aborted)
+    while (found().length === 0 && Date.now() < deadline && !signal?.aborted)
       await new Promise((done) => setTimeout(done, 5));
     return { events: found(), cursor: last(), hasMissed: false };
   },
@@ -249,6 +250,17 @@ describe("the webhook", () => {
     // A run without the webhook.
     await forgetWebhook(app);
     expect(existsSync(join(app, ".design-kit/webhook.json"))).toBe(false);
+  });
+  it("sends its first event again when it stopped before an answer", async () => {
+    answers = [null];
+    const webhook = start();
+    await until(() => existsSync(join(app, ".design-kit/webhook.json")));
+    events = [event(1)];
+    await until(() => received.length === 1);
+    await webhook.close();
+    start();
+    await until(() => received.length === 2);
+    expect(idsOf()).toEqual([1, 1]);
   });
   it("sends each event once when two studios run", async () => {
     resumeAfter(0);

@@ -96,6 +96,15 @@ export function startWebhook(options: WebhookOptions): Webhook {
     const saved = readProgress(await readText(path));
     const queue = saved?.queue ?? randomUUID();
     let handled = saved?.handled ?? null;
+    if (handled === null) {
+      // It starts with the next event. The place is saved before the first wait,
+      // so a stop during the first request sends that event again.
+      const { cursor } = await book.waitForEvents({
+        ...{ after: null, milliseconds: 0, signal },
+      });
+      handled = cursor;
+      await save(queue, handled);
+    }
     while (!signal.aborted) {
       const { events, cursor, hasMissed } = await book.waitForEvents({
         ...{ after: handled, milliseconds: 60_000, signal },
@@ -104,10 +113,9 @@ export function startWebhook(options: WebhookOptions): Webhook {
         log(
           "The webhook missed events, because the review no longer has them.",
         );
-      if (handled === null || hasMissed) {
+      if (hasMissed) {
         handled = cursor;
         await save(queue, handled);
-        // The first wait can already have found something.
       }
       if (events.length === 0) continue;
       const state = await book.readState({ role: "agent", name: "Webhook" });

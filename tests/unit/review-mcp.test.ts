@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, request, type Server } from "node:http";
@@ -648,7 +649,9 @@ describe("design-kit mcp", () => {
   });
 
   it("passes the files of killed studios and wrong ones", async () => {
+    let asked = 0;
     const other = createServer((_, response) => {
+      asked++;
       response.writeHead(401);
       response.end();
     });
@@ -663,18 +666,53 @@ describe("design-kit mcp", () => {
     await announce();
     const later = Date.now() + 60_000;
     const stale = (url: string) => ({ url, token: "x", startedAt: later });
-    putFile(999_999_901, stale(`http://127.0.0.1:${free.port}/mcp`));
-    putFile(999_999_902, stale(`http://127.0.0.1:${address.port}/mcp`));
-    putFile(999_999_903, stale("http://evil.example/mcp"));
-    putFile(999_999_904, "{");
+    // Two processes that run, and are not a studio.
+    const [first, second] = [process.ppid, 1];
+    putFile(first, stale(`http://127.0.0.1:${free.port}/mcp`));
+    putFile(second, stale(`http://127.0.0.1:${address.port}/mcp`));
     expect(await findStudios(app)).toHaveLength(3);
     const { client } = await connectChild();
     expect((await callText(client, "list_work")).isError).toBe(false);
+    expect(asked).toBeGreaterThan(0);
+    putFile(first, stale("http://evil.example/mcp"));
+    putFile(second, "{");
+    expect(await findStudios(app)).toHaveLength(1);
+
+    // Another program has the port of a killed studio, and gets no text.
+    putFile(999_999_901, stale(`http://127.0.0.1:${address.port}/mcp`));
+    asked = 0;
+    expect((await callText(client, "list_work")).isError).toBe(false);
+    expect(asked).toBe(0);
     other.close();
     // The next studio removes what a dead process left.
     await announce();
-    expect(await findStudios(app)).toHaveLength(1);
+    expect(existsSync(join(app, ".design-kit/studio-999999901.json"))).toBe(
+      false,
+    );
   });
+
+  it.skipIf(process.platform === "win32")(
+    "does not follow a link to the studio of another app",
+    async () => {
+      const remove = await announce();
+      const linked = mkdtempSync(join(tmpdir(), "design-kit-linked-"));
+      try {
+        symlinkSync(join(app, ".design-kit"), join(linked, ".design-kit"));
+        expect(await findStudios(linked)).toEqual([]);
+        await expect(
+          writeStudioFile(linked, { url: "http://127.0.0.1:1", token: "x" }),
+        ).rejects.toThrow("is a link");
+        rmSync(join(linked, ".design-kit"));
+        mkdirSync(join(linked, ".design-kit"));
+        const name = `.design-kit/studio-${process.pid}.json`;
+        symlinkSync(join(app, name), join(linked, name));
+        expect(await findStudios(linked)).toEqual([]);
+      } finally {
+        rmSync(linked, { recursive: true, force: true });
+        await remove();
+      }
+    },
+  );
 
   it("keeps the token private, and removes the file at the end", async () => {
     const remove = await announce();
