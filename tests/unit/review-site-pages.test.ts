@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS, type DesignKitConfig } from "../../src/core/config";
+import { pageAt } from "../../src/review/site";
 import { readPages } from "../../src/review/site-pages";
 
 let app: string;
@@ -152,6 +153,45 @@ describe("the routes of TanStack Router", () => {
     expect(routes("vite")).toEqual(["/account", "/both"]);
   });
 
+  it("gives a path to the page that the router opens", () => {
+    const ids = ["$", "$id", "{-$tab}", "{$name}.txt", "new"];
+    write(
+      Object.fromEntries(
+        ids.map((id) => [`src/routes/a.${id}.tsx`, route(`/a/${id}`)]),
+      ),
+    );
+    const pages = read("vite");
+    const at = (path: string) => pageAt(pages, path)?.route;
+    expect(at("/a/new")).toBe("/a/new");
+    expect(at("/a/x.txt")).toBe("/a/{$name}.txt");
+    expect(at("/a/7")).toBe("/a/$id");
+    expect(at("/a")).toBe("/a/{-$tab}");
+    expect(at("/a/7/8")).toBe("/a/$");
+  });
+
+  it("leaves out a file that the router ignores", () => {
+    write({
+      "src/routes/-hidden.tsx": route("/hidden"),
+      "src/routes/-old/page.tsx": route("/old/page"),
+      "src/routes/well-known.tsx": route("/well-known"),
+    });
+    expect(routes("vite")).toEqual(["/well-known"]);
+  });
+
+  it("leaves out a layout whose index redirects", () => {
+    write({
+      "src/routes/dashboard.tsx": route("/dashboard"),
+      "src/routes/dashboard.index.tsx": route(
+        "/dashboard/",
+        "{ beforeLoad: () => { throw redirect({ to: '/about' }) } }",
+      ),
+      "src/routes/dashboard.team.tsx": route("/dashboard/team"),
+    });
+    const pages = read("vite");
+    expect(pages.map(({ route }) => route)).toEqual(["/dashboard/team"]);
+    expect(pages[0]?.files).toContain("src/routes/dashboard.tsx");
+  });
+
   it("skips a file that does not parse", () => {
     write({ "src/routes/broken.tsx": 'createFileRoute("/broken")({' });
     expect(() => read("vite")).not.toThrow();
@@ -196,6 +236,19 @@ describe("the routes of vinext", () => {
       "src/app/(site)/layout.tsx",
       "src/app/layout.tsx",
     ]);
+  });
+
+  it("gives a path to the page that the router opens", () => {
+    write({
+      "src/app/a/[...path]/page.tsx": PAGE,
+      "src/app/a/[id]/page.tsx": PAGE,
+      "src/app/a/new/page.tsx": PAGE,
+    });
+    const pages = read("vinext");
+    const at = (path: string) => pageAt(pages, path)?.route;
+    expect(at("/a/new")).toBe("/a/new");
+    expect(at("/a/7")).toBe("/a/[id]");
+    expect(at("/a/7/8")).toBe("/a/[...path]");
   });
 
   it("leaves out only a page that always redirects", () => {

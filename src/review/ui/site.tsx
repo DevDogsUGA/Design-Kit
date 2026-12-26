@@ -287,7 +287,7 @@ function PreviewedPage({
         {...{ origin, theme, device, title, wanted, tools }}
         path={page}
         size={project.devices[device]}
-        onMove={actions.move}
+        onMove={(move) => actions.move(move, `${device} ${theme}`)}
         onOutside={actions.outside}
         onFound={setFound}
       />

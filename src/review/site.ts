@@ -52,6 +52,9 @@ export interface ThemeSwitch {
 /** A path of the app's site. Two slashes would lead to another host. */
 export const SITE_PAGE = /^\/(?!\/)[^\\\s]*$/;
 
+/** Longer than any address that a browser and a server both accept. */
+export const LONGEST_PATH = 4000;
+
 /**
  * The pages on screen after a link in `from` led to `to`. Null when nothing
  * changes, as for a page that the reviewer closed meanwhile.
@@ -96,6 +99,34 @@ export function pageAt<Page extends Pick<SitePage, "route">>(
       return new RegExp(`^${parts.join("")}/?$`).test(wanted);
     }) ?? null
   );
+}
+
+/** A page that went on to another address soon after the studio opened it. */
+export interface PageAnswer {
+  at: number;
+  /** The frame. */
+  by: string;
+}
+
+/** More than this within a few seconds is a circle, and no redirect. */
+const MOST_ANSWERS = 3;
+const CIRCLE_MS = 5000;
+
+/**
+ * The answers with one more. In a circle, one frame leads another on and the
+ * other leads it back. So several answers of one frame in a row count once, such
+ * as a search field that puts each letter into the address.
+ */
+export function addAnswer(
+  answers: readonly PageAnswer[],
+  answer: PageAnswer,
+): { answers: PageAnswer[]; isCircle: boolean } {
+  const recent = answers.filter(({ at }) => answer.at - at < CIRCLE_MS);
+  if (recent.at(-1)?.by === answer.by) recent.pop();
+  return {
+    answers: [...recent, answer],
+    isCircle: recent.length >= MOST_ANSWERS,
+  };
 }
 
 /** The pages whose component the item is, or that import it. */

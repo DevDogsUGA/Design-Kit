@@ -7,6 +7,7 @@ import type { Question } from "./choices";
 import type { Author, Comment, CommentPlace, Severity } from "./comments";
 import type { CheckIssue, Choice, VariationKey } from "./contract";
 import { DEVICE_IDS, type Device, type DeviceSize } from "./project";
+import { LONGEST_PATH } from "./site";
 
 const MAX_ID_LENGTH = 300;
 const MAX_TEXT_LENGTH = 2000;
@@ -181,7 +182,7 @@ export function readPlace(value: unknown): CommentPlace | null {
     if (typeof path !== "string") return null;
     const item = readId(value.item);
     return {
-      ...{ view, path: path.slice(0, MAX_TEXT_LENGTH), device, theme },
+      ...{ view, path: path.slice(0, LONGEST_PATH), device, theme },
       ...(item !== null && { item }),
     };
   }

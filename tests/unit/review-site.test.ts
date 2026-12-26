@@ -6,7 +6,8 @@ import {
 } from "../../src/review/address";
 import { arrangePages } from "../../src/review/arrange";
 import { readMessage } from "../../src/review/channel";
-import { followPages } from "../../src/review/site";
+import { addAnswer, followPages, type PageAnswer } from "../../src/review/site";
+import { readPlace } from "../../src/review/values";
 
 const project = { colorSchemes: ["light", "dark"] as const };
 const read = (address: string) => {
@@ -117,6 +118,43 @@ describe("a link in a page", () => {
   });
 });
 
+describe("pages that go on by themselves", () => {
+  /** True for each answer that would close a circle. */
+  function circles(...by: string[]): boolean[] {
+    let answers: readonly PageAnswer[] = [];
+    return by.map((by, index) => {
+      const next = addAnswer(answers, { at: index * 100, by });
+      answers = next.answers;
+      return next.isCircle;
+    });
+  }
+  it("can change their address with every letter of a search", () => {
+    expect(circles(..."desktop ".repeat(9).trim().split(" "))).not.toContain(
+      true,
+    );
+  });
+  it("stop when two frames keep sending each other away", () => {
+    expect(circles("a", "b", "a", "b", "a")).toEqual([
+      ...[false, false, false, true, true],
+    ]);
+  });
+  it("may do it again later", () => {
+    const old = ["a", "b", "a"].map((by, at) => ({ at, by }));
+    expect(addAnswer(old, { at: 6000, by: "b" })).toEqual({
+      answers: [{ at: 6000, by: "b" }],
+      isCircle: false,
+    });
+  });
+});
+
+describe("the place of a comment on a page", () => {
+  it("keeps a long query", () => {
+    const path = `/search?q=${"a".repeat(3000)}`;
+    const place = { view: "site", path, device: "phone", theme: "dark" };
+    expect(readPlace(place)).toEqual(place);
+  });
+});
+
 describe("the messages of a page", () => {
   const send = (data: object) =>
     readMessage({ channel: "design-kit-review", ...data });
@@ -132,11 +170,14 @@ describe("the messages of a page", () => {
       send({ type: "navigated", path: "/a", how: "restore" }),
     ).toMatchObject({ how: "restore" });
     expect(send({ type: "navigated", path: "/a", how: "push" })).toEqual({
-      ...{ kind: "navigated", path: "/a", how: "push" },
+      ...{ kind: "navigated", path: "/a", how: "push", isWaiting: false },
     });
+    expect(
+      send({ type: "navigated", path: "/a", how: "push", isWaiting: true }),
+    ).toMatchObject({ isWaiting: true });
     // Only a click of the reviewer adds an entry to the history.
     expect(send({ type: "navigated", path: "/a", how: "other" })).toEqual({
-      ...{ kind: "navigated", path: "/a", how: "replace" },
+      ...{ kind: "navigated", path: "/a", how: "replace", isWaiting: false },
     });
   });
 

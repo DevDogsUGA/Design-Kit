@@ -12,7 +12,7 @@ import {
   STUDIO_KEYS,
 } from "./frame-messages";
 import type { PropValue } from "./props";
-import { SITE_PAGE } from "./site";
+import { LONGEST_PATH, SITE_PAGE } from "./site";
 import type { ReviewSource } from "../storybook/frame-elements";
 
 const STORYBOOK_CHANNEL = "storybook-channel";
@@ -69,7 +69,12 @@ export type FrameMessage =
 /** From a page of the site. A path always belongs to the site itself. */
 export type SiteMessage =
   | { kind: "arrived"; path: string; isRestored: boolean }
-  | { kind: "navigated"; path: string; how: PageChange }
+  | {
+      kind: "navigated";
+      path: string;
+      how: PageChange;
+      isWaiting: boolean;
+    }
   /** `url` is only a text to show. */
   | { kind: "outside"; url: string }
   | { kind: "found"; elements: { path: string; name: string }[] };
@@ -285,7 +290,8 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
       const path = readPath(data.path);
       const how =
         data.how === "push" || data.how === "restore" ? data.how : "replace";
-      return path === null ? null : { kind: "navigated", path, how };
+      const isWaiting = data.isWaiting === true;
+      return path === null ? null : { kind: "navigated", path, how, isWaiting };
     }
     case "outside": {
       const url = readOutside(data.url);
@@ -300,8 +306,6 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
   }
 }
 
-/** Longer than any address that a browser and a server both accept. */
-const LONGEST_PATH = 4000;
 const LONGEST_URL = 300;
 
 const readPath = (path: unknown): string | null =>

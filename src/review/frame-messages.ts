@@ -63,7 +63,7 @@ export type FrameRequest =
   // Only a page of the site takes these.
   /**
    * Opens another page in place of this one, without a history entry. It is also
-   * the answer to "navigated", because a page waits for it before it loads.
+   * the answer to "navigated" of a page that waits for it.
    */
   | { type: "visit"; path: string }
   | { type: "theme"; theme: ColorScheme }
@@ -86,7 +86,13 @@ export type SiteReport =
    * "push" when a click or a key of the reviewer led there. "restore" when Back
    * or Forward did, inside one loaded page.
    */
-  | { type: "navigated"; path: string; how: PageChange }
+  | {
+      type: "navigated";
+      path: string;
+      how: PageChange;
+      /** The page loads after the studio's "visit". It is still the old one. */
+      isWaiting: boolean;
+    }
   /** The page wanted to open another site. It did not. */
   | { type: "outside"; url: string }
   | { type: "found"; elements: Required<Omit<TrackedElement, "id">>[] };

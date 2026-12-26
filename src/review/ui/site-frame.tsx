@@ -113,8 +113,8 @@ export function SiteFrame({
         if (message.how === "restore") restore(message.path);
         else {
           move(message.path, message.how);
-          // The page waits for this before it loads.
-          ask({ type: "visit", path: message.path });
+          // Any other page is there already, and can be further on by now.
+          if (message.isWaiting) ask({ type: "visit", path: message.path });
         }
         break;
       case "outside":

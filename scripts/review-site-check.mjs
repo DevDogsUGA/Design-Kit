@@ -23,6 +23,7 @@ import { createServer } from "node:net";
 import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { refuseExisting } from "./refuse-existing.mjs";
 
 const app = resolve(process.argv[2]);
 const option = (name) => {
@@ -105,6 +106,21 @@ export function Links() {
         Count {count}
       </button>
       <input aria-label="Name" />
+      <input
+        aria-label="Search"
+        onChange={({ target }) =>
+          window.history.replaceState({}, "", "?q=" + target.value)
+        }
+      />
+      <button
+        type="button"
+        onClick={() => {
+          window.history.pushState({}, "", "/site-check/about");
+          window.history.replaceState({}, "", "/site-check/7");
+        }}
+      >
+        Two steps
+      </button>
     </nav>
   );
 }
@@ -220,7 +236,7 @@ const filesRoute = isVinext
   : "/site-check/files/$";
 
 const before = snapshot();
-const written = Object.entries({
+const texts = Object.entries({
   [cardFile]: card,
   [partsFile]: parts,
   [`${components}/site-check-card.stories.tsx`]: `import { SiteCard } from "./site-check-card";
@@ -233,8 +249,9 @@ export const Plain = { args: { title: "Card in a story" } };
   ...Object.fromEntries(
     Object.entries(files).map(([name, text]) => [`${routes}/${name}`, text]),
   ),
-}).map(([name, text]) => {
-  const file = join(app, name);
+}).map(([name, text]) => [join(app, name), text]);
+refuseExisting(texts.map(([file]) => file));
+const written = texts.map(([file, text]) => {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, text);
   return file;
@@ -594,6 +611,38 @@ try {
     "Two devices that send each other away come to rest",
     (await path()) === calmPath && (await entries()) === calmEntries,
     calmPath,
+  );
+  await page.goto(`${url}/site/site-check?screen=desktop,phone`);
+  await Promise.all([ready(0), ready(1)]);
+
+  // The page changes its own address, faster than the studio answers.
+  await page.goto(`${url}/site/site-check?screen=desktop,phone`);
+  await Promise.all([ready(0), ready(1)]);
+  await frame(0).getByLabel("Search").pressSequentially("dogs", { delay: 200 });
+  await arrives("/site/site-check?query=%3Fq%3Ddogs&screen=desktop,phone");
+  const addressOf = (index) =>
+    frame(index)
+      .locator("html")
+      .evaluate(() => location.pathname + location.search);
+  await sleep(1000);
+  check(
+    "Every letter of a search reaches the other device",
+    (await addressOf(0)) === "/site-check?q=dogs" &&
+      (await addressOf(1)) === "/site-check?q=dogs",
+    `${await addressOf(0)}, ${await addressOf(1)}`,
+  );
+  await page.goto(`${url}/site/site-check?screen=desktop,phone`);
+  await Promise.all([ready(0), ready(1)]);
+  await frame(0).getByRole("button", { name: "Two steps" }).click();
+  await arrives("/site/site-check/7?screen=desktop,phone");
+  await shows("Check item 7", 1);
+  await sleep(1000);
+  check(
+    "Two steps in one click end on the second page",
+    (await addressOf(0)) === "/site-check/7" &&
+      (await addressOf(1)) === "/site-check/7" &&
+      (await path()) === "/site/site-check/7?screen=desktop,phone",
+    `${await addressOf(0)}, ${await path()}`,
   );
   await page.goto(`${url}/site/site-check?screen=desktop,phone`);
   await Promise.all([ready(0), ready(1)]);

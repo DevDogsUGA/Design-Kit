@@ -2,15 +2,11 @@
 import { useRef } from "react";
 import { choose, formatSiteAddress, type SiteView } from "../address";
 import type { PageFrame } from "../arrange";
-import { followPages } from "../site";
+import { addAnswer, followPages, type PageAnswer } from "../site";
 import { useStudio } from "./context";
 import type { PickEvent } from "./palette-search";
 import type { PageMove } from "./site-frame";
 import { navigate } from "./use-address";
-
-/** More than this within a few seconds is a circle, and no redirect. */
-const MOST_ANSWERS = 3;
-const CIRCLE_MS = 5000;
 
 export interface SiteActions {
   page: (path: string, event?: PickEvent) => void;
@@ -19,7 +15,8 @@ export interface SiteActions {
   isolate: (frame: PageFrame) => void;
   /** Takes the outline away. */
   clear: () => void;
-  move: (move: PageMove) => void;
+  /** `by` is the frame that moved. */
+  move: (move: PageMove, by: string) => void;
   outside: (url: string) => void;
 }
 
@@ -34,7 +31,7 @@ export function useSiteActions({
   say: (text: string) => void;
 }): SiteActions | null {
   const { project } = useStudio();
-  const answers = useRef<number[]>([]);
+  const answers = useRef<PageAnswer[]>([]);
   if (!site) return null;
   const show = (change: Partial<SiteView>, how: "push" | "replace") =>
     navigate(formatSiteAddress({ ...site, ...change }, project), how);
@@ -72,21 +69,21 @@ export function useSiteActions({
     isolate: ({ page, device, theme }) =>
       show({ pages: [page], devices: [device], themes: [theme] }, "replace"),
     clear: () => show({ item: null }, "replace"),
-    move({ from, to, how, isAnswer }) {
+    move({ from, to, how, isAnswer }, by) {
       const pages = followPages(site.pages, from, to);
       if (!pages) return;
       const hasFollowers = site.devices.length * site.themes.length > 1;
       if (isAnswer && hasFollowers) {
         // One device can send the page on to an address that another device
         // sends back. Then each one stays where it is.
-        const now = Date.now();
-        const recent = answers.current.filter((at) => now - at < CIRCLE_MS);
-        answers.current = [...recent, now];
-        if (recent.length === MOST_ANSWERS)
+        const next = addAnswer(answers.current, { at: Date.now(), by });
+        answers.current = next.answers;
+        if (next.isCircle) {
           say(
             "These frames send each other to other pages, so they stopped following each other.",
           );
-        if (recent.length >= MOST_ANSWERS) return;
+          return;
+        }
       }
       const isNew = how === "push";
       show(

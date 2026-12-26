@@ -120,10 +120,10 @@ function followLinks(report: (message: SiteReport) => void) {
       true,
     );
 
-  function tell(path: string, how: PageChange) {
+  function tell(path: string, how: PageChange, isWaiting = false) {
     if (path === last) return;
     last = path;
-    report({ type: "navigated", path, how });
+    report({ type: "navigated", path, how, isWaiting });
   }
   let leaving = 0;
   /**
@@ -139,7 +139,7 @@ function followLinks(report: (message: SiteReport) => void) {
       location.replace(url);
       return;
     }
-    tell(path, isClicked() ? "push" : "replace");
+    tell(path, isClicked() ? "push" : "replace", true);
     leaving = window.setTimeout(() => location.replace(url), ANSWER_MS);
   }
   const leave = (url: URL) => report({ type: "outside", url: url.href });

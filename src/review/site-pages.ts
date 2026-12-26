@@ -19,7 +19,7 @@ export interface PageFiles extends Pick<
 
 type Config = Pick<DesignKitConfig, "framework" | "paths" | "review">;
 
-/** Sorted by route, with a parameter after every fixed name beside it. */
+/** Sorted by route. Beside each other, the one that the router prefers is first. */
 export function readPages(appDir: string, config: Config): PageFiles[] {
   const folder = config.paths.routes.replace(/^\.\//, "").replace(/\/+$/, "");
   const files = listFiles(appDir, folder);
@@ -74,6 +74,16 @@ const isParameter = (segment: string) => /\$|^\[.*\]$/.test(segment);
 const isOptional = (segment: string) =>
   /^\{-\$.*\}$|^\[\[.*\]\]$/.test(segment);
 
+/** Both routers prefer a fixed name, and take a catch-all route last. */
+function rankOf(segment: string): number {
+  if (!isParameter(segment)) return 0;
+  if (/^\[\[\.{3}/.test(segment)) return 5;
+  if (/^\{?\$\}?$|^\[\.{3}/.test(segment)) return 4;
+  if (isOptional(segment)) return 3;
+  // Fixed text around the parameter, such as `{$id}.txt`.
+  return /^\$|^\[|^\{\$[^}]*\}$/.test(segment) ? 2 : 1;
+}
+
 function pathWithoutParameters(route: string): string | null {
   const segments = segmentsOf(route).filter((segment) => !isOptional(segment));
   if (segments.some(isParameter)) return null;
@@ -94,7 +104,7 @@ function compareRoutes(a: string, b: string): number {
     const other = second[index];
     if (other === undefined) return 1;
     if (segment === other) continue;
-    const order = Number(isParameter(segment)) - Number(isParameter(other));
+    const order = rankOf(segment) - rankOf(other);
     return order || segment.localeCompare(other, "en");
   }
   return first.length - second.length;
@@ -114,7 +124,8 @@ function readFileRoutes(
   const root = files.filter((file) => /\/__root\.[jt]sx?$/.test(file));
   const byId = new Map<string, RouteFile[]>();
   for (const file of files) {
-    if (!/\.[jt]sx?$/.test(file)) continue;
+    // The router ignores a name that starts with "-".
+    if (!/\.[jt]sx?$/.test(file) || file.includes("/-")) continue;
     const route = readRouteFile(ts, read(file), file);
     if (route) byId.set(route.id, [...(byId.get(route.id) ?? []), route]);
   }
@@ -126,11 +137,17 @@ function readFileRoutes(
     );
     const [first, ...others] = own.map(({ file }) => file);
     const last = id.split("/").at(-1) ?? "";
-    if (!first || isPathless(last) || !isPage(own)) continue;
+    if (!first || isPathless(last)) continue;
     const route = `/${segmentsOf(id)
       .filter((segment) => !isPathless(segment))
       .map((segment) => segment.replace(/(?<=.)_$/, ""))
       .join("/")}`;
+    if (!isPage(own)) {
+      // An index that redirects leaves its layout without a page of its own.
+      if (last === "" && pages.get(route)?.id === id.slice(0, -1))
+        pages.delete(route);
+      continue;
+    }
     const layouts = [...byId.keys()]
       .filter((other) => other !== id && isInside(id, other))
       .sort((a, b) => b.length - a.length)
