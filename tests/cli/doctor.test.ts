@@ -504,6 +504,10 @@ describe("approvals", () => {
   const FILE = "design-approvals/ui-button.json";
   const component = `${paths.ui}/button.tsx`;
   const code = 'import "../../lib/a";\nexport const Button = () => null;\n';
+  /** Every approval covers the theme. */
+  const theme = {
+    [paths.theme]: sha256("@theme {\n  --text-sm: 0.8rem;\n}\n"),
+  };
   const approval = {
     schemaVersion: 1,
     item: "ui-button",
@@ -527,6 +531,7 @@ describe("approvals", () => {
       files: {
         [component]: sha256(code),
         "src/lib/a.ts": sha256("// a\n"),
+        ...theme,
       },
     });
   });
@@ -587,6 +592,7 @@ describe("approvals", () => {
         files: {
           [component]: sha256(text),
           "src/lib/old.ts": sha256("export const n = 1;\n"),
+          ...theme,
         },
       });
     });
@@ -613,6 +619,7 @@ describe("approvals", () => {
       [component]: sha256(text),
       "src/components/icon.tsx": sha256('export { Icon } from "../lib/a";\n'),
       "src/lib/a.ts": sha256("// a\n"),
+      ...theme,
     };
     writeJson(FILE, { ...approval, files });
     expect((await doctor({ strict: true })).diagnostics).toEqual([]);

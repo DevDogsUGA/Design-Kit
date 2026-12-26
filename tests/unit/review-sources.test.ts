@@ -42,7 +42,8 @@ beforeEach(() => {
       schemaVersion: 1,
       kitVersion: "0.4.1",
       framework: "vite",
-      paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/app.css" },
+      // Most tests have no theme file, so that they list only their own files.
+      paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/theme.css" },
     },
   });
 });
@@ -271,6 +272,47 @@ const load = () => import("../lib/lazy");`,
     expect(await read(item("card", "src/ui/card.stories.tsx"))).toEqual({
       card: { files: [], uses: [] },
     });
+  });
+});
+
+describe("the theme", () => {
+  it("belongs to every item, with the files that it imports", async () => {
+    write(
+      "src/theme.css",
+      '@import "tailwindcss";\n@import "./tokens.css";\n@plugin "./plugin.js";\n@source "./ui/card.tsx";\n',
+    );
+    write("src/tokens.css", ":root { --brand: #123456; }\n");
+    write("src/plugin.js", "");
+    write("src/design/Foundations.mdx", "# Foundations\n");
+    const theme = ["src/plugin.js", "src/theme.css", "src/tokens.css"];
+    expect(
+      await read(
+        component("card"),
+        component("tabs"),
+        item("foundations", "src/design/Foundations.mdx", "docs"),
+      ),
+    ).toEqual({
+      card: { files: [...theme, "src/ui/card.tsx"], uses: [] },
+      tabs: { files: [...theme, "src/ui/tabs.tsx"], uses: [] },
+      foundations: {
+        files: ["src/design/Foundations.mdx", ...theme],
+        uses: [],
+      },
+    });
+  });
+
+  it("changes the result when it changes, and counts only when Git has it", async () => {
+    const card = component("card");
+    const hash = async () =>
+      (await reader.read([card])).card!.files["src/theme.css"];
+    expect(await hash()).toBeUndefined();
+    write("src/theme.css", ":root { --brand: #123456; }\n");
+    expect(await hash()).toBe(sha256(":root { --brand: #123456; }\n"));
+    write("src/theme.css", ":root { --brand: #654321; }\n");
+    expect(await hash()).toBe(sha256(":root { --brand: #654321; }\n"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    write(".gitignore", "src/theme.css\n");
+    expect(await hash()).toBeUndefined();
   });
 });
 

@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runDoctor } from "../../src/cli/doctor";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { toPosixPath } from "../../src/core/stories";
 import {
@@ -531,6 +532,39 @@ describe("the last question", () => {
       expect(steps.slice(-2)).toEqual(["Writing the approval file", "confirm"]);
     },
   );
+});
+
+it("ends every approval when a color of the theme changes", async () => {
+  write("src/app.css", '@import "./colors.css";\n');
+  write("src/colors.css", ":root { --brand: #123456; }\n");
+  const button = component(DRAFT, "button");
+  const page = component("src/routes", "home");
+  for (const target of [button, page]) {
+    const { outcome } = await approve(target);
+    expect(outcome).toMatchObject({ ok: true });
+  }
+  const warnings = async () => {
+    const { diagnostics } = await runDoctor(
+      {
+        cwd: dir,
+        yes: true,
+        json: true,
+        dryRun: false,
+        strict: false,
+        skipStorybook: true,
+      },
+      { run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+    );
+    return diagnostics
+      .filter(({ id }) => id.startsWith("approvals."))
+      .map(({ message }) => message);
+  };
+  expect(await warnings()).toEqual([]);
+  write("src/colors.css", ":root { --brand: #654321; }\n");
+  expect(await warnings()).toEqual([
+    "Button is not the version that Ada Lovelace approved: src/colors.css changed.",
+    "Button is not the version that Ada Lovelace approved: src/colors.css changed.",
+  ]);
 });
 
 it("covers the same files as the studio, which knows every item", async () => {

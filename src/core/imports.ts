@@ -32,7 +32,10 @@ export function fileSpecifiers(
     // An address, an element of the page, or a data URL is no file.
     if (/^(#|\/\/|[a-z][a-z\d+.-]*:)/i.test(text)) return [];
     const start = match.index + before.length + quote.length;
-    return [{ text, start, end: start + text.length }];
+    const end = start + text.length;
+    return before.startsWith("@source")
+      ? [{ text, start, end, isSearched: true as const }]
+      : [{ text, start, end }];
   });
 }
 

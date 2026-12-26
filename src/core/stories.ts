@@ -1324,6 +1324,8 @@ export interface ModuleSpecifier {
    * "default". Missing when it may use every name.
    */
   names?: string[];
+  /** Set for `@source`, whose files Tailwind only searches for class names. */
+  isSearched?: true;
 }
 
 const MOCK_METHODS =
