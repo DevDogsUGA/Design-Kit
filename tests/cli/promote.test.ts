@@ -1302,6 +1302,65 @@ import "${specifier}";
   });
 });
 
+describe("design-review.json", () => {
+  const designs = (id: string) => ({
+    schemaVersion: 1,
+    designs: [{ id: "round", name: "Round" }],
+    items: [],
+    decisions: [
+      { id: "shape", name: "Shape", items: [id], options: { round: "A pill" } },
+    ],
+  });
+
+  it.each([
+    ["ui-draft-button", "ui-button"],
+    ["components-ui-draft-button", "components-ui-button"],
+  ])("warns when it names %s", async (id, next) => {
+    draft("button");
+    write("design-review.json", designs(id));
+    const before = read("design-review.json");
+    for (const dryRun of [true, false]) {
+      const { ok, diagnostics } = await promote("button", { dryRun });
+      expect(ok).toBe(true);
+      expect(diagnostics).toEqual([
+        {
+          id: "promote.design-id",
+          severity: "warning",
+          message: `design-review.json names "${id}", which looks like the Storybook id of the draft. After the move the id is probably "${next}", and then the designs and decisions for the old id do not apply.`,
+          file: "design-review.json",
+          fix: `Look up the new id in Storybook, and replace "${id}" with it.`,
+        },
+      ]);
+    }
+    expect(read("design-review.json")).toBe(before);
+  });
+
+  it.each(["button", "ui-button", "ui-draft-button-group"])(
+    "says nothing about %s",
+    async (id) => {
+      draft("button");
+      write("design-review.json", designs(id));
+      expect((await promote("button")).diagnostics).toEqual([]);
+    },
+  );
+
+  it("says nothing about an id that the move does not change", async () => {
+    write("design-kit.json", {
+      ...readDesignKitConfig(dir),
+      paths: {
+        ...DEFAULT_PATHS,
+        draft: "src/components",
+        theme: "src/app.css",
+      },
+    });
+    write("src/components/button.tsx", "export const X = () => null;\n");
+    write("src/components/button.stories.tsx", story("button"));
+    write("design-review.json", designs("button"));
+    const { ok, diagnostics } = await promote("button");
+    expect({ ok, diagnostics }).toEqual({ ok: true, diagnostics: [] });
+  });
+});
+
 describe("storyCoverage.exclude", () => {
   const entry = (name: string, folder = UI) => `${folder}/${name}.tsx`;
   /** A config whose text has a `storyCoverage` key with the given value. */

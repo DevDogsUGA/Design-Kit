@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -87,17 +88,34 @@ function component(name: string, code = "", folder = "src/ui"): ReviewItem {
   return item(name, `${folder}/${name}.stories.tsx`);
 }
 
+/** Leaves out each component's own story file, which one test checks. */
 async function read(...items: ReviewItem[]) {
   const sources = await reader.read(items);
   return Object.fromEntries(
-    Object.entries(sources).map(([id, { files, uses }]) => [
-      id,
-      { files: Object.keys(files), uses },
-    ]),
+    items.map(({ id, kind, file }) => {
+      const { files, uses } = sources[id]!;
+      const paths = Object.keys(files).filter(
+        (path) => kind === "docs" || path !== file,
+      );
+      return [id, { files: paths, uses }];
+    }),
   );
 }
 
 describe("files", () => {
+  it("has the item's own story file, and not the one of an import", async () => {
+    const card = component("card");
+    const tabs = component("tabs", 'import "./card";');
+    const { files } = (await reader.read([card, tabs])).tabs!;
+    expect(files).toEqual({
+      "src/ui/card.tsx": expect.any(String),
+      "src/ui/tabs.stories.tsx": sha256(
+        readFileSync(join(dir, "src/ui/tabs.stories.tsx")),
+      ),
+      "src/ui/tabs.tsx": expect.any(String),
+    });
+  });
+
   it("follows every kind of import inside the app", async () => {
     write("src/lib/a.ts", 'export * from "./b.js";\nexport const a = 1;\n');
     write("src/lib/b.ts", "export const b = 1;\n");

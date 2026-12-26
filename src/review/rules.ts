@@ -40,10 +40,8 @@ export interface ItemFacts {
   uses: string[];
   /** As in `ApprovalFile.files`. */
   files: Record<string, string>;
-  /** Changes with `files` and with the story file. */
+  /** Changes with `files`. */
   source: string;
-  /** `hashSource` of the story file. */
-  story: string;
 }
 
 export interface Facts {
@@ -663,7 +661,7 @@ function changedSizes(
   );
 }
 
-/** The story file is not in the approval, so a new story is found here. */
+/** Says which story or theme the approval does not have. */
 function newVariations(
   { variations }: ApprovalFile,
   keys: readonly VariationParts[],

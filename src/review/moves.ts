@@ -12,7 +12,6 @@ import {
 } from "../core/imports";
 import { sha256 } from "../core/transaction";
 import { hashSource } from "./approval-file";
-import type { ReviewItem } from "./items";
 import type { ItemFacts } from "./rules";
 
 const STYLE_FILE = /\.css$/;
@@ -25,24 +24,22 @@ export interface MovedSource {
 
 /**
  * A hash of the item's files that leaves out the folder of each file and of
- * each import path. Null when a file is not the one that `facts` describe.
+ * each import path. Null when a file is not the one that the facts describe.
  */
 export async function hashWithoutFolders(
   appDir: string,
-  { file: story }: ReviewItem,
-  facts: ItemFacts,
+  { files }: ItemFacts,
 ): Promise<string | null> {
   try {
-    const files = await Promise.all(
-      [...new Set([...Object.keys(facts.files), story])].map(async (path) => {
+    const hashes = await Promise.all(
+      Object.entries(files).map(async ([path, expected]) => {
         const content = await readFile(join(appDir, path));
-        const expected = facts.files[path];
-        if (expected !== undefined && expected !== hashSource(content))
+        if (expected !== hashSource(content))
           throw new Error(`${path} changed.`);
         return `${posix.basename(path)} ${sha256(withoutFolders(content, path))}`;
       }),
     );
-    return sha256(files.sort().join("\n"));
+    return sha256(hashes.sort().join("\n"));
   } catch {
     return null;
   }
