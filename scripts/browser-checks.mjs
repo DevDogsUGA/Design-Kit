@@ -16,7 +16,8 @@ import { fixtures, withFixture } from "./fixture-app.mjs";
 
 /**
  * To add a check, add its script here. The script gets the folder of the app,
- * these arguments, a free --port and a folder for --screenshots.
+ * these arguments, a free --port and a folder for --screenshots. The frame
+ * check ignores --port and finds free ports itself.
  */
 const checks = {
   studio: ["review-check.mjs"],

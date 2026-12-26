@@ -25,10 +25,10 @@ You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Nod
 
 3. **Approve a first component.** Open the Review tab and choose a draft. Go through its steps, approve each variation, run the checks, and click Approve. The studio moves the component from the draft folder to the `ui` folder. Approve needs your `user.name` in Git.
 
-4. **Commit the approval file** with the files that moved:
+4. **Commit the approval file** with the files that moved. The window that Approve opens lists every file it changes:
 
    ```sh
-   git add design-approvals design-kit.json src
+   git add design-approvals src
    git commit -m "Approve the button"
    ```
 
@@ -427,6 +427,7 @@ Install the new version, then run `npx --no -- design-kit update`. To add the sc
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.
 - The key `review.breakpoints` in `design-kit.json`.
+- The entry `@devdogsuga/design-kit/storybook/review-frame`. The studio adds it to the previews, and apps do not import it.
 - The variables `DESIGN_KIT_WEBHOOK_URL` and `DESIGN_KIT_WEBHOOK_SECRET`.
 - The checks of `doctor` in [Check the setup](#check-the-setup). An app that uses a deprecated option now gets a warning, which fails `doctor --strict`.
 - A killed `promote` or `add` no longer leaves files half changed. See [After a killed command](#after-a-killed-command) for its new diagnostics.
