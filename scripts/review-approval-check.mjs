@@ -882,7 +882,7 @@ try {
   const panelBefore = (await readState()).items["approval-panel"];
   const marksThen = marks();
   await holdStories(true);
-  const clicked = panel.getByRole("button", { name: /^With text/ }).first();
+  const clicked = panel.getByRole("button", { name: /^With text/i }).first();
   await clicked.click();
   await panel.getByRole("button", { name: /Waits for its preview/ }).waitFor();
   const hearDecision = await deafen();
