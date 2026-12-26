@@ -679,9 +679,12 @@ async function planPromotion(
   const { approvals } = await readApprovalFiles(paths.appDir);
   for (const approval of Object.values(approvals)) {
     const files = followChanges(approval.files, changes);
-    if (files === null) continue;
-    const file = join(paths.appDir, approvalPath(approval.item)!);
-    update(file, () => formatApproval({ ...approval, files }));
+    // Null for a file that a person gave a name that is no item id.
+    const path = approvalPath(approval.item);
+    if (files === null || path === null) continue;
+    update(join(paths.appDir, path), () =>
+      formatApproval({ ...approval, files }),
+    );
   }
 
   const promoted = [

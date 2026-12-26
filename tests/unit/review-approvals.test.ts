@@ -611,6 +611,15 @@ describe("the approval of another item", () => {
     expect(await warnings()).toEqual([]);
   });
 
+  it("stays as it is when its file name is no item id", async () => {
+    const { draft } = await approvePage();
+    const text = read(FILE).replace('"routes-home"', '"routes.home"');
+    write("design-approvals/routes.home.json", text);
+    const { outcome } = await approve(draft);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(read("design-approvals/routes.home.json")).toBe(text);
+  });
+
   it("goes back when a check fails", async () => {
     const { draft } = await approvePage();
     await expectFailure(draft, undefined, {
