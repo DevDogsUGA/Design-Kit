@@ -13,7 +13,7 @@ import type { DesignKitConfig } from "../../src/core/config";
 import type { AppFiles } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
-import type { SettingsFile } from "../../src/review/settings-form";
+import { readSettings } from "../../src/review/settings";
 import { REVIEW_PROPS_PATH } from "../../src/storybook/review-plugin";
 
 const index = {
@@ -333,7 +333,9 @@ describe("the review server", () => {
   describe("the settings", () => {
     const read = async () => {
       const response = await get("/_design-kit/settings");
-      return (await response.json()) as SettingsFile;
+      const file = readSettings(app);
+      expect(await response.json()).toEqual(file);
+      return file;
     };
     const send = (body: unknown, headers: Record<string, string> = {}) =>
       fetch(`${server.origin}/_design-kit/settings`, {
