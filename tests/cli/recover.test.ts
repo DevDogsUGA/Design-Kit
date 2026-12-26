@@ -1,21 +1,24 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runDoctor } from "../../src/cli/doctor";
 import { type PromoteOptions, runPromote } from "../../src/cli/promote";
-import { recoverProject } from "../../src/cli/recover";
+import { recoverProject, withFilesLock } from "../../src/cli/recover";
 import { runReview } from "../../src/cli/review";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
@@ -342,9 +345,7 @@ describe("a promote that was killed", () => {
 describe("a promote that was killed in the middle of a move", () => {
   /** The present name of the draft. */
   const findAside = () =>
-    readdirSync(join(dir, DRAFT))
-      .filter((name) => /^\.button\.tsx\..+\.tmp$/.test(name))
-      .map((name) => `${DRAFT}/${name}`);
+    Object.keys(readTree()).filter((path) => /button\.tsx.*\.tmp$/.test(path));
 
   /** The draft is under another name, and nothing is at the new place yet. */
   async function killMove(): Promise<void> {
@@ -391,6 +392,27 @@ describe("a promote that was killed in the middle of a move", () => {
     expect(findAside()).toEqual([]);
   }, 30_000);
 
+  it.each([
+    ["the checks", ROUTE],
+    ["the checks", `${DRAFT}/button.tsx`],
+  ])(
+    "keeps an edit from %s through an open %s",
+    async (_when, path) => {
+      const descriptor = openSync(join(dir, path), "r+");
+      const kill = await startPromote();
+      writeSync(descriptor, "// ed", 0);
+      closeSync(descriptor);
+      await kill();
+      const { diagnostics } = await promote();
+      expect(diagnostics).toContainEqual(
+        expect.objectContaining({ id: "recovery.file-kept", file: path }),
+      );
+      expect(read(path)).toMatch(/^\/\/ ed/);
+      expect(findAside()).toEqual([]);
+    },
+    30_000,
+  );
+
   it("keeps both edits when the draft was saved at its old place too", async () => {
     await killMove();
     write(findAside()[0]!, "// through an open file\n");
@@ -406,6 +428,17 @@ describe("a promote that was killed in the middle of a move", () => {
       }),
     );
   }, 30_000);
+});
+
+it("does not turn finished work into an error when it cannot tidy up", async () => {
+  const result = await withFilesLock(dir, "test", async () => {
+    // Nobody can read a folder as a file.
+    const ignore = join(dir, ".design-kit/.gitignore");
+    rmSync(ignore);
+    mkdirSync(ignore);
+    return "done";
+  });
+  expect(result).toBe("done");
 });
 
 it("deletes the temporary file of a write that never ended, and no other", async () => {

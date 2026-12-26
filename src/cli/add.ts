@@ -341,6 +341,9 @@ async function add(
     transaction.snapshot(...run.snapshotPaths());
     await run.execute(install, withoutStory);
     transaction.commit();
+    result.diagnostics.push(
+      ...describeKeptFiles(paths.appDir, result.command, transaction.kept),
+    );
     return result;
   } catch (error) {
     return rollBack(result, transaction, paths, error, {

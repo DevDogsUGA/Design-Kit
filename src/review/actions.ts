@@ -292,7 +292,7 @@ function withProgress(
     decisions: {
       ...saved.decisions,
       [decision.id]: {
-        question: questionOf(decision),
+        question: questionOf(decision, facts.designs),
         choice,
         isSent,
         addressed,

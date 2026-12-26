@@ -27,11 +27,18 @@ import {
   sha256,
   withFileTransaction,
 } from "../../src/core/transaction";
+import { recoverFiles } from "../../src/core/recovery";
 
 const fault = vi.hoisted(() => ({
   /** Runs directly before a file appears at `path`. */
   beforePlace: undefined as ((path: string) => void) | undefined,
   hasNoLinks: false,
+  /** `.design-kit` is on another disk than the app. */
+  isOtherDisk: false,
+  cannotDelete: undefined as ((path: string) => boolean) | undefined,
+  beforeDelete: undefined as ((path: string) => void) | undefined,
+  /** As on Windows, while a program has a file in the folder open. */
+  cannotRenameFolders: false,
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof Fs>();
@@ -39,7 +46,18 @@ vi.mock("node:fs", async (importOriginal) => {
     ...actual,
     renameSync(from: string, to: string) {
       fault.beforePlace?.(to);
+      if (fault.cannotRenameFolders && actual.statSync(from).isDirectory())
+        throw Object.assign(new Error("in use"), { code: "EPERM" });
+      const isInState = (path: string) => path.includes(".design-kit");
+      if (fault.isOtherDisk && isInState(from) !== isInState(to))
+        throw Object.assign(new Error("another disk"), { code: "EXDEV" });
       actual.renameSync(from, to);
+    },
+    rmSync(path: string, options?: Fs.RmOptions) {
+      if (fault.cannotDelete?.(path))
+        throw Object.assign(new Error("in use"), { code: "EPERM" });
+      fault.beforeDelete?.(path);
+      actual.rmSync(path, options);
     },
     linkSync(from: string, to: string) {
       fault.beforePlace?.(to);
@@ -60,6 +78,10 @@ beforeEach(() => {
 afterEach(() => {
   fault.beforePlace = undefined;
   fault.hasNoLinks = false;
+  fault.isOtherDisk = false;
+  fault.cannotDelete = undefined;
+  fault.beforeDelete = undefined;
+  fault.cannotRenameFolders = false;
   rmSync(dir, { recursive: true, force: true });
   expect(countSignalHandlers()).toBe(signalHandlers);
 });
@@ -519,7 +541,6 @@ describe("FileTransaction", () => {
     ["on a disk without links", true],
   ])("a save in the last moment, %s", (_name, hasNoLinks) => {
     const button = () => join(dir, "draft", "button.tsx");
-    const manifest = () => join(dir, "package.json");
 
     /** Runs `edit` once, right before the transaction puts a file at `at`. */
     function open(at: string, edit: () => void) {
@@ -555,43 +576,182 @@ describe("FileTransaction", () => {
       expect(transaction.kept.map((kept) => kept.path)).toEqual([file]);
       expect(temporaryFiles()).toEqual([]);
     });
+  });
 
-    it("goes back to the draft when it came through an open file", () => {
-      const file = join(dir, "ui", "button.tsx");
-      const transaction = open(file, () => {
+  describe.each([
+    ["in .design-kit", { isOtherDisk: false, hasNoLinks: false }],
+    ["on another disk", { isOtherDisk: true, hasNoLinks: false }],
+    ["on a disk without links", { isOtherDisk: false, hasNoLinks: true }],
+  ])("a file that a program still has open, %s", (_name, disk) => {
+    const button = () => join(dir, "draft", "button.tsx");
+    const moved = () => join(dir, "ui", "button.tsx");
+    const manifest = () => join(dir, "package.json");
+
+    beforeEach(() => {
+      project();
+      Object.assign(fault, disk);
+    });
+    const begin = () =>
+      new FileTransaction({ journal: { appDir: dir, command: "test" } });
+    /** Opens a file now, and returns the program's later save. */
+    function openEarly(path: string) {
+      const descriptor = openSync(path, "r+");
+      return () => {
         writeSync(descriptor, "edited", 0);
         closeSync(descriptor);
-      });
-      const descriptor = openSync(button(), "r+");
-      expect(() => transaction.move(button(), file)).toThrow(FileConflict);
-      expect(readFileSync(button(), "utf8")).toBe("edited\n");
-      transaction.rollback();
-      expect(readFileSync(button(), "utf8")).toBe("edited\n");
-      expect(existsSync(file)).toBe(false);
-      expect(temporaryFiles()).toEqual([]);
+      };
+    }
+    const isEdited = (path: string) =>
+      readFileSync(path, "utf8").startsWith("edited");
+    const hiddenFiles = () =>
+      Object.keys(readTree()).filter(
+        (path) => path.endsWith(".tmp") && !path.startsWith(".design-kit/"),
+      );
+
+    const changes: [string, () => string, (t: FileTransaction) => void][] = [
+      ["a moved draft", button, (t) => t.move(button(), moved(), "moved")],
+      ["an updated file", manifest, (t) => t.write(manifest(), "written")],
+      ["a deleted file", manifest, (t) => t.remove(manifest())],
+      [
+        "a file with two updates",
+        manifest,
+        (t) => {
+          t.write(manifest(), "written");
+          t.write(manifest(), "written again");
+        },
+      ],
+    ];
+    it.each(changes)("gets the edit of %s back", (_case, path, change) => {
+      const original = readFileSync(path(), "utf8");
+      for (const end of ["commit", "rollback"] as const) {
+        const save = openEarly(path());
+        const transaction = begin();
+        change(transaction);
+        save();
+        if (end === "commit")
+          expect(() => transaction.commit()).toThrow(FileConflict);
+        transaction.rollback();
+        expect(isEdited(path())).toBe(true);
+        expect(existsSync(moved())).toBe(false);
+        expect(transaction.kept).toEqual([
+          { path: path(), original: expect.any(String) },
+        ]);
+        expect(readFileSync(transaction.kept[0]!.original!, "utf8")).toBe(
+          original,
+        );
+        expect(hiddenFiles()).toEqual([]);
+        writeFileSync(path(), original);
+      }
     });
 
-    it("gets its own file when it came through an open file that changes", () => {
-      const transaction = open(manifest(), () => {
-        writeSync(descriptor, "edited", 0);
-        closeSync(descriptor);
-      });
-      const original = readFileSync(manifest(), "utf8");
-      const descriptor = openSync(manifest(), "r+");
-      expect(() => transaction.write(manifest(), "written")).toThrow(
-        FileConflict,
-      );
+    it("gets a named copy of the edit when someone saved the path too", () => {
+      const save = openEarly(button());
+      const transaction = begin();
+      transaction.move(button(), moved());
+      save();
+      writeFileSync(button(), "saved");
+      expect(() => transaction.commit()).toThrow(FileConflict);
       transaction.rollback();
-      expect(readFileSync(manifest(), "utf8")).toBe(original);
-      expect(transaction.kept).toEqual([
-        { path: manifest(), original: null, copy: expect.any(String) },
-      ]);
-      expect(readFileSync(transaction.kept[0]!.copy!, "utf8")).toMatch(
-        /^edited/,
+      expect(readFileSync(button(), "utf8")).toBe("saved");
+      const copy = transaction.kept.find((kept) => kept.copy)?.copy;
+      expect(isEdited(copy!)).toBe(true);
+      expect(hiddenFiles()).toHaveLength(1);
+    });
+
+    it("is hidden from every tool until the end, and gone after it", () => {
+      const transaction = begin();
+      transaction.move(button(), moved());
+      transaction.write(manifest(), "written");
+      expect(hiddenFiles()).toHaveLength(disk.isOtherDisk ? 2 : 0);
+      expect(readFileSync(join(dir, ".design-kit/.gitignore"), "utf8")).toBe(
+        "*\n",
       );
-      expect(temporaryFiles()).toHaveLength(1);
+      // A test or a lint run that enters hidden folders looks for these.
+      expect(
+        Object.keys(readTree()).filter((path) =>
+          /aside.*\.(tsx|json)$/.test(path),
+        ),
+      ).toEqual([]);
+      transaction.commit();
+      expect(transaction.kept).toEqual([]);
+      expect(readdirSync(dir).sort()).toEqual([
+        "bun.lockb",
+        "draft",
+        "package.json",
+        "pnpm-lock.yaml",
+        "ui",
+      ]);
+      expect(hiddenFiles()).toEqual([]);
+    });
+
+    it("gets a named copy of an edit right before the deletion", () => {
+      const save = openEarly(manifest());
+      const transaction = begin();
+      transaction.write(manifest(), "written");
+      fault.beforeDelete = (path) => {
+        if (!/package\.json.*\.tmp$/.test(path)) return;
+        fault.beforeDelete = undefined;
+        save();
+      };
+      transaction.commit();
+      expect(fault.beforeDelete).toBeUndefined();
+      expect(readFileSync(manifest(), "utf8")).toBe("written");
+      const [kept] = transaction.kept;
+      expect(kept).toEqual({
+        path: manifest(),
+        original: null,
+        copy: expect.any(String),
+      });
+      expect(isEdited(kept!.copy!)).toBe(true);
+      expect(hiddenFiles()).toHaveLength(1);
+    });
+
+    it("gets a named copy of an edit after a commit that could not delete it", () => {
+      const save = openEarly(manifest());
+      const transaction = begin();
+      transaction.write(manifest(), "written");
+      fault.cannotDelete = (path) => /aside|recovery|-old/.test(path);
+      transaction.commit();
+      fault.cannotDelete = undefined;
+      fault.cannotRenameFolders = true;
+      save();
+      const [recovery] = recoverFiles(dir);
+      expect(recovery).toMatchObject({ restored: [], problems: [] });
+      expect(isEdited(recovery!.kept[0]!.copy!)).toBe(true);
+      expect(readFileSync(manifest(), "utf8")).toBe("written");
+      expect(existsSync(join(dir, ".design-kit"))).toBe(false);
+    });
+
+    it("does not end the commit when nobody can delete it", () => {
+      const transaction = begin();
+      transaction.write(manifest(), "written");
+      fault.cannotDelete = (path) => /aside|recovery|-old/.test(path);
+      transaction.commit();
+      expect(readFileSync(manifest(), "utf8")).toBe("written");
+      fault.cannotDelete = undefined;
+      // The next command cleans up, and restores nothing.
+      expect(recoverFiles(dir)).toEqual([]);
+      expect(readFileSync(manifest(), "utf8")).toBe("written");
+      expect(existsSync(join(dir, ".design-kit"))).toBe(false);
+      expect(hiddenFiles()).toEqual([]);
     });
   });
+
+  it.each(["package.json", "draft/button.tsx"])(
+    "puts the same %s back, so that an open program can still save it",
+    (path) => {
+      project();
+      const file = join(dir, path);
+      const descriptor = openSync(file, "r+");
+      const transaction = new FileTransaction();
+      if (path === "package.json") transaction.write(file, "written");
+      else transaction.move(file, join(dir, "ui", "button.tsx"));
+      transaction.rollback();
+      writeSync(descriptor, "edited", 0);
+      closeSync(descriptor);
+      expect(readFileSync(file, "utf8")).toMatch(/^edited/);
+    },
+  );
 
   it("gives its temporary files names that nobody else has", () => {
     project();
@@ -616,8 +776,8 @@ describe("FileTransaction", () => {
     expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual(
       others,
     );
-    // Two of someone else, and two of each transaction.
-    expect(names.size).toBe(6);
+    // Two of someone else, two of each transaction, and one of the rollback.
+    expect(names.size).toBe(7);
   });
 
   it("saves the originals before it changes a file, and deletes them at the end", () => {

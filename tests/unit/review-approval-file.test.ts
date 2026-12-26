@@ -24,6 +24,7 @@ const approval: ApprovalFile = {
       name: "Shape",
       items: ["ui-button"],
       options: { round: "A pill", square: "A box" },
+      designs: { round: "Round", square: "Square" },
       choice: {
         keep: ["round", "square"],
         as: "test",

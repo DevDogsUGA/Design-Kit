@@ -3,7 +3,7 @@
  * only the known fields, or null when a field is wrong.
  */
 import type { ColorScheme } from "../theme/types";
-import { type Question, questionOf } from "./choices";
+import type { Question } from "./choices";
 import type { CheckIssue, Choice, VariationKey } from "./contract";
 import { DEVICE_IDS, type Device, type DeviceSize } from "./project";
 
@@ -63,16 +63,21 @@ export function readId(value: unknown): string | null {
 
 /** The name and the options of a decision. */
 export function readQuestion(value: Record<string, unknown>): Question | null {
-  const options = readRecord(value.options, (text) =>
-    typeof text === "string" ? text : null,
-  );
+  const readText = (text: unknown) => (typeof text === "string" ? text : null);
+  const options = readRecord(value.options, readText);
+  const designs = readRecord(value.designs, readText);
   const items = readList(value.items, readId);
   const { name, description } = value;
   return typeof name === "string" &&
     (description === undefined || typeof description === "string") &&
     items &&
-    options
-    ? questionOf({ name, description, items, options })
+    options &&
+    designs
+    ? {
+        name,
+        ...(description !== undefined && { description }),
+        ...{ items, options, designs },
+      }
     : null;
 }
 

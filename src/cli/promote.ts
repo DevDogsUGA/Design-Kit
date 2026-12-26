@@ -63,7 +63,7 @@ import {
   approvalPath,
   type FileChange,
   followChanges,
-  formatApproval,
+  updateApproval,
   hashSource,
   readApprovalFiles,
 } from "../review/approval-file";
@@ -90,6 +90,7 @@ import {
   refuse,
   rollBack,
 } from "./add";
+import { describeKeptFiles } from "./recover";
 
 export interface PromoteOptions extends SharedCliOptions {
   /**
@@ -333,13 +334,18 @@ async function promoteLocked(
     }
     result.diagnostics.push(...checkDesignIds(moved, paths));
     transaction.commit();
+    result.diagnostics.push(
+      ...describeKeptFiles(paths.appDir, result.command, transaction.kept),
+    );
     return result;
   } catch (error) {
     const failure =
       error instanceof FileConflict
         ? filesChanged(
             [error.path],
-            "right before Design-Kit changed it, so nothing was promoted",
+            transaction.lateEdits().includes(error.path)
+              ? "during the checks, so nothing was promoted"
+              : "right before Design-Kit changed it, so nothing was promoted",
             paths,
           )
         : error;
@@ -763,7 +769,7 @@ async function planPromotion(
     const files = followChanges(approval.files, changes);
     update(
       join(paths.appDir, path),
-      () => formatApproval({ ...approval, files }),
+      (before) => updateApproval(before, { ...approval, files }),
       contents.get(path),
     );
   }

@@ -403,6 +403,7 @@ describe("the review list", () => {
       name: "Layout",
       items: ["tag"],
       options: { field: "Above" },
+      designs: { field: "Field" },
     };
     /** The server's own rules, because the page relies on their order. */
     const { missing } = createReview(

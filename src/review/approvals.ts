@@ -39,6 +39,7 @@ import {
   hashSource,
   parseApproval,
   readApprovalFiles,
+  updateApproval,
 } from "./approval-file";
 import { renameInQuestion } from "./choices";
 import {
@@ -274,7 +275,7 @@ export async function runApproval(
         hashBytes(appDir, Object.keys(files)),
         "during the approval",
       );
-      transaction.assertHeld();
+      transaction.assertReady();
       const file = join(appDir, path);
       transaction.write(
         file,
@@ -453,7 +454,7 @@ export async function removeApproval(
         [],
         async (transaction) => {
           transaction.remove(file, bytes);
-          transaction.assertHeld();
+          transaction.assertReady();
           await beforeCommit();
         },
         { journal: { appDir, command: "review" }, isHeld },
@@ -687,7 +688,10 @@ function renameInApprovals(
     const decisions = parsed.approval.decisions.map((decision) =>
       renameInQuestion(decision, from, to),
     );
-    const text = formatApproval({ ...parsed.approval, decisions });
+    const text = updateApproval(before.toString("utf8"), {
+      ...parsed.approval,
+      decisions,
+    });
     return [{ path, text, before }];
   });
 }
