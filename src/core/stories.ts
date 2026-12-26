@@ -1577,12 +1577,18 @@ export function hasSyntaxErrors(content: string, fileName: string): boolean {
   return syntaxErrors(content, fileName).length > 0;
 }
 
+/** Several readers look at one file, one after another. */
+let lastParsed: { content: string; fileName: string; file: SourceFile } | null =
+  null;
+
 export function parseSource(
   ts: Ts,
   content: string,
   fileName: string,
 ): SourceFile {
-  return ts.createSourceFile(
+  if (lastParsed?.content === content && lastParsed.fileName === fileName)
+    return lastParsed.file;
+  const file = ts.createSourceFile(
     fileName,
     content,
     ts.ScriptTarget.Latest,
@@ -1590,6 +1596,8 @@ export function parseSource(
     // A `.ts` file may hold `<T>value`, which does not parse as TSX.
     /\.[cm]?ts$/.test(fileName) ? ts.ScriptKind.TS : ts.ScriptKind.TSX,
   );
+  lastParsed = { content, fileName, file };
+  return file;
 }
 
 // Import paths

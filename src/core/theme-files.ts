@@ -122,7 +122,7 @@ function canonicalPath(path: string): string {
 }
 
 /** Splits `@scope/name/sub/path.css` into `@scope/name` and `./sub/path.css`. */
-function splitPackageSpecifier(
+export function splitPackageSpecifier(
   specifier: string,
 ): { name: string; subpath: string } | null {
   const parts = specifier.split("/");
@@ -149,20 +149,24 @@ function findPackageFolder(fromFile: string, name: string): string | null {
   }
 }
 
-/** Resolves one target of an `exports` map with the CSS conditions. */
-function resolveExportTarget(target: unknown, match: string): string | null {
+/** Resolves one target of an `exports` map. */
+function resolveExportTarget(
+  target: unknown,
+  match: string,
+  conditions: readonly string[],
+): string | null {
   if (typeof target === "string") return target.replaceAll("*", match);
   if (Array.isArray(target)) {
     for (const item of target) {
-      const found = resolveExportTarget(item, match);
+      const found = resolveExportTarget(item, match, conditions);
       if (found !== null) return found;
     }
     return null;
   }
   if (target && typeof target === "object") {
     for (const [key, value] of Object.entries(target)) {
-      if (!CSS_EXPORT_CONDITIONS.includes(key)) continue;
-      const found = resolveExportTarget(value, match);
+      if (!conditions.includes(key)) continue;
+      const found = resolveExportTarget(value, match, conditions);
       if (found !== null) return found;
     }
   }
@@ -170,9 +174,10 @@ function resolveExportTarget(target: unknown, match: string): string | null {
 }
 
 /** Resolves a subpath through an `exports` map, including `*` patterns. */
-function resolveExportsSubpath(
+export function resolveExportsSubpath(
   exports: unknown,
   subpath: string,
+  conditions: readonly string[] = CSS_EXPORT_CONDITIONS,
 ): string | null {
   const isSubpathMap =
     exports !== null &&
@@ -184,7 +189,7 @@ function resolveExportsSubpath(
     : { ".": exports };
 
   if (Object.hasOwn(map, subpath)) {
-    return resolveExportTarget(map[subpath], "");
+    return resolveExportTarget(map[subpath], "", conditions);
   }
   // Node uses the pattern with the longest prefix before the `*`.
   let best: { key: string; match: string } | null = null;
@@ -205,7 +210,9 @@ function resolveExportsSubpath(
       };
     }
   }
-  return best ? resolveExportTarget(map[best.key], best.match) : null;
+  return best
+    ? resolveExportTarget(map[best.key], best.match, conditions)
+    : null;
 }
 
 /**
