@@ -20,6 +20,7 @@ import { runReview } from "../../src/cli/review";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { toPosixPath } from "../../src/core/stories";
+import type { CommandOutput } from "../../src/core/transaction";
 import { runApproval } from "../../src/review/approvals";
 import type { ReviewItem } from "../../src/review/items";
 import { takeLock } from "../../src/review/lock";
@@ -172,7 +173,16 @@ async function killPromote(): Promise<void> {
   expect(read(ROUTE)).toContain("~/components/ui/button");
 }
 
-function promote(options: Partial<PromoteOptions> = {}, tools: string[] = []) {
+function promote(
+  options: Partial<PromoteOptions> = {},
+  tools: string[] = [],
+  answer = (): CommandOutput => ({
+    status: 1,
+    signal: null,
+    stdout: "",
+    stderr: "",
+  }),
+) {
   return runPromote(
     {
       cwd: dir,
@@ -188,7 +198,7 @@ function promote(options: Partial<PromoteOptions> = {}, tools: string[] = []) {
       log: () => {},
       runCommand: (command, args) => {
         tools.push([command, ...args].join(" "));
-        return { status: 1, signal: null, stdout: "", stderr: "" };
+        return answer();
       },
     },
   );
@@ -461,6 +471,35 @@ describe("while another process works", () => {
     await lock?.release();
   }, 30_000);
 
+  it.each([
+    ["promote", "during the checks"],
+    ["an approval", "before the approval is written"],
+  ])("stops %s that lost its lock %s", async (who) => {
+    execFileSync("git", ["config", "user.name", "Ada"], { cwd: dir });
+    const loseLock = () =>
+      rmSync(join(dir, LOCK), { recursive: true, force: true });
+    if (who === "promote") {
+      const result = await promote({}, [], () => {
+        loseLock();
+        return { status: 0, signal: null, stdout: "", stderr: "" };
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.diagnostics[0]?.message).toContain("files-lock");
+      expect(readTree()).toEqual(before);
+    } else {
+      write(`${UI}/old.stories.tsx`, 'import "./old";\nexport default {};\n');
+      const outcome = await approve(`${UI}/old.stories.tsx`, async () => {
+        loseLock();
+        return null;
+      });
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("files-lock"),
+      });
+      expect(exists("design-approvals")).toBe(false);
+    }
+  });
+
   it("waits for a short recovery, and then goes on", async () => {
     mkdirSync(join(dir, ".design-kit"));
     const lock = await takeLock(join(dir, LOCK));
@@ -483,7 +522,10 @@ describe("while another process works", () => {
 });
 
 /** Approves an item that stays in its place. */
-async function approve(file: string) {
+async function approve(
+  file: string,
+  confirm: () => Promise<string | null> = async () => null,
+) {
   const options = { appDir: dir, config: readDesignKitConfig(dir) };
   const item: ReviewItem = {
     id: "ui-button",
@@ -511,7 +553,7 @@ async function approve(file: string) {
     reviewed: sources[item.id]!.files,
     onStep: () => {},
     listItems: async () => [item],
-    confirm: async () => null,
+    confirm,
   });
 }
 

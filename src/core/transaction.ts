@@ -28,7 +28,12 @@ import {
   sha256,
   stateOf,
 } from "./files";
-import { Journal, type JournalOptions, type KeptFile } from "./recovery";
+import {
+  Journal,
+  type JournalOptions,
+  type KeptFile,
+  STATE_FOLDER,
+} from "./recovery";
 
 export { FileConflict, sha256 };
 export type { KeptFile };
@@ -255,6 +260,12 @@ export interface FileTransactionOptions {
    */
   journal?: JournalOptions;
   /**
+   * Whether this process still has the lock of the app's files. Someone can
+   * delete it by hand. Then another command may change the same files, so
+   * `assertHeld` and `commit` throw.
+   */
+  isHeld?: () => boolean;
+  /**
    * Runs before each change that goes through the transaction. Tests throw
    * here to make one step fail.
    */
@@ -480,12 +491,21 @@ export class FileTransaction {
     };
   }
 
+  /** Ask directly before a change that must not come after a lost lock. */
+  assertHeld(): void {
+    if (this.#options.isHeld?.() === false)
+      throw new Error(
+        `Someone deleted ${STATE_FOLDER}/files-lock, so another command may change the same files. Every file is back to its old state. Try again.`,
+      );
+  }
+
   /** Keeps every change. Throws after a signal, because the files are back. */
   commit(): void {
     if (this.#state === "interrupted") {
       throw new Error("A signal stopped the transaction.");
     }
     this.#assertActive();
+    this.assertHeld();
     this.#journal.finish();
     this.#state = "committed";
     this.#detach();

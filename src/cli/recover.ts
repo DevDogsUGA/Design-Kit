@@ -1,4 +1,5 @@
 /** What the commands say about files that a killed command left behind. */
+import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -15,7 +16,7 @@ import {
   STATE_FOLDER,
 } from "../core/recovery";
 import { toPosixPath } from "../core/stories";
-import { hasCode, readLock, takeLock } from "../review/lock";
+import { hasCode, type Lock, readLock, takeLock } from "../review/lock";
 
 const LOCK_FOLDER = "files-lock";
 /** A recovery takes less. A promotion takes longer, and nobody waits for it. */
@@ -39,15 +40,15 @@ export async function recoverProject(appDir: string): Promise<Diagnostic[]> {
  * Runs `change` while no other process changes the files of the app through
  * Design-Kit. It first restores the files of a killed command. `change` gets
  * what `recoverProject` returns, and it must stop when that has an error. A lock
- * that another process keeps is such an error.
+ * that another process keeps is such an error. `isHeld` is for the transaction.
  */
 export async function withFilesLock<T>(
   appDir: string,
-  change: (recovery: Diagnostic[]) => Promise<T>,
+  change: (recovery: Diagnostic[], isHeld: () => boolean) => Promise<T>,
 ): Promise<T> {
-  const unlock = await lockFiles(appDir);
-  if (unlock === null) {
-    return change([
+  const lock = await lockFiles(appDir);
+  if (lock === null) {
+    const busy: Diagnostic[] = [
       {
         id: "files.busy",
         severity: "error",
@@ -55,19 +56,20 @@ export async function withFilesLock<T>(
           "Another Design-Kit command, or an approval in the studio, changes the files of this app.",
         fix: `Wait for it, and then try again. If none runs, delete the folder ${STATE_FOLDER}/${LOCK_FOLDER}.`,
       },
-    ]);
+    ];
+    return change(busy, () => false);
   }
   try {
-    return await change(restoreFiles(appDir));
+    return await change(restoreFiles(appDir), lock.isHeld);
   } finally {
-    await unlock();
+    await lock.release();
   }
 }
 
 /** Null when another process keeps the lock. */
 async function lockFiles(
   appDir: string,
-): Promise<(() => Promise<void>) | null> {
+): Promise<Pick<Lock, "isHeld" | "release"> | null> {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
@@ -76,9 +78,12 @@ async function lockFiles(
       await removeReusedLock(path);
       const lock = await takeLock(path, startOf(process.pid) ?? "");
       if (lock) {
-        return async () => {
-          await lock.release();
-          removeStateFolder(state);
+        return {
+          isHeld: lock.isHeld,
+          release: async () => {
+            await lock.release();
+            if (existsSync(state)) removeStateFolder(state);
+          },
         };
       }
     } catch (error) {

@@ -253,6 +253,7 @@ export async function runApproval(
         hashBytes(appDir, Object.keys(files)),
         "during the approval",
       );
+      transaction.assertHeld();
       const file = join(appDir, path);
       transaction.write(
         file,
@@ -267,7 +268,7 @@ export async function runApproval(
 
     if (component === null) {
       onStep("write");
-      return await withFilesLock(appDir, async (recovery) => {
+      return await withFilesLock(appDir, async (recovery, isHeld) => {
         const problem = recovery.find(({ severity }) => severity === "error");
         if (problem)
           return { ok: false, error: `${problem.message} ${problem.fix}` };
@@ -287,6 +288,7 @@ export async function runApproval(
           }),
           {
             journal: { appDir: project.paths.appDir, command: "review" },
+            isHeld,
             ...deps.transaction,
           },
         );

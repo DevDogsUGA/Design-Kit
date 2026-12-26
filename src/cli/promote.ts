@@ -193,8 +193,8 @@ export async function runPromote(
       ),
     );
   }
-  return changeProject(options, result, () =>
-    promoteLocked(options, deps, result),
+  return changeProject(options, result, (isHeld) =>
+    promoteLocked(options, deps, result, isHeld),
   );
 }
 
@@ -202,6 +202,7 @@ async function promoteLocked(
   options: PromoteOptions,
   deps: PromoteDeps,
   result: CommandResult,
+  isHeld?: () => boolean,
 ): Promise<CommandResult> {
   const project = loadProject(options.cwd);
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
@@ -258,6 +259,7 @@ async function promoteLocked(
 
   const transaction = new FileTransaction({
     journal: { appDir: paths.appDir, command: "promote" },
+    isHeld,
     ...deps.transaction,
   });
   try {
