@@ -181,6 +181,7 @@ const review = (
 const state = (items: Record<string, ItemReview>): ReviewState => ({
   revision: 1,
   reviewer: null,
+  project: { items: [], devices: mergeDevices(), colorSchemes: ["light"] },
   designs: [],
   decisions: [],
   changes: [],

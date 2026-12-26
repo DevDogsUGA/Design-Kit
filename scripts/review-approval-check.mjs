@@ -1,4 +1,4 @@
-/* global document, fetch, history, innerWidth, localStorage, location, window */
+/* global document, history, innerWidth, localStorage, location, window */
 // Reviews and approves components in a real app, and checks the studio's Review
 // in a browser:
 //
@@ -450,9 +450,7 @@ try {
     (await entries()) <= 2,
     await path(),
   );
-  const { items: known } = await page.evaluate(() =>
-    fetch("/api/project").then((answer) => answer.json()),
-  );
+  const { items: known } = (await readState()).project;
   const chip = known.find(({ file }) =>
     file.endsWith("approval-chip.stories.tsx"),
   );

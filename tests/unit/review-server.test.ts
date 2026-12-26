@@ -199,12 +199,10 @@ describe("the review server", () => {
     ])
       expect((await get(path)).status).toBe(404);
   });
-  it("lists the items and passes on the prop types", async () => {
-    expect(await (await get("/api/project")).json()).toMatchObject({
+  it("says what never changes, and passes on the prop types", async () => {
+    expect(await (await get("/api/project")).json()).toEqual({
       name: "app",
-      colorSchemes: ["dark"],
-      devices: { phone: { width: 375, height: 812 } },
-      items: [{ id: "ui-button", group: "UI components" }],
+      storybook: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
     });
     // The id is one value, so it cannot add a parameter.
     const props = await get("/api/props?id=ui-button%26x");
@@ -217,6 +215,11 @@ describe("the review server", () => {
     const state = (await response.json()) as ReviewState;
     expect(state).toMatchObject({
       reviewer: "Ada",
+      project: {
+        colorSchemes: ["dark"],
+        devices: { phone: { width: 375, height: 812 } },
+        items: [{ id: "ui-button", group: "UI components" }],
+      },
       items: { "ui-button": { status: "ready" } },
       problems: [],
     });
@@ -314,7 +317,7 @@ describe("the review server", () => {
   });
   it("passes on Storybook's error", async () => {
     broken = true;
-    const response = await get("/api/project");
+    const response = await get("/api/review");
     broken = false;
     expect(response.status).toBe(502);
     expect(await response.json()).toMatchObject({

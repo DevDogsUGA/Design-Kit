@@ -252,7 +252,7 @@ describe("the state", () => {
       approving: null,
       problems: [],
     });
-    const { items } = await book.readProject();
+    const { items } = (await book.readState()).project;
     expect(Object.keys(state.items).sort()).toEqual(
       items.map(({ id }) => id).sort(),
     );
@@ -300,11 +300,24 @@ describe("the state", () => {
           ),
       ],
       ["design-review.json", () => write("design-review.json", "{")],
+      [
+        "a device size",
+        () =>
+          write(
+            "design-kit.json",
+            JSON.stringify({
+              ...config,
+              review: { breakpoints: { phone: { width: 420, height: 812 } } },
+            }),
+          ),
+      ],
       ["an action of another studio", () => finish(open(), "card")],
     ];
     for (const [name, change] of changes) {
       await change();
-      const next = (await book.readState()).revision;
+      const { revision: next, project } = await book.readState();
+      if (name === "a device size")
+        expect(project.devices.phone.width).toBe(420);
       expect(next, name).toBeGreaterThan(last);
       expect((await book.readState()).revision, name).toBe(next);
       last = next;
@@ -386,7 +399,7 @@ describe("the state", () => {
     const book = open();
     await finish(book, "button");
     expect(textsOf(await book.readState(), "button")).toEqual([]);
-    expect((await book.readProject()).colorSchemes).toEqual(["light"]);
+    expect((await book.readState()).project.colorSchemes).toEqual(["light"]);
     write(
       "src/app.css",
       ":root { --background: #fff; }\n.dark { --background: #000; }",
@@ -395,12 +408,16 @@ describe("the state", () => {
       "Approve 3 more variations.",
       "Check 3 more variations.",
     ]);
-    expect((await book.readProject()).colorSchemes).toEqual(["light", "dark"]);
+    expect((await book.readState()).project.colorSchemes).toEqual([
+      "light",
+      "dark",
+    ]);
   });
   it("follows design-kit.json, and keeps the last one while it is broken", async () => {
     const book = open();
     const groupOf = async () =>
-      (await book.readProject()).items.find(({ id }) => id === "card")?.group;
+      (await book.readState()).project.items.find(({ id }) => id === "card")
+        ?.group;
     expect(await groupOf()).toBe("Components");
     write(
       "design-kit.json",
@@ -418,7 +435,7 @@ describe("the state", () => {
         review: { breakpoints: { phone: { width: 400, height: 900 } } },
       }),
     );
-    const { devices } = await book.readProject();
+    const { devices } = (await book.readState()).project;
     expect(devices).toMatchObject({
       desktop: { width: 1280, height: 800 },
       phone: { width: 400, height: 900 },
@@ -1189,7 +1206,7 @@ describe("with the app's real files", () => {
         state: "done",
       },
     ]);
-    const { items } = await book.readProject();
+    const { items } = (await book.readState()).project;
     expect(items.find(({ id }) => id === "ui-chip")?.versions).toMatchObject([
       { design: "round", file: "src/ui/chip.stories.tsx" },
     ]);

@@ -5,6 +5,7 @@
  * time, and it works out every status. The studio shows those and decides
  * nothing itself.
  *
+ *   GET  /api/project                    StudioProject
  *   GET  /api/review?revision=<n>        ReviewState, or 204 when <n> is current
  *   POST /api/review                     ReviewAction in, ActionResult out
  *   GET  /api/review/approval?item=<id>  ApprovalPlan
@@ -12,7 +13,7 @@
  * This file is safe to load in a browser.
  */
 import type { ColorScheme } from "../theme/types";
-import type { Device, DeviceSize } from "./project";
+import type { Device, DeviceSize, ShownProject } from "./project";
 
 // ---- design-review.json, which agents write and people commit
 
@@ -178,10 +179,12 @@ export interface ReviewState {
   revision: number;
   /** Git's user.name, or null when Git has none. */
   reviewer: string | null;
+  /** The items, sizes and themes that this review is about. */
+  project: ShownProject;
   designs: Design[];
   decisions: DecisionState[];
   changes: RequestedChange[];
-  /** By item id. It has every item of GET /api/project. */
+  /** By item id. It has every item of `project`. */
   items: Record<string, ItemReview>;
   /**
    * Set while an approval moves files and runs the checks, also one that another

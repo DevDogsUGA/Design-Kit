@@ -1,16 +1,26 @@
 import type { ColorScheme } from "../theme/types";
 import type { ReviewItem } from "./items";
 
-/** What `GET /api/project` returns. */
-export interface ReviewProject {
+/** What `GET /api/project` returns. It never changes while the studio runs. */
+export interface StudioProject {
   name: string;
   /** Origin of the Storybook that renders the previews. */
   storybook: string;
+}
+
+/**
+ * What the previews show. It comes with the review, because a review of one
+ * phone size must never meet a preview of another.
+ */
+export interface ShownProject {
   colorSchemes: ColorScheme[];
   /** Sizes of the preview frames, from `review.breakpoints` or `DEVICES`. */
   devices: Record<Device, DeviceSize>;
   items: ReviewItem[];
 }
+
+/** Both parts, as the page uses them. */
+export type ReviewProject = StudioProject & ShownProject;
 
 export interface DeviceSize {
   width: number;

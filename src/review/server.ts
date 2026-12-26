@@ -12,7 +12,7 @@ import type { RunCommand } from "../core/transaction";
 import { parseAction } from "./actions";
 import { PAGE_PATHS } from "./address";
 import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
-import type { ReviewProject } from "./project";
+import type { StudioProject } from "./project";
 
 const ASSETS: Readonly<Record<string, string>> = {
   "studio.js": "text/javascript; charset=utf-8",
@@ -20,6 +20,7 @@ const ASSETS: Readonly<Record<string, string>> = {
 };
 const STORYBOOK_TIMEOUT_MS = 60_000;
 const MAX_BODY_BYTES = 1024 * 1024;
+const STARTING = "Storybook is still starting.";
 
 class HttpError extends Error {
   constructor(
@@ -38,7 +39,7 @@ export interface ReviewServerOptions {
   /** Folder of the app, with design-kit.json. */
   appDir: string;
   config: DesignKitConfig;
-  project: Pick<ReviewProject, "name">;
+  project: Pick<StudioProject, "name">;
   /** Replacements for the app's files and for Git in tests. */
   files?: AppFiles;
   runCommand?: RunCommand;
@@ -66,7 +67,7 @@ export async function startReviewServer(
   let origin = "";
 
   async function ask(path: string): Promise<unknown> {
-    if (!storybook) throw new HttpError(503, "Storybook is still starting.");
+    if (!storybook) throw new HttpError(503, STARTING);
     let response: Response;
     try {
       response = await fetch(storybook + path, {
@@ -170,14 +171,11 @@ export async function startReviewServer(
       return;
     }
     if (pathname === "/api/project") {
-      const { items, devices, colorSchemes } = await book.readProject();
+      if (!storybook) throw new HttpError(503, STARTING);
       sendJson(response, 200, {
         ...options.project,
-        storybook: storybook ?? "",
-        colorSchemes,
-        devices,
-        items,
-      } satisfies ReviewProject);
+        storybook,
+      } satisfies StudioProject);
       return;
     }
     if (pathname === "/api/review") {

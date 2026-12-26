@@ -8,7 +8,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { detectColorSchemes } from "../cli/doctor";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { type RunCommand, runCommand, sha256 } from "../core/transaction";
-import type { ColorScheme } from "../theme/types";
 import {
   type Actor,
   affectedItems,
@@ -41,7 +40,7 @@ import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
 import { listItems, type ReviewItem } from "./items";
 import { hashWithoutFolders, type MovedSource } from "./moves";
-import { type Device, type DeviceSize, mergeDevices } from "./project";
+import { mergeDevices } from "./project";
 import {
   createReview,
   describeReview,
@@ -61,12 +60,6 @@ const RETURN_POLL_MS = 100;
 export type { Actor } from "./actions";
 
 export interface ReviewBook {
-  /** The items and sizes for `GET /api/project`. */
-  readProject: () => Promise<{
-    items: ReviewItem[];
-    devices: Record<Device, DeviceSize>;
-    colorSchemes: ColorScheme[];
-  }>;
   /** An agent does not see the drafts of the reviewer. */
   readState: (actor?: Actor) => Promise<ReviewState>;
   /** Resolves when the action is saved. An approval can take minutes. */
@@ -252,9 +245,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
 
   /** Gives the state its revision, which grows when anything changed. */
   function publish(snapshot: Snapshot, stored: StoredReview): Current {
-    const review = createReview(snapshot.facts, stored.saved);
+    const { facts } = snapshot;
+    const review = createReview(facts, stored.saved);
     const content: Omit<ReviewState, "revision"> = {
       reviewer: snapshot.reviewer,
+      project: {
+        items: [...facts.items],
+        devices: facts.devices,
+        colorSchemes: [...facts.colorSchemes],
+      },
       ...describeReview(review),
       approving:
         approving ??
@@ -579,14 +578,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   const act = async (action: BookAction, actor: Actor) =>
     hideDrafts(await track(() => run(action, actor)), actor);
   return {
-    readProject: async () => {
-      const { facts } = (await track(readCurrent)).snapshot;
-      return {
-        items: [...facts.items],
-        devices: facts.devices,
-        colorSchemes: [...facts.colorSchemes],
-      };
-    },
     readState: async (actor = { role: "reviewer" }) => {
       const { state } = await track(readCurrent);
       return actor.role === "agent" ? withoutDrafts(state) : state;

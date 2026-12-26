@@ -202,9 +202,11 @@ try {
     (await path()) === "/library/check-notice?story=loud",
     await path(),
   );
-  const project = await page.evaluate(() =>
-    fetch("/api/project").then((response) => response.json()),
-  );
+  const project = await page.evaluate(async () => {
+    const read = async (path) => (await fetch(path)).json();
+    const { project: shown } = await read("/api/review");
+    return { ...(await read("/api/project")), ...shown };
+  });
   storybook = project.storybook;
   const notice = project.items.find(({ id }) => id === "check-notice");
   check(
