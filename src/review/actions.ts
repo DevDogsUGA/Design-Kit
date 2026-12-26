@@ -11,7 +11,6 @@ import type {
   VariationKey,
 } from "./contract";
 import type { ReviewItem } from "./items";
-import type { MovedSource } from "./moves";
 import { DEVICE_IDS, isSameSize } from "./project";
 import {
   isWaived,
@@ -542,6 +541,12 @@ export function renameItem(
     waived: move(saved.waived),
     ended: move(saved.ended),
   };
+}
+
+/** `ItemFacts.source` before and after a move. */
+export interface MovedSource {
+  from: string;
+  to: string;
 }
 
 /** Lets the entries of an item count for its source after a move. */

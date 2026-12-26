@@ -13,7 +13,7 @@ import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
 import { type RunCommand, runCommand } from "../../src/core/transaction";
-import { hashSource } from "../../src/review/approval-file";
+import { type FileChange, hashSource } from "../../src/review/approval-file";
 import * as appFunctions from "../../src/review/approvals";
 import {
   type Actor,
@@ -28,7 +28,6 @@ import type {
   VariationKey,
 } from "../../src/review/contract";
 import { takeLock } from "../../src/review/lock";
-import type { FileChange } from "../../src/review/moves";
 import { mergeDevices } from "../../src/review/project";
 import type { SavedReview } from "../../src/review/rules";
 import { createSourceReader } from "../../src/review/sources";
@@ -147,7 +146,7 @@ const writeApproval: AppFiles["runApproval"] = async ({
   const problem = await confirm(approval);
   if (problem) return { ok: false, error: problem };
   write(`design-approvals/${item.id}.json`, JSON.stringify(approval));
-  return { ok: true, item: item.id, approval };
+  return { ok: true, item: item.id, approval, changes: [] };
 };
 
 function open(appFiles: AppFiles | undefined = files): ReviewBook {
@@ -1228,11 +1227,7 @@ describe("with the app's real files", () => {
         ...real,
         planApproval: (options, item) =>
           appFunctions.planApproval(options, item, passes),
-        runApproval: async (options) => {
-          const before = hashFiles();
-          const outcome = await appFunctions.runApproval(options, passes);
-          return { ...outcome, changes: changesSince(before) };
-        },
+        runApproval: (options) => appFunctions.runApproval(options, passes),
       },
     });
     books.push(book);

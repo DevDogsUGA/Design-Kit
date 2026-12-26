@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -298,6 +299,41 @@ describe("an approval of a draft", () => {
     expect(exists("src/draft/chip.tsx")).toBe(true);
     expect(exists("src/ui/chip.tsx")).toBe(false);
     expect(exists("design-approvals/ui-chip.json")).toBe(false);
+  });
+  it.each<[string, () => void, number]>([
+    ["keeps the marks of an item that imports the draft", () => {}, 0],
+    [
+      "drops them when an agent also swaps two folders in that item",
+      () => {
+        const path = join(app, "src/ui/card.tsx");
+        const text = readFileSync(path, "utf8");
+        writeFileSync(
+          path,
+          text
+            .replace("../red/", "../?/")
+            .replace("../blue/", "../red/")
+            .replace("../?/", "../blue/"),
+        );
+      },
+      2,
+    ],
+  ])("%s", async (_, change, missing) => {
+    write("src/red/value.ts", "export const value = 1;\n");
+    write("src/blue/value.ts", "export const value = 2;\n");
+    component("draft/chip");
+    component(
+      "ui/card",
+      'import "../draft/chip";\nimport { value as a } from "../red/value";\nimport { value as b } from "../blue/value";\nexport const both = [a, b];',
+    );
+    const book = open();
+    await finish(book, "draft-chip");
+    await finish(book, "ui-card");
+    duringChecks = change;
+    const { state } = await act(book, { type: "approve", item: "draft-chip" });
+    expect(readFileSync(join(app, "src/ui/card.tsx"), "utf8")).toContain(
+      'import "./chip"',
+    );
+    expect(state.items["ui-card"]?.missing).toHaveLength(missing);
   });
   it("stops when someone deletes its lock during the checks", async () => {
     component("draft/chip");

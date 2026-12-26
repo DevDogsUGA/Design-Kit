@@ -1,7 +1,7 @@
 /** The approval files, and what Approve does to the app. */
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   CommandFailure,
@@ -13,14 +13,18 @@ import {
 } from "../cli/add";
 import {
   findMissingTestSetup,
+  listChanges,
   type PromoteDeps,
   type PromotedChange,
   type PromoteStep,
   runPromote,
 } from "../cli/promote";
+import { withFilesLock } from "../cli/recover";
 import type { CommandResult } from "../core/cli-types";
 import type { DesignKitConfig } from "../core/config";
+import { toPosixPath } from "../core/stories";
 import {
+  FileConflict,
   type FileTransaction,
   type RunCommand,
   runCommand,
@@ -29,6 +33,8 @@ import {
 import { LOADED_STORY } from "../vitest/story-coverage";
 import {
   approvalPath,
+  type FileChange,
+  followChanges,
   formatApproval,
   hashSource,
   readApprovalFiles,
@@ -55,7 +61,13 @@ export type ApprovalRecord = Pick<
 
 export type ApprovalOutcome =
   /** `item` is the id after the move. */
-  | { ok: true; item: string; approval: ApprovalFile }
+  | {
+      ok: true;
+      item: string;
+      approval: ApprovalFile;
+      /** Every file that the approval wrote or moved. */
+      changes: FileChange[];
+    }
   | { ok: false; error: string; details?: string };
 
 /** Replacements for child processes and waiting times in tests. */
@@ -177,6 +189,8 @@ export async function runApproval(
     const start = await prepare(appDir, item, deps.runCommand);
     if (!start.ok) return start;
     const { component, approvedBy, project } = start;
+    // An edit of the approval file during the checks must stay.
+    const { contents } = await readApprovalFiles(appDir);
 
     const reader = createSourceReader({ appDir, config: project.config });
     /** The item is at `file`, and every other item stays where it is. */
@@ -215,7 +229,11 @@ export async function runApproval(
       if (path === null) throw new Error(badId(id));
       const designs = renameInDesigns(appDir, item.id, id);
       if (designs !== null)
-        transaction.write(join(appDir, DESIGN_FILE_NAME), designs);
+        transaction.write(
+          join(appDir, DESIGN_FILE_NAME),
+          designs.text,
+          designs.before,
+        );
       const problem = await options.confirm(approval);
       if (problem) {
         throw new CommandFailure(
@@ -224,7 +242,12 @@ export async function runApproval(
         );
       }
       assertSame(files, rehash(appDir, files), "during the approval");
-      transaction.write(join(appDir, path), formatApproval(approval));
+      const file = join(appDir, path);
+      transaction.write(
+        file,
+        formatApproval(approval),
+        transaction.writes.get(file) ?? contents.get(path) ?? null,
+      );
       return approval;
     };
 
@@ -233,21 +256,30 @@ export async function runApproval(
 
     if (component === null) {
       onStep("write");
-      assertSame(reviewed, await readFiles(item.file), "after the review");
-      const approval = await withFileTransaction(
-        [],
-        (transaction) => finish(transaction, item.id, item.file, reviewed),
-        {
-          journal: { appDir: project.paths.appDir, command: "review" },
-          ...deps.transaction,
-        },
-      );
-      return { ok: true, item: item.id, approval };
+      return await withFilesLock(appDir, async (recovery) => {
+        const problem = recovery.find(({ severity }) => severity === "error");
+        if (problem) throw new CommandFailure(1, problem);
+        assertSame(reviewed, await readFiles(item.file), "after the review");
+        return await withFileTransaction(
+          [],
+          async (transaction): Promise<ApprovalOutcome> => ({
+            ok: true,
+            item: item.id,
+            approval: await finish(transaction, item.id, item.file, reviewed),
+            changes: listChanges({ transaction, moved: [] }, appDir),
+          }),
+          {
+            journal: { appDir: project.paths.appDir, command: "review" },
+            ...deps.transaction,
+          },
+        );
+      });
     }
 
     let expected = reviewed;
     let storyFile = item.file;
     let approval: ApprovalFile | undefined;
+    let changes: FileChange[] = [];
     const result = await promote(
       appDir,
       component,
@@ -257,7 +289,8 @@ export async function runApproval(
           assertSame(reviewed, await readFiles(item.file), "after the review"),
         afterMove: async (change) => {
           storyFile = movedPath(item.file, change);
-          expected = afterMove(reviewed, change, appDir);
+          // Only the transaction may make a difference.
+          expected = followChanges(reviewed, listChanges(change, appDir));
           assertSame(
             expected,
             await readFiles(storyFile),
@@ -282,6 +315,7 @@ export async function runApproval(
             "during the approval",
           );
           approval = await finish(change.transaction, id, storyFile, expected);
+          changes = listChanges(change, appDir);
         },
       },
       deps,
@@ -293,9 +327,15 @@ export async function runApproval(
         error: `design-kit promote did not change ${component}, so nothing was approved. Reload the studio and try again.`,
       };
     }
-    return { ok: true, item: approval.item, approval };
+    return { ok: true, item: approval.item, approval, changes };
   } catch (error) {
-    return { ok: false, error: messageOf(error) };
+    return {
+      ok: false,
+      error:
+        error instanceof FileConflict
+          ? `${toPosixPath(relative(appDir, error.path))} changed during the approval, so nothing was approved. Try again.`
+          : messageOf(error),
+    };
   }
 }
 
@@ -304,27 +344,6 @@ type Hashes = Record<string, string>;
 
 const movedPath = (from: string, { moved }: PromotedChange): string =>
   moved.find((move) => move.from === from)?.to ?? from;
-
-/**
- * The reviewed files at their new place. Only the transaction may make a
- * difference, so the hashes come from what it wrote and not from the disk.
- */
-function afterMove(
-  files: Hashes,
-  change: PromotedChange,
-  appDir: string,
-): Hashes {
-  return Object.fromEntries(
-    Object.entries(files)
-      .map(([from, hash]) => {
-        const path = movedPath(from, change);
-        const written = change.transaction.written(join(appDir, path));
-        return [path, written ? hashSource(written) : hash] as const;
-      })
-      // The source reader has this order too.
-      .sort(([a], [b]) => (a < b ? -1 : 1)),
-  );
-}
 
 /** Reads the same files again, without a look at what they import. */
 function rehash(appDir: string, files: Hashes): Hashes {
@@ -511,17 +530,18 @@ async function findMovedItem(
 }
 
 /**
- * The text of design-review.json with the new id of a moved item. Null when the
- * file does not name the old id.
+ * The text of design-review.json with the new id of a moved item, and the bytes
+ * that it replaces. Null when the file does not name the old id.
  */
 function renameInDesigns(
   appDir: string,
   from: string,
   to: string,
-): string | null {
+): { text: string; before: Buffer } | null {
   const file = join(appDir, DESIGN_FILE_NAME);
   if (from === to || !existsSync(file)) return null;
-  const text = readFileSync(file, "utf8");
+  const before = readFileSync(file);
+  const text = before.toString("utf8");
   if (!text.includes(JSON.stringify(from))) return null;
   const result = renameInDesignFile(text, from, to);
   if (!result.ok) {
@@ -530,7 +550,7 @@ function renameInDesigns(
       errorDiagnostic("approve.design-id", result.error),
     );
   }
-  return result.text === text ? null : result.text;
+  return result.text === text ? null : { text: result.text, before };
 }
 
 /** Splits a refusal into sentences for the reviewer and a command's output. */

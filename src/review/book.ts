@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { detectColorSchemes } from "../cli/doctor";
 import { recoverProject } from "../cli/recover";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
-import { type RunCommand, runCommand } from "../core/transaction";
+import { type RunCommand, runCommand, sha256 } from "../core/transaction";
 import {
   type Actor,
   affectedItems,
@@ -21,6 +21,7 @@ import {
   renameItem,
   type SavedAction,
 } from "./actions";
+import { followChanges } from "./approval-file";
 import {
   type ApprovalOutcome,
   type ApprovalRecord,
@@ -40,12 +41,6 @@ import type {
 import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
 import { listItems, type ReviewItem } from "./items";
-import {
-  type FileChange,
-  type MovedSource,
-  moveSource,
-  sourceOf,
-} from "./moves";
 import { mergeDevices } from "./project";
 import {
   createReview,
@@ -87,15 +82,12 @@ export interface ReviewBook {
   close: () => Promise<void>;
 }
 
-/** Without `changes`, only the approval file counts after a move. */
-type Outcome = ApprovalOutcome & { changes?: FileChange[] };
-
 /** The functions that read and write the app's files. Tests replace them. */
 export interface AppFiles {
   createSourceReader: typeof createSourceReader;
   readApprovals: typeof readApprovals;
   planApproval: typeof planApproval;
-  runApproval: (options: Parameters<typeof runApproval>[0]) => Promise<Outcome>;
+  runApproval: typeof runApproval;
   removeApproval: typeof removeApproval;
 }
 
@@ -257,7 +249,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
    * back. Returns why that was not possible.
    */
   async function recover(): Promise<string | null> {
-    const found = await Promise.resolve(recoverProject(appDir));
+    const found = await recoverProject(appDir);
     const textOf = ({ message, fix }: (typeof found)[number]) =>
       fix === undefined ? message : `${message} ${fix}`;
     const failed = found.filter(({ severity }) => severity === "error");
@@ -423,7 +415,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         },
         listItems: readBuiltItems,
       })
-      .catch((error: unknown): Outcome => ({
+      .catch((error: unknown): ApprovalOutcome => ({
         ok: false,
         error: error instanceof Error ? error.message : String(error),
       }));
@@ -525,18 +517,23 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  /** The approved item can have a new id, and other items a new import path. */
+  /**
+   * Marks count for one source. This gives them the source that an item has when
+   * the approval accounts for every difference in its files. After any other
+   * edit the item has another source, and needs a new review.
+   */
   function followMove(
     saved: SavedReview,
     { facts }: Snapshot,
     id: string,
-    { item, changes = [] }: Extract<Outcome, { ok: true }>,
+    { item, changes }: Extract<ApprovalOutcome, { ok: true }>,
   ): SavedReview {
-    const moved: Record<string, MovedSource> = {};
-    for (const [each, source] of Object.entries(facts.sources)) {
-      const change = moveSource(source, changes);
-      if (change) moved[each === id ? item : each] = change;
-    }
+    const moved = Object.fromEntries(
+      Object.entries(facts.sources).map(([each, { files, source }]) => [
+        each === id ? item : each,
+        { from: source, to: sourceOf(followChanges(files, changes)) },
+      ]),
+    );
     return moveSources(renameItem(saved, id, item), moved);
   }
 
@@ -685,6 +682,9 @@ function hideDrafts(result: ActionResult, actor: Actor): ActionResult {
     ? { ...result, state: withoutDrafts(result.state) }
     : result;
 }
+
+const sourceOf = (files: ItemFacts["files"]): string =>
+  sha256(JSON.stringify(Object.entries(files)));
 
 function describeSources(sources: ItemSources | undefined): ItemFacts {
   const { files, uses } = sources ?? { files: {}, uses: [] };

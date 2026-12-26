@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type * as JsoncParser from "jsonc-parser";
@@ -22,12 +23,32 @@ import { runAdd } from "../../src/cli/add";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { renderFallbackStory } from "../../src/core/stories";
-import type { CommandOutput, RunCommand } from "../../src/core/transaction";
+import {
+  type CommandOutput,
+  type RunCommand,
+  sha256,
+} from "../../src/core/transaction";
+import { mergeDevices } from "../../src/review/project";
 import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 import { readMetaTags } from "../../src/vitest/story-meta";
 
-/** When set, every edit of a JSON file returns this text. */
-const fault = vi.hoisted(() => ({ editedJson: null as string | null }));
+const fault = vi.hoisted(() => ({
+  /** When set, every edit of a JSON file returns this text. */
+  editedJson: null as string | null,
+  /** Runs after each asynchronous read of a file. */
+  afterRead: null as ((path: string) => void) | null,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return {
+    ...actual,
+    readFile: async (path: string, options?: BufferEncoding) => {
+      const content = await actual.readFile(path, options);
+      fault.afterRead?.(path);
+      return content;
+    },
+  };
+});
 vi.mock("jsonc-parser", async (importOriginal) => {
   const actual = await importOriginal<typeof JsoncParser>();
   return {
@@ -61,6 +82,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   fault.editedJson = null;
+  fault.afterRead = null;
   vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -2097,7 +2119,12 @@ describe("checks", () => {
       {
         beforeMove: async () => {
           write(path, "// saved now\n");
-          saved = readTree();
+          // The folder of the lock is there only while the command runs.
+          saved = Object.fromEntries(
+            Object.entries(readTree()).filter(
+              ([file]) => !file.includes(".design-kit"),
+            ),
+          );
         },
       },
     );
@@ -2245,6 +2272,50 @@ describe("checks", () => {
       expect(ids(result)).toEqual(["promote.failed"]);
       expect(readTree()).toEqual(before);
     }
+  });
+
+  it("keeps an approval that someone edits while the plan reads it", async () => {
+    draft("button");
+    const file = "design-approvals/ui-card.json";
+    const approval = {
+      schemaVersion: 1,
+      item: "ui-card",
+      name: "Card",
+      approvedBy: "Ada",
+      approvedAt: "2026-12-26T00:00:00.000Z",
+      decisions: [],
+      variations: [],
+      devices: mergeDevices(),
+      waived: [],
+      files: { [`${DRAFT}/button.tsx`]: sha256(read(`${DRAFT}/button.tsx`)) },
+    };
+    write(file, JSON.stringify(approval));
+    const edited = JSON.stringify({ ...approval, approvedBy: "Grace" });
+    fault.afterRead = (path) => {
+      if (path === join(dir, file)) write(file, edited);
+    };
+    const result = await promote("button", { skipChecks: true });
+    expect(ids(result)).toEqual(["promote.files-changed"]);
+    expect(result.diagnostics[0]?.message).toContain(file);
+    expect(read(file)).toBe(edited);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+  });
+
+  it("stops when someone saves the draft at its old place during the checks", async () => {
+    draft("button");
+    const result = await promote(
+      "button",
+      {},
+      {
+        runCommand: () => {
+          write(`${DRAFT}/button.tsx`, "// edited\n");
+          return OK;
+        },
+      },
+    );
+    expect(ids(result)).toEqual(["promote.files-changed", "promote.file-kept"]);
+    expect(read(`${DRAFT}/button.tsx`)).toBe("// edited\n");
+    expect(exists(`${UI}/button.tsx`)).toBe(false);
   });
 
   it("writes nothing to stdout", async () => {
