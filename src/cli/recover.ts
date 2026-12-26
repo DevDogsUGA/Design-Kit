@@ -159,9 +159,17 @@ export function describeKeptFiles(
 }
 
 function describeKept(
-  { path, original }: KeptFile,
+  { path, original, copy }: KeptFile,
   show: (path: string) => string,
 ): Omit<Diagnostic, "id"> {
+  if (copy !== undefined) {
+    return {
+      severity: "warning",
+      message: `${show(path)} changed at the moment when Design-Kit replaced it. The file with that change is ${show(copy)}.`,
+      file: show(path),
+      fix: `Compare the two files, and then delete ${show(copy)}.`,
+    };
+  }
   return {
     severity: "warning",
     message: `${show(path)} has a change that Design-Kit did not make, so it stays as it is. ${

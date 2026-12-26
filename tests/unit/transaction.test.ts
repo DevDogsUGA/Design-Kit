@@ -1,17 +1,21 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import type * as Fs from "node:fs";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -24,6 +28,28 @@ import {
   withFileTransaction,
 } from "../../src/core/transaction";
 
+const fault = vi.hoisted(() => ({
+  /** Runs directly before a file appears at `path`. */
+  beforePlace: undefined as ((path: string) => void) | undefined,
+  hasNoLinks: false,
+}));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof Fs>();
+  return {
+    ...actual,
+    renameSync(from: string, to: string) {
+      fault.beforePlace?.(to);
+      actual.renameSync(from, to);
+    },
+    linkSync(from: string, to: string) {
+      fault.beforePlace?.(to);
+      if (fault.hasNoLinks)
+        throw Object.assign(new Error("no links"), { code: "EPERM" });
+      actual.linkSync(from, to);
+    },
+  };
+});
+
 let dir: string;
 let signalHandlers: number;
 
@@ -32,6 +58,8 @@ beforeEach(() => {
   signalHandlers = countSignalHandlers();
 });
 afterEach(() => {
+  fault.beforePlace = undefined;
+  fault.hasNoLinks = false;
   rmSync(dir, { recursive: true, force: true });
   expect(countSignalHandlers()).toBe(signalHandlers);
 });
@@ -484,6 +512,112 @@ describe("FileTransaction", () => {
       transaction.rollback();
       expect(readFileSync(file, "utf8")).toBe("edited");
     });
+  });
+
+  describe.each([
+    ["with links", false],
+    ["on a disk without links", true],
+  ])("a save in the last moment, %s", (_name, hasNoLinks) => {
+    const button = () => join(dir, "draft", "button.tsx");
+    const manifest = () => join(dir, "package.json");
+
+    /** Runs `edit` once, right before the transaction puts a file at `at`. */
+    function open(at: string, edit: () => void) {
+      project();
+      fault.hasNoLinks = hasNoLinks;
+      fault.beforePlace = (path) => {
+        if (path !== at) return;
+        fault.beforePlace = undefined;
+        edit();
+      };
+      return new FileTransaction({ journal: { appDir: dir, command: "test" } });
+    }
+    const temporaryFiles = () =>
+      readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((path) =>
+        path.endsWith(".tmp"),
+      );
+
+    it.each([
+      ["an update", "package.json"],
+      ["a new file", "ui/new.tsx"],
+      ["the new place of a move", "ui/button.tsx"],
+    ])("stops %s, and stays", (_case, path) => {
+      const file = join(dir, path);
+      const transaction = open(file, () => write(path, "edited"));
+      expect(() => {
+        if (path === "ui/button.tsx") transaction.move(button(), file);
+        else transaction.write(file, "written");
+      }).toThrow(FileConflict);
+      expect(readFileSync(file, "utf8")).toBe("edited");
+      transaction.rollback();
+      expect(readFileSync(file, "utf8")).toBe("edited");
+      expect(readFileSync(button(), "utf8")).toBe("button\n");
+      expect(transaction.kept.map((kept) => kept.path)).toEqual([file]);
+      expect(temporaryFiles()).toEqual([]);
+    });
+
+    it("goes back to the draft when it came through an open file", () => {
+      const file = join(dir, "ui", "button.tsx");
+      const transaction = open(file, () => {
+        writeSync(descriptor, "edited", 0);
+        closeSync(descriptor);
+      });
+      const descriptor = openSync(button(), "r+");
+      expect(() => transaction.move(button(), file)).toThrow(FileConflict);
+      expect(readFileSync(button(), "utf8")).toBe("edited\n");
+      transaction.rollback();
+      expect(readFileSync(button(), "utf8")).toBe("edited\n");
+      expect(existsSync(file)).toBe(false);
+      expect(temporaryFiles()).toEqual([]);
+    });
+
+    it("gets its own file when it came through an open file that changes", () => {
+      const transaction = open(manifest(), () => {
+        writeSync(descriptor, "edited", 0);
+        closeSync(descriptor);
+      });
+      const original = readFileSync(manifest(), "utf8");
+      const descriptor = openSync(manifest(), "r+");
+      expect(() => transaction.write(manifest(), "written")).toThrow(
+        FileConflict,
+      );
+      transaction.rollback();
+      expect(readFileSync(manifest(), "utf8")).toBe(original);
+      expect(transaction.kept).toEqual([
+        { path: manifest(), original: null, copy: expect.any(String) },
+      ]);
+      expect(readFileSync(transaction.kept[0]!.copy!, "utf8")).toMatch(
+        /^edited/,
+      );
+      expect(temporaryFiles()).toHaveLength(1);
+    });
+  });
+
+  it("gives its temporary files names that nobody else has", () => {
+    project();
+    const others = [
+      ".package.json.design-kit-new.tmp",
+      ".package.json.design-kit-old.tmp",
+    ];
+    for (const name of others) write(name, "of someone else");
+    const names = new Set<string>();
+    fault.beforePlace = () => {
+      for (const name of readdirSync(dir))
+        if (/^\.package.*\.tmp$/.test(name)) names.add(name);
+    };
+    for (const isCommitted of [true, false]) {
+      const transaction = new FileTransaction();
+      transaction.write(join(dir, "package.json"), "written");
+      if (isCommitted) transaction.commit();
+      else transaction.rollback();
+    }
+    for (const name of others)
+      expect(readFileSync(join(dir, name), "utf8")).toBe("of someone else");
+    expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual(
+      others,
+    );
+    // Two of someone else, and two of each transaction.
+    expect(names.size).toBe(6);
   });
 
   it("saves the originals before it changes a file, and deletes them at the end", () => {

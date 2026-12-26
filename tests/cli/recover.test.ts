@@ -328,7 +328,11 @@ describe("a promote that was killed", () => {
 });
 
 describe("a promote that was killed in the middle of a move", () => {
-  const ASIDE = `${DRAFT}/.button.tsx.design-kit-old.tmp`;
+  /** The present name of the draft. */
+  const findAside = () =>
+    readdirSync(join(dir, DRAFT))
+      .filter((name) => /^\.button\.tsx\..+\.tmp$/.test(name))
+      .map((name) => `${DRAFT}/${name}`);
 
   /** The draft is under another name, and nothing is at the new place yet. */
   async function killMove(): Promise<void> {
@@ -348,7 +352,7 @@ describe("a promote that was killed in the middle of a move", () => {
     );
     await kill();
     expect(exists(`${DRAFT}/button.tsx`)).toBe(false);
-    expect(exists(ASIDE)).toBe(true);
+    expect(findAside()).toHaveLength(1);
   }
 
   it("gets the draft back", async () => {
@@ -363,7 +367,7 @@ describe("a promote that was killed in the middle of a move", () => {
 
   it("keeps an edit that the kill left under the other name", async () => {
     await killMove();
-    write(ASIDE, "// edited\n");
+    write(findAside()[0]!, "// edited\n");
     const { diagnostics } = await promote();
     expect(diagnostics).toContainEqual(
       expect.objectContaining({
@@ -372,15 +376,41 @@ describe("a promote that was killed in the middle of a move", () => {
       }),
     );
     expect(read(`${DRAFT}/button.tsx`)).toBe("// edited\n");
-    expect(exists(ASIDE)).toBe(false);
+    expect(findAside()).toEqual([]);
+  }, 30_000);
+
+  it("keeps both edits when the draft was saved at its old place too", async () => {
+    await killMove();
+    write(findAside()[0]!, "// through an open file\n");
+    write(`${DRAFT}/button.tsx`, "// saved\n");
+    const { diagnostics } = await promote();
+    expect(read(`${DRAFT}/button.tsx`)).toBe("// saved\n");
+    const [copy] = findAside();
+    expect(read(copy!)).toBe("// through an open file\n");
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "recovery.file-kept",
+        message: expect.stringContaining(copy!),
+      }),
+    );
   }, 30_000);
 });
 
-it("deletes the temporary file of a write that never ended", async () => {
+it("deletes the temporary file of a write that never ended, and no other", async () => {
   await killPromote();
-  write("src/routes/.index.tsx.design-kit-new.tmp", 'import "~/comp');
+  const [folder] = readdirSync(join(dir, RECOVERY));
+  const start: unknown = JSON.parse(
+    read(`${RECOVERY}/${folder}/journal.jsonl`).split("\n", 1)[0]!,
+  );
+  expect(start).toMatchObject({ id: expect.stringMatching(/^[0-9a-f]{12}$/) });
+  const { id } = start as { id: string };
+  write(`src/routes/.index.tsx.${id}-new.tmp`, 'import "~/comp');
+  write("src/routes/.index.tsx.design-kit-new.tmp", "of someone else");
   await promote();
-  expect(readTree()).toEqual(before);
+  expect(readTree()).toEqual({
+    ...before,
+    "src/routes/.index.tsx.design-kit-new.tmp": "of someone else",
+  });
 }, 30_000);
 
 it("keeps a file that someone emptied after the kill", async () => {
