@@ -17,6 +17,7 @@ import type { StudioProject } from "./project";
 import { parseSettingsRequest, readSettings, readSizes } from "./settings";
 import type { SiteState } from "./site";
 import { createSiteProcess, type SiteProcess } from "./site-process";
+import { readThemeSwitch } from "./site-theme";
 
 const ASSETS: Readonly<Record<string, string>> = {
   "studio.js": "text/javascript; charset=utf-8",
@@ -334,6 +335,7 @@ export async function startReviewServer(
     program:
       options.siteProgram ?? join(options.assets, "../review-site-server.js"),
     script: join(options.assets, "site-frame.js"),
+    readTheme: () => readThemeSwitch(options.appDir),
   });
 
   return {

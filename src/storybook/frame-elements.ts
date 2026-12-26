@@ -243,6 +243,18 @@ export function partsOf(element: Element): FramePart[] {
 const isFiber = (value: unknown): value is Fiber =>
   typeof value === "object" && value !== null && "stateNode" in value;
 
+const hasReactKey = (node: Node, name: "Container" | "Fiber") =>
+  Object.keys(node).some((key) => key.startsWith(`__react${name}$`));
+
+/**
+ * True when an attribute of the element can change. React compares the page that
+ * the server sent with its own, and reports an attribute that it does not know.
+ */
+export const canChange = (element: Element): boolean =>
+  hasReactKey(document, "Container")
+    ? hasReactKey(element, "Fiber")
+    : rootsOf().length > 0;
+
 /** React keeps the start of its tree on the element that it renders into. */
 function rootsOf(): Fiber[] {
   const { documentElement, body } = document;
