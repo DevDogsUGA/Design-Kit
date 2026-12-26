@@ -10,8 +10,7 @@
 // end every file of the app is as it was before.
 //
 // The server is the real one. `refuseNext` answers one action with an error that
-// is hard to cause. `agentAddresses` writes what an agent would report, because
-// no command does that yet.
+// is hard to cause. The agent is a real "design-kit mcp".
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -27,6 +26,7 @@ import { createRequire } from "node:module";
 import { dirname, join, posix, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { startAgent } from "./review-agent.mjs";
 
 const app = resolve(process.argv[2]);
 const flag = process.argv.indexOf("--screenshots");
@@ -219,23 +219,10 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "pass" : "FAIL"}  ${name}${detail ? `  ${detail}` : ""}`);
 }
 
-/** What a later agent command does. The studio reads the file at each request. */
-async function agentAddresses(decision, text) {
-  const lock = join(stateFolder, "review.lock");
-  const file = join(stateFolder, "review.json");
-  for (;;) {
-    try {
-      writeFileSync(lock, `${process.pid} check`, { flag: "wx" });
-      break;
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      await sleep(10);
-    }
-  }
-  const saved = JSON.parse(readFileSync(file, "utf8"));
-  saved.decisions[decision].addressed = { by: "Claude", text, at: Date.now() };
-  writeFileSync(file, JSON.stringify(saved));
-  rmSync(lock);
+/** What an agent does after it built a change. */
+async function agentAddresses(change, summary) {
+  agent ??= await startAgent(app);
+  await agent.call("mark_change_addressed", { change, summary });
 }
 
 // ---- The steps
@@ -245,6 +232,7 @@ let output = "";
 let exited;
 let browser;
 let page;
+let agent;
 try {
   mkdirSync(join(app, folder));
   for (const [path, text] of Object.entries(files))
@@ -837,7 +825,11 @@ try {
   await look("decided");
 
   // Changes.
-  await button(/Send 2 changes/).click();
+  await button(/Send feedback/).click();
+  await page
+    .getByRole("dialog", { name: "Connect an agent" })
+    .getByRole("button", { name: "Done" })
+    .click();
   await step("Requested changes").click();
   await at("/review/approval-panel/changes");
   await panel.getByText("With agents").first().waitFor();
@@ -1242,7 +1234,7 @@ try {
   await page.unroute(`${origin}/_design-kit/review`, slowly);
   check(
     "A failure that repeats while a pass is on its way counts",
-    outcomes[0] === 0 && outcomes.at(-1) === 1 && repeated === "outdated",
+    outcomes[0] === 0 && outcomes.at(-1) === 1 && repeated === "ready",
     `${outcomes.join()}, ${repeated}`,
   );
   const hearPass = await deafen();
@@ -1254,7 +1246,7 @@ try {
   await hearPass();
   check(
     "A failure counts again after a pass of another studio",
-    between === "approved" && failedAgain === "outdated",
+    between === "approved" && failedAgain === "ready",
     `${between}, then ${failedAgain}`,
   );
   await panel.getByRole("link", { name: "Open checks" }).click();
@@ -1263,7 +1255,7 @@ try {
   const renewed = (await readState()).items["approval-sidebar"];
   check(
     "A check that fails later opens the item, and a waiver approves it again",
-    suspended === "outdated" &&
+    suspended === "ready" &&
       renewed.status === "approved" &&
       renewed.approval.outdated.length === 0 &&
       approvalOf("approval-sidebar") === sidebarFile,
@@ -1289,6 +1281,54 @@ try {
   await details.getByText("by Grace Hopper").waitFor();
   await details.getByRole("link", { name: /^Sidebar/ }).waitFor();
   await look("library", [1500, 900, 375]);
+  await page
+    .frameLocator(".frame iframe:not(.old)")
+    .first()
+    .getByRole("heading", { name: "Panel" })
+    .first()
+    .click();
+  const box = page.locator(".commentBox");
+  await box.waitFor();
+  const blocking = await box.innerText();
+  await box.getByRole("button", { name: /Suggestion/ }).click();
+  const suggestion = await box.innerText();
+  await box.getByRole("button", { name: "Cancel" }).click();
+  check(
+    "The popover says which approved items a blocking comment opens again",
+    /This reopens Panel and \d+ approved items? that uses? it\./.test(
+      blocking,
+    ) && !suggestion.includes("reopens"),
+    blocking.replaceAll("\n", " "),
+  );
+  await page
+    .frameLocator(".frame iframe:not(.old)")
+    .first()
+    .getByRole("heading", { name: "Panel" })
+    .first()
+    .click();
+  await box.getByRole("textbox", { name: "Comment" }).fill("Too close");
+  await page.keyboard.press("Enter");
+  await box.waitFor({ state: "detached" });
+  const held = (await readState()).items;
+  await page.goto(`${origin}/review/approval-panel/variations`);
+  await panel.getByText("waits for a comment").waitFor();
+  await look("held-variations");
+  await page.goto(`${origin}/review/approval-panel/approve`);
+  await panel.getByText("does not count yet").waitFor();
+  await look("held-approve");
+  await panel.getByRole("button", { name: "Resolve" }).click();
+  await panel.getByText("by Grace Hopper").waitFor();
+  const freed = (await readState()).items;
+  check(
+    "A blocking comment suspends an approval until it is resolved",
+    held["approval-panel"].status === "feedback" &&
+      held["approval-sidebar"].status !== "approved" &&
+      freed["approval-panel"].status === "approved" &&
+      freed["approval-sidebar"].status === "approved",
+    `${held["approval-panel"].status}, ${held["approval-sidebar"].status}`,
+  );
+  await page.goto(`${origin}/library/approval-panel`);
+  await settled(1);
   await bar.getByRole("button", { name: "Orbit" }).click();
   await bar
     .getByRole("button", { name: "Fieldwork" })
@@ -1752,6 +1792,7 @@ try {
   console.log(output);
 } finally {
   await browser?.close();
+  await agent?.stop();
   studio?.kill("SIGINT");
   await exited;
   restore();

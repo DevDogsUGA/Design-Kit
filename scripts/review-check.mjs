@@ -370,6 +370,8 @@ try {
     `${scrolled} px, ${first} to ${await zoom()}`,
   );
 
+  // With Inspect on, a click is about the element and not for the app.
+  await page.getByRole("switch", { name: "Inspect" }).click();
   await bar.getByRole("button", { name: "With Links" }).click();
   await preview().getByText("Page link").waitFor();
   // The zoomed preview can lie under the panel, which would take the clicks.

@@ -1,7 +1,15 @@
 /** Messages between the studio and a preview frame. */
 import type { CheckIssue } from "./contract";
-import { REVIEW_CHANNEL, type ReviewRect } from "./frame-messages";
+import {
+  type ElementSpot,
+  type FramePart,
+  type FrameReport,
+  type FrameRequest,
+  REVIEW_CHANNEL,
+  type ReviewRect,
+} from "./frame-messages";
 import type { PropValue } from "./props";
+import type { ReviewSource } from "../storybook/frame-elements";
 
 const STORYBOOK_CHANNEL = "storybook-channel";
 
@@ -49,7 +57,8 @@ export type FrameMessage =
       deltaY: number;
       zoom: boolean;
       shift: boolean;
-    };
+    }
+  | { kind: "report"; report: FrameReport };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -249,9 +258,109 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
         shift: Reflect.get(data, "shift") === true,
       };
     }
+    default: {
+      const report = readReport(data);
+      return report && { kind: "report", report };
+    }
+  }
+}
+
+function readRect(value: unknown): ReviewRect | null {
+  if (!isRecord(value)) return null;
+  if (!hasNumbers(value, ["x", "y", "width", "height"])) return null;
+  const { x, y, width, height } = value;
+  return { x, y, width, height };
+}
+
+function hasTexts<Key extends string>(
+  value: Record<string, unknown>,
+  keys: readonly Key[],
+): value is Record<Key, string> {
+  return keys.every((key) => typeof value[key] === "string");
+}
+
+/** The items that `read` accepts. */
+const listOf = <T>(value: unknown, read: (one: unknown) => T | null): T[] =>
+  Array.isArray(value)
+    ? value.flatMap((one: unknown) => {
+        const item = read(one);
+        return item === null ? [] : [item];
+      })
+    : [];
+
+function readSpot(value: unknown): ElementSpot | null {
+  if (!isRecord(value) || typeof value.id !== "string") return null;
+  const { id, rect, shown } = value;
+  return { id, rect: readRect(rect), shown: readRect(shown) };
+}
+
+function readPart(value: unknown): FramePart | null {
+  if (!isRecord(value) || !hasTexts(value, ["file", "path", "name"]))
+    return null;
+  const { file, path, name } = value;
+  const component = Reflect.get(value, "component");
+  return {
+    ...{ file, path, name },
+    component: typeof component === "string" ? component : null,
+  };
+}
+
+/** What a frame says about its elements. */
+function readReport(data: Record<string, unknown>): FrameReport | null {
+  switch (data.type) {
+    case "escape":
+      return { type: "escape" };
+    case "pins":
+      return { type: "pins", pins: listOf(data.pins, readSpot) };
+    case "hover": {
+      const { element } = data;
+      if (!isRecord(element)) return { type: "hover", element: null };
+      const { name, component } = element;
+      const rect = readRect(element.rect);
+      if (typeof name !== "string" || !rect) return null;
+      return {
+        type: "hover",
+        element: {
+          ...{ name, rect },
+          component: typeof component === "string" ? component : null,
+        },
+      };
+    }
+    case "pick": {
+      const { element, point } = data;
+      if (!isRecord(element) || !isRecord(point)) return null;
+      if (!hasTexts(element, ["name", "path", "text", "html"])) return null;
+      if (!hasNumbers(point, ["x", "y"])) return null;
+      const rect = readRect(Reflect.get(element, "rect"));
+      if (!rect) return null;
+      const { name, path, text, html } = element;
+      return {
+        type: "pick",
+        element: {
+          ...{ name, path, text, html, rect },
+          sources: listOf(Reflect.get(element, "sources"), readSource),
+        },
+        parts: listOf(data.parts, readPart),
+        point: { x: point.x, y: point.y },
+        isKeyboard: data.isKeyboard === true,
+      };
+    }
     default:
       return null;
   }
+}
+
+function readSource(value: unknown): ReviewSource | null {
+  if (!isRecord(value) || typeof value.file !== "string") return null;
+  if (!hasNumbers(value, ["line"])) return null;
+  const file: unknown = Reflect.get(value, "file");
+  const component: unknown = Reflect.get(value, "component");
+  if (typeof file !== "string") return null;
+  return {
+    ...(typeof component === "string" ? { component } : {}),
+    file,
+    line: value.line,
+  };
 }
 
 export type StorybookRequest =
@@ -277,4 +386,7 @@ export function storybookMessage({ type, ...arg }: StorybookRequest): string {
   });
 }
 
-export const watchContent = { channel: REVIEW_CHANNEL, type: "watch-content" };
+export const frameMessage = (request: FrameRequest) => ({
+  channel: REVIEW_CHANNEL,
+  ...request,
+});

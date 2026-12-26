@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Circle,
   LoaderCircle,
+  MessageSquare,
   Moon,
   Sun,
 } from "lucide-react";
@@ -61,9 +62,11 @@ export function Variations({
   return (
     <div className="variations">
       <p>
-        {current.isCovered
-          ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`
-          : "This is the built version. Click a variation to show it and approve it. The approval waits until the preview has rendered. Select more stories, devices or themes above the preview to approve several at once."}
+        {current.isCovered && review.variations.some(current.isFlagged)
+          ? `The approval of ${item.name} waits for a comment. It counts again when you resolve the comment.`
+          : current.isCovered
+            ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`
+            : "This is the built version. Click a variation to show it and approve it. The approval waits until the preview has rendered. Select more stories, devices or themes above the preview to approve several at once."}
       </p>
       <table
         ref={table}
@@ -116,6 +119,7 @@ export function Variations({
                     name={nameOf(variation)}
                     isShown={shown.includes(variation)}
                     isWaiting={current.isWaiting(variation)}
+                    isFlagged={current.isFlagged(variation)}
                     onPick={() => current.pick(variation)}
                   />
                 </td>
@@ -133,7 +137,11 @@ export function Variations({
                   {isOneStory ? screenOf(variation) : nameOf(variation)}
                 </strong>
                 <span className={cls(variation.isApproved && "done")}>
-                  {variation.isApproved ? "Approved" : "Pending"}
+                  {variation.isApproved
+                    ? "Approved"
+                    : current.isFlagged(variation)
+                      ? "Has feedback"
+                      : "Pending"}
                 </span>
                 <CheckResult variation={variation} />
               </li>
@@ -172,19 +180,28 @@ function Cell({
   name,
   isShown,
   isWaiting,
+  isFlagged,
   onPick,
 }: {
   variation: Variation;
   name: string;
   isShown: boolean;
   isWaiting: boolean;
+  isFlagged: boolean;
   onPick: () => void;
 }) {
   const { isApproved } = variation;
   const hasFailed = openIssues(variation).length > 0;
+  function status() {
+    if (isApproved) return ["Approved", CheckCircle2] as const;
+    if (isFlagged) return ["Has feedback", MessageSquare] as const;
+    if (isWaiting) return ["Waits for its preview", LoaderCircle] as const;
+    return ["Pending", Circle] as const;
+  }
+  const [text, Glyph] = status();
   const about = [
     name,
-    isApproved ? "Approved" : isWaiting ? "Waits for its preview" : "Pending",
+    text,
     hasFailed
       ? "Checks failed"
       : isUnchecked(variation)
@@ -194,19 +211,17 @@ function Cell({
   return (
     <button
       type="button"
-      className={cls("cellButton", isApproved && "approved")}
+      className={cls(
+        "cellButton",
+        isApproved && "approved",
+        isFlagged && "feedback",
+      )}
       aria-current={isShown ? "true" : undefined}
       aria-label={about}
       title={about}
       onClick={onPick}
     >
-      {isApproved ? (
-        <CheckCircle2 />
-      ) : isWaiting ? (
-        <LoaderCircle />
-      ) : (
-        <Circle />
-      )}
+      <Glyph />
       {hasFailed && <i className="failed" />}
     </button>
   );
@@ -227,6 +242,7 @@ export function ReviewStrip({
   const { shown, pending, loading, failed, isRunning, next } = current;
   const approvable = current.approvable.length;
   const hasFailed = shown.some((variation) => openIssues(variation).length > 0);
+  const flagged = shown.filter(current.isFlagged).length;
   function title() {
     const [first] = shown;
     if (!first) return "Not a variation of this item";
@@ -241,7 +257,7 @@ export function ReviewStrip({
       <progress
         aria-label="Approved variations"
         max={total}
-        value={total - pending.length}
+        value={current.approved}
       />
       <div className="onScreen">
         <strong>{title()}</strong>
@@ -251,6 +267,12 @@ export function ReviewStrip({
               ? `${pending.length} of ${total} pending`
               : "None pending"}
           </span>
+          {flagged > 0 && (
+            <span className="noted">
+              <MessageSquare />{" "}
+              {shown.length === 1 ? "Has feedback" : `${flagged} with feedback`}
+            </span>
+          )}
           {loading.length > 0 && (
             <span>
               Loading {count(loading.length, "preview")}. Approve waits.

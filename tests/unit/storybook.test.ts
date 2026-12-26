@@ -295,9 +295,12 @@ describe("createStorybookViteConfig", () => {
           ];
         },
         /** What the pages hear when Vite sees the file. */
-        see(event: "add" | "unlink", name: string): unknown {
+        async see(event: "add" | "unlink", name: string): Promise<unknown> {
           sent.mockClear();
           server.watcher.emit("all", event, join(root, name));
+          // Vite resolves the imports again first. Nothing may also be right.
+          for (let ms = 0; ms < 300 && !sent.mock.lastCall; ms += 10)
+            await new Promise((done) => setTimeout(done, 10));
           return sent.mock.lastCall?.[1];
         },
         async stop() {
@@ -317,10 +320,13 @@ describe("createStorybookViteConfig", () => {
         // Only the page from before it is old, also when a third one opened.
         await app.open();
         const urls = expect.arrayContaining(["/src/palette/index.js"]);
-        expect(app.see("add", "src/palette.js")).toEqual({ urls, page: 2 });
+        expect(await app.see("add", "src/palette.js")).toEqual({
+          urls,
+          page: 2,
+        });
         rmSync(join(app.root, "src/palette.js"));
         expect(await app.open()).toEqual([4, "src/palette/index.js"]);
-        expect(app.see("unlink", "src/palette.js")).toEqual({
+        expect(await app.see("unlink", "src/palette.js")).toEqual({
           urls: ["/src/palette.js"],
           page: 4,
         });
@@ -333,16 +339,16 @@ describe("createStorybookViteConfig", () => {
       try {
         await app.open();
         app.write("src/palette.ts", 'export const color = "blue";');
-        expect(app.see("add", "src/palette.ts")).toEqual({
+        expect(await app.see("add", "src/palette.ts")).toEqual({
           urls: ["/src/palette/index.js"],
           page: 2,
         });
         // No import can lead to it instead of a file that is loaded.
         app.write("src/unrelated.js", "");
-        expect(app.see("add", "src/unrelated.js")).toBeUndefined();
+        expect(await app.see("add", "src/unrelated.js")).toBeUndefined();
         // Such as the file of an editor that saves with a new name.
         app.write("src/.other.js.tmp", "");
-        expect(app.see("add", "src/.other.js.tmp")).toBeUndefined();
+        expect(await app.see("add", "src/.other.js.tmp")).toBeUndefined();
       } finally {
         await app.stop();
       }
@@ -355,9 +361,30 @@ describe("createStorybookViteConfig", () => {
         const name = "src/palette/index.js";
         app.write(name, 'export const color = "pink";');
         const urls = ["/src/palette/index.js"];
-        expect(app.see("add", name)).toEqual({ urls, page: 3 });
+        expect(await app.see("add", name)).toEqual({ urls, page: 3 });
         await app.open();
-        expect(app.see("add", name)).toEqual({ urls, page: 3 });
+        expect(await app.see("add", name)).toEqual({ urls, page: 3 });
+      } finally {
+        await app.stop();
+      }
+    });
+    it("tells no page about a file that only has the same name", async () => {
+      const app = await start();
+      try {
+        await app.open();
+        for (const name of [
+          "src/unrelated/palette.test.js",
+          "src/palette.d.ts",
+        ]) {
+          app.write(name, "export {};");
+          expect(await app.see("add", name)).toBeUndefined();
+        }
+        // The one that wins the import still counts after them.
+        app.write("src/palette.js", 'export const color = "blue";');
+        expect(await app.see("add", "src/palette.js")).toEqual({
+          urls: ["/src/palette/index.js"],
+          page: 2,
+        });
       } finally {
         await app.stop();
       }
@@ -367,7 +394,7 @@ describe("createStorybookViteConfig", () => {
       try {
         expect(await app.open()).toEqual([1, "src/palette/index.js"]);
         app.write("first/palette.js", 'export const color = "blue";');
-        expect(app.see("add", "first/palette.js")).toEqual({
+        expect(await app.see("add", "first/palette.js")).toEqual({
           urls: ["/src/palette/index.js"],
           page: 2,
         });

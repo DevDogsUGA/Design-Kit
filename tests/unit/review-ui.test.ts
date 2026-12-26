@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+  ApprovalState,
   ItemReview,
   ItemStatus,
   ReviewState,
@@ -137,6 +138,22 @@ describe("the next group of variations", () => {
       ...phone,
       devices: ["desktop"],
     });
+  });
+  it("skips a variation that waits for a comment", () => {
+    const one = {
+      stories: ["one"],
+      devices: ["desktop"] as ["desktop"],
+      themes: ["light"] as ["light"],
+    };
+    const size = { stories: 1, devices: one.devices, themes: one.themes };
+    const first = variationsIn({ variations: list() }, one);
+    const skipped = new Set(["one/desktop/dark"] as const);
+    expect(nextGroup(list(), first, size, skipped)).toEqual({
+      ...one,
+      devices: ["phone"],
+    });
+    const rest = list(["one/desktop/light", "one/phone", "two", "three"]);
+    expect(nextGroup(rest, first, size, skipped)).toBeNull();
   });
   it("keeps the number of stories", () => {
     const size = { ...whole, stories: 2 };
@@ -310,6 +327,10 @@ describe("the review list", () => {
     ]);
     expect(firstToReview(items, current)?.id).toBe("c");
     expect(firstToReview(items, state({ a: review("approved") }))).toBeNull();
+    // Open feedback is the reviewer's own, so it comes before all else.
+    const feedback = state({ ...current.items, new: review("feedback") });
+    expect(reviewSections(items, feedback)[0]?.title).toBe("With feedback");
+    expect(firstToReview(items, feedback)?.id).toBe("new");
   });
   it("opens the first step that misses something, and then Approve", () => {
     expect(
@@ -343,10 +364,12 @@ describe("the review list", () => {
     expect(isCovered(review("ready"))).toBe(false);
     expect(isCovered(review("approved", { approval }))).toBe(true);
     expect(isCovered(review("waiting", { approval }))).toBe(true);
-    const outdated = ["src/ui/tag.tsx changed"];
-    expect(
-      isCovered(review("outdated", { approval: { ...approval, outdated } })),
-    ).toBe(false);
+    const changed: ApprovalState = {
+      ...approval,
+      outdated: ["src/ui/tag.tsx changed", "a check failed"],
+      reasons: ["files", "checks"],
+    };
+    expect(isCovered(review("outdated", { approval: changed }))).toBe(false);
   });
   it("knows an approval that only waits for a waiver", () => {
     const tag: ReviewItem = {
@@ -358,7 +381,7 @@ describe("the review list", () => {
       (device): VariationKey => `default/${device}/light`,
     );
     const issues = [{ rule: "play", text: "The menu did not open." }];
-    /** The server's own rules, because the page compares their sentences. */
+    /** The server's own rules, because the page reads their reasons. */
     const reviewAt = (hash: string) =>
       createReview(
         {

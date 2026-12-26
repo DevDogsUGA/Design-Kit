@@ -95,9 +95,15 @@ export function Tooltips() {
     node.showPopover();
     const r = target.getBoundingClientRect();
     const { offsetWidth: w, offsetHeight: h } = node;
+    // The controls of a column would cover each other's tooltips.
+    const isBeside = target.closest("[data-tips=right]") !== null;
     const below = r.bottom + GAP;
-    const y = below + h > innerHeight - GAP ? r.top - h - GAP : below;
-    const x = r.left + (r.width - w) / 2;
+    const y = isBeside
+      ? r.top + (r.height - h) / 2
+      : below + h > innerHeight - GAP
+        ? r.top - h - GAP
+        : below;
+    const x = isBeside ? r.right + GAP : r.left + (r.width - w) / 2;
     node.style.left = `${clamp(x, GAP, innerWidth - w - GAP)}px`;
     node.style.top = `${clamp(y, GAP, innerHeight - h - GAP)}px`;
     return () => {

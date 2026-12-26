@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CheckIssue,
   type ItemReview,
-  type ReviewAction,
+  type StudioAction,
   type ReviewState,
   UNCHECKED,
   type VariationKey,
@@ -56,7 +56,7 @@ function start() {
   const failures: (string | null)[] = [];
   const again: VariationKey[] = [];
   let refusal: string | null = null;
-  function act(action: ReviewAction): Promise<Outcome> {
+  function act(action: StudioAction): Promise<Outcome> {
     if (action.type !== "report-checks") throw new Error(action.type);
     return new Promise((done) => {
       requests.push({

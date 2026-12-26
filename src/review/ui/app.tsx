@@ -21,14 +21,25 @@ import {
 } from "../address";
 import type { Frame } from "../arrange";
 import type { ReviewState } from "../contract";
+import {
+  countFeedback,
+  describeFeedback,
+  type Feedback,
+  sendingOf,
+  unsentFeedback,
+} from "../feedback";
 import type { ReviewItem } from "../items";
+import { type News, newsIn } from "../news";
+import { threadsOf } from "../places";
 import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
+import { useAnnotations } from "./annotations";
 import type { Approval } from "./approve";
 import { ViewBar } from "./bars";
 import { type Reports, useChecks } from "./check-run";
 import { listCommands } from "./commands";
 import {
+  count,
   type Studio,
   StudioContext,
   type StudioLinks,
@@ -38,6 +49,7 @@ import {
 import { type Act, useProject, useReview } from "./data";
 import { Details } from "./details";
 import { type Side, useDrawer } from "./drawer";
+import { ConnectDialog, type OnSent } from "./feedback";
 import { Header } from "./header";
 import { Library } from "./library";
 import { Palette } from "./palette";
@@ -64,6 +76,14 @@ export interface Prepared {
 
 const COMPACT_WIDTH = 900;
 const TOAST_MS = 6000;
+/** Longer, because it has a button. */
+const NEWS_MS = 15_000;
+
+interface Toast {
+  text: string;
+  /** Set when a button opens the thread or the change. */
+  news?: News;
+}
 
 export function App() {
   const review = useReview();
@@ -231,6 +251,25 @@ function useApproval({
   return { approval, approve: (item, source) => void approve(item, source) };
 }
 
+/** Calls `onNews` when an agent did something since the last state. */
+function useNews(
+  state: ReviewState | null,
+  onNews: (news: [News, ...News[]]) => void,
+) {
+  const last = useRef<ReviewState | null>(null);
+  const call = useRef(onNews);
+  useLayoutEffect(() => {
+    call.current = onNews;
+  });
+  useEffect(() => {
+    const before = last.current;
+    last.current = state;
+    if (!before || !state) return;
+    const [first, ...rest] = newsIn(before, state);
+    if (first) call.current([first, ...rest]);
+  }, [state]);
+}
+
 function Workspace({ view, error }: { view: View; error: string | null }) {
   const studio = useStudio();
   const { project, state, act, links } = studio;
@@ -242,7 +281,16 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   const [isMulti, setMulti] = useState(false);
   const [isFull, setFull] = useState(false);
   const [isSearching, setSearching] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<Toast | null>(null);
+  const say = (text: string) => setToast({ text });
+  /** Open while it is set. `sent` is null without a send before it. */
+  const [connect, setConnect] = useState<{ sent: Feedback | null } | null>(
+    null,
+  );
+  const onSent: OnSent = (sent, { hasAgent }) => {
+    if (hasAgent) say(`Agents now see ${describeFeedback(sent)} from you.`);
+    else setConnect({ sent });
+  };
   const [edits, setEdits] = useState<Edits>({});
   const [prepared, setPrepared] = useState<Readonly<Record<string, Prepared>>>(
     {},
@@ -281,7 +329,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
     act,
     flush: reports.flush,
     onDone(approved, next, newId) {
-      setToast(`${approved.name} is approved.`);
+      say(`${approved.name} is approved.`);
       // The list can lose the draft's old id before this answer comes.
       if ((view.item?.id ?? view.requested) !== approved.id) return;
       if (area === "review" && step === "approve") {
@@ -303,9 +351,27 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
         );
     },
   });
+  /** The address of a comment's preview, which the drawer must not cover. */
+  const shownAt = useRef<string | null>(null);
+  const tool = useAnnotations({
+    view,
+    onAdded: (about) => say(`Comment added to ${about.name}.`),
+    openPanel(isAsked) {
+      if (!isAsked && (isCompact || isFull)) return;
+      setFull(false);
+      if (isCompact) setDrawer("right");
+      else setWide((before) => ({ ...before, right: true }));
+    },
+    onShow({ address, storyId, props }) {
+      setEdits((before) => ({ ...before, [storyId]: props }));
+      setDrawer(null);
+      shownAt.current = address;
+    },
+  });
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(""), TOAST_MS);
+    const time = toast.news ? NEWS_MS : TOAST_MS;
+    const timer = setTimeout(() => setToast(null), time);
     return () => clearTimeout(timer);
   }, [toast]);
   useEffect(() => {
@@ -316,7 +382,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   useEffect(() => {
     // In a narrow window, the reviewer needs the panel for every other step.
     const needsPanel = area === "review" && step && step !== "variations";
-    setDrawer(needsPanel ? "right" : null);
+    const isPreview = shownAt.current === currentAddress();
+    shownAt.current = null;
+    setDrawer(needsPanel && !isPreview ? "right" : null);
   }, [item?.id, area, step]);
   useEffect(() => {
     function press(event: KeyboardEvent) {
@@ -366,6 +434,37 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
     });
   }
 
+  async function sendAll() {
+    if (!state) return;
+    const unsent = unsentFeedback(state, null);
+    const outcome = await act(sendingOf(unsent, state));
+    if (outcome.ok) onSent(unsent, outcome.state);
+    else say(outcome.error);
+  }
+  useNews(state, ([first, ...others]) =>
+    setToast({
+      text:
+        others.length > 0
+          ? `${first.text} ${count(others.length, "more answer")}.`
+          : first.text,
+      news: first,
+    }),
+  );
+  function openNews({ item: about, comment }: News) {
+    setToast(null);
+    const target = project.items.find(({ id }) => id === about);
+    if (!target || !state) return;
+    if (comment === null) {
+      navigate(links.review(target, "changes"), "push");
+      return;
+    }
+    const isListed =
+      item &&
+      threadsOf(item.id, state.comments).some(({ id }) => id === comment);
+    if (!isListed) navigate(links.review(target, "comments"), "push");
+    tool.open(comment);
+  }
+
   const versions = item
     ? versionsOf(item).filter(({ design }) => view.designs.includes(design))
     : [];
@@ -390,6 +489,8 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           args={edits[story.id] ?? {}}
           checks={checks}
           reports={reports}
+          tool={tool}
+          onSent={onSent}
           onStory={(slug: string, event: MouseEvent) =>
             picks.story(slug, event)
           }
@@ -404,8 +505,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
       );
     return (
       <ReviewPanel
-        {...{ item, step, review, state, checks, reports, approval }}
+        {...{ item, step, review, state, checks, reports, approval, tool }}
         variations={current}
+        onSent={onSent}
         onApprove={(source) => approve(item, source)}
       />
     );
@@ -473,13 +575,13 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
             )}
             {item ? (
               <Stage
-                {...{ view, item, review, current, edits }}
+                {...{ view, item, review, current, edits, tool }}
                 report={reports.report}
                 onStale={(changed) => {
                   reports.takeBack(changed);
                   void takeBackMarks(changed.id).then((isTaken) => {
                     if (isTaken)
-                      setToast(
+                      say(
                         `${changed.name} changed just after you approved a variation. Approve it again.`,
                       );
                   });
@@ -529,7 +631,15 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
         )}
       </div>
       <div role="status" className={cls("toast", !toast && "empty")}>
-        {toast}
+        {toast?.text}
+        {toast?.news?.item && (
+          <button
+            type="button"
+            onClick={() => toast.news && openNews(toast.news)}
+          >
+            {toast.news.comment === null ? "Open change" : "Open comment"}
+          </button>
+        )}
       </div>
       {checkFrames}
       {isSearching && (
@@ -539,6 +649,11 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
             view,
             picks,
             nameOf,
+            feedback: {
+              unsent: state ? countFeedback(unsentFeedback(state, null)) : 0,
+              send: () => void sendAll(),
+              connect: () => setConnect({ sent: null }),
+            },
             toggles: {
               multi: { name: "Multi-select", isOn: isMulti, set: setMulti },
               full: { name: "Full screen", isOn: isFull, set: setFull },
@@ -557,6 +672,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           })}
           onClose={() => setSearching(false)}
         />
+      )}
+      {connect && (
+        <ConnectDialog sent={connect.sent} onClose={() => setConnect(null)} />
       )}
       <Tooltips />
     </div>

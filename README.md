@@ -6,15 +6,15 @@ The package is published on npm as [`@devdogsuga/design-kit`](https://www.npmjs.
 
 ## What the package contains
 
-| Part                               | Purpose                                                                |
-| :--------------------------------- | :--------------------------------------------------------------------- |
-| `design-kit` command               | `init`, `add`, `review`, `promote`, `update`, `doctor`, and `skill`    |
-| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story |
-| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                       |
-| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages  |
-| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side        |
-| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app         |
-| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from       |
+| Part                               | Purpose                                                                    |
+| :--------------------------------- | :------------------------------------------------------------------------- |
+| `design-kit` command               | `init`, `add`, `review`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
+| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story     |
+| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                           |
+| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages      |
+| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side            |
+| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app             |
+| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from           |
 
 The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
@@ -88,24 +88,27 @@ In the studio's previews, a link to another page does nothing, and the Agentatio
 
 ### Review and approve
 
-The Review tab lists every item that is not approved. An item goes through six steps:
+The Review tab lists every item that is not approved. An item goes through seven steps:
 
 1. Design decisions. Choose one design, or keep several as a prop or an A/B test.
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
 3. Dependencies. Approve the items that this one uses first.
 4. Variations. Approve each story on each device and in each theme. Approve waits until the preview has rendered the current code at the current size. When a file changes just after you approve a variation, the studio takes that approval back and asks you to look again. A story that fails to render cannot be approved.
 5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. A play function that needs the keyboard focus can fail here and pass in Storybook, because Chrome gives a story in the studio no focus. Look at the story in Storybook before you waive it. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
-6. Approve.
+6. Comments. A blocking comment holds up its item until you resolve it. A suggestion holds up nothing. When the last comment is resolved, an earlier approval counts again if nothing else changed.
+7. Approve.
+
+The variations of a story with a blocking comment get no approval until you resolve the comment. Approve & Next skips them.
 
 Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
 
 A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`, and to the approvals of other items that share a decision with it. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
 
-| Path                 | Contents                                                              | Git                                          |
-| :------------------- | :-------------------------------------------------------------------- | :------------------------------------------- |
-| `design-approvals/`  | One approval file for each approved item                              | Commit it                                    |
-| `design-review.json` | The designs, and the decisions for the reviewer. The file is optional | Commit it                                    |
-| `.design-kit/`       | The review so far on this computer, and the files for a recovery      | Ignored. The folder has its own `.gitignore` |
+| Path                 | Contents                                                                                                       | Git                                          |
+| :------------------- | :------------------------------------------------------------------------------------------------------------- | :------------------------------------------- |
+| `design-approvals/`  | One approval file for each approved item                                                                       | Commit it                                    |
+| `design-review.json` | The designs, and the decisions for the reviewer. The file is optional                                          | Commit it                                    |
+| `.design-kit/`       | The review so far on this computer, the address of the running studio for agents, and the files for a recovery | Ignored. The folder has its own `.gitignore` |
 
 These changes open an approved item again:
 
@@ -116,6 +119,54 @@ These changes open an approved item again:
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 
 The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
+
+### Comment on a preview
+
+Inspect is on when the Library or the Review opens. Point at an element to see its component. Click it to write a comment. Enter saves the comment, and Shift+Enter starts a new line. Escape closes the box and keeps the text, and a second Escape turns Inspect off so that you can use the component. With the keyboard, focus a control in the preview and press Enter.
+
+- A comment is blocking, unless you choose Suggestion.
+- The box lists the components around the element. The comment belongs to the item in the preview until you choose an inner one. A comment on an inner component holds up that component. The box says when this opens approved items again.
+- Each comment has a pin with its number in the preview where you wrote it. The pin follows its element. A gray dashed pin means that the element is gone, or that it shows only after an interaction, such as a dialog.
+- A click on a pin opens the thread. There you can reply, edit, resolve or delete the comment. A click on the place in the thread restores the story, the design, the device, the theme and the props.
+- The switches in the upper left corner of the canvas turn Inspect, the animations and the pins on and off.
+
+Agents see a comment only after you click Send feedback. The button sends the comments that the item's panel lists, and the item's requested changes. Send all feedback, in the search with Ctrl+K, sends those of every item. The studio shows a message when an agent replies or says that it addressed a comment. You still resolve the comment yourself.
+
+### Work with agents
+
+`design-kit mcp` connects a coding agent to the studio that runs for this app. Add it to the MCP config of the agent. The config has no token and no port, so you can commit it:
+
+```json
+{
+  "mcpServers": {
+    "design-kit": {
+      "command": "npx",
+      "args": ["--no", "--", "design-kit", "mcp"]
+    }
+  }
+}
+```
+
+Start the agent in the folder that has `design-kit.json`. It can start before the studio. Until `design-kit review` runs, each tool call says to start it.
+
+An agent sees a comment or a requested change after you press Send feedback. It can list its work, reply, add a comment, and say that a comment or a change is addressed. It cannot approve, resolve, waive or decide. When you delete a sent comment, the agent hears that it is resolved.
+
+The studio also answers MCP over HTTP at `/mcp`. The address and the token for agents are in `.design-kit/studio-<process id>.json`. Only your user can read that file, and the studio removes it when it stops.
+
+For an agent without MCP, open Connect an agent in the search with Ctrl+K, and choose Copy as Markdown.
+
+### Webhook
+
+Set both variables before `design-kit review` to send each event of the review to an address:
+
+| Variable                    | Contents                                            |
+| :-------------------------- | :-------------------------------------------------- |
+| `DESIGN_KIT_WEBHOOK_URL`    | An address that starts with `http://` or `https://` |
+| `DESIGN_KIT_WEBHOOK_SECRET` | The key for the signature                           |
+
+A webhook can leave this computer. Its body has the ids and names of the item, comment or change, and the role and name of the person or agent. It never has the text of a comment.
+
+Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have.
 
 A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 
@@ -302,7 +353,7 @@ pnpm fixture vinext-cloudflare test
 
 If a step fails, the command prints the folder and leaves it in place. Run one fixture at a time, because each run rebuilds `dist`.
 
-`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end.
+`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 

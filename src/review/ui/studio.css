@@ -338,6 +338,23 @@ body {
     font-size: 13px;
     transform: translateX(-50%);
     pointer-events: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 14px;
+  }
+  .toast button {
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: #a5b4ff;
+    font-size: inherit;
+    pointer-events: auto;
+  }
+  .toast button:hover {
+    background: none;
+    text-decoration: underline;
   }
   .toast.empty {
     padding: 0;
@@ -815,6 +832,7 @@ body {
     background-size: 17px 17px;
   }
   .canvasHost {
+    position: relative;
     display: flex;
     flex: 1;
     min-width: 0;
@@ -937,9 +955,393 @@ body {
   .preview iframe.again {
     transition: none;
   }
+  .previewBox {
+    position: relative;
+  }
   /* A frame would keep the pointer while the canvas moves. */
   .canvas.dragging iframe {
     pointer-events: none;
+  }
+}
+
+/* Inspect and comments. */
+#studio {
+  --pin: #4057da;
+  .previewTools {
+    inset: 10px auto auto 10px;
+    display: grid;
+  }
+  /* It moves with the page inside, and its lines keep their width. */
+  .annotationLayer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .annotationLayer > i {
+    position: absolute;
+  }
+  .pickOutline {
+    position: absolute;
+    border: calc(2px / var(--zoom, 1)) solid var(--pin);
+    border-radius: 3px;
+    background: #4057da14;
+  }
+  .pickOutline.scope {
+    border-style: dashed;
+    background: none;
+  }
+  .pickOutline span {
+    position: absolute;
+    left: calc(-2px / var(--zoom, 1));
+    bottom: 100%;
+    padding: 2px 7px;
+    border-radius: 4px 4px 4px 0;
+    background: var(--pin);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 560;
+    white-space: nowrap;
+    transform: scale(calc(1 / var(--zoom, 1)));
+    transform-origin: 0 100%;
+  }
+  .pickOutline span.inside {
+    bottom: auto;
+    top: calc(-2px / var(--zoom, 1));
+    border-radius: 0 0 4px 0;
+    transform-origin: 0 0;
+  }
+  /* Its tip is at the element, and it stays inside the preview. */
+  .annotationLayer .pin {
+    --size: calc(26px / var(--zoom, 1));
+    position: absolute;
+    left: clamp(
+      0px,
+      calc(min(var(--left), 100% - var(--size)) - var(--before) * var(--size)),
+      calc(100% - var(--size))
+    );
+    top: max(var(--top), var(--size));
+    display: grid;
+    place-items: center;
+    min-width: 26px;
+    height: 26px;
+    min-height: 26px;
+    padding: 0 4px;
+    border: 2px solid #fff;
+    border-radius: 50% 50% 50% 3px;
+    background: var(--pin);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 640;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 2px 6px #101a3a59;
+    pointer-events: auto;
+    transform: translateY(-100%) scale(calc(1 / var(--zoom, 1)));
+    transform-origin: 0 100%;
+  }
+  .annotationLayer .pin.suggestion {
+    border-color: var(--pin);
+    background: #fff;
+    color: var(--pin);
+  }
+  .annotationLayer .pin.addressed {
+    border-color: #fff;
+    background: #137a4f;
+    color: #fff;
+  }
+  .annotationLayer .pin.lost {
+    left: calc(var(--before) * var(--size));
+    border-color: #fff;
+    border-style: dashed;
+    background: #636e80;
+    color: #fff;
+  }
+  .annotationLayer .pin.focused {
+    outline: 3px solid #7085ef;
+    outline-offset: 1px;
+  }
+  .annotationLayer .pin:focus-visible {
+    outline: 3px solid var(--ink);
+  }
+  .commentBox {
+    position: absolute;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    width: min(312px, calc(100% - 16px));
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--white);
+    box-shadow: 0 12px 32px -8px #10193352;
+  }
+  .commentBox > strong {
+    overflow: hidden;
+    color: var(--soft);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .commentBox textarea,
+  .commentEditor textarea {
+    flex: none;
+    min-height: 68px;
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .commentBox .row small {
+    margin-right: auto;
+    font-size: 11px;
+  }
+  .partActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .partActions button {
+    min-height: 28px;
+    padding: 0 9px;
+    font-size: 12.5px;
+  }
+  .partActions svg.lucide {
+    width: 14px;
+  }
+  .partPath > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 0;
+  }
+  .partPath button {
+    min-height: 26px;
+    padding: 0 8px;
+    border-color: transparent;
+    color: var(--soft);
+    font-size: 12px;
+  }
+  .partPath button[aria-pressed="true"] {
+    background: var(--light);
+    color: var(--blue);
+    font-weight: 620;
+  }
+  .partPath button + button {
+    position: relative;
+    margin-left: 13px;
+  }
+  .partPath button + button::before {
+    content: "/";
+    position: absolute;
+    left: -9px;
+    color: var(--soft);
+    font-weight: 440;
+  }
+  .partPath > small {
+    display: block;
+    margin-top: 4px;
+  }
+  .severity button {
+    flex: 1;
+    min-height: 27px;
+    padding: 0 6px;
+    border: 0;
+    font-size: 12px;
+  }
+  .severity svg.lucide {
+    width: 14px;
+  }
+  .severity .blocking.active svg.lucide {
+    color: var(--bad);
+  }
+  .severity .suggestion.active svg.lucide {
+    color: var(--blue);
+  }
+}
+
+/* Threads of comments. */
+#studio {
+  .notes + .notes {
+    margin-top: 16px;
+  }
+  .notes h3 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 5px;
+    font-size: 13px;
+    font-weight: 620;
+  }
+  .notes h3 small {
+    margin-left: auto;
+  }
+  .notes svg.lucide {
+    width: 14px;
+    height: 14px;
+  }
+  .notes summary {
+    margin-top: 6px;
+    cursor: pointer;
+  }
+  .comment {
+    margin-top: 8px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--fill);
+    scroll-margin: 12px;
+  }
+  .comment.focusedComment {
+    outline: 2px solid var(--blue);
+  }
+  .comment p {
+    color: var(--ink);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .comment > .row {
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .comment button {
+    flex: none;
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--blue);
+    font-size: 12px;
+  }
+  .comment button:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+  }
+  .comment .locate {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    min-height: 24px;
+    padding: 2px 0;
+    color: var(--soft);
+    font-size: 11px;
+    line-height: 1.5;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .locate svg.lucide {
+    display: inline;
+    margin-left: 3px;
+    vertical-align: -2px;
+  }
+  .commentNumber {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50% 50% 50% 3px;
+    background: var(--pin);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 640;
+    font-variant-numeric: tabular-nums;
+  }
+  .severityTag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 6px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--light);
+    color: var(--blue);
+    font-size: 11px;
+    font-weight: 560;
+  }
+  .notes .severityTag svg.lucide {
+    width: 12px;
+    height: 12px;
+  }
+  .severityTag.blocking {
+    background: #fbe3e3;
+    color: #a3262c;
+  }
+  .commentSource {
+    display: block;
+    margin-top: 3px;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+  .commentSource.noted {
+    color: var(--warn);
+  }
+  .commentBy {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .commentBy strong {
+    color: var(--ink);
+  }
+  .thread {
+    display: grid;
+    gap: 8px;
+    margin: 9px 0 4px;
+    padding: 0 0 0 10px;
+    border-left: 2px solid var(--line);
+    list-style: none;
+  }
+  .comment .addressedNote {
+    margin-top: 8px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    background: #dcf3e8;
+  }
+  .comment > .commentActions {
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin-top: 4px;
+  }
+  .commentActions small {
+    width: 100%;
+  }
+  .dialog > .settings {
+    flex: none;
+    padding: 10px 12px;
+    overflow-x: auto;
+    border-radius: 8px;
+    background: var(--fill);
+    font-size: 12px;
+  }
+  .dialog > footer {
+    flex-wrap: wrap;
+  }
+  .section > .sendFeedback {
+    width: 100%;
+    margin-top: 10px;
+  }
+  .commentEditor {
+    display: grid;
+    gap: 7px;
+    margin: 6px 0;
+    scroll-margin: 20px;
+  }
+  .commentEditor .row {
+    justify-content: flex-end;
+  }
+  .comment .commentEditor button {
+    padding: 0 8px;
+  }
+  .comment .severity button {
+    flex: 1;
+  }
+  [data-ui="dark"] .addressedNote {
+    background: #17392b;
+  }
+  [data-ui="dark"] .severityTag.blocking {
+    background: #552a2f;
+    color: #ffb9bc;
   }
 }
 
@@ -1177,7 +1579,7 @@ body {
   .details .steps > .step {
     padding: 0;
   }
-  .step > h2 > a {
+  .step > h2 > :is(a, button) {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1186,10 +1588,16 @@ body {
     color: inherit;
     font-size: 14px;
     font-weight: 620;
+    text-align: left;
     text-decoration: none;
     outline-offset: -3px;
   }
-  .step > h2 > a:hover {
+  .step > h2 > button {
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+  .step > h2 > :is(a, button):hover {
     background: var(--fill);
   }
   .step h2 small {
@@ -1678,6 +2086,11 @@ body {
     background: #17392b;
     color: #59cea2;
   }
+  .cellButton.feedback {
+    border-color: transparent;
+    background: var(--light);
+    color: var(--blue);
+  }
   .cellButton[aria-current="true"] {
     outline: 2px solid #4f66e4;
     outline-offset: 0;
@@ -1819,6 +2232,9 @@ body {
   }
   .onScreen small svg.lucide {
     width: 12px;
+  }
+  .onScreen .noted {
+    color: var(--blue);
   }
   .onScreen .link {
     min-height: 18px;

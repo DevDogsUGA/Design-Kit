@@ -11,6 +11,8 @@ import {
   Moon,
   PanelLeft,
   PanelRight,
+  Plug,
+  Send,
 } from "lucide-react";
 import {
   BUILT,
@@ -52,12 +54,15 @@ export function listCommands({
   picks,
   toggles,
   nameOf,
+  feedback,
 }: {
   studio: Studio;
   view: View;
   picks: Picks;
   toggles: Record<"multi" | "full" | "left" | "right" | "dark", Toggle>;
   nameOf: (design: string) => string;
+  /** Of every item. */
+  feedback: { unsent: number; send: () => void; connect: () => void };
 }): Command[] {
   const { item } = view;
   const go = (address: string) => () => navigate(address, "push");
@@ -111,7 +116,33 @@ export function listCommands({
         },
       ]
     : [];
+  const agents: Command[] = [
+    ...(feedback.unsent > 0
+      ? [
+          {
+            id: "send",
+            kind: "command",
+            group: "Commands",
+            name: "Send all feedback",
+            icon: Send,
+            note: String(feedback.unsent),
+            more: "agents comments changes",
+            run: feedback.send,
+          } satisfies Command,
+        ]
+      : []),
+    {
+      id: "connect",
+      kind: "command",
+      group: "Commands",
+      name: "Connect an agent",
+      icon: Plug,
+      more: "MCP copy feedback Markdown",
+      run: feedback.connect,
+    },
+  ];
   const toggled = [
+    ...agents,
     flag("multi", CopyPlus),
     flag("full", Fullscreen, "F"),
     {

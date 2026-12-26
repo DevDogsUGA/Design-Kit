@@ -1,0 +1,225 @@
+import { describe, expect, it } from "vitest";
+import { readMessage } from "../../src/review/channel";
+import type { Comment, CommentPlace } from "../../src/review/comments";
+import type { Variation } from "../../src/review/contract";
+import type { ReviewItem } from "../../src/review/items";
+import {
+  commentsInside,
+  commentsOn,
+  findPreview,
+  flaggedVariations,
+  isSamePlace,
+  type LibraryPlace,
+  partsAt,
+  pinsIn,
+} from "../../src/review/places";
+
+const item = (id: string, file: string): ReviewItem => ({
+  ...{ id, file, name: id, group: "Components", kind: "component" },
+  ...{ otherFiles: [], status: null, isBuilt: true, versions: [] },
+  stories: [{ id: `${id}--plain`, slug: "plain", name: "Plain" }],
+});
+const panel = item("panel", "src/components/panel.stories.tsx");
+const card = item("card", "src/components/ui/card.stories.tsx");
+const button = item("button", "src/components/ui/button.stories.tsx");
+const toaster = item("toaster", "src/components/toaster.stories.tsx");
+const items = [panel, card, button, toaster];
+const reviews = {
+  panel: { uses: ["card"] },
+  card: { uses: ["button"] },
+  button: { uses: [] },
+  toaster: { uses: [] },
+};
+
+const place: LibraryPlace = {
+  ...{ view: "library", item: "panel", story: "plain", design: null },
+  ...{ device: "phone", theme: "dark", props: {} },
+};
+function comment(number: number, values: Partial<Comment> = {}): Comment {
+  return {
+    ...{ id: `c${number}`, number, item: "panel", place, element: null },
+    ...{ text: "Too wide", severity: "blocking", at: 1, isSent: false },
+    ...{ by: { role: "human", name: "Ada" }, replies: [], addressed: null },
+    ...{ isResolved: false, version: "1", isAboutOldCode: false },
+    ...values,
+  };
+}
+
+describe("the pins of a preview", () => {
+  const element = {
+    ...{ path: "#title", name: "h2", text: "", html: "", sources: [] },
+  };
+  const numbers = (preview: LibraryPlace, comments: Comment[]) =>
+    pinsIn(preview, comments).map(({ number }) => number);
+  it("shows a comment only in the preview where someone wrote it", () => {
+    const list = [
+      comment(1, { element }),
+      comment(2, { element, item: "card" }),
+    ];
+    expect(numbers(place, list)).toEqual([1, 2]);
+    expect(numbers({ ...place, theme: "light" }, list)).toEqual([]);
+    expect(numbers({ ...place, props: { a: 1 } }, list)).toEqual([]);
+  });
+  it("leaves out resolved comments and those without an element", () => {
+    const list = [comment(1, { element, isResolved: true }), comment(2)];
+    expect(numbers(place, list)).toEqual([]);
+  });
+});
+
+describe("the preview of a comment", () => {
+  it("finds the story of the built version", () => {
+    expect(findPreview(place, items)?.story.id).toBe("panel--plain");
+  });
+  it("finds the story of a design", () => {
+    const story = { id: "panel-b--plain", slug: "plain", name: "Plain" };
+    const design = "b";
+    const found = findPreview({ ...place, design }, [
+      {
+        ...panel,
+        versions: [{ design, file: "src/b.stories.tsx", stories: [story] }],
+      },
+    ]);
+    expect(found?.story.id).toBe("panel-b--plain");
+  });
+  it("is null when the item, the design or the story is gone", () => {
+    expect(findPreview(null, items)).toBeNull();
+    expect(findPreview(place, [card])).toBeNull();
+    expect(findPreview({ ...place, design: "b" }, items)).toBeNull();
+    expect(findPreview({ ...place, story: "other" }, items)).toBeNull();
+  });
+});
+
+describe("the components around an element", () => {
+  const part = (component: string, file: string) => ({
+    ...{ component, file, path: `#${component}`, name: "div" },
+  });
+  const wanted = { item: panel, items, reviews };
+
+  it("go from the item in the preview inward", () => {
+    const parts = [
+      part("Button", "/src/components/ui/button.tsx"),
+      part("Card", "/@fs/home/ada/app/src/components/ui/card.tsx"),
+      part("Panel", "/src/components/panel.tsx"),
+      part("Plain", "/src/components/panel.stories.tsx"),
+      part("Toaster", "/src/components/toaster.tsx"),
+    ];
+    expect(partsAt(parts, wanted)).toEqual([
+      { item: panel, path: null, name: null },
+      { item: card, path: "#Card", name: "div" },
+      { item: button, path: "#Button", name: "div" },
+    ]);
+  });
+  it("have only the item for an element of its own", () => {
+    expect(partsAt([], wanted)).toEqual([
+      { item: panel, path: null, name: null },
+    ]);
+  });
+  it("name an item once, for the element that is nearest", () => {
+    const parts = [
+      { ...part("Card", "/src/components/ui/card.tsx"), path: "#inner" },
+      { ...part("CardFrame", "/src/components/ui/card.tsx"), path: "#outer" },
+    ];
+    expect(partsAt(parts, wanted)).toHaveLength(2);
+    expect(partsAt(parts, wanted)[1]?.path).toBe("#inner");
+  });
+});
+
+describe("the place of a comment", () => {
+  it("is one preview with the same props", () => {
+    expect(isSamePlace(place, { ...place })).toBe(true);
+    expect(isSamePlace(place, { ...place, device: "tablet" })).toBe(false);
+    expect(isSamePlace(place, { ...place, design: "orbit" })).toBe(false);
+    const large = { ...place, props: { size: "large", wide: true } };
+    expect(isSamePlace(place, large)).toBe(false);
+    // The order in which a reviewer changes them means nothing.
+    const same = { ...place, props: { wide: true, size: "large" } };
+    expect(isSamePlace(large, same)).toBe(true);
+  });
+  it("puts a comment on an inner component in both reviews", () => {
+    const own = comment(1);
+    const inner = comment(2, { item: "card" });
+    const onSite: CommentPlace = {
+      ...{ view: "site", path: "/", device: "phone", theme: "dark" },
+    };
+    const all = [own, inner, comment(3, { item: null, place: onSite })];
+    expect(commentsOn("panel", all)).toEqual([own]);
+    expect(commentsInside("panel", all)).toEqual([inner]);
+    expect(commentsOn("card", all)).toEqual([inner]);
+    expect(commentsInside("card", all)).toEqual([]);
+  });
+});
+
+describe("a story with a blocking comment", () => {
+  const variations = (
+    ["plain/phone/dark", "plain/desktop/light", "wide/phone/dark"] as const
+  ).map((key): Variation => {
+    const [story = ""] = key.split("/");
+    const screen = { device: "phone", theme: "dark" } as const;
+    return { key, story, ...screen, isApproved: false, issues: null };
+  });
+  const flagged = (values: Partial<Comment>) => [
+    ...flaggedVariations("panel", { variations }, [comment(1, values)]),
+  ];
+  it("is flagged until the comment is resolved", () => {
+    const story = ["plain/phone/dark", "plain/desktop/light"];
+    expect(flagged({})).toEqual(story);
+    expect(flagged({ place: { ...place, props: { wide: true } } })).toEqual(
+      story,
+    );
+    expect(flagged({ isResolved: true })).toEqual([]);
+    expect(flagged({ severity: "suggestion" })).toEqual([]);
+  });
+  it("is not flagged by a comment on something else", () => {
+    // It belongs to the inner component, and holds up only that one.
+    expect(flagged({ item: "card" })).toEqual([]);
+    expect(flagged({ place: { ...place, design: "orbit" } })).toEqual([]);
+    expect(flagged({ place: null })).toEqual([]);
+  });
+});
+
+describe("what a frame says about its elements", () => {
+  const read = (message: object) =>
+    readMessage({ channel: "design-kit-review", ...message });
+  const rect = { x: 1, y: 2, width: 3, height: 4 };
+  const element = {
+    ...{ name: "button", path: "#save", text: "Save", html: "<button>", rect },
+    sources: [{ component: "Button", file: "/src/button.tsx", line: 7 }],
+  };
+  it("reads a pick with the parts around the element", () => {
+    const part = { component: null, file: "/src/a.tsx", path: "#a", name: "p" };
+    const pick = {
+      ...{ type: "pick", element, point: { x: 0.5, y: 1 }, isKeyboard: true },
+      parts: [part, { file: 3 }, "no"],
+    };
+    expect(read(pick)).toEqual({
+      kind: "report",
+      report: { ...pick, parts: [part] },
+    });
+    expect(read({ ...pick, point: null })).toBeNull();
+    expect(read({ ...pick, element: { ...element, path: 3 } })).toBeNull();
+    expect(read({ ...pick, element: { ...element, rect: {} } })).toBeNull();
+  });
+  it("reads where elements are, and which are gone", () => {
+    const pins = [
+      { id: "a", rect, shown: rect },
+      { id: "b", rect, shown: null },
+      { id: "c", rect: null, shown: null },
+    ];
+    expect(read({ type: "pins", pins: [...pins, { rect }] })).toEqual({
+      kind: "report",
+      report: { type: "pins", pins },
+    });
+  });
+  it("reads what the pointer is over", () => {
+    const over = { name: "li", component: "List", rect };
+    expect(read({ type: "hover", element: over })).toEqual({
+      kind: "report",
+      report: { type: "hover", element: over },
+    });
+    expect(read({ type: "hover", element: null })).toEqual({
+      kind: "report",
+      report: { type: "hover", element: null },
+    });
+    expect(read({ type: "hover", element: { name: "li" } })).toBeNull();
+  });
+});

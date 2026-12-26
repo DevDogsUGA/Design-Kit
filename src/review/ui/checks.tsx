@@ -11,7 +11,6 @@ import { DEVICE_IDS, DEVICES } from "../project";
 import type { CheckRun, Reports } from "./check-run";
 import { count, FailureNote, listNames, useAction, useStudio } from "./context";
 import { NO_AXE_REPORT } from "./reports";
-import { isCovered } from "./status";
 import { cls } from "./ui";
 
 /** What the checks found, and nobody accepted. */
@@ -49,6 +48,7 @@ export function CheckSummary({
 interface Finding {
   story: string;
   isWaived: boolean;
+  canUndo: boolean;
   issue: CheckIssue;
   variations: Variation[];
 }
@@ -66,6 +66,7 @@ function findingsIn(variations: readonly Variation[]): Finding[] {
         found.set(key, {
           ...{ story, issue },
           isWaived: issue.isWaived,
+          canUndo: issue.canUndoWaiver,
           variations: [variation],
         });
       else if (!known.variations.includes(variation))
@@ -98,7 +99,6 @@ export function Findings({
   /** The ones to show. */
   variations: readonly Variation[];
 }) {
-  const hasApproval = isCovered(review);
   const { run, isRunning, failure } = useAction();
   const screenOf = useScreenName();
   const findings = findingsIn(variations);
@@ -106,50 +106,55 @@ export function Findings({
   return (
     <>
       <ul className="findings">
-        {findings.map(({ story, issue, isWaived, variations: where }) => {
-          const { rule, text, target } = issue;
-          const name = storyName(item, story);
-          return (
-            <li key={`${story} ${rule}`} className={cls(isWaived && "waived")}>
-              <div>
-                <strong>{name}</strong>
-                <p>{text}</p>
-                {target && <code>{target}</code>}
-                <small>
-                  {isWaived && "Waived. "}
-                  {rule} on {listNames(where.map(screenOf))}
-                </small>
-              </div>
-              {/* The approval file has the waiver. A check that failed later
-                  has none yet. A story that did not render needs a fix. */}
-              {!(hasApproval && isWaived) && (isWaived || canWaive(rule)) && (
-                <button
-                  type="button"
-                  className="link"
-                  disabled={isRunning}
-                  aria-label={`${isWaived ? "Undo the waiver of" : "Waive"} ${rule} in ${name}`}
-                  title={
-                    isWaived
-                      ? "Count this rule in the story again."
-                      : "Accept this rule in every variation of the story."
-                  }
-                  onClick={() =>
-                    void run({
-                      type: "waive",
-                      item: item.id,
-                      source: review.source,
-                      ...{ story, rule },
-                      isWaived: !isWaived,
-                    })
-                  }
-                >
-                  {isWaived && <Undo2 />}
-                  {isWaived ? "Undo" : "Waive"}
-                </button>
-              )}
-            </li>
-          );
-        })}
+        {findings.map(
+          ({ story, issue, isWaived, canUndo, variations: where }) => {
+            const { rule, text, target } = issue;
+            const name = storyName(item, story);
+            return (
+              <li
+                key={`${story} ${rule}`}
+                className={cls(isWaived && "waived")}
+              >
+                <div>
+                  <strong>{name}</strong>
+                  <p>{text}</p>
+                  {target && <code>{target}</code>}
+                  <small>
+                    {isWaived && "Waived. "}
+                    {rule} on {listNames(where.map(screenOf))}
+                  </small>
+                </div>
+                {/* A waiver can belong to the approval file. A story that did not
+                  render needs a fix. */}
+                {(isWaived ? canUndo : canWaive(rule)) && (
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={isRunning}
+                    aria-label={`${isWaived ? "Undo the waiver of" : "Waive"} ${rule} in ${name}`}
+                    title={
+                      isWaived
+                        ? "Count this rule in the story again."
+                        : "Accept this rule in every variation of the story."
+                    }
+                    onClick={() =>
+                      void run({
+                        type: "waive",
+                        item: item.id,
+                        source: review.source,
+                        ...{ story, rule },
+                        isWaived: !isWaived,
+                      })
+                    }
+                  >
+                    {isWaived && <Undo2 />}
+                    {isWaived ? "Undo" : "Waive"}
+                  </button>
+                )}
+              </li>
+            );
+          },
+        )}
       </ul>
       <FailureNote failure={failure} />
     </>

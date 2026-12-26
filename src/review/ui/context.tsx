@@ -1,6 +1,6 @@
 import { createContext, useContext, useRef, useState } from "react";
 import { BUILT } from "../address";
-import type { ReviewAction, ReviewState, ReviewStep } from "../contract";
+import type { ReviewState, ReviewStep, StudioAction } from "../contract";
 import type { ReviewItem } from "../items";
 import type { ReviewProject } from "../project";
 import type { Act, Failure, Outcome } from "./data";
@@ -32,7 +32,7 @@ export function useStudio(): Studio {
 
 /** Runs actions, and keeps the error for the place where the user acted. */
 export function useAction(): {
-  run: (action: ReviewAction) => Promise<Outcome>;
+  run: (action: StudioAction) => Promise<Outcome>;
   isRunning: boolean;
   failure: Failure | null;
 } {
@@ -40,7 +40,7 @@ export function useAction(): {
   const [isRunning, setRunning] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const open = useRef(0);
-  async function run(action: ReviewAction) {
+  async function run(action: StudioAction) {
     open.current += 1;
     setRunning(true);
     setFailure(null);
