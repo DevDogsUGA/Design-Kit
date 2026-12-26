@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { detectColorSchemes } from "../cli/doctor";
+import { recoverProject } from "../cli/recover";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { type RunCommand, runCommand } from "../core/transaction";
 import {
@@ -130,6 +131,11 @@ interface Current {
   stored: StoredReview;
   review: Review;
   state: ReviewState;
+  /**
+   * Why the files of a killed command are not restored. The app is half changed,
+   * so nobody can review it.
+   */
+  unrecovered: string | null;
 }
 
 export function createReviewBook(options: ReviewBookOptions): ReviewBook {
@@ -244,13 +250,35 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     };
   }
 
+  /** What a recovery did, for as long as this studio runs. */
+  const recovered: string[] = [];
+  /**
+   * Another studio or command can be killed while it moves files. Puts its files
+   * back. Returns why that was not possible.
+   */
+  async function recover(): Promise<string | null> {
+    const found = await Promise.resolve(recoverProject(appDir));
+    const textOf = ({ message, fix }: (typeof found)[number]) =>
+      fix === undefined ? message : `${message} ${fix}`;
+    const failed = found.filter(({ severity }) => severity === "error");
+    recovered.push(
+      ...found.filter((entry) => !failed.includes(entry)).map(textOf),
+    );
+    return failed.length > 0 ? failed.map(textOf).join(" ") : null;
+  }
+
   async function refresh(): Promise<Current> {
     if (frozen) return publish(frozen, await store.read());
     // The files of an approval in another studio move at any moment, so this
     // asks before and after it reads them.
     const before = await store.read();
-    if (before.approvingElsewhere !== null && last)
-      return publish(last, before);
+    if (before.approvingElsewhere !== null) {
+      if (last) return publish(last, before);
+    } else {
+      const unrecovered = await recover();
+      if (unrecovered !== null)
+        return publish(last ?? (await takeSnapshot()), before, unrecovered);
+    }
     const snapshot = await takeSnapshot();
     const stored = await store.read();
     if (stored.approvingElsewhere === null) last = snapshot;
@@ -258,7 +286,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   /** Gives the state its revision, which grows when anything changed. */
-  function publish(snapshot: Snapshot, stored: StoredReview): Current {
+  function publish(
+    snapshot: Snapshot,
+    stored: StoredReview,
+    unrecovered: string | null = null,
+  ): Current {
     const { facts } = snapshot;
     const review = createReview(facts, stored.saved);
     const content: Omit<ReviewState, "revision"> = {
@@ -277,14 +309,25 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
               item: stored.approvingElsewhere,
               step: "Running in another studio",
             }),
-      problems: [...snapshot.problems, ...stored.problems],
+      problems: [
+        ...(unrecovered === null ? [] : [unrecovered]),
+        ...recovered,
+        ...snapshot.problems,
+        ...stored.problems,
+      ],
     };
     const fingerprint = JSON.stringify(content) + snapshot.fingerprint;
     if (fingerprint !== lastFingerprint) {
       lastFingerprint = fingerprint;
       revision++;
     }
-    return { snapshot, stored, review, state: { revision, ...content } };
+    return {
+      snapshot,
+      stored,
+      review,
+      state: { revision, ...content },
+      unrecovered,
+    };
   }
 
   // ---- Actions
@@ -318,6 +361,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     actor: Actor,
   ): Promise<ActionResult> {
     const current = await refresh();
+    if (current.unrecovered !== null) return fail(current, current.unrecovered);
     let error: string | null = null;
     const stored = await store.update((saved, approvingElsewhere) => {
       // Another studio may have written since the state was read, or may have
@@ -519,8 +563,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
     let hasBegun = false;
     try {
-      const snapshot = await takeSnapshot();
-      const current = publish(snapshot, await store.update((same) => same));
+      const { snapshot, unrecovered } = await refresh();
+      const current = publish(
+        snapshot,
+        await store.update((same) => same),
+        unrecovered,
+      );
+      if (unrecovered !== null) return refused(current, unrecovered);
       const { review } = current;
       const item = review.item(id);
       if (!item) return refused(current, `There is no item "${id}".`);
@@ -550,7 +599,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
     try {
       const current = await refresh();
-      const { review, snapshot } = current;
+      const { review, snapshot, unrecovered } = current;
+      if (unrecovered !== null) return fail(current, unrecovered);
       const item = review.item(id);
       if (!item) return fail(current, `There is no item "${id}".`);
       const approval = own(snapshot.facts.approvals, id);
@@ -582,7 +632,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       act({ type: "mark-addressed", decision, text }, { role: "agent", name }),
     planApproval: (id) =>
       track(async () => {
-        const { review, snapshot, state } = await readCurrent();
+        const { review, snapshot, state, unrecovered } = await readCurrent();
         const item = review.item(id);
         if (!item) return null;
         if (state.approving)
@@ -590,6 +640,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
             files: [],
             problem: "An approval is running. Try again after it.",
           };
+        if (unrecovered !== null) return { files: [], problem: unrecovered };
         return files.planApproval({ appDir, config: snapshot.config }, item);
       }),
     close: async () => {

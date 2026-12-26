@@ -1,5 +1,5 @@
 /** Approves real drafts, while something else happens during the checks. */
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -8,8 +8,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dirname, join, resolve } from "node:path";
+import { build } from "vite";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import type * as Recover from "../../src/cli/recover";
+import type { Diagnostic } from "../../src/core/cli-types";
 import type { DesignKitConfig } from "../../src/core/config";
 import * as appFunctions from "../../src/review/approvals";
 import {
@@ -20,6 +32,17 @@ import {
 import type { ReviewAction } from "../../src/review/contract";
 import { createSourceReader } from "../../src/review/sources";
 import { type Asked, withSeen } from "./review-asked";
+
+/** What the next recoveries say in place of the real one. */
+const recovery = vi.hoisted(() => ({ result: null as Diagnostic[] | null }));
+vi.mock("../../src/cli/recover", async (load) => {
+  const real = await load<typeof Recover>();
+  return {
+    ...real,
+    recoverProject: (folder: string) =>
+      recovery.result ?? real.recoverProject(folder),
+  };
+});
 
 const reviewer = { role: "reviewer" } as const;
 const config: DesignKitConfig = {
@@ -168,6 +191,7 @@ beforeEach(() => {
   stories = [];
   books = [];
   duringChecks = () => {};
+  recovery.result = null;
   write("design-kit.json", config);
   write("package.json", "{}");
   write("tsconfig.json", "{}");
@@ -321,5 +345,168 @@ describe("an approval of a draft", () => {
     });
     expect(exists("design-approvals/other.json")).toBe(false);
     expect(exists("src/draft/chip.tsx")).toBe(true);
+  });
+});
+
+describe("a studio that is killed during an approval", () => {
+  let folder: string;
+  /** Approves a draft, and stops for ever when the files have moved. */
+  const source = `
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import * as approvals from ${JSON.stringify(resolve("src/review/approvals.ts"))};
+    import { createReviewBook } from ${JSON.stringify(resolve("src/review/book.ts"))};
+    import { createSourceReader } from ${JSON.stringify(resolve("src/review/sources.ts"))};
+    const [appDir, item, index, reached] = process.argv.slice(2);
+    const runCommand = async (command) => {
+      if (command === "git")
+        return { status: 0, signal: null, stdout: "Ada\\n", stderr: "" };
+      writeFileSync(reached, "");
+      return new Promise(() => setInterval(() => {}, 1000));
+    };
+    const book = createReviewBook({
+      appDir,
+      config: JSON.parse(readFileSync(appDir + "/design-kit.json", "utf8")),
+      readIndex: async () => JSON.parse(index),
+      files: {
+        ...approvals,
+        createSourceReader,
+        runApproval: (options) => approvals.runApproval(options, { runCommand }),
+      },
+    });
+    const { items } = await book.readState();
+    const result = await book.act(
+      { type: "approve", item, source: items[item].source },
+      { role: "reviewer" },
+    );
+    console.error(result.error);
+    process.exit(1);
+  `;
+  beforeAll(async () => {
+    // Below node_modules, so that the program finds the packages.
+    const cache = resolve("node_modules/.cache");
+    mkdirSync(cache, { recursive: true });
+    folder = mkdtempSync(join(cache, "design-kit-studio-"));
+    writeFileSync(join(folder, "studio.ts"), source);
+    await build({
+      configFile: false,
+      logLevel: "silent",
+      build: {
+        ssr: join(folder, "studio.ts"),
+        outDir: folder,
+        emptyOutDir: false,
+        rolldownOptions: { output: { entryFileNames: "studio.mjs" } },
+      },
+    });
+  }, 30_000);
+  let child: ChildProcess | null = null;
+  afterEach(() => {
+    child?.kill("SIGKILL");
+    child = null;
+  });
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  /** The app is as the killed studio leaves it: the draft has moved. */
+  async function killDuring(item: string, whileItRuns: () => Promise<void>) {
+    const reached = join(app, ".design-kit/reached");
+    const studio = spawn(
+      process.execPath,
+      [
+        join(folder, "studio.mjs"),
+        app,
+        item,
+        JSON.stringify(await readIndex()),
+        reached,
+      ],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    );
+    child = studio;
+    const exited = new Promise((done) => studio.once("exit", done));
+    while (!existsSync(reached)) {
+      if (studio.exitCode !== null) throw new Error("The studio stopped.");
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    await whileItRuns();
+    studio.kill("SIGKILL");
+    await exited;
+    expect(exists("src/draft/chip.tsx")).toBe(false);
+    expect(exists("src/ui/chip.tsx")).toBe(true);
+  }
+
+  it("leaves no half moved draft to the studio that goes on", async () => {
+    component("draft/chip");
+    const book = open();
+    await finish(book, "draft-chip");
+    const before = await book.readState();
+    await killDuring("draft-chip", async () => {
+      const during = await book.readState();
+      expect(during.approving?.item).toBe("draft-chip");
+      expect(during.items).toEqual(before.items);
+      // The other one still runs, so its files stay where they are.
+      expect(exists("src/ui/chip.tsx")).toBe(true);
+    });
+    const after = await book.readState();
+    expect(exists("src/draft/chip.tsx")).toBe(true);
+    expect(exists("src/ui/chip.tsx")).toBe(false);
+    expect(after.approving).toBeNull();
+    expect(after.items).toEqual(before.items);
+    expect(after.problems).toEqual([
+      expect.stringContaining("src/draft/chip.tsx"),
+    ]);
+  });
+  it("is undone before the next approval", async () => {
+    component("draft/chip");
+    const book = open();
+    await finish(book, "draft-chip");
+    const { items } = await book.readState();
+    await killDuring("draft-chip", () => Promise.resolve());
+    const { source } = items["draft-chip"] ?? { source: "" };
+    const approve = { type: "approve", item: "draft-chip", source } as const;
+    expect(await book.act(approve, reviewer)).toMatchObject({
+      ok: true,
+      item: "ui-chip",
+      state: { items: { "ui-chip": { status: "approved" } } },
+    });
+    expect(exists("design-approvals/ui-chip.json")).toBe(true);
+  });
+  it("blocks every action while its files cannot be put back", async () => {
+    component("ui/chip");
+    write("design-review.json", designs(["ui-chip"]));
+    const book = open();
+    await choose(book, "one");
+    await finish(book, "ui-chip");
+    await act(book, { type: "approve", item: "ui-chip" });
+    const before = await book.readState();
+    recovery.result = [
+      {
+        id: "recovery.failed",
+        severity: "error",
+        message: "The original is damaged.",
+        fix: "Compare the files.",
+      },
+    ];
+    const error = "The original is damaged. Compare the files.";
+    // Nobody shows the half moved files as the app.
+    write("src/ui/chip.tsx", "");
+    const during = await book.readState();
+    expect(during.problems).toEqual([error]);
+    expect(during.items).toEqual(before.items);
+    expect(await book.planApproval("ui-chip")).toEqual({
+      files: [],
+      problem: error,
+    });
+    for (const action of [
+      { type: "decide", decision: "color", choice: null },
+      { type: "report-checks", item: "ui-chip", results: [] },
+      { type: "approve", item: "ui-chip" },
+      { type: "withdraw", item: "ui-chip" },
+    ] satisfies Asked<ReviewAction>[])
+      expect(await ask(book, action), action.type).toMatchObject({
+        ok: false,
+        error,
+      });
+    recovery.result = null;
+    const after = await book.readState();
+    expect(after.problems).toEqual([]);
+    expect(after.items["ui-chip"]?.status).toBe("outdated");
   });
 });
