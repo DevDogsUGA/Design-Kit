@@ -755,13 +755,19 @@ try {
   await panel.getByText("Sidebar is approved", { exact: false }).waitFor();
   const posts = posted.length;
   await page.keyboard.press("u");
+  await page.keyboard.press("a");
+  await panel.locator(".cellButton[aria-current=true]").first().click();
+  const isStripOff = await approveNext.isDisabled();
   const offers = await page
     .getByRole("button", { name: /^(Undo|Waive)/ })
     .count();
   await look("covered");
   check(
     "An approved item offers nothing that the server refuses",
-    offers === 0 && (await one.isDisabled()) && posted.length === posts,
+    offers === 0 &&
+      isStripOff &&
+      (await one.isDisabled()) &&
+      posted.length === posts,
     `${offers} buttons`,
   );
 
