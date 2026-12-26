@@ -1,12 +1,15 @@
 /** How the studio lists items. The server decides every status itself. */
+import type { Comment } from "../comments";
 import {
   type ItemReview,
   type ItemStatus,
+  type RequestedChange,
   REVIEW_STEPS,
   type ReviewState,
   type ReviewStep,
 } from "../contract";
 import type { ReviewItem } from "../items";
+import { commentsOn, isBlocking } from "../places";
 
 /** The sections of the Review list, in the order in which a reviewer works. */
 const SECTIONS = [
@@ -78,6 +81,25 @@ export const isCovered = ({
   approval,
 }: Pick<ItemReview, "approval">): boolean =>
   approval?.reasons.every((reason) => reason === "checks") ?? false;
+
+/**
+ * True when only a comment holds up the approval. A comment on the whole item
+ * or on a design flags no variation, and still counts.
+ */
+export const waitsForComment = (
+  id: string,
+  review: Pick<ItemReview, "approval">,
+  comments: readonly Comment[],
+): boolean => isCovered(review) && commentsOn(id, comments).some(isBlocking);
+
+/**
+ * "Mark all done" is only for these. Agents see a change when the reviewer
+ * marks it as done, so a draft needs a click of its own.
+ */
+export const isWithAgents = ({
+  state,
+}: Pick<RequestedChange, "state">): boolean =>
+  state === "sent" || state === "addressed";
 
 /**
  * What else the code needs, such as a second file with the same component id.

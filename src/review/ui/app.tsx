@@ -480,6 +480,21 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   const rightTitle = area === "review" ? "Review panel" : "Details";
   const closeDrawer = isCompact ? () => setDrawer(null) : undefined;
 
+  /** Inside a modal panel, so that Tab reaches its button and stays there. */
+  const message = (
+    <div role="status" className={cls("toast", !toast && "empty")}>
+      {toast?.text}
+      {toast?.news?.item && (
+        <button
+          type="button"
+          onClick={() => toast.news && openNews(toast.news)}
+        >
+          {toast.news.comment === null ? "Open change" : "Open comment"}
+        </button>
+      )}
+    </div>
+  );
+
   function rightPanel(): ReactNode {
     if (!item || !story) return null;
     if (area === "library")
@@ -557,6 +572,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               current={item}
               onClose={closeDrawer}
             />
+            {cover === "left" && message}
           </div>
         )}
         <main className="middle" inert={isCovered}>
@@ -635,20 +651,11 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               )}
               {rightPanel()}
             </aside>
+            {cover === "right" && message}
           </div>
         )}
       </div>
-      <div role="status" className={cls("toast", !toast && "empty")}>
-        {toast?.text}
-        {toast?.news?.item && (
-          <button
-            type="button"
-            onClick={() => toast.news && openNews(toast.news)}
-          >
-            {toast.news.comment === null ? "Open change" : "Open comment"}
-          </button>
-        )}
-      </div>
+      {!isCovered && message}
       {checkFrames}
       {isSearching && (
         <Palette
