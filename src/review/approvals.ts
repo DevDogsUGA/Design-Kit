@@ -1,5 +1,5 @@
 /** The approval files, and what Approve does to the app. */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -21,6 +21,7 @@ import {
 import type { CommandResult } from "../core/cli-types";
 import type { DesignKitConfig } from "../core/config";
 import {
+  type FileTransaction,
   type RunCommand,
   runCommand,
   withFileTransaction,
@@ -29,6 +30,8 @@ import { LOADED_STORY } from "../vitest/story-coverage";
 import {
   approvalPath,
   formatApproval,
+  hashSource,
+  parseApproval,
   readApprovalFiles,
 } from "./approval-file";
 import type { ApprovalFile, ApprovalPlan } from "./contract";
@@ -157,15 +160,20 @@ export async function runApproval(
     if (!start.ok) return start;
     const { component, approvedBy, project } = start;
 
-    const readFiles = async (file: string) => {
-      const reader = createSourceReader({ appDir, config: project.config });
-      const sources = await reader.read([{ ...item, file }]);
-      return sources[item.id]?.files ?? {};
+    const reader = createSourceReader({ appDir, config: project.config });
+    /** The item is at `file`, and every other item stays where it is. */
+    const readVersion = async (file: string): Promise<Version> => {
+      const moved = { ...item, file };
+      const others = options.items?.filter(({ id }) => id !== item.id) ?? [];
+      const sources = await reader.read([...others, moved]);
+      return {
+        files: sources[item.id]?.files ?? {},
+        story: { path: file, hash: hashFile(appDir, file) },
+      };
     };
     const createApproval = (
       id: string,
-      storyFile: string,
-      files: Record<string, string>,
+      { files, story }: Version,
     ): ApprovalFile => ({
       schemaVersion: 1,
       item: id,
@@ -173,40 +181,80 @@ export async function runApproval(
       approvedBy,
       approvedAt: new Date().toISOString(),
       ...record,
-      storyFile,
+      storyFile: story.path,
       files,
     });
+    /**
+     * Writes the approval of `version`. Nothing else runs between the last
+     * check of the files and the write.
+     */
+    const finish = async (
+      transaction: FileTransaction,
+      id: string,
+      version: Version,
+    ): Promise<ApprovalFile> => {
+      const problem = await options.confirm?.();
+      if (problem) {
+        throw new CommandFailure(
+          1,
+          errorDiagnostic("approve.stopped", problem),
+        );
+      }
+      assertSame(version, rehash(appDir, version), "during the approval");
+      const approval = createApproval(id, version);
+      const path = approvalPath(id);
+      if (path === null) throw new Error(badId(id));
+      transaction.write(join(appDir, path), checkedText(approval));
+      return approval;
+    };
+
+    const now = await readVersion(item.file);
+    const reviewed: Version = options.reviewed
+      ? {
+          files: options.reviewed.files,
+          story: { path: item.file, hash: options.reviewed.story },
+        }
+      : now;
+    // A record that the reader would refuse must not cost the checks.
+    checkedText(createApproval(item.id, reviewed));
 
     if (component === null) {
       onStep("write");
-      const approval = createApproval(
-        item.id,
-        item.file,
-        await readFiles(item.file),
-      );
-      const path = join(appDir, start.path);
-      await withFileTransaction(
-        [path],
-        (transaction) => transaction.write(path, formatApproval(approval)),
-        deps.transaction,
+      assertSame(reviewed, now, "after the review");
+      const approval = await withFileTransaction(
+        [],
+        (transaction) => finish(transaction, item.id, reviewed),
+        {
+          journal: { appDir: project.paths.appDir, command: "review" },
+          ...deps.transaction,
+        },
       );
       return { ok: true, item: item.id, approval };
     }
 
-    const fileAfter = ({ moved }: PromotedChange) =>
-      moved.find(({ from }) => from === item.file)?.to ?? item.file;
-    let checked: Record<string, string> = {};
+    let expected = reviewed;
     let approval: ApprovalFile | undefined;
     const result = await promote(
       appDir,
       component,
       {
         onStep,
+        beforeMove: async () =>
+          assertSame(
+            reviewed,
+            await readVersion(item.file),
+            "after the review",
+          ),
         afterMove: async (change) => {
-          checked = await readFiles(fileAfter(change));
+          expected = afterMove(reviewed, change, appDir);
+          assertSame(
+            expected,
+            await readVersion(expected.story.path),
+            "during the approval",
+          );
         },
         beforeCommit: async (change) => {
-          const file = fileAfter(change);
+          const file = expected.story.path;
           let id = item.id;
           if (file !== item.file) {
             onStep("index");
@@ -217,25 +265,9 @@ export async function runApproval(
             );
           }
           onStep("write");
-          const files = await readFiles(file);
           // The checks take a while, and an agent may edit a file meanwhile.
-          const edited = changedFiles(checked, files);
-          if (edited.length > 0) {
-            throw new CommandFailure(
-              1,
-              errorDiagnostic(
-                "approve.files-changed",
-                `${edited.join(", ")} changed during the approval, so nothing was approved. Review the item again.`,
-              ),
-            );
-          }
-          approval = createApproval(id, file, files);
-          const path = approvalPath(id);
-          if (path === null) throw new Error(badId(id));
-          change.transaction.write(
-            join(appDir, path),
-            formatApproval(approval),
-          );
+          assertSame(expected, await readVersion(file), "during the approval");
+          approval = await finish(change.transaction, id, expected);
         },
       },
       deps,
@@ -251,6 +283,86 @@ export async function runApproval(
   } catch (error) {
     return { ok: false, error: messageOf(error) };
   }
+}
+
+/** The files behind an approval at one moment. */
+interface Version {
+  /** As in `ApprovalFile.files`. */
+  files: Record<string, string>;
+  /** Null when there is no such file. */
+  story: { path: string; hash: string | null };
+}
+
+/**
+ * The reviewed version at its new place. Only the transaction may make a
+ * difference, so the hashes come from what it wrote and not from the disk.
+ */
+function afterMove(
+  { files, story }: Version,
+  { moved, transaction }: PromotedChange,
+  appDir: string,
+): Version {
+  const place = (from: string, hash: string | null) => {
+    const path = moved.find((move) => move.from === from)?.to ?? from;
+    const written = transaction.written(join(appDir, path));
+    return { path, hash: written ? hashSource(written) : hash };
+  };
+  return {
+    files: Object.fromEntries(
+      Object.entries(files).map(([from, hash]) => {
+        const { path, hash: next } = place(from, hash);
+        return [path, next ?? hash];
+      }),
+    ),
+    story: place(story.path, story.hash),
+  };
+}
+
+/** Reads the same files again, without a look at what they import. */
+function rehash(appDir: string, { files, story }: Version): Version {
+  return {
+    files: Object.fromEntries(
+      Object.keys(files).flatMap((path) => {
+        const hash = hashFile(appDir, path);
+        return hash === null ? [] : [[path, hash]];
+      }),
+    ),
+    story: { path: story.path, hash: hashFile(appDir, story.path) },
+  };
+}
+
+function hashFile(appDir: string, path: string): string | null {
+  const file = join(appDir, path);
+  return existsSync(file) ? hashSource(readFileSync(file)) : null;
+}
+
+function assertSame(expected: Version, current: Version, when: string): void {
+  const changed = new Set(changedFiles(expected.files, current.files));
+  if (expected.story.hash !== current.story.hash) {
+    changed.add(expected.story.path);
+  }
+  if (changed.size === 0) return;
+  throw new CommandFailure(
+    1,
+    errorDiagnostic(
+      "approve.files-changed",
+      `${[...changed].sort().join(", ")} changed ${when}, so nothing was approved. Review the item again.`,
+    ),
+  );
+}
+
+/** The text of the file. Throws when the reader would refuse it. */
+function checkedText(approval: ApprovalFile): string {
+  const text = formatApproval(approval);
+  const parsed = parseApproval(text, approval.item);
+  if (parsed.ok) return text;
+  throw new CommandFailure(
+    1,
+    errorDiagnostic(
+      "approve.invalid",
+      `The approval file would not be valid, so nothing was approved. ${parsed.reason}`,
+    ),
+  );
 }
 
 /** Deletes the file. Does nothing when there is none. */
@@ -366,7 +478,7 @@ function promote(
     ...hooks
   }: { dryRun?: boolean } & Pick<
     PromoteDeps,
-    "onStep" | "afterMove" | "beforeCommit"
+    "onStep" | "beforeMove" | "afterMove" | "beforeCommit"
   >,
   { runCommand: run, transaction, log = () => {} }: ApprovalDeps,
 ): Promise<CommandResult> {
@@ -446,7 +558,10 @@ function describe({ diagnostics }: CommandResult): {
   error: string;
   details?: string;
 } {
-  const errors = diagnostics.filter(({ severity }) => severity === "error");
+  // The reviewer must also hear about an edit that the rollback left alone.
+  const errors = diagnostics.filter(
+    ({ id, severity }) => severity === "error" || id === "promote.file-kept",
+  );
   const details = errors
     .map(({ message }) => message.split("\n").slice(1).join("\n"))
     .filter(Boolean)
