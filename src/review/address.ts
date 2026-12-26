@@ -11,6 +11,10 @@ import type { ReviewItem } from "./items";
 import { DEVICE_IDS, type Device, type ReviewProject } from "./project";
 
 export const LIBRARY_PATH = "/library/";
+export const REVIEW_PATH = "/review/";
+export const SITE_PATH = "/site/";
+/** The server answers these with the studio's page. */
+export const PAGE_PATHS = [LIBRARY_PATH, REVIEW_PATH, SITE_PATH] as const;
 
 type NonEmpty<T> = [T, ...T[]];
 

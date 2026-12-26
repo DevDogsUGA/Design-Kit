@@ -7,7 +7,14 @@ export interface ReviewProject {
   /** Origin of the Storybook that renders the previews. */
   storybook: string;
   colorSchemes: ColorScheme[];
+  /** Sizes of the preview frames, from `review.breakpoints` or `DEVICES`. */
+  devices: Record<Device, DeviceSize>;
   items: ReviewItem[];
+}
+
+export interface DeviceSize {
+  width: number;
+  height: number;
 }
 
 export const DEVICES = {

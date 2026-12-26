@@ -1,0 +1,262 @@
+/**
+ * What the review server and the studio agree on.
+ *
+ * The server is the only writer. The studio and agents send it one action at a
+ * time, and it works out every status. The studio shows those and decides
+ * nothing itself.
+ *
+ *   GET  /api/review?revision=<n>        ReviewState, or 204 when <n> is current
+ *   POST /api/review                     ReviewAction in, ActionResult out
+ *   GET  /api/review/approval?item=<id>  ApprovalPlan
+ *
+ * This file is safe to load in a browser.
+ */
+import type { ColorScheme } from "../theme/types";
+import type { Device } from "./project";
+
+// ---- design-review.json, which agents write and people commit
+
+export const DESIGN_FILE_NAME = "design-review.json";
+
+/** The designs to choose from, next to design-kit.json. The file is optional. */
+export interface DesignFile {
+  $schema?: string;
+  schemaVersion: 1;
+  designs: Design[];
+  /** Items that have more than one design, or that are not built yet. */
+  items: PlannedItem[];
+  decisions: Decision[];
+}
+
+export interface Design {
+  /** Lowercase letters, digits and hyphens. */
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface PlannedItem {
+  /** Storybook's component id of the real component, also before it exists. */
+  id: string;
+  name: string;
+  /** Design id to the Storybook component id that shows the item in it. */
+  versions: Record<string, string>;
+}
+
+/** One question for the reviewer, such as "Banner". */
+export interface Decision {
+  id: string;
+  name: string;
+  description?: string;
+  /** Ids of the items that it changes. */
+  items: [string, ...string[]];
+  /** Design id to a short text for what that design does here. */
+  options: Record<string, string>;
+}
+
+// ---- Decisions
+
+export interface Choice {
+  /** Design ids in the order of `designs`. */
+  keep: string[];
+  /**
+   * How two or more kept designs ship: as a prop of the component, or as an A/B
+   * test. Null while that is open, and for a single design.
+   */
+  as: "prop" | "test" | null;
+  /** Percent for each kept design. It adds up to 100. Empty unless a test. */
+  split: Record<string, number>;
+}
+
+export interface DecisionState extends Decision {
+  choice: Choice | null;
+  /** One design, or several with a way to ship them. */
+  isSettled: boolean;
+}
+
+/** The work that a settled decision asks agents for. */
+export interface RequestedChange {
+  /** The decision's id. */
+  decision: string;
+  name: string;
+  items: string[];
+  steps: string[];
+  /**
+   * draft: only the reviewer sees it. sent: agents can read it. addressed: an
+   * agent says it is in the code. done: the reviewer agrees.
+   */
+  state: "draft" | "sent" | "addressed" | "done";
+  addressed: { by: string; text: string; at: number } | null;
+}
+
+// ---- Variations
+
+/** "<story slug>/<device>/<theme>", such as "outline/phone/dark". */
+export type VariationKey = `${string}/${Device}/${ColorScheme}`;
+
+export interface CheckIssue {
+  /** An axe rule, "play" for a failed play function, or "error". */
+  rule: string;
+  text: string;
+  /** CSS selector. */
+  target?: string;
+}
+
+export interface Variation {
+  key: VariationKey;
+  story: string;
+  device: Device;
+  theme: ColorScheme;
+  isApproved: boolean;
+  /** Null until a preview reported a result for the current source. */
+  issues: (CheckIssue & { isWaived: boolean })[] | null;
+}
+
+// ---- Items
+
+export const ITEM_STATUSES = {
+  feedback: "Open feedback",
+  decide: "Design decisions needed",
+  send: "Changes to send",
+  building: "Waiting on changes",
+  waiting: "Waiting on other items",
+  outdated: "Changed since approval",
+  ready: "Ready for review",
+  approved: "Approved",
+} as const;
+export type ItemStatus = keyof typeof ITEM_STATUSES;
+
+/** In the order in which a reviewer works. The address uses these names. */
+export const REVIEW_STEPS = [
+  "decisions",
+  "changes",
+  "dependencies",
+  "variations",
+  "checks",
+  "approve",
+] as const;
+export type ReviewStep = (typeof REVIEW_STEPS)[number];
+
+export interface ItemReview {
+  status: ItemStatus;
+  /** Items that this one imports directly, and the reverse. */
+  uses: string[];
+  usedBy: string[];
+  /** Ids of the decisions that change this item. */
+  decisions: string[];
+  /** Ids of the decisions whose change is not done. */
+  changes: string[];
+  /** Empty until every requested change is addressed. */
+  variations: Variation[];
+  /**
+   * What approval still needs, as sentences for the reviewer, with the step that
+   * settles each one. Empty when Approve can run.
+   */
+  missing: { step: ReviewStep; text: string }[];
+  approval: ApprovalState | null;
+}
+
+export interface ApprovalState {
+  by: string;
+  /** ISO 8601. */
+  at: string;
+  /**
+   * Why it no longer counts, such as "src/ui/button.tsx changed". Empty while it
+   * counts.
+   */
+  outdated: string[];
+}
+
+export interface ReviewState {
+  /** Grows with every change, also one in the app's files. */
+  revision: number;
+  /** Git's user.name, or null when Git has none. */
+  reviewer: string | null;
+  designs: Design[];
+  decisions: DecisionState[];
+  changes: RequestedChange[];
+  /** By item id. It has every item of GET /api/project. */
+  items: Record<string, ItemReview>;
+  /** Set while an approval moves files and runs the checks. */
+  approving: { item: string; step: string } | null;
+  /** Problems with files that people edit, such as design-review.json. */
+  problems: string[];
+}
+
+// ---- Actions
+
+export type ReviewAction =
+  /** Null opens the decision again. */
+  | { type: "decide"; decision: string; choice: Choice | null }
+  /** Sends every draft, or the listed ones. */
+  | { type: "send-changes"; decisions?: string[] }
+  /** Only for the reviewer. False sends the change back to agents. */
+  | { type: "confirm-change"; decision: string; isDone: boolean }
+  | {
+      type: "mark-variations";
+      item: string;
+      variations: VariationKey[];
+      isApproved: boolean;
+    }
+  /** What the previews reported. A later result replaces an earlier one. */
+  | {
+      type: "report-checks";
+      item: string;
+      results: { variation: VariationKey; issues: CheckIssue[] }[];
+    }
+  /** Accepts a failed rule in every variation of one story. */
+  | {
+      type: "waive";
+      item: string;
+      story: string;
+      rule: string;
+      isWaived: boolean;
+    }
+  /** Writes the approval file. A draft is also promoted. */
+  | { type: "approve"; item: string }
+  /** Deletes the approval file. It moves no component back. */
+  | { type: "withdraw"; item: string };
+
+export type ActionResult =
+  | {
+      ok: true;
+      state: ReviewState;
+      /** The item's id after an approval, because a move can change it. */
+      item?: string;
+    }
+  /** `details` is the output of a failed command. */
+  | { ok: false; error: string; details?: string; state: ReviewState };
+
+/** What Approve will do. The dialog shows it first. */
+export interface ApprovalPlan {
+  files: {
+    path: string;
+    change: "create" | "update" | "move" | "delete";
+    /** The new path of a moved file. */
+    to?: string;
+  }[];
+  /** Why it cannot run, such as a missing Git user name. */
+  problem: string | null;
+}
+
+// ---- design-approvals/<item id>.json, which the server writes and people commit
+
+export const APPROVALS_FOLDER = "design-approvals";
+
+export interface ApprovalFile {
+  schemaVersion: 1;
+  item: string;
+  name: string;
+  approvedBy: string;
+  /** ISO 8601. */
+  approvedAt: string;
+  decisions: { id: string; name: string; choice: Choice }[];
+  variations: VariationKey[];
+  waived: { story: string; rule: string }[];
+  /**
+   * SHA-256 of the component's files and everything in the app that they import,
+   * with LF line ends. The story file is not here, because `variations` covers it.
+   * Paths are relative to design-kit.json and sorted.
+   */
+  files: Record<string, string>;
+}

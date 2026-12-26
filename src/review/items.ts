@@ -31,6 +31,20 @@ export interface ReviewItem {
   file: string;
   status: StatusTag | null;
   stories: [ReviewStory, ...ReviewStory[]];
+  /**
+   * False while only designs of the item exist. Then `file` and `stories` are
+   * those of its first design.
+   */
+  isBuilt: boolean;
+  /** How each design in design-review.json shows this item. */
+  versions: ItemVersion[];
+}
+
+export interface ItemVersion {
+  /** Design id. */
+  design: string;
+  file: string;
+  stories: [ReviewStory, ...ReviewStory[]];
 }
 
 interface IndexEntry {
@@ -102,6 +116,8 @@ export function listItems(
       file,
       status: STATUS_TAGS.find((tag) => entry.tags.includes(tag)) ?? null,
       stories: [story],
+      isBuilt: true,
+      versions: [],
     });
   }
   return [...items.values()].sort(

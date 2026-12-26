@@ -7,9 +7,9 @@ import {
 } from "node:http";
 import { join } from "node:path";
 import { REVIEW_PROPS_PATH } from "../storybook/review-plugin";
-import { LIBRARY_PATH } from "./address";
+import { PAGE_PATHS } from "./address";
 import { listItems } from "./items";
-import type { ReviewProject } from "./project";
+import { DEVICES, type ReviewProject } from "./project";
 
 const ASSETS: Readonly<Record<string, string>> = {
   "studio.js": "text/javascript; charset=utf-8",
@@ -96,7 +96,7 @@ export async function startReviewServer(
         throw new HttpError(401, "This link is not valid.");
       const path = end === -1 ? "/" : rest.slice(end);
       // Any other path could send the browser to another site.
-      const target = path.startsWith(LIBRARY_PATH) ? path + url.search : "/";
+      const target = isPagePath(path) ? path + url.search : "/";
       response.writeHead(303, {
         Location: target,
         "Set-Cookie": `${cookie}=${token}; HttpOnly; SameSite=Lax; Path=/`,
@@ -112,7 +112,7 @@ export async function startReviewServer(
           part.startsWith(`${cookie}=`) &&
           isSame(part.slice(cookie.length + 1), token),
       );
-    const isPage = pathname === "/" || pathname.startsWith(LIBRARY_PATH);
+    const isPage = pathname === "/" || isPagePath(pathname);
     if (!signedIn) {
       if (!isPage) throw new HttpError(401, "Open the private link first.");
       send(response, 401, "text/html; charset=utf-8", CLOSED_PAGE);
@@ -139,6 +139,7 @@ export async function startReviewServer(
       sendJson(response, 200, {
         ...options.project,
         storybook: storybook ?? "",
+        devices: DEVICES,
         items: listItems(index, options.paths),
       } satisfies ReviewProject);
       return;
@@ -188,6 +189,10 @@ export async function startReviewServer(
         server.closeAllConnections();
       }),
   };
+}
+
+function isPagePath(path: string): boolean {
+  return PAGE_PATHS.some((start) => path.startsWith(start));
 }
 
 function isSame(given: string, expected: string): boolean {
