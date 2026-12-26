@@ -19,6 +19,7 @@ import {
 } from "./contract";
 import { renameInEvents } from "./events";
 import type { ReviewItem } from "./items";
+import { forgetAsked } from "./play-answers";
 import { DEVICE_IDS, isSameSize } from "./project";
 import {
   isWaived,
@@ -581,6 +582,13 @@ function reportChecks(
             results.map(({ variation, issues }) => [variation, issues]),
           ),
         },
+        plays:
+          before?.source === source
+            ? forgetAsked(
+                keepSizes({ ...before, results: before.plays ?? {} }, devices),
+                results,
+              )
+            : {},
       },
     },
   });
@@ -985,7 +993,12 @@ function readResult(value: unknown) {
   if (!isRecord(value)) return null;
   const variation = readVariationKey(value.variation);
   const issues = atMost(readList(value.issues, readIssue), MAX_ISSUES);
-  return variation && issues ? { variation, issues } : null;
+  if (!variation || !issues) return null;
+  return {
+    variation,
+    issues,
+    ...(value.isAsked === true && { isAsked: true }),
+  };
 }
 
 const atMost = <T>(list: T[] | null, limit: number): T[] | null =>

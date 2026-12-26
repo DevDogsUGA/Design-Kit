@@ -44,6 +44,7 @@ import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
 import { recordEvents, seenNow } from "./events";
 import { listItems, type ReviewItem } from "./items";
+import { listPlayTests, saveAnswers } from "./play-answers";
 import { mergeDevices } from "./project";
 import {
   createAgentReview,
@@ -57,6 +58,7 @@ import {
   type SavedReview,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
+import { createStoryTester, type StoryTesterOptions } from "./story-tests";
 import {
   type ApprovalLock,
   createReviewStore,
@@ -153,6 +155,7 @@ export interface ReviewBookOptions {
   readIndex: () => Promise<unknown>;
   files?: AppFiles;
   runCommand?: RunCommand;
+  storyTests?: Pick<StoryTesterOptions, "run" | "gatherMs">;
 }
 
 /** Everything that one request read. */
@@ -236,6 +239,41 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     });
     return reading;
   }
+
+  /** Decides about the play functions that failed in a preview. */
+  const tester = createStoryTester({
+    ...options.storyTests,
+    appDir,
+    confirm: async ({ item, code }) => {
+      const { isVerified, review } = await track(readFresh);
+      return (
+        isVerified && !!review.item(item) && review.review(item).code === code
+      );
+    },
+    save: (test, answers) =>
+      track(() =>
+        enqueue(async () => {
+          const current = await refresh();
+          if (!current.isVerified) return false;
+          const { facts, reviewer } = current.snapshot;
+          const by = authorOf(nameActor({ role: "reviewer" }, reviewer));
+          let isSaved = false;
+          const stored = await store.update((saved, approvingElsewhere) => {
+            if (approvingElsewhere !== null) return saved;
+            const next = saveAnswers(createReview(facts, saved), test, answers);
+            isSaved = next !== saved;
+            const cause = { by, isAction: true };
+            return isSaved
+              ? recordEvents(facts, saved, next, cause, Date.now())
+              : saved;
+          });
+          publish(current.snapshot, stored, current);
+          return isSaved;
+        }),
+      ),
+  });
+  /** `readCurrent` can share an answer that is older than the call. */
+  const readFresh = () => enqueue(() => refresh());
 
   // ---- Reading
 
@@ -459,6 +497,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       lastFingerprint = fingerprint;
       revision++;
     }
+    // During an approval or a command, the files are half changed.
+    tester.update(isVerified && !approving ? listPlayTests(review) : []);
     return {
       snapshot,
       stored,
@@ -776,6 +816,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         return refused(current, notReadyText(item, found.missing));
       approving = { item: id, step: "Starting" };
       frozen = snapshot;
+      tester.update([]);
       hasBegun = true;
       return { item, current, lock };
     } finally {
@@ -909,6 +950,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       }),
     close: async () => {
       isClosed = true;
+      await tester.close();
       while (pending.size > 0) await Promise.all(pending);
     },
   };

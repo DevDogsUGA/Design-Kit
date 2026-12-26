@@ -38,7 +38,7 @@ import {
 } from "./contract";
 import { createGraph, type ItemGraph } from "./graph";
 import type { ReviewItem, ReviewStory } from "./items";
-import type { PlayAnswer } from "./play-answers";
+import { applyAnswer, isTesting, type PlayAnswer } from "./play-answers";
 import {
   DEVICE_IDS,
   type Device,
@@ -442,11 +442,13 @@ function applyRules(
         theme,
         isApproved: isApproved(variation),
         issues:
-          issues?.map((issue) => ({
-            ...issue,
-            isWaived: isWaived(waivers, story, issue.rule),
-            canUndoWaiver: canUndo(waivers, kept, story, issue.rule),
-          })) ?? null,
+          (issues && applyAnswer(issues, own(checks?.plays ?? {}, key)))?.map(
+            (issue) => ({
+              ...issue,
+              isWaived: isWaived(waivers, story, issue.rule),
+              canUndoWaiver: canUndo(waivers, kept, story, issue.rule),
+            }),
+          ) ?? null,
       };
     });
   }
@@ -575,6 +577,7 @@ function applyRules(
         step: "checks" as const,
         text: `${text}.`,
       })),
+      ...runningTests(item, variations),
       ...commentTexts(comments).map((text) => ({
         step: "comments" as const,
         text,
@@ -980,6 +983,23 @@ function missingChecks(
   return open > 0 ? [{ step: "checks", text: `Check ${count(open)}.` }] : [];
 }
 
+/** A running test is no failure, so it never ends an approval. */
+function runningTests(
+  { stories }: ReviewItem,
+  variations: readonly Variation[],
+): ItemReview["missing"] {
+  return stories
+    .filter(({ slug }) =>
+      variations.some(
+        ({ story, issues }) => story === slug && issues?.some(isTesting),
+      ),
+    )
+    .map(({ name }) => ({
+      step: "checks",
+      text: `The story test of ${name} is running.`,
+    }));
+}
+
 /** Each rule that fails in a story, unless the reviewer waived it. */
 function listFailures(
   { kind, stories }: ReviewItem,
@@ -990,7 +1010,7 @@ function listFailures(
       variations
         .filter(({ story }) => story === slug)
         .flatMap(({ issues }) => issues ?? [])
-        .filter((issue) => !issue.isWaived)
+        .filter((issue) => !issue.isWaived && !isTesting(issue))
         .map(({ rule }) => rule)
         // Axe does not run on an MDX page. It only has to load.
         .filter((rule) => kind !== "docs" || rule === "error"),

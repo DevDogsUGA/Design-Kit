@@ -457,6 +457,9 @@ describe("the review list", () => {
             "ui-tag": {
               ...{ source: hash, devices },
               results: { "default/phone/light": issues },
+              plays: {
+                "default/phone/light": { result: "failed", text: "Closed." },
+              },
             },
           },
         },
