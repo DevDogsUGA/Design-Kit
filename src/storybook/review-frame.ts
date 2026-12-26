@@ -43,6 +43,10 @@ type Request =
 
 export function startReviewFrame(origin: string): void {
   if (window.parent === window) return;
+  if (isInsidePreview()) {
+    keepHistory();
+    return;
+  }
   // "Open in Storybook" shows the same page inside Storybook's own one.
   if (!document.referrer || new URL(document.referrer).origin !== origin)
     return;
@@ -188,19 +192,49 @@ export function startReviewFrame(origin: string): void {
  */
 function keepHistory() {
   history.pushState = history.replaceState.bind(history);
+  // They move the whole tab, so the studio would leave the item.
+  history.back = history.forward = history.go = () => {};
+  // Also sees what a script does, such as `location.hash = "part"`. A browser
+  // without this API has only the two listeners below.
+  if ("navigation" in window)
+    window.navigation.addEventListener("navigate", (event) => {
+      if (event.navigationType !== "push" || !event.cancelable) return;
+      if (event.downloadRequest !== null) return;
+      event.preventDefault();
+      if (event.hashChange) location.replace(event.destination.url);
+    });
   // These run last, so a story's own handlers still work.
   window.addEventListener("click", (event) => {
     if (event.defaultPrevented || !(event.target instanceof Element)) return;
     const link = event.target.closest("a[href]");
     if (!(link instanceof HTMLAnchorElement)) return;
-    if (link.target && link.target !== "_self") return;
+    if (link.target === "_blank") return;
     if (event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     const [page] = location.href.split("#");
-    if (link.hash && link.href.startsWith(`${page}#`))
+    const isHere = !link.target || link.target === "_self";
+    if (isHere && link.hash && link.href.startsWith(`${page}#`))
       location.replace(link.href);
   });
-  window.addEventListener("submit", (event) => event.preventDefault());
+  window.addEventListener("submit", (event) => {
+    const { target, submitter } = event;
+    const method =
+      submitter?.getAttribute("formmethod") ??
+      (target instanceof HTMLFormElement ? target.method : "");
+    // This one closes its dialog and opens no page.
+    if (method.toLowerCase() !== "dialog") event.preventDefault();
+  });
+}
+
+/** A story can show other Storybook pages in frames of its own. */
+function isInsidePreview(): boolean {
+  try {
+    const { dataset } = window.parent.document.documentElement;
+    return dataset.designKitReview !== undefined;
+  } catch {
+    // The parent has another origin, as the studio does.
+    return false;
+  }
 }
 
 /** The story's root, and what it renders into the body, such as a dialog. */

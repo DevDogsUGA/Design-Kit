@@ -3,6 +3,9 @@ import type { Plugin } from "vite";
 
 /** `design-kit review` sets this variable when it starts Storybook. */
 export const REVIEW_ORIGIN_VARIABLE = "DESIGN_KIT_REVIEW_ORIGIN";
+/** The process id of `design-kit review`. */
+export const REVIEW_PROCESS_VARIABLE = "DESIGN_KIT_REVIEW_PROCESS";
+const PROCESS_CHECK_MS = 2000;
 
 /**
  * `GET <path>?id=<component id>` returns the prop types that Storybook reads
@@ -44,6 +47,7 @@ export function reviewFramePlugin(origin: string): Plugin {
       optimizeDeps: { include: [ENTRY, ...LATE_ENTRIES] },
     }),
     configureServer: ({ middlewares }) => {
+      stopWithReview();
       middlewares.use(REVIEW_PROPS_PATH, (request, response) => {
         const { searchParams } = new URL(request.url ?? "", "http://localhost");
         void readProps(searchParams.get("id") ?? "").then(
@@ -68,6 +72,20 @@ export function reviewFramePlugin(origin: string): Plugin {
       },
     ],
   };
+}
+
+/** The command cannot stop Storybook when something kills the command itself. */
+function stopWithReview() {
+  const review = Number(process.env[REVIEW_PROCESS_VARIABLE]);
+  if (!Number.isInteger(review) || review <= 0) return;
+  setInterval(() => {
+    try {
+      // Signal 0 only asks whether the process exists.
+      process.kill(review, 0);
+    } catch {
+      process.kill(process.pid, "SIGTERM");
+    }
+  }, PROCESS_CHECK_MS).unref();
 }
 
 /**

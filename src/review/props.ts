@@ -153,6 +153,9 @@ function defaultOf(argType: Record<string, unknown>): PropValue | undefined {
   const table = isRecord(argType.table) ? argType.table : {};
   const value = isRecord(table.defaultValue) ? table.defaultValue : {};
   if (typeof value.summary !== "string") return undefined;
+  // The source can use single quotes, which JSON does not have.
+  const quoted = /^'([^'\\]*)'$/.exec(value.summary)?.[1];
+  if (quoted !== undefined) return quoted;
   try {
     const parsed: unknown = JSON.parse(value.summary);
     return isPropValue(parsed) ? parsed : undefined;
