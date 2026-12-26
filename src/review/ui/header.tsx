@@ -16,6 +16,7 @@ import { tip } from "./tooltips";
 import { cls, Icon, StudioLink } from "./ui";
 
 export function Header({
+  inert,
   area,
   item,
   panels,
@@ -23,6 +24,7 @@ export function Header({
   setDark,
   onSearch,
 }: {
+  inert: boolean;
   area: Area;
   item: ReviewItem | null;
   panels: Record<"left" | "right", { open: boolean; toggle: () => void }>;
@@ -32,13 +34,14 @@ export function Header({
 }) {
   const { project } = useStudio();
   return (
-    <header className="head">
+    <header className="head" inert={inert}>
       <div className="row">
         <Icon
           icon={PanelLeft}
           title="Item list"
           hint="Show or hide the list of items."
           active={panels.left.open}
+          data-panel="left"
           onClick={panels.left.toggle}
         />
         <span className="brand">
@@ -93,6 +96,7 @@ export function Header({
               : "Show or hide the stories and props of this item."
           }
           active={panels.right.open}
+          data-panel="right"
           onClick={panels.right.toggle}
         />
       </div>

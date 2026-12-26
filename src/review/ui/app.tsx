@@ -37,11 +37,13 @@ import {
 } from "./context";
 import { type Act, useProject, useReview } from "./data";
 import { Details } from "./details";
+import { type Side, useDrawer } from "./drawer";
 import { Header } from "./header";
 import { Library } from "./library";
 import { Palette } from "./palette";
 import type { PickEvent } from "./palette-search";
 import { Resizer, usePanels } from "./panels";
+import { usePreviews } from "./previews";
 import { ReviewPanel } from "./review-panel";
 import { readSaved, save } from "./saved";
 import { Stage } from "./stage";
@@ -243,18 +245,27 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   const isCompact = width > 0 && width < COMPACT_WIDTH;
   const [wide, setWide] = useState({ left: true, right: true });
   /** A narrow window shows one panel at a time, above the workspace. */
-  const [drawer, setDrawer] = useState<"left" | "right" | null>(null);
+  const [drawer, setDrawer] = useState<Side | null>(null);
   const open = isCompact
     ? { left: drawer === "left", right: drawer === "right" }
     : wide;
   const panels = usePanels(width, open);
-  const toggle = (side: "left" | "right") => () => {
+  const toggle = (side: Side) => () => {
     if (isCompact) setDrawer(drawer === side ? null : side);
     else setWide({ ...wide, [side]: !wide[side] });
   };
+  /** The panel that covers the workspace now. */
+  const cover =
+    isCompact && !isFull && (drawer !== "right" || item) ? drawer : null;
+  const drawerProps = useDrawer(cover, () => setDrawer(null));
+  const isCovered = cover !== null;
 
   useRedirects(view);
-  const current = useVariationReview(view, state);
+  const { previews, show: showPreview } = usePreviews();
+  const current = useVariationReview(view, state, previews, {
+    isOn: isCovered,
+    close: () => setDrawer(null),
+  });
   const reports = useReports(act, state);
   const { frames: checkFrames, ...checks } = useCheckRun(
     project,
@@ -401,6 +412,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
     >
       {bars && (
         <Header
+          inert={isCovered}
           area={area}
           item={item}
           isDark={isDark}
@@ -417,7 +429,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           {error}
         </p>
       )}
-      <Problems list={state?.problems ?? []} />
+      <Problems list={state?.problems ?? []} inert={isCovered} />
       <div
         className="shell"
         ref={shell}
@@ -427,9 +439,11 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
         }}
       >
         {bars && open.left && (
-          <Library area={area} current={item} onClose={closeDrawer} />
+          <div className="panelHost" {...drawerProps("Items")}>
+            <Library area={area} current={item} onClose={closeDrawer} />
+          </div>
         )}
-        <main className="middle">
+        <main className="middle" inert={isCovered}>
           {bars && open.left && !isCompact && (
             <Resizer
               panels={panels}
@@ -455,6 +469,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               <Stage
                 {...{ view, item, review, current, edits }}
                 report={reports.report}
+                show={showPreview}
                 full={{ isOn: isFull, set: setFull }}
                 onIsolate={isolate}
                 onPrepared={(id, next) =>
@@ -481,19 +496,21 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           )}
         </main>
         {bars && item && open.right && (
-          <aside className="details" aria-label={rightTitle}>
-            {closeDrawer && (
-              <div className="panelTitle row">
-                <b>{rightTitle}</b>
-                <Icon
-                  icon={X}
-                  title={`Close ${rightTitle.toLowerCase()}`}
-                  onClick={closeDrawer}
-                />
-              </div>
-            )}
-            {rightPanel()}
-          </aside>
+          <div className="panelHost" {...drawerProps(rightTitle)}>
+            <aside className="details" aria-label={rightTitle}>
+              {closeDrawer && (
+                <div className="panelTitle row">
+                  <b>{rightTitle}</b>
+                  <Icon
+                    icon={X}
+                    title={`Close ${rightTitle.toLowerCase()}`}
+                    onClick={closeDrawer}
+                  />
+                </div>
+              )}
+              {rightPanel()}
+            </aside>
+          </div>
         )}
       </div>
       <div role="status" className={cls("toast", !toast && "empty")}>
@@ -553,13 +570,19 @@ function NoItem({ view: { area, requested } }: { view: View }) {
 }
 
 /** Problems with files that people edit. New ones show again after a close. */
-function Problems({ list }: { list: readonly string[] }) {
+function Problems({
+  list,
+  inert,
+}: {
+  list: readonly string[];
+  inert: boolean;
+}) {
   const [closed, setClosed] = useState("");
   const text = list.join("\n");
   const close = useCallback(() => setClosed(text), [text]);
   if (list.length === 0 || text === closed) return null;
   return (
-    <div className="banner row" role="alert">
+    <div className="banner row" role="alert" inert={inert}>
       <ul>
         {list.map((problem) => (
           <li key={problem}>{problem}</li>

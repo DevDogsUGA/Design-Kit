@@ -52,6 +52,10 @@ writeFileSync(
 export default { title: "Spike", tags: ["proposed"] };
 export const Row = { render: () => <EventRow /> };
 export const LowContrast = { render: () => <Faint /> };
+export const NoAxe = {
+  render: () => <Faint />,
+  globals: { a11y: { manual: true } },
+};
 `,
 );
 const lineOf = (text, source = component) =>
@@ -185,6 +189,14 @@ try {
     return { page, frame, send, next };
   }
 
+  // On a first start Vite reloads the page when it finds new dependencies. A
+  // reloaded page cannot find its studio. The studio then opens a new frame,
+  // and this page does not.
+  const first = await open(studio.origin, linked.url, "spike--row");
+  await first.frame.getByText("Hack night").waitFor();
+  await first.page.waitForLoadState("networkidle");
+  await first.page.close();
+
   const row = await open(studio.origin, linked.url, "spike--row", {
     scale: 0.5,
   });
@@ -233,7 +245,7 @@ try {
   );
 
   // The pin must match the element's real place after its frame changes size.
-  const first = await row.next("pins", () =>
+  const before = await row.next("pins", () =>
     row.send({ type: "track", pins: [{ id: "a", path: second.path }] }),
   );
   const moved = await row.next("pins", () =>
@@ -244,7 +256,7 @@ try {
   const box = await row.frame.locator(second.path).boundingBox();
   check(
     "A pin follows its element",
-    moved.pins[0].rect.y - first.pins[0].rect.y === 70 &&
+    moved.pins[0].rect.y - before.pins[0].rect.y === 70 &&
       Math.abs(moved.pins[0].rect.y * 0.5 - box.y) < 1,
   );
 
@@ -252,6 +264,12 @@ try {
   const later = `// one\n// two\n${component}`;
   writeFileSync(join(app, file), later);
   await sleep(2500);
+  check(
+    "Storybook reports a hot update",
+    await row.page.evaluate(() =>
+      window.events.some(({ type }) => type === "storyHotUpdated"),
+    ),
+  );
   await row.send({ type: "inspect", active: true });
   await sleep(100);
   const edited = await pick(row.frame.getByText("Hack night"));
@@ -277,12 +295,25 @@ try {
     const { overflow } = await next("measured", () =>
       send({ type: "measure" }),
     );
-    return { report, overflow };
+    const globals = await page.evaluate(
+      () =>
+        window.events.findLast(({ type }) => type === "globalsUpdated").args[0],
+    );
+    return { report, overflow, globals };
   };
-  const [good, bad] = await Promise.all([
+  const [good, bad, off] = await Promise.all([
     axe("spike--row"),
     axe("spike--low-contrast"),
+    axe("spike--no-axe"),
   ]);
+  check(
+    "Storybook says whether axe is installed, and whether a story turned it off",
+    Object.hasOwn(good.globals.globals, "a11y") &&
+      good.globals.userGlobals.a11y.manual === false &&
+      off.globals.storyGlobals.a11y.manual === true &&
+      off.report === undefined,
+    JSON.stringify(off.globals.storyGlobals),
+  );
   check(
     "Storybook sends axe results to the studio",
     Boolean(good.report?.result) &&

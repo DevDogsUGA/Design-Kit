@@ -25,12 +25,18 @@ import {
   searchCommands,
 } from "../../src/review/ui/palette-search";
 import {
+  settlePicks,
+  type ShownPreview,
+  sightOf,
+} from "../../src/review/ui/previews";
+import {
   findAfterMove,
   firstOpenStep,
   firstToReview,
   isCovered,
   isStepDone,
   nextDependency,
+  otherChanges,
   reopenedBy,
   reviewSections,
 } from "../../src/review/ui/status";
@@ -190,6 +196,76 @@ const state = (items: Record<string, ItemReview>): ReviewState => ({
   problems: [],
 });
 
+describe("what the previews show", () => {
+  const key = "plain/phone/light";
+  const preview = (more: Partial<ShownPreview> = {}): ShownPreview => ({
+    item: "tag",
+    variation: key,
+    storyId: "tag--plain",
+    source: "now",
+    hasRendered: true,
+    ...more,
+  });
+  const sight = (...found: ShownPreview[]) =>
+    sightOf(
+      new Map(found.map((one, index) => [String(index), one])),
+      "tag",
+      review("ready"),
+      { key },
+    );
+  it("counts a preview only when it rendered the current source", () => {
+    expect(sight(preview())).toBe("seen");
+    expect(sight()).toBe("loading");
+    // Another phone width gives the item another source.
+    expect(sight(preview({ source: "before" }))).toBe("loading");
+    expect(sight(preview({ source: null }))).toBe("loading");
+  });
+  it("does not mix up items or variations", () => {
+    expect(sight(preview({ item: "chip" }))).toBe("loading");
+    expect(sight(preview({ variation: "plain/desktop/light" }))).toBe(
+      "loading",
+    );
+  });
+  it("knows a preview that shows an error", () => {
+    expect(sight(preview({ hasRendered: false }))).toBe("failed");
+  });
+
+  const variation: Variation = {
+    ...{ key, story: "plain", device: "phone", theme: "light" },
+    isApproved: false,
+    issues: null,
+  };
+  function settle({
+    source = "now",
+    isShown = true,
+    isApproved = false,
+    found = [preview()],
+  }) {
+    const mine = { ...variation, isApproved };
+    const { waiting, ready, reason } = settlePicks({
+      picks: [{ item: "tag", key, source }],
+      item: { id: "tag", name: "Tag" },
+      review: review("ready", { variations: [mine] }),
+      shown: isShown ? [mine] : [],
+      previews: new Map(found.map((one, index) => [String(index), one])),
+    });
+    return [waiting.length, ready.length, reason];
+  }
+  it("sends a click after its preview has rendered", () => {
+    expect(settle({ found: [] })).toEqual([1, 0, null]);
+    expect(settle({})).toEqual([0, 1, null]);
+    expect(settle({ isApproved: true })).toEqual([0, 0, null]);
+  });
+  it("drops a click on something that the reviewer never saw", () => {
+    const dropped = (text: string) => [0, 0, expect.stringContaining(text)];
+    expect(settle({ found: [preview({ hasRendered: false })] })).toEqual(
+      dropped("did not render"),
+    );
+    expect(settle({ source: "before" })).toEqual(dropped("Tag changed"));
+    expect(settle({ isShown: false })).toEqual(dropped("left the screen"));
+  });
+});
+
 describe("the review list", () => {
   const item = (id: string): ReviewItem => ({
     id,
@@ -311,6 +387,38 @@ describe("the review list", () => {
     expect(reviewAt("1")).toMatchObject({ status: "outdated" });
     expect(isCovered(reviewAt("1"))).toBe(true);
     expect(isCovered(reviewAt("2"))).toBe(false);
+  });
+  it("finds what the code needs without a decision", () => {
+    const tag = { ...item("tag"), otherFiles: ["other.stories.tsx"] };
+    const question = { name: "Layout", options: { field: "Above" } };
+    /** The server's own rules, because the page relies on their order. */
+    const { missing } = createReview(
+      {
+        items: [tag],
+        designs: [{ id: "field", name: "Field" }],
+        decisions: [{ id: "layout", items: ["tag"], ...question }],
+        sources: {},
+        approvals: {},
+        devices: mergeDevices(),
+        colorSchemes: ["light"],
+        hasValidDesigns: true,
+        blocked: {},
+      },
+      {
+        ...EMPTY_REVIEW,
+        decisions: {
+          layout: {
+            question,
+            choice: { keep: ["field"], as: null, split: {} },
+            ...{ isSent: true, addressed: null, isDone: false, at: 1 },
+          },
+        },
+      },
+    ).review("tag");
+    expect(missing.filter(({ step }) => step === "changes")).toHaveLength(2);
+    expect(otherChanges({ missing }, 1)).toEqual([
+      expect.stringContaining('have the same component id "tag"'),
+    ]);
   });
   it("finds the item of a refused action that has changed since", () => {
     const refusal = {

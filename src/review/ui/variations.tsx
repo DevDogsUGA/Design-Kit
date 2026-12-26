@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Circle,
+  LoaderCircle,
   Moon,
   Sun,
 } from "lucide-react";
@@ -13,7 +14,7 @@ import type { ReviewItem } from "../items";
 import { DEVICES } from "../project";
 import { DEVICE_ICONS } from "./bars";
 import { Findings, openIssues, storyName, useScreenName } from "./checks";
-import { FailureNote, useStudio } from "./context";
+import { count, FailureNote, useStudio } from "./context";
 import { rowsOf } from "./groups";
 import { tip } from "./tooltips";
 import { cls } from "./ui";
@@ -56,7 +57,7 @@ export function Variations({
       <p>
         {current.isCovered
           ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`
-          : "This is the built version. Click a variation to approve it. Select more stories, devices or themes above the preview to approve several at once."}
+          : "This is the built version. Click a variation to show it and approve it. The approval waits until the preview has rendered. Select more stories, devices or themes above the preview to approve several at once."}
       </p>
       <table
         ref={table}
@@ -108,6 +109,7 @@ export function Variations({
                     variation={variation}
                     name={nameOf(variation)}
                     isShown={shown.includes(variation)}
+                    isWaiting={current.isWaiting(variation)}
                     onPick={() => current.pick(variation)}
                   />
                 </td>
@@ -163,18 +165,20 @@ function Cell({
   variation,
   name,
   isShown,
+  isWaiting,
   onPick,
 }: {
   variation: Variation;
   name: string;
   isShown: boolean;
+  isWaiting: boolean;
   onPick: () => void;
 }) {
   const { isApproved, issues } = variation;
   const hasFailed = openIssues(variation).length > 0;
   const about = [
     name,
-    isApproved ? "Approved" : "Pending",
+    isApproved ? "Approved" : isWaiting ? "Waits for its preview" : "Pending",
     hasFailed ? "Checks failed" : issues ? "Checks passed" : "Checks not run",
   ].join(" · ");
   return (
@@ -186,7 +190,13 @@ function Cell({
       title={about}
       onClick={onPick}
     >
-      {isApproved ? <CheckCircle2 /> : <Circle />}
+      {isApproved ? (
+        <CheckCircle2 />
+      ) : isWaiting ? (
+        <LoaderCircle />
+      ) : (
+        <Circle />
+      )}
       {hasFailed && <i className="failed" />}
     </button>
   );
@@ -204,8 +214,8 @@ export function ReviewStrip({
   current: VariationReview;
 }) {
   const nameOf = useVariationName(item);
-  const { shown, pending, isRunning, next } = current;
-  const approvable = shown.filter(({ isApproved }) => !isApproved).length;
+  const { shown, pending, loading, failed, isRunning, next } = current;
+  const approvable = current.approvable.length;
   const hasFailed = shown.some((variation) => openIssues(variation).length > 0);
   function title() {
     const [first] = shown;
@@ -231,7 +241,19 @@ export function ReviewStrip({
               ? `${pending.length} of ${total} pending`
               : "None pending"}
           </span>
-          {shown.length > 0 && approvable === 0 && (
+          {loading.length > 0 && (
+            <span>
+              Loading {count(loading.length, "preview")}. Approve waits.
+            </span>
+          )}
+          {failed.length > 0 && (
+            <span className="failed">
+              <AlertTriangle /> {count(failed.length, "preview")} did not
+              render, so you cannot approve{" "}
+              {failed.length === 1 ? "it" : "them"}
+            </span>
+          )}
+          {shown.length > 0 && shown.every(({ isApproved }) => isApproved) && (
             <span className="done">
               <Check /> Approved
               {!current.isCovered && (
@@ -272,7 +294,7 @@ export function ReviewStrip({
         <button
           type="button"
           className="primary"
-          disabled={approvable === 0 || isRunning}
+          disabled={approvable === 0 || loading.length > 0 || isRunning}
           {...tip(
             "Approve & Next",
             approvable > 1

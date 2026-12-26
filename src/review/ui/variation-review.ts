@@ -1,25 +1,36 @@
 /** Moves the reviewer from one group of variations to the next. */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { formatAddress, type View } from "../address";
+import { BUILT, formatAddress, type View } from "../address";
 import type { ReviewState, Variation } from "../contract";
 import type { ReviewItem } from "../items";
 import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
+import { isWorkspaceCovered } from "./drawer";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
+import { type Picked, type Previews, settlePicks, sightOf } from "./previews";
 import { firstOpenStep, isCovered } from "./status";
 import { currentAddress, navigate } from "./use-address";
 
 export interface VariationReview {
   /** The variations on screen. */
   shown: Variation[];
+  /** Those of them that A approves, because their previews have rendered. */
+  approvable: Variation[];
+  /** Pending ones whose preview still loads. Approve waits for them. */
+  loading: Variation[];
+  /** Pending ones whose preview shows an error, so they get no approval. */
+  failed: Variation[];
+  isSeen: (variation: Variation) => boolean;
   /** The item is approved, so nothing can be taken back. */
   isCovered: boolean;
   pending: Variation[];
   isRunning: boolean;
   failure: Failure | null;
-  /** Approves a variation and shows it. */
+  /** Shows a variation, and approves it when its preview has rendered. */
   pick: (variation: Variation) => void;
+  /** Picked, and still loading. */
+  isWaiting: (variation: Variation) => boolean;
   mark: (variations: readonly Variation[], isApproved: boolean) => void;
   approveNext: () => void;
   /** Null when nothing else is pending. */
@@ -42,11 +53,20 @@ function keepOrAdd<T>(list: readonly [T, ...T[]], value: T): [T, ...T[]] {
 export function useVariationReview(
   view: View,
   state: ReviewState | null,
+  previews: Previews,
+  /** A panel can hide the previews. */
+  cover: { isOn: boolean; close: () => void },
 ): VariationReview | null {
   const { project, links } = useStudio();
   const { run, isRunning, failure } = useAction();
   /** The item of the last action. Its error says nothing about another one. */
   const [marked, setMarked] = useState<string | null>(null);
+  /** Clicks on cells whose previews did not show yet. */
+  const [picks, setPicks] = useState<readonly Picked[]>([]);
+  /** Why a click approved nothing, and where that was. */
+  const [dropped, setDropped] = useState<(Failure & { at: string }) | null>(
+    null,
+  );
   const { item } = view;
   const review = item ? state?.items[item.id] : undefined;
   const variations = review?.variations ?? [];
@@ -86,14 +106,33 @@ export function useVariationReview(
     open(item, first ?? { stories, devices, themes }, "replace");
   });
 
-  const shown = isOpen ? variationsIn({ variations }, view) : [];
+  // A design is not a variation of the item.
+  const shown =
+    isOpen && view.designs.includes(BUILT)
+      ? variationsIn({ variations }, view)
+      : [];
+  const sight = (variation: Variation) =>
+    item && review ? sightOf(previews, item.id, review, variation) : "loading";
+  const unapproved = shown.filter(({ isApproved }) => !isApproved);
+  const approvable = unapproved.filter(
+    (variation) => sight(variation) === "seen",
+  );
+  const loading = unapproved.filter(
+    (variation) => sight(variation) === "loading",
+  );
+  const failed = unapproved.filter(
+    (variation) => sight(variation) === "failed",
+  );
 
   async function mark(changing: readonly Variation[], isApproved: boolean) {
     const changed = changing.filter(
-      (variation) => variation.isApproved !== isApproved,
+      (variation) =>
+        variation.isApproved !== isApproved &&
+        (!isApproved || sight(variation) === "seen"),
     );
     if (!item || !review || changed.length === 0) return null;
     setMarked(item.id);
+    setDropped(null);
     return run({
       type: "mark-variations",
       item: item.id,
@@ -107,7 +146,7 @@ export function useVariationReview(
     if (item && group) open(item, group, "push");
   }
   async function approveNext() {
-    if (!item || isRunning) return;
+    if (!item || isRunning || loading.length > 0) return;
     const from = currentAddress();
     const outcome = await mark(shown, true);
     // The reviewer can open something else before the answer comes.
@@ -119,8 +158,14 @@ export function useVariationReview(
     else navigate(links.review(item, firstOpenStep(now)), "push");
   }
   function pick(variation: Variation) {
-    if (!item) return;
-    void mark([variation], true);
+    if (!item || !review) return;
+    setDropped(null);
+    cover.close();
+    if (!variation.isApproved)
+      setPicks((before) => [
+        ...before.filter(({ key }) => key !== variation.key),
+        { item: item.id, key: variation.key, source: review.source },
+      ]);
     if (shown.includes(variation)) return;
     navigate(
       formatAddress(
@@ -136,6 +181,20 @@ export function useVariationReview(
       "replace",
     );
   }
+  useEffect(() => {
+    if (picks.length === 0 || cover.isOn) return;
+    if (!isOpen || !item || !review) {
+      setPicks([]);
+      return;
+    }
+    const { waiting, ready, reason } = settlePicks({
+      ...{ picks, item, review, shown, previews },
+    });
+    if (waiting.length === picks.length) return;
+    setPicks(waiting);
+    void mark(ready, true);
+    if (reason !== null) setDropped({ error: reason, at: currentAddress() });
+  });
   function undo() {
     if (!hasApproval) void mark(shown, false);
   }
@@ -146,7 +205,7 @@ export function useVariationReview(
       if (!isOpen || event.defaultPrevented || event.repeat) return;
       if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey)
         return;
-      if (isTyping(event) || document.querySelector("dialog[open]")) return;
+      if (isTyping(event) || isWorkspaceCovered()) return;
       const action = {
         ArrowRight: next,
         a: () => void approveNext(),
@@ -167,8 +226,15 @@ export function useVariationReview(
   const keys = new Set(shown.map(({ key }) => key));
   const pending = variations.filter(({ isApproved }) => !isApproved);
   return {
-    ...{ shown, pending, isRunning, pick, undo },
-    failure: marked === item?.id ? failure : null,
+    ...{ shown, approvable, loading, failed, pending, isRunning, pick, undo },
+    isSeen: (variation) => sight(variation) === "seen",
+    isWaiting: ({ key }) => picks.some((other) => other.key === key),
+    failure:
+      dropped?.at === currentAddress()
+        ? dropped
+        : marked === item?.id
+          ? failure
+          : null,
     isCovered: hasApproval,
     mark: (changing, isApproved) => void mark(changing, isApproved),
     approveNext: () => void approveNext(),

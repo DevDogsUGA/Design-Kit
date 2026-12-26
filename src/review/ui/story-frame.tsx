@@ -11,6 +11,7 @@ import {
 import type { CheckIssue } from "../contract";
 import type { ReviewRect } from "../frame-messages";
 import type { PropValue } from "../props";
+import { type AxeAnswer, axeAnswerOf } from "./reports";
 
 /** Space around the content, for focus rings and shadows. */
 const MARGIN = 24;
@@ -18,6 +19,9 @@ const SMALLEST = 240;
 /** Time for a loaded page to render its story before it is loaded again. */
 const RETRY_MS = 8000;
 const RETRIES = 4;
+/** The server can read an edit before Vite sends it to the previews. */
+const UPDATE_MS = 5000;
+const NO_ARGS = {};
 
 /** The part of the device to show, or all of it before the first message. */
 function crop(rect: ReviewRect | null, device: Size): ReviewRect {
@@ -37,14 +41,27 @@ function crop(rect: ReviewRect | null, device: Size): ReviewRect {
   };
 }
 
+/** What a frame shows of a story with its original props. */
+export interface Preview {
+  storyId: string;
+  /** `ItemReview.source` when the story began to render. */
+  source: string | null;
+  /** False when Storybook shows an error, or nothing at all. */
+  hasRendered: boolean;
+}
+
 /** What Storybook found in a story with its original props. */
 export interface StoryResult {
   storyId: string;
   /** `ItemReview.source` when the story began to render. */
   source: string;
   issues: CheckIssue[];
-  /** False when axe should have run and did not. */
-  hasAxe: boolean;
+  /**
+   * "missing" when the Storybook has no accessibility addon. "silent" when it
+   * has one, the story did not turn it off, and no report came. The story can
+   * then have problems that nobody saw.
+   */
+  axe: AxeAnswer;
 }
 
 /** A failed play function also shows as an error of the story. */
@@ -74,6 +91,7 @@ export function StoryFrame({
   isHidden = false,
   onPrepared,
   onSize,
+  onShow,
   onResult,
 }: {
   storybook: string;
@@ -83,13 +101,13 @@ export function StoryFrame({
   theme: ColorScheme | null;
   device: Size;
   title: string;
-  /** Props that the user changed. */
-  args: Record<string, PropValue>;
+  /** Props that the user changed. Null always shows the original ones. */
+  args: Record<string, PropValue> | null;
   /** `ItemReview.source` now. Null until the server's first answer. */
   source: string | null;
   /**
    * True when the server has no result for this story. When it becomes true
-   * again, or for another source, the story renders again.
+   * again, the story renders again.
    */
   needsCheck?: boolean;
   /** Another number loads the page again. */
@@ -98,8 +116,11 @@ export function StoryFrame({
   isHidden?: boolean;
   onPrepared?: (message: FrameMessage & { kind: "prepared" }) => void;
   onSize?: (size: Size) => void;
+  /** Null while the frame shows nothing current. */
+  onShow?: (preview: Preview | null) => void;
   onResult: (result: StoryResult) => void;
 }) {
+  const props = args ?? NO_ARGS;
   const frame = useRef<HTMLIFrameElement>(null);
   function addressNow(): string {
     const url = new URL("/iframe.html", storybook);
@@ -121,6 +142,8 @@ export function StoryFrame({
     rect: ReviewRect;
   } | null>(null);
   const [rendered, setRendered] = useState<string | null>(null);
+  /** Set when a render ends, and null from the start of the next one. */
+  const [preview, setPreview] = useState<Preview | null>(null);
   const shown = useRef(storyId);
   /** Props that were sent for each story, to reset those that are gone. */
   const sent = useRef(new Map<string, Set<string>>());
@@ -129,10 +152,13 @@ export function StoryFrame({
   /** What went wrong since the story started to render. */
   const failures = useRef<CheckIssue[]>([]);
   const skipsAxe = useRef(false);
+  /** Null until Storybook says it. */
+  const addon = useRef<{ isInstalled: boolean; isOff: boolean } | null>(null);
   /** The story that sent a result, so it can render again for a new one. */
   const reported = useRef<string | null>(null);
-  /** The source when the story began to render. */
+  /** The source when the story began to render. Null when nobody knows it. */
   const renderedSource = useRef(source);
+  const sourceChangedAt = useRef(0);
 
   const post = (message: string | typeof watchContent) =>
     frame.current?.contentWindow?.postMessage(message, storybook);
@@ -140,12 +166,12 @@ export function StoryFrame({
 
   function sendArgs() {
     const before = sent.current.get(storyId) ?? new Set();
-    const gone = [...before].filter((name) => !Object.hasOwn(args, name));
+    const gone = [...before].filter((name) => !Object.hasOwn(props, name));
     if (gone.length > 0)
       ask({ type: "resetStoryArgs", storyId, argNames: gone });
-    const names = Object.keys(args);
+    const names = Object.keys(props);
     if (names.length > 0) {
-      ask({ type: "updateStoryArgs", storyId, updatedArgs: args });
+      ask({ type: "updateStoryArgs", storyId, updatedArgs: props });
       edited.current.add(storyId);
     }
     sent.current.set(storyId, new Set(names));
@@ -160,6 +186,7 @@ export function StoryFrame({
   function begin() {
     failures.current = [];
     renderedSource.current = source;
+    setPreview(null);
   }
   function renderAgain() {
     reported.current = null;
@@ -171,9 +198,11 @@ export function StoryFrame({
     begin();
     ask({ type: "forceRemount", storyId });
   }
+  const isEdited = () =>
+    edited.current.has(storyId) || Object.keys(props).length > 0;
   /** Axe and the play function did not see the original props after an edit. */
   function report(issues: CheckIssue[] | null) {
-    if (edited.current.has(storyId) || Object.keys(args).length > 0) return;
+    if (isEdited()) return;
     // The code changed while the story ran, so nobody knows what this is about.
     if (renderedSource.current !== source) {
       renderAgain();
@@ -182,20 +211,24 @@ export function StoryFrame({
     reported.current = storyId;
     if (source === null) return;
     const found = [...failures.current, ...(issues ?? [])];
-    onResult({
-      storyId,
-      source,
-      issues: found,
-      hasAxe:
-        issues !== null ||
-        viewMode === "docs" ||
-        skipsAxe.current ||
-        failures.current.length > 0,
+    const axe = axeAnswerOf({
+      ...{ issues, failures: failures.current, isDocs: viewMode === "docs" },
+      isAxeOff: skipsAxe.current || addon.current?.isOff === true,
+      isAxeInstalled: addon.current?.isInstalled !== false,
     });
+    onResult({ storyId, source, issues: found, axe });
   }
   function markRendered() {
     clearTimeout(retry.current);
     setRendered(storyId);
+    setAttempt(0);
+    if (!isEdited())
+      setPreview({
+        storyId,
+        source: renderedSource.current,
+        // A story whose play function failed is still on the page.
+        hasRendered: failures.current.every(({ rule }) => rule !== "error"),
+      });
     post(watchContent);
   }
 
@@ -217,6 +250,9 @@ export function StoryFrame({
         onPrepared?.(message);
         sendArgs();
         break;
+      case "axe":
+        addon.current = message;
+        break;
       case "loading":
         if (message.storyId === storyId) begin();
         break;
@@ -234,6 +270,13 @@ export function StoryFrame({
         break;
       case "aborted":
         if (message.storyId === storyId) ask({ type: "forceRemount", storyId });
+        break;
+      case "updated":
+        if (Date.now() - sourceChangedAt.current > UPDATE_MS) break;
+        // The last render can have the code from before this update.
+        renderedSource.current = null;
+        setPreview(null);
+        if (reported.current === storyId) renderAgain();
         break;
       case "finished":
         if (viewMode === "story" && message.storyId === storyId)
@@ -312,21 +355,28 @@ export function StoryFrame({
     if (hasStarted && shown.current !== storyId) showStory();
   });
   const neededCheck = useRef(needsCheck);
+  const knownSource = useRef(source);
   useEffect(() => {
-    // The page opened before the server's first answer.
-    renderedSource.current ??= source;
+    if (knownSource.current !== source) sourceChangedAt.current = Date.now();
+    knownSource.current = source;
     const isNew =
-      needsCheck && (!neededCheck.current || renderedSource.current !== source);
+      renderedSource.current !== source || (needsCheck && !neededCheck.current);
     neededCheck.current = needsCheck;
+    // A story that still runs renders again when it ends.
     if (isNew && reported.current === storyId) renderAgain();
   }, [needsCheck, source]);
+  const isOriginal = args === null;
+  useEffect(() => {
+    // A reset leaves what the story did with the other props.
+    if (isOriginal && edited.current.size > 0) openAgain();
+  }, [isOriginal]);
   const loadedFor = useRef(reload);
   useEffect(() => {
     if (loadedFor.current === reload) return;
     loadedFor.current = reload;
     openAgain();
   }, [reload]);
-  const values = JSON.stringify(args);
+  const values = JSON.stringify(props);
   const firstValues = useRef(values);
   useEffect(() => {
     // Before the story renders, "prepared" sends them.
@@ -338,11 +388,19 @@ export function StoryFrame({
   const area = crop(content?.rect ?? null, device);
   const { width, height } = area;
   useLayoutEffect(() => onSize?.({ width, height }), [width, height]);
+  const isOn = rendered === storyId;
+  const hasGivenUp = !isOn && attempt >= RETRIES;
+  useLayoutEffect(() => {
+    if (preview?.storyId === storyId && preview.source === source)
+      onShow?.(preview);
+    else if (hasGivenUp) onShow?.({ storyId, source, hasRendered: false });
+    return () => onShow?.(null);
+  }, [preview, storyId, source, hasGivenUp]);
   return (
     <div
       className="preview"
       style={{ width, height }}
-      data-loading={rendered === storyId || attempt >= RETRIES ? undefined : ""}
+      data-loading={isOn || hasGivenUp ? undefined : ""}
     >
       <iframe
         key={page.number}

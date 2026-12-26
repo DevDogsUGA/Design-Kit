@@ -157,6 +157,8 @@ export function Checks({
   const mine = progress?.item === item.id ? progress : null;
   const unchecked = variations.filter(({ issues }) => issues === null);
   const { failed } = countChecks(variations);
+  const withoutAxe = mine ? 0 : reports.withoutAxe(item.id, review).length;
+  const hasMissed = missed?.item === item.id && !mine;
   const widths = DEVICE_IDS.map((id) => String(project.devices[id].width));
   function statusText() {
     if (isApproving) return "Checks wait until the approval ends.";
@@ -192,18 +194,26 @@ export function Checks({
           <Play />
           {mine
             ? `Checking ${mine.done} of ${mine.total}`
-            : unchecked.length > 0
+            : unchecked.length > 0 && withoutAxe === 0 && !hasMissed
               ? "Run checks"
               : "Run again"}
         </button>
         <small role="status">{statusText()}</small>
       </div>
-      {missed?.item === item.id && !mine && (
+      {hasMissed && (
         <p className="warning">
           {missed.count === 1
             ? "One variation gave no result within a minute, so it stays unchecked."
             : `${missed.count} variations gave no result within a minute, so they stay unchecked.`}{" "}
           The preview of the story shows what it waits for.
+        </p>
+      )}
+      {withoutAxe > 0 && (
+        <p className="warning">
+          Axe sent no result for {count(withoutAxe, "variation")}, so{" "}
+          {withoutAxe === 1 ? "it stays" : "they stay"} unchecked. Run the
+          checks again. A story that axe should not check needs the parameter{" "}
+          <code>a11y.test</code> with the value <code>off</code>.
         </p>
       )}
       {reports.isAxeMissing && (

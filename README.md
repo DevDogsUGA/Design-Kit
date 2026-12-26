@@ -93,8 +93,8 @@ The Review tab lists every item that is not approved. An item goes through six s
 1. Design decisions. Choose one design, or keep several as a prop or an A/B test.
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
 3. Dependencies. Approve the items that this one uses first.
-4. Variations. Approve each story on each device and in each theme.
-5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. An MDX page only has to load.
+4. Variations. Approve each story on each device and in each theme. Approve waits until the preview has rendered the current code at the current size. A story that fails to render cannot be approved.
+5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. An MDX page only has to load. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed.
 6. Approve.
 
 Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
@@ -115,7 +115,7 @@ These changes open an approved item again:
 - Another choice for one of its decisions.
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 
-The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. A change there does not open an item again.
+The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
 
 `design-review.json` is next to `design-kit.json`. Its `$schema` can point to the schema in the package:
 
@@ -160,7 +160,9 @@ The ids of items and versions are the component ids of Storybook.
 
 ### After a killed command
 
-If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`.
+If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`. Approve in a running studio also restores the files of a killed command.
+
+While another command changes files, `review`, `promote`, `add` and Approve wait up to 2 seconds and then stop with `files.busy`.
 
 A file that someone else edited in the meantime stays as it is. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. When a file cannot be restored, the command stops with `recovery.failed`.
 

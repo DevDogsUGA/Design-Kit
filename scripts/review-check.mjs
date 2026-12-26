@@ -500,7 +500,58 @@ try {
   await preview().getByRole("heading", { name: "After the reload" }).waitFor();
   check("The studio finds a preview again after it loads again", true);
 
+  // The Library keeps changed props, and Review never shows them.
+  await page.goto(`${origin}/library/check-notice?story=plain`);
+  await settled(1);
+  await details.getByLabel("title").fill("Only in the Library");
+  await preview()
+    .getByRole("heading", { name: "Only in the Library" })
+    .waitFor();
+  await page.getByRole("link", { name: /^Review/ }).click();
+  await page.getByRole("toolbar", { name: "Variation review" }).waitFor();
+  await settled(3 * project.colorSchemes.length);
+  const titles = await Promise.all(
+    [...Array(3 * project.colorSchemes.length).keys()].map((index) =>
+      preview(index).getByRole("heading").innerText(),
+    ),
+  );
+  check(
+    "Review shows the original props",
+    titles.every((title) => title === "Hello"),
+    titles.join(),
+  );
+  await page.getByRole("link", { name: "Library", exact: true }).click();
+  await settled(1);
+
   await page.setViewportSize({ width: 390, height: 800 });
+  for (const [opener, label] of [
+    ["Details", "Details"],
+    ["Item list", "Items"],
+  ]) {
+    await button(opener).click();
+    const cover = page.getByRole("dialog", { name: label });
+    await cover.waitFor();
+    let outside = 0;
+    for (let i = 0; i < 30; i += 1) {
+      await page.keyboard.press("Tab");
+      outside += await page.evaluate(() =>
+        document.activeElement === document.body ||
+        document.activeElement.closest("[aria-modal]")
+          ? 0
+          : 1,
+      );
+    }
+    await page.keyboard.press("Escape");
+    await cover.waitFor({ state: "detached" });
+    check(
+      `In a narrow window, "${opener}" keeps the keyboard until Escape`,
+      outside === 0 &&
+        (await button(opener).evaluate(
+          (node) => node === document.activeElement,
+        )),
+      `${outside} times outside`,
+    );
+  }
   await button("Item list").click();
   await list.waitFor();
   await shot("narrow");

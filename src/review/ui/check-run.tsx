@@ -9,133 +9,62 @@ import {
 } from "react";
 import type { ColorScheme } from "../../theme/types";
 import type {
-  CheckIssue,
+  ItemReview,
   ReviewState,
   Variation,
   VariationKey,
 } from "../contract";
 import type { ReviewItem } from "../items";
 import type { DeviceSize, ReviewProject } from "../project";
-import { type Act, changedItem, type Failure } from "./data";
+import type { Act, Failure } from "./data";
+import { createReportQueue, type Report } from "./reports";
 import { StoryFrame, type StoryResult } from "./story-frame";
 
 /** Pages that load at the same time. */
 const LANES = 4;
 /** A story that needs longer stays without a result. */
 const LIMIT_MS = 60_000;
-/** Frames of one group finish together, so their results travel together. */
-const GATHER_MS = 250;
 const NO_ARGS = {};
 
-const plain = ({ rule, text, target }: CheckIssue) => [rule, text, target];
-function isSame(before: Variation["issues"], next: readonly CheckIssue[]) {
-  return (
-    before !== null &&
-    JSON.stringify(before.map(plain)) === JSON.stringify(next.map(plain))
-  );
-}
-
-/** What a preview found in one variation. */
-interface Report {
-  item: string;
-  variation: VariationKey;
-  result: StoryResult;
-  /** Loads the variation again when its result could not be saved. */
-  again: () => void;
-}
-
 export interface Reports {
-  report: (report: Report) => void;
+  report: (found: Report & { result: StoryResult }) => void;
   failure: Failure | null;
-  /** True when a story that axe should check came without its result. */
+  /** True when the Storybook has no accessibility addon. */
   isAxeMissing: boolean;
-}
-
-/** Results about one source of one item. The server takes them together. */
-interface Batch {
-  item: string;
-  source: string;
-  found: Map<VariationKey, Report>;
+  /** Finished variations that stay unchecked, because axe sent no report. */
+  withoutAxe: (item: string, review: ItemReview) => Variation[];
 }
 
 /** Sends the results that the server does not have yet. */
 export function useReports(act: Act, state: ReviewState | null): Reports {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [isAxeMissing, setAxeMissing] = useState(false);
-  const waiting = useRef(new Map<string, Batch>());
-  /**
-   * Reports from the time of an approval. The files move, so a result can be
-   * wrong. Their previews load again when it ends.
-   */
-  const paused = useRef<Report[]>([]);
-  const timer = useRef(0);
-  const latest = useRef(state);
-  const resume = useCallback(() => {
-    const now = latest.current;
-    if (!now || now.approving) return;
-    const reports = paused.current;
-    paused.current = [];
-    // A draft can have a new id now. Its previews are new too.
-    for (const { item, again } of reports) if (now.items[item]) again();
-  }, []);
-  useLayoutEffect(() => {
-    latest.current = state;
-    resume();
-  }, [state, resume]);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const flush = useCallback(async () => {
-    timer.current = 0;
-    const batches = [...waiting.current.values()];
-    waiting.current = new Map();
-    for (const { item, source, found } of batches) {
-      const reports = [...found.values()];
-      if (latest.current?.approving) {
-        paused.current.push(...reports);
-        continue;
-      }
-      const review = latest.current?.items[item];
-      // The code changed since, and its previews render again.
-      if (review?.source !== source) continue;
-      const fresh = reports.filter(({ variation, result }) => {
-        const old = review.variations.find(({ key }) => key === variation);
-        return old && !isSame(old.issues, result.issues);
-      });
-      if (fresh.length === 0) continue;
-      const action = {
-        type: "report-checks",
-        ...{ item, source },
-        results: fresh.map(({ variation, result: { issues } }) => ({
-          variation,
-          issues,
-        })),
-      } as const;
-      const outcome = await act(action);
-      if (outcome.ok) setFailure(null);
-      else if (outcome.state?.approving) {
-        paused.current.push(...fresh);
-        // The approval can end before this answer comes.
-        if ((latest.current?.revision ?? 0) > outcome.state.revision) resume();
-      } else if (changedItem(action, outcome) !== null)
-        for (const { again } of fresh) again();
-      else setFailure(outcome);
-    }
-  }, [act, resume]);
+  /** The source of the last render without a report, by item and variation. */
+  const [silent, setSilent] = useState<Readonly<Record<string, string>>>({});
+  const [queue] = useState(() => createReportQueue(act, setFailure));
+  useLayoutEffect(() => queue.update(state), [queue, state]);
+  useEffect(() => queue.stop, [queue]);
   const report = useCallback<Reports["report"]>(
     (found) => {
       const { item, variation, result } = found;
-      if (!result.hasAxe) setAxeMissing(true);
-      const key = `${item} ${result.source}`;
-      const batch = waiting.current.get(key) ?? {
-        ...{ item, source: result.source },
-        found: new Map(),
-      };
-      batch.found.set(variation, found);
-      waiting.current.set(key, batch);
-      timer.current ||= window.setTimeout(() => void flush(), GATHER_MS);
+      if (result.axe === "silent") {
+        const name = `${item} ${variation}`;
+        setSilent((before) => ({ ...before, [name]: result.source }));
+        return;
+      }
+      if (result.axe === "missing") setAxeMissing(true);
+      queue.add(found);
     },
-    [flush],
+    [queue],
   );
-  return { report, failure, isAxeMissing };
+  return {
+    ...{ report, failure, isAxeMissing },
+    withoutAxe: (item, { source, variations }) =>
+      variations.filter(
+        ({ key, issues }) =>
+          issues === null && silent[`${item} ${key}`] === source,
+      ),
+  };
 }
 
 export interface CheckRun {

@@ -243,7 +243,7 @@ export function useReview(): {
       if (next && next.revision >= (revision.current ?? 0)) take(next);
       else refresh();
       // The reviewer acted on something that has changed. The previews must
-      // show the new code before the next click. `useReports` loads the
+      // show the new code before the next click. `reports.ts` loads the
       // previews behind its own actions.
       const changed = changedItem(action, outcome);
       if (action.type !== "report-checks" && changed !== null) reload(changed);
