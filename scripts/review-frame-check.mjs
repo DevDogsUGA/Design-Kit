@@ -52,6 +52,10 @@ writeFileSync(
 export default { title: "Spike", tags: ["proposed"] };
 export const Row = { render: () => <EventRow /> };
 export const LowContrast = { render: () => <Faint /> };
+export const NoAxe = {
+  render: () => <Faint />,
+  globals: { a11y: { manual: true } },
+};
 `,
 );
 const lineOf = (text, source = component) =>
@@ -252,6 +256,12 @@ try {
   const later = `// one\n// two\n${component}`;
   writeFileSync(join(app, file), later);
   await sleep(2500);
+  check(
+    "Storybook reports a hot update",
+    await row.page.evaluate(() =>
+      window.events.some(({ type }) => type === "storyHotUpdated"),
+    ),
+  );
   await row.send({ type: "inspect", active: true });
   await sleep(100);
   const edited = await pick(row.frame.getByText("Hack night"));
@@ -277,12 +287,25 @@ try {
     const { overflow } = await next("measured", () =>
       send({ type: "measure" }),
     );
-    return { report, overflow };
+    const globals = await page.evaluate(
+      () =>
+        window.events.findLast(({ type }) => type === "globalsUpdated").args[0],
+    );
+    return { report, overflow, globals };
   };
-  const [good, bad] = await Promise.all([
+  const [good, bad, off] = await Promise.all([
     axe("spike--row"),
     axe("spike--low-contrast"),
+    axe("spike--no-axe"),
   ]);
+  check(
+    "Storybook says whether axe is installed, and whether a story turned it off",
+    Object.hasOwn(good.globals.globals, "a11y") &&
+      good.globals.userGlobals.a11y.manual === false &&
+      off.globals.storyGlobals.a11y.manual === true &&
+      off.report === undefined,
+    JSON.stringify(off.globals.storyGlobals),
+  );
   check(
     "Storybook sends axe results to the studio",
     Boolean(good.report?.result) &&

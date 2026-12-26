@@ -533,6 +533,26 @@ describe("readMessage", () => {
       argTypes: {},
       skipsAxe: true,
     });
+    const axe = (args: Record<string, unknown>) =>
+      readMessage(storybook("globalsUpdated", args));
+    // Storybook sends the same object once.
+    const again = '_duplicate_["event","args","0","userGlobals","a11y"]';
+    const userGlobals = { a11y: { manual: false } };
+    expect(
+      axe({ userGlobals, storyGlobals: {}, globals: { a11y: again } }),
+    ).toEqual({ kind: "axe", isInstalled: true, isOff: false });
+    expect(
+      axe({
+        userGlobals,
+        storyGlobals: { a11y: { manual: true } },
+        globals: { a11y: again },
+      }),
+    ).toEqual({ kind: "axe", isInstalled: true, isOff: true });
+    expect(axe({ userGlobals: {}, storyGlobals: {}, globals: {} })).toEqual({
+      kind: "axe",
+      isInstalled: false,
+      isOff: false,
+    });
     expect(readMessage(storybook("storyRendered", "a--b"))).toEqual({
       kind: "rendered",
       storyId: "a--b",

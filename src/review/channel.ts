@@ -18,6 +18,8 @@ export type FrameMessage =
       /** The story asks axe not to run. */
       skipsAxe: boolean;
     }
+  /** Comes after "prepared". `isOff` when only a person starts axe. */
+  | { kind: "axe"; isInstalled: boolean; isOff: boolean }
   /** A story starts to render, for the first time or again. */
   | { kind: "loading"; storyId: string }
   | { kind: "rendered"; storyId: string | null }
@@ -87,6 +89,8 @@ export function readMessage(data: unknown): FrameMessage | null {
             skipsAxe: skipsAxe(first.parameters),
           }
         : null;
+    case "globalsUpdated":
+      return readAxeGlobals(first);
     case "storyRenderPhaseChanged": {
       if (!isRecord(first) || typeof first.storyId !== "string") return null;
       const { newPhase, storyId } = first;
@@ -139,6 +143,23 @@ function skipsAxe(parameters: unknown): boolean {
   if (!isRecord(parameters) || !isRecord(parameters.a11y)) return false;
   const { test, disable } = parameters.a11y;
   return test === "off" || disable === true;
+}
+
+/**
+ * The accessibility addon adds a global with its own name. Storybook sends a
+ * value once and puts a marker text in its other places, so only the first one
+ * is an object. The story's own value counts before the project's.
+ */
+function readAxeGlobals(data: unknown): FrameMessage | null {
+  if (!isRecord(data) || !isRecord(data.globals)) return null;
+  const own = [data.storyGlobals, data.userGlobals, data.globals]
+    .map((globals) => (isRecord(globals) ? globals.a11y : undefined))
+    .find(isRecord);
+  return {
+    kind: "axe",
+    isInstalled: Object.hasOwn(data.globals, "a11y"),
+    isOff: own?.manual === true,
+  };
 }
 
 /** Storybook colors its messages for a terminal. */

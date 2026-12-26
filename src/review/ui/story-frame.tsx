@@ -55,8 +55,12 @@ export interface StoryResult {
   /** `ItemReview.source` when the story began to render. */
   source: string;
   issues: CheckIssue[];
-  /** False when axe should have run and did not. */
-  hasAxe: boolean;
+  /**
+   * "missing" when the Storybook has no accessibility addon. "silent" when it
+   * has one, the story did not turn it off, and no report came. The story can
+   * then have problems that nobody saw.
+   */
+  axe: "done" | "missing" | "silent";
 }
 
 /** A failed play function also shows as an error of the story. */
@@ -147,6 +151,8 @@ export function StoryFrame({
   /** What went wrong since the story started to render. */
   const failures = useRef<CheckIssue[]>([]);
   const skipsAxe = useRef(false);
+  /** Null until Storybook says it. */
+  const addon = useRef<{ isInstalled: boolean; isOff: boolean } | null>(null);
   /** The story that sent a result, so it can render again for a new one. */
   const reported = useRef<string | null>(null);
   /** The source when the story began to render. Null when nobody knows it. */
@@ -204,16 +210,12 @@ export function StoryFrame({
     reported.current = storyId;
     if (source === null) return;
     const found = [...failures.current, ...(issues ?? [])];
-    onResult({
-      storyId,
-      source,
-      issues: found,
-      hasAxe:
-        issues !== null ||
-        viewMode === "docs" ||
-        skipsAxe.current ||
-        failures.current.length > 0,
-    });
+    // A story with a failure does not pass, whatever axe says.
+    const isDone = issues !== null || found.length > 0 || viewMode === "docs";
+    const isOff = skipsAxe.current || addon.current?.isOff === true;
+    const isMissing = addon.current?.isInstalled === false;
+    const axe = isDone || isOff ? "done" : isMissing ? "missing" : "silent";
+    onResult({ storyId, source, issues: found, axe });
   }
   function markRendered() {
     clearTimeout(retry.current);
@@ -246,6 +248,9 @@ export function StoryFrame({
         skipsAxe.current = message.skipsAxe;
         onPrepared?.(message);
         sendArgs();
+        break;
+      case "axe":
+        addon.current = message;
         break;
       case "loading":
         if (message.storyId === storyId) begin();
