@@ -82,7 +82,7 @@ npx --no -- design-kit review
 
 Each preview is a page of Storybook at the real width and height of the device, so media queries work as they do in the app. The studio hides the empty space around a small component.
 
-The studio uses port 4400, or a free port when 4400 is in use. `--port <number>` picks another one. `--no-open` leaves the browser closed. Only this computer can open the studio, and only with the private link of the current run.
+The studio uses port 4400, or a free port when 4400 is in use. `--port <number>` picks another one. `--no-open` leaves the browser closed. Only this computer can open the studio, and it shows the app only with the private link of the current run.
 
 In the studio's previews, a link to another page does nothing, and the Agentation toolbar stays off.
 

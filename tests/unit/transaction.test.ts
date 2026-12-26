@@ -3,18 +3,21 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FileConflict,
   FileTransaction,
   runCommand,
   sha256,
@@ -360,6 +363,128 @@ describe("FileTransaction", () => {
       }
     },
   );
+
+  it("keeps a file that someone emptied after it was written", () => {
+    project();
+    const transaction = new FileTransaction();
+    transaction.write(join(dir, "package.json"), "written");
+    write("package.json", "");
+    transaction.rollback();
+    expect(readFileSync(join(dir, "package.json"), "utf8")).toBe("");
+    expect(transaction.kept).toHaveLength(1);
+    rmSync(dirname(transaction.kept[0]!.original!).split("originals")[0]!, {
+      recursive: true,
+    });
+  });
+
+  it("never writes into a file, so nobody reads a part of one", () => {
+    project();
+    const file = join(dir, "package.json");
+    const before = statSync(file).ino;
+    const transaction = new FileTransaction();
+    transaction.write(file, "written");
+    expect(statSync(file).ino).not.toBe(before);
+    transaction.commit();
+    expect(readdirSync(dir)).not.toContainEqual(
+      expect.stringMatching(/\.tmp$/),
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a link, and the mode of the file behind it",
+    () => {
+      const target = write("shared/config.json", "shared");
+      chmodSync(target, 0o600);
+      const link = join(dir, "config.json");
+      symlinkSync("shared/config.json", link);
+      const transaction = new FileTransaction();
+      transaction.write(link, "written");
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe("written");
+      expect(statSync(target).mode & 0o777).toBe(0o600);
+      transaction.rollback();
+      expect(readFileSync(target, "utf8")).toBe("shared");
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    },
+  );
+
+  describe("an edit right before a change", () => {
+    const button = () => join(dir, "draft", "button.tsx");
+    const moved = () => join(dir, "ui", "button.tsx");
+
+    /** Edits `path` when the transaction is about to change `at`. */
+    function editAt(at: () => string, path: string) {
+      let isDone = false;
+      return new FileTransaction({
+        journal: { appDir: dir, command: "test" },
+        beforeChange: (file) => {
+          if (isDone || file !== at()) return;
+          isDone = true;
+          write(path, "edited");
+        },
+      });
+    }
+
+    it.each([
+      ["the deletion", button],
+      ["the write of the new place", moved],
+    ])("stops a move before %s, and stays", (_name, at) => {
+      project();
+      const transaction = editAt(at, "draft/button.tsx");
+      transaction.prepare(
+        new Map([
+          [moved(), "moved"],
+          [button(), null],
+        ]),
+      );
+      expect(() => transaction.move(button(), moved(), "moved")).toThrow(
+        FileConflict,
+      );
+      expect(readFileSync(button(), "utf8")).toBe("edited");
+      transaction.rollback();
+      expect(readFileSync(button(), "utf8")).toBe("edited");
+      expect(existsSync(moved())).toBe(false);
+      expect(transaction.kept.map(({ path }) => path)).toEqual([button()]);
+      expect(readFileSync(transaction.kept[0]!.original!, "utf8")).toBe(
+        "button\n",
+      );
+      expect(readdirSync(join(dir, "draft"))).toEqual(["button.tsx", "nested"]);
+    });
+
+    it.each([
+      ["a file that the move would replace", "ui/button.tsx"],
+      ["an update", "package.json"],
+      ["a deletion", "pnpm-lock.yaml"],
+    ])("stops %s", (_name, path) => {
+      project();
+      const file = join(dir, path);
+      const transaction = editAt(() => file, path);
+      expect(() => {
+        if (path === "ui/button.tsx") transaction.move(button(), file);
+        else if (path === "package.json") transaction.write(file, "written");
+        else transaction.remove(file);
+      }).toThrow(FileConflict);
+      transaction.rollback();
+      expect(readFileSync(file, "utf8")).toBe("edited");
+      expect(readFileSync(button(), "utf8")).toBe("button\n");
+    });
+
+    it("counts from the read that the new content comes from", () => {
+      project();
+      const file = join(dir, "package.json");
+      const read = readFileSync(file);
+      write("package.json", "edited");
+      const transaction = new FileTransaction();
+      expect(() => transaction.write(file, "written", read)).toThrow(
+        FileConflict,
+      );
+      expect(() => transaction.write(button(), "new", null)).toThrow(
+        FileConflict,
+      );
+      transaction.rollback();
+      expect(readFileSync(file, "utf8")).toBe("edited");
+    });
+  });
 
   it("saves the originals before it changes a file, and deletes them at the end", () => {
     project();

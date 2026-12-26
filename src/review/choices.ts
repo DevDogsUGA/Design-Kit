@@ -2,6 +2,19 @@
 import type { Choice, Decision, Design } from "./contract";
 import { own } from "./values";
 
+/** The texts of a decision that a reviewer answers. */
+export type Question = Pick<Decision, "name" | "options">;
+
+/** A choice counts only for the texts that it answered. */
+export function isSameQuestion(a: Question, b: Question): boolean {
+  const ids = Object.keys(a.options);
+  return (
+    a.name === b.name &&
+    ids.length === Object.keys(b.options).length &&
+    ids.every((id) => own(a.options, id) === own(b.options, id))
+  );
+}
+
 /** One design is enough. Several also need a way to ship them. */
 export function isSettled(choice: Choice | null): choice is Choice {
   return (
@@ -35,6 +48,8 @@ export function normalizeChoice(
   );
   if (unknown !== undefined)
     return { error: `${decision.name} has no option "${unknown}".` };
+  if (new Set(choice.keep).size !== choice.keep.length)
+    return { error: `Name each design of ${decision.name} only once.` };
   const keep = designs
     .map(({ id }) => id)
     .filter((id) => choice.keep.includes(id));
@@ -50,6 +65,24 @@ export function normalizeChoice(
       error: `Give each design of ${decision.name} a whole number above 0. The numbers must add up to 100.`,
     };
   return { choice: { keep, as, split } };
+}
+
+/**
+ * A saved choice came from `normalizeChoice`. When it says anything else now,
+ * someone edited the file, and nobody knows what the reviewer chose. The order
+ * of the designs can change.
+ */
+export function readSavedChoice(
+  choice: Choice,
+  decision: Decision,
+  designs: readonly Design[],
+): Choice | null {
+  const result = normalizeChoice(choice, decision, designs);
+  return !("error" in result) &&
+    isSameChoice(choice, result.choice) &&
+    Object.keys(choice.split).length === Object.keys(result.choice.split).length
+    ? result.choice
+    : null;
 }
 
 /**

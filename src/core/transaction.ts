@@ -6,27 +6,29 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import spawn from "cross-spawn";
 import {
+  type Accepts,
   contentOf,
-  copyMode,
+  FileConflict,
   isFile,
   isFolder,
   listTree,
   OWNER_ACCESS,
   readSaved,
   removeIfEmpty,
+  replaceFile,
   restoreFile,
   type SavedFile,
+  setAside,
   sha256,
 } from "./files";
 import { Journal, type JournalOptions, type KeptFile } from "./recovery";
 
-export { sha256 };
+export { FileConflict, sha256 };
 export type { KeptFile };
 
 export interface CommandOptions {
@@ -285,7 +287,9 @@ const EXIT_POLL_MS = 20;
  *
  * `write`, `remove`, and `move` save the file that they change. A rollback
  * restores it only when it still has the content that the transaction wrote. The
- * edit of someone else stays, and `kept` names the file.
+ * edit of someone else stays, and `kept` names the file. They also throw
+ * `FileConflict` when a file does not have the content that the transaction
+ * saved or wrote.
  *
  * Call `snapshot` for every file or folder that a command changes on behalf of
  * the transaction, such as the files that `shadcn` writes. Nobody knows what
@@ -311,8 +315,6 @@ export class FileTransaction {
   readonly #tracked = new Set<string>();
   /** What the transaction wrote last. Null for a file that it deleted. */
   readonly #written = new Map<string, Buffer | null>();
-  /** Files that an error stopped half way through a write. */
-  readonly #broken = new Set<string>();
   readonly #journal: Journal;
   #kept: KeptFile[] = [];
   #state: "active" | "interrupted" | "committed" | "rolled-back" = "active";
@@ -369,9 +371,9 @@ export class FileTransaction {
     ]);
   }
 
-  /** What the transaction wrote to a path. Undefined when it wrote nothing. */
-  written(path: string): Buffer | null | undefined {
-    return this.#written.get(resolve(path));
+  /** Every file that the transaction wrote or deleted, by absolute path. */
+  get writes(): ReadonlyMap<string, Buffer | null> {
+    return this.#written;
   }
 
   /**
@@ -392,32 +394,43 @@ export class FileTransaction {
     return saved?.bytes ?? null;
   }
 
-  /** Writes a file and creates its folder. */
-  write(path: string, content: string | Buffer): void {
-    const bytes = Buffer.from(content);
-    const file = this.#prepare(path, bytes);
-    mkdirSync(dirname(file), { recursive: true });
-    this.#written.set(file, bytes);
-    try {
-      writeFileSync(file, bytes);
-    } catch (error) {
-      this.#broken.add(file);
-      throw error;
-    }
+  /**
+   * Writes a file and creates its folder. `expected` is the content that
+   * `content` replaces, or null for a new file. Pass it when it comes from an
+   * earlier read, so that a later edit stops the transaction.
+   */
+  write(
+    path: string,
+    content: string | Buffer,
+    expected?: Buffer | null,
+  ): void {
+    this.#replace(path, { bytes: Buffer.from(content) }, expected);
   }
 
   remove(path: string): void {
     const file = this.#prepare(path, null);
-    rmSync(file, { force: true });
+    setAside(file, this.#accepts(file)).drop();
     this.#written.set(file, null);
   }
 
   /** Moves a file with its mode. `content` replaces its text at the new path. */
   move(from: string, to: string, content?: string | Buffer): void {
-    const { bytes, mode } = readSaved(from);
-    this.write(to, content ?? bytes);
-    copyMode(to, mode);
-    this.remove(from);
+    const source = resolve(from);
+    this.#save([source]);
+    const bytes = Buffer.from(content ?? readFileSync(source));
+    this.#prepare(source, null);
+    const { mode } = statSync(source);
+    const held = setAside(source, this.#accepts(source));
+    try {
+      this.#replace(to, { bytes, mode });
+      // Someone saved the file at its old place after it was set aside.
+      if (existsSync(source)) throw new FileConflict(source);
+    } catch (error) {
+      held.putBack();
+      throw error;
+    }
+    held.drop();
+    this.#written.set(source, null);
   }
 
   /** Puts one file back to its original state, and keeps the rest. */
@@ -542,6 +555,30 @@ export class FileTransaction {
     if (this.#state !== "active") {
       throw new Error(`The transaction is ${this.#state}.`);
     }
+  }
+
+  #replace(
+    path: string,
+    content: { bytes: Buffer; mode?: number },
+    expected?: Buffer | null,
+  ): void {
+    const file = this.#prepare(path, content.bytes);
+    replaceFile(file, content, this.#accepts(file, expected));
+    this.#written.set(file, content.bytes);
+  }
+
+  /** A command may change a file in a snapshot at any time. */
+  #accepts(
+    file: string,
+    expected = this.#written.has(file)
+      ? this.#written.get(file)!
+      : (this.#files.get(file)?.bytes ?? null),
+  ): Accepts | undefined {
+    if (this.#isTracked(file)) return undefined;
+    return (current) =>
+      expected === null
+        ? current === null
+        : (current?.equals(expected) ?? false);
   }
 
   #prepare(path: string, content: Buffer | null): string {
@@ -685,8 +722,12 @@ export class FileTransaction {
     const kept: [string, SavedFile | null][] = [];
     for (const [path, saved] of this.#files) {
       attempt(() => {
-        if (this.#isForeign(path, saved)) kept.push([path, saved]);
-        else restoreFile(path, saved);
+        try {
+          restoreFile(path, saved, this.#acceptsRestore(path, saved));
+        } catch (error) {
+          if (!(error instanceof FileConflict)) throw error;
+          kept.push([path, saved]);
+        }
       });
     }
     for (const folder of this.#existingFolders.keys()) {
@@ -721,14 +762,15 @@ export class FileTransaction {
     }
   }
 
-  /** True when someone else changed a file that no snapshot covers. */
-  #isForeign(path: string, saved: SavedFile | null): boolean {
+  /** Refuses the edit of someone else in a file that no snapshot covers. */
+  #acceptsRestore(path: string, saved: SavedFile | null): Accepts | undefined {
+    if (this.#isTracked(path)) return undefined;
     const written = this.#written.get(path);
-    if (this.#isTracked(path) || this.#broken.has(path)) return false;
     const hashes = new Set(
       written === undefined ? [] : [written && sha256(written)],
     );
-    return contentOf(path, saved?.bytes ?? null, hashes) === "foreign";
+    return (current) =>
+      contentOf(current, saved?.bytes ?? null, hashes) !== "foreign";
   }
 
   #isTracked(path: string): boolean {

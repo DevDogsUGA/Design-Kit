@@ -9,10 +9,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
 import { type RunCommand, runCommand } from "../../src/core/transaction";
+import { type FileChange, hashSource } from "../../src/review/approval-file";
 import * as appFunctions from "../../src/review/approvals";
 import {
   type Actor,
@@ -31,7 +32,7 @@ import { mergeDevices } from "../../src/review/project";
 import type { SavedReview } from "../../src/review/rules";
 import { createSourceReader } from "../../src/review/sources";
 import { createReviewStore } from "../../src/review/store";
-import { type Asked, withSource } from "./review-asked";
+import { type Asked, withSeen } from "./review-asked";
 
 const reviewer = { role: "reviewer" } as const;
 const config: DesignKitConfig = {
@@ -132,8 +133,6 @@ const writeApproval: AppFiles["runApproval"] = async ({
   record,
   confirm,
 }) => {
-  const problem = await confirm?.();
-  if (problem) return { ok: false, error: problem };
   const approval: ApprovalFile = {
     schemaVersion: 1,
     item: item.id,
@@ -141,10 +140,13 @@ const writeApproval: AppFiles["runApproval"] = async ({
     approvedBy: "Ada",
     approvedAt: new Date().toISOString(),
     ...record,
+    storyFile: item.file,
     files: readPair(item.file),
   };
+  const problem = await confirm(approval);
+  if (problem) return { ok: false, error: problem };
   write(`design-approvals/${item.id}.json`, JSON.stringify(approval));
-  return { ok: true, item: item.id, approval };
+  return { ok: true, item: item.id, approval, changes: [] };
 };
 
 function open(appFiles: AppFiles | undefined = files): ReviewBook {
@@ -165,9 +167,8 @@ async function ask(
   action: Asked<ReviewAction>,
   actor: Actor = reviewer,
 ) {
-  const { items } = await book.readState();
   return book.act(
-    withSource<ReviewAction>(action, (id) => items[id]?.source),
+    withSeen<ReviewAction>(action, await book.readState()),
     actor,
   );
 }
@@ -251,7 +252,7 @@ describe("the state", () => {
       approving: null,
       problems: [],
     });
-    const { items } = await book.readProject();
+    const { items } = (await book.readState()).project;
     expect(Object.keys(state.items).sort()).toEqual(
       items.map(({ id }) => id).sort(),
     );
@@ -299,11 +300,24 @@ describe("the state", () => {
           ),
       ],
       ["design-review.json", () => write("design-review.json", "{")],
+      [
+        "a device size",
+        () =>
+          write(
+            "design-kit.json",
+            JSON.stringify({
+              ...config,
+              review: { breakpoints: { phone: { width: 420, height: 812 } } },
+            }),
+          ),
+      ],
       ["an action of another studio", () => finish(open(), "card")],
     ];
     for (const [name, change] of changes) {
       await change();
-      const next = (await book.readState()).revision;
+      const { revision: next, project } = await book.readState();
+      if (name === "a device size")
+        expect(project.devices.phone.width).toBe(420);
       expect(next, name).toBeGreaterThan(last);
       expect((await book.readState()).revision, name).toBe(next);
       last = next;
@@ -385,7 +399,7 @@ describe("the state", () => {
     const book = open();
     await finish(book, "button");
     expect(textsOf(await book.readState(), "button")).toEqual([]);
-    expect((await book.readProject()).colorSchemes).toEqual(["light"]);
+    expect((await book.readState()).project.colorSchemes).toEqual(["light"]);
     write(
       "src/app.css",
       ":root { --background: #fff; }\n.dark { --background: #000; }",
@@ -394,12 +408,16 @@ describe("the state", () => {
       "Approve 3 more variations.",
       "Check 3 more variations.",
     ]);
-    expect((await book.readProject()).colorSchemes).toEqual(["light", "dark"]);
+    expect((await book.readState()).project.colorSchemes).toEqual([
+      "light",
+      "dark",
+    ]);
   });
   it("follows design-kit.json, and keeps the last one while it is broken", async () => {
     const book = open();
     const groupOf = async () =>
-      (await book.readProject()).items.find(({ id }) => id === "card")?.group;
+      (await book.readState()).project.items.find(({ id }) => id === "card")
+        ?.group;
     expect(await groupOf()).toBe("Components");
     write(
       "design-kit.json",
@@ -417,7 +435,7 @@ describe("the state", () => {
         review: { breakpoints: { phone: { width: 400, height: 900 } } },
       }),
     );
-    const { devices } = await book.readProject();
+    const { devices } = (await book.readState()).project;
     expect(devices).toMatchObject({
       desktop: { width: 1280, height: 800 },
       phone: { width: 400, height: 900 },
@@ -924,6 +942,40 @@ describe("approve", () => {
 
 describe("with the app's real files", () => {
   const real: AppFiles = { ...appFunctions, createSourceReader };
+  /** The hash of every file in `src`. */
+  const hashFiles = () =>
+    new Map(
+      readdirSync(join(app, "src"), { recursive: true, withFileTypes: true })
+        .filter((file) => file.isFile())
+        .map(({ parentPath, name }) => {
+          const path = relative(app, join(parentPath, name));
+          return [
+            path.replaceAll("\\", "/"),
+            hashSource(readFileSync(join(app, path))),
+          ];
+        }),
+    );
+  /** What a transaction reports. A file keeps its name when it moves. */
+  function changesSince(before: Map<string, string>): FileChange[] {
+    const after = hashFiles();
+    const nameOf = (path: string) => path.split("/").at(-1);
+    return [...after].flatMap(([to, hash]) => {
+      if (before.get(to) === hash) return [];
+      const from = before.has(to)
+        ? to
+        : [...before.keys()].find(
+            (path) => !after.has(path) && nameOf(path) === nameOf(to),
+          );
+      return [
+        {
+          from: from ?? to,
+          to,
+          before: before.get(from ?? to) ?? "",
+          after: hash,
+        },
+      ];
+    });
+  }
   beforeEach(() => {
     write(
       "components.json",
@@ -989,9 +1041,14 @@ describe("with the app's real files", () => {
   });
   describe("when a draft moves", () => {
     /** Moves the Button to another folder, as an approval of a draft does. */
-    const moveButton = (alsoChange = () => {}): AppFiles => ({
+    const moveButton = (
+      alsoChange = () => {},
+      changeFirst = () => {},
+    ): AppFiles => ({
       ...real,
       runApproval: async (options) => {
+        changeFirst();
+        const before = hashFiles();
         for (const name of ["button.tsx", "button.stories.tsx"]) {
           write(`src/ui/${name}`, read(`src/components/${name}`));
           rmSync(join(app, `src/components/${name}`));
@@ -1000,12 +1057,13 @@ describe("with the app's real files", () => {
           const path = `src/components/${name}`;
           write(path, read(path).replace('"./button"', '"../ui/button"'));
         }
+        const changes = changesSince(before);
         alsoChange();
         index = {
           ...index,
           ...entry("button", "Button", "./src/ui/button.stories.tsx"),
         };
-        return real.runApproval({
+        const outcome = await real.runApproval({
           ...options,
           item: { ...options.item, file: "src/ui/button.stories.tsx" },
           reviewed: Object.fromEntries(
@@ -1015,9 +1073,17 @@ describe("with the app's real files", () => {
             ]),
           ),
         });
+        return { ...outcome, changes };
       },
     });
     beforeEach(() => {
+      rmSync(join(app, "src/ui"), { recursive: true });
+      write("src/red/value.ts", "export const value = 1;\n");
+      write("src/blue/value.ts", "export const value = 2;\n");
+      write(
+        "src/components/card.tsx",
+        'import { value as red } from "../red/value";\nimport { value as blue } from "../blue/value";\nimport { Button } from "./button";\nexport const Card = () => [Button(), red, blue];\n',
+      );
       write(
         "src/components/card.stories.tsx",
         'import { Button } from "./button";\nimport { Card } from "./card";\nexport default { component: Card, subcomponents: { Button } };\nexport const Default = {};\n',
@@ -1047,6 +1113,20 @@ describe("with the app's real files", () => {
           ),
       ],
       [
+        "which folder an import names",
+        () => {
+          const path = "src/components/card.tsx";
+          // Two modules with one name. The text has the same words as before.
+          write(
+            path,
+            read(path)
+              .replace("../red/value", "../?/value")
+              .replace("../blue/value", "../red/value")
+              .replace("../?/value", "../blue/value"),
+          );
+        },
+      ],
+      [
         "an import of another module",
         () =>
           write(
@@ -1070,6 +1150,19 @@ describe("with the app's real files", () => {
         ]);
       },
     );
+    it("asks for a new review when an agent changed the file before the move", async () => {
+      const path = "src/components/card.tsx";
+      const book = open(
+        moveButton(undefined, () => write(path, `${read(path)}// Later.\n`)),
+      );
+      await finish(book, "button");
+      await finish(book, "card");
+      const { state } = await act(book, { type: "approve", item: "button" });
+      expect(textsOf(state, "card")).toEqual([
+        "Approve 3 more variations.",
+        "Check 3 more variations.",
+      ]);
+    });
   });
   it("keeps the decisions and the marks of a draft that gets another id", async () => {
     const designs = (id: string) =>
@@ -1188,7 +1281,7 @@ describe("with the app's real files", () => {
         state: "done",
       },
     ]);
-    const { items } = await book.readProject();
+    const { items } = (await book.readState()).project;
     expect(items.find(({ id }) => id === "ui-chip")?.versions).toMatchObject([
       { design: "round", file: "src/ui/chip.stories.tsx" },
     ]);
@@ -1201,7 +1294,7 @@ describe("with the app's real files", () => {
       item: "ui-chip",
     });
     expect(withdrawn.decisions[0]?.isSettled).toBe(true);
-    expect(textsOf(withdrawn, "ui-chip")).toEqual(["Check 3 more variations."]);
+    expect(textsOf(withdrawn, "ui-chip")).toEqual([]);
   });
   it("shows a damaged approval file as a problem", async () => {
     write("design-approvals/button.json", "{");
@@ -1241,6 +1334,50 @@ describe("withdraw", () => {
   });
 });
 
+describe("a withdrawal", () => {
+  it("never deletes a newer approval than the one on screen", async () => {
+    const [one, two] = [open(), open()];
+    await finish(one, "button");
+    const { state } = await act(one, { type: "approve", item: "button" });
+    const approvedAt = state.items.button?.approval?.at ?? "";
+    write("src/ui/button.tsx", "2");
+    await finish(two, "button");
+    await act(two, { type: "approve", item: "button" });
+    const late = { type: "withdraw", item: "button", approvedAt } as const;
+    expect(await one.act(late, reviewer)).toMatchObject({
+      ok: false,
+      error: "Button changed after you opened it. Look at it again.",
+    });
+    expect(statusOf(await one.readState(), "button")).toBe("approved");
+    await act(one, { type: "withdraw", item: "button" });
+    expect(existsSync(join(app, "design-approvals/button.json"))).toBe(false);
+  });
+});
+
+describe("a lock that someone deletes", () => {
+  it("stops a withdrawal", async () => {
+    let isDeleted = false;
+    const book = open({
+      ...files,
+      readApprovals: (folder) => {
+        if (isDeleted)
+          rmSync(join(app, ".design-kit/approval-lock"), {
+            recursive: true,
+            force: true,
+          });
+        return files.readApprovals(folder);
+      },
+    });
+    await finish(book, "button");
+    await act(book, { type: "approve", item: "button" });
+    isDeleted = true;
+    expect(await ask(book, { type: "withdraw", item: "button" })).toMatchObject(
+      { ok: false, error: expect.stringContaining("approval-lock") },
+    );
+    expect(existsSync(join(app, "design-approvals/button.json"))).toBe(true);
+  });
+});
+
 describe("an agent", () => {
   const agent = { role: "agent", name: "Codex" } as const;
   beforeEach(() =>
@@ -1273,6 +1410,7 @@ describe("an agent", () => {
     expect(hidden.decisions[0]).toMatchObject({
       choice: null,
       isSettled: false,
+      version: "",
     });
     expect(hidden.items.button?.changes).toEqual([]);
     expect((await book.readState()).changes).toHaveLength(1);

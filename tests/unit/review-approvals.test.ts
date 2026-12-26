@@ -29,6 +29,7 @@ import {
   removeApproval,
   runApproval,
 } from "../../src/review/approvals";
+import { followChanges, hashSource } from "../../src/review/approval-file";
 import type { ApprovalFile } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
@@ -41,6 +42,7 @@ const record: ApprovalRecord = {
     {
       id: "shape",
       name: "Shape",
+      options: { round: "A pill" },
       choice: { keep: ["round"], as: null, split: {} },
     },
   ],
@@ -137,6 +139,7 @@ function item(
     stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
     isBuilt: true,
     versions: [],
+    otherFiles: [],
   };
 }
 
@@ -231,7 +234,18 @@ describe("an item that stays in its place", () => {
     const before = readTree();
     const { outcome, steps } = await approve(page);
     const path = "design-approvals/routes-home.json";
-    expect(outcome).toMatchObject({ ok: true, item: "routes-home" });
+    expect(outcome).toMatchObject({
+      ok: true,
+      item: "routes-home",
+      changes: [
+        {
+          from: path,
+          to: path,
+          before: "",
+          after: hashSource(readFileSync(join(dir, path))),
+        },
+      ],
+    });
     expect(steps).toEqual(["Writing the approval file"]);
     const { [path]: text, "design-approvals": _, ...rest } = readTree();
     expect(rest).toEqual(before);
@@ -355,6 +369,29 @@ describe("a draft", () => {
     });
     expect(failure.error).toBe("Disk full.");
   });
+
+  it.each([
+    ["is edited", "// old\n"],
+    ["appears", null],
+  ])(
+    "stops when its approval file %s during the checks",
+    async (_name, old) => {
+      const file = "design-approvals/ui-button.json";
+      if (old !== null) write(file, old);
+      const { outcome } = await approve(component(DRAFT, "button"), undefined, {
+        runCommand: runner(() => {
+          write(file, "// new\n");
+          return OK;
+        }),
+      });
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(`${file} changed`),
+      });
+      expect(read(file)).toBe("// new\n");
+      expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+    },
+  );
 
   it("goes back when a file changes during the checks", async () => {
     write("src/lib/a.ts", "// reviewed\n");
@@ -609,6 +646,25 @@ describe("the approval of another item", () => {
     expect(after).toEqual({ ...before, files: await reviewOf(page) });
     expect(Object.keys(after.files)).toContain(`${UI}/button.tsx`);
     expect(await warnings()).toEqual([]);
+    if (!outcome.ok) return;
+    // The list accounts for every difference in the files of the page.
+    expect(followChanges(before.files, outcome.changes)).toEqual(after.files);
+    expect(
+      outcome.changes.map(({ from, to }) => `${from} > ${to}`).sort(),
+    ).toEqual(
+      [
+        ...["button.css", "button.stories.tsx", "button.tsx"].map(
+          (name) => `${DRAFT}/${name} > ${UI}/${name}`,
+        ),
+        `${FILE} > ${FILE}`,
+        "design-approvals/ui-button.json > design-approvals/ui-button.json",
+        `${STORY} > ${STORY}`,
+      ].sort(),
+    );
+    for (const { to, before: old, after: hash } of outcome.changes) {
+      expect(hash).toBe(hashSource(readFileSync(join(dir, to))));
+      expect(old === "").toBe(to === "design-approvals/ui-button.json");
+    }
   });
 
   it("stays as it is when its file name is no item id", async () => {
@@ -669,6 +725,36 @@ describe("design-review.json", () => {
     });
     expect(outcome).toMatchObject({ ok: true, item: "ui-button" });
     expect(read("design-review.json")).toBe(designs("ui-button"));
+  });
+
+  it("keeps an edit from the time of the checks", async () => {
+    write("design-review.json", designs(OLD));
+    const draft = component(DRAFT, "button");
+    await approve(draft, undefined, {
+      runCommand: runner(() => {
+        write("design-review.json", designs(OLD).replace("A pill", "A circle"));
+        return OK;
+      }),
+    });
+    expect(read("design-review.json")).toBe(
+      designs("ui-button").replace("A pill", "A circle"),
+    );
+  });
+
+  it("stops when the file changes right before it is written", async () => {
+    write("design-review.json", designs(OLD));
+    const edited = designs(OLD).replace("A pill", "A circle");
+    const { outcome } = await approve(component(DRAFT, "button"), undefined, {
+      transaction: {
+        beforeChange: (path) => {
+          if (path.endsWith("design-review.json"))
+            write("design-review.json", edited);
+        },
+      },
+    });
+    expect(outcome).toMatchObject({ ok: false });
+    expect(read("design-review.json")).toBe(edited);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
   });
 
   it("goes back when the approval fails after it", async () => {

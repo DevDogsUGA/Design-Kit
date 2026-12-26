@@ -136,7 +136,11 @@ export function ApproveStep({
         </button>
       )}
       {isWithdrawing && (
-        <WithdrawDialog item={item} onClose={() => setWithdrawing(false)} />
+        <WithdrawDialog
+          item={item}
+          at={review.approval?.at ?? ""}
+          onClose={() => setWithdrawing(false)}
+        />
       )}
     </div>
   );
@@ -144,12 +148,16 @@ export function ApproveStep({
 
 function WithdrawDialog({
   item,
+  at,
   onClose,
 }: {
   item: ReviewItem;
+  at: string;
   onClose: () => void;
 }) {
   const { run, isRunning, failure } = useAction();
+  // A newer approval can arrive while the dialog is open.
+  const [approvedAt] = useState(at);
   return (
     <Dialog title={`Withdraw the approval of ${item.name}?`} onClose={onClose}>
       {(close) => (
@@ -168,9 +176,11 @@ function WithdrawDialog({
               className="danger"
               disabled={isRunning}
               onClick={() =>
-                void run({ type: "withdraw", item: item.id }).then(
-                  ({ ok }) => ok && close(),
-                )
+                void run({
+                  type: "withdraw",
+                  item: item.id,
+                  approvedAt,
+                }).then(({ ok }) => ok && close())
               }
             >
               Withdraw approval

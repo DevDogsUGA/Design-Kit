@@ -2,17 +2,22 @@
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  renameSync,
   rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export interface SavedFile {
   bytes: Buffer;
@@ -21,8 +26,9 @@ export interface SavedFile {
 
 /** Read, write, and enter permission for the owner of a folder. */
 export const OWNER_ACCESS = 0o700;
-const OWNER_READ_WRITE = 0o600;
 const PERMISSIONS = 0o7777;
+const BUSY_TRIES = 20;
+const BUSY_WAIT_MS = 15;
 const SKIPPED_FOLDERS = new Set(["node_modules", ".git"]);
 
 /** Returns the lowercase hex SHA-256 hash of `content`. */
@@ -50,45 +56,184 @@ export function isFolder(path: string): boolean {
 export type Content = "original" | "written" | "foreign";
 
 /**
- * `written` holds the hash of everything that the transaction wrote to the path.
- * Null stands for a deletion there, and for a missing file in `original`.
+ * `current` and `original` are null for a missing file. `written` holds the hash
+ * of everything that the transaction wrote to the path, and null for a deletion.
  */
 export function contentOf(
-  path: string,
+  current: Buffer | null,
   original: Buffer | null,
   written: ReadonlySet<string | null>,
 ): Content {
-  if (!isFile(path)) {
-    if (existsSync(path)) return "foreign";
-    if (original === null) return "original";
-    return written.has(null) ? "written" : "foreign";
-  }
-  const current = readFileSync(path);
-  if (original?.equals(current)) return "original";
-  // A write that stops half way can leave an empty file, and it holds no edit.
-  const isEmpty = current.length === 0 && written.size > 0;
-  return isEmpty || written.has(sha256(current)) ? "written" : "foreign";
+  const isOriginal =
+    current === null ? original === null : original?.equals(current);
+  if (isOriginal) return "original";
+  return written.has(current && sha256(current)) ? "written" : "foreign";
 }
 
-/** Puts a file back. Null deletes what is at the path. */
-export function restoreFile(path: string, saved: SavedFile | null): void {
-  if (saved === null) {
+/** Null when there is nothing. Throws for a folder. */
+export function readCurrent(path: string): Buffer | null {
+  return existsSync(path) ? readFileSync(path) : null;
+}
+
+/** Someone else changed a file that a transaction was about to change. */
+export class FileConflict extends Error {
+  readonly path: string;
+
+  constructor(path: string) {
+    super(`${path} changed while Design-Kit worked on it.`);
+    this.path = path;
+  }
+}
+
+/** Decides from the present content whether a change may go on. */
+export type Accepts = (current: Buffer | null) => boolean;
+
+/**
+ * Writes a file through a temporary one beside it, so that a kill leaves the old
+ * content or the new one. Any other content is the edit of a person. A missing
+ * mode keeps the one of the present file. Throws `FileConflict`, and changes
+ * nothing, when `accepts` refuses what is there.
+ */
+export function replaceFile(
+  path: string,
+  { bytes, mode }: { bytes: Buffer; mode?: number },
+  accepts?: Accepts,
+): void {
+  const file = linkTarget(path);
+  const temporary = temporaryOf(file);
+  mkdirSync(dirname(file), { recursive: true });
+  try {
+    rmSync(temporary, { force: true });
+    writeDurably(temporary, bytes);
+    const kept = mode ?? statSync(file, { throwIfNoEntry: false })?.mode;
+    if (kept !== undefined) copyMode(temporary, kept);
+    if (accepts?.(readCurrent(file)) === false) throw new FileConflict(path);
+    renameBusy(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+/** A file under another name, until its deletion is final. */
+export interface SetAside {
+  drop: () => void;
+  putBack: () => void;
+}
+
+/**
+ * Takes a file away before it checks the content, so that no edit can come
+ * between the check and the deletion. Throws `FileConflict`, and puts the file
+ * back, when `accepts` refuses the content.
+ */
+export function setAside(path: string, accepts?: Accepts): SetAside {
+  const aside = asideOf(path);
+  if (!existsSync(path)) {
+    if (accepts?.(null) === false) throw new FileConflict(path);
+    return { drop: () => {}, putBack: () => {} };
+  }
+  renameBusy(path, aside);
+  const held: SetAside = {
+    drop: () => rmSync(aside, { force: true }),
+    putBack: () => putBack(aside, path),
+  };
+  try {
+    if (accepts?.(readFileSync(aside)) === false) throw new FileConflict(path);
+  } catch (error) {
+    held.putBack();
+    throw error;
+  }
+  return held;
+}
+
+/** A file that someone saved at the old path in the meantime is newer. */
+function putBack(aside: string, path: string): void {
+  if (existsSync(path)) rmSync(aside, { force: true });
+  else renameBusy(aside, path);
+}
+
+/** Cleans up after a kill in the middle of a change of this file. */
+export function finishChange(path: string): void {
+  const file = linkTarget(path);
+  rmSync(temporaryOf(file), { force: true });
+  if (existsSync(asideOf(file))) putBack(asideOf(file), file);
+}
+
+/** No program takes a hidden file with this ending for a source file. */
+const temporaryOf = (file: string) =>
+  join(dirname(file), `.${basename(file)}.design-kit-new.tmp`);
+const asideOf = (file: string) =>
+  join(dirname(file), `.${basename(file)}.design-kit-old.tmp`);
+
+/** A rename would replace a link. The file behind the link has to change. */
+function linkTarget(path: string): string {
+  let file = path;
+  // A system allows about 40 links in a row.
+  for (let count = 0; count < 40; count += 1) {
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) break;
+    file = resolve(dirname(file), readlinkSync(file));
+  }
+  return file;
+}
+
+/** Windows refuses a rename while another program reads one of the files. */
+function renameBusy(from: string, to: string): void {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      const isBusy =
+        process.platform === "win32" &&
+        error instanceof Error &&
+        "code" in error &&
+        ["EPERM", "EACCES", "EBUSY"].includes(String(error.code));
+      if (!isBusy || attempt === BUSY_TRIES) throw error;
+      Atomics.wait(SYNC_WAIT, 0, 0, BUSY_WAIT_MS);
+    }
+  }
+}
+
+const SYNC_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
+/** Returns after the content is on the disk. */
+export function writeDurably(
+  path: string,
+  content: string | Buffer,
+  mode = 0o666,
+): void {
+  const file = openSync(path, "w", mode);
+  try {
+    writeFileSync(file, content);
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+}
+
+/**
+ * Puts a file back. Null deletes what is at the path. `accepts` works as in
+ * `replaceFile`. Without it, a folder at the path goes away too.
+ */
+export function restoreFile(
+  path: string,
+  saved: SavedFile | null,
+  accepts?: Accepts,
+): void {
+  if (existsSync(path) && !isFile(path)) {
+    if (accepts) throw new FileConflict(path);
     removeTree(path);
+  }
+  if (saved === null) {
+    setAside(path, accepts).drop();
     return;
   }
   if (isFile(path)) {
-    const sameMode = statSync(path).mode === saved.mode;
-    if (!sameMode) chmodSync(path, saved.mode | OWNER_READ_WRITE);
-    if (!readFileSync(path).equals(saved.bytes)) {
-      writeFileSync(path, saved.bytes);
-    }
-    if (!sameMode) chmodSync(path, saved.mode);
-    return;
+    if (accepts?.(readFileSync(path)) === false) throw new FileConflict(path);
+    // A failed install can leave a file that nobody can read.
+    copyMode(path, saved.mode);
+    if (readFileSync(path).equals(saved.bytes)) return;
   }
-  if (existsSync(path)) removeTree(path);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, saved.bytes);
-  copyMode(path, saved.mode);
+  replaceFile(path, saved, accepts);
 }
 
 /** Sets the mode after a write, because the umask limits the mode of a new file. */

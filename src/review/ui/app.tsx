@@ -64,8 +64,10 @@ const COMPACT_WIDTH = 900;
 const TOAST_MS = 6000;
 
 export function App() {
-  const { project, error, refresh } = useProject();
   const review = useReview();
+  const { project, error: projectError } = useProject(review.state);
+  // A stopped server gives both the same error.
+  const error = projectError ?? review.error;
   const address = useAddress();
   const view = useMemo(() => {
     const { pathname, search } = new URL(address, location.origin);
@@ -89,12 +91,7 @@ export function App() {
     );
   return (
     <StudioContext value={studio}>
-      <Workspace
-        view={view}
-        // A stopped server gives both the same error.
-        error={error ?? review.error}
-        refreshProject={refresh}
-      />
+      <Workspace view={view} error={error} />
     </StudioContext>
   );
 }
@@ -179,11 +176,9 @@ function useRedirects(view: View) {
 function useApproval({
   act,
   onDone,
-  refreshProject,
 }: {
   act: Act;
   onDone: (item: ReviewItem, state: ReviewState, newId: string) => void;
-  refreshProject: () => Promise<ReviewProject | null>;
 }): {
   approval: Approval | null;
   approve: (item: ReviewItem, source: string) => void;
@@ -221,24 +216,14 @@ function useApproval({
     const ended = watched.current;
     watched.current = null;
     if (!ended || ended.isOwn) return;
-    void refreshProject().then((next) => {
-      const now = next && findAfterMove(ended.item, next.items);
-      if (now && state.items[now.id]?.status === "approved")
-        done.current(ended.item, state, now.id);
-    });
-  }, [state, project, approval, refreshProject]);
+    const now = findAfterMove(ended.item, state.project.items);
+    if (now && state.items[now.id]?.status === "approved")
+      done.current(ended.item, state, now.id);
+  }, [state, project, approval]);
   return { approval, approve: (item, source) => void approve(item, source) };
 }
 
-function Workspace({
-  view,
-  error,
-  refreshProject,
-}: {
-  view: View;
-  error: string | null;
-  refreshProject: () => Promise<ReviewProject | null>;
-}) {
+function Workspace({ view, error }: { view: View; error: string | null }) {
   const studio = useStudio();
   const { project, state, act, links } = studio;
   const { area, item, step } = view;
@@ -278,14 +263,12 @@ function Workspace({
   );
   const { approval, approve } = useApproval({
     act,
-    refreshProject,
     onDone(approved, next, newId) {
       setToast(`${approved.name} is approved.`);
-      const refreshed = refreshProject();
       // The list can lose the draft's old id before this answer comes.
       if ((view.item?.id ?? view.requested) !== approved.id) return;
       if (area === "review" && step === "approve") {
-        const following = firstToReview(project.items, next);
+        const following = firstToReview(next.project.items, next);
         const its = following && next.items[following.id];
         navigate(
           following && its
@@ -294,14 +277,12 @@ function Workspace({
           "push",
         );
       } else if (newId !== approved.id)
-        void refreshed.then(() =>
-          navigate(
-            currentAddress().replace(
-              `/${encodeURIComponent(approved.id)}`,
-              `/${encodeURIComponent(newId)}`,
-            ),
-            "replace",
+        navigate(
+          currentAddress().replace(
+            `/${encodeURIComponent(approved.id)}`,
+            `/${encodeURIComponent(newId)}`,
           ),
+          "replace",
         );
     },
   });

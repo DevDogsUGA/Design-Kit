@@ -8,7 +8,14 @@
 import { sha256 } from "../core/transaction";
 import type { ColorScheme } from "../theme/types";
 import { type ApprovalRecord, changedFiles } from "./approvals";
-import { normalizeChoice, isSameChoice, isSettled, listSteps } from "./choices";
+import {
+  isSameChoice,
+  isSameQuestion,
+  isSettled,
+  listSteps,
+  type Question,
+  readSavedChoice,
+} from "./choices";
 import type {
   ApprovalFile,
   ApprovalState,
@@ -74,6 +81,8 @@ export interface SavedReview {
 }
 
 export interface Progress {
+  /** What the choice answers. Other texts open the decision again. */
+  question: Question;
   choice: Choice | null;
   /** Another choice starts the requested change again. */
   isSent: boolean;
@@ -145,6 +154,7 @@ export interface Review {
 }
 
 const NO_PROGRESS: Progress = {
+  question: { name: "", options: {} },
   choice: null,
   isSent: false,
   addressed: null,
@@ -171,8 +181,15 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
   const nameOf = (id: string) => items.get(id)?.name ?? id;
 
   const decisions = facts.decisions.map((decision): DecisionState => {
-    const { choice } = progressFor(decision);
-    return { ...decision, choice, isSettled: isSettled(choice) };
+    const { choice, isSent, addressed, isDone } = progressFor(decision);
+    return {
+      ...decision,
+      choice,
+      isSettled: isSettled(choice),
+      version: sha256(
+        JSON.stringify([decision, choice, isSent, addressed, isDone]),
+      ),
+    };
   });
   const changes = facts.decisions.flatMap((decision): RequestedChange[] => {
     const found = progressFor(decision);
@@ -230,10 +247,14 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
             ...describeChanges(approval.files, source?.files ?? {}),
           ]),
         ];
+    const blocked = own(facts.blocked, item.id) ?? [];
+    const shared = sharedIdText(item);
     const uncovered = !approval
       ? []
       : [
           ...changed,
+          // The other reasons have no full stop.
+          ...[...blocked, ...shared].map((text) => text.replace(/\.$/, "")),
           ...changedSizes(approval, facts.devices),
           ...newVariations(approval, keys, item.stories),
         ];
@@ -251,6 +272,8 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       item,
       approval,
       mine,
+      blocked,
+      shared,
       variations,
       failures,
       // A check on another computer can find what this approval missed. Checks
@@ -265,7 +288,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
           DEVICE_IDS.map((device) => facts.devices[device]),
           mine.map((decision) => {
             const { choice } = progressFor(decision);
-            return [decision.id, isSettled(choice) ? choice : null];
+            return [decision, isSettled(choice) ? choice : null];
           }),
         ]),
       ),
@@ -339,7 +362,8 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     found: ReturnType<typeof createDetails>,
     used: readonly UsedItem[],
   ): ItemReview {
-    const { item, approval, mine, outdated, isCovered } = found;
+    const { item, approval, mine, blocked, shared, outdated, isCovered } =
+      found;
     const open = mine.filter(
       (decision) => !isSettled(progressFor(decision).choice),
     );
@@ -352,7 +376,8 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     const status = statusOf({
       // Comments come in a later phase.
       hasFeedback: false,
-      isUndecided: open.length > 0,
+      // Nobody can answer a decision that names an unknown design.
+      isUndecided: open.length > 0 || blocked.length > 0,
       hasDrafts: requested.some(({ state }) => state === "draft"),
       isBuilding: !isReviewable,
       isWaiting: used.some((other) => other.status !== "approved"),
@@ -368,7 +393,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
               text: "Fix the errors in design-review.json.",
             },
           ]),
-      ...(own(facts.blocked, item.id) ?? []).map((text) => ({
+      ...blocked.map((text) => ({
         step: "decisions" as const,
         text,
       })),
@@ -391,6 +416,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
               text: `Storybook has no stories for the built ${item.name}.`,
             },
           ]),
+      ...shared.map((text) => ({ step: "changes" as const, text })),
       ...used.flatMap((other) => {
         const text = dependencyText(other);
         return text === null ? [] : [{ step: "dependencies" as const, text }];
@@ -474,10 +500,11 @@ export function recordApproval(review: Review, id: string): ApprovalRecord {
   const { decisions, variations } = review.review(id);
   const stories = new Set(variations.map(({ story }) => story));
   return {
-    decisions: review.decisions.flatMap(({ id: decision, name, choice }) =>
-      choice && decisions.includes(decision)
-        ? [{ id: decision, name, choice }]
-        : [],
+    decisions: review.decisions.flatMap(
+      ({ id: decision, name, options, choice }) =>
+        choice && decisions.includes(decision)
+          ? [{ id: decision, name, options, choice }]
+          : [],
     ),
     variations: variations.map(({ key }) => key),
     devices: review.facts.devices,
@@ -520,6 +547,7 @@ export function timeOf({ approvedAt }: Pick<ApprovalFile, "approvedAt">) {
 }
 
 interface RecordedChoice {
+  question: Question;
   choice: Choice;
   at: number;
 }
@@ -530,8 +558,9 @@ function newestChoices(
   const newest = new Map<string, RecordedChoice>();
   for (const approval of Object.values(approvals)) {
     const at = timeOf(approval);
-    for (const { id, choice } of approval.decisions)
-      if (at > (newest.get(id)?.at ?? -1)) newest.set(id, { choice, at });
+    for (const { id, name, options, choice } of approval.decisions)
+      if (at > (newest.get(id)?.at ?? -1))
+        newest.set(id, { question: { name, options }, choice, at });
   }
   return newest;
 }
@@ -549,11 +578,10 @@ function progressOf(
       ? { ...recorded, isSent: true, addressed: null, isDone: true }
       : entry;
   if (!found?.choice) return found ?? NO_PROGRESS;
-  // The designs can change after the choice, and people edit approval files.
-  const result = normalizeChoice(found.choice, decision, designs);
-  return "error" in result
-    ? { ...NO_PROGRESS, at: found.at }
-    : { ...found, choice: result.choice };
+  if (!isSameQuestion(found.question, decision))
+    return { ...NO_PROGRESS, at: found.at };
+  const choice = readSavedChoice(found.choice, decision, designs);
+  return choice ? { ...found, choice } : { ...NO_PROGRESS, at: found.at };
 }
 
 function stateOf({
@@ -580,6 +608,15 @@ function changeText(
     case "done":
       return null;
   }
+}
+
+/** The approval would cover only the first file. */
+function sharedIdText({ id, file, otherFiles }: ReviewItem): string[] {
+  if (otherFiles.length === 0) return [];
+  const files = new Intl.ListFormat("en").format([file, ...otherFiles]);
+  return [
+    `${files} have the same component id "${id}". Put the stories in one file, or give the second file its own title.`,
+  ];
 }
 
 interface UsedItem extends ItemReview {
@@ -629,13 +666,21 @@ function changedDecisions(
   decisions: readonly Decision[],
   progress: (decision: Decision) => Progress,
 ): string[] {
-  return decisions.flatMap((decision) => {
-    const before = approval.decisions.find(({ id }) => id === decision.id);
-    if (!before) return [`The decision ${decision.name} is new`];
-    return isSameChoice(before.choice, progress(decision).choice)
-      ? []
-      : [`The decision ${decision.name} changed`];
-  });
+  const isGone = ({ id }: { id: string }) =>
+    !decisions.some((decision) => decision.id === id);
+  return [
+    ...decisions.flatMap((decision) => {
+      const before = approval.decisions.find(({ id }) => id === decision.id);
+      if (!before) return [`The decision ${decision.name} is new`];
+      return isSameQuestion(before, decision) &&
+        isSameChoice(before.choice, progress(decision).choice)
+        ? []
+        : [`The decision ${decision.name} changed`];
+    }),
+    ...approval.decisions
+      .filter(isGone)
+      .map(({ name }) => `The decision ${name} is gone`),
+  ];
 }
 
 function describeChanges(

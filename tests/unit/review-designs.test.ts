@@ -18,6 +18,7 @@ const item = (
   stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
   isBuilt: true,
   versions: [],
+  otherFiles: [],
 });
 const listed = [
   item("ui-button", "Button", "UI components"),

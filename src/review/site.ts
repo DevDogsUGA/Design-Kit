@@ -2,8 +2,8 @@
  * Site preview: the app's own pages in frames. The review command starts the
  * app's Vite server the first time that a reviewer opens the view.
  *
- *   GET  /api/site   SiteState
- *   POST /api/site   { type: "start" | "stop" } in, SiteState out
+ *   GET  /_design-kit/site   SiteState
+ *   POST /_design-kit/site   { type: "start" | "stop" } in, SiteState out
  *
  * This file is safe to load in a browser.
  */

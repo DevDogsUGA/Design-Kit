@@ -117,7 +117,7 @@ const get = (path: string, headers: Record<string, string> = { cookie }) =>
 
 const studio = () => ({ cookie, origin: server.origin });
 const post = (action: unknown, headers: Record<string, string> = {}) =>
-  fetch(`${server.origin}/api/review`, {
+  fetch(`${server.origin}/_design-kit/review`, {
     method: "POST",
     headers: { ...studio(), "content-type": "application/json", ...headers },
     body: JSON.stringify(action),
@@ -136,17 +136,22 @@ function statusForHost(host: string): Promise<number | undefined> {
 }
 
 describe("the review server", () => {
-  it("stays closed without the private link", async () => {
-    for (const path of [
-      "/",
-      "/library/ui-button",
-      "/api/project",
-      "/assets/studio.js",
-    ])
-      expect((await get(path, {})).status).toBe(401);
-    expect((await get("/open/wrong", {})).status).toBe(401);
+  it("shows nothing private without the private link", async () => {
     const wrong = `design_kit_review_${new URL(server.origin).port}=wrong`;
-    expect((await get("/api/project", { cookie: wrong })).status).toBe(401);
+    const visitors: Record<string, string>[] = [{}, { cookie: wrong }];
+    for (const headers of visitors) {
+      for (const path of ["project", "review", "review/approval", "props"]) {
+        const closed = await get(`/_design-kit/${path}`, headers);
+        expect(closed.status).toBe(401);
+        expect(await closed.json()).toEqual({
+          error: expect.stringMatching(/^Open the private link first\./),
+        });
+      }
+      // The page loads, and shows that sentence.
+      for (const path of ["/", "/library/ui-button", "/assets/studio.js"])
+        expect((await get(path, headers)).status).toBe(200);
+    }
+    expect((await get("/open/wrong", {})).status).toBe(401);
   });
   it("signs in and goes to the page that was asked for", async () => {
     const path = new URL(server.url).pathname;
@@ -158,6 +163,9 @@ describe("the review server", () => {
     const set = response.headers.get("set-cookie") ?? "";
     expect(set).toContain("HttpOnly");
     expect(set).toContain("SameSite=Lax");
+    // A cookie has no port, so only its path keeps it from Storybook.
+    expect(set).toMatch(/; Path=\/_design-kit\/$/);
+    expect(REVIEW_PROPS_PATH.startsWith("/_design-kit/")).toBe(false);
     cookie = set.split(";")[0]!;
   });
   it("never sends the browser to another site", async () => {
@@ -175,7 +183,7 @@ describe("the review server", () => {
     expect(post.status).toBe(405);
   });
   it("waits for Storybook", async () => {
-    expect((await get("/api/project")).status).toBe(503);
+    expect((await get("/_design-kit/project")).status).toBe(503);
     const address = storybook.address();
     if (typeof address !== "object" || !address) throw new Error("No port");
     server.setStorybook(`http://127.0.0.1:${address.port}`);
@@ -199,37 +207,42 @@ describe("the review server", () => {
     ])
       expect((await get(path)).status).toBe(404);
   });
-  it("lists the items and passes on the prop types", async () => {
-    expect(await (await get("/api/project")).json()).toMatchObject({
+  it("says what never changes, and passes on the prop types", async () => {
+    expect(await (await get("/_design-kit/project")).json()).toEqual({
       name: "app",
-      colorSchemes: ["dark"],
-      devices: { phone: { width: 375, height: 812 } },
-      items: [{ id: "ui-button", group: "UI components" }],
+      storybook: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
     });
     // The id is one value, so it cannot add a parameter.
-    const props = await get("/api/props?id=ui-button%26x");
+    const props = await get("/_design-kit/props?id=ui-button%26x");
     expect(await props.json()).toEqual({ argTypes: {} });
-    expect((await get("/api/props?id=other")).status).toBe(502);
+    expect((await get("/_design-kit/props?id=other")).status).toBe(502);
   });
   it("gives the review, and nothing when it did not change", async () => {
-    const response = await get("/api/review");
+    const response = await get("/_design-kit/review");
     expect(response.status).toBe(200);
     const state = (await response.json()) as ReviewState;
     expect(state).toMatchObject({
       reviewer: "Ada",
+      project: {
+        colorSchemes: ["dark"],
+        devices: { phone: { width: 375, height: 812 } },
+        items: [{ id: "ui-button", group: "UI components" }],
+      },
       items: { "ui-button": { status: "ready" } },
       problems: [],
     });
-    const same = await get(`/api/review?revision=${state.revision}`);
+    const same = await get(`/_design-kit/review?revision=${state.revision}`);
     expect([same.status, await same.text()]).toEqual([204, ""]);
     writeFileSync(join(app, "src/ui/button.stories.tsx"), "export default 1;");
-    const next = await get(`/api/review?revision=${state.revision}`);
+    const next = await get(`/_design-kit/review?revision=${state.revision}`);
     expect(((await next.json()) as ReviewState).revision).toBeGreaterThan(
       state.revision,
     );
   });
   it("runs an action from the studio", async () => {
-    const before = (await (await get("/api/review")).json()) as ReviewState;
+    const before = (await (
+      await get("/_design-kit/review")
+    ).json()) as ReviewState;
     const action = {
       type: "mark-variations",
       item: "ui-button",
@@ -277,7 +290,7 @@ describe("the review server", () => {
     for (const method of ["PUT", "DELETE"])
       expect(
         (
-          await fetch(`${server.origin}/api/review`, {
+          await fetch(`${server.origin}/_design-kit/review`, {
             method,
             headers: { cookie, origin: server.origin },
           })
@@ -292,7 +305,7 @@ describe("the review server", () => {
     });
     const almost = await post({ type: "x".repeat(1024 * 1024 - 100) });
     expect(almost.status).toBe(400);
-    const broken = await fetch(`${server.origin}/api/review`, {
+    const broken = await fetch(`${server.origin}/_design-kit/review`, {
       method: "POST",
       headers: { ...studio(), "content-type": "application/json" },
       body: "{",
@@ -304,17 +317,17 @@ describe("the review server", () => {
   });
   it("shows what an approval would do", async () => {
     expect(
-      await (await get("/api/review/approval?item=ui-button")).json(),
+      await (await get("/_design-kit/review/approval?item=ui-button")).json(),
     ).toEqual({
       files: [{ path: "design-approvals/ui-button.json", change: "create" }],
       problem: null,
     });
-    expect((await get("/api/review/approval?item=x")).status).toBe(404);
-    expect((await get("/api/review/approval")).status).toBe(404);
+    expect((await get("/_design-kit/review/approval?item=x")).status).toBe(404);
+    expect((await get("/_design-kit/review/approval")).status).toBe(404);
   });
   it("passes on Storybook's error", async () => {
     broken = true;
-    const response = await get("/api/project");
+    const response = await get("/_design-kit/review");
     broken = false;
     expect(response.status).toBe(502);
     expect(await response.json()).toMatchObject({

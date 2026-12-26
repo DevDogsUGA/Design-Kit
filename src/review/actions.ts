@@ -5,12 +5,12 @@
 import { isSameChoice, normalizeChoice } from "./choices";
 import type {
   Choice,
+  Decision,
   RequestedChange,
   ReviewAction,
   VariationKey,
 } from "./contract";
 import type { ReviewItem } from "./items";
-import type { MovedSource } from "./moves";
 import { DEVICE_IDS, isSameSize } from "./project";
 import {
   isWaived,
@@ -85,9 +85,11 @@ export function affectedItems(
     case "confirm-change":
     case "mark-addressed":
       return graph.withUsers(decision(action.decision)?.items ?? []);
+    case "waive":
+      // It can end or bring back the approval of the item.
+      return graph.withUsers([action.item]);
     case "mark-variations":
     case "report-checks":
-    case "waive":
       return new Set([action.item]);
     case "send-changes":
       return new Set();
@@ -107,6 +109,10 @@ export function applyAction(
     const item = review.item(action.item);
     if (item && action.source !== review.review(item.id).source)
       return refuse(changedText(item));
+  }
+  if ("version" in action) {
+    const now = review.decisions.find(({ id }) => id === action.decision);
+    if (now && action.version !== now.version) return refuse(changedText(now));
   }
   switch (action.type) {
     case "decide":
@@ -150,7 +156,7 @@ function decide(
     `The decision ${decision.name} changed`,
   );
   return accept(
-    withProgress(review, ended, id, now, {
+    withProgress(review, ended, decision, now, {
       choice,
       isSent: false,
       addressed: null,
@@ -169,7 +175,7 @@ function sendChanges(
     const change = findChange(review, id);
     if ("error" in change) return refuse(change.error);
     if (change.state === "draft")
-      saved = withProgress(review, saved, id, now, {
+      saved = withProgress(review, saved, change.about, now, {
         ...change.progress,
         isSent: true,
       });
@@ -185,7 +191,7 @@ function confirmChange(
 ): ActionChange {
   const change = findChange(review, id);
   if ("error" in change) return refuse(change.error);
-  const { state, name, items, progress } = change;
+  const { state, name, items, progress, about } = change;
   if (isDone) {
     if (state === "done") return accept(review.saved);
     // The reviewer already saw what an agent reported. Without a report, this
@@ -195,7 +201,7 @@ function confirmChange(
         ? review.saved
         : endApprovals(review, items, `${name} was built`);
     return accept(
-      withProgress(review, saved, id, now, {
+      withProgress(review, saved, about, now, {
         ...progress,
         isSent: true,
         isDone: true,
@@ -209,7 +215,7 @@ function confirmChange(
     withProgress(
       review,
       endApprovals(review, items, `The change for ${name} was sent back`),
-      id,
+      about,
       now,
       { ...progress, addressed: null, isDone: false },
     ),
@@ -226,7 +232,7 @@ function markAddressed(
   // A draft is private, so an agent gets the same answer as for a wrong id.
   if ("error" in change || change.state === "draft")
     return refuse(`No sent change has the id "${id}".`);
-  const { state, name, items, progress } = change;
+  const { state, name, items, progress, about } = change;
   if (state === "done")
     return refuse(`The reviewer already confirmed the change for ${name}.`);
   const by = actor.role === "agent" ? actor.name : "Reviewer";
@@ -236,7 +242,7 @@ function markAddressed(
       ? review.saved
       : endApprovals(review, items, `${name} was built`);
   return accept(
-    withProgress(review, saved, id, now, {
+    withProgress(review, saved, about, now, {
       ...progress,
       addressed: { by, text, at: now },
     }),
@@ -246,21 +252,25 @@ function markAddressed(
 function findChange(
   review: Review,
   id: string,
-): (RequestedChange & { progress: Omit<Progress, "at"> }) | { error: string } {
+):
+  | (RequestedChange & { progress: Answer; about: Decision })
+  | { error: string } {
   const decision = review.decision(id);
   if (!decision) return { error: `There is no decision "${id}".` };
   const change = review.changes.find((other) => other.decision === id);
   if (!change) return { error: `Settle the decision ${decision.name} first.` };
-  const { at: _, ...progress } = review.progress(decision);
-  return { ...change, progress };
+  return { ...change, progress: review.progress(decision), about: decision };
 }
 
+type Answer = Omit<Progress, "question" | "at">;
+
+/** Saves an answer to the decision as the file words it now. */
 function withProgress(
   { facts }: Review,
   saved: SavedReview,
-  id: string,
+  { id, name, options }: Decision,
   now: number,
-  progress: Omit<Progress, "at">,
+  { choice, isSent, addressed, isDone }: Answer,
 ): SavedReview {
   // A clock can be behind the one that wrote an approval file. The newer answer
   // counts, and this one is newer.
@@ -271,7 +281,14 @@ function withProgress(
     ...saved,
     decisions: {
       ...saved.decisions,
-      [id]: { ...progress, at: Math.max(now, ...recorded.map((at) => at + 1)) },
+      [id]: {
+        question: { name, options },
+        choice,
+        isSent,
+        addressed,
+        isDone,
+        at: Math.max(now, ...recorded.map((at) => at + 1)),
+      },
     },
   };
 }
@@ -456,7 +473,7 @@ function findVariations(
     : { error: `${item.name} has no variation "${unknown}".` };
 }
 
-export const changedText = ({ name }: ReviewItem) =>
+export const changedText = ({ name }: { name: string }) =>
   `${name} changed after you opened it. Look at it again.`;
 
 const lockedText = ({ name }: ReviewItem) =>
@@ -482,9 +499,9 @@ export function keepApproval(
   let { saved } = review;
   for (const decision of review.facts.decisions) {
     if (!decision.items.includes(id)) continue;
-    const { at: _, ...progress } = review.progress(decision);
+    const progress = review.progress(decision);
     if (progress.choice)
-      saved = withProgress(review, saved, decision.id, now, progress);
+      saved = withProgress(review, saved, decision, now, progress);
   }
   const time = after(review, id, now);
   return {
@@ -524,6 +541,12 @@ export function renameItem(
     waived: move(saved.waived),
     ended: move(saved.ended),
   };
+}
+
+/** `ItemFacts.source` before and after a move. */
+export interface MovedSource {
+  from: string;
+  to: string;
 }
 
 /** Lets the entries of an item count for its source after a move. */
@@ -593,12 +616,15 @@ function readAction(body: unknown): ReviewAction {
 
   const source = () =>
     field("source", readId, "the source of the item on screen");
+  const version = () =>
+    field("version", readId, "the version of the decision on screen");
 
   switch (body.type) {
     case "decide":
       return {
         type: "decide",
         decision: id("decision"),
+        version: version(),
         choice:
           body.choice === null
             ? null
@@ -619,6 +645,7 @@ function readAction(body: unknown): ReviewAction {
       return {
         type: "confirm-change",
         decision: id("decision"),
+        version: version(),
         isDone: flag("isDone"),
       };
     case "mark-variations":
@@ -656,7 +683,15 @@ function readAction(body: unknown): ReviewAction {
     case "approve":
       return { type: "approve", item: id("item"), source: source() };
     case "withdraw":
-      return { type: "withdraw", item: id("item") };
+      return {
+        type: "withdraw",
+        item: id("item"),
+        approvedAt: field(
+          "approvedAt",
+          readId,
+          "the time of the approval on screen",
+        ),
+      };
     default:
       throw new InvalidAction("The action has an unknown type.");
   }

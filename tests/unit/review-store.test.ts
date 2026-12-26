@@ -49,6 +49,7 @@ afterEach(() => rmSync(app, { recursive: true, force: true, maxRetries: 5 }));
 const full: SavedReview = {
   decisions: {
     banner: {
+      question: { name: "Banner", options: { a: "Red", b: "Blue" } },
       choice: { keep: ["a", "b"], as: "test", split: { a: 40, b: 60 } },
       isSent: true,
       addressed: { by: "Codex", text: "Built.", at: 4 },
@@ -56,6 +57,7 @@ const full: SavedReview = {
       at: 3,
     },
     icon: {
+      question: { name: "Icon", options: { a: "Star" } },
       choice: null,
       isSent: false,
       addressed: null,
@@ -225,8 +227,8 @@ describe("the locks", () => {
   });
   it("lets one studio approve at a time, and the others see the item", async () => {
     const [one, two] = [createReviewStore(app), createReviewStore(app)];
-    const release = await one.lockApproval("button");
-    expect(release).not.toBeNull();
+    const lock = await one.lockApproval("button");
+    expect(lock?.isHeld()).toBe(true);
     expect(await two.lockApproval("card")).toBeNull();
     expect((await one.read()).approvingElsewhere).toBeNull();
     expect((await two.read()).approvingElsewhere).toBe("button");
@@ -237,7 +239,8 @@ describe("the locks", () => {
       return add("a")(saved);
     });
     expect(seen).toEqual(["button"]);
-    await release?.();
+    await lock?.release();
+    expect(lock?.isHeld()).toBe(false);
     expect((await two.read()).approvingElsewhere).toBeNull();
     expect(await two.lockApproval(null)).not.toBeNull();
     // A lock without an item is only for a moment.

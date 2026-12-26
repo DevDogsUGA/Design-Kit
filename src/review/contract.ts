@@ -5,14 +5,23 @@
  * time, and it works out every status. The studio shows those and decides
  * nothing itself.
  *
- *   GET  /api/review?revision=<n>        ReviewState, or 204 when <n> is current
- *   POST /api/review                     ReviewAction in, ActionResult out
- *   GET  /api/review/approval?item=<id>  ApprovalPlan
+ *   GET  /_design-kit/project                    StudioProject
+ *   GET  /_design-kit/review?revision=<n>        ReviewState, or 204 when <n> is
+ *                                                current
+ *   POST /_design-kit/review                     ReviewAction in, ActionResult out
+ *   GET  /_design-kit/review/approval?item=<id>  ApprovalPlan
  *
  * This file is safe to load in a browser.
  */
 import type { ColorScheme } from "../theme/types";
-import type { Device, DeviceSize } from "./project";
+import type { Device, DeviceSize, ShownProject } from "./project";
+
+/**
+ * The folder of every private address, and the path of the studio's cookie. A
+ * cookie has no port, so the browser also sends it to the other servers on this
+ * computer, but only for an address in this folder. No app uses it.
+ */
+export const PRIVATE_FOLDER = "/_design-kit";
 
 // ---- design-review.json, which agents write and people commit
 
@@ -72,6 +81,11 @@ export interface DecisionState extends Decision {
   choice: Choice | null;
   /** One design, or several with a way to ship them. */
   isSettled: boolean;
+  /**
+   * Changes with everything that a reviewer sees of the decision and of its
+   * change: the texts, the choice, and how far the change is.
+   */
+  version: string;
 }
 
 /** The work that a settled decision asks agents for. */
@@ -140,9 +154,8 @@ export type ReviewStep = (typeof REVIEW_STEPS)[number];
 export interface ItemReview {
   status: ItemStatus;
   /**
-   * Changes with what a reviewer sees of the item: its files, the device sizes
-   * and its settled decisions. An action sends it back, so the server can refuse
-   * an answer about something that changed since then.
+   * Changes with what a reviewer sees of the item: its files, the device sizes,
+   * and its decisions with their texts and choices.
    */
   source: string;
   /** Items that this one imports directly, and the reverse. */
@@ -178,10 +191,12 @@ export interface ReviewState {
   revision: number;
   /** Git's user.name, or null when Git has none. */
   reviewer: string | null;
+  /** The items, sizes and themes that this review is about. */
+  project: ShownProject;
   designs: Design[];
   decisions: DecisionState[];
   changes: RequestedChange[];
-  /** By item id. It has every item of GET /api/project. */
+  /** By item id. It has every item of `project`. */
   items: Record<string, ItemReview>;
   /**
    * Set while an approval moves files and runs the checks, also one that another
@@ -194,14 +209,23 @@ export interface ReviewState {
 
 // ---- Actions
 
-/** `source` is `ItemReview.source` from the state that was on screen. */
+/**
+ * `source` is `ItemReview.source`, `version` is `DecisionState.version`, and
+ * `approvedAt` is `ApprovalState.at`, each from the state that was on screen. The
+ * server refuses an action when they are not the current ones.
+ */
 export type ReviewAction =
   /** Null opens the decision again. */
-  | { type: "decide"; decision: string; choice: Choice | null }
+  | { type: "decide"; decision: string; version: string; choice: Choice | null }
   /** Sends every draft, or the listed ones. */
   | { type: "send-changes"; decisions?: string[] }
   /** Only for the reviewer. False sends the change back to agents. */
-  | { type: "confirm-change"; decision: string; isDone: boolean }
+  | {
+      type: "confirm-change";
+      decision: string;
+      version: string;
+      isDone: boolean;
+    }
   | {
       type: "mark-variations";
       item: string;
@@ -231,7 +255,7 @@ export type ReviewAction =
   /** Writes the approval file. A draft is also promoted. */
   | { type: "approve"; item: string; source: string }
   /** Deletes the approval file. It moves no component back. */
-  | { type: "withdraw"; item: string };
+  | { type: "withdraw"; item: string; approvedAt: string };
 
 export type ActionResult =
   | {
@@ -266,7 +290,13 @@ export interface ApprovalFile {
   approvedBy: string;
   /** ISO 8601. */
   approvedAt: string;
-  decisions: { id: string; name: string; choice: Choice }[];
+  /** With the texts that the reviewer read. The choice counts only for them. */
+  decisions: {
+    id: string;
+    name: string;
+    options: Record<string, string>;
+    choice: Choice;
+  }[];
   variations: VariationKey[];
   /** The preview sizes that the variations had. */
   devices: Record<Device, DeviceSize>;

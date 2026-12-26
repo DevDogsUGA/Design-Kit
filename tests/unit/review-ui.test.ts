@@ -181,6 +181,7 @@ const review = (
 const state = (items: Record<string, ItemReview>): ReviewState => ({
   revision: 1,
   reviewer: null,
+  project: { items: [], devices: mergeDevices(), colorSchemes: ["light"] },
   designs: [],
   decisions: [],
   changes: [],
@@ -200,6 +201,7 @@ describe("the review list", () => {
     stories: [{ id: `${id}--a`, slug: "a", name: "A" }],
     isBuilt: true,
     versions: [],
+    otherFiles: [],
   });
   const items = ["a", "b", "c", "d", "new"].map(item);
   const current = state({
@@ -321,7 +323,9 @@ describe("the review list", () => {
     expect(changedItem(approve("old"), refusal)).toBe("tag");
     expect(changedItem(approve("new"), refusal)).toBeNull();
     expect(changedItem(approve("old"), { ok: false, error: "" })).toBeNull();
-    expect(changedItem({ type: "withdraw", item: "tag" }, refusal)).toBeNull();
+    expect(
+      changedItem({ type: "withdraw", item: "tag", approvedAt: "" }, refusal),
+    ).toBeNull();
   });
   it("finds a draft again after its approval moved it", () => {
     const draft = { id: "ui-draft-tag", file: "src/ui-draft/tag.stories.tsx" };

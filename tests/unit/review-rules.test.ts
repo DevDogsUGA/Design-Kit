@@ -20,6 +20,7 @@ import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import {
   createReview,
+  describeReview,
   EMPTY_REVIEW,
   type Facts,
   recordApproval,
@@ -27,7 +28,7 @@ import {
   type SavedReview,
   statusOf,
 } from "../../src/review/rules";
-import { type Asked, withSource } from "./review-asked";
+import { type Asked, withSeen } from "./review-asked";
 
 type AskedAction = Asked<SavedAction>;
 const NOW = Date.parse("2026-01-10T12:00:00.000Z");
@@ -48,6 +49,7 @@ const item = (
   stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
   isBuilt: true,
   versions: [],
+  otherFiles: [],
   ...change,
 });
 const banner: Decision = {
@@ -106,13 +108,18 @@ const approval = (
 });
 const orbit: Choice = { keep: ["orbit"], as: null, split: {} };
 const field: Choice = { keep: ["field"], as: null, split: {} };
+/** As an approval file keeps a decision. */
+const answered = (choice: Choice): ApprovalFile["decisions"][number] => ({
+  id: banner.id,
+  name: banner.name,
+  options: banner.options,
+  choice,
+});
 
 const send = (review: Review, action: AskedAction, actor: Actor, now: number) =>
   applyAction(
     review,
-    withSource<SavedAction>(action, (id) =>
-      review.item(id) ? review.review(id).source : undefined,
-    ),
+    withSeen<SavedAction>(action, describeReview(review)),
     actor,
     now,
   );
@@ -395,6 +402,48 @@ describe("a decision with an option that names no design", () => {
     const given = facts({ blocked: { button: [text] } });
     const saved = run(given, [markAll("button"), report("button")]);
     expect(texts(given, "button", saved)).toEqual([`decisions: ${text}`]);
+    expect(show(given, "button", saved).status).toBe("decide");
+  });
+  it("also ends an approval from before, and the items that use it wait", () => {
+    const text = "In design-review.json, fix the option. Or remove it.";
+    const approvals = { button: approval("button"), card: approval("card") };
+    expect(show(facts({ approvals }), "card").status).toBe("approved");
+    const given = facts({ approvals, blocked: { button: [text] } });
+    const checked = run(given, [report("button")]);
+    expect(show(given, "button", checked)).toMatchObject({
+      status: "decide",
+      missing: [{ step: "decisions", text }],
+      approval: {
+        outdated: ["In design-review.json, fix the option. Or remove it"],
+      },
+    });
+    expect(createReview(given, EMPTY_REVIEW).isCovered("button")).toBe(false);
+    expect(texts(given, "card")).toEqual([
+      "dependencies: Button changed since its approval.",
+    ]);
+  });
+});
+
+describe("two story files with one component id", () => {
+  it("block the approval, and end one from before", () => {
+    const text =
+      'src/button.stories.tsx and src/other.stories.tsx have the same component id "button". Put the stories in one file, or give the second file its own title.';
+    const items = [
+      item("button", "Button", { otherFiles: ["src/other.stories.tsx"] }),
+      item("card", "Card"),
+    ];
+    const given = facts({ items });
+    const saved = run(given, [markAll("button"), report("button")]);
+    expect(texts(given, "button", saved)).toEqual([`changes: ${text}`]);
+    const approved = {
+      ...given,
+      approvals: { button: approval("button"), card: approval("card") },
+    };
+    expect(show(approved, "button")).toMatchObject({
+      status: "outdated",
+      approval: { outdated: [text.slice(0, -1)] },
+    });
+    expect(show(approved, "card").status).toBe("waiting");
   });
 });
 
@@ -527,7 +576,7 @@ describe("a check that fails after the approval", () => {
 });
 
 describe("the source of an item", () => {
-  const settled = [{ id: "banner", name: "Banner", choice: orbit }];
+  const settled = [answered(orbit)];
   const given = facts({ decisions: [{ ...banner, items: ["button"] }] });
   const saved = run(given, [decide(orbit), sendAll, confirm()]);
   const of = (from: Facts, review = saved) =>
@@ -552,6 +601,11 @@ describe("the source of an item", () => {
       saved,
     ],
     ["another choice", given, run(given, [decide(field)], saved)],
+    [
+      "another item in its decision",
+      { ...given, decisions: [{ ...banner, items: ["button", "page"] }] },
+      saved,
+    ],
   ])("changes with %s", (_, from, review) => {
     expect(of(from, review)).not.toBe(of(given));
   });
@@ -808,6 +862,38 @@ describe("a decision", () => {
     const open = run(given, [decide(null)], done);
     expect(show(given, "card", open).status).toBe("decide");
   });
+  it("refuses an answer to anything older", () => {
+    const refusal = "Banner changed after you opened it. Look at it again.";
+    const versionOf = (from: Facts, saved: SavedReview) =>
+      createReview(from, saved).decisions[0]?.version ?? "";
+    const old = run(given, [decide(orbit), sendAll, addressed]);
+    const version = versionOf(given, old);
+    const again: AskedAction = {
+      type: "mark-addressed",
+      decision: "banner",
+      text: "Built it again.",
+    };
+    const reworded = facts({
+      decisions: [{ ...banner, options: { ...banner.options, orbit: "Pink" } }],
+    });
+    const newer: [Facts, SavedReview][] = [
+      // The reviewer chose something else in another studio.
+      [given, run(given, [decide(field)], old)],
+      [given, run(given, [confirm()], old)],
+      [given, run(given, [again], old)],
+      [reworded, old],
+    ];
+    for (const [from, saved] of newer)
+      for (const action of [confirm(), confirm(false), decide(field)])
+        expect(
+          errorOf(from, { ...action, version } as AskedAction, saved),
+        ).toBe(refusal);
+    expect(
+      errorOf(given, { ...confirm(), version } as AskedAction, old),
+    ).toBeNull();
+    // Another decision, or a mark, changes nothing about this one.
+    expect(versionOf(given, run(given, [report("button")], old))).toBe(version);
+  });
   it("can be sent back", () => {
     expect(errorOf(given, confirm(false), run(given, [decide(orbit)]))).toBe(
       "Send the change for Banner before you ask for it again.",
@@ -845,7 +931,7 @@ describe("a decision", () => {
     ).toBe("Settle the decision Banner first.");
   });
   it("ends the approvals of its items and their users, also when it goes back", () => {
-    const recorded = [{ id: "banner", name: "Banner", choice: orbit }];
+    const recorded = [answered(orbit)];
     const approved = facts({
       decisions: [banner],
       approvals: {
@@ -890,7 +976,7 @@ describe("a decision", () => {
       decisions: [banner],
       approvals: {
         card: approval("card", {
-          decisions: [{ id: "banner", name: "Banner", choice: field }],
+          decisions: [answered(field)],
         }),
       },
     });
@@ -919,8 +1005,34 @@ describe("a decision", () => {
       "wrong shares",
       { keep: ["orbit", "field"], as: "test", split: { orbit: 1, field: 1 } },
     ],
+    [
+      "the same design twice",
+      { keep: ["orbit", "orbit"], as: null, split: {} },
+    ],
+    [
+      "one design twice in a test",
+      {
+        keep: ["orbit", "field", "field"],
+        as: "test",
+        split: { orbit: 50, field: 50 },
+      },
+    ],
+    ["a way to ship one design", { keep: ["orbit"], as: "prop", split: {} }],
+    [
+      "shares for one design",
+      { keep: ["orbit"], as: null, split: { orbit: 100 } },
+    ],
+    [
+      "a share for a removed design",
+      {
+        keep: ["orbit", "field"],
+        as: "test",
+        split: { orbit: 50, field: 50, broad: 0 },
+      },
+    ],
   ])("is not settled by a saved choice with %s", (_, choice) => {
     const progress = {
+      question: banner,
       choice,
       isSent: true,
       addressed: null,
@@ -931,7 +1043,7 @@ describe("a decision", () => {
       decisions: [{ ...banner, items: ["button"] }],
       approvals: {
         button: approval("button", {
-          decisions: [{ id: "banner", name: "Banner", choice }],
+          decisions: [answered(choice)],
         }),
       },
     });
@@ -949,6 +1061,15 @@ describe("a decision", () => {
       });
     }
   });
+  it("keeps a saved choice when the designs get another order", () => {
+    const both: Choice = { keep: ["orbit", "field"], as: null, split: {} };
+    const saved = run(given, [decide(both)]);
+    const turned = { ...given, designs: given.designs.toReversed() };
+    expect(createReview(turned, saved).decisions[0]?.choice).toEqual({
+      ...both,
+      keep: ["field", "orbit"],
+    });
+  });
   it("opens again when the kept design is gone", () => {
     const saved = run(given, [decide(orbit)]);
     const without = facts({
@@ -956,6 +1077,43 @@ describe("a decision", () => {
     });
     expect(createReview(without, saved).decisions[0]?.choice).toBeNull();
     expect(createReview(given, saved).decisions[0]?.choice).toEqual(orbit);
+  });
+  it.each<[string, Partial<Decision>]>([
+    ["name", { name: "Header" }],
+    ["option", { options: { ...banner.options, orbit: "Orange banner" } }],
+  ])("opens again when its %s says something else", (_, change) => {
+    const edited = { decisions: [{ ...banner, ...change }] };
+    const mine = run(given, [decide(orbit), sendAll, confirm()]);
+    expect(createReview(facts(edited), mine).decisions[0]).toMatchObject({
+      choice: null,
+      isSettled: false,
+    });
+    expect(createReview(given, mine).changes[0]?.state).toBe("done");
+    // The same for an answer that only the approval file has.
+    const approvals = {
+      button: approval("button"),
+      card: approval("card", { decisions: [answered(orbit)] }),
+    };
+    expect(show(facts({ decisions: [banner], approvals }), "card").status).toBe(
+      "approved",
+    );
+    const reopened = facts({ ...edited, approvals });
+    expect(show(reopened, "card")).toMatchObject({ status: "decide" });
+    // The same choice for the new text does not bring the approval back.
+    const again = run(reopened, [decide(orbit), sendAll, confirm()]);
+    expect(show(reopened, "card", again).approval?.outdated).toContain(
+      `The decision ${change.name ?? "Banner"} changed`,
+    );
+  });
+  it("ends the approval of its items when it is gone", () => {
+    const approvals = {
+      button: approval("button"),
+      card: approval("card", { decisions: [answered(orbit)] }),
+    };
+    expect(show(facts({ approvals }), "card")).toMatchObject({
+      status: "outdated",
+      approval: { outdated: ["The decision Banner is gone"] },
+    });
   });
   it("lists the steps for each way to ship", () => {
     const steps = (choice: Choice) =>
@@ -989,6 +1147,11 @@ describe("a decision", () => {
       "no option",
     ],
     ["no design", { keep: [], as: null, split: {} }, "at least one"],
+    [
+      "a design twice",
+      { keep: ["orbit", "orbit"], as: null, split: {} },
+      "only once",
+    ],
     [
       "shares below 100",
       { keep: ["orbit", "field"], as: "test", split: { orbit: 1, field: 2 } },
@@ -1049,7 +1212,7 @@ describe("an approved item", () => {
       decisions: [{ ...banner, items: ["button"] }],
       approvals: {
         button: approval("button", {
-          decisions: [{ id: "banner", name: "Banner", choice: orbit }],
+          decisions: [answered(orbit)],
           waived: [{ story: "default", rule: "region" }],
         }),
       },
@@ -1096,9 +1259,14 @@ describe("an unknown id", () => {
 
 describe("agents", () => {
   const actions: Record<BookAction["type"], BookAction> = {
-    decide: { type: "decide", decision: "x", choice: null },
+    decide: { type: "decide", decision: "x", version: "v", choice: null },
     "send-changes": { type: "send-changes" },
-    "confirm-change": { type: "confirm-change", decision: "x", isDone: true },
+    "confirm-change": {
+      type: "confirm-change",
+      decision: "x",
+      version: "v",
+      isDone: true,
+    },
     "mark-variations": {
       type: "mark-variations",
       item: "x",
@@ -1115,7 +1283,7 @@ describe("agents", () => {
       isWaived: true,
     },
     approve: { type: "approve", item: "x", source: "s" },
-    withdraw: { type: "withdraw", item: "x" },
+    withdraw: { type: "withdraw", item: "x", approvedAt: "t" },
     "report-checks": {
       type: "report-checks",
       item: "x",
@@ -1158,7 +1326,7 @@ describe("affectedItems", () => {
   it("includes the items that use a decided one", () => {
     const review = createReview(facts({ decisions: [banner] }), EMPTY_REVIEW);
     const saved = (action: AskedAction) =>
-      withSource<SavedAction>(action, () => "s");
+      withSeen<SavedAction>(action, describeReview(review));
     expect([...affectedItems(review, saved(decide(orbit)))]).toEqual([
       "card",
       "page",
@@ -1166,5 +1334,13 @@ describe("affectedItems", () => {
     expect([...affectedItems(review, saved(markAll("card")))]).toEqual([
       "card",
     ]);
+    const waiver: AskedAction = {
+      type: "waive",
+      item: "card",
+      story: "default",
+      rule: "x",
+      isWaived: false,
+    };
+    expect([...affectedItems(review, saved(waiver))]).toEqual(["card", "page"]);
   });
 });

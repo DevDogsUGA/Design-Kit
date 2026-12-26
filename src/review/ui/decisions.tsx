@@ -15,6 +15,10 @@ import {
 import { reopenedBy } from "./status";
 import { cls } from "./ui";
 
+/** What the server compares, so that no click answers something newer. */
+export const versionOf = (state: ReviewState, decision: string): string =>
+  state.decisions.find(({ id }) => id === decision)?.version ?? "";
+
 export function decisionsOf(
   item: ReviewItem,
   state: ReviewState,
@@ -90,6 +94,7 @@ function FillDecisions({
       const outcome = await run({
         type: "decide",
         decision: decision.id,
+        version: decision.version,
         choice,
       });
       if (!outcome.ok) return;
@@ -174,12 +179,26 @@ function Decision({
   const itemNames = useItemNames();
   /** A second click can come before the answer to the first one. */
   const latest = useRef(choice);
+  const version = useRef(decision.version);
+  const queue = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
-    if (!isRunning) latest.current = choice;
-  }, [choice, isRunning]);
-  async function change(next: Choice | null) {
+    if (isRunning) return;
+    latest.current = choice;
+    version.current = decision.version;
+  }, [choice, decision.version, isRunning]);
+  /** The next click is about what this one leaves. */
+  function change(next: Choice | null): Promise<void> {
     latest.current = next;
-    await run({ type: "decide", decision: id, choice: next });
+    queue.current = queue.current.then(async () => {
+      const outcome = await run({
+        type: "decide",
+        decision: id,
+        version: version.current,
+        choice: next,
+      });
+      if (outcome.ok) version.current = versionOf(outcome.state, id);
+    });
+    return queue.current;
   }
   const others = itemNames(decision.items.filter((other) => other !== item.id));
   const approved = itemNames(reopenedBy(decision.items, state));

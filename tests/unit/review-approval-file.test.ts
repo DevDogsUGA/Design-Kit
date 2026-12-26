@@ -22,6 +22,7 @@ const approval: ApprovalFile = {
     {
       id: "shape",
       name: "Shape",
+      options: { round: "A pill", square: "A box" },
       choice: {
         keep: ["round", "square"],
         as: "test",
@@ -147,6 +148,7 @@ describe("readApprovalFiles", () => {
   it("finds nothing without a folder", async () => {
     expect(await readApprovalFiles(dir)).toEqual({
       approvals: {},
+      contents: new Map(),
       damaged: [],
     });
   });

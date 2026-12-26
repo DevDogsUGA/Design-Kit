@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  ActionResult,
-  ApprovalPlan,
-  ReviewAction,
-  ReviewState,
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ActionResult,
+  type ApprovalPlan,
+  PRIVATE_FOLDER,
+  type ReviewAction,
+  type ReviewState,
 } from "../contract";
-import type { ReviewProject } from "../project";
+import type { ReviewProject, StudioProject } from "../project";
 
 export type Loaded<T> =
   | { status: "loading" }
   | { status: "ready"; value: T }
   | { status: "failed"; error: string };
 
-const PROJECT_MS = 4000;
+/** Until the server answers once. */
+const PROJECT_MS = 2000;
 const REVIEW_MS = 2000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -76,45 +78,40 @@ function usePolling(
   return useCallback(() => again.current(), []);
 }
 
-/**
- * The project, which this studio's own server wrote. New stories appear by
- * themselves. A failed refresh keeps the old list and returns its error.
- */
-export function useProject(): {
+/** The project of the newest review, so both always belong together. */
+export function useProject(state: ReviewState | null): {
   project: ReviewProject | null;
   error: string | null;
-  /** Resolves with the new list, or with null after an error. */
-  refresh: () => Promise<ReviewProject | null>;
 } {
-  const [project, setProject] = useState<ReviewProject | null>(null);
+  const [studio, setStudio] = useState<StudioProject | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const last = useRef("");
-  /** Numbers of the newest request, and of the one whose answer shows. */
-  const started = useRef(0);
-  const taken = useRef(0);
-  const load = useCallback(async (signal: AbortSignal) => {
-    // The studio's own server wrote it.
-    let found: ReviewProject | null = null;
-    started.current += 1;
-    const number = started.current;
-    try {
-      const value = await getJson("/api/project", signal);
-      found = value as ReviewProject;
-      if (number < taken.current) return found;
-      taken.current = number;
-      const text = JSON.stringify(value);
-      // The same list keeps its identity, so nothing renders again.
-      if (text !== last.current) setProject(found);
-      last.current = text;
-      setError(null);
-    } catch (failure) {
-      if (!signal.aborted) setError(messageOf(failure));
-    }
-    return found;
-  }, []);
+  const load = useCallback(
+    async (signal: AbortSignal) => {
+      if (studio) return;
+      try {
+        // The studio's own server wrote it.
+        setStudio(
+          (await getJson(`${PRIVATE_FOLDER}/project`, signal)) as StudioProject,
+        );
+        setError(null);
+      } catch (failure) {
+        if (!signal.aborted) setError(messageOf(failure));
+      }
+    },
+    [studio],
+  );
   usePolling(load, PROJECT_MS);
-  const refresh = useCallback(() => load(new AbortController().signal), [load]);
-  return { project, error, refresh };
+  // Most reviews show the same project. It keeps its identity, so nothing that
+  // only needs the project renders again.
+  const text = state && JSON.stringify(state.project);
+  const project = useMemo(
+    () =>
+      studio && text !== null
+        ? { ...studio, ...(JSON.parse(text) as ReviewState["project"]) }
+        : null,
+    [studio, text],
+  );
+  return { project, error };
 }
 
 export interface Failure {
@@ -135,6 +132,7 @@ function isState(value: unknown): value is ReviewState {
     isRecord(value) &&
     typeof value.revision === "number" &&
     isRecord(value.items) &&
+    isRecord(value.project) &&
     Array.isArray(value.decisions)
   );
 }
@@ -146,7 +144,7 @@ async function post(action: ReviewAction): Promise<{
   let body: unknown;
   let status: number;
   try {
-    const response = await fetch("/api/review", {
+    const response = await fetch(`${PRIVATE_FOLDER}/review`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(action),
@@ -220,7 +218,7 @@ export function useReview(): {
       const query =
         revision.current === null ? "" : `?revision=${revision.current}`;
       try {
-        const next = await getJson(`/api/review${query}`, signal);
+        const next = await getJson(`${PRIVATE_FOLDER}/review${query}`, signal);
         // An action has finished since, and its state is newer.
         if (before === finished.current && isState(next)) take(next);
         setError(null);
@@ -261,7 +259,7 @@ export function useProps(componentId: string | null): Loaded<unknown> {
   const { result } = useAnswer(
     componentId === null
       ? null
-      : `/api/props?id=${encodeURIComponent(componentId)}`,
+      : `${PRIVATE_FOLDER}/props?id=${encodeURIComponent(componentId)}`,
   );
   return result.status === "ready"
     ? {
@@ -274,7 +272,7 @@ export function useProps(componentId: string | null): Loaded<unknown> {
 /** What Approve would do to the app's files. */
 export function useApprovalPlan(itemId: string): Loaded<ApprovalPlan> {
   const { result } = useAnswer(
-    `/api/review/approval?item=${encodeURIComponent(itemId)}`,
+    `${PRIVATE_FOLDER}/review/approval?item=${encodeURIComponent(itemId)}`,
   );
   return result.status === "ready"
     ? // The studio's own server wrote it.
