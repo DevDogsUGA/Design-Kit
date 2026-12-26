@@ -45,6 +45,7 @@ describe("package.json", () => {
       "./storybook/next-navigation",
       "./storybook/review-frame",
       "./prototype",
+      "./design-review.schema.json",
       "./schema.json",
       "./package.json",
     ]);

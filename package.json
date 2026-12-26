@@ -41,6 +41,7 @@
       "types": "./dist/prototype.d.ts",
       "default": "./dist/prototype.js"
     },
+    "./design-review.schema.json": "./design-review.schema.json",
     "./schema.json": "./schema.json",
     "./package.json": "./package.json"
   },
@@ -48,6 +49,7 @@
     "dist",
     "skills",
     "templates",
+    "design-review.schema.json",
     "schema.json",
     "THIRD_PARTY_NOTICES.md"
   ],
