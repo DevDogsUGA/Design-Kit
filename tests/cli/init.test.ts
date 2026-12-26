@@ -907,8 +907,11 @@ describe("package.json", () => {
       storybook: "storybook dev -p 6006",
       "build-storybook": "storybook build",
       "test:stories": "vitest run --project storybook --passWithNoTests",
+      review: "design-kit review",
       prepare: "design-kit update --on-prepare",
     });
+    // The file is optional, and an empty one says nothing.
+    expect(exists("design-review.json")).toBe(false);
     expect(imports).toEqual({
       "#.storybook/preview": "./.storybook/preview.ts",
     });
@@ -927,12 +930,14 @@ describe("package.json", () => {
           prepare: "husky",
           storybook: "storybook dev -p 9000",
           test: "tsc && vitest --coverage",
+          review: "with-env design-kit review",
         },
       },
     });
     await init();
     expect(readPackage().scripts).toMatchObject({
       prepare: "husky && design-kit update --on-prepare",
+      review: "with-env design-kit review",
       storybook: "storybook dev -p 9000",
       test: "tsc && vitest --project unit --coverage",
     });

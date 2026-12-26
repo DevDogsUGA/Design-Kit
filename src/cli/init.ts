@@ -1941,6 +1941,7 @@ function configurePackageJson(
     ["storybook", "storybook dev -p 6006"],
     ["build-storybook", "storybook build"],
     ["test:stories", "vitest run --project storybook --passWithNoTests"],
+    ["review", "design-kit review"],
   ] as const) {
     setDefault(["scripts", name], scripts[name], command);
   }
