@@ -69,6 +69,7 @@ function item(
     file,
     status: null,
     stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
+    otherFiles: [],
     isBuilt: true,
     versions: [],
   };

@@ -452,6 +452,7 @@ it("does not approve the files of a promote that was killed", async () => {
     file: `${UI}/button.stories.tsx`,
     status: "agreed",
     stories: [{ id: "ui-button--default", slug: "default", name: "Default" }],
+    otherFiles: [],
     isBuilt: true,
     versions: [],
   };

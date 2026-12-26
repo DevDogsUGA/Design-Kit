@@ -198,6 +198,7 @@ describe("the review list", () => {
     file: `${id}.stories.tsx`,
     status: null,
     stories: [{ id: `${id}--a`, slug: "a", name: "A" }],
+    otherFiles: [],
     isBuilt: true,
     versions: [],
   });

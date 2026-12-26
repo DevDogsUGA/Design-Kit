@@ -136,6 +136,7 @@ function item(
     file,
     status: "proposed",
     stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
+    otherFiles: [],
     isBuilt: true,
     versions: [],
   };
@@ -441,6 +442,31 @@ describe("a draft", () => {
     expect(plan.problem).toContain("still in the draft folder");
   });
 
+  it("must be in what its story shows", async () => {
+    const draft = component(DRAFT, "button");
+    write(
+      draft.file,
+      'export default { tags: ["proposed"] };\nexport const Default = { render: () => null };\n',
+    );
+    const text = `${draft.file} does not import ${DRAFT}/button.tsx`;
+    expect(
+      (await planApproval(options(), draft, { runCommand: runner() })).problem,
+    ).toContain(text);
+    expect((await expectFailure(draft)).error).toContain(text);
+  });
+
+  it("must have all of its stories in one file", async () => {
+    const draft = {
+      ...component(DRAFT, "button"),
+      otherFiles: ["src/more.stories.tsx"],
+    };
+    const text = `${draft.file} and src/more.stories.tsx have stories with the same component id`;
+    expect(
+      (await planApproval(options(), draft, { runCommand: runner() })).problem,
+    ).toContain(text);
+    expect((await expectFailure(draft)).error).toContain(text);
+  });
+
   it("must be directly in the draft folder", async () => {
     const draft = component(`${DRAFT}/forms`, "button");
     const failure = await expectFailure(draft);
@@ -723,6 +749,29 @@ describe("design-review.json", () => {
     });
     expect(outcome).toMatchObject({ ok: true, item: "ui-button" });
     expect(read("design-review.json")).toBe(designs("ui-button"));
+  });
+
+  it("gets the new id when the old one has an escape", async () => {
+    write("design-review.json", designs("\\u0075i-draft-button"));
+    expect((await approve(component(DRAFT, "button"))).outcome).toMatchObject({
+      ok: true,
+    });
+    expect(read("design-review.json")).toBe(designs("ui-button"));
+  });
+
+  it("stops the approval of a draft while the file is broken", async () => {
+    write("design-review.json", "{");
+    const draft = component(DRAFT, "button");
+    expect(
+      (await planApproval(options(), draft, { runCommand: runner() })).problem,
+    ).toContain("design-review.json cannot follow");
+    expect((await expectFailure(draft)).error).toContain(
+      "design-review.json cannot follow",
+    );
+    // A file that stays keeps its id.
+    expect(
+      (await approve(component("src/routes", "home"))).outcome,
+    ).toMatchObject({ ok: true });
   });
 
   it("keeps an edit from the time of the checks", async () => {

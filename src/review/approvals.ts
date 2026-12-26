@@ -1,7 +1,7 @@
 /** The approval files, and what Approve does to the app. */
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, posix, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   CommandFailure,
@@ -102,7 +102,7 @@ export async function readApprovals(appDir: string): Promise<{
 
 /** Changes nothing. */
 export async function planApproval(
-  { appDir }: ApprovalOptions,
+  { appDir, config }: ApprovalOptions,
   item: ReviewItem,
   deps: ApprovalDeps = {},
 ): Promise<ApprovalPlan> {
@@ -113,6 +113,9 @@ export async function planApproval(
   const files: ApprovalPlan["files"] = [];
   let id = item.id;
   if (component !== null) {
+    const sources = await createSourceReader({ appDir, config }).read([item]);
+    const unseen = describeUnseen(item, component, sources[item.id]?.files);
+    if (unseen) return { files: [], problem: unseen };
     const result = await promote(appDir, component, { dryRun: true }, deps);
     if (!result.ok) return { files: [], problem: describe(result).error };
     // A dry run does not look for the test setup.
@@ -276,6 +279,8 @@ export async function runApproval(
       });
     }
 
+    const unseen = describeUnseen(item, component, reviewed);
+    if (unseen) return { ok: false, error: unseen };
     let expected = reviewed;
     let storyFile = item.file;
     let approval: ApprovalFile | undefined;
@@ -344,6 +349,21 @@ type Hashes = Record<string, string>;
 
 const movedPath = (from: string, { moved }: PromotedChange): string =>
   moved.find((move) => move.from === from)?.to ?? from;
+
+/**
+ * A story can show something else than the component beside it. Then nobody has
+ * seen the file that the approval would move.
+ */
+function describeUnseen(
+  { file }: ReviewItem,
+  component: string,
+  files: Hashes = {},
+): string | null {
+  const path = posix.join(posix.dirname(file), `${component}.tsx`);
+  return Object.hasOwn(files, path)
+    ? null
+    : `${file} does not import ${path}, so the review does not show the component that Approve would move. Import it in the story, and review the item again.`;
+}
 
 /** Reads the same files again, without a look at what they import. */
 function rehash(appDir: string, files: Hashes): Hashes {
@@ -439,6 +459,12 @@ async function prepare(
   if (path === null) return { ok: false, error: badId(item.id) };
   if (!item.isBuilt) {
     return { ok: false, error: `${item.name} is not built yet.` };
+  }
+  if (item.otherFiles.length > 0) {
+    return {
+      ok: false,
+      error: `${[item.file, ...item.otherFiles].join(" and ")} have stories with the same component id, and an approval covers only one story file. Put the stories in one file, or give the second file its own title.`,
+    };
   }
   const project = loadProject(appDir);
   if ("diagnostic" in project) {
@@ -542,7 +568,6 @@ function renameInDesigns(
   if (from === to || !existsSync(file)) return null;
   const before = readFileSync(file);
   const text = before.toString("utf8");
-  if (!text.includes(JSON.stringify(from))) return null;
   const result = renameInDesignFile(text, from, to);
   if (!result.ok) {
     throw new CommandFailure(

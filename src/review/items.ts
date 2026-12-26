@@ -29,6 +29,8 @@ export interface ReviewItem {
   kind: "component" | "docs";
   /** Path of the story or MDX file, relative to the app directory. */
   file: string;
+  /** Other story files with the same component id, sorted. They block Approve. */
+  otherFiles: string[];
   status: StatusTag | null;
   stories: [ReviewStory, ...ReviewStory[]];
   /**
@@ -129,6 +131,7 @@ export function listItems(
       group: groupOf(file, paths),
       kind: written ? "docs" : "component",
       file,
+      otherFiles: [],
       status: STATUS_TAGS.find((tag) => entry.tags.includes(tag)) ?? null,
       stories: [story],
       isBuilt: true,

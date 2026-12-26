@@ -46,6 +46,7 @@ const item = (
   file: `src/${id}.stories.tsx`,
   status: "proposed",
   stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
+  otherFiles: [],
   isBuilt: true,
   versions: [],
   ...change,
