@@ -370,9 +370,9 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
 }
 
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
-const SHA_256 = /^[0-9a-f]{64}$/;
-const RELATIVE_PATH = /^(?!\/)(?![A-Za-z]:)[^\\]+$/;
-const PROJECT_PATH = /^(?!\/)(?![A-Za-z]:)(?!(.*\/)?\.\.(\/|$))[^\\]+$/;
+export const SHA_256 = /^[0-9a-f]{64}$/;
+export const RELATIVE_PATH = /^(?!\/)(?![A-Za-z]:)[^\\]+$/;
+export const PROJECT_PATH = /^(?!\/)(?![A-Za-z]:)(?!(.*\/)?\.\.(\/|$))[^\\]+$/;
 
 const PATH_KEYS = [
   "draft",
