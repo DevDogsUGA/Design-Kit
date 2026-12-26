@@ -16,9 +16,9 @@ const item = (
   file: `src/${id}.stories.tsx`,
   status: "proposed",
   stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
+  otherFiles: [],
   isBuilt: true,
   versions: [],
-  otherFiles: [],
 });
 const listed = [
   item("ui-button", "Button", "UI components"),
@@ -57,6 +57,7 @@ describe("placeDesigns", () => {
     expect(ids(placed.items)).toEqual(["ui-button", "card"]);
     expect(placed.items[1]).toMatchObject({
       name: "Card",
+      otherFiles: [],
       isBuilt: true,
       file: "src/card.stories.tsx",
       versions: [

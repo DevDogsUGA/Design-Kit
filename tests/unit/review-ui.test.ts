@@ -274,9 +274,9 @@ describe("the review list", () => {
     file: `${id}.stories.tsx`,
     status: null,
     stories: [{ id: `${id}--a`, slug: "a", name: "A" }],
+    otherFiles: [],
     isBuilt: true,
     versions: [],
-    otherFiles: [],
   });
   const items = ["a", "b", "c", "d", "new"].map(item);
   const current = state({
