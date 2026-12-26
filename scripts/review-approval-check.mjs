@@ -1525,21 +1525,23 @@ try {
     chipText.replace("{label}", "{label} in blue"),
   );
   let withOld = 0;
-  // What the reviewer sees at each A. The last one is the approval.
-  await page.evaluate(() => {
-    window.approvalPresses = [];
-    window.addEventListener(
-      "keydown",
-      ({ key }) => {
-        if (key === "a")
-          window.approvalPresses.push(
-            document.querySelectorAll(
-              ".preview iframe.old, .frame .preview[data-loading]",
-            ).length,
-          );
-      },
-      { capture: true },
-    );
+  // What the reviewer sees at each approval. The studio waits for the answer,
+  // so the previews stay as they were when the reviewer pressed A.
+  const shownAt = [];
+  const isReview = (url) => url.pathname === "/_design-kit/review";
+  await page.route(isReview, async (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      const { type, source } = request.postDataJSON();
+      if (type === "mark-variations") {
+        const waiting = await page
+          .locator(".preview iframe.old, .frame .preview[data-loading]")
+          .count();
+        const texts = waiting > 0 ? [] : await currentTexts();
+        shownAt.push({ source, waiting, texts });
+      }
+    }
+    await route.continue();
   });
   while (!(await path()).includes("story=strong")) {
     await page.keyboard.press("a");
@@ -1550,9 +1552,8 @@ try {
   await at(`/review/${moved}/variations?story=strong`);
   await settled(perStory);
   const strongTexts = await currentTexts();
-  const oldAtApproval = await page.evaluate(() =>
-    window.approvalPresses.at(-1),
-  );
+  await page.unroute(isReview);
+  const lastMark = shownAt.at(-1);
   // The checks end after the render, and their results travel together later.
   await allPassed();
   const current = await stateWith(
@@ -1577,7 +1578,11 @@ try {
   const conditions = {
     "the next group is new": strongTexts.every(isNew),
     "the approved group is new": plainTexts.every(isNew),
-    "no old picture showed at the approval": oldAtApproval === 0,
+    "the approval came while the new picture showed":
+      lastMark.source === newSource &&
+      lastMark.waiting === 0 &&
+      lastMark.texts.length === perStory &&
+      lastMark.texts.every(isNew),
     "hot updates were late": heldUpdates.length > 0,
     "the new code got the approval": sources.pop() === newSource,
     "only old code was refused": sources.every(
@@ -1762,11 +1767,16 @@ try {
   const during = await readState();
   await last;
   await stateWith((state) => checkedDocs(state) === perStory);
+  const early = {
+    "the approval still ran": during.approving !== null,
+    "no result came during it": checkedDocs(during) === 0,
+    "no error shows": (await page.getByRole("alert").count()) === 0,
+  };
+  const untrue = Object.keys(early).filter((name) => !early[name]);
   check(
     "Results from the time of an approval come after it",
-    during.approving !== null &&
-      checkedDocs(during) === 0 &&
-      (await page.getByRole("alert").count()) === 0,
+    untrue.length === 0,
+    untrue.length > 0 ? `Not true: ${untrue.join(", ")}` : "",
   );
 
   // The command palette.
