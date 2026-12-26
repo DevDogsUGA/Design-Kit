@@ -40,6 +40,7 @@ import {
 } from "../core/paths";
 import {
   applyTextEdits,
+  fileExports,
   findImportedFile,
   moduleSpecifiers,
   parseSource,
@@ -52,6 +53,8 @@ import {
   hashSource,
   readApprovalFiles,
 } from "../review/approval-file";
+import type { ApprovalFile } from "../review/contract";
+import { createSourceReader, type ItemSources } from "../review/sources";
 import { parseTheme } from "../theme/parse";
 import { checkStoryCoverage } from "../vitest/story-coverage";
 import { describeOpenRecoveries } from "./recover";
@@ -113,7 +116,7 @@ export async function runDoctor(
     checkCnInstalled(appDir, config, packageManager, diagnostics);
     await checkCnTheme(appDir, config, packageManager, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
-    await checkApprovals(appDir, packageManager, diagnostics);
+    await checkApprovals(appDir, config, packageManager, diagnostics);
   }
 
   const failed = diagnostics.some(
@@ -859,11 +862,13 @@ function checkSkillShims(
 const MAX_NAMED_FILES = 5;
 
 /**
- * Compares the files in design-approvals with the app. It needs no Storybook,
- * because each approval holds the hashes of the files that it covers.
+ * Compares the files in design-approvals with the app. It works out again which
+ * files each story reaches, because a change can also lead an import to another
+ * file. It needs no Storybook, so the story files on disk stand for its items.
  */
 async function checkApprovals(
   appDir: string,
+  config: DesignKitConfig,
   packageManager: PackageManager,
   diagnostics: Diagnostic[],
 ): Promise<void> {
@@ -873,6 +878,7 @@ async function checkApprovals(
   for (const { file, message } of damaged) {
     warn("approvals.invalid", { message, file });
   }
+  if (Object.keys(approvals).length === 0) return;
 
   const command = formatDesignKitCommand(appDir, "review", packageManager);
   const hashes = new Map<string, string | null>();
@@ -885,35 +891,124 @@ async function checkApprovals(
     }
     return hash;
   };
+  const present: ApprovalFile[] = [];
   for (const approval of Object.values(approvals)) {
-    const { item, name, approvedBy, storyFile, files } = approval;
+    const { item, name, storyFile, files } = approval;
     const file = approvalPath(item) ?? undefined;
-    const covered = Object.entries(files);
-    const missing = covered.filter(([path]) => hashOf(path) === null);
-    const isGone =
-      (storyFile !== undefined && !isFile(join(appDir, storyFile))) ||
-      (covered.length > 0 && missing.length === covered.length);
-    if (isGone) {
-      warn("approvals.orphaned", {
-        message: `The approval of ${name} is for a component that no longer exists at ${storyFile ?? covered[0]?.[0]}.`,
+    try {
+      const covered = Object.keys(files);
+      const missing = covered.filter((path) => hashOf(path) === null);
+      const isGone =
+        (storyFile !== undefined && !isFile(join(appDir, storyFile))) ||
+        (covered.length > 0 && missing.length === covered.length);
+      if (!isGone) present.push(approval);
+      else {
+        warn("approvals.orphaned", {
+          message: `The approval of ${name} is for a component that no longer exists at ${storyFile ?? covered[0]}.`,
+          file,
+          fix: `Delete ${file}. If the component moved, review it again with "${command}".`,
+        });
+      }
+    } catch (error) {
+      warn("approvals.invalid", {
+        message: `The approval in ${file} cannot be checked. ${errorMessage(error)}`,
         file,
-        fix: `Delete ${file}. If the component moved, review it again with "${command}".`,
+        fix: "Restore the file from Git, or delete it and approve the item again.",
       });
-      continue;
     }
-    const changes = covered.flatMap(([path, hash]) => {
-      const current = hashOf(path);
-      if (current === hash) return [];
-      return [`${path} ${current === null ? "is gone" : "changed"}`];
-    });
+  }
+
+  const reached = await readApprovedFiles(appDir, config, present);
+  for (const { item, name, approvedBy, storyFile, files } of present) {
+    const now = storyFile === undefined ? undefined : reached[storyFile]?.files;
+    const changes = [
+      ...new Set([...Object.keys(files), ...Object.keys(now ?? {})]),
+    ]
+      .sort()
+      .flatMap((path) => {
+        const current = hashOf(path);
+        if (current === null) return [`${path} is gone`];
+        if (!Object.hasOwn(files, path)) {
+          return isIndexFile(join(appDir, path)) ? [] : [`${path} is new`];
+        }
+        if (current !== files[path]) return [`${path} changed`];
+        return now === undefined ||
+          Object.hasOwn(now, path) ||
+          isIndexFile(join(appDir, path))
+          ? []
+          : [`${path} is not used any more`];
+      });
     if (changes.length === 0) continue;
     const more = changes.length - MAX_NAMED_FILES;
+    const file = approvalPath(item) ?? undefined;
     warn("approvals.outdated", {
       message: `${name} is not the version that ${approvedBy} approved: ${changes.slice(0, MAX_NAMED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
       file,
       fix: `Review it again with "${command}".`,
     });
   }
+}
+
+/** The files behind each approved story now, by the path of the story. */
+function readApprovedFiles(
+  appDir: string,
+  config: DesignKitConfig,
+  approvals: readonly ApprovalFile[],
+): Promise<Record<string, ItemSources>> {
+  const stories = new Set([
+    ...listStoryFiles(appDir),
+    ...approvals.flatMap(({ storyFile }) => storyFile ?? []),
+  ]);
+  return createSourceReader({ appDir, config }).read(
+    [...stories].map((file) => ({
+      id: file,
+      file,
+      kind: file.endsWith(".mdx") ? "docs" : "component",
+    })),
+  );
+}
+
+/**
+ * True for a file that only exports from other files. An approval lists such a
+ * file only when it belongs to a story, and doctor does not know which story
+ * files Storybook loads. The files behind it are in the list in any case.
+ */
+function isIndexFile(file: string): boolean {
+  return (
+    /\.[cm]?[jt]sx?$/.test(file) &&
+    fileExports(readFileSync(file, "utf8"), file).isIndex
+  );
+}
+
+const FOLDERS_WITHOUT_STORIES = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "coverage",
+  "storybook-static",
+]);
+
+/** Paths relative to the app directory, with forward slashes. */
+function listStoryFiles(appDir: string): string[] {
+  const files: string[] = [];
+  const visit = (folder: string) => {
+    for (const entry of readdirSync(join(appDir, folder), {
+      withFileTypes: true,
+    })) {
+      const path = posix.join(folder, entry.name);
+      if (entry.isFile()) {
+        if (/\.stories\.[cm]?[jt]sx?$/.test(entry.name)) files.push(path);
+      } else if (
+        entry.isDirectory() &&
+        !entry.name.startsWith(".") &&
+        !FOLDERS_WITHOUT_STORIES.has(entry.name)
+      ) {
+        visit(path);
+      }
+    }
+  };
+  visit("");
+  return files;
 }
 
 function isFile(file: string): boolean {

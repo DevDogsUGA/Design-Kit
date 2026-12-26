@@ -36,9 +36,11 @@ export interface ItemSources {
   uses: string[];
 }
 
+export type SourceItem = Pick<ReviewItem, "id" | "kind" | "file">;
+
 export interface SourceReader {
   /** By item id. Unchanged files come from a cache. */
-  read: (items: readonly ReviewItem[]) => Promise<Record<string, ItemSources>>;
+  read: (items: readonly SourceItem[]) => Promise<Record<string, ItemSources>>;
 }
 
 const STORY_SUFFIX = /\.stories\.[cm]?[jt]sx?$/;
