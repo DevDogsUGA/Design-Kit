@@ -168,7 +168,7 @@ A webhook can leave this computer. Its body has the ids and names of the item, c
 
 Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have.
 
-A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
+### Designs to choose from
 
 `design-review.json` is next to `design-kit.json`. Its `$schema` can point to the schema in the package:
 
@@ -202,6 +202,8 @@ A new name, description or option text opens a decision again, and so does a new
 ```
 
 The ids of items and versions are the component ids of Storybook.
+
+A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 
 `review.breakpoints` in `design-kit.json` sets the preview sizes in CSS pixels. A device that is missing keeps its default size: 1280 by 800 for `desktop`, 768 by 1024 for `tablet`, and 375 by 812 for `phone`.
 
