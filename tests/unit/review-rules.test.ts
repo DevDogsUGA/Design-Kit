@@ -402,6 +402,25 @@ describe("a decision with an option that names no design", () => {
     const given = facts({ blocked: { button: [text] } });
     const saved = run(given, [markAll("button"), report("button")]);
     expect(texts(given, "button", saved)).toEqual([`decisions: ${text}`]);
+    expect(show(given, "button", saved).status).toBe("decide");
+  });
+  it("also ends an approval from before, and the items that use it wait", () => {
+    const text = "In design-review.json, fix the option. Or remove it.";
+    const approvals = { button: approval("button"), card: approval("card") };
+    expect(show(facts({ approvals }), "card").status).toBe("approved");
+    const given = facts({ approvals, blocked: { button: [text] } });
+    const checked = run(given, [report("button")]);
+    expect(show(given, "button", checked)).toMatchObject({
+      status: "decide",
+      missing: [{ step: "decisions", text }],
+      approval: {
+        outdated: ["In design-review.json, fix the option. Or remove it"],
+      },
+    });
+    expect(createReview(given, EMPTY_REVIEW).isCovered("button")).toBe(false);
+    expect(texts(given, "card")).toEqual([
+      "dependencies: Button changed since its approval.",
+    ]);
   });
 });
 

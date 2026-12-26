@@ -240,10 +240,13 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
             ...describeChanges(approval.files, source?.files ?? {}),
           ]),
         ];
+    const blocked = own(facts.blocked, item.id) ?? [];
     const uncovered = !approval
       ? []
       : [
           ...changed,
+          // The other reasons have no full stop.
+          ...blocked.map((text) => text.replace(/\.$/, "")),
           ...changedSizes(approval, facts.devices),
           ...newVariations(approval, keys, item.stories),
         ];
@@ -261,6 +264,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       item,
       approval,
       mine,
+      blocked,
       variations,
       failures,
       // A check on another computer can find what this approval missed. Checks
@@ -349,7 +353,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     found: ReturnType<typeof createDetails>,
     used: readonly UsedItem[],
   ): ItemReview {
-    const { item, approval, mine, outdated, isCovered } = found;
+    const { item, approval, mine, blocked, outdated, isCovered } = found;
     const open = mine.filter(
       (decision) => !isSettled(progressFor(decision).choice),
     );
@@ -362,7 +366,8 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     const status = statusOf({
       // Comments come in a later phase.
       hasFeedback: false,
-      isUndecided: open.length > 0,
+      // Nobody can answer a decision that names an unknown design.
+      isUndecided: open.length > 0 || blocked.length > 0,
       hasDrafts: requested.some(({ state }) => state === "draft"),
       isBuilding: !isReviewable,
       isWaiting: used.some((other) => other.status !== "approved"),
@@ -378,7 +383,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
               text: "Fix the errors in design-review.json.",
             },
           ]),
-      ...(own(facts.blocked, item.id) ?? []).map((text) => ({
+      ...blocked.map((text) => ({
         step: "decisions" as const,
         text,
       })),
