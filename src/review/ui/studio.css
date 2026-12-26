@@ -1289,6 +1289,10 @@ body {
   .commentActions small {
     width: 100%;
   }
+  .section > .sendFeedback {
+    width: 100%;
+    margin-top: 10px;
+  }
   .commentEditor {
     display: grid;
     gap: 7px;

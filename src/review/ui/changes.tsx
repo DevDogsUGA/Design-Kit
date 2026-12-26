@@ -3,14 +3,13 @@ import {
   Check,
   FlaskConical,
   type LucideIcon,
-  Send,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RequestedChange, ReviewState } from "../contract";
 import type { ReviewItem } from "../items";
-import { count, FailureNote, listNames, useAction } from "./context";
+import { FailureNote, listNames, useAction } from "./context";
 import type { Failure } from "./data";
 import { useItemNames, versionOf } from "./decisions";
 import { otherChanges } from "./status";
@@ -229,43 +228,5 @@ function Change({
       </div>
       <FailureNote failure={failure} />
     </details>
-  );
-}
-
-/** Only the reviewer sees a draft, so agents wait for this button. */
-export function SendChanges({
-  item,
-  state,
-}: {
-  item: ReviewItem;
-  state: ReviewState;
-}) {
-  const { run, isRunning, failure } = useAction();
-  const drafts = changesOf(item, state).filter(
-    (change) => change.state === "draft",
-  );
-  if (drafts.length === 0) return <FailureNote failure={failure} />;
-  return (
-    <>
-      <button
-        type="button"
-        disabled={isRunning}
-        onClick={() =>
-          void run({
-            type: "send-changes",
-            changes: drafts.map(({ decision }) => ({
-              decision,
-              version:
-                state.decisions.find(({ id }) => id === decision)?.version ??
-                "",
-            })),
-          })
-        }
-      >
-        <Send />
-        Send {count(drafts.length, "change")} to agents
-      </button>
-      <FailureNote failure={failure} />
-    </>
   );
 }

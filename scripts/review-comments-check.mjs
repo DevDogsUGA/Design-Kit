@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, innerWidth, location, window */
+/* global document, getComputedStyle, innerWidth, location, navigator, window */
 // Points at elements in the previews of a real app and comments on them:
 //
 //   node scripts/review-comments-check.mjs <app directory> [--screenshots <folder>]
@@ -708,6 +708,68 @@ try {
       marked.length === total - new Set(flagged).size &&
       !marked.some((key) => flagged.includes(key)),
     `${marked.length} of ${total} marked, ${flagged.join()} flagged, ${page.url()}`,
+  );
+
+  // ---- Send feedback
+
+  await open("/library/comments-board");
+  const send = page.getByRole("button", { name: /^Send feedback/ });
+  const unsent = Number((await send.innerText()).match(/\d+/)[0]);
+  const waiting = fake.comments.filter(({ isResolved }) => !isResolved);
+  await send.click();
+  const connect = page.getByRole("dialog", { name: "Connect an agent" });
+  await connect.waitFor();
+  const sending = lastPosted("send-feedback");
+  check(
+    "Send feedback sends the unsent comments with the versions on screen",
+    unsent === waiting.length &&
+      sending.changes.length === 0 &&
+      sending.comments.length === unsent &&
+      sending.comments.every(({ comment, version }) =>
+        waiting.some(
+          (known) => known.id === comment && known.version === version,
+        ),
+      ) &&
+      fake.comments.every(({ isSent }) => isSent) &&
+      (await connect.innerText()).includes(`You sent ${unsent} comments.`),
+    `${unsent} on the button, ${sending.comments.length} sent`,
+  );
+  await look("connect", [1500, 375]);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await connect.getByRole("button", { name: "Copy settings" }).click();
+  await connect.getByText("Copied").waitFor();
+  const settings = JSON.parse(await clipboard());
+  await connect.getByRole("button", { name: "Copy as Markdown" }).click();
+  await page.waitForFunction(async () =>
+    (await navigator.clipboard.readText()).startsWith("# Review of"),
+  );
+  const markdown = await clipboard();
+  check(
+    "The dialog copies the settings of the server, and the feedback",
+    settings.mcpServers["design-kit"].args.at(-1) === "mcp" &&
+      markdown.includes("## Badge") &&
+      markdown.includes("> Too small") &&
+      markdown.includes("comments-check/badge.tsx:2"),
+  );
+  await page.keyboard.press("Escape");
+  await connect.waitFor({ state: "detached" });
+  check(
+    "The button goes when everything is sent",
+    (await send.count()) === 0 && (await thread(2).count()) === 1,
+  );
+  fake.agent.connect();
+  await title.click();
+  await field.fill("One more");
+  await field.press("Enter");
+  await box.waitFor({ state: "detached" });
+  await page.waitForTimeout(2500);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Send all");
+  await page.keyboard.press("Enter");
+  await toast.getByText("Agents now see 1 comment from you.").waitFor();
+  check(
+    "The palette sends everything, and a message says what agents see",
+    lastPosted("send-feedback").comments.length === 1,
   );
 
   check("axe finds nothing", found.length === 0, found.join("\n      "));

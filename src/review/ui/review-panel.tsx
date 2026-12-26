@@ -10,17 +10,13 @@ import type { ReviewItem } from "../items";
 import { countOpenThreads, threadsOf } from "../places";
 import type { Annotations } from "./annotations";
 import { type Approval, ApproveButton, ApproveStep } from "./approve";
-import {
-  changesOf,
-  otherChangesOf,
-  RequestedChanges,
-  SendChanges,
-} from "./changes";
+import { changesOf, otherChangesOf, RequestedChanges } from "./changes";
 import type { CheckRun, Reports } from "./check-run";
 import { Checks, CheckSummary } from "./checks";
 import { Comments } from "./comments";
 import { count, useStudio } from "./context";
 import { decisionsOf, DesignDecisions } from "./decisions";
+import { type OnSent, SendFeedback } from "./feedback";
 import { Hierarchy } from "./hierarchy";
 import {
   firstOpenStep,
@@ -43,6 +39,7 @@ interface ReviewPanelProps {
   reports: Reports;
   approval: Approval | null;
   tool: Annotations;
+  onSent: OnSent;
   onApprove: (source: string) => void;
 }
 
@@ -87,7 +84,11 @@ export function ReviewPanel(props: ReviewPanelProps) {
         ))}
       </div>
       <footer>
-        <SendChanges item={item} state={state} />
+        <SendFeedback
+          key={item.id}
+          {...{ item, state }}
+          onSent={props.onSent}
+        />
         <Next {...props} />
       </footer>
     </>

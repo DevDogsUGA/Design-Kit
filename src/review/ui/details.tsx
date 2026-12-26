@@ -13,6 +13,7 @@ import { Comments } from "./comments";
 import { useStudio } from "./context";
 import { type Loaded, useProps } from "./data";
 import { DecisionSummary } from "./decisions";
+import { type OnSent, SendFeedback } from "./feedback";
 import { Hierarchy } from "./hierarchy";
 import { Section, StudioLink } from "./ui";
 
@@ -34,6 +35,7 @@ export function Details({
   checks,
   reports,
   tool,
+  onSent,
   onStory,
   onArgs,
 }: {
@@ -49,6 +51,7 @@ export function Details({
   checks: CheckRun;
   reports: Reports;
   tool: Annotations;
+  onSent: OnSent;
   onStory: (slug: string, event: MouseEvent) => void;
   onArgs: (args: Args) => void;
 }) {
@@ -111,7 +114,9 @@ export function Details({
         </>
       )}
       {state && review && (
-        <ReviewDetails {...{ item, state, review, checks, reports, tool }} />
+        <ReviewDetails
+          {...{ item, state, review, checks, reports, tool, onSent }}
+        />
       )}
     </div>
   );
@@ -152,6 +157,7 @@ function ReviewDetails({
   checks,
   reports,
   tool,
+  onSent,
 }: {
   item: ReviewItem;
   state: ReviewState;
@@ -159,6 +165,7 @@ function ReviewDetails({
   checks: CheckRun;
   reports: Reports;
   tool: Annotations;
+  onSent: OnSent;
 }) {
   const threads = threadsOf(item.id, state.comments);
   const open = countOpenThreads(threads);
@@ -173,6 +180,7 @@ function ReviewDetails({
           meta={<small>{open > 0 ? `${open} open` : "None open"}</small>}
         >
           <Comments key={item.id} item={item} tool={tool} />
+          <SendFeedback key={`send ${item.id}`} {...{ item, state, onSent }} />
         </Section>
       )}
       {review.decisions.length > 0 && (

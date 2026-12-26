@@ -21,6 +21,13 @@ import {
 } from "../address";
 import type { Frame } from "../arrange";
 import type { ReviewState } from "../contract";
+import {
+  countFeedback,
+  describeFeedback,
+  type Feedback,
+  sendingOf,
+  unsentFeedback,
+} from "../feedback";
 import type { ReviewItem } from "../items";
 import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
@@ -39,6 +46,7 @@ import {
 import { type Act, useProject, useReview } from "./data";
 import { Details } from "./details";
 import { type Side, useDrawer } from "./drawer";
+import { ConnectDialog, type OnSent } from "./feedback";
 import { Header } from "./header";
 import { Library } from "./library";
 import { Palette } from "./palette";
@@ -244,6 +252,15 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   const [isFull, setFull] = useState(false);
   const [isSearching, setSearching] = useState(false);
   const [toast, setToast] = useState("");
+  /** Open while it is set. `sent` is null without a send before it. */
+  const [connect, setConnect] = useState<{ sent: Feedback | null } | null>(
+    null,
+  );
+  const onSent: OnSent = (sent, { hasAgent }) => {
+    if (hasAgent)
+      setToast(`Agents now see ${describeFeedback(sent)} from you.`);
+    else setConnect({ sent });
+  };
   const [edits, setEdits] = useState<Edits>({});
   const [prepared, setPrepared] = useState<Readonly<Record<string, Prepared>>>(
     {},
@@ -386,6 +403,14 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
     });
   }
 
+  async function sendAll() {
+    if (!state) return;
+    const unsent = unsentFeedback(state, null);
+    const outcome = await act(sendingOf(unsent, state));
+    if (outcome.ok) onSent(unsent, outcome.state);
+    else setToast(outcome.error);
+  }
+
   const versions = item
     ? versionsOf(item).filter(({ design }) => view.designs.includes(design))
     : [];
@@ -411,6 +436,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           checks={checks}
           reports={reports}
           tool={tool}
+          onSent={onSent}
           onStory={(slug: string, event: MouseEvent) =>
             picks.story(slug, event)
           }
@@ -427,6 +453,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
       <ReviewPanel
         {...{ item, step, review, state, checks, reports, approval, tool }}
         variations={current}
+        onSent={onSent}
         onApprove={(source) => approve(item, source)}
       />
     );
@@ -560,6 +587,11 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
             view,
             picks,
             nameOf,
+            feedback: {
+              unsent: state ? countFeedback(unsentFeedback(state, null)) : 0,
+              send: () => void sendAll(),
+              connect: () => setConnect({ sent: null }),
+            },
             toggles: {
               multi: { name: "Multi-select", isOn: isMulti, set: setMulti },
               full: { name: "Full screen", isOn: isFull, set: setFull },
@@ -578,6 +610,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           })}
           onClose={() => setSearching(false)}
         />
+      )}
+      {connect && (
+        <ConnectDialog sent={connect.sent} onClose={() => setConnect(null)} />
       )}
       <Tooltips />
     </div>

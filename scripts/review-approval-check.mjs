@@ -27,6 +27,8 @@ import { createRequire } from "node:module";
 import { dirname, join, posix, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+// FAKE
+import { fakeComments } from "./review-comments-fake.mjs";
 
 const app = resolve(process.argv[2]);
 const flag = process.argv.indexOf("--screenshots");
@@ -306,6 +308,8 @@ try {
   });
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
+  // FAKE
+  await fakeComments(page);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
@@ -837,7 +841,11 @@ try {
   await look("decided");
 
   // Changes.
-  await button(/Send 2 changes/).click();
+  await button(/Send feedback/).click();
+  await page
+    .getByRole("dialog", { name: "Connect an agent" })
+    .getByRole("button", { name: "Done" })
+    .click();
   await step("Requested changes").click();
   await at("/review/approval-panel/changes");
   await panel.getByText("With agents").first().waitFor();

@@ -1,7 +1,7 @@
 /* global structuredClone */
 // Comments in memory, between the page and the real review server. It exists only
-// until the server has them. Then delete this file and its three uses in
-// review-comments-check.mjs, which are marked with "FAKE".
+// until the server has them. Then delete this file and its uses in the two
+// scripts next to it, which are marked with "FAKE".
 const ADDRESS = /\/_design-kit\/review(\?.*)?$/;
 const REVIEWER = { role: "human", name: "Grace Hopper" };
 const AGENT = { role: "agent", name: "Claude" };
