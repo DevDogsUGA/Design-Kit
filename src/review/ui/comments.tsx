@@ -358,9 +358,10 @@ function Editor({
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Escape") {
-            // The panel around it also closes with Escape.
+            // The panel around it also closes with Escape. The text stays for
+            // the next time, and Cancel throws it away.
             event.preventDefault();
-            close();
+            onClose();
           }
           if (event.key !== "Enter" || event.shiftKey) return;
           event.preventDefault();

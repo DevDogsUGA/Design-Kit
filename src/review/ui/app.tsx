@@ -39,6 +39,7 @@ import { ViewBar } from "./bars";
 import { type Reports, useChecks } from "./check-run";
 import { listCommands } from "./commands";
 import {
+  count,
   type Studio,
   StudioContext,
   type StudioLinks,
@@ -444,7 +445,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
     setToast({
       text:
         others.length > 0
-          ? `${first.text} Agents answered ${others.length} more.`
+          ? `${first.text} ${count(others.length, "more answer")}.`
           : first.text,
       news: first,
     }),

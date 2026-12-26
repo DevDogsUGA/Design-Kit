@@ -506,9 +506,19 @@ try {
     "An edit of an old thread is refused once, and keeps the text",
     isKept && (await thread(2).innerText()).includes("Much shorter"),
   );
-  await act(2, "Edit").click();
-  await edit.press("Escape");
-  await edit.waitFor({ state: "detached" });
+  await act(2, "Reply").click();
+  await reply.fill("Not finished");
+  await reply.press("Escape");
+  await reply.waitFor({ state: "detached" });
+  await act(2, "Reply").click();
+  const unfinished = await reply.inputValue();
+  await act(2, "Cancel").click();
+  await act(2, "Reply").click();
+  check(
+    "Escape keeps the text of a reply, and Cancel throws it away",
+    unfinished === "Not finished" && (await reply.inputValue()) === "",
+  );
+  await act(2, "Cancel").click();
   await look("threads", [1500, 900]);
   await act(2, "Resolve").click();
   await page.getByText("1 resolved").click();
