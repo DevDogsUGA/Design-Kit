@@ -1,9 +1,11 @@
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -112,6 +114,20 @@ describe("design-kit review", () => {
       result: { diagnostics: [{ id: "review.no-storybook" }] },
     });
   });
+  it.skipIf(process.platform === "win32")(
+    "does not open the review of another app through a link",
+    async () => {
+      writeProject();
+      writeStorybook("");
+      write("other/review.json", "{}");
+      symlinkSync(join(app, "other"), join(app, ".design-kit"));
+      expect(await review()).toMatchObject({
+        code: 2,
+        result: { diagnostics: [{ id: "review.state-linked" }] },
+      });
+      expect(readdirSync(join(app, "other"))).toEqual(["review.json"]);
+    },
+  );
   it("reports a port that the user chose and that is in use", async () => {
     writeProject();
     writeStorybook("");

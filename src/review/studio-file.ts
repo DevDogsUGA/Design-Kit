@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { lstat, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { prepareStateFolder } from "../core/recovery";
+import { prepareStateFolder, startOf } from "../core/recovery";
 import { hasCode, isRunning, readText, retryBusy } from "./lock";
 import { STATE_FOLDER } from "./store";
 import { isRecord } from "./values";
@@ -37,6 +37,15 @@ async function listFiles(
       ? []
       : [{ path: join(folder, entry.name), pid: Number(pid) }];
   });
+}
+
+/** True when the review of this app would be the one of another folder. */
+export const hasLinkedState = (appDir: string): Promise<boolean> =>
+  isLink(join(appDir, STATE_FOLDER));
+
+export async function hasOtherStudio(appDir: string): Promise<boolean> {
+  const files = await listFiles(appDir);
+  return files.some(({ pid }) => pid !== process.pid && isRunning(pid));
 }
 
 /** A link can lead to the studio of another app. */
@@ -71,34 +80,38 @@ export async function writeStudioFile(
     if (pid === process.pid || !isRunning(pid)) await rm(path, { force: true });
   const path = join(folder, `studio-${process.pid}.json`);
   const address: StudioAddress = { url, token, startedAt: Date.now() };
-  await writePrivate(path, `${JSON.stringify(address)}\n`);
+  const file = { ...address, process: startOf(process.pid) };
+  await writePrivate(path, `${JSON.stringify(file)}\n`);
   return () => rm(path, { force: true });
 }
 
 /**
  * The studios of an app, the newest first. A killed one leaves its file, and
- * another program can have its port now. So its process has to run. A caller still
- * has to try each address, because a process id can come back.
+ * another program can have its port and its process id now. So the process has to
+ * run, and it has to be the one that wrote the file, where the system says when a
+ * process began.
  */
 export async function findStudios(appDir: string): Promise<StudioAddress[]> {
   const files = await listFiles(appDir);
   const found = await Promise.all(
     files
       .filter(({ pid }) => isRunning(pid))
-      .map(async ({ path }) => readAddress(await readText(path))),
+      .map(async ({ path, pid }) => readAddress(await readText(path), pid)),
   );
   return found
     .filter((address) => address !== null)
     .sort((a, b) => b.startedAt - a.startedAt);
 }
 
-function readAddress(text: string | null): StudioAddress | null {
+function readAddress(text: string | null, pid: number): StudioAddress | null {
   try {
     const value: unknown = JSON.parse(text ?? "null");
     if (!isRecord(value)) return null;
     const { url, token, startedAt } = value;
     if (typeof url !== "string" || typeof token !== "string") return null;
     if (typeof startedAt !== "number") return null;
+    const began = startOf(pid);
+    if (began !== null && value.process !== began) return null;
     // Someone could commit such a file, to get what the agent writes.
     const { protocol, hostname } = new URL(url);
     return protocol === "http:" && hostname === "127.0.0.1"

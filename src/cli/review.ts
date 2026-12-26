@@ -4,6 +4,7 @@ import spawn from "cross-spawn";
 import type { CommandResult, SharedCliOptions } from "../core/cli-types";
 import { isInteractive } from "../core/notifier";
 import { packageRoot } from "../core/package-root";
+import { STATE_FOLDER } from "../core/recovery";
 import {
   MCP_PATH,
   type ReviewServer,
@@ -15,7 +16,7 @@ import {
   startStorybook,
   StorybookError,
 } from "../review/storybook";
-import { writeStudioFile } from "../review/studio-file";
+import { hasLinkedState, writeStudioFile } from "../review/studio-file";
 import {
   forgetWebhook,
   readWebhook,
@@ -43,6 +44,14 @@ export async function runReview(
   options: ReviewOptions,
 ): Promise<CommandResult> {
   const result = createResult("review");
+  if (await hasLinkedState(options.cwd))
+    return refuse(result, 2, {
+      ...errorDiagnostic(
+        "review.state-linked",
+        `${STATE_FOLDER} is a link, so this studio would show and change the review of another folder.`,
+      ),
+      fix: `Delete the link ${STATE_FOLDER} and start the studio again.`,
+    });
   // Storybook must not start with the files of a killed approval, or of a
   // command that runs.
   const recovery = canLock(options.cwd)
