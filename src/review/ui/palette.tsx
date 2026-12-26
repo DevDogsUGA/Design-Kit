@@ -18,8 +18,8 @@ import {
   type Result,
   searchCommands,
 } from "./palette-search";
+import { isMac } from "./shortcuts";
 
-const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent);
 export const PALETTE_KEY = isMac ? "⌘K" : "Ctrl K";
 const ALT_KEY = isMac ? "⌥" : "Alt ";
 const ADD_KEY = isMac ? "⌘Enter" : "Ctrl Enter";

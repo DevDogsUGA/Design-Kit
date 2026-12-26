@@ -257,8 +257,8 @@ try {
   const preview = page.frameLocator(".frame iframe:not(.old)").first();
   const box = page.locator(".commentBox");
   const field = box.getByRole("textbox", { name: "Comment" });
-  const inspect = page.getByRole("switch", { name: "Inspect" });
-  /** The preview hears about the switch in a message. */
+  const inspect = page.getByRole("button", { name: "Inspect", exact: true });
+  /** The preview hears about it in a message. A pick turns it off again. */
   async function setInspect(isActive) {
     if ((await isOn(inspect)) !== isActive) await inspect.click();
     await preview
@@ -268,7 +268,7 @@ try {
   const outline = page.locator(".pickOutline:not(.scope)");
   const toast = page.locator(".toast");
   const isOn = (toggle) =>
-    toggle.getAttribute("aria-checked").then((value) => value === "true");
+    toggle.getAttribute("aria-pressed").then((value) => value === "true");
   /** The largest distance between the sides of two elements on screen. */
   async function distance(one, other) {
     const [a, b] = [await one.boundingBox(), await other.boundingBox()];
@@ -297,11 +297,12 @@ try {
 
   await open("/library/comments-board");
   check(
-    "Inspect is on in the Library, with animations next to it",
-    (await isOn(inspect)) &&
-      (await isOn(page.getByRole("switch", { name: "Animations" }))),
+    "Inspect is off in the Library, and the animations play",
+    !(await isOn(inspect)) &&
+      (await isOn(page.getByRole("button", { name: "Animations" }))),
   );
   const title = preview.getByRole("heading");
+  await setInspect(true);
   await title.hover();
   await outline.waitFor();
   check(
@@ -316,8 +317,9 @@ try {
   await counter.click();
   await box.waitFor();
   check(
-    "A click opens the popover, and the app does not react",
-    (await counter.innerText()) === "Clicked 0" &&
+    "A click opens the popover, the app does not react, and Inspect ends",
+    !(await isOn(inspect)) &&
+      (await counter.innerText()) === "Clicked 0" &&
       (await field.evaluate((node) => node === document.activeElement)) &&
       (await box.locator("strong").innerText()) === "Board · button",
   );
@@ -325,6 +327,7 @@ try {
   await field.fill("Use a verb");
   await field.press("Shift+Enter");
   await field.pressSequentially("af1");
+  await setInspect(true);
   await preview.getByRole("button", { name: "Not now" }).click({ force: true });
   // Both buttons have the same label, so the outline tells them apart.
   const disabled = preview.getByRole("button", { name: "Not now" });
@@ -336,20 +339,18 @@ try {
     JSON.stringify(await field.inputValue()),
   );
   await page.keyboard.press("Escape");
-  const closed = (await box.count()) === 0 && (await isOn(inspect));
+  const closed = (await box.count()) === 0;
+  await setInspect(true);
   await page.keyboard.press("Escape");
-  check(
-    "Escape closes the popover, and then turns Inspect off",
-    closed && !(await isOn(inspect)),
-  );
   await setInspect(false);
+  check("Escape closes the popover, and it turns Inspect off", closed);
   await counter.click();
   await preview.getByText("Clicked 1").waitFor();
   check("The app works with Inspect off", (await box.count()) === 0);
   await setInspect(true);
 
   // Someone who uses only the keyboard.
-  await inspect.focus();
+  await page.getByRole("button", { name: "Compare", exact: true }).focus();
   await page.keyboard.press("Shift+Tab");
   const focused = await preview
     .locator(":focus")
@@ -366,10 +367,75 @@ try {
       (await page.evaluate(() => document.activeElement?.tagName)) === "IFRAME",
     await page.evaluate(() => document.activeElement?.tagName),
   );
+  await setInspect(true);
   await counter.click();
   check("Cancel throws the text away", (await field.inputValue()) === "");
   await page.keyboard.press("Escape");
 
+  // The keys, which the preview sends on while it has the focus.
+  const compare = page.getByRole("button", { name: "Compare", exact: true });
+  const animations = page.getByRole("button", { name: "Animations" });
+  /** A press of the key shows after the next message of the preview. */
+  const becomes = async (button, isActive) => {
+    for (let i = 0; i < 40 && (await isOn(button)) !== isActive; i += 1)
+      await page.waitForTimeout(50);
+    return (await isOn(button)) === isActive;
+  };
+  for (const where of ["studio", "preview"]) {
+    if (where === "preview") await counter.click();
+    else await page.locator(".frameSize").click();
+    await page.keyboard.down("Control");
+    const isAdding = await becomes(compare, true);
+    await page.keyboard.up("Control");
+    const isDone = await becomes(compare, false);
+    await page.keyboard.down("m");
+    const isPaused = await becomes(animations, false);
+    const isPressed = await animations.evaluate((node) =>
+      node.classList.contains("pressed"),
+    );
+    await page.keyboard.up("m");
+    await page.keyboard.press("m");
+    check(
+      `The keys work and show on their buttons while the ${where} has the focus`,
+      isAdding &&
+        isDone &&
+        isPaused &&
+        isPressed &&
+        (await becomes(animations, true)),
+      `${isAdding}, ${isDone}, ${isPaused}, ${isPressed}`,
+    );
+    await page.keyboard.down("i");
+    await becomes(inspect, true);
+    await setInspect(true);
+    await title.click();
+    await box.waitFor();
+    const staysOn = await isOn(inspect);
+    // The system repeats a key that is down.
+    await page.keyboard.down("i");
+    await page.keyboard.down("i");
+    await preview.getByText("One badge").click();
+    await box.getByText("Badge", { exact: true }).waitFor();
+    await page.keyboard.down("i");
+    await page.keyboard.up("i");
+    const isOver = await becomes(inspect, false);
+    check(
+      `Inspect picks while its key is down in the ${where}, and types nothing`,
+      staysOn && isOver && (await field.inputValue()) === "",
+      `${staysOn}, ${isOver}, ${await field.inputValue()}`,
+    );
+    await page.keyboard.press("Escape");
+    await box.waitFor({ state: "detached" });
+  }
+  await page.keyboard.press("i");
+  const isArmed = await becomes(inspect, true);
+  await page.waitForTimeout(300);
+  await page.keyboard.press("i");
+  check(
+    "A tap of the key is like a click on Inspect",
+    isArmed && (await becomes(inspect, false)),
+  );
+
+  await setInspect(true);
   await preview.getByText("One badge").click();
   await box.waitFor();
   const parts = box.getByRole("group", { name: "Comment on" });
@@ -465,7 +531,12 @@ try {
       (await preview.locator("dialog[open]").count()) === 1,
     `${inModal}, ${modalOutline} px off`,
   );
-  await open("/library/comments-board?story=plays");
+  await open("/library/comments-board?story=plain");
+  await setInspect(true);
+  await page
+    .getByRole("toolbar", { name: "Preview" })
+    .getByRole("button", { name: "Plays" })
+    .click();
   await preview.getByText("Clicked 1").waitFor();
   check("A play function can click while Inspect is on", await isOn(inspect));
 
@@ -487,6 +558,7 @@ try {
   await box.waitFor({ state: "detached" });
 
   // Opening the inner component.
+  await setInspect(true);
   await preview.getByText("One badge").click();
   await parts.getByRole("button", { name: "Row" }).click();
   await box.getByRole("button", { name: "Open Row" }).click();
@@ -495,12 +567,12 @@ try {
   check("The popover opens an inner component", (await box.count()) === 0);
 
   // Animations.
-  await page.getByRole("switch", { name: "Animations" }).click();
+  await page.getByRole("button", { name: "Animations" }).click();
   const paused = preview.locator("#design-kit-review-paused");
   await paused.waitFor({ state: "attached" });
-  await page.getByRole("switch", { name: "Animations" }).click();
+  await page.getByRole("button", { name: "Animations" }).click();
   await paused.waitFor({ state: "detached" });
-  check("The switch pauses the animations of the previews", true);
+  check("The button pauses the animations of the previews", true);
 
   // ---- Threads. 1 is on Badge, 2 and 3 are on Board.
 
@@ -526,6 +598,7 @@ try {
   );
   const kind = page.locator(".propEditor").getByRole("textbox");
   await kind.first().fill("Edited");
+  await setInspect(true);
   await preview.getByRole("heading", { name: "Edited" }).click();
   await field.fill("Too long");
   await field.press("Enter");
@@ -669,6 +742,7 @@ try {
     return distance;
   }
   const rows = preview.locator(".list");
+  await setInspect(true);
   await preview.getByText("Two badge").click();
   await field.fill("Wrong color");
   await box.getByRole("button", { name: /Suggestion/ }).click();
@@ -719,12 +793,12 @@ try {
     "A pin opens its thread, also with the keyboard and a closed panel",
     ((await thread(3).getAttribute("class")) ?? "").includes("focused"),
   );
-  const pins = page.getByRole("switch", { name: "Pins" });
+  const pins = page.getByRole("button", { name: "Pins", exact: true });
   await pins.click();
   await pin(3).waitFor({ state: "detached" });
   await pins.click();
   await pin(3).waitFor();
-  check("The switch hides the pins", true);
+  check("The button hides the pins", true);
   // Someone edits the component while its preview is open.
   const boardFile = join(app, folder, "board.tsx");
   writeFileSync(
@@ -778,13 +852,14 @@ try {
   await act(3, "Resolve").click();
   await page.getByText("1 resolved").waitFor();
   await open("/review/comments-board/variations?story=plain", null);
-  await page.getByRole("switch", { name: "Inspect" }).waitFor();
+  await inspect.waitFor();
   const strip = page.locator(".reviewStrip");
   const row = page.locator(".variationTable tbody tr");
   const [total, cells] = [
     await page.locator(".cellButton").count(),
     await row.first().locator(".cellButton").count(),
   ];
+  await setInspect(true);
   await title.click();
   await field.fill("Too close to the edge");
   await field.press("Enter");
@@ -957,6 +1032,7 @@ try {
   const newest = async () => (await readComments()).at(-1);
 
   await open("/library/comments-board?story=plain");
+  await setInspect(true);
   await title.click();
   await field.fill("First");
   let releaseSaves = holdSaves();
@@ -1070,9 +1146,7 @@ try {
   };
   const sources = /comments-check/;
   await open("/library/comments-board?story=plain");
-  await preview
-    .locator("#design-kit-review-inspecting")
-    .waitFor({ state: "attached" });
+  await setInspect(true);
   await page.route(sources, holdReads);
   await title.click();
   for (let i = 0; i < 40 && reads === 0; i += 1) await page.waitForTimeout(50);
@@ -1130,6 +1204,7 @@ try {
   // ---- An item that leaves the app
 
   await open("/library/comments-row", null);
+  await setInspect(true);
   await preview.getByText("Alone", { exact: true }).click();
   await field.fill("Lonely");
   await field.press("Enter");

@@ -4,13 +4,13 @@ import { BUILT, formatAddress, type View } from "../address";
 import type { ReviewState, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
 import { flaggedVariations } from "../places";
-import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { isWorkspaceCovered } from "./drawer";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
 import { type Picked, type Previews, settlePicks, sightOf } from "./previews";
 import { isLate } from "./reports";
+import { isTyping } from "./shortcuts";
 import { firstOpenStep, isCovered } from "./status";
 import { currentAddress, navigate } from "./use-address";
 

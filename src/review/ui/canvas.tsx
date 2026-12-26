@@ -7,25 +7,20 @@ import {
   useState,
 } from "react";
 import { isWorkspaceCovered } from "./drawer";
+import { useIsHeld, useShortcuts } from "./shortcuts";
 import { tip } from "./tooltips";
 import { cls, Icon } from "./ui";
 
 const LIMITS = [0.05, 4] as const;
 /** An element closer to the edge of the canvas counts as hidden. */
 const EDGE = 24;
+/** Below fitted previews, for the toolbar. Above them, a label comes under it. */
+const BAR = 46;
+const LABEL = 26;
+const NO_KEYS = {};
 const clamp = (n: number, low: number, high: number) =>
   Math.max(low, Math.min(high, n));
 
-export function isTyping(event: Event): boolean {
-  return event
-    .composedPath()
-    .some(
-      (node) =>
-        node instanceof HTMLElement &&
-        (node.isContentEditable ||
-          /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName)),
-    );
-}
 const isInside = (event: Event, selector: string) =>
   event
     .composedPath()
@@ -45,6 +40,7 @@ export function Canvas({
   fitKey,
   full,
   tools,
+  display,
   className,
   padding = 38,
   smallest = LIMITS[0],
@@ -57,13 +53,16 @@ export function Canvas({
    * plain wheel, which a small canvas leaves to the panel around it.
    */
   full?: { isOn: boolean; set: (full: boolean) => void };
-  /** Shown in the upper left corner. */
+  /** A toolbar of its own, in the upper left corner. */
   tools?: ReactNode;
+  /** Buttons for what the previews show, next to the zoom. */
+  display?: ReactNode;
   className?: string;
   padding?: number;
   /** Fitting never makes the content smaller than this. */
   smallest?: number;
 }) {
+  const isMain = full !== undefined;
   const view = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const camera = useRef({ x: 0, y: 0, z: 1 });
@@ -85,9 +84,14 @@ export function Canvas({
     const { offsetWidth: cw, offsetHeight: ch } = content.current;
     const { clientWidth: w, clientHeight: h } = view.current;
     if (!cw || !ch || !w || !h) return;
-    const wanted = Math.min((w - padding * 2) / cw, (h - padding * 2) / ch, 1);
+    const [top, bottom] = isMain ? [BAR + LABEL, BAR] : [padding, padding];
+    const wanted = Math.min((w - padding * 2) / cw, (h - top - bottom) / ch, 1);
     const z = clamp(Math.max(smallest, wanted), ...LIMITS);
-    const start = { x: (w - cw * z) / 2, y: (h - ch * z) / 2, z };
+    const start = {
+      x: (w - cw * z) / 2,
+      y: (h + top - bottom - ch * z) / 2,
+      z,
+    };
     // Content that is larger than the area opens on its main part.
     const main = content.current.querySelector("[data-focus-node]");
     if (main instanceof HTMLElement) {
@@ -132,7 +136,6 @@ export function Canvas({
       top < area.height - EDGE;
     if (!isVisible) pan(area.width / 2 - left, area.height / 2 - top);
   }
-  const isMain = full !== undefined;
   const step = (by: number) => zoomTo(camera.current.z * by);
 
   useLayoutEffect(fit, [fitKey]);
@@ -141,8 +144,16 @@ export function Canvas({
     const node = view.current;
     const inner = content.current;
     if (!node || !inner) return;
+    let { clientWidth: width, clientHeight: height } = node;
     const observer = new ResizeObserver(() => {
+      const { clientWidth: w, clientHeight: h } = node;
+      if (!w || !h) return;
       if (!moved.current) fit();
+      // A panel opened, closed or changed its width. What was in the middle
+      // stays there, at the zoom that the reviewer chose.
+      else if (w !== width || h !== height)
+        pan((w - width) / 2, (h - height) / 2);
+      [width, height] = [w, h];
     });
     observer.observe(node);
     observer.observe(inner);
@@ -228,34 +239,28 @@ export function Canvas({
     };
   }, []);
   useEffect(() => {
-    if (!full) return;
-    const { isOn, set } = full;
+    if (!full?.isOn) return;
+    const { set } = full;
     function key(event: KeyboardEvent) {
       if (event.defaultPrevented || isWorkspaceCovered()) return;
-      if (isOn && event.key === "Escape") {
-        set(false);
-        return;
-      }
-      if (isTyping(event)) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const actions: Record<string, () => void> = {
-        "+": () => step(1.25),
-        "=": () => step(1.25),
-        "-": () => step(0.8),
-        0: fit,
-        1: () => zoomTo(1),
-        f: () => set(!isOn),
-      };
-      const action = Object.hasOwn(actions, event.key)
-        ? actions[event.key]
-        : undefined;
-      if (!action) return;
-      event.preventDefault();
-      action();
+      if (event.key === "Escape") set(false);
     }
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+  useShortcuts(
+    full
+      ? {
+          "+": () => step(1.25),
+          "-": () => step(0.8),
+          0: fit,
+          1: () => zoomTo(1),
+          F: () => full.set(!full.isOn),
+        }
+      : NO_KEYS,
+  );
+  const levelKey = isMain ? "1" : undefined;
+  const isLevelHeld = useIsHeld(levelKey);
   const percent = Math.round((zoom ?? 1) * 100);
   return (
     <div
@@ -278,54 +283,55 @@ export function Canvas({
       </div>
       {tools}
       <div
-        className="canvasControls row"
+        className="canvasControls viewControls"
         role="toolbar"
-        aria-label={`${label} zoom`}
+        aria-label={isMain ? "View" : `${label} zoom`}
       >
-        <Icon
-          icon={Minus}
-          title="Zoom out"
-          keys={isMain ? "-" : undefined}
-          onClick={() => step(0.8)}
-        />
-        <button
-          type="button"
-          className="zoomLevel"
-          aria-label={`${percent}%, zoom to 100%`}
-          {...tip(
-            "Zoom to 100%",
-            "Show the actual size.",
-            isMain ? "1" : undefined,
-          )}
-          onClick={() => zoomTo(1)}
-        >
-          {percent}%
-        </button>
-        <Icon
-          icon={Plus}
-          title="Zoom in"
-          keys={isMain ? "+" : undefined}
-          onClick={() => step(1.25)}
-        />
-        <Icon
-          icon={Maximize}
-          title="Fit to view"
-          hint="Fit everything in the canvas."
-          keys={isMain ? "0" : undefined}
-          onClick={fit}
-        />
-        {full && (
+        <div role="group" aria-label="Zoom">
           <Icon
-            icon={full.isOn ? Shrink : Expand}
-            title={full.isOn ? "Exit full screen" : "Full screen"}
-            hint={
-              full.isOn
-                ? "Show the bars and panels."
-                : "Hide the bars and panels."
-            }
-            keys="F"
-            onClick={() => full.set(!full.isOn)}
+            icon={Minus}
+            title="Zoom out"
+            keys={isMain ? "-" : undefined}
+            onClick={() => step(0.8)}
           />
+          <button
+            type="button"
+            className={cls("zoomLevel", isLevelHeld && "pressed")}
+            aria-label={`${percent}%, zoom to 100%`}
+            {...tip("Zoom to 100%", "Show the actual size.", levelKey)}
+            onClick={() => zoomTo(1)}
+          >
+            {percent}%
+          </button>
+          <Icon
+            icon={Plus}
+            title="Zoom in"
+            keys={isMain ? "+" : undefined}
+            onClick={() => step(1.25)}
+          />
+          <Icon
+            icon={Maximize}
+            title="Fit to view"
+            hint="Fit everything in the canvas."
+            keys={isMain ? "0" : undefined}
+            onClick={fit}
+          />
+        </div>
+        {full && (
+          <div role="group" aria-label="Display">
+            {display}
+            <Icon
+              icon={full.isOn ? Shrink : Expand}
+              title={full.isOn ? "Exit full screen" : "Full screen"}
+              hint={
+                full.isOn
+                  ? "Show the bars and panels."
+                  : "Hide the bars and panels."
+              }
+              keys="F"
+              onClick={() => full.set(!full.isOn)}
+            />
+          </div>
         )}
       </div>
     </div>

@@ -1,4 +1,9 @@
-import { Clapperboard, MapPin, MessageSquarePlus } from "lucide-react";
+import {
+  Clapperboard,
+  Columns2,
+  MapPin,
+  SquareMousePointer,
+} from "lucide-react";
 import { type ComponentProps, useEffect, useRef, useState } from "react";
 import type {
   ElementSpot,
@@ -12,12 +17,19 @@ import { type Annotations, labelOf } from "./annotations";
 import { revealOnCanvas } from "./canvas";
 import { useStudio } from "./context";
 import { SEVERITIES } from "./severity";
+import { COMPARE_KEY, INSPECT_KEY, useIsHeld, useShortcuts } from "./shortcuts";
 import { StoryFrame } from "./story-frame";
-import { cls, Switch } from "./ui";
+import { cls, Icon, Tool } from "./ui";
 
 /** Ids of what the popover is about. A comment's id is never one of these. */
 const PICKED = "picked";
 const PART = "part";
+
+/** While it is on, each click adds a preview and replaces none. */
+export interface Compare {
+  isOn: boolean;
+  set: (isOn: boolean) => void;
+}
 
 /** A preview whose elements the reviewer can point at. */
 export function AnnotatedStory({
@@ -87,7 +99,7 @@ export function AnnotatedStory({
           </>
         )}
         {part && <Outline area={area} rect={part} isPart />}
-        {!tool.picked && hovered && (
+        {hovered && (
           <Outline area={area} rect={hovered.rect} label={labelOf(hovered)} />
         )}
         <Pins {...{ tool, pins, spots, area }} />
@@ -205,36 +217,67 @@ function Pins({
   });
 }
 
-/** The switches in the upper left corner of the canvas. */
-export function CanvasTools({ tool }: { tool: Annotations }) {
+/** The toolbar in the upper left corner of the canvas. */
+export function CanvasTools({
+  tool,
+  compare,
+}: {
+  tool: Annotations;
+  compare: Compare;
+}) {
+  const isAdding = useIsHeld(COMPARE_KEY);
   return (
     <div
       className="canvasControls previewTools"
-      data-tips="right"
       role="toolbar"
-      aria-label="Preview options"
+      aria-label="Tools"
     >
-      <Switch
-        icon={MessageSquarePlus}
-        label="Inspect"
-        hint="Click an element to comment on it or open its component. Escape turns this off."
-        checked={tool.isInspecting}
-        onChange={tool.setInspecting}
+      <Tool
+        icon={Columns2}
+        name="Compare"
+        hint={`Show several designs, devices, themes and stories side by side. Or hold ${COMPARE_KEY} and click them.`}
+        keys={COMPARE_KEY}
+        isOn={compare.isOn || isAdding}
+        onClick={() => compare.set(!compare.isOn)}
       />
-      <Switch
-        icon={Clapperboard}
-        label="Animations"
-        hint="Play or pause the animations in the previews."
-        checked={!tool.isPaused}
-        onChange={(isOn) => tool.setPaused(!isOn)}
-      />
-      <Switch
-        icon={MapPin}
-        label="Pins"
-        hint="Show or hide the comment pins."
-        checked={tool.hasPins}
-        onChange={tool.setPins}
+      <Tool
+        icon={SquareMousePointer}
+        name="Inspect"
+        hint="Click one element to comment on it or open its component. Hold the key to pick several."
+        keys={INSPECT_KEY}
+        isOn={tool.isInspecting}
+        onClick={tool.toggleInspect}
       />
     </div>
+  );
+}
+
+/** What the previews show, in the toolbar with the zoom. */
+export function DisplayToggles({ tool }: { tool: Annotations }) {
+  const { isPaused, setPaused, hasPins, setPins } = tool;
+  useShortcuts({
+    // A approves the variations on screen.
+    M: () => setPaused(!isPaused),
+    P: () => setPins(!hasPins),
+  });
+  return (
+    <>
+      <Icon
+        icon={Clapperboard}
+        title="Animations"
+        hint="Play or pause the animations in the previews."
+        keys="M"
+        active={!isPaused}
+        onClick={() => setPaused(!isPaused)}
+      />
+      <Icon
+        icon={MapPin}
+        title="Pins"
+        hint="Show or hide the comment pins."
+        keys="P"
+        active={hasPins}
+        onClick={() => setPins(!hasPins)}
+      />
+    </>
   );
 }

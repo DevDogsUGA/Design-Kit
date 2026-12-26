@@ -11,11 +11,11 @@ import type { Comment } from "../comments";
 import type { FrameReport } from "../frame-messages";
 import type { ReviewItem } from "../items";
 import { findPreview, type LibraryPlace, type Part, partsAt } from "../places";
-import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { typedSince, type Written } from "./drafts";
 import { isWorkspaceCovered } from "./drawer";
+import { INSPECT_KEY, isTyping, useIsHeld } from "./shortcuts";
 import { navigate, useAddress } from "./use-address";
 
 export interface Picked {
@@ -41,8 +41,9 @@ export interface Picked {
 const BLANK: Written = { text: "", severity: "blocking" };
 
 export interface Annotations {
+  /** The next click in a preview picks an element, and then this is off. */
   isInspecting: boolean;
-  setInspecting: (isOn: boolean) => void;
+  toggleInspect: () => void;
   isPaused: boolean;
   setPaused: (isPaused: boolean) => void;
   picked: Picked | null;
@@ -82,12 +83,46 @@ export interface Annotations {
   canShow: (comment: Comment) => boolean;
   /** Restores the preview where the comment was written. */
   show: (comment: Comment) => void;
-  /** Closes the box, or turns Inspect off when no box is open. */
+  /** Turns Inspect off, or closes the box when it is off. */
   escape: () => void;
 }
 
 /** Time for the preview of a comment to open and find its element. */
 const REVEAL_MS = 10_000;
+/** A shorter press of the key is like a click on the button. */
+const TAP_MS = 250;
+
+/**
+ * Inspect as in the developer tools of a browser. The button or a tap of the key
+ * arms it for one pick. While the reviewer holds the key, every click picks.
+ */
+function useInspect(area: View["area"]) {
+  const [isArmed, setArmed] = useState(false);
+  const isHeld = useIsHeld(INSPECT_KEY);
+  const press = useRef<{ at: number; wasOn: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (isHeld) {
+      press.current = { at: Date.now(), wasOn: isArmed };
+      return;
+    }
+    const last = press.current;
+    if (!last) return;
+    press.current = null;
+    setArmed(!last.wasOn && Date.now() - last.at < TAP_MS);
+    // Only the key ends a press.
+  }, [isHeld]);
+  useEffect(() => setArmed(false), [area]);
+  return {
+    isArmed,
+    isInspecting: isArmed || isHeld,
+    toggle: () => setArmed(!isArmed),
+    /** After a pick, or when the reviewer stops. */
+    disarm() {
+      setArmed(false);
+      if (press.current) press.current = { at: 0, wasOn: true };
+    },
+  };
+}
 
 /** "Card · h2", or only the tag for an element without a component. */
 export const labelOf = ({
@@ -119,7 +154,7 @@ export function useAnnotations({
 }): Annotations {
   const { area, item, step } = view;
   const { project, state } = useStudio();
-  const [isInspecting, setInspecting] = useState(true);
+  const inspect = useInspect(area);
   const [isPaused, setPaused] = useState(false);
   const [picked, setPicked] = useState<Picked | null>(null);
   /** It outlives the box, so choosing another element keeps the text. */
@@ -136,8 +171,6 @@ export function useAnnotations({
   const [opened, setOpened] = useState(0);
   const takesFocus = useRef(false);
 
-  // Library and Review both open with Inspect on.
-  useEffect(() => setInspecting(true), [area]);
   // Another view does not have the element. The text waits for the next one.
   const address = useAddress();
   useEffect(() => setPicked(null), [address]);
@@ -147,8 +180,8 @@ export function useAnnotations({
     setPicked(null);
   }
   function escape() {
-    if (picked) close();
-    else setInspecting(false);
+    if (inspect.isArmed) inspect.disarm();
+    else if (picked) close();
   }
   async function save() {
     const text = draft.text.trim();
@@ -217,7 +250,7 @@ export function useAnnotations({
         event.target instanceof Element && event.target.closest(".commentBox");
       // Another field uses Escape itself.
       if (isTyping(event) && !isInBox) return;
-      if (!picked && (!isInspecting || isWorkspaceCovered())) return;
+      if (!picked && (!inspect.isArmed || isWorkspaceCovered())) return;
       event.preventDefault();
       escape();
     };
@@ -230,16 +263,15 @@ export function useAnnotations({
   }, []);
 
   return {
-    ...{ isInspecting, isPaused, setPaused, picked, anchor, draft, setDraft },
+    ...{ isPaused, setPaused, picked, anchor, draft, setDraft },
+    isInspecting: inspect.isInspecting,
+    toggleInspect: inspect.toggle,
     ...{ isSaving, failure, escape, focused, opened, show },
     ...{ hasPins, setPins, revealing, takesFocus },
     open: (comment) => openThread(comment, true),
     canShow: ({ place }) => findPreview(place, project.items) !== null,
-    setInspecting(isOn) {
-      setInspecting(isOn);
-      if (!isOn) setPicked(null);
-    },
     pick(report, place, focus) {
+      inspect.disarm();
       if (!item || !state?.items[item.id] || isSaving) return;
       const { rect: _, ...element } = report.element;
       const parts = partsAt(report.parts, {

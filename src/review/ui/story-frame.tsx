@@ -24,6 +24,7 @@ import type {
 } from "../frame-messages";
 import type { PropValue } from "../props";
 import { issuesOf } from "./reports";
+import { checkFocus } from "./shortcuts";
 import { cls } from "./ui";
 
 /** Space around the content, for focus rings and shadows. */
@@ -325,6 +326,17 @@ export function StoryFrame({
         break;
       case "content":
         if (rendered === storyId) setContent({ storyId, rect: message.rect });
+        break;
+      case "key":
+        // The studio handles it as if it had the focus.
+        if (message.key.event === "blur") checkFocus();
+        else
+          window.dispatchEvent(
+            new KeyboardEvent(message.key.event, {
+              ...message.key,
+              cancelable: true,
+            }),
+          );
         break;
       case "wheel": {
         // The canvas handles it as if the pointer were over the canvas.

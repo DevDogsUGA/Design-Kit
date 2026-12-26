@@ -60,6 +60,27 @@ export type FrameRequest =
   /** Reports the area that the content covers, now and after each change. */
   | { type: "watch-content" };
 
+/**
+ * Lowercase names of the keys that a frame sends to the studio. None of them
+ * approves anything.
+ */
+export const STUDIO_KEYS: readonly string[] = [
+  ...["control", "meta", "i", "m", "p", "f", "0", "1", "+", "=", "-"],
+];
+
+/** A key that the page did not use, or the page lost the focus. */
+export type FrameKey =
+  | {
+      type: "key";
+      event: "keydown" | "keyup";
+      key: string;
+      ctrlKey: boolean;
+      metaKey: boolean;
+      altKey: boolean;
+      repeat: boolean;
+    }
+  | { type: "key"; event: "blur" };
+
 /** What a frame says about its elements. */
 export type FrameReport =
   | {

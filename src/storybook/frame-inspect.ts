@@ -103,7 +103,8 @@ export function startInspector(
     picks += 1;
     const number = picks;
     void describe(element).then((found) => {
-      if (number !== picks || !isInspecting) return;
+      // The reviewer can release the key of Inspect before this.
+      if (number !== picks) return;
       // Another story, or a new render of this one, took its place.
       if (!element.isConnected) return;
       hovered = null;
@@ -149,9 +150,12 @@ export function startInspector(
     event.stopImmediatePropagation();
     pick(activeElement, null);
   }
-  /** A dialog in the app uses Escape first. */
+  /**
+   * A dialog in the app uses Escape first. The comment box can be open while
+   * Inspect is off.
+   */
   function escape(event: KeyboardEvent) {
-    if (isInspecting && event.key === "Escape" && !event.defaultPrevented)
+    if (event.key === "Escape" && event.isTrusted && !event.defaultPrevented)
       send({ type: "escape" });
   }
 

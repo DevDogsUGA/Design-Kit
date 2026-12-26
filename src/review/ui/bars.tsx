@@ -1,6 +1,5 @@
 import {
   Check,
-  CopyPlus,
   Hammer,
   type LucideIcon,
   Monitor,
@@ -29,7 +28,7 @@ import type { ReviewItem, ReviewStory } from "../items";
 import { DEVICE_IDS, type Device, DEVICES } from "../project";
 import { BUILT_NAME, Swatch, useDesigns, useStudio } from "./context";
 import { tip } from "./tooltips";
-import { cls, Icon, Switch } from "./ui";
+import { cls, Icon } from "./ui";
 
 function Labelled({
   label,
@@ -244,8 +243,6 @@ export function ViewBar({
   view,
   item,
   variations,
-  isMulti,
-  setMulti,
   onDesign,
   onDevice,
   onTheme,
@@ -254,8 +251,6 @@ export function ViewBar({
   view: View;
   item: ReviewItem;
   variations: readonly Variation[] | null;
-  isMulti: boolean;
-  setMulti: (multi: boolean) => void;
   onDesign: Pick<string>;
   onDevice: Pick<Device>;
   onTheme: Pick<ColorScheme>;
@@ -305,15 +300,6 @@ export function ViewBar({
           />
         </Labelled>
       )}
-      <Labelled label="Multi-select" className="multi">
-        <Switch
-          icon={CopyPlus}
-          label="Multi-select"
-          hint="Select several designs, devices, themes and stories. Or hold Ctrl or Command and click."
-          checked={isMulti}
-          onChange={setMulti}
-        />
-      </Labelled>
     </div>
   );
 }

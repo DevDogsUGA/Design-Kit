@@ -47,7 +47,7 @@ export function Comments({
       <List
         tool={tool}
         comments={commentsOn(item.id, comments)}
-        empty="Turn on Inspect and click an element to leave a comment."
+        empty="Choose Inspect and click an element to leave a comment."
       />
       {inside.length > 0 && (
         <List tool={tool} comments={inside} title="On components inside" />

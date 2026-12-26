@@ -270,6 +270,69 @@ try {
   await page.getByTitle("Show only Desktop").click();
   await settled(1);
 
+  check(
+    "A frame shows its device and the size of it",
+    (await page.locator(".frameHead").innerText()).replace(/\s+/g, " ") ===
+      "Desktop 1280 × 800",
+    await page.locator(".frameHead").innerText(),
+  );
+
+  // Panels. The previews stay in the middle, also after the user moved them.
+  /** How far the preview is from the middle of the canvas. */
+  const fromMiddle = () =>
+    page.evaluate(() => {
+      const middle = (selector) => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        return [box.x + box.width / 2, box.y + box.height / 2];
+      };
+      const [x, y] = middle(".frame .preview");
+      const [canvasX, canvasY] = middle(".canvas.main");
+      return [Math.round(x - canvasX), Math.round(y - canvasY)];
+    });
+  const widthOf = async () =>
+    (await page.locator(".canvas.main").boundingBox()).width;
+  const toggleDetails = page.getByRole("button", {
+    name: "Details",
+    exact: true,
+  });
+  const offsets = [await fromMiddle()];
+  const fullWidth = await widthOf();
+  await toggleDetails.click();
+  await page.waitForTimeout(200);
+  offsets.push(await fromMiddle());
+  const isWider = (await widthOf()) > fullWidth;
+  await toggleDetails.click();
+  await page.waitForTimeout(200);
+  check(
+    "Fitted previews stay in the middle when a panel closes",
+    isWider && offsets.every(([x]) => Math.abs(x) <= 1),
+    offsets.join(" and "),
+  );
+  await page.locator(".canvas.main").hover({ position: { x: 20, y: 300 } });
+  await page.mouse.wheel(40, 60);
+  await page.waitForTimeout(100);
+  const moved = [await fromMiddle()];
+  await toggleDetails.click();
+  await page.waitForTimeout(200);
+  moved.push(await fromMiddle());
+  await toggleDetails.click();
+  const line = page.getByRole("separator", { name: "Width of the item list" });
+  await line.focus();
+  for (let i = 0; i < 4; i += 1) await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(200);
+  moved.push(await fromMiddle());
+  await line.dblclick();
+  await page.waitForTimeout(200);
+  check(
+    "Moved previews keep their place around the middle",
+    moved[0].join() !== offsets[0].join() &&
+      moved.every(([x, y]) =>
+        [x - moved[0][0], y - moved[0][1]].every((n) => Math.abs(n) <= 1),
+      ),
+    moved.join(" and "),
+  );
+  await page.getByRole("button", { name: "Fit to view" }).click();
+
   // Selection. None of it adds to the history.
   const before = await entries();
   const bar = page.getByRole("toolbar", { name: "Preview" });
@@ -288,12 +351,12 @@ try {
   );
   await button("Desktop").click({ modifiers: ["Control"] });
   await settled(2);
-  await page.getByRole("switch", { name: "Multi-select" }).click();
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
   await bar.getByRole("button", { name: "Loud" }).click();
   await settled(4);
   await shot("four");
   check(
-    "Multi-select shows every combination",
+    "Compare shows every combination",
     (await path()) ===
       "/library/check-notice?story=plain,loud&screen=desktop,phone" &&
       (await page.locator(".frameLabel").allInnerTexts()).includes(
@@ -308,7 +371,7 @@ try {
     "An edit reaches every preview of that story and no other",
     (await preview(0).getByRole("heading", { name: "Hello" }).count()) === 1,
   );
-  await page.getByRole("switch", { name: "Multi-select" }).click();
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
   await page.getByRole("button", { name: "Desktop, Plain" }).click();
   await settled(1);
   check(
@@ -370,8 +433,7 @@ try {
     `${scrolled} px, ${first} to ${await zoom()}`,
   );
 
-  // With Inspect on, a click is about the element and not for the app.
-  await page.getByRole("switch", { name: "Inspect" }).click();
+  // Inspect is off, so a click is for the app.
   await bar.getByRole("button", { name: "With Links" }).click();
   await preview().getByText("Page link").waitFor();
   // The zoomed preview can lie under the panel, which would take the clicks.

@@ -11,7 +11,12 @@ import { BUILT, versionsOf, type View } from "../address";
 import type { ItemReview, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
 import { DEVICES } from "../project";
-import { AnnotatedStory, CanvasTools } from "./annotated-story";
+import {
+  AnnotatedStory,
+  CanvasTools,
+  type Compare,
+  DisplayToggles,
+} from "./annotated-story";
 import type { Annotations } from "./annotations";
 import type { Edits, Prepared } from "./app";
 import { Canvas } from "./canvas";
@@ -37,6 +42,7 @@ export function Stage({
   show,
   onPrepared,
   onIsolate,
+  compare,
   full,
 }: {
   view: View;
@@ -52,6 +58,7 @@ export function Stage({
   show: Show;
   onPrepared: (storyId: string, prepared: Prepared) => void;
   onIsolate: (frame: Frame) => void;
+  compare: Compare;
   full: { isOn: boolean; set: (full: boolean) => void };
 }) {
   const { project } = useStudio();
@@ -92,15 +99,18 @@ export function Stage({
         label="Previews"
         fitKey={fitKey}
         full={full}
-        tools={<CanvasTools tool={tool} />}
+        tools={<CanvasTools {...{ tool, compare }} />}
+        display={<DisplayToggles tool={tool} />}
       >
         <div
-          className="frames"
+          className={cls("frames", columns === 1 && "oneColumn")}
           style={{ gridTemplateColumns: `repeat(${columns}, max-content)` }}
         >
           {frames.map((frame) => {
             const { id, at, design, story, device, theme } = frame;
-            const label = labelOf(frame, varying, nameOf);
+            const label =
+              labelOf(frame, varying, nameOf) || DEVICES[device].name;
+            const { width, height } = project.devices[device];
             const variation = variationOf(frame);
             // Only the Library shows and resets the changed props.
             const args =
@@ -116,9 +126,9 @@ export function Stage({
                   gridRow: Math.floor(at / columns) + 1,
                 }}
               >
-                {label && (
-                  <div className="frameHead">
-                    {current && variation && (
+                <div className="frameHead">
+                  <div className="frameName">
+                    {frames.length > 1 && current && variation && (
                       <ApproveToggle
                         label={label}
                         isApproved={variation.isApproved}
@@ -134,16 +144,25 @@ export function Stage({
                         }
                       />
                     )}
-                    <button
-                      type="button"
-                      className="frameLabel"
-                      title={`Show only ${label}`}
-                      onClick={() => onIsolate(frame)}
-                    >
-                      <span>{label}</span>
-                    </button>
+                    {frames.length > 1 ? (
+                      <button
+                        type="button"
+                        className="frameLabel"
+                        title={`Show only ${label}`}
+                        onClick={() => onIsolate(frame)}
+                      >
+                        <span>{label}</span>
+                      </button>
+                    ) : (
+                      <b className="frameLabel">
+                        <span>{label}</span>
+                      </b>
+                    )}
                   </div>
-                )}
+                  <small className="frameSize">
+                    {width} × {height}
+                  </small>
+                </div>
                 <AnnotatedStory
                   tool={tool}
                   place={{

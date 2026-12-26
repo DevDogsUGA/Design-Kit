@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { readSaved, save } from "./saved";
+import { useIsHeld } from "./shortcuts";
 import { tip } from "./tooltips";
 import { navigate } from "./use-address";
 
@@ -31,7 +32,7 @@ export function Icon({
   return (
     <button
       type="button"
-      className={cls("icon", active && "active")}
+      className={cls("icon", active && "active", useIsHeld(keys) && "pressed")}
       aria-label={title}
       aria-pressed={active}
       {...tip(title, hint, keys)}
@@ -42,32 +43,33 @@ export function Icon({
   );
 }
 
-/** Its label never changes, so only the position of the switch has a meaning. */
-export function Switch({
+/** A button with its name that stays on. The name never changes. */
+export function Tool({
   icon: Glyph,
-  label,
+  name,
   hint,
-  checked,
-  onChange,
+  keys,
+  isOn,
+  onClick,
 }: {
   icon: LucideIcon;
-  label: string;
+  name: string;
   hint: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
+  keys: string;
+  isOn: boolean;
+  onClick: () => void;
 }) {
   return (
     <button
       type="button"
-      role="switch"
-      className="switch"
-      aria-checked={checked}
-      aria-label={label}
-      {...tip(label, hint)}
-      onClick={() => onChange(!checked)}
+      className={cls("tool", isOn && "active", useIsHeld(keys) && "pressed")}
+      aria-label={name}
+      aria-pressed={isOn}
+      {...tip(name, hint, keys)}
+      onClick={onClick}
     >
       <Glyph />
-      <i />
+      <span>{name}</span>
     </button>
   );
 }

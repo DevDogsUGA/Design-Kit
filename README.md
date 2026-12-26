@@ -76,7 +76,7 @@ npx --no -- design-kit review
 ```
 
 - The list on the left has each component and each MDX page. The folders in `design-kit.json` decide the groups.
-- The bar above the previews picks the device, the theme, and the story. Turn on Multi-select, or hold Ctrl or Command and click, to compare several.
+- The bar above the previews picks the device, the theme, and the story. To see several side by side, turn on Compare in the upper left corner of the canvas, or hold Ctrl or Command and click. Each frame shows the size of its device.
 - The panel on the right edits the props of a story. An edit changes the preview and not the code.
 - The address keeps the item, its stories, devices, and themes. The Back and Forward buttons of the browser move between items, and a link opens the same view while the studio runs.
 
@@ -124,13 +124,14 @@ The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.a
 
 ### Comment on a preview
 
-Inspect is on when the Library or the Review opens. Point at an element to see its component. Click it to write a comment. Enter saves the comment, and Shift+Enter starts a new line. Escape closes the box and keeps the text, and a second Escape turns Inspect off so that you can use the component. With the keyboard, focus a control in the preview and press Enter.
+Inspect works as in the developer tools of a browser. Click Inspect in the upper left corner of the canvas, or tap I. Then point at an element to see its component, and click it to write a comment. After that click Inspect is off, so you can use the component again. Hold I to pick several elements. Escape turns Inspect off, or closes the box and keeps the text. Enter saves the comment, and Shift+Enter starts a new line. With the keyboard, turn on Inspect, focus a control in the preview and press Enter.
 
 - A comment is blocking, unless you choose Suggestion.
 - The box lists the components around the element. The comment belongs to the item in the preview until you choose an inner one. A comment on an inner component holds up that component. The box says when this opens approved items again.
 - Each comment has a pin with its number in the preview where you wrote it. The pin follows its element. A gray dashed pin means that the element is gone, or that it shows only after an interaction, such as a dialog.
 - A click on a pin opens the thread. There you can reply, edit, resolve or delete the comment. A click on the place in the thread restores the story, the design, the device, the theme and the props.
-- The switches in the upper left corner of the canvas turn Inspect, the animations and the pins on and off.
+- The buttons in the lower right corner of the canvas zoom, and turn the animations (M), the pins (P) and the full screen (F) on and off.
+- The keys also work while the focus is in a preview, except in a text field, a list or a menu of the app.
 
 Agents see a comment only after you click Send feedback. The button sends the comments that the item's panel lists, and the item's requested changes. Send all feedback, in the search with Ctrl+K, sends those of every item. When the app loses an item, the item list gets a button that opens its comments, and Send all feedback leaves them out. The studio shows a message when an agent replies or says that it addressed a comment. You still resolve the comment yourself.
 

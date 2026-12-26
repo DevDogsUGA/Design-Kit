@@ -1304,6 +1304,7 @@ try {
   await details.getByText("by Grace Hopper").waitFor();
   await details.getByRole("link", { name: /^Sidebar/ }).waitFor();
   await look("library", [1500, 900, 375]);
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
   await page
     .frameLocator(".frame iframe:not(.old)")
     .first()
@@ -1323,6 +1324,7 @@ try {
     ) && !suggestion.includes("reopens"),
     blocking.replaceAll("\n", " "),
   );
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
   await page
     .frameLocator(".frame iframe:not(.old)")
     .first()

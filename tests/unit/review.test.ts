@@ -662,6 +662,18 @@ describe("readMessage", () => {
     expect(
       readMessage({ channel, type: "wheel", x: 1, y: 1, deltaX: 0, deltaY: 9 }),
     ).toMatchObject({ kind: "wheel", deltaY: 9, zoom: false, shift: false });
+    const key = { type: "key", event: "keydown", key: "i" };
+    const isUp = { ctrlKey: false, metaKey: false, altKey: false };
+    expect(readMessage({ channel, ...key, repeat: true })).toEqual({
+      kind: "key",
+      key: { ...key, ...isUp, repeat: true },
+    });
+    expect(readMessage({ channel, type: "key", event: "blur" })).toEqual({
+      kind: "key",
+      key: { type: "key", event: "blur" },
+    });
+    expect(readMessage({ channel, ...key, event: "keypress" })).toBeNull();
+    expect(readMessage({ channel, ...key, key: 1 })).toBeNull();
   });
   it.each([null, 4, "text", "{}", '{"key":"storybook-channel"}', {}, []])(
     "ignores %j",

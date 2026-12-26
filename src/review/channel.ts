@@ -2,6 +2,7 @@
 import type { CheckIssue } from "./contract";
 import {
   type ElementSpot,
+  type FrameKey,
   type FramePart,
   type FrameReport,
   type FrameRequest,
@@ -58,6 +59,7 @@ export type FrameMessage =
       zoom: boolean;
       shift: boolean;
     }
+  | { kind: "key"; key: FrameKey }
   | { kind: "report"; report: FrameReport };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -258,11 +260,29 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
         shift: Reflect.get(data, "shift") === true,
       };
     }
+    case "key": {
+      const key = readKey(data);
+      return key && { kind: "key", key };
+    }
     default: {
       const report = readReport(data);
       return report && { kind: "report", report };
     }
   }
+}
+
+function readKey(data: Record<string, unknown>): FrameKey | null {
+  const { event, key } = data;
+  if (event === "blur") return { type: "key", event };
+  if (event !== "keydown" && event !== "keyup") return null;
+  if (typeof key !== "string") return null;
+  return {
+    ...{ type: "key", event, key },
+    ctrlKey: data.ctrlKey === true,
+    metaKey: data.metaKey === true,
+    altKey: data.altKey === true,
+    repeat: data.repeat === true,
+  };
 }
 
 function readRect(value: unknown): ReviewRect | null {

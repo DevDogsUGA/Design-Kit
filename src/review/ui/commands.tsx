@@ -1,7 +1,7 @@
 import {
   BookOpen,
+  Columns2,
   Component,
-  CopyPlus,
   Fullscreen,
   Hammer,
   LayoutGrid,
@@ -60,7 +60,7 @@ export function listCommands({
   studio: Studio;
   view: View;
   picks: Picks;
-  toggles: Record<"multi" | "full" | "left" | "right" | "dark", Toggle>;
+  toggles: Record<"compare" | "full" | "left" | "right" | "dark", Toggle>;
   nameOf: (design: string) => string;
   /** Of every item. */
   feedback: {
@@ -163,7 +163,7 @@ export function listCommands({
   ];
   const toggled = [
     ...agents,
-    flag("multi", CopyPlus),
+    flag("compare", Columns2),
     flag("full", Fullscreen, "F"),
     {
       id: "fit",

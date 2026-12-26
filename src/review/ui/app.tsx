@@ -60,6 +60,7 @@ import { ReviewPanel } from "./review-panel";
 import { readSaved, save } from "./saved";
 import { Stage } from "./stage";
 import { findAfterMove, firstOpenStep, firstToReview } from "./status";
+import { useHeldKeys } from "./shortcuts";
 import { StrayComments, useStrayCount } from "./strays";
 import { Tooltips } from "./tooltips";
 import { cls, Icon, StudioLink, useSize } from "./ui";
@@ -279,7 +280,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   const { nameOf } = useDesigns();
 
   const [isDark, setDark] = useDark();
-  const [isMulti, setMulti] = useState(false);
+  const [isComparing, setComparing] = useState(false);
+  const compare = { isOn: isComparing, set: setComparing };
+  useHeldKeys();
   const [isFull, setFull] = useState(false);
   const [isSearching, setSearching] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -417,7 +420,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
     );
   }
   const adds = (event?: PickEvent) =>
-    isMulti || event?.ctrlKey === true || event?.metaKey === true;
+    isComparing || event?.ctrlKey === true || event?.metaKey === true;
   const picks = {
     story: (slug: string, event?: PickEvent) =>
       show({ stories: choose(view.stories, slug, adds(event)) }),
@@ -589,8 +592,6 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
                 view={view}
                 item={item}
                 variations={current && (review?.variations ?? null)}
-                isMulti={isMulti}
-                setMulti={setMulti}
                 onDesign={picks.design}
                 onStory={picks.story}
                 onDevice={picks.device}
@@ -599,7 +600,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
             )}
             {item ? (
               <Stage
-                {...{ view, item, review, current, edits, tool }}
+                {...{ view, item, review, current, edits, tool, compare }}
                 report={reports.report}
                 onStale={(changed) => {
                   reports.takeBack(changed);
@@ -671,7 +672,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               strays,
             },
             toggles: {
-              multi: { name: "Multi-select", isOn: isMulti, set: setMulti },
+              compare: { name: "Compare", ...compare },
               full: { name: "Full screen", isOn: isFull, set: setFull },
               left: {
                 name: "Item list",

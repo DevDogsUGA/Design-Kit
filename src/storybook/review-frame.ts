@@ -12,6 +12,7 @@ import {
   type ReviewRect,
 } from "../review/frame-messages";
 import { startInspector } from "./frame-inspect";
+import { sendKeys } from "./frame-keys";
 
 export type { ReviewElement, ReviewSource } from "./frame-elements";
 export { REVIEW_CHANNEL, type ReviewRect };
@@ -91,6 +92,7 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
     });
   }
 
+  sendKeys(send);
   window.addEventListener("wheel", wheel, { passive: false });
   window.addEventListener("message", (event) => {
     if (event.origin !== origin || event.source !== window.parent) return;
