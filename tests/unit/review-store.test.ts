@@ -104,6 +104,30 @@ const full: SavedReview = {
   ],
   // The newest one was deleted.
   lastNumber: 4,
+  events: [
+    {
+      ...{
+        id: 6,
+        type: "comment.replied",
+        at: 6,
+        item: "button",
+        comment: "c1",
+      },
+      by: { role: "agent", name: "Codex" },
+    },
+    {
+      ...{ id: 7, type: "change.withdrawn", at: 7, change: "icon" },
+      by: { role: "human", name: "Ada" },
+    },
+  ],
+  lastEvent: 7,
+  seen: {
+    comments: {
+      c1: { asked: "h", replies: 1, addressedAt: 7, isResolved: false },
+    },
+    changes: { banner: { state: "addressed", addressedAt: 4 } },
+    items: { button: { approvedAt: "2026-01-10", isOutdated: true } },
+  },
   decisions: {
     banner: {
       question: {

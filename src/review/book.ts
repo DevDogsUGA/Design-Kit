@@ -13,6 +13,7 @@ import {
   type Actor,
   affectedItems,
   applyAction,
+  authorOf,
   type BookAction,
   changedText,
   keepApproval,
@@ -37,8 +38,10 @@ import type {
   ApprovalPlan,
   ReviewState,
 } from "./contract";
+import type { ReviewEvent } from "./comments";
 import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
+import { recordEvents } from "./events";
 import { listItems, type ReviewItem } from "./items";
 import { mergeDevices } from "./project";
 import {
@@ -64,6 +67,8 @@ const REVIEWER_AGE_MS = 10_000;
 /** How long Storybook may take to list a story file that a failure put back. */
 const RETURN_TIMEOUT_MS = 10_000;
 const RETURN_POLL_MS = 100;
+/** How often a waiting agent looks for a file edit or another studio. */
+const EVENT_POLL_MS = 1000;
 
 export type { Actor } from "./actions";
 
@@ -77,10 +82,31 @@ export interface ReviewBook {
     change: { decision: string; text: string },
     agent: string,
   ) => Promise<ActionResult>;
+  /**
+   * The events after `after`, at once or as soon as there is one. Nothing in the
+   * list means that the time is over, the caller left, or the studio closes.
+   */
+  waitForEvents: (options: EventWait) => Promise<EventAnswer>;
   /** Null for an item that does not exist. */
   planApproval: (item: string) => Promise<ApprovalPlan | null>;
   /** Refuses new requests, and waits for every one that it has. */
   close: () => Promise<void>;
+}
+
+export interface EventWait {
+  /** The id of the last event that the caller knows. Null for only new ones. */
+  after: number | null;
+  milliseconds: number;
+  accept?: (event: ReviewEvent) => boolean;
+  signal?: AbortSignal;
+}
+
+export interface EventAnswer {
+  events: ReviewEvent[];
+  /** Pass it as `after` the next time. */
+  cursor: number;
+  /** The review no longer has every event after `after`. */
+  hasMissed: boolean;
 }
 
 /** The functions that read and write the app's files. Tests replace them. */
@@ -283,9 +309,32 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const snapshot = await takeSnapshot();
     const stored = await store.read();
     const running = (await findRunning(stored)) ?? runsBefore;
-    if (!isBusy && stored.approvingElsewhere === null && running === null)
-      last = snapshot;
-    return publish(last ?? snapshot, stored, { running });
+    if (isBusy || stored.approvingElsewhere !== null || running !== null)
+      return publish(last ?? snapshot, stored, { running });
+    last = snapshot;
+    return publish(snapshot, await noteChanges(snapshot, stored));
+  }
+
+  /** Saves the events of a file edit, or of an approval that ended. */
+  async function noteChanges(
+    { facts, reviewer }: Snapshot,
+    stored: StoredReview,
+  ): Promise<StoredReview> {
+    const cause = {
+      by: authorOf(nameActor({ role: "reviewer" }, reviewer)),
+      isAction: false,
+    };
+    const note = (saved: SavedReview) =>
+      recordEvents(facts, saved, saved, cause, Date.now());
+    if (note(stored.saved) === stored.saved) return stored;
+    try {
+      return await store.update((saved, approvingElsewhere) =>
+        approvingElsewhere === null ? note(saved) : saved,
+      );
+    } catch {
+      // Reading works without the lock. The next request tries again.
+      return stored;
+    }
   }
 
   /** Gives the state its revision, which grows when anything changed. */
@@ -401,13 +450,16 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       error =
         running === null ? null : refuseDuringApproval(review, action, running);
       if (error !== null) return saved;
-      const change = applyAction(
-        review,
-        action,
-        nameActor(actor, current.snapshot.reviewer),
-        Date.now(),
-      );
-      if (change.ok) return change.saved;
+      const { facts, reviewer } = current.snapshot;
+      const named = nameActor(actor, reviewer);
+      const now = Date.now();
+      const change = applyAction(review, action, named, now);
+      if (change.ok) {
+        const cause = { by: authorOf(named), isAction: true };
+        return change.saved === saved
+          ? saved
+          : recordEvents(facts, saved, change.saved, cause, now);
+      }
       error = change.error;
       return saved;
     });
@@ -683,12 +735,44 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
+  async function waitForEvents({
+    after,
+    milliseconds,
+    accept = () => true,
+    signal,
+  }: EventWait): Promise<EventAnswer> {
+    const deadline = Date.now() + milliseconds;
+    let from = after;
+    for (;;) {
+      // Storybook can have an error while an agent edits a story.
+      const { saved } = await track(readCurrent).then(
+        ({ stored }) => stored,
+        () => store.read(),
+      );
+      const { lastEvent, events } = saved;
+      from ??= lastEvent;
+      const oldest = events[0]?.id ?? lastEvent + 1;
+      // A new review counts from 1 again.
+      if (from > lastEvent || from < oldest - 1)
+        return { events: [], cursor: lastEvent, hasMissed: true };
+      const since = from;
+      const found = events.filter((event) => event.id > since && accept(event));
+      const left = deadline - Date.now();
+      if (found.length > 0 || left <= 0 || isClosed || signal?.aborted)
+        return { events: found, cursor: lastEvent, hasMissed: false };
+      await sleep(Math.min(left, EVENT_POLL_MS), undefined, { signal }).catch(
+        () => {},
+      );
+    }
+  }
+
   const act = (action: BookAction, actor: Actor) =>
     track(() => run(action, actor));
   return {
     readState: async (actor = { role: "reviewer" }) =>
       viewOf(await track(readCurrent), actor),
     act,
+    waitForEvents,
     markAddressed: ({ decision, text }, name) =>
       act({ type: "mark-addressed", decision, text }, { role: "agent", name }),
     planApproval: (id) =>

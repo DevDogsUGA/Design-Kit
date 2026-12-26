@@ -8,6 +8,7 @@
 import { sha256 } from "../core/transaction";
 import type { ColorScheme } from "../theme/types";
 import { type ApprovalRecord, changedFiles } from "./approvals";
+import type { ReviewEvent } from "./comments";
 import {
   isSameChoice,
   isSameQuestion,
@@ -90,6 +91,35 @@ export interface SavedReview extends SavedThreads {
   waived: Record<string, SavedWaivers>;
   /** Approvals that a decision or new code ended. Their files stay. */
   ended: Record<string, EndedApproval>;
+  /** The newest ones, the oldest first. */
+  events: ReviewEvent[];
+  /** The id of the last event, also when the list is empty. */
+  lastEvent: number;
+  /** Null until there is something to compare. */
+  seen: SeenReview | null;
+}
+
+/** What agents saw when the last event was worked out. See `events.ts`. */
+export interface SeenReview {
+  comments: Record<string, SeenComment>;
+  changes: Record<
+    string,
+    { state: RequestedChange["state"]; addressedAt: number | null }
+  >;
+  items: Record<string, SeenItem>;
+}
+
+export interface SeenComment {
+  /** A hash of the text and the severity. */
+  asked: string;
+  replies: number;
+  addressedAt: number | null;
+  isResolved: boolean;
+}
+
+export interface SeenItem {
+  approvedAt: string | null;
+  isOutdated: boolean;
 }
 
 export interface Progress {
@@ -143,6 +173,9 @@ export const EMPTY_REVIEW: SavedReview = {
   ended: {},
   comments: [],
   lastNumber: 0,
+  events: [],
+  lastEvent: 0,
+  seen: null,
 };
 
 // ---- The review

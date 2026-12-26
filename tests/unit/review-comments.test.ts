@@ -578,13 +578,11 @@ describe("an agent", () => {
 
 describe("a saved review", () => {
   it("from before comments still counts", () => {
-    const {
-      comments: _,
-      lastNumber: __,
-      ...old
-    } = run(facts(), [mark("button")]);
+    const saved = run(facts(), [mark("button")]);
+    const { decisions, checks, waived, ended } = saved;
+    const old = { decisions, approved: saved.approved, checks, waived, ended };
     const text = JSON.stringify({ schemaVersion: 1, ...old });
-    expect(parseSaved(text)).toEqual({ ...old, comments: [], lastNumber: 0 });
+    expect(parseSaved(text)).toEqual({ ...EMPTY_REVIEW, ...old });
   });
   it("is damaged when a comment is", () => {
     const saved = run(facts(), [comment()]);

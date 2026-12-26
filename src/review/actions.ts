@@ -17,6 +17,7 @@ import {
   type StudioAction,
   type VariationKey,
 } from "./contract";
+import { renameInEvents } from "./events";
 import type { ReviewItem } from "./items";
 import { DEVICE_IDS, isSameSize } from "./project";
 import {
@@ -87,7 +88,7 @@ export type Actor =
     }
   | { role: "agent"; name: string };
 
-const authorOf = (actor: Actor): Author => ({
+export const authorOf = (actor: Actor): Author => ({
   role: actor.role === "agent" ? "agent" : "human",
   name: actor.name ?? "Reviewer",
 });
@@ -716,6 +717,7 @@ export function renameItem(
   return {
     ...saved,
     comments: renameInComments(saved.comments, from, to),
+    ...renameInEvents(saved, from, to),
     decisions: Object.fromEntries(
       Object.entries(saved.decisions).map(([id, { question, ...progress }]) => [
         id,

@@ -35,7 +35,7 @@ import { takeLock } from "../../src/review/lock";
 import { mergeDevices } from "../../src/review/project";
 import type { SavedReview } from "../../src/review/rules";
 import { createSourceReader } from "../../src/review/sources";
-import { createReviewStore } from "../../src/review/store";
+import { createReviewStore, parseSaved } from "../../src/review/store";
 import { type Asked, withSeen } from "./review-asked";
 
 const reviewer = { role: "reviewer" } as const;
@@ -1112,7 +1112,7 @@ describe("with the app's real files", () => {
     }
     const hasMarks = () =>
       existsSync(join(app, ".design-kit/review.json")) &&
-      savedText().includes('"button"');
+      parseSaved(savedText())?.approved.button !== undefined;
 
     it("keeps the approval that someone saved during the request", async () => {
       let newer = "";
@@ -1558,6 +1558,239 @@ describe("a lock that someone deletes", () => {
       { ok: false, error: expect.stringContaining("approval-lock") },
     );
     expect(existsSync(join(app, "design-approvals/button.json"))).toBe(true);
+  });
+});
+
+describe("events", () => {
+  const place: CommentPlace = {
+    ...{ view: "library", item: "button", story: "default" },
+    ...{ design: null, device: "phone", theme: "light", props: {} },
+  };
+  const comment = (
+    severity: "blocking" | "suggestion" = "blocking",
+  ): Asked<BookAction> => ({
+    ...{ type: "add-comment", item: "button", place, element: null },
+    ...{ text: "Too small.", severity },
+  });
+  const codex = { role: "agent", name: "Codex" } as const;
+  const orbit = { keep: ["orbit"], as: null, split: {} };
+  const eventsOf = () =>
+    (parseSaved(savedText())?.events ?? []).map(({ type, by }) => [
+      type,
+      by.name,
+    ]);
+  const onlyComment = async (book: ReviewBook) => {
+    const [found] = (await book.readState()).comments;
+    if (!found) throw new Error("There is no comment.");
+    return found.id;
+  };
+  beforeEach(() =>
+    write(
+      "design-review.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        designs: [
+          { id: "orbit", name: "Orbit" },
+          { id: "field", name: "Field" },
+        ],
+        items: [],
+        decisions: [
+          {
+            ...{ id: "shape", name: "Shape", items: ["card"] },
+            options: { orbit: "Round", field: "Square" },
+          },
+        ],
+      }),
+    ),
+  );
+
+  it("follow a comment from the moment it is sent", async () => {
+    const book = open();
+    await act(book, comment());
+    const id = await onlyComment(book);
+    await act(book, { type: "reply", comment: id, text: "On a phone." });
+    expect(eventsOf()).toEqual([]);
+    await act(book, { type: "send-feedback" });
+    await act(book, { type: "reply", comment: id, text: "Also dark." });
+    await act(book, {
+      ...{ type: "edit-comment", comment: id },
+      ...{ text: "Much too small.", severity: "blocking" },
+    });
+    await ask(book, { type: "reply", comment: id, text: "How large?" }, codex);
+    await ask(
+      book,
+      { type: "address-comment", comment: id, text: "Larger." },
+      codex,
+    );
+    for (const isResolved of [true, false])
+      await act(book, { type: "resolve-comment", comment: id, isResolved });
+    await act(book, { type: "delete-comment", comment: id });
+    await ask(
+      book,
+      {
+        ...{ type: "report-comment", item: "button", text: "No focus." },
+        severity: "suggestion",
+      },
+      codex,
+    );
+    expect(eventsOf()).toEqual([
+      ["feedback.sent", "Ada Lovelace"],
+      ["comment.replied", "Ada Lovelace"],
+      ["feedback.sent", "Ada Lovelace"],
+      ["comment.replied", "Codex"],
+      ["comment.addressed", "Codex"],
+      ["comment.resolved", "Ada Lovelace"],
+      ["comment.reopened", "Ada Lovelace"],
+      ["comment.resolved", "Ada Lovelace"],
+      ["comment.added", "Codex"],
+    ]);
+    const ids = parseSaved(savedText())?.events.map((event) => event.id);
+    expect(ids).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+  it("follow a change from the moment it is sent", async () => {
+    const book = open();
+    const decide = (choice: typeof orbit | null): Asked<BookAction> => ({
+      ...{ type: "decide", decision: "shape", choice },
+    });
+    await act(book, decide(orbit));
+    await act(book, decide(null));
+    await act(book, decide(orbit));
+    expect(eventsOf()).toEqual([]);
+    await act(book, { type: "send-feedback" });
+    const built: Asked<BookAction> = {
+      ...{ type: "mark-addressed", decision: "shape", text: "Round." },
+    };
+    await ask(book, built, codex);
+    const confirm = (isDone: boolean): Asked<BookAction> => ({
+      ...{ type: "confirm-change", decision: "shape", isDone },
+    });
+    await act(book, confirm(false));
+    await ask(book, built, codex);
+    await act(book, confirm(true));
+    await act(book, decide(null));
+    expect(eventsOf().map(([type]) => type)).toEqual([
+      "feedback.sent",
+      "change.addressed",
+      "change.reopened",
+      "change.addressed",
+      "change.confirmed",
+      "change.withdrawn",
+    ]);
+  });
+  it("tell about an approval, a file edit and a withdrawal once", async () => {
+    const [book, other] = [open(), open()];
+    await finish(book, "button");
+    await act(book, { type: "approve", item: "button" });
+    write("src/ui/button.tsx", "2");
+    // Each studio finds the edit.
+    await Promise.all([book.readState(), other.readState()]);
+    await open().readState();
+    write("src/ui/button.tsx", "1");
+    await book.readState();
+    await act(book, { type: "withdraw", item: "button" });
+    await other.readState();
+    expect(eventsOf()).toEqual([
+      ["item.approved", "Ada"],
+      ["item.outdated", "Design-Kit"],
+      ["item.withdrawn", "Ada Lovelace"],
+    ]);
+  });
+  it("say nothing about a draft that ends an approval", async () => {
+    const book = open();
+    for (const id of ["button", "card"]) {
+      if (id === "card") {
+        await act(book, { type: "decide", decision: "shape", choice: orbit });
+        await act(book, {
+          ...{ type: "confirm-change", decision: "shape", isDone: true },
+        });
+      }
+      await finish(book, id);
+      await act(book, { type: "approve", item: id });
+    }
+    const before = eventsOf().length;
+    await act(book, {
+      ...{ type: "decide", decision: "shape" },
+      choice: { keep: ["field"], as: null, split: {} },
+    });
+    await book.readState();
+    const since = () =>
+      eventsOf()
+        .slice(before)
+        .map(([type]) => type);
+    // Agents knew the old change. Nothing says yet what replaces it.
+    expect(since()).toEqual(["change.withdrawn"]);
+    await act(book, { type: "send-feedback" });
+    expect(since()).toEqual([
+      "change.withdrawn",
+      "feedback.sent",
+      "item.outdated",
+    ]);
+  });
+  it("reach an agent that waits, also after a file edit", async () => {
+    const book = open();
+    await finish(book, "button");
+    await act(book, { type: "approve", item: "button" });
+    const start = await book.waitForEvents({ after: null, milliseconds: 0 });
+    expect(start).toMatchObject({ events: [], hasMissed: false });
+    const waiting = book.waitForEvents({
+      after: start.cursor,
+      milliseconds: 20_000,
+    });
+    write("src/ui/button.tsx", "2");
+    const found = await waiting;
+    expect(found.events).toMatchObject([
+      { type: "item.outdated", item: "button" },
+    ]);
+    // The same cursor gives the same events again.
+    const again = { after: start.cursor, milliseconds: 0 };
+    expect((await book.waitForEvents(again)).events).toEqual(found.events);
+  });
+  it("say when a cursor is too old, or from another review", async () => {
+    const book = open();
+    await act(book, comment());
+    await act(book, { type: "send-feedback" });
+    const saved = parseSaved(savedText());
+    write(
+      ".design-kit/review.json",
+      JSON.stringify({
+        ...{ schemaVersion: 1, ...saved },
+        events: saved?.events.map((event) => ({ ...event, id: 700 })),
+        lastEvent: 700,
+      }),
+    );
+    const at = (after: number) =>
+      book.waitForEvents({ after, milliseconds: 0 });
+    expect(await at(3)).toMatchObject({ hasMissed: true, cursor: 700 });
+    expect(await at(900)).toMatchObject({ hasMissed: true, cursor: 700 });
+    expect(await at(699)).toMatchObject({ hasMissed: false });
+  });
+  it("end the wait of an agent when the studio closes", async () => {
+    const book = open();
+    const waiting = book.waitForEvents({ after: null, milliseconds: 50_000 });
+    await pause(50);
+    await book.close();
+    expect((await waiting).events).toEqual([]);
+  });
+  it("keep only the last 500", async () => {
+    const book = open();
+    await act(book, comment());
+    await act(book, { type: "send-feedback" });
+    const saved = parseSaved(savedText());
+    const [event] = saved?.events ?? [];
+    write(
+      ".design-kit/review.json",
+      JSON.stringify({
+        ...{ schemaVersion: 1, ...saved },
+        events: Array.from({ length: 500 }, (_, id) => ({ ...event, id })),
+        lastEvent: 499,
+      }),
+    );
+    const id = await onlyComment(book);
+    await act(book, { type: "reply", comment: id, text: "x" });
+    const events = parseSaved(savedText())?.events ?? [];
+    expect([events.length, events[0]?.id, events.at(-1)?.id]).toEqual([
+      500, 1, 500,
+    ]);
   });
 });
 

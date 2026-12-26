@@ -16,6 +16,7 @@ import {
   retryBusy,
   takeLock,
 } from "./lock";
+import { REVIEW_EVENTS, type ReviewEvent } from "./comments";
 import type {
   EndedApproval,
   Progress,
@@ -23,6 +24,7 @@ import type {
   SavedChecks,
   SavedReview,
   SavedWaivers,
+  SeenReview,
   Stamp,
   Waiver,
 } from "./rules";
@@ -267,14 +269,71 @@ export function parseSaved(text: string): SavedReview | null {
   if (!(decisions && approved && checks && waived && ended && comments))
     return null;
   const numbers = comments.map(({ number }) => number);
-  const { lastNumber } = value;
+  const { lastNumber, lastEvent } = value;
+  // A review is worth more than its log. Without it, agents ask for the work
+  // again.
+  const events = readList(value.events ?? [], readEvent) ?? [];
   return {
     ...{ decisions, approved, checks, waived, ended, comments },
     lastNumber: Math.max(
       typeof lastNumber === "number" ? lastNumber : 0,
       ...numbers,
     ),
+    events,
+    lastEvent: Math.max(
+      typeof lastEvent === "number" ? lastEvent : 0,
+      ...events.map(({ id }) => id),
+    ),
+    seen: readSeen(value.seen),
   };
+}
+
+function readEvent(value: unknown): ReviewEvent | null {
+  if (!isRecord(value)) return null;
+  const { id, at, item, comment, change } = value;
+  const type = REVIEW_EVENTS.find((known) => known === value.type);
+  const by = readAuthor(value.by);
+  if (!type || !by || typeof id !== "number" || typeof at !== "number")
+    return null;
+  return {
+    ...{ id, type, at, by },
+    ...(typeof item === "string" && { item }),
+    ...(typeof comment === "string" && { comment }),
+    ...(typeof change === "string" && { change }),
+  };
+}
+
+function readSeen(value: unknown): SeenReview | null {
+  if (!isRecord(value)) return null;
+  const isTime = (time: unknown): time is number | null =>
+    time === null || typeof time === "number";
+  const comments = readRecord(value.comments, (entry) => {
+    if (!isRecord(entry)) return null;
+    const { asked, replies, addressedAt, isResolved } = entry;
+    return typeof asked === "string" &&
+      typeof replies === "number" &&
+      isTime(addressedAt) &&
+      typeof isResolved === "boolean"
+      ? { asked, replies, addressedAt, isResolved }
+      : null;
+  });
+  const changes = readRecord(value.changes, (entry) => {
+    if (!isRecord(entry)) return null;
+    const { addressedAt } = entry;
+    const state = (["sent", "addressed", "done"] as const).find(
+      (known) => known === entry.state,
+    );
+    return state && isTime(addressedAt) ? { state, addressedAt } : null;
+  });
+  const items = readRecord(value.items, (entry) => {
+    if (!isRecord(entry)) return null;
+    const { approvedAt, isOutdated } = entry;
+    return (approvedAt === null || typeof approvedAt === "string") &&
+      typeof isOutdated === "boolean"
+      ? { approvedAt, isOutdated }
+      : null;
+  });
+  return comments && changes && items ? { comments, changes, items } : null;
 }
 
 function readComment(value: unknown): SavedComment | null {
