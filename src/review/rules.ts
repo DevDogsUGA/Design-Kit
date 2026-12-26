@@ -38,6 +38,7 @@ import {
 } from "./contract";
 import { createGraph, type ItemGraph } from "./graph";
 import type { ReviewItem, ReviewStory } from "./items";
+import type { PlayAnswer } from "./play-answers";
 import {
   DEVICE_IDS,
   type Device,
@@ -150,8 +151,13 @@ export interface SavedApprovals extends Stamp {
 }
 
 export interface SavedChecks extends Stamp {
-  /** By variation key. */
+  /** By variation key, as the previews reported them. */
   results: Record<string, CheckIssue[]>;
+  /**
+   * What the story tests say about failed play functions, by variation key. They
+   * count for the same source. Without one, the test still has to run.
+   */
+  plays?: Record<string, PlayAnswer>;
 }
 
 export interface Waiver {
