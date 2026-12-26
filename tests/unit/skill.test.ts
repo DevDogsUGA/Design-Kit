@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index";
 import { KIT_VERSION } from "../../src/core/version";
+import { TOOLS } from "../../src/review/agent-tools";
+import { parseDesignFile } from "../../src/review/design-file";
 import {
   BUNDLED_SKILLS,
   readBundledSkill,
@@ -56,6 +58,10 @@ function section(heading: string, text = skill): string {
   return found!;
 }
 
+/** The names in backticks that look like a tool, such as `list_work`. */
+const toolsIn = (text: string) =>
+  [...text.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map(([, name]) => name!);
+
 const lineCount = (text: string) => text.replace(/\n$/, "").split("\n").length;
 
 describe("skills/design-system", () => {
@@ -82,12 +88,12 @@ describe("skills/design-system", () => {
     );
   });
 
-  it("stays within 180 lines", () => {
+  it("stays under 120 lines", () => {
     const total = skillFiles.reduce(
       (sum, file) => sum + lineCount(readFileSync(file, "utf8")),
       0,
     );
-    expect(total).toBeLessThanOrEqual(180);
+    expect(total).toBeLessThan(120);
   });
 
   it("forbids agents from weakening lint", () => {
@@ -118,12 +124,34 @@ describe("skills/design-system", () => {
       "`proposed`",
       "`npx --no -- design-kit add <name> --json`",
       "real states",
-      "After the user approves it",
+      "After the user approves it in another way",
       "`npx --no -- design-kit promote <name> --json`",
       "`agreed`",
     ].map((text) => steps.indexOf(text));
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("explains the review in the studio", () => {
+    const steps = section("Review in the studio");
+    const order = [
+      "one story for each variation",
+      "`design-review.json`",
+      "Ask the user to start `npx --no -- design-kit review`",
+      "`npx --no -- design-kit mcp`",
+      "`list_work`",
+      "`get_item`",
+      "`mark_addressed` with the `comment` id, the `version` from `get_item`",
+      "`mark_change_addressed` with the `change` id",
+      "Only the user approves",
+      "Do not create, edit, or delete a file in `design-approvals/`",
+    ].map((text) => steps.indexOf(text));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("does not promote again after an approval in the studio", () => {
+    expect(section("Promote")).toContain("Do not promote it again.");
   });
 
   it("runs only the installed CLI", () => {
@@ -163,12 +191,12 @@ describe("skills/design-prototype", () => {
     );
   });
 
-  it("stays within 180 lines", () => {
+  it("stays under 120 lines", () => {
     const total = prototypeFiles.reduce(
       (sum, file) => sum + lineCount(readFileSync(file, "utf8")),
       0,
     );
-    expect(total).toBeLessThanOrEqual(180);
+    expect(total).toBeLessThan(120);
   });
 
   it("has no home paths, CODEOWNERS claims or non-ASCII punctuation", () => {
@@ -204,15 +232,13 @@ describe("skills/design-prototype", () => {
     expect(scope).toContain("`shadcn add --all`");
   });
 
-  it("builds isolated variants on the canvas", () => {
+  it("builds isolated variants as stories", () => {
     const steps = section("1. Diverge", prototype);
     expect(steps).toContain("Build 2 to 5 variants");
     expect(steps).toContain("`src/prototypes/<slug>/`");
     expect(steps).toContain("one data fixture that every variant uses");
-    expect(steps).toContain(
-      "`<PrototypeCanvas />` from `@devdogsuga/design-kit/prototype`",
-    );
-    expect(steps).toContain("its own development route on the same origin");
+    expect(steps).toContain("one story file for each variant");
+    expect(steps).toContain("Do not use `PrototypeCanvas`");
     expect(steps).toContain(
       "Do not edit the files at `paths.theme` or `paths.ui`",
     );
@@ -221,11 +247,26 @@ describe("skills/design-prototype", () => {
     }
   });
 
-  it("collects the annotations as one batch", () => {
-    const steps = section("2. Annotate in batch", prototype);
-    expect(steps).toContain("Agentation");
-    expect(steps).toContain("click Send once");
-    expect(steps).toContain("keep, change, or drop");
+  it("has a design-review.json that the studio accepts", () => {
+    const [, json] = /```json\n([^]*?)```/.exec(prototype)!;
+    expect(parseDesignFile(json!)).toMatchObject({ ok: true });
+  });
+
+  it("collects the comments as one batch in the studio", () => {
+    const steps = section("2. Review in the studio", prototype);
+    const order = [
+      "Ask the user to start `npx --no -- design-kit review`",
+      "keep, change, or drop",
+      "press Send feedback once",
+      "`list_work`",
+      "`get_item`",
+      "Read every comment and every requested change before you edit",
+      "`mark_addressed` with the `comment` id, the `version` from `get_item`",
+      "Only the user resolves, decides, and approves",
+    ].map((text) => steps.indexOf(text));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(prototype).not.toMatch(/agentation|canvas in the browser/i);
   });
 
   it("plans three layers on one token layer before any code", () => {
@@ -265,6 +306,24 @@ describe("skills/design-prototype", () => {
     expect(steps).toContain("`disallowedPairs`");
     expect(steps).toContain("Do not run `shadcn add`.");
     expect(steps).toContain("Never write the `agreed` tag yourself.");
+  });
+});
+
+describe("the tools in the skills", () => {
+  it.each([
+    ["design-system", skill],
+    ["design-prototype", prototype],
+  ])("exist, with their arguments, in %s", (_name, text) => {
+    const names = toolsIn(text);
+    expect(names).toContain("mark_addressed");
+    expect(Object.keys(TOOLS)).toEqual(expect.arrayContaining(names));
+    const { shape } = TOOLS.mark_addressed.input;
+    expect(Object.keys(shape)).toEqual(
+      expect.arrayContaining(["comment", "version", "summary"]),
+    );
+    expect(TOOLS.mark_change_addressed.input.shape).toHaveProperty("change");
+    expect(TOOLS.get_item.input.shape).toHaveProperty("item");
+    expect(TOOLS.wait_for_event.input.shape).toHaveProperty("cursor");
   });
 });
 
