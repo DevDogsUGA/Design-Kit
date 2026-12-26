@@ -100,7 +100,7 @@ The Review tab lists every item that is not approved. An item goes through seven
 
 The variations of a story with a blocking comment get no approval until you resolve the comment. Approve & Next skips them.
 
-Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
+Approve writes an approval file with your `user.name` from Git, in the field `proposedBy`. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
 
 A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`, and to the approvals of other items that share a decision with it. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
 
@@ -117,7 +117,7 @@ These changes open an approved item again:
 - An edit to a file of another package in the same Git repository that the item, the theme or `.storybook` imports, also when Git ignores that file. When the file is missing, the studio says which package to build. Until then nobody can approve the item. The approval counts again after the build if nothing else changed.
 - An edit to `imports` or `exports` in a package.json that leads an import of the item to another file. Other edits of package.json open nothing.
 - Another size for a device in `design-kit.json`.
-- Another choice for one of its decisions.
+- Another choice for one of its decisions. An edit to a design that the decision compares opens the item only when the item's own files import it.
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 
 The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. It also does not follow a folder entry such as `"#x/"` in the `imports` of package.json, and it does not notice when two aliases in tsconfig.json change places. For `url()` in a style sheet, it reads package.json with the conditions for `@import`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
@@ -134,6 +134,8 @@ Inspect works as in the developer tools of a browser. Click Inspect in the upper
 - The keys also work while the focus is in a preview, except in a text field, a list or a menu of the app.
 
 Agents see a comment only after you click Send feedback. The button sends the comments that the item's panel lists, and the item's requested changes. Send all feedback, in the search with Ctrl+K, sends those of every item. When the app loses an item, the item list gets a button that opens its comments, and Send all feedback leaves them out. The studio shows a message when an agent replies or says that it addressed a comment. You still resolve the comment yourself.
+
+When Approve gives a draft a new id, its comments follow. In two cases a comment can end up at the wrong draft. A comment that someone saves after you approved the draft and withdrew that approval stays under the old id. And while Storybook still lists a draft that is gone, a comment on a new draft with the same id can go to the first one.
 
 ### Work with agents
 
@@ -152,7 +154,7 @@ Agents see a comment only after you click Send feedback. The button sends the co
 
 Start the agent in the folder that has `design-kit.json`. It can start before the studio. Until `design-kit review` runs, each tool call says to start it.
 
-An agent sees a comment or a requested change after you press Send feedback. It can list its work, reply, add a comment, and say that a comment or a change is addressed. When you change the comment after the agent read it, the agent has to read it again before it can say so. It cannot approve, resolve, waive or decide. When you delete a sent comment, the agent hears that it is resolved.
+An agent sees a comment or a requested change after you press Send feedback. It can list its work, reply, add a comment, and say that a comment or a change is addressed. When you change the comment after the agent read it, the agent has to read it again before it can say so. It cannot approve, resolve, waive or decide. When you delete a sent comment, the agent hears that it is resolved. While an approval file is damaged, agents and the webhook hear nothing about its item.
 
 The studio also answers MCP over HTTP at `/mcp`. The address and the token for agents are in `.design-kit/studio-<process id>.json`. Only your user can read that file, and the studio removes it when it stops.
 
@@ -169,7 +171,7 @@ Set both variables before `design-kit review` to send each event of the review t
 
 A webhook can leave this computer. Its body has the ids and names of the item, comment or change, and the role and name of the person or agent. It never has the text of a comment.
 
-Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have.
+Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have. When the studio starts again after its saved review was damaged, the webhook can miss the first event.
 
 ### Designs to choose from
 
@@ -205,6 +207,8 @@ Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestam
 ```
 
 The ids of items and versions are the component ids of Storybook. A draft that is a version of an item is not in the lists on its own. A component in the folders `paths.ui`, `paths.components` or `paths.routes` stays in the lists, because the app uses it and it needs a review of its own.
+
+The stories of a design have to be in one file. Otherwise nobody can approve the items of a decision that shows it. When someone edits a design, an open page refuses an Approve or a choice until it has loaded the edit. Then compare the designs again, because the studio does not ask for that. An edit during Approve stops it.
 
 A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 

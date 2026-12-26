@@ -264,7 +264,7 @@ describe("an item that stays in its place", () => {
       schemaVersion: 1,
       item: "routes-home",
       name: "Button",
-      approvedBy: "Ada Lovelace",
+      proposedBy: "Ada Lovelace",
       approvedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
       ...record,
       storyFile: "src/routes/home.stories.tsx",

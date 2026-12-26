@@ -1013,11 +1013,11 @@ const because = (kind: OutdatedReason, texts: Iterable<string>): Reason[] =>
   [...texts].map((text) => ({ kind, text }));
 
 function describeApproval(
-  { approvedBy, approvedAt }: ApprovalFile,
+  { proposedBy, approvedAt }: ApprovalFile,
   outdated: readonly Reason[],
 ): ApprovalState {
   return {
-    by: approvedBy,
+    by: proposedBy,
     at: approvedAt,
     outdated: outdated.map(({ text }) => text),
     reasons: [...new Set(outdated.map(({ kind }) => kind))],

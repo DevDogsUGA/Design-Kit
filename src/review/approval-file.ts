@@ -221,7 +221,7 @@ export function parseApproval(
     ok: false,
     reason: `${key} must be ${rule}.`,
   });
-  const { schemaVersion, name, approvedBy, approvedAt, storyFile } = value;
+  const { schemaVersion, name, proposedBy, approvedAt, storyFile } = value;
   const { variations, waived, files, movedFrom, movedAt } = value;
   const decisions = readList(value.decisions, readDecision);
   const devices = readDevices(value.devices);
@@ -230,7 +230,7 @@ export function parseApproval(
     return wrong("item", `"${item}", as in the file name`);
   }
   if (!isText(name)) return wrong("name", "a text");
-  if (!isText(approvedBy)) return wrong("approvedBy", "a name");
+  if (!isText(proposedBy)) return wrong("proposedBy", "a name");
   if (!isTime(approvedAt)) {
     return wrong("approvedAt", "an ISO 8601 time");
   }
@@ -273,7 +273,7 @@ export function parseApproval(
       schemaVersion,
       item,
       name,
-      approvedBy,
+      proposedBy,
       approvedAt,
       decisions,
       variations,

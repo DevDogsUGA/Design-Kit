@@ -653,7 +653,7 @@ try {
   check(
     "An approved draft moves, and the page follows its new id",
     approval.item === moved &&
-      approval.approvedBy === "Grace Hopper" &&
+      approval.proposedBy === "Grace Hopper" &&
       approval.variations.length === total &&
       existsSync(join(app, ui, "approval-chip.tsx")) &&
       !existsSync(join(app, draft, "approval-chip.tsx")),

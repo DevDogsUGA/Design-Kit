@@ -2284,7 +2284,7 @@ describe("checks", () => {
       schemaVersion: 1,
       item: "ui-card",
       name: "Card",
-      approvedBy: "Ada",
+      proposedBy: "Ada",
       approvedAt: "2026-12-26T00:00:00.000Z",
       decisions: [],
       variations: [],
@@ -2293,7 +2293,7 @@ describe("checks", () => {
       files: { [`${DRAFT}/button.tsx`]: sha256(read(`${DRAFT}/button.tsx`)) },
     };
     write(file, JSON.stringify(approval));
-    const edited = JSON.stringify({ ...approval, approvedBy: "Grace" });
+    const edited = JSON.stringify({ ...approval, proposedBy: "Grace" });
     fault.afterRead = (path) => {
       if (path === join(dir, file)) write(file, edited);
     };

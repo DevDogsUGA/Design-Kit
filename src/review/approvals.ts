@@ -213,7 +213,7 @@ export async function runApproval(
   try {
     const start = await prepare(appDir, item, deps.runCommand);
     if (!start.ok) return start;
-    const { component, approvedBy, project } = start;
+    const { component, proposedBy, project } = start;
     // An edit of the approval file during the checks must stay.
     const { contents } = await readApprovalFiles(appDir);
 
@@ -241,7 +241,7 @@ export async function runApproval(
       schemaVersion: 1,
       item: id,
       name: item.name,
-      approvedBy,
+      proposedBy,
       approvedAt: new Date().toISOString(),
       ...record,
       decisions: record.decisions.map((decision) =>
@@ -570,7 +570,7 @@ export async function readReviewer(
 type Start =
   | {
       ok: true;
-      approvedBy: string;
+      proposedBy: string;
       project: Project;
       /** Name for `design-kit promote`, or null when nothing has to move. */
       component: string | null;
@@ -614,7 +614,7 @@ async function prepare(
   const reviewer = await readReviewer(appDir, run);
   if (!reviewer.ok) return reviewer;
 
-  const start = { ok: true, approvedBy: reviewer.name, project, path } as const;
+  const start = { ok: true, proposedBy: reviewer.name, project, path } as const;
   if (item.kind === "docs") return { ...start, component: null };
   const name = basename(story).replace(LOADED_STORY, "");
   if (dirname(story) === paths.draft) return { ...start, component: name };

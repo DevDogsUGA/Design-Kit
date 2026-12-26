@@ -314,7 +314,7 @@ describe("a play function that failed in a preview", () => {
   });
   it("ends an approval only when the test fails too", () => {
     const approval: ApprovalFile = {
-      ...{ schemaVersion: 1, item: "ui-box", name: "Box", approvedBy: "Ada" },
+      ...{ schemaVersion: 1, item: "ui-box", name: "Box", proposedBy: "Ada" },
       approvedAt: "2026-01-10T10:00:00.000Z",
       ...{ decisions: [], waived: [], devices: mergeDevices() },
       variations: ["default", "open"].flatMap((story) =>

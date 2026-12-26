@@ -364,7 +364,11 @@ export interface ApprovalFile {
   schemaVersion: 1;
   item: string;
   name: string;
-  approvedBy: string;
+  /**
+   * The Git user who pressed Approve. On a branch that is a proposal, which the
+   * review of its pull request accepts.
+   */
+  proposedBy: string;
   /** ISO 8601. */
   approvedAt: string;
   /**

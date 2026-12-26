@@ -104,7 +104,7 @@ const approval = (
   schemaVersion: 1,
   item: id,
   name: id,
-  approvedBy: "Ada",
+  proposedBy: "Ada",
   approvedAt: "2026-01-10T10:00:00.000Z",
   decisions: [],
   variations: keys,

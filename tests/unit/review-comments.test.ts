@@ -50,7 +50,7 @@ const source = (id: string, uses: string[] = [], version = "1") => ({
   source: `${id}${version}`,
 });
 const approval = (id: string): ApprovalFile => ({
-  ...{ schemaVersion: 1, item: id, name: id, approvedBy: "Ada" },
+  ...{ schemaVersion: 1, item: id, name: id, proposedBy: "Ada" },
   approvedAt: "2026-01-10T10:00:00.000Z",
   decisions: [],
   variations: keys,

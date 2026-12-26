@@ -158,7 +158,7 @@ const writeApproval: AppFiles["runApproval"] = async ({
     schemaVersion: 1,
     item: item.id,
     name: item.name,
-    approvedBy: "Ada",
+    proposedBy: "Ada",
     approvedAt: new Date().toISOString(),
     ...record,
     storyFile: item.file,
@@ -172,7 +172,7 @@ const writeApproval: AppFiles["runApproval"] = async ({
 
 /** An approval that covers everything, as someone else would commit it. */
 const approvalOf = (item: string): ApprovalFile => ({
-  ...{ schemaVersion: 1, item, name: item, approvedBy: "Ada" },
+  ...{ schemaVersion: 1, item, name: item, proposedBy: "Ada" },
   approvedAt: "2026-01-10T10:00:00.000Z",
   ...{ decisions: [], variations: keys, devices: mergeDevices(), waived: [] },
   files: readPair(`src/ui/${item}.stories.tsx`),
@@ -315,7 +315,7 @@ describe("the state", () => {
           write(
             "design-approvals/button.json",
             JSON.stringify({
-              approvedBy: "Ada",
+              proposedBy: "Ada",
               approvedAt: "2026-01-01T00:00:00.000Z",
               decisions: [],
               variations: keys,
@@ -1292,7 +1292,7 @@ describe("with the app's real files", () => {
       expect(statusOf(state, id)).toBe("approved");
     }
     expect(JSON.parse(read("design-approvals/button.json"))).toMatchObject({
-      approvedBy: "Ada Lovelace",
+      proposedBy: "Ada Lovelace",
       variations: keys,
     });
     // Another checkout has only the approval files.

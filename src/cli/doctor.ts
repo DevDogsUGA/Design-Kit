@@ -930,7 +930,7 @@ async function checkApprovals(
   }
 
   const reached = await readApprovedFiles(appDir, config, present);
-  for (const { item, name, approvedBy, storyFile, files } of present) {
+  for (const { item, name, proposedBy, storyFile, files } of present) {
     // An old approval names no story. Only the bytes of its files say something.
     const now =
       (storyFile === undefined ? undefined : reached[storyFile]) ??
@@ -951,7 +951,7 @@ async function checkApprovals(
     }
     const more = changes.length - MAX_NAMED_FILES;
     warn("approvals.outdated", {
-      message: `${name} is not the version that ${approvedBy} approved: ${changes.slice(0, MAX_NAMED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
+      message: `${name} is not the version that ${proposedBy} approved: ${changes.slice(0, MAX_NAMED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
       file,
       fix: `Review it again with "${command}".`,
     });

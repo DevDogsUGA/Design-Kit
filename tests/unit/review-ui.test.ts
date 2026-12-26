@@ -444,7 +444,7 @@ describe("the review list", () => {
               schemaVersion: 1,
               item: "ui-tag",
               name: "ui-tag",
-              approvedBy: "Ada",
+              proposedBy: "Ada",
               approvedAt: "2026-12-25T10:00:00Z",
               decisions: [],
               ...{ variations, devices },

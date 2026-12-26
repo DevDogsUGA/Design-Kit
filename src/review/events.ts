@@ -267,7 +267,7 @@ function itemEvents(
     if (!now) return [];
     const before = own(last, item) ?? { approvedAt: null, isOutdated: false };
     const isNew = now.approvedAt !== before.approvedAt;
-    const approver = own(approvals, item)?.approvedBy;
+    const approver = own(approvals, item)?.proposedBy;
     return [
       ...(isNew && now.approvedAt === null
         ? [{ type: "item.withdrawn" as const, by, item }]

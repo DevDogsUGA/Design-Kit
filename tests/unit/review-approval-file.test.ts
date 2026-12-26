@@ -18,7 +18,7 @@ const approval: ApprovalFile = {
   schemaVersion: 1,
   item: "ui-button",
   name: "Button",
-  approvedBy: "Ada",
+  proposedBy: "Ada",
   approvedAt: "2026-12-25T10:00:00.000Z",
   decisions: [
     {
@@ -107,7 +107,7 @@ describe("parseApproval", () => {
     ["schemaVersion", 2],
     ["item", "ui-card"],
     ["name", ""],
-    ["approvedBy", null],
+    ["proposedBy", null],
     ["approvedAt", "yesterday"],
     ["decisions", [{ id: "a", name: "A" }]],
     ["decisions", [{ id: "a", name: "A", choice: { keep: [], as: "x" } }]],

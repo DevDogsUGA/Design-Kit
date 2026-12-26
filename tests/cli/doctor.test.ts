@@ -518,7 +518,7 @@ describe("approvals", () => {
     schemaVersion: 1,
     item: "ui-button",
     name: "Button",
-    approvedBy: "Ada",
+    proposedBy: "Ada",
     approvedAt: "2026-12-25T10:00:00.000Z",
     decisions: [],
     variations: ["default/desktop/light"],
