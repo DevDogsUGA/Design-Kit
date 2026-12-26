@@ -16,6 +16,12 @@ import {
   StorybookError,
 } from "../review/storybook";
 import { writeStudioFile } from "../review/studio-file";
+import {
+  forgetWebhook,
+  readWebhook,
+  startWebhook,
+  type Webhook,
+} from "../review/webhook";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
 import { canLock, withFilesLock } from "./recover";
 
@@ -59,6 +65,14 @@ export async function runReview(
     });
   }
 
+  const webhookConfig = readWebhook(process.env);
+  if (webhookConfig && "error" in webhookConfig)
+    return refuse(
+      result,
+      2,
+      errorDiagnostic("review.webhook-invalid", webhookConfig.error),
+    );
+
   const { config } = project;
   const serve = (port: number) =>
     startReviewServer({
@@ -92,6 +106,7 @@ export async function runReview(
   for (const name of STOP_SIGNALS) process.on(name, stop);
   let storybook: RunningStorybook | null = null;
   let removeStudioFile = async () => {};
+  let webhook: Webhook | null = null;
   try {
     removeStudioFile = await writeStudioFile(options.cwd, {
       url: server.origin + MCP_PATH,
@@ -100,6 +115,14 @@ export async function runReview(
       console.error(`Agents cannot find this studio. ${String(error)}`);
       return removeStudioFile;
     });
+    if (webhookConfig)
+      webhook = startWebhook({
+        ...webhookConfig,
+        appDir: options.cwd,
+        book: server.book,
+        log: (message) => console.error(message),
+      });
+    else await forgetWebhook(options.cwd);
     console.error("Starting Storybook. The first start can take a minute.");
     storybook = await startStorybook({
       appDir: options.cwd,
@@ -138,7 +161,12 @@ export async function runReview(
       errorDiagnostic("review.storybook-failed", error.message),
     );
   } finally {
-    await Promise.all([storybook?.stop(), server.close(), removeStudioFile()]);
+    await Promise.all([
+      storybook?.stop(),
+      server.close(),
+      removeStudioFile(),
+      webhook?.close(),
+    ]);
     for (const name of STOP_SIGNALS) process.off(name, stop);
   }
 }

@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { prepareStateFolder } from "../core/recovery";
-import { hasCode, isRunning, readText } from "./lock";
+import { hasCode, isRunning, readText, retryBusy } from "./lock";
 import { STATE_FOLDER } from "./store";
 import { isRecord } from "./values";
 
@@ -36,6 +36,18 @@ async function listFiles(
   });
 }
 
+/** Replaces the file at once. Only this user can read it. */
+export async function writePrivate(path: string, text: string): Promise<void> {
+  const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporary, text, { mode: 0o600, flag: "wx" });
+    await retryBusy(() => rename(temporary, path));
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
+
 /** Returns a function that removes the file again. */
 export async function writeStudioFile(
   appDir: string,
@@ -46,18 +58,8 @@ export async function writeStudioFile(
   for (const { path, pid } of await listFiles(appDir))
     if (pid === process.pid || !isRunning(pid)) await rm(path, { force: true });
   const path = join(folder, `studio-${process.pid}.json`);
-  const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   const address: StudioAddress = { url, token, startedAt: Date.now() };
-  try {
-    await writeFile(temporary, `${JSON.stringify(address)}\n`, {
-      mode: 0o600,
-      flag: "wx",
-    });
-    await rename(temporary, path);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
+  await writePrivate(path, `${JSON.stringify(address)}\n`);
   return () => rm(path, { force: true });
 }
 

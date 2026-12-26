@@ -39,7 +39,16 @@ export default defineConfig([
     deps: {
       // The tools for agents. Only an `import()` reaches them, so they are in
       // chunks of their own and no other command loads them.
-      onlyBundle: ["@modelcontextprotocol/sdk", "zod"],
+      onlyBundle: [
+        "@modelcontextprotocol/sdk",
+        "ajv",
+        "ajv-formats",
+        "fast-deep-equal",
+        "fast-uri",
+        "json-schema-traverse",
+        "zod",
+        "zod-to-json-schema",
+      ],
       onlyImport: declaredPackages,
     },
     banner: ({ fileName }) =>
