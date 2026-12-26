@@ -72,7 +72,7 @@ export function useChecks(
   };
 }
 
-type Asked = Pick<Report, "item" | "variation">;
+type Asked = Pick<Report, "item" | "variation" | "isAsked">;
 
 export interface CheckRun {
   /** Null while nothing runs. */
@@ -87,6 +87,11 @@ interface Running {
   /** The code that the results so far are about. */
   code: string | null;
   left: readonly Variation[];
+  /**
+   * What the reviewer asked for. The rest runs again because its result could not
+   * be saved, so it clears no failed play function.
+   */
+  asked: readonly VariationKey[];
   total: number;
   missed: number;
 }
@@ -119,7 +124,10 @@ function useCheckRun(
     if (!review) setRunning(null);
     // The server dropped every result of the old code.
     else if (review.code !== running.code)
-      setRunning(startOf(running.item, review.code, review.variations));
+      setRunning({
+        ...startOf(running.item, review.code, review.variations),
+        asked: running.asked,
+      });
   }, [running, review, state]);
   useEffect(() => {
     const [first] = asked.list;
@@ -129,10 +137,14 @@ function useCheckRun(
     const item = findAfterMove(first.item, items);
     const now = item && state.items[item.id];
     if (!now) return;
-    const keys = asked.list.filter(isSame).map(({ variation }) => variation);
-    start(
+    const again = asked.list.filter(isSame);
+    const keysOf = (list: readonly Asked[]) =>
+      list.map(({ variation }) => variation);
+    const keys = keysOf(again);
+    run(
       item,
       now.variations.filter(({ key }) => keys.includes(key)),
+      keysOf(again.filter(({ isAsked }) => isAsked)),
     );
   });
   function settle(key: VariationKey, isMissed: boolean) {
@@ -145,10 +157,15 @@ function useCheckRun(
         },
     );
   }
-  function start(item: ReviewItem, variations: readonly Variation[]) {
+  function run(
+    item: ReviewItem,
+    variations: readonly Variation[],
+    asked: readonly VariationKey[],
+  ) {
     if (running) return;
     setMissed(null);
-    setRunning(startOf(item, state?.items[item.id]?.code ?? null, variations));
+    const code = state?.items[item.id]?.code ?? null;
+    setRunning({ ...startOf(item, code, variations), asked });
   }
   const item =
     items.find(({ id }) => id === running?.item.id) ?? running?.item ?? null;
@@ -158,7 +175,12 @@ function useCheckRun(
     if (!lanes.has(lane)) lanes.set(lane, variation);
   }
   return {
-    start,
+    start: (item, variations) =>
+      run(
+        item,
+        variations,
+        variations.map(({ key }) => key),
+      ),
     missed,
     progress: running && {
       item: running.item.id,
@@ -180,7 +202,7 @@ function useCheckRun(
             onResult={(result) => {
               report({
                 ...{ item, variation: variation.key, result },
-                isAsked: true,
+                isAsked: running?.asked.includes(variation.key),
               });
               settle(variation.key, false);
             }}
@@ -197,7 +219,7 @@ function startOf(
   item: ReviewItem,
   code: string | null,
   left: readonly Variation[],
-): Running {
+): Omit<Running, "asked"> {
   return { item, code, left, total: left.length, missed: 0 };
 }
 
