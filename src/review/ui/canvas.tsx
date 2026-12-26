@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isWorkspaceCovered } from "./drawer";
 import { tip } from "./tooltips";
 import { cls, Icon } from "./ui";
 
@@ -211,8 +212,7 @@ export function Canvas({
     if (!full) return;
     const { isOn, set } = full;
     function key(event: KeyboardEvent) {
-      if (event.defaultPrevented || document.querySelector("dialog[open]"))
-        return;
+      if (event.defaultPrevented || isWorkspaceCovered()) return;
       if (isOn && event.key === "Escape") {
         set(false);
         return;

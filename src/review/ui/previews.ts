@@ -1,6 +1,7 @@
 /** What the previews on the stage show, so nobody approves something unseen. */
 import { useCallback, useState } from "react";
 import type { ItemReview, Variation, VariationKey } from "../contract";
+import type { ReviewItem } from "../items";
 import type { Preview } from "./story-frame";
 
 /** The preview of one variation of one item. */
@@ -48,4 +49,67 @@ export function sightOf(
   );
   if (!found) return "loading";
   return found.hasRendered ? "seen" : "failed";
+}
+
+/** A click on a variation that waits for its preview. */
+export interface Picked {
+  item: string;
+  key: VariationKey;
+  /** What the reviewer clicked on. A newer source needs a new look. */
+  source: string;
+}
+
+/**
+ * Says which clicks can be sent now and which still wait. Any other click is
+ * dropped, and `reason` tells the reviewer why.
+ */
+export function settlePicks({
+  picks,
+  item,
+  review,
+  shown,
+  previews,
+}: {
+  picks: readonly Picked[];
+  item: Pick<ReviewItem, "id" | "name">;
+  review: ItemReview;
+  /** The variations on screen. */
+  shown: readonly Variation[];
+  previews: Previews;
+}): { waiting: Picked[]; ready: Variation[]; reason: string | null } {
+  const waiting: Picked[] = [];
+  const ready: Variation[] = [];
+  let reason: string | null = null;
+  for (const pick of picks) {
+    const found = review.variations.find(({ key }) => key === pick.key);
+    // The reviewer went on to another item, or another studio approved this.
+    if (pick.item !== item.id || !found || found.isApproved) continue;
+    if (review.source !== pick.source) {
+      reason = `${item.name} changed before its preview showed. Look at it, then click again.`;
+      continue;
+    }
+    if (!shown.includes(found)) {
+      reason =
+        "A variation left the screen before its preview showed, so it is not approved.";
+      continue;
+    }
+    const sight = sightOf(previews, item.id, review, found);
+    switch (sight) {
+      case "loading":
+        waiting.push(pick);
+        break;
+      case "seen":
+        ready.push(found);
+        break;
+      case "failed":
+        reason =
+          "The preview did not render, so its variation is not approved.";
+        break;
+      default: {
+        const _exhaustive: never = sight;
+        return _exhaustive;
+      }
+    }
+  }
+  return { waiting, ready, reason };
 }

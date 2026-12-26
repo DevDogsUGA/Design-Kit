@@ -24,7 +24,11 @@ import {
   nameOf,
   searchCommands,
 } from "../../src/review/ui/palette-search";
-import { type ShownPreview, sightOf } from "../../src/review/ui/previews";
+import {
+  settlePicks,
+  type ShownPreview,
+  sightOf,
+} from "../../src/review/ui/previews";
 import {
   findAfterMove,
   firstOpenStep,
@@ -223,6 +227,41 @@ describe("what the previews show", () => {
   });
   it("knows a preview that shows an error", () => {
     expect(sight(preview({ hasRendered: false }))).toBe("failed");
+  });
+
+  const variation: Variation = {
+    ...{ key, story: "plain", device: "phone", theme: "light" },
+    isApproved: false,
+    issues: null,
+  };
+  function settle({
+    source = "now",
+    isShown = true,
+    isApproved = false,
+    found = [preview()],
+  }) {
+    const mine = { ...variation, isApproved };
+    const { waiting, ready, reason } = settlePicks({
+      picks: [{ item: "tag", key, source }],
+      item: { id: "tag", name: "Tag" },
+      review: review("ready", { variations: [mine] }),
+      shown: isShown ? [mine] : [],
+      previews: new Map(found.map((one, index) => [String(index), one])),
+    });
+    return [waiting.length, ready.length, reason];
+  }
+  it("sends a click after its preview has rendered", () => {
+    expect(settle({ found: [] })).toEqual([1, 0, null]);
+    expect(settle({})).toEqual([0, 1, null]);
+    expect(settle({ isApproved: true })).toEqual([0, 0, null]);
+  });
+  it("drops a click on something that the reviewer never saw", () => {
+    const dropped = (text: string) => [0, 0, expect.stringContaining(text)];
+    expect(settle({ found: [preview({ hasRendered: false })] })).toEqual(
+      dropped("did not render"),
+    );
+    expect(settle({ source: "before" })).toEqual(dropped("Tag changed"));
+    expect(settle({ isShown: false })).toEqual(dropped("left the screen"));
   });
 });
 

@@ -1656,6 +1656,9 @@ body {
   .cellButton svg.lucide {
     width: 15px;
   }
+  .cellButton svg.lucide-loader-circle {
+    animation: turn 1.2s linear infinite;
+  }
   .cellButton.approved {
     border-color: transparent;
     background: #dcf3e8;
@@ -1989,6 +1992,13 @@ body {
 }
 
 /* A narrow window shows a panel above the workspace. */
+#studio .panelHost {
+  display: contents;
+}
+#studio .panelHost[aria-modal] {
+  display: block;
+  outline: none;
+}
 #studio .compact aside {
   position: absolute;
   z-index: 25;

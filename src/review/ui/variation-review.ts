@@ -6,8 +6,9 @@ import type { ReviewItem } from "../items";
 import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
+import { isWorkspaceCovered } from "./drawer";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
-import { type Previews, sightOf } from "./previews";
+import { type Picked, type Previews, settlePicks, sightOf } from "./previews";
 import { firstOpenStep, isCovered } from "./status";
 import { currentAddress, navigate } from "./use-address";
 
@@ -26,8 +27,10 @@ export interface VariationReview {
   pending: Variation[];
   isRunning: boolean;
   failure: Failure | null;
-  /** Approves a variation and shows it. */
+  /** Shows a variation, and approves it when its preview has rendered. */
   pick: (variation: Variation) => void;
+  /** Picked, and still loading. */
+  isWaiting: (variation: Variation) => boolean;
   mark: (variations: readonly Variation[], isApproved: boolean) => void;
   approveNext: () => void;
   /** Null when nothing else is pending. */
@@ -51,11 +54,19 @@ export function useVariationReview(
   view: View,
   state: ReviewState | null,
   previews: Previews,
+  /** A panel can hide the previews. */
+  cover: { isOn: boolean; close: () => void },
 ): VariationReview | null {
   const { project, links } = useStudio();
   const { run, isRunning, failure } = useAction();
   /** The item of the last action. Its error says nothing about another one. */
   const [marked, setMarked] = useState<string | null>(null);
+  /** Clicks on cells whose previews did not show yet. */
+  const [picks, setPicks] = useState<readonly Picked[]>([]);
+  /** Why a click approved nothing, and where that was. */
+  const [dropped, setDropped] = useState<(Failure & { at: string }) | null>(
+    null,
+  );
   const { item } = view;
   const review = item ? state?.items[item.id] : undefined;
   const variations = review?.variations ?? [];
@@ -121,6 +132,7 @@ export function useVariationReview(
     );
     if (!item || !review || changed.length === 0) return null;
     setMarked(item.id);
+    setDropped(null);
     return run({
       type: "mark-variations",
       item: item.id,
@@ -146,8 +158,14 @@ export function useVariationReview(
     else navigate(links.review(item, firstOpenStep(now)), "push");
   }
   function pick(variation: Variation) {
-    if (!item) return;
-    void mark([variation], true);
+    if (!item || !review) return;
+    setDropped(null);
+    cover.close();
+    if (!variation.isApproved)
+      setPicks((before) => [
+        ...before.filter(({ key }) => key !== variation.key),
+        { item: item.id, key: variation.key, source: review.source },
+      ]);
     if (shown.includes(variation)) return;
     navigate(
       formatAddress(
@@ -163,6 +181,20 @@ export function useVariationReview(
       "replace",
     );
   }
+  useEffect(() => {
+    if (picks.length === 0 || cover.isOn) return;
+    if (!isOpen || !item || !review) {
+      setPicks([]);
+      return;
+    }
+    const { waiting, ready, reason } = settlePicks({
+      ...{ picks, item, review, shown, previews },
+    });
+    if (waiting.length === picks.length) return;
+    setPicks(waiting);
+    void mark(ready, true);
+    if (reason !== null) setDropped({ error: reason, at: currentAddress() });
+  });
   function undo() {
     if (!hasApproval) void mark(shown, false);
   }
@@ -173,7 +205,7 @@ export function useVariationReview(
       if (!isOpen || event.defaultPrevented || event.repeat) return;
       if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey)
         return;
-      if (isTyping(event) || document.querySelector("dialog[open]")) return;
+      if (isTyping(event) || isWorkspaceCovered()) return;
       const action = {
         ArrowRight: next,
         a: () => void approveNext(),
@@ -196,7 +228,13 @@ export function useVariationReview(
   return {
     ...{ shown, approvable, loading, failed, pending, isRunning, pick, undo },
     isSeen: (variation) => sight(variation) === "seen",
-    failure: marked === item?.id ? failure : null,
+    isWaiting: ({ key }) => picks.some((other) => other.key === key),
+    failure:
+      dropped?.at === currentAddress()
+        ? dropped
+        : marked === item?.id
+          ? failure
+          : null,
     isCovered: hasApproval,
     mark: (changing, isApproved) => void mark(changing, isApproved),
     approveNext: () => void approveNext(),

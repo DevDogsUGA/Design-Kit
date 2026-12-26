@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Circle,
+  LoaderCircle,
   Moon,
   Sun,
 } from "lucide-react";
@@ -56,7 +57,7 @@ export function Variations({
       <p>
         {current.isCovered
           ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`
-          : "This is the built version. Click a variation to approve it. Select more stories, devices or themes above the preview to approve several at once."}
+          : "This is the built version. Click a variation to show it and approve it. The approval waits until the preview has rendered. Select more stories, devices or themes above the preview to approve several at once."}
       </p>
       <table
         ref={table}
@@ -108,6 +109,7 @@ export function Variations({
                     variation={variation}
                     name={nameOf(variation)}
                     isShown={shown.includes(variation)}
+                    isWaiting={current.isWaiting(variation)}
                     onPick={() => current.pick(variation)}
                   />
                 </td>
@@ -163,18 +165,20 @@ function Cell({
   variation,
   name,
   isShown,
+  isWaiting,
   onPick,
 }: {
   variation: Variation;
   name: string;
   isShown: boolean;
+  isWaiting: boolean;
   onPick: () => void;
 }) {
   const { isApproved, issues } = variation;
   const hasFailed = openIssues(variation).length > 0;
   const about = [
     name,
-    isApproved ? "Approved" : "Pending",
+    isApproved ? "Approved" : isWaiting ? "Waits for its preview" : "Pending",
     hasFailed ? "Checks failed" : issues ? "Checks passed" : "Checks not run",
   ].join(" · ");
   return (
@@ -186,7 +190,13 @@ function Cell({
       title={about}
       onClick={onPick}
     >
-      {isApproved ? <CheckCircle2 /> : <Circle />}
+      {isApproved ? (
+        <CheckCircle2 />
+      ) : isWaiting ? (
+        <LoaderCircle />
+      ) : (
+        <Circle />
+      )}
       {hasFailed && <i className="failed" />}
     </button>
   );
