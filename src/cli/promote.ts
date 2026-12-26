@@ -3,9 +3,6 @@ import { basename, dirname, join, posix, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import {
-  applyEdits,
-  createScanner,
-  type Edit,
   findNodeAtLocation,
   type Node as JsonNode,
   parse,
@@ -26,6 +23,7 @@ import {
   SCRIPT_FILE,
   withoutQuery,
 } from "../core/imports";
+import { removeChild } from "../core/json-edit";
 import {
   detectPackageManager,
   formatDesignKitCommand,
@@ -59,6 +57,19 @@ import {
   type RunCommand,
   runCommand,
 } from "../core/transaction";
+import {
+  approvalPath,
+  formatApproval,
+  hashSource,
+  readApprovalFiles,
+} from "../review/approval-file";
+import { type ApprovalFile, DESIGN_FILE_NAME } from "../review/contract";
+import { parseDesignFile } from "../review/design-file";
+import {
+  designFileIds,
+  idAfterMove,
+  possibleDraftIds,
+} from "../review/design-ids";
 import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
@@ -133,7 +144,8 @@ const SKIPPED_FOLDERS = new Set([
  * updates every import of them, and checks the result. A component that is
  * already in the `ui` folder and in `storyCoverage.exclude` stays in its folder.
  * The command sets the `agreed` tag in its story and removes its entry from the
- * list. A failure restores every file.
+ * list. An approval of another item follows the files that move or get a new
+ * import. A failure restores every file.
  */
 export async function runPromote(
   options: PromoteOptions,
@@ -223,7 +235,9 @@ export async function runPromote(
     result.updated = [...plan.updates.keys()]
       .map((file) => displayPath(paths, file))
       .sort();
+    const moved = [...selection.files.keys()];
     if (options.dryRun) {
+      result.diagnostics.push(...checkDesignIds(moved, paths));
       transaction.commit();
       return result;
     }
@@ -273,6 +287,7 @@ export async function runPromote(
       `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
     );
     await deps.beforeCommit?.(change);
+    result.diagnostics.push(...checkDesignIds(moved, paths));
     transaction.commit();
     return result;
   } catch (error) {
@@ -281,6 +296,37 @@ export async function runPromote(
       id: "promote.failed",
     });
   }
+}
+
+/**
+ * A draft can get another Storybook id with the move, and design-review.json may
+ * still name the old one. Only Storybook knows the new id. Approve asks it, and
+ * edits the file.
+ */
+function checkDesignIds(
+  names: readonly string[],
+  paths: ResolvedProjectPaths,
+): Diagnostic[] {
+  const file = join(paths.appDir, DESIGN_FILE_NAME);
+  if (names.length === 0 || !existsSync(file)) return [];
+  const designs = parseDesignFile(readFileSync(file, "utf8"));
+  // The studio reports the errors of the file.
+  if (!designs.ok) return [];
+  const ids = designFileIds(designs.file);
+  const folders = {
+    draft: displayPath(paths, paths.draft),
+    ui: displayPath(paths, paths.ui),
+  };
+  return names
+    .flatMap((name) => possibleDraftIds(name, folders))
+    .filter((id) => ids.has(id) && idAfterMove(id, folders) !== id)
+    .map((id) => ({
+      id: "promote.design-id",
+      severity: "warning",
+      message: `${DESIGN_FILE_NAME} names "${id}", which looks like the Storybook id of the draft. After the move the id is probably "${idAfterMove(id, folders)}", and then the designs and decisions for the old id do not apply.`,
+      file: DESIGN_FILE_NAME,
+      fix: `Look up the new id in Storybook, and replace "${id}" with it.`,
+    }));
 }
 
 // Preconditions
@@ -621,6 +667,26 @@ async function planPromotion(
     );
   }
 
+  const changes = new Map<string, FileChange>();
+  const addChange = (from: string, to: string, content: string | Buffer) =>
+    changes.set(displayPath(paths, from), {
+      path: displayPath(paths, to),
+      before: hashSource(sources.get(from)!),
+      after: hashSource(Buffer.from(content)),
+    });
+  for (const { from, to, content } of moves) addChange(from, to, content);
+  for (const [file, content] of updates) addChange(file, file, content);
+  const { approvals } = await readApprovalFiles(paths.appDir);
+  for (const approval of Object.values(approvals)) {
+    const files = followChanges(approval.files, changes);
+    // Null for a file that a person gave a name that is no item id.
+    const path = approvalPath(approval.item);
+    if (files === null || path === null) continue;
+    update(join(paths.appDir, path), () =>
+      formatApproval({ ...approval, files }),
+    );
+  }
+
   const promoted = [
     ...selection.files.keys(),
     ...selection.inPlace.keys(),
@@ -637,6 +703,40 @@ async function planPromotion(
     return next;
   });
   return { moves, updates, sources };
+}
+
+/** What the promotion does to one file, with the hashes of its content. */
+interface FileChange {
+  /** The path after the promotion. */
+  path: string;
+  before: string;
+  after: string;
+}
+
+/**
+ * The files of an approval after the promotion. Only Design-Kit changes them, so
+ * the approval still counts. Null when it has none of the changed files, or when
+ * one of them was not the approved version before.
+ */
+function followChanges(
+  files: ApprovalFile["files"],
+  changes: ReadonlyMap<string, FileChange>,
+): ApprovalFile["files"] | null {
+  const changed = Object.entries(files).filter(([path]) => changes.has(path));
+  if (
+    changed.length === 0 ||
+    changed.some(([path, hash]) => changes.get(path)!.before !== hash)
+  ) {
+    return null;
+  }
+  return Object.fromEntries(
+    Object.entries(files)
+      .map(([path, hash]) => {
+        const change = changes.get(path);
+        return change ? [change.path, change.after] : [path, hash];
+      })
+      .sort(([a = ""], [b = ""]) => (a < b ? -1 : 1)),
+  );
 }
 
 /**
@@ -719,120 +819,6 @@ function assertValidConfig(text: string, file: string): void {
     file,
     fix: "Remove the components from storyCoverage.exclude by hand, then run promote again.",
   });
-}
-
-/**
- * Deletes one item of an array or one property of an object, with its comma and
- * the comments after it on its line. It keeps every other comment, and the line
- * break that ends a `//` comment. `modify` from jsonc-parser also deletes the
- * comments before the item, and it breaks a one-line array when it removes the
- * last item.
- */
-function removeChild(
-  text: string,
-  children: readonly JsonNode[],
-  index: number,
-): string {
-  const { offset, length, parent } = children[index]!;
-  const previous = children[index - 1];
-  const gapStart = previous
-    ? previous.offset + previous.length
-    : parent!.offset + 1;
-  const gap = readGap(text, gapStart, offset);
-  const after = readGap(text, offset + length);
-
-  const edits: Edit[] = [];
-  const remove = (from: number, to: number) =>
-    edits.push({ offset: from, length: to - from, content: "" });
-
-  let start = offset;
-  if (!after.comma || after.comma.line > 0) {
-    // The comma before the item goes when no comma follows, or when the list
-    // starts its lines with commas.
-    const isAdjacent =
-      gap.comma !== undefined &&
-      text.slice(gap.comma.offset + 1, offset).trim() === "";
-    if (isAdjacent) start = gap.comma!.offset;
-    else if (!after.comma && gap.comma) {
-      remove(gap.comma.offset, gap.comma.offset + 1);
-    }
-    if (after.comma && !isAdjacent) {
-      const { offset: comma } = after.comma;
-      remove(
-        comma,
-        comma + 1 + /^[ \t]*/.exec(text.slice(comma + 1))![0].length,
-      );
-    }
-  }
-
-  const before = /(\r?\n)?[ \t]*$/.exec(text.slice(0, start))!;
-  const lineBreak = before[1] ?? "";
-  if (lineBreak && after.endsLine) {
-    // The item has its own line. The line break after it stays.
-    remove(before.index, after.end);
-  } else if (after.comma?.line === 0) {
-    remove(start, after.end);
-  } else {
-    const endsComment = gap.commentBreaks.has(before.index);
-    remove(before.index + (endsComment ? lineBreak.length : 0), after.end);
-  }
-  return applyEdits(text, edits);
-}
-
-interface Gap {
-  /** The first comma, and the number of line breaks before it. */
-  comma?: { offset: number; line: number };
-  /**
-   * End of what belongs to the item before the gap: spaces, comments, and its
-   * comma, all on the line of that item. A comment between the comma and
-   * another item on the same line belongs to the other item.
-   */
-  end: number;
-  /** True when a line break is at `end`. */
-  endsLine: boolean;
-  /** Offsets of the line breaks that end a `//` comment. */
-  commentBreaks: Set<number>;
-}
-
-/** Reads the text between two items, up to `limit` or the next value. */
-function readGap(text: string, start: number, limit = text.length): Gap {
-  const scanner = createScanner(text, false);
-  scanner.setPosition(start);
-  const gap: Gap = {
-    end: start,
-    endsLine: false,
-    commentBreaks: new Set(),
-  };
-  let line = 0;
-  let afterLineComment = false;
-  for (;;) {
-    scanner.scan();
-    const offset = scanner.getTokenOffset();
-    const end = offset + scanner.getTokenLength();
-    // getTokenValue() is empty for a comma or a bracket.
-    const token = text.slice(offset, end);
-    // The token at the end of the text is empty.
-    if (token === "" || offset >= limit) return gap;
-
-    const isLineComment = token.startsWith("//");
-    if (/^[\r\n]/.test(token)) {
-      if (line === 0) Object.assign(gap, { end: offset, endsLine: true });
-      if (afterLineComment) gap.commentBreaks.add(offset);
-      line += 1;
-    } else if (token === ",") {
-      gap.comma = { offset, line };
-      if (line === 0) gap.end = end;
-    } else if (isLineComment || token.startsWith("/*")) {
-      if (line === 0 && !gap.comma) gap.end = end;
-      line += token.split("\n").length - 1;
-    } else if (/^[ \t]/.test(token)) {
-      // Spaces before a bracket stay, and spaces after the comma go.
-      if (line === 0 && gap.comma && gap.end === offset) gap.end = end;
-    } else {
-      return gap;
-    }
-    afterLineComment = isLineComment;
-  }
 }
 
 type ImportRewriter = (content: string, from: string, to: string) => string;

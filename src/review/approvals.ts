@@ -33,7 +33,12 @@ import {
   hashSource,
   readApprovalFiles,
 } from "./approval-file";
-import type { ApprovalFile, ApprovalPlan } from "./contract";
+import {
+  type ApprovalFile,
+  type ApprovalPlan,
+  DESIGN_FILE_NAME,
+} from "./contract";
+import { idAfterMove, renameInDesignFile } from "./design-ids";
 import type { ReviewItem } from "./items";
 import { createSourceReader } from "./sources";
 
@@ -114,19 +119,33 @@ export async function planApproval(
       })),
       ...result.updated.map((path) => ({ path, change: "update" as const })),
     );
-    if (result.moved.length > 0) id = idAfterMove(item.id, project);
+    if (result.moved.length > 0) {
+      id = idAfterMove(item.id, {
+        draft: displayPath(project.paths, project.paths.draft),
+        ui: displayPath(project.paths, project.paths.ui),
+      });
+    }
+    try {
+      if (renameInDesigns(appDir, item.id, id) !== null)
+        files.push({ path: DESIGN_FILE_NAME, change: "update" });
+    } catch (error) {
+      return { files: [], problem: messageOf(error) };
+    }
   }
   const path = approvalPath(id) ?? start.path;
-  files.push({
-    path,
-    change: existsSync(join(appDir, path)) ? "update" : "create",
-  });
+  // An earlier approval of the same item may be in the list already.
+  if (!files.some((file) => file.path === path)) {
+    files.push({
+      path,
+      change: existsSync(join(appDir, path)) ? "update" : "create",
+    });
+  }
   return { files, problem: null };
 }
 
 /**
- * Promotes a draft, and then writes the approval file. A failure restores every
- * file. The caller has checked that the review is complete.
+ * Promotes a draft, gives its new id to design-review.json, and then writes the
+ * approval file. A failure restores every file. The caller has checked that the review is complete.
  */
 export async function runApproval(
   options: ApprovalOptions & {
@@ -139,10 +158,10 @@ export async function runApproval(
     /** Every item, because who owns a file depends on all of them. */
     items: readonly ReviewItem[];
     /**
-     * What the reviewer looked at: `ApprovalFile.files` of the item, and
-     * `hashSource` of its story file. The approval stops when a file differs.
+     * What the reviewer looked at, as in `ApprovalFile.files`. The approval stops
+     * when a file differs.
      */
-    reviewed: { files: Record<string, string>; story: string };
+    reviewed: Record<string, string>;
     /**
      * Runs after the checks and before anything is final. A sentence for the
      * reviewer stops the approval.
@@ -151,7 +170,7 @@ export async function runApproval(
   },
   deps: ApprovalDeps = {},
 ): Promise<ApprovalOutcome> {
-  const { appDir, item, record, listItems } = options;
+  const { appDir, item, record, reviewed, listItems } = options;
   const onStep = (step: keyof typeof STEP_TEXTS) =>
     options.onStep(STEP_TEXTS[step]);
   try {
@@ -161,18 +180,16 @@ export async function runApproval(
 
     const reader = createSourceReader({ appDir, config: project.config });
     /** The item is at `file`, and every other item stays where it is. */
-    const readVersion = async (file: string): Promise<Version> => {
+    const readFiles = async (file: string): Promise<Hashes> => {
       const moved = { ...item, file };
       const others = options.items.filter(({ id }) => id !== item.id);
       const sources = await reader.read([...others, moved]);
-      return {
-        files: sources[item.id]?.files ?? {},
-        story: { path: file, hash: hashFile(appDir, file) },
-      };
+      return sources[item.id]?.files ?? {};
     };
     const createApproval = (
       id: string,
-      { files, story }: Version,
+      storyFile: string,
+      files: Hashes,
     ): ApprovalFile => ({
       schemaVersion: 1,
       item: id,
@@ -180,17 +197,18 @@ export async function runApproval(
       approvedBy,
       approvedAt: new Date().toISOString(),
       ...record,
-      storyFile: story.path,
+      storyFile,
       files,
     });
     /**
-     * Writes the approval of `version`. Nothing else runs between the last
-     * check of the files and the write.
+     * Writes the approval of `files`. Nothing else runs between the last check
+     * of the files and the write.
      */
     const finish = async (
       transaction: FileTransaction,
       id: string,
-      version: Version,
+      storyFile: string,
+      files: Hashes,
     ): Promise<ApprovalFile> => {
       const problem = await options.confirm();
       if (problem) {
@@ -199,30 +217,26 @@ export async function runApproval(
           errorDiagnostic("approve.stopped", problem),
         );
       }
-      assertSame(version, rehash(appDir, version), "during the approval");
-      const approval = createApproval(id, version);
+      assertSame(files, rehash(appDir, files), "during the approval");
+      const approval = createApproval(id, storyFile, files);
       const path = approvalPath(id);
       if (path === null) throw new Error(badId(id));
+      const designs = renameInDesigns(appDir, item.id, id);
+      if (designs !== null)
+        transaction.write(join(appDir, DESIGN_FILE_NAME), designs);
       transaction.write(join(appDir, path), formatApproval(approval));
       return approval;
     };
 
-    const now = await readVersion(item.file);
-    const reviewed: Version = options.reviewed
-      ? {
-          files: options.reviewed.files,
-          story: { path: item.file, hash: options.reviewed.story },
-        }
-      : now;
     // A record that the reader would refuse must not cost the checks.
-    formatApproval(createApproval(item.id, reviewed));
+    formatApproval(createApproval(item.id, item.file, reviewed));
 
     if (component === null) {
       onStep("write");
-      assertSame(reviewed, now, "after the review");
+      assertSame(reviewed, await readFiles(item.file), "after the review");
       const approval = await withFileTransaction(
         [],
-        (transaction) => finish(transaction, item.id, reviewed),
+        (transaction) => finish(transaction, item.id, item.file, reviewed),
         {
           journal: { appDir: project.paths.appDir, command: "review" },
           ...deps.transaction,
@@ -232,6 +246,7 @@ export async function runApproval(
     }
 
     let expected = reviewed;
+    let storyFile = item.file;
     let approval: ApprovalFile | undefined;
     const result = await promote(
       appDir,
@@ -239,34 +254,34 @@ export async function runApproval(
       {
         onStep,
         beforeMove: async () =>
-          assertSame(
-            reviewed,
-            await readVersion(item.file),
-            "after the review",
-          ),
+          assertSame(reviewed, await readFiles(item.file), "after the review"),
         afterMove: async (change) => {
+          storyFile = movedPath(item.file, change);
           expected = afterMove(reviewed, change, appDir);
           assertSame(
             expected,
-            await readVersion(expected.story.path),
+            await readFiles(storyFile),
             "during the approval",
           );
         },
         beforeCommit: async (change) => {
-          const file = expected.story.path;
           let id = item.id;
-          if (file !== item.file) {
+          if (storyFile !== item.file) {
             onStep("index");
             id = await findMovedItem(
-              file,
+              storyFile,
               listItems,
               deps.indexTimeoutMs ?? INDEX_TIMEOUT_MS,
             );
           }
           onStep("write");
           // The checks take a while, and an agent may edit a file meanwhile.
-          assertSame(expected, await readVersion(file), "during the approval");
-          approval = await finish(change.transaction, id, expected);
+          assertSame(
+            expected,
+            await readFiles(storyFile),
+            "during the approval",
+          );
+          approval = await finish(change.transaction, id, storyFile, expected);
         },
       },
       deps,
@@ -284,71 +299,51 @@ export async function runApproval(
   }
 }
 
-/** The files behind an approval at one moment. */
-interface Version {
-  /** As in `ApprovalFile.files`. */
-  files: Record<string, string>;
-  /** Null when there is no such file. */
-  story: { path: string; hash: string | null };
-}
+/** As in `ApprovalFile.files`. */
+type Hashes = Record<string, string>;
+
+const movedPath = (from: string, { moved }: PromotedChange): string =>
+  moved.find((move) => move.from === from)?.to ?? from;
 
 /**
- * The reviewed version at its new place. Only the transaction may make a
+ * The reviewed files at their new place. Only the transaction may make a
  * difference, so the hashes come from what it wrote and not from the disk.
  */
 function afterMove(
-  { files, story }: Version,
-  { moved, transaction }: PromotedChange,
+  files: Hashes,
+  change: PromotedChange,
   appDir: string,
-): Version {
-  const place = (from: string, hash: string | null) => {
-    const path = moved.find((move) => move.from === from)?.to ?? from;
-    const written = transaction.written(join(appDir, path));
-    return { path, hash: written ? hashSource(written) : hash };
-  };
-  return {
-    files: Object.fromEntries(
-      Object.entries(files)
-        .map(([from, hash]) => {
-          const { path, hash: next } = place(from, hash);
-          return [path, next ?? hash] as const;
-        })
-        // The source reader has this order too.
-        .sort(([a], [b]) => (a < b ? -1 : 1)),
-    ),
-    story: place(story.path, story.hash),
-  };
+): Hashes {
+  return Object.fromEntries(
+    Object.entries(files)
+      .map(([from, hash]) => {
+        const path = movedPath(from, change);
+        const written = change.transaction.written(join(appDir, path));
+        return [path, written ? hashSource(written) : hash] as const;
+      })
+      // The source reader has this order too.
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
 }
 
 /** Reads the same files again, without a look at what they import. */
-function rehash(appDir: string, { files, story }: Version): Version {
-  return {
-    files: Object.fromEntries(
-      Object.keys(files).flatMap((path) => {
-        const hash = hashFile(appDir, path);
-        return hash === null ? [] : [[path, hash]];
-      }),
-    ),
-    story: { path: story.path, hash: hashFile(appDir, story.path) },
-  };
+function rehash(appDir: string, files: Hashes): Hashes {
+  return Object.fromEntries(
+    Object.keys(files).flatMap((path) => {
+      const file = join(appDir, path);
+      return existsSync(file) ? [[path, hashSource(readFileSync(file))]] : [];
+    }),
+  );
 }
 
-function hashFile(appDir: string, path: string): string | null {
-  const file = join(appDir, path);
-  return existsSync(file) ? hashSource(readFileSync(file)) : null;
-}
-
-function assertSame(expected: Version, current: Version, when: string): void {
-  const changed = new Set(changedFiles(expected.files, current.files));
-  if (expected.story.hash !== current.story.hash) {
-    changed.add(expected.story.path);
-  }
-  if (changed.size === 0) return;
+function assertSame(expected: Hashes, current: Hashes, when: string): void {
+  const changed = changedFiles(expected, current);
+  if (changed.length === 0) return;
   throw new CommandFailure(
     1,
     errorDiagnostic(
       "approve.files-changed",
-      `${[...changed].sort().join(", ")} changed ${when}, so nothing was approved. Review the item again.`,
+      `${changed.join(", ")} changed ${when}, so nothing was approved. Review the item again.`,
     ),
   );
 }
@@ -516,29 +511,26 @@ async function findMovedItem(
 }
 
 /**
- * The likely id after a move. Storybook makes an id from the path unless the
- * story sets a title or an id. Only its next index has the real one.
+ * The text of design-review.json with the new id of a moved item. Null when the
+ * file does not name the old id.
  */
-function idAfterMove(id: string, { paths }: Project): string {
-  const draft = displayPath(paths, paths.draft).split("/");
-  const ui = displayPath(paths, paths.ui).split("/");
-  let shared = 0;
-  while (draft[shared] !== undefined && draft[shared] === ui[shared]) {
-    shared += 1;
+function renameInDesigns(
+  appDir: string,
+  from: string,
+  to: string,
+): string | null {
+  const file = join(appDir, DESIGN_FILE_NAME);
+  if (from === to || !existsSync(file)) return null;
+  const text = readFileSync(file, "utf8");
+  if (!text.includes(JSON.stringify(from))) return null;
+  const result = renameInDesignFile(text, from, to);
+  if (!result.ok) {
+    throw new CommandFailure(
+      1,
+      errorDiagnostic("approve.design-id", result.error),
+    );
   }
-  const slug = (parts: string[]) =>
-    parts
-      .slice(shared)
-      .join("-")
-      .toLowerCase()
-      .replaceAll(/[^\p{L}\p{N}]+/gu, "-");
-  const from = `${slug(draft)}-`;
-  const at = `-${id}`.indexOf(`-${from}`);
-  return from === "-" || at === -1
-    ? id
-    : id.slice(0, at) +
-        (slug(ui) && `${slug(ui)}-`) +
-        id.slice(at + from.length);
+  return result.text === text ? null : result.text;
 }
 
 /** Splits a refusal into sentences for the reviewer and a command's output. */

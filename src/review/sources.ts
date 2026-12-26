@@ -394,10 +394,9 @@ export function createSourceReader({
       const themeFiles = isFollowed(theme) ? reach(theme) : [];
 
       const result = Object.fromEntries(
-        items.map(({ id, kind }, index): [string, ItemSources] => {
+        items.map(({ id }, index): [string, ItemSources] => {
           const entry = entries[index]!;
           const reached = reach(entry);
-          if (kind !== "docs") reached.delete(entry);
           for (const file of themeFiles) reached.add(file);
 
           const uses = new Set<string>();

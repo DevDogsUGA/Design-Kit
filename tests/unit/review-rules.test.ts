@@ -81,7 +81,6 @@ const source = (id: string, uses: string[] = [], version = "1") => ({
   uses,
   files: { [`src/${id}.tsx`]: version },
   source: `${id}${version}`,
-  story: "stories",
 });
 const keys: VariationKey[] = (["desktop", "tablet", "phone"] as const).flatMap(
   (device) =>
