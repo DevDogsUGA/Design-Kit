@@ -141,7 +141,10 @@ export const Plain = {};
 `,
   [`${draft}/approval-note.stories.tsx`]: `import { Note } from "./approval-note";
 export default { title: "Approval/Note", component: Note, tags: ["proposed"] };
-export const Plain = {};
+// The checks of its approval take longer than a preview needs to open.
+export const Plain = {
+  play: () => new Promise((done) => setTimeout(done, 8000)),
+};
 `,
   [`${draft}/approval-panel.tsx`]: `import type { ReactNode } from "react";
 import { Chip } from "./approval-chip";
@@ -1476,15 +1479,15 @@ try {
     .getByText("Checks passed");
   const allPassed = () => passed.nth(perStory - 1).waitFor({ timeout: 30_000 });
   await allPassed();
-  const old = (await readState()).items[moved].source;
   // The page takes back a younger result at an edit, and learns the new state.
   await page.waitForTimeout(5000);
   const hear = await deafen();
-  edit("Three");
-  await stateWith(({ items }) => items[moved].source !== old);
   const pages = [];
   const count = (frame) => pages.push(frame);
   page.on("frameattached", count);
+  // Right after the edit. A preview that has the new code reports a result, and
+  // from the answer the page learns the new version.
+  edit("Three");
   await one.click();
   await strip.getByText("changed after you opened it").waitFor();
   const refused = (await readState()).items[moved];
