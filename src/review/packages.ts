@@ -9,22 +9,22 @@ import {
 import { stampOf } from "./stamp";
 import { isRecord } from "./values";
 
-/** Storybook runs Vite's dev server. The order comes from the package. */
+/**
+ * Storybook runs Vite's dev server, and adds the first three. The order comes
+ * from the package.
+ */
 const SCRIPT_CONDITIONS = [
   "storybook",
+  "stories",
+  "test",
   "browser",
   "module",
   "import",
   "development",
   "default",
 ];
-const STYLE_CONDITIONS = [
-  "style",
-  "browser",
-  "import",
-  "development",
-  "default",
-];
+/** Vite looks for a style sheet with its own list, and without Storybook's. */
+const STYLE_CONDITIONS = ["style", "import", "development", "default"];
 
 export interface FoundPackage {
   name: string;

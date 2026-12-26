@@ -149,16 +149,20 @@ function findPackageFolder(fromFile: string, name: string): string | null {
   }
 }
 
-/** Resolves one target of an `exports` map. */
-function resolveExportTarget(
+/** Vite has other rules for `imports` in package.json than for `exports`. */
+type MapKind = "exports" | "imports";
+
+/** Resolves one target of a map. */
+function resolveMapTarget(
   target: unknown,
   match: string,
   conditions: readonly string[],
+  kind: MapKind,
 ): string | null {
-  if (typeof target === "string") return target.replaceAll("*", match);
+  if (typeof target === "string") return target.replaceAll("*", () => match);
   if (Array.isArray(target)) {
     for (const item of target) {
-      const found = resolveExportTarget(item, match, conditions);
+      const found = resolveMapTarget(item, match, conditions, kind);
       if (found !== null) return found;
     }
     return null;
@@ -166,8 +170,9 @@ function resolveExportTarget(
   if (target && typeof target === "object") {
     for (const [key, value] of Object.entries(target)) {
       if (!conditions.includes(key)) continue;
-      const found = resolveExportTarget(value, match, conditions);
-      if (found !== null) return found;
+      const found = resolveMapTarget(value, match, conditions, kind);
+      // In `imports`, the first condition that matches decides alone.
+      if (found !== null || kind === "imports") return found;
     }
   }
   return null;
@@ -187,48 +192,67 @@ export function resolveExportsSubpath(
   const map: Record<string, unknown> = isSubpathMap
     ? (exports as Record<string, unknown>)
     : { ".": exports };
-  return resolveInMap(map, subpath, conditions);
+  return resolveInMap(map, subpath, conditions, "exports");
 }
 
-/** Resolves an import such as "#lib/date" through an `imports` map. */
+/**
+ * Resolves an import such as "#lib/date" through an `imports` map. The target
+ * can be another entry of the map. Vite looks that one up with the rules for
+ * `exports`, and follows no third entry, so a loop ends here.
+ */
 export function resolveImportsEntry(
   imports: Record<string, unknown>,
   specifier: string,
   conditions: readonly string[],
 ): string | null {
-  return resolveInMap(imports, specifier, conditions);
+  const target = resolveInMap(imports, specifier, conditions, "imports");
+  return target?.startsWith("#")
+    ? resolveInMap(imports, target, conditions, "exports")
+    : target;
 }
 
 function resolveInMap(
   map: Record<string, unknown>,
   subpath: string,
   conditions: readonly string[],
+  kind: MapKind,
 ): string | null {
   if (Object.hasOwn(map, subpath)) {
-    return resolveExportTarget(map[subpath], "", conditions);
+    return resolveMapTarget(map[subpath], "", conditions, kind);
   }
-  // Node uses the pattern with the longest prefix before the `*`.
+  // Only in `exports` may the `*` stand for nothing.
+  const extra = kind === "imports" ? 0 : 1;
   let best: { key: string; match: string } | null = null;
   for (const key of Object.keys(map)) {
-    const star = key.indexOf("*");
-    if (star === -1) continue;
-    const prefix = key.slice(0, star);
-    const suffix = key.slice(star + 1);
+    const start = key.indexOf("*");
+    if (start === -1) continue;
+    const suffix = key.slice(start + 1);
     if (
-      subpath.length >= key.length - 1 &&
-      subpath.startsWith(prefix) &&
+      subpath.length >= key.length - extra &&
+      subpath.startsWith(key.slice(0, start)) &&
       subpath.endsWith(suffix) &&
-      (!best || prefix.length > best.key.indexOf("*"))
+      (!best || isBetterKey(key, best.key, kind))
     ) {
       best = {
         key,
-        match: subpath.slice(prefix.length, subpath.length - suffix.length),
+        match: subpath.slice(start, subpath.length - suffix.length),
       };
     }
   }
   return best
-    ? resolveExportTarget(map[best.key], best.match, conditions)
+    ? resolveMapTarget(map[best.key], best.match, conditions, kind)
     : null;
+}
+
+/**
+ * For `exports`, the pattern with the longest text before the `*` wins, and
+ * then the longest one. For `imports`, only the whole length counts, and the
+ * last pattern of that length wins.
+ */
+function isBetterKey(key: string, best: string, kind: MapKind): boolean {
+  if (kind === "imports") return key.length >= best.length;
+  const difference = key.indexOf("*") - best.indexOf("*");
+  return difference > 0 || (difference === 0 && key.length > best.length);
 }
 
 /**
