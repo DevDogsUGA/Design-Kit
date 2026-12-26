@@ -201,6 +201,7 @@ describe("the review list", () => {
     stories: [{ id: `${id}--a`, slug: "a", name: "A" }],
     isBuilt: true,
     versions: [],
+    otherFiles: [],
   });
   const items = ["a", "b", "c", "d", "new"].map(item);
   const current = state({

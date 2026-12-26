@@ -71,6 +71,7 @@ function item(
     stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
     isBuilt: true,
     versions: [],
+    otherFiles: [],
   };
 }
 

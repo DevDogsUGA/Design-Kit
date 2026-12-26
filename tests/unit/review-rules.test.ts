@@ -48,6 +48,7 @@ const item = (
   stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
   isBuilt: true,
   versions: [],
+  otherFiles: [],
   ...change,
 });
 const banner: Decision = {
@@ -421,6 +422,29 @@ describe("a decision with an option that names no design", () => {
     expect(texts(given, "card")).toEqual([
       "dependencies: Button changed since its approval.",
     ]);
+  });
+});
+
+describe("two story files with one component id", () => {
+  it("block the approval, and end one from before", () => {
+    const text =
+      'src/button.stories.tsx and src/other.stories.tsx have the same component id "button". Put the stories in one file, or give the second file its own title.';
+    const items = [
+      item("button", "Button", { otherFiles: ["src/other.stories.tsx"] }),
+      item("card", "Card"),
+    ];
+    const given = facts({ items });
+    const saved = run(given, [markAll("button"), report("button")]);
+    expect(texts(given, "button", saved)).toEqual([`changes: ${text}`]);
+    const approved = {
+      ...given,
+      approvals: { button: approval("button"), card: approval("card") },
+    };
+    expect(show(approved, "button")).toMatchObject({
+      status: "outdated",
+      approval: { outdated: [text.slice(0, -1)] },
+    });
+    expect(show(approved, "card").status).toBe("waiting");
   });
 });
 

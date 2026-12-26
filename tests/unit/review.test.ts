@@ -142,6 +142,31 @@ describe("listItems", () => {
       "docs",
     );
   });
+  it("names every story file that shares a component id", () => {
+    const [item, ...others] = listItems(
+      {
+        entries: {
+          ...entry("card--default", "Card", "./src/card.stories.tsx"),
+          ...entry("card--wide", "Card", "./src/wide.stories.tsx"),
+          ...entry("card--small", "Card", "./src/small.stories.tsx"),
+          ...entry("card--tiny", "Card", "./src/small.stories.tsx"),
+        },
+      },
+      paths,
+    );
+    expect(others).toEqual([]);
+    expect(item).toMatchObject({
+      file: "src/card.stories.tsx",
+      otherFiles: ["src/small.stories.tsx", "src/wide.stories.tsx"],
+    });
+    expect(item?.stories.map(({ slug }) => slug)).toEqual([
+      "default",
+      "wide",
+      "small",
+      "tiny",
+    ]);
+    expect(button.otherFiles).toEqual([]);
+  });
   it("rejects a value that is not an index", () => {
     expect(() => listItems({ error: "x" }, paths)).toThrow("no entries");
     expect(() => listItems(null, paths)).toThrow("no entries");

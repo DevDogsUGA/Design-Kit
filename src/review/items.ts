@@ -29,6 +29,8 @@ export interface ReviewItem {
   kind: "component" | "docs";
   /** Path of the story or MDX file, relative to the app directory. */
   file: string;
+  /** Other story files with the same component id, sorted. They block Approve. */
+  otherFiles: string[];
   status: StatusTag | null;
   stories: [ReviewStory, ...ReviewStory[]];
   /**
@@ -113,13 +115,17 @@ export function listItems(
     // A written docs page can share its title with a component.
     const component = entry.id.slice(0, split);
     const id = written ? entry.id : component;
+    const file = entry.importPath.replace(/^\.\//, "");
     const item = items.get(id);
     if (item) {
       item.stories.push(story);
+      if (file !== item.file && !item.otherFiles.includes(file)) {
+        item.otherFiles.push(file);
+        item.otherFiles.sort();
+      }
       continue;
     }
     const title = entry.title.split("/").at(-1)?.trim() || entry.title;
-    const file = entry.importPath.replace(/^\.\//, "");
     items.set(id, {
       id,
       // A page of a component has the component's title.
@@ -129,6 +135,7 @@ export function listItems(
       group: groupOf(file, paths),
       kind: written ? "docs" : "component",
       file,
+      otherFiles: [],
       status: STATUS_TAGS.find((tag) => entry.tags.includes(tag)) ?? null,
       stories: [story],
       isBuilt: true,

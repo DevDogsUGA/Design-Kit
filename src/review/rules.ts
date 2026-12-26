@@ -241,12 +241,13 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
           ]),
         ];
     const blocked = own(facts.blocked, item.id) ?? [];
+    const shared = sharedIdText(item);
     const uncovered = !approval
       ? []
       : [
           ...changed,
           // The other reasons have no full stop.
-          ...blocked.map((text) => text.replace(/\.$/, "")),
+          ...[...blocked, ...shared].map((text) => text.replace(/\.$/, "")),
           ...changedSizes(approval, facts.devices),
           ...newVariations(approval, keys, item.stories),
         ];
@@ -265,6 +266,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       approval,
       mine,
       blocked,
+      shared,
       variations,
       failures,
       // A check on another computer can find what this approval missed. Checks
@@ -353,7 +355,8 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     found: ReturnType<typeof createDetails>,
     used: readonly UsedItem[],
   ): ItemReview {
-    const { item, approval, mine, blocked, outdated, isCovered } = found;
+    const { item, approval, mine, blocked, shared, outdated, isCovered } =
+      found;
     const open = mine.filter(
       (decision) => !isSettled(progressFor(decision).choice),
     );
@@ -406,6 +409,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
               text: `Storybook has no stories for the built ${item.name}.`,
             },
           ]),
+      ...shared.map((text) => ({ step: "changes" as const, text })),
       ...used.flatMap((other) => {
         const text = dependencyText(other);
         return text === null ? [] : [{ step: "dependencies" as const, text }];
@@ -597,6 +601,15 @@ function changeText(
     case "done":
       return null;
   }
+}
+
+/** The approval would cover only the first file. */
+function sharedIdText({ id, file, otherFiles }: ReviewItem): string[] {
+  if (otherFiles.length === 0) return [];
+  const files = new Intl.ListFormat("en").format([file, ...otherFiles]);
+  return [
+    `${files} have the same component id "${id}". Put the stories in one file, or give the second file its own title.`,
+  ];
 }
 
 interface UsedItem extends ItemReview {
