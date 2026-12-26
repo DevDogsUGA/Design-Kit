@@ -1066,7 +1066,7 @@ async function runChecks(
         1,
         errorDiagnostic(
           "promote.checks-failed",
-          `${label} failed on the promoted files, so every file is back to its old state.\n${describeOutput(output)}`,
+          `${label} failed on the promoted files, so Design-Kit undid the change.\n${describeOutput(output)}`,
         ),
       );
     }

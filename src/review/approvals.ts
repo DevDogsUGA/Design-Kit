@@ -633,7 +633,7 @@ async function findMovedItem(
         3,
         errorDiagnostic(
           "approve.not-listed",
-          `Storybook does not list ${file} after the move, so every file is back to its old state.${problem}`,
+          `Storybook does not list ${file} after the move, so Design-Kit undid the change.${problem}`,
         ),
       );
     }

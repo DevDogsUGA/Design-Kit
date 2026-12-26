@@ -520,7 +520,7 @@ export class FileTransaction {
   assertReady(): void {
     if (this.#options.isHeld?.() === false)
       throw new Error(
-        `Someone deleted ${STATE_FOLDER}/files-lock, so another command may change the same files. Every file is back to its old state. Try again.`,
+        `Someone deleted ${STATE_FOLDER}/files-lock, so another command may change the same files. Design-Kit undid this change. Try again.`,
       );
     const [path] = this.lateEdits();
     if (path !== undefined) throw new FileConflict(path);

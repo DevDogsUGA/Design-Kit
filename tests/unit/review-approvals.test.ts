@@ -358,7 +358,7 @@ describe("a draft", () => {
       runCommand: runner(() => ({ ...OK, status: 1, stdout: "no-undef" })),
     });
     expect(failure.error).toBe(
-      "ESLint failed on the promoted files, so every file is back to its old state.",
+      "ESLint failed on the promoted files, so Design-Kit undid the change.",
     );
     expect(failure.details).toBe("The command exited with code 1.\nno-undef");
   });
