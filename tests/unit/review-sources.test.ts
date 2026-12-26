@@ -1,0 +1,373 @@
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DEFAULT_PATHS } from "../../src/core/config";
+import { sha256 } from "../../src/core/transaction";
+import type { ReviewItem } from "../../src/review/items";
+import {
+  createSourceReader,
+  type SourceReader,
+} from "../../src/review/sources";
+
+/** Holds the app folder, and files outside the app. */
+let parent: string;
+let dir: string;
+let reader: SourceReader;
+
+beforeEach(() => {
+  parent = mkdtempSync(join(tmpdir(), "design-kit-sources-"));
+  dir = join(parent, "app");
+  write("package.json", '{ "imports": { "#lib/*": "./src/lib/*.ts" } }');
+  write(
+    "tsconfig.json",
+    '{ "compilerOptions": { "paths": { "~/*": ["./src/*"] } } }',
+  );
+  write(
+    "components.json",
+    '{ "tailwind": { "css": "src/app.css" }, "aliases": { "ui": "~/ui" } }',
+  );
+  write("src/app.css", "");
+  write(".storybook/preview.ts", 'import "../src/app.css";\n');
+  reader = createSourceReader({
+    appDir: dir,
+    config: {
+      schemaVersion: 1,
+      kitVersion: "0.4.1",
+      framework: "vite",
+      paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/app.css" },
+    },
+  });
+});
+afterEach(() => rmSync(parent, { recursive: true, force: true }));
+
+function write(path: string, content: string | Buffer): void {
+  const file = join(dir, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
+
+function item(
+  id: string,
+  file: string,
+  kind: ReviewItem["kind"] = "component",
+): ReviewItem {
+  return {
+    id,
+    name: id,
+    group: "Other",
+    kind,
+    file,
+    status: null,
+    stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
+    isBuilt: true,
+    versions: [],
+  };
+}
+
+/** Writes a component with a story beside it, and returns its item. */
+function component(name: string, code = "", folder = "src/ui"): ReviewItem {
+  const exported = name[0]!.toUpperCase() + name.slice(1);
+  write(
+    `${folder}/${name}.tsx`,
+    `${code}\nexport interface ${exported}Props {}\nexport const ${exported} = () => null;\n`,
+  );
+  write(
+    `${folder}/${name}.stories.tsx`,
+    `import preview from "../../.storybook/preview";\nimport { ${exported} } from "./${name}";\nconst meta = preview.meta({ component: ${exported} });\nexport default meta;\n`,
+  );
+  return item(name, `${folder}/${name}.stories.tsx`);
+}
+
+async function read(...items: ReviewItem[]) {
+  const sources = await reader.read(items);
+  return Object.fromEntries(
+    Object.entries(sources).map(([id, { files, uses }]) => [
+      id,
+      { files: Object.keys(files), uses },
+    ]),
+  );
+}
+
+describe("files", () => {
+  it("follows every kind of import inside the app", async () => {
+    write("src/lib/a.ts", 'export * from "./b.js";\nexport const a = 1;\n');
+    write("src/lib/b.ts", "export const b = 1;\n");
+    write("src/lib/date.ts", "");
+    write("src/lib/folder/index.tsx", "export const x = 1;\n");
+    write("src/lib/lazy.tsx", "");
+    write("src/ui/card.css", '@import "./base.css";\n');
+    write("src/ui/base.css", "");
+    write("src/ui/logo.png", Buffer.from([0x89, 0xff]));
+    const card = component(
+      "card",
+      `import "react";
+import { a } from "~/lib/a";
+import "#lib/date";
+import type { x } from "../lib/folder";
+import "./card.css";
+import logo from "./logo.png?url";
+import "./missing";
+const load = () => import("../lib/lazy");`,
+    );
+    expect((await read(card)).card).toEqual({
+      files: [
+        "src/lib/a.ts",
+        "src/lib/b.ts",
+        "src/lib/date.ts",
+        "src/lib/folder/index.tsx",
+        "src/lib/lazy.tsx",
+        "src/ui/base.css",
+        "src/ui/card.css",
+        "src/ui/card.tsx",
+        "src/ui/logo.png",
+      ],
+      uses: [],
+    });
+  });
+
+  it("stops at packages and at files outside the app", async () => {
+    write("node_modules/kit/index.js", "");
+    write("../outside.ts", "");
+    const card = component(
+      "card",
+      'import "../../node_modules/kit/index.js";\nimport "../../../outside";\nimport "../../package.json";',
+    );
+    expect((await read(card)).card?.files).toEqual([
+      "package.json",
+      "src/ui/card.tsx",
+    ]);
+  });
+
+  it("ignores the line ends of a file, and no other byte", async () => {
+    const card = component("card", 'import "./logo.png";');
+    write("src/ui/card.tsx", 'import "./logo.png";\n// é\n');
+    write("src/ui/logo.png", Buffer.from([0x89, 0x0a, 0xfe]));
+    const before = (await reader.read([card])).card!.files;
+    expect(before["src/ui/card.tsx"]).toBe(
+      sha256('import "./logo.png";\n// é\n'),
+    );
+    write("src/ui/card.tsx", 'import "./logo.png";\r\n// é\r\n');
+    write("src/ui/logo.png", Buffer.from([0x89, 0x0d, 0x0a, 0xff]));
+    const after = (await reader.read([card])).card!.files;
+    expect(after["src/ui/card.tsx"]).toBe(before["src/ui/card.tsx"]);
+    expect(after["src/ui/logo.png"]).not.toBe(before["src/ui/logo.png"]);
+  });
+
+  it("leaves out a file that Git ignores, and what only it imports", async () => {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    write(".gitignore", "src/lib/tables.ts\n");
+    write("src/lib/tables.ts", 'import "./behind";\n');
+    write("src/lib/behind.ts", "");
+    const card = component("card", 'import "../lib/tables";');
+    expect((await read(card)).card?.files).toEqual(["src/ui/card.tsx"]);
+    write(".gitignore", "# nothing\n");
+    expect((await read(card)).card?.files).toEqual([
+      "src/lib/behind.ts",
+      "src/lib/tables.ts",
+      "src/ui/card.tsx",
+    ]);
+  });
+
+  it("holds an MDX page itself, and what it imports", async () => {
+    write(
+      "src/design/Foundations.mdx",
+      'import css from "../app.css?raw";\n\n# Foundations\n',
+    );
+    const page = item(
+      "foundations--docs",
+      "src/design/Foundations.mdx",
+      "docs",
+    );
+    expect((await read(page))["foundations--docs"]?.files).toEqual([
+      "src/app.css",
+      "src/design/Foundations.mdx",
+    ]);
+  });
+
+  it("is empty for a story that is gone", async () => {
+    expect(await read(item("card", "src/ui/card.stories.tsx"))).toEqual({
+      card: { files: [], uses: [] },
+    });
+  });
+});
+
+describe("uses", () => {
+  it("names the nearest items, also behind a shared file", async () => {
+    write("src/lib/row.tsx", 'import "../ui/icon";\n');
+    const icon = component("icon");
+    const button = component("button", 'import "./icon";');
+    const page = component(
+      "page",
+      'import "~/ui/button";\nimport "../lib/row";',
+      "src/routes",
+    );
+    const dialog = component("dialog", 'import "./button";');
+    const found = await read(icon, button, page, dialog);
+    expect(found.page?.uses).toEqual(["button", "icon"]);
+    expect(found.dialog?.uses).toEqual(["button"]);
+    expect(found.dialog?.files).toContain("src/ui/icon.tsx");
+    expect(found.icon?.uses).toEqual([]);
+  });
+
+  it("handles items that import each other", async () => {
+    const a = component("a", 'import "./b";');
+    const b = component("b", 'import "./a";');
+    const files = ["src/ui/a.tsx", "src/ui/b.tsx"];
+    expect(await read(a, b)).toEqual({
+      a: { files, uses: ["b"] },
+      b: { files, uses: ["a"] },
+    });
+  });
+
+  it("gives a file beside a story to the longest matching name", async () => {
+    write("src/ui/card.parts.tsx", "");
+    write("src/ui/card.small.css", "");
+    const card = component("card", 'import "./card.parts";');
+    const small = component("card-small");
+    const page = component(
+      "page",
+      'import "~/ui/card.parts";\nimport "~/ui/card-small";',
+      "src/routes",
+    );
+    const found = await read(card, small, page);
+    expect(found.card?.uses).toEqual([]);
+    expect(found.page?.uses).toEqual(["card", "card-small"]);
+  });
+
+  it("finds the component of a story in another folder", async () => {
+    write("src/ui/tabs.tsx", "export default () => null;\n");
+    write(
+      "src/stories/all-tabs.stories.tsx",
+      'import Tabs from "~/ui/tabs";\nexport default { component: Tabs };\n',
+    );
+    const tabs = item("tabs", "src/stories/all-tabs.stories.tsx");
+    const card = component("card");
+    // The story beside the component is the item of `card.tsx`.
+    write(
+      "src/stories/sizes.stories.tsx",
+      'import { Card as Box } from "~/ui/card";\nexport default { component: Box };\n',
+    );
+    const sizes = item("sizes", "src/stories/sizes.stories.tsx");
+    const page = component(
+      "page",
+      'import "~/ui/tabs";\nimport "~/ui/card";',
+      "src/routes",
+    );
+    const found = await read(tabs, card, sizes, page);
+    expect(found.page?.uses).toEqual(["card", "tabs"]);
+    expect(found.tabs).toEqual({ files: ["src/ui/tabs.tsx"], uses: [] });
+    expect(found.sizes).toEqual({ files: ["src/ui/card.tsx"], uses: ["card"] });
+  });
+});
+
+describe("index files", () => {
+  const setUp = () => {
+    write(
+      "src/ui/index.ts",
+      '"use client";\nexport * from "./card";\nexport * from "./tabs";\nexport { Dialog as Modal } from "./dialog";\n',
+    );
+    return [component("card"), component("tabs"), component("dialog")];
+  };
+
+  it("lead only to the names that a file imports", async () => {
+    const items = setUp();
+    const page = component(
+      "page",
+      'import { Modal, type CardProps } from "~/ui";',
+      "src/routes",
+    );
+    expect((await read(...items, page)).page).toEqual({
+      files: ["src/routes/page.tsx", "src/ui/card.tsx", "src/ui/dialog.tsx"],
+      uses: ["card", "dialog"],
+    });
+  });
+
+  it.each(['import * as UI from "~/ui";', 'const ui = import("~/ui");'])(
+    "lead to every file for %s",
+    async (code) => {
+      const items = setUp();
+      const page = component("page", code, "src/routes");
+      expect((await read(...items, page)).page?.uses).toEqual([
+        "card",
+        "dialog",
+        "tabs",
+      ]);
+    },
+  );
+
+  it("may export from each other", async () => {
+    write("src/ui/index.ts", 'export * from "./more";\n');
+    write(
+      "src/ui/more/index.ts",
+      'export * from "..";\nexport * from "../card";\n',
+    );
+    const card = component("card");
+    const page = component(
+      "page",
+      'import { Card } from "~/ui";',
+      "src/routes",
+    );
+    expect((await read(card, page)).page?.uses).toEqual(["card"]);
+  });
+});
+
+describe("the cache", () => {
+  it("returns the same result while nothing changes", async () => {
+    const card = component("card", 'import "../lib/a";');
+    write("src/lib/a.ts", "// 1\n");
+    // The first read asks Git about new files.
+    await reader.read([card]);
+    const before = await reader.read([card]);
+    expect(await reader.read([card])).toBe(before);
+  });
+
+  it("notices an edit that keeps the size and the modification time", async () => {
+    const card = component("card", 'import "../lib/a";');
+    const time = new Date(1_700_000_000_000);
+    write("src/lib/a.ts", "// 1\n");
+    utimesSync(join(dir, "src/lib/a.ts"), time, time);
+    const before = await reader.read([card]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    write("src/lib/a.ts", "// 2\n");
+    utimesSync(join(dir, "src/lib/a.ts"), time, time);
+    const after = await reader.read([card]);
+    expect(after.card!.files["src/lib/a.ts"]).toBe(sha256("// 2\n"));
+    expect(after.card!.files["src/ui/card.tsx"]).toBe(
+      before.card!.files["src/ui/card.tsx"],
+    );
+  });
+
+  it("notices a file that appears, moves, or goes", async () => {
+    const card = component("card", 'import "../lib/a";');
+    const files = async () => (await read(card)).card?.files;
+    expect(await files()).toEqual(["src/ui/card.tsx"]);
+    write("src/lib/a/index.ts", "");
+    expect(await files()).toEqual(["src/lib/a/index.ts", "src/ui/card.tsx"]);
+    write("src/lib/a.ts", "");
+    expect(await files()).toEqual(["src/lib/a.ts", "src/ui/card.tsx"]);
+    rmSync(join(dir, "src/lib"), { recursive: true });
+    expect(await files()).toEqual(["src/ui/card.tsx"]);
+  });
+
+  it("notices a new alias", async () => {
+    write("src/lib/a.ts", "");
+    const card = component("card", 'import "@lib/a";');
+    expect((await read(card)).card?.files).toEqual(["src/ui/card.tsx"]);
+    write(
+      "tsconfig.json",
+      '{ "compilerOptions": { "paths": { "@lib/*": ["./src/lib/*"] } } }',
+    );
+    expect((await read(card)).card?.files).toEqual([
+      "src/lib/a.ts",
+      "src/ui/card.tsx",
+    ]);
+  });
+});

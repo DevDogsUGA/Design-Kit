@@ -48,7 +48,10 @@ export function createStorybookViteConfig(
     const plugins = await filterCloudflarePlugins(config.plugins, options);
     if (options.alias) plugins.push(aliasPlugin(options.alias));
     const reviewOrigin = process.env[REVIEW_ORIGIN_VARIABLE];
-    if (reviewOrigin) plugins.push(reviewFramePlugin(reviewOrigin));
+    // Story tests can start from the studio's Storybook, and they need its
+    // stories without the script.
+    if (reviewOrigin && !process.env.VITEST)
+      plugins.push(reviewFramePlugin(reviewOrigin));
     return { ...config, plugins };
   };
 }

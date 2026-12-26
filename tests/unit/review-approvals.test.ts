@@ -1,0 +1,520 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
+import { toPosixPath } from "../../src/core/stories";
+import {
+  type CommandOutput,
+  type RunCommand,
+  runCommand,
+  sha256,
+} from "../../src/core/transaction";
+import {
+  type ApprovalDeps,
+  type ApprovalRecord,
+  planApproval,
+  readApprovals,
+  readReviewer,
+  removeApproval,
+  runApproval,
+} from "../../src/review/approvals";
+import type { ReviewItem } from "../../src/review/items";
+
+const { draft: DRAFT, ui: UI } = DEFAULT_PATHS;
+const OK: CommandOutput = { status: 0, signal: null, stdout: "", stderr: "" };
+const record: ApprovalRecord = {
+  decisions: [
+    {
+      id: "shape",
+      name: "Shape",
+      choice: { keep: ["round"], as: null, split: {} },
+    },
+  ],
+  variations: ["default/desktop/light"],
+  waived: [{ story: "default", rule: "color-contrast" }],
+};
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "design-kit-approve-"));
+  // The global config of this computer must not name the reviewer.
+  vi.stubEnv("GIT_CONFIG_GLOBAL", join(dir, "no-config"));
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  git("config", "user.name", "Ada Lovelace");
+  git("config", "user.email", "ada@example.com");
+  write("package.json", '{ "name": "app", "packageManager": "pnpm@12.21.0" }');
+  write(
+    ".storybook/main.ts",
+    'export default { addons: ["@storybook/addon-vitest"] };\n',
+  );
+  write(
+    "vitest.config.ts",
+    'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [createStorybookTestProject({ rootDir: "." })] } };\n',
+  );
+  write(
+    "tsconfig.json",
+    '{ "compilerOptions": { "paths": { "~/*": ["./src/*"] } } }',
+  );
+  write(
+    "components.json",
+    '{ "tailwind": { "css": "src/app.css" }, "aliases": { "ui": "~/components/ui" } }',
+  );
+  configure();
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });
+const read = (path: string) => readFileSync(join(dir, path), "utf8");
+const exists = (path: string) => existsSync(join(dir, path));
+
+function write(path: string, content: string): void {
+  const file = join(dir, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
+
+function configure(exclude: string[] = []): void {
+  write(
+    "design-kit.json",
+    JSON.stringify({
+      schemaVersion: 1,
+      kitVersion: "0.4.1",
+      framework: "vite",
+      paths: { ...DEFAULT_PATHS, theme: "src/app.css" },
+      ...(exclude.length > 0 && { storyCoverage: { exclude } }),
+    }),
+  );
+}
+
+function component(
+  folder: string,
+  name: string,
+  { status = "proposed", code = "" } = {},
+): ReviewItem {
+  write(`${folder}/${name}.tsx`, `${code}export const Button = () => null;\n`);
+  write(
+    `${folder}/${name}.stories.tsx`,
+    `import { Button } from "./${name}";\nexport default { component: Button, tags: ["${status}"] };\nexport const Default = {};\n`,
+  );
+  return item(
+    `${folder}/${name}.stories.tsx`,
+    `${folder.split("/").at(-1)}-${name}`,
+  );
+}
+
+function item(
+  file: string,
+  id: string,
+  kind: ReviewItem["kind"] = "component",
+): ReviewItem {
+  return {
+    id,
+    name: "Button",
+    group: "Other",
+    kind,
+    file,
+    status: "proposed",
+    stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
+    isBuilt: true,
+    versions: [],
+  };
+}
+
+/** Real Git, and a stand-in for ESLint and the story tests. */
+const runner =
+  (tool: RunCommand = () => OK): RunCommand =>
+  (command, args, options) =>
+    command === "git"
+      ? runCommand(command, args, options)
+      : tool(command, args, options);
+
+const options = () => ({ appDir: dir, config: readDesignKitConfig(dir) });
+
+function approve(
+  target: ReviewItem,
+  listed: () => ReviewItem[] = () => [
+    { ...target, id: "ui-button", file: `${UI}/button.stories.tsx` },
+  ],
+  deps: ApprovalDeps = {},
+) {
+  const steps: string[] = [];
+  return runApproval(
+    {
+      ...options(),
+      item: target,
+      record,
+      onStep: (step) => steps.push(step),
+      listItems: async () => listed(),
+    },
+    { runCommand: runner(), indexTimeoutMs: 0, ...deps },
+  ).then((outcome) => ({ outcome, steps }));
+}
+
+function readTree(): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .map((entry) => ({
+        entry,
+        path: toPosixPath(
+          join(entry.parentPath, entry.name).slice(dir.length + 1),
+        ),
+      }))
+      .filter(({ path }) => !path.startsWith(".git"))
+      .map(({ entry, path }) => [path, entry.isDirectory() ? "" : read(path)]),
+  );
+}
+
+/** Runs an approval that must fail, and checks that no file changed. */
+async function expectFailure(...args: Parameters<typeof approve>) {
+  const before = readTree();
+  const { outcome } = await approve(...args);
+  expect(readTree()).toEqual(before);
+  if (outcome.ok) throw new Error("The approval passed.");
+  return outcome;
+}
+
+describe("an item that stays in its place", () => {
+  it("gets only the file", async () => {
+    write("src/lib/a.ts", "// a\n");
+    const page = component("src/routes", "home", {
+      code: 'import "../lib/a";\n',
+    });
+    const before = readTree();
+    const { outcome, steps } = await approve(page);
+    const path = "design-approvals/routes-home.json";
+    expect(outcome).toMatchObject({ ok: true, item: "routes-home" });
+    expect(steps).toEqual(["Writing the approval file"]);
+    const { [path]: text, "design-approvals": _, ...rest } = readTree();
+    expect(rest).toEqual(before);
+    expect(JSON.parse(text!)).toEqual({
+      schemaVersion: 1,
+      item: "routes-home",
+      name: "Button",
+      approvedBy: "Ada Lovelace",
+      approvedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
+      ...record,
+      storyFile: "src/routes/home.stories.tsx",
+      files: {
+        "src/lib/a.ts": sha256("// a\n"),
+        "src/routes/home.tsx": sha256(read("src/routes/home.tsx")),
+      },
+    });
+    expect(text).not.toContain("example.com");
+    expect((await readApprovals(dir)).approvals["routes-home"]).toEqual(
+      outcome.ok && outcome.approval,
+    );
+  });
+
+  it("covers an MDX page", async () => {
+    write("src/design/Foundations.mdx", "# Foundations\n");
+    const { outcome } = await approve(
+      item("src/design/Foundations.mdx", "foundations--docs", "docs"),
+    );
+    expect(outcome.ok && Object.keys(outcome.approval.files)).toEqual([
+      "src/design/Foundations.mdx",
+    ]);
+  });
+});
+
+describe("a draft", () => {
+  it("moves first, and the file has the new id and the new hashes", async () => {
+    const draft = component(DRAFT, "button");
+    write("src/routes/index.tsx", 'import "~/components/ui-draft/button";\n');
+    const tools: string[] = [];
+    const { outcome, steps } = await approve(draft, undefined, {
+      runCommand: runner((_, args) => {
+        tools.push(args.join(" "));
+        // The approval file is the last change.
+        expect(exists("design-approvals")).toBe(false);
+        expect(exists(`${UI}/button.tsx`)).toBe(true);
+        return OK;
+      }),
+    });
+    expect(outcome).toMatchObject({ ok: true, item: "ui-button" });
+    expect(steps).toEqual([
+      "Moving the files",
+      "Running ESLint",
+      "Running the story tests",
+      "Waiting for Storybook",
+      "Writing the approval file",
+    ]);
+    expect(tools).toHaveLength(2);
+    // The studio's own Storybook would add its script to the tests.
+    expect(tools[1]).toContain("storybook tools test run --no-attach");
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(false);
+    expect(read(`${UI}/button.stories.tsx`)).toContain('"agreed"');
+    expect(read("src/routes/index.tsx")).toContain("~/components/ui/button");
+    const { approvals, problems } = await readApprovals(dir);
+    expect(problems).toEqual([]);
+    expect(Object.keys(approvals)).toEqual(["ui-button"]);
+    expect(approvals["ui-button"]).toMatchObject({
+      storyFile: `${UI}/button.stories.tsx`,
+      files: {
+        [`${UI}/button.tsx`]: sha256(read(`${UI}/button.tsx`)),
+      },
+    });
+  });
+
+  it("waits until Storybook lists the moved story", async () => {
+    const draft = component(DRAFT, "button");
+    const moved = { ...draft, id: "x", file: `${UI}/button.stories.tsx` };
+    let calls = 0;
+    const { outcome } = await approve(
+      draft,
+      () => {
+        calls += 1;
+        if (calls === 1) throw new Error("Storybook returned HTTP 500.");
+        return calls === 2 ? [draft] : [moved];
+      },
+      { indexTimeoutMs: 5000 },
+    );
+    expect(outcome).toMatchObject({ ok: true, item: "x" });
+    expect(calls).toBe(3);
+  });
+
+  it("goes back when Storybook never lists it", async () => {
+    const draft = component(DRAFT, "button");
+    const failure = await expectFailure(draft, () => {
+      throw new Error("Storybook returned HTTP 500.");
+    });
+    expect(failure.error).toContain("Storybook does not list");
+    expect(failure.details).toBe("Storybook returned HTTP 500.");
+  });
+
+  it("goes back when a check fails, and returns its output", async () => {
+    const draft = component(DRAFT, "button");
+    const failure = await expectFailure(draft, undefined, {
+      runCommand: runner(() => ({ ...OK, status: 1, stdout: "no-undef" })),
+    });
+    expect(failure.error).toBe(
+      "ESLint failed on the promoted files, so every file is back to its old state.",
+    );
+    expect(failure.details).toBe("The command exited with code 1.\nno-undef");
+  });
+
+  it("goes back when the approval file cannot be written", async () => {
+    const draft = component(DRAFT, "button");
+    const failure = await expectFailure(draft, undefined, {
+      transaction: {
+        beforeChange: (path) => {
+          if (path.includes("design-approvals")) throw new Error("Disk full.");
+        },
+      },
+    });
+    expect(failure.error).toBe("Disk full.");
+  });
+
+  it("goes back when a file changes during the checks", async () => {
+    write("src/lib/a.ts", "// reviewed\n");
+    const draft = component(DRAFT, "button", {
+      code: 'import "../../lib/a";\n',
+    });
+    const { outcome } = await approve(draft, undefined, {
+      runCommand: runner(() => {
+        write("src/lib/a.ts", "// edited\n");
+        return OK;
+      }),
+    });
+    expect(outcome).toEqual({
+      ok: false,
+      error:
+        "src/lib/a.ts changed during the approval, so nothing was approved. Review the item again.",
+    });
+    expect(exists("design-approvals")).toBe(false);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+    // The edit of someone else stays.
+    expect(read("src/lib/a.ts")).toBe("// edited\n");
+  });
+
+  it("does not stop other work while the checks run", async () => {
+    const draft = component(DRAFT, "button");
+    let finish = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const running = approve(draft, undefined, {
+      runCommand: runner(async () => {
+        await waiting;
+        return OK;
+      }),
+    });
+    await vi.waitFor(() => expect(exists(`${UI}/button.tsx`)).toBe(true));
+    expect((await readApprovals(dir)).approvals).toEqual({});
+    finish();
+    expect((await running).outcome.ok).toBe(true);
+  });
+
+  it("stays when it imports another draft", async () => {
+    component(DRAFT, "icon");
+    const draft = component(DRAFT, "button", { code: 'import "./icon";\n' });
+    const failure = await expectFailure(draft);
+    expect(failure.error).toContain("still in the draft folder");
+    const plan = await planApproval(options(), draft);
+    expect(plan.files).toEqual([]);
+    expect(plan.problem).toContain("still in the draft folder");
+  });
+
+  it("must be directly in the draft folder", async () => {
+    const draft = component(`${DRAFT}/forms`, "button");
+    const failure = await expectFailure(draft);
+    expect(failure.error).toContain(`in a folder below ${DRAFT}`);
+  });
+});
+
+describe("a listed ui component", () => {
+  const listed = () => {
+    configure([`${UI}/button.tsx`]);
+    return component(UI, "button");
+  };
+
+  it("keeps its place and its id, and leaves the list", async () => {
+    const button = listed();
+    const { outcome, steps } = await approve(button, () => {
+      throw new Error("Nothing moved, so nobody asks for the items.");
+    });
+    expect(outcome).toMatchObject({ ok: true, item: "ui-button" });
+    expect(steps).not.toContain("Waiting for Storybook");
+    expect(readDesignKitConfig(dir).storyCoverage).toBeUndefined();
+    expect(read(`${UI}/button.stories.tsx`)).toContain('"agreed"');
+  });
+
+  it("can be approved again with the config from before", async () => {
+    const button = listed();
+    const old = options();
+    await approve(button);
+    write(`${UI}/button.tsx`, "export const Button = () => 1;\n");
+    const outcome = await runApproval(
+      {
+        ...old,
+        item: button,
+        record,
+        onStep: () => {},
+        listItems: async () => [],
+      },
+      { runCommand: runner() },
+    );
+    expect(outcome.ok && outcome.approval.files).toEqual({
+      [`${UI}/button.tsx`]: sha256("export const Button = () => 1;\n"),
+    });
+  });
+});
+
+describe("planApproval", () => {
+  it("lists every change of a draft, and makes none", async () => {
+    const draft = component(DRAFT, "button");
+    write("src/routes/index.tsx", 'import "~/components/ui-draft/button";\n');
+    const before = readTree();
+    expect(await planApproval(options(), draft)).toEqual({
+      files: [
+        {
+          path: `${DRAFT}/button.stories.tsx`,
+          change: "move",
+          to: `${UI}/button.stories.tsx`,
+        },
+        {
+          path: `${DRAFT}/button.tsx`,
+          change: "move",
+          to: `${UI}/button.tsx`,
+        },
+        { path: "src/routes/index.tsx", change: "update" },
+        { path: "design-approvals/ui-button.json", change: "create" },
+      ],
+      problem: null,
+    });
+    expect(readTree()).toEqual(before);
+  });
+
+  it("updates an approval that exists", async () => {
+    const page = component("src/routes", "home");
+    await approve(page);
+    expect(await planApproval(options(), page)).toEqual({
+      files: [{ path: "design-approvals/routes-home.json", change: "update" }],
+      problem: null,
+    });
+  });
+
+  it("says that the story tests are not set up", async () => {
+    const draft = component(DRAFT, "button");
+    rmSync(join(dir, "vitest.config.ts"));
+    expect((await planApproval(options(), draft)).problem).toContain(
+      "the story tests cannot run",
+    );
+  });
+
+  it("refuses an item that is not built, or that is gone", async () => {
+    const page = component("src/routes", "home");
+    expect(
+      (await planApproval(options(), { ...page, isBuilt: false })).problem,
+    ).toBe("Button is not built yet.");
+    rmSync(join(dir, page.file));
+    expect((await planApproval(options(), page)).problem).toContain(
+      "does not exist",
+    );
+  });
+});
+
+describe("the reviewer", () => {
+  it("must have a name in Git", async () => {
+    const page = component("src/routes", "home");
+    git("config", "--unset", "user.name");
+    const { problem } = await planApproval(options(), page);
+    expect(problem).toBe(
+      'Git has no user name. Run git config --global user.name "Your Name".',
+    );
+    expect((await expectFailure(page)).error).toBe(problem);
+  });
+
+  it("may not be an email address", async () => {
+    git("config", "user.name", "ada@example.com");
+    const reviewer = await readReviewer(dir);
+    expect(reviewer).toEqual({
+      ok: false,
+      error: expect.stringContaining("email address"),
+    });
+    expect(JSON.stringify(reviewer)).not.toContain("example.com");
+  });
+
+  it("needs Git", async () => {
+    const reviewer = await readReviewer(dir, () => ({
+      ...OK,
+      status: null,
+      error: new Error("spawn git ENOENT"),
+    }));
+    expect(reviewer).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Git did not start"),
+    });
+  });
+});
+
+describe("removeApproval", () => {
+  it("deletes one file, and only in design-approvals", async () => {
+    await approve(component("src/routes", "home"));
+    await approve(component("src/routes", "about"));
+    await removeApproval(dir, "routes-home");
+    await removeApproval(dir, "routes-home");
+    expect(Object.keys((await readApprovals(dir)).approvals)).toEqual([
+      "routes-about",
+    ]);
+    write("secret.json", "{}");
+    await expect(removeApproval(dir, "../secret")).rejects.toThrow(
+      "is not a Storybook component id",
+    );
+    expect(exists("secret.json")).toBe(true);
+  });
+});

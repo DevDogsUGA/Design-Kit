@@ -1315,6 +1315,11 @@ export interface ModuleSpecifier {
   text: string;
   start: number;
   end: number;
+  /**
+   * Names that a static import or export takes from the module, such as
+   * "default". Missing when it may use every name.
+   */
+  names?: string[];
 }
 
 const MOCK_METHODS =
@@ -1332,18 +1337,19 @@ export function moduleSpecifiers(
   const ts = loadTs();
   const file = parseSource(ts, content, fileName);
   const found: ModuleSpecifier[] = [];
-  const add = (node: Node | undefined) => {
+  const add = (node: Node | undefined, names?: string[]) => {
     if (node && ts.isStringLiteralLike(node)) {
       found.push({
         text: node.text,
         start: node.getStart(file) + 1,
         end: node.getEnd() - 1,
+        ...(names && { names }),
       });
     }
   };
   const visit = (node: Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      add(node.moduleSpecifier);
+      add(node.moduleSpecifier, namesTaken(ts, node));
     } else if (ts.isExternalModuleReference(node)) {
       add(node.expression);
     } else if (ts.isImportTypeNode(node)) {
@@ -1363,6 +1369,162 @@ export function moduleSpecifiers(
   };
   visit(file);
   return found;
+}
+
+/** Undefined for `import "x"`, `import * as x`, and `export *`. */
+function namesTaken(
+  ts: Ts,
+  node: TsMorph.ts.ImportDeclaration | TsMorph.ts.ExportDeclaration,
+): string[] | undefined {
+  const isImport = ts.isImportDeclaration(node);
+  const clause = isImport ? node.importClause : node.exportClause;
+  if (!clause) return undefined;
+  const bindings = ts.isImportClause(clause) ? clause.namedBindings : clause;
+  const names =
+    ts.isImportClause(clause) && clause.name !== undefined ? ["default"] : [];
+  if (!bindings) return names;
+  if (!ts.isNamedImports(bindings) && !ts.isNamedExports(bindings)) {
+    return undefined;
+  }
+  return [
+    ...names,
+    ...bindings.elements.map(
+      ({ propertyName, name }) => (propertyName ?? name).text,
+    ),
+  ];
+}
+
+/** One `export ... from` entry. */
+export interface ReExport {
+  specifier: string;
+  /** The exported name. Null for `export *`. */
+  name: string | null;
+  /** Its name in the other module. Null for every name. */
+  source: string | null;
+}
+
+export interface FileExports {
+  /** Values and types that the file exports by name. */
+  names: Set<string>;
+  reExports: ReExport[];
+  /** True when the file only exports from other files. */
+  isIndex: boolean;
+}
+
+/** Reads what a script file exports, and which files that comes from. */
+export function fileExports(content: string, fileName: string): FileExports {
+  const ts = loadTs();
+  const file = parseSource(ts, content, fileName);
+  const names = new Set<string>();
+  const reExports: ReExport[] = [];
+  let isIndex = true;
+  for (const statement of file.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      const { exportClause: clause, moduleSpecifier: from } = statement;
+      const specifier =
+        from && ts.isStringLiteralLike(from) ? from.text : undefined;
+      const add = (name: string | null, source: string | null) => {
+        if (name !== null) names.add(name);
+        if (specifier !== undefined)
+          reExports.push({ specifier, name, source });
+      };
+      if (!clause) add(null, null);
+      else if (ts.isNamespaceExport(clause)) add(clause.name.text, null);
+      else {
+        for (const { propertyName, name } of clause.elements) {
+          add(name.text, (propertyName ?? name).text);
+        }
+      }
+      if (specifier === undefined) isIndex = false;
+      continue;
+    }
+    // A directive such as "use client" is not code.
+    if (
+      ts.isExpressionStatement(statement) &&
+      ts.isStringLiteral(statement.expression)
+    ) {
+      continue;
+    }
+    isIndex = false;
+    if (ts.isExportAssignment(statement)) names.add("default");
+    const modifiers = ts.canHaveModifiers(statement)
+      ? (ts.getModifiers(statement) ?? [])
+      : [];
+    if (!modifiers.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)) {
+      continue;
+    }
+    if (modifiers.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)) {
+      names.add("default");
+    } else if (ts.isVariableStatement(statement)) {
+      for (const { name } of statement.declarationList.declarations) {
+        for (const bound of boundNames(ts, name)) names.add(bound);
+      }
+    } else if (
+      ts.isFunctionDeclaration(statement) ||
+      ts.isClassDeclaration(statement) ||
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement) ||
+      ts.isEnumDeclaration(statement) ||
+      ts.isModuleDeclaration(statement)
+    ) {
+      if (statement.name) names.add(statement.name.text);
+    }
+  }
+  return { names, reExports, isIndex: isIndex && reExports.length > 0 };
+}
+
+/**
+ * Finds the import of the component that a story's meta names. `name` is null
+ * for `import * as Card`. Returns null when the meta has no `component`, or when
+ * the story declares it itself.
+ */
+export function storyComponentImport(
+  content: string,
+  fileName: string,
+): { specifier: string; name: string | null } | null {
+  const ts = loadTs();
+  const file = parseSource(ts, content, fileName);
+  const property = findMetaObject(ts, file)?.properties.findLast(
+    (entry) =>
+      entry.name !== undefined &&
+      (ts.isIdentifier(entry.name) || ts.isStringLiteral(entry.name)) &&
+      entry.name.text === "component",
+  );
+  if (!property) return null;
+  let value: Expression | undefined = ts.isPropertyAssignment(property)
+    ? resolveValue(ts, file, property.initializer)
+    : ts.isShorthandPropertyAssignment(property)
+      ? resolveValue(ts, file, property.name)
+      : undefined;
+  // `Card.Root` belongs to the import of `Card`.
+  while (value && ts.isPropertyAccessExpression(value)) {
+    value = value.expression;
+  }
+  if (!value || !ts.isIdentifier(value)) return null;
+  const local = value.text;
+  for (const statement of file.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteralLike(statement.moduleSpecifier)
+    ) {
+      continue;
+    }
+    const specifier = statement.moduleSpecifier.text;
+    const { name, namedBindings } = statement.importClause ?? {};
+    if (name?.text === local) return { specifier, name: "default" };
+    if (!namedBindings) continue;
+    if (ts.isNamespaceImport(namedBindings)) {
+      if (namedBindings.name.text === local) return { specifier, name: null };
+      continue;
+    }
+    const found = namedBindings.elements.find(
+      (element) => element.name.text === local,
+    );
+    if (found) {
+      return { specifier, name: (found.propertyName ?? found.name).text };
+    }
+  }
+  return null;
 }
 
 /** Returns the syntax errors of a TypeScript file. Types are not checked. */
@@ -1434,7 +1596,7 @@ export interface ProjectImports {
 /** Resolves import paths through tsconfig.json and components.json. */
 export function createProjectImports(
   paths: ResolvedProjectPaths,
-  components: ComponentsConfig,
+  components: Pick<ComponentsConfig, "aliases" | "resolved">,
 ): ProjectImports {
   const { aliases, resolved } = components;
   const folders = (

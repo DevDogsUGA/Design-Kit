@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, sep } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import {
   applyEdits,
@@ -19,6 +20,12 @@ import type {
 } from "../core/cli-types";
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
+  fileSpecifiers,
+  MDX_FILE,
+  SCRIPT_FILE,
+  withoutQuery,
+} from "../core/imports";
+import {
   detectPackageManager,
   formatDesignKitCommand,
   isYarnClassic,
@@ -30,10 +37,7 @@ import {
   applyTextEdits,
   createProjectImports,
   findImportedFile,
-  hasSyntaxErrors,
   isFallbackStory,
-  type ModuleSpecifier,
-  moduleSpecifiers,
   openStories,
   type ProjectImports,
   relativeSpecifier,
@@ -82,17 +86,34 @@ export interface PromoteOptions extends SharedCliOptions {
   skipChecks: boolean;
 }
 
-/** Replacements for child processes in tests. */
+export type PromoteStep = "move" | "eslint" | "story-tests";
+
+/** Replacements for child processes in tests, and hooks for Approve. */
 export interface PromoteDeps {
   runCommand?: RunCommand;
   /** Progress messages. Default: stderr. */
   log?: (message: string) => void;
   transaction?: FileTransactionOptions;
+  /**
+   * Keeps the story tests out of a Storybook that already runs. The one of the
+   * review studio adds a script to each preview, and the tests fail with it.
+   */
+  noAttach?: boolean;
+  /** Runs at the start of each step. */
+  onStep?: (step: PromoteStep) => void;
+  /** Runs when every file is in its new place, before the checks. */
+  afterMove?: (change: PromotedChange) => Promise<void>;
+  /** Runs after the checks. An error here restores every file too. */
+  beforeCommit?: (change: PromotedChange) => Promise<void>;
+}
+
+export interface PromotedChange {
+  /** Takes further changes, which a failure then also restores. */
+  transaction: FileTransaction;
+  moved: CommandResult["moved"];
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
-const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
-const MDX_FILE = /\.mdx$/;
 const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css)$/;
 /** Folders that hold no source files. Other dot folders are skipped too. */
 const SKIPPED_FOLDERS = new Set([
@@ -185,7 +206,8 @@ export async function runPromote(
 
   const transaction = new FileTransaction(deps.transaction);
   try {
-    const plan = planPromotion(selection, paths, imports);
+    deps.onStep?.("move");
+    const plan = await planPromotion(selection, paths, imports);
     result.moved = plan.moves.map(({ from, to }) => ({
       from: displayPath(paths, from),
       to: displayPath(paths, to),
@@ -210,6 +232,8 @@ export async function runPromote(
     for (const [file, content] of plan.updates) {
       transaction.write(file, content);
     }
+    const change = { transaction, moved: result.moved };
+    await deps.afterMove?.(change);
 
     if (runsChecks) {
       await runChecks(
@@ -231,6 +255,7 @@ export async function runPromote(
     result.nextSteps.push(
       `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
     );
+    await deps.beforeCommit?.(change);
     transaction.commit();
     return result;
   } catch (error) {
@@ -432,7 +457,7 @@ function draftImports(
   const found = new Map<string, { from: string; target: string }>();
   for (const from of files) {
     if (!SCRIPT_FILE.test(from) && !MDX_FILE.test(from)) continue;
-    for (const { text } of specifiersOf(readFileSync(from, "utf8"), from)) {
+    for (const { text } of fileSpecifiers(readFileSync(from, "utf8"), from)) {
       const path = imports.resolve(withoutQuery(text), dirname(from));
       if (!path || !isInside(path, paths.draft)) continue;
       const target = findImportedFile(path);
@@ -466,7 +491,9 @@ function draftFile(paths: ResolvedProjectPaths, name: string): string {
  * `storybook tools test run` needs the addon in .storybook/main.* and its
  * project in a Vitest config. Returns an error for the part that is missing.
  */
-function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
+export function findMissingTestSetup(
+  paths: ResolvedProjectPaths,
+): Diagnostic | null {
   const storybook = join(paths.appDir, ".storybook");
   if (
     !existsSync(storybook) ||
@@ -506,11 +533,14 @@ interface PromotionPlan {
   updates: Map<string, string>;
 }
 
-function planPromotion(
+/** How long the plan may keep the review server from other requests. */
+const MAX_TURN_MS = 25;
+
+async function planPromotion(
   selection: Selection,
   paths: ResolvedProjectPaths,
   imports: ProjectImports,
-): PromotionPlan {
+): Promise<PromotionPlan> {
   const targets = new Map(
     [...selection.files.values()]
       .flat()
@@ -538,7 +568,12 @@ function planPromotion(
     ...sourceFiles(paths.draft),
     ...sourceFiles(paths.ui),
   ]);
+  let turn = performance.now();
   for (const file of files) {
+    if (performance.now() - turn > MAX_TURN_MS) {
+      await nextTurn();
+      turn = performance.now();
+    }
     if (targets.has(file)) continue;
     const content = readFileSync(file, "utf8");
     const next = rewrite(content, file, file);
@@ -804,7 +839,7 @@ function createImportRewriter(
   return (content, from, to) => {
     // A tsconfig alias may have any name, so the text alone does not show
     // whether a file imports a promoted component.
-    const edits: TextEdit[] = specifiersOf(content, from).flatMap(
+    const edits: TextEdit[] = fileSpecifiers(content, from).flatMap(
       ({ text, start, end }) => {
         const next = nextSpecifier(text, from, to);
         return next === text ? [] : [{ start, end, text: next }];
@@ -812,125 +847,6 @@ function createImportRewriter(
     );
     return applyTextEdits(content, edits);
   };
-}
-
-/** Finds import paths in a script, MDX, or CSS file. */
-function specifiersOf(content: string, file: string): ModuleSpecifier[] {
-  if (SCRIPT_FILE.test(file)) return moduleSpecifiers(content, file);
-  if (MDX_FILE.test(file)) {
-    return mdxModuleBlocks(content).flatMap(({ text, start: offset }) =>
-      moduleSpecifiers(text, "block.tsx").map((specifier) => ({
-        text: specifier.text,
-        start: offset + specifier.start,
-        end: offset + specifier.end,
-      })),
-    );
-  }
-  const pattern =
-    /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(["'])(\.{1,2}\/[^"'\n]+)\2/g;
-  return [...content.matchAll(pattern)].map((match) => {
-    const start = match.index + match[1]!.length + 1;
-    return { text: match[3]!, start, end: start + match[3]!.length };
-  });
-}
-
-/** Opens fenced code. The fence may be inside a quote or a list item. */
-const MDX_FENCE = /^((?:\s|>|[-*+]\s|\d+[.)]\s)*)(`{3,}(?=[^`]*$)|~{3,})/;
-
-function blockquoteDepth(prefix: string): number {
-  let count = 0;
-  for (const ch of prefix) if (ch === ">") count += 1;
-  return count;
-}
-
-function leadingQuoteDepth(line: string): number {
-  const match = /^[\s>]*/.exec(line)?.[0] ?? "";
-  return blockquoteDepth(match);
-}
-
-/**
- * Finds the import and export blocks of an MDX file. As in MDX, a block starts
- * at the beginning of a line and ends at the first blank line before which it
- * is valid code. Fenced code and MDX `{/* ... *\/}` comments are left out.
- */
-function mdxModuleBlocks(content: string): { text: string; start: number }[] {
-  const lines = content.match(/[^\n]*(?:\n|$)/g) ?? [];
-  const blocks: { text: string; start: number }[] = [];
-  let fence: { marker: string; quoteDepth: number } | null = null;
-  let commentState: "none" | "comment" | "closing" = "none";
-  let start = 0;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]!;
-    const lineStart = start;
-    start += line.length;
-
-    if (commentState === "comment") {
-      const endIdx = line.indexOf("*/");
-      if (endIdx !== -1) {
-        commentState = line.slice(endIdx + 2).includes("}")
-          ? "none"
-          : "closing";
-      }
-      continue;
-    }
-    if (commentState === "closing") {
-      if (line.includes("}")) commentState = "none";
-      continue;
-    }
-
-    if (fence) {
-      if (fence.quoteDepth > 0 && leadingQuoteDepth(line) < fence.quoteDepth) {
-        fence = null;
-      } else {
-        const closing = /^[\s>]*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-        if (closing?.startsWith(fence.marker)) fence = null;
-        continue;
-      }
-    }
-
-    const fenceMatch = MDX_FENCE.exec(line);
-    if (fenceMatch) {
-      fence = {
-        marker: fenceMatch[2]!,
-        quoteDepth: blockquoteDepth(fenceMatch[1]!),
-      };
-      continue;
-    }
-
-    const commentOpen = /^\s*\{\s*\/\*/.exec(line);
-    if (commentOpen) {
-      const afterOpen = line.slice(commentOpen[0].length);
-      const endIdx = afterOpen.indexOf("*/");
-      if (endIdx === -1) {
-        commentState = "comment";
-      } else if (!afterOpen.slice(endIdx + 2).includes("}")) {
-        commentState = "closing";
-      }
-      continue;
-    }
-
-    if (!/^(?:import|export)\b/.test(line)) continue;
-
-    let text = line;
-    let first: { text: string; index: number } | undefined;
-    let end = index + 1;
-    for (; end < lines.length; end += 1) {
-      if (lines[end]!.trim() === "" || MDX_FENCE.test(lines[end]!)) {
-        first ??= { text, index: end };
-        if (!hasSyntaxErrors(text, "block.tsx")) break;
-      }
-      text += lines[end]!;
-    }
-    if (end === lines.length && first && hasSyntaxErrors(text, "block.tsx")) {
-      // It is not code, so the rest of the file is not part of it.
-      text = first.text;
-      end = first.index;
-    }
-    blocks.push({ text, start: lineStart });
-    start = lineStart + text.length;
-    index = end - 1;
-  }
-  return blocks;
 }
 
 /** Adds `export * from` lines in alphabetical order. */
@@ -989,14 +905,16 @@ function sourceFiles(root: string): string[] {
 
 // Checks
 
+/** Vitest reports a missing module of its own setup with the second text. */
+const STALE_MODULE =
+  /Failed to (?:fetch dynamically imported module|import test file)/;
+
 /**
  * Vite may rebuild its dependency cache during the first run, and then the
  * browser asks for a file that no longer exists. A second run finds the new one.
  */
 function hasStaleModule({ stdout, stderr }: CommandOutput): boolean {
-  return stripVTControlCharacters(`${stdout}\n${stderr}`).includes(
-    "Failed to fetch dynamically imported module",
-  );
+  return STALE_MODULE.test(stripVTControlCharacters(`${stdout}\n${stderr}`));
 }
 
 /** Runs ESLint and the story tests on the files in the `ui` folder. */
@@ -1013,13 +931,15 @@ async function runChecks(
     manager === "yarn" && isYarnClassic(paths.appDir),
   );
   const files = promoted.map((file) => displayPath(paths, file));
-  for (const [label, canRetry, args] of [
+  for (const [step, label, canRetry, args] of [
     [
+      "eslint",
       "ESLint",
       false,
       ["eslint", ...files.filter((file) => SCRIPT_FILE.test(file))],
     ],
     [
+      "story-tests",
       "The story tests",
       true,
       [
@@ -1027,6 +947,7 @@ async function runChecks(
         "tools",
         "test",
         "run",
+        ...(deps.noAttach ? ["--no-attach"] : []),
         ...files.filter((file) => LOADED_STORY.test(file)),
       ],
     ],
@@ -1034,6 +955,7 @@ async function runChecks(
     const line = [command, ...prefix, ...args].join(" ");
     const start = () =>
       run(command!, [...prefix, ...args], { cwd: paths.appDir });
+    deps.onStep?.(step);
     log(`Running ${line}`);
     let output = await start();
     if (canRetry && failed(output) && hasStaleModule(output)) {
@@ -1069,11 +991,6 @@ function localRunner(manager: PackageManager, yarnClassic: boolean): string[] {
     case "npm":
       return ["npx", "--no", "--"];
   }
-}
-
-/** Removes a Vite query such as `?raw`. */
-function withoutQuery(specifier: string): string {
-  return specifier.replace(/\?.*$/, "");
 }
 
 function isInside(path: string, folder: string): boolean {

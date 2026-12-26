@@ -135,7 +135,12 @@ export function listItems(
       versions: [],
     });
   }
-  return [...items.values()].sort(
+  return sortItems([...items.values()]);
+}
+
+/** By group, then by name. */
+export function sortItems(items: readonly ReviewItem[]): ReviewItem[] {
+  return items.toSorted(
     (a, b) =>
       ITEM_GROUPS.indexOf(a.group) - ITEM_GROUPS.indexOf(b.group) ||
       a.name.localeCompare(b.name, "en"),

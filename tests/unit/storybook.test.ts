@@ -182,6 +182,9 @@ describe("createStorybookViteConfig", () => {
     expect(await names()).not.toContain("design-kit:review-frame");
     vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", "http://127.0.0.1:4400");
     try {
+      expect(await names()).not.toContain("design-kit:review-frame");
+      // Vitest sets this for story tests, and also for this test.
+      vi.stubEnv("VITEST", "");
       expect(await names()).toContain("design-kit:review-frame");
       vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", "https://example.com");
       await expect(names()).rejects.toThrow("loopback");

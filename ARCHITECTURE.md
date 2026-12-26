@@ -2,20 +2,20 @@
 
 Design-Kit is one npm package with a CLI and four main importable entries (`/eslint`, `/vitest`, `/storybook`, `/prototype`), plus browser-safe Next.js Storybook stubs (`/storybook/next-link`, `/storybook/next-navigation`). `tsdown` builds ESM entry files and shared chunks in `dist/`.
 
-| Path             | Contents                                                                                                                                                                                                     |
-| :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/core/`      | Config file, project paths, theme CSS `@import` resolution, upstream versions, command types, file transactions, story transforms, story test detection, and update notifications. Commands share this code. |
-| `src/cli/`       | One file per command. `index.ts` parses flags, prints results, and sets the exit code.                                                                                                                       |
-| `src/theme/`     | CSS parser and contrast math                                                                                                                                                                                 |
-| `src/eslint/`    | `/eslint` entry                                                                                                                                                                                              |
-| `src/vitest/`    | `/vitest` entry                                                                                                                                                                                              |
-| `src/storybook/` | `/storybook` entry                                                                                                                                                                                           |
-| `src/review/`    | Server, Storybook process, and item list of `design-kit review`. `ui/` is its page, a React app that `tsdown` bundles into `dist/review/`                                                                    |
-| `src/prototype/` | `/prototype` entry, which is safe to load in a browser                                                                                                                                                       |
-| `templates/`     | Files that `init` copies into a project                                                                                                                                                                      |
-| `skills/`        | Agent skills that `design-kit skill [name]` prints: `design-system/` and `design-prototype/`. `init` installs shims for both unless `--no-skills` is passed.                                                 |
-| `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                                                                                                                                          |
-| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture, and two browser checks of `design-kit review`                                                                                          |
+| Path             | Contents                                                                                                                                                                                                                   |
+| :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/core/`      | Config file, project paths, theme CSS `@import` resolution, upstream versions, command types, file transactions, story transforms, story test detection, import scans, and update notifications. Commands share this code. |
+| `src/cli/`       | One file per command. `index.ts` parses flags, prints results, and sets the exit code.                                                                                                                                     |
+| `src/theme/`     | CSS parser and contrast math                                                                                                                                                                                               |
+| `src/eslint/`    | `/eslint` entry                                                                                                                                                                                                            |
+| `src/vitest/`    | `/vitest` entry                                                                                                                                                                                                            |
+| `src/storybook/` | `/storybook` entry                                                                                                                                                                                                         |
+| `src/review/`    | Server, Storybook process, and review of `design-kit review`. `ui/` is its page, a React app that `tsdown` bundles into `dist/review/`                                                                                     |
+| `src/prototype/` | `/prototype` entry, which is safe to load in a browser                                                                                                                                                                     |
+| `templates/`     | Files that `init` copies into a project                                                                                                                                                                                    |
+| `skills/`        | Agent skills that `design-kit skill [name]` prints: `design-system/` and `design-prototype/`. `init` installs shims for both unless `--no-skills` is passed.                                                               |
+| `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                                                                                                                                                        |
+| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture, and two browser checks of `design-kit review`                                                                                                        |
 
 ## Rules
 
@@ -29,6 +29,9 @@ Design-Kit is one npm package with a CLI and four main importable entries (`/esl
 8. **No `postinstall` script.** No command commits, pushes, or edits `CODEOWNERS`.
 9. **The review studio and its previews have different origins, so they talk only in messages.** `src/review/channel.ts` reads them in the studio, and `src/storybook/review-frame.ts` answers in the preview. The Vite plugin in `src/storybook/review-plugin.ts` adds that script only when `design-kit review` starts Storybook, and the script answers only the studio's origin. The plugin also serves prop types from Storybook's internal `core/docgen` service, which a Storybook release may change.
 10. **The studio's address is the only record of what is on screen.** `src/review/address.ts` reads and writes it. Opening an item adds a history entry. Changing how it is shown replaces the entry.
+11. **`src/review/book.ts` is the only writer of a review.** The studio and agents send it one action at a time. `contract.ts` lists the actions, and `refuseActor` in `actions.ts` is the only permission check. `rules.ts` and `actions.ts` read no files.
+12. **Approve runs `promote`'s code, and writes the approval file in the same transaction.** A failed step restores every file.
+13. **`design-review.schema.json` and `validateDesignFile` state the same rules.** `tests/unit/design-file.test.ts` runs one set of cases through both.
 
 ## Fixtures
 
