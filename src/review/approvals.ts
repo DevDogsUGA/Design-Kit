@@ -274,7 +274,7 @@ export async function runApproval(
         hashBytes(appDir, Object.keys(files)),
         "during the approval",
       );
-      transaction.assertHeld();
+      transaction.assertReady();
       const file = join(appDir, path);
       transaction.write(
         file,
@@ -453,7 +453,7 @@ export async function removeApproval(
         [],
         async (transaction) => {
           transaction.remove(file, bytes);
-          transaction.assertHeld();
+          transaction.assertReady();
           await beforeCommit();
         },
         { journal: { appDir, command: "review" }, isHeld },
