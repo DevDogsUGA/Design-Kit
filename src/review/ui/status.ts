@@ -1,0 +1,136 @@
+/** How the studio lists items. The server decides every status itself. */
+import {
+  type ItemReview,
+  type ItemStatus,
+  REVIEW_STEPS,
+  type ReviewState,
+  type ReviewStep,
+} from "../contract";
+import type { ReviewItem } from "../items";
+
+/** The sections of the Review list, in the order in which a reviewer works. */
+const SECTIONS = [
+  ["feedback", "With feedback"],
+  ["ready", "Ready to review"],
+  ["outdated", "Changed since approval"],
+  ["send", "Changes to send"],
+  ["decide", "Needs design decisions"],
+  ["building", "Waiting on changes"],
+  ["waiting", "Waiting on dependencies"],
+] as const satisfies readonly [Exclude<ItemStatus, "approved">, string][];
+
+export const STEP_NAMES = {
+  decisions: "Design decisions",
+  changes: "Requested changes",
+  dependencies: "Dependencies",
+  variations: "Variations",
+  checks: "Checks",
+  approve: "Approve",
+} as const satisfies Record<ReviewStep, string>;
+
+export interface ListSection {
+  title: string;
+  items: ReviewItem[];
+}
+
+export function reviewSections(
+  items: readonly ReviewItem[],
+  state: ReviewState,
+): ListSection[] {
+  return SECTIONS.map(([status, title]) => ({
+    title,
+    items: items.filter(({ id }) => state.items[id]?.status === status),
+  })).filter((section) => section.items.length > 0);
+}
+
+/** The item at the top of the Review list. */
+export function firstToReview(
+  items: readonly ReviewItem[],
+  state: ReviewState,
+): ReviewItem | null {
+  return reviewSections(items, state)[0]?.items[0] ?? null;
+}
+
+export function countOpen(state: ReviewState): number {
+  return Object.values(state.items).filter(
+    ({ status }) => status !== "approved",
+  ).length;
+}
+
+export function isStepDone(review: ItemReview, step: ReviewStep): boolean {
+  return step === "approve"
+    ? review.status === "approved"
+    : review.missing.every((missing) => missing.step !== step);
+}
+
+/** Approve comes last, so it opens when nothing else is missing. */
+export function firstOpenStep(review: ItemReview): ReviewStep {
+  return (
+    REVIEW_STEPS.find((step) =>
+      review.missing.some((missing) => missing.step === step),
+    ) ?? "approve"
+  );
+}
+
+/**
+ * Approved items need nothing. A blocked item cannot be reviewed yet, so the
+ * lists show it in gray.
+ */
+export type Emphasis = "approved" | "active" | "blocked";
+export function emphasisOf(status: ItemStatus): Emphasis {
+  switch (status) {
+    case "approved":
+      return "approved";
+    case "feedback":
+    case "send":
+    case "outdated":
+    case "ready":
+      return "active";
+    case "decide":
+    case "building":
+    case "waiting":
+      return "blocked";
+    default: {
+      const _exhaustive: never = status;
+      return _exhaustive;
+    }
+  }
+}
+
+/** The approved items that a change to these items would open again. */
+export function reopenedBy(
+  ids: readonly string[],
+  state: ReviewState,
+): string[] {
+  const found = new Set<string>();
+  const queue = [...ids];
+  for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
+    if (found.has(id)) continue;
+    found.add(id);
+    queue.push(...(state.items[id]?.usedBy ?? []));
+  }
+  return [...found].filter((id) => state.items[id]?.status === "approved");
+}
+
+/**
+ * The item to approve before this one. A dependency can wait for its own
+ * dependencies, so the search goes on until it finds one that waits for nothing.
+ */
+export function nextDependency(id: string, state: ReviewState): string | null {
+  const seen = new Set([id]);
+  const queue = [id];
+  const open: string[] = [];
+  for (const current of queue)
+    for (const used of state.items[current]?.uses ?? []) {
+      if (seen.has(used)) continue;
+      seen.add(used);
+      queue.push(used);
+      if (state.items[used] && state.items[used].status !== "approved")
+        open.push(used);
+    }
+  return (
+    open.find((used) => state.items[used]?.status !== "waiting") ??
+    open[0] ??
+    null
+  );
+}

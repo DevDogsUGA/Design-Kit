@@ -1,0 +1,337 @@
+import { describe, expect, it } from "vitest";
+import type {
+  ItemReview,
+  ItemStatus,
+  ReviewState,
+  Variation,
+} from "../../src/review/contract";
+import type { ReviewItem } from "../../src/review/items";
+import {
+  evenSplit,
+  keepDesigns,
+  toggleDesign,
+  withShare,
+} from "../../src/review/ui/choice";
+import { layoutGraph, NODE } from "../../src/review/ui/graph";
+import { nextGroup, rowsOf, variationsIn } from "../../src/review/ui/groups";
+import {
+  type Command,
+  filterFor,
+  nameOf,
+  searchCommands,
+} from "../../src/review/ui/palette-search";
+import {
+  firstOpenStep,
+  firstToReview,
+  nextDependency,
+  reopenedBy,
+  reviewSections,
+} from "../../src/review/ui/status";
+
+const designs = [{ id: "orbit" }, { id: "field" }, { id: "broad" }];
+const total = (split: Record<string, number>) =>
+  Object.values(split).reduce((sum, value) => sum + value, 0);
+
+describe("a design choice", () => {
+  it("keeps designs in their order, and opens again without any", () => {
+    const one = toggleDesign(null, "field", designs);
+    expect(one).toEqual({ keep: ["field"], as: null, split: {} });
+    const two = toggleDesign(one, "orbit", designs);
+    expect(two).toEqual({ keep: ["orbit", "field"], as: null, split: {} });
+    expect(toggleDesign(one, "field", designs)).toBeNull();
+  });
+  it("splits a test evenly, and again when a design joins or leaves", () => {
+    const test = keepDesigns(["orbit", "field", "broad"], "test", designs);
+    expect(test?.split).toEqual({ orbit: 34, field: 33, broad: 33 });
+    expect(toggleDesign(test, "broad", designs)).toEqual({
+      keep: ["orbit", "field"],
+      as: "test",
+      split: { orbit: 50, field: 50 },
+    });
+    expect(keepDesigns(["orbit"], "test", designs)?.as).toBeNull();
+  });
+  it.each([1, 20, 50, 77, 98, 100, -4])("adds up to 100 with %d", (percent) => {
+    const split = withShare(
+      evenSplit(["orbit", "field", "broad"]),
+      "field",
+      percent,
+    );
+    expect(total(split)).toBe(100);
+    expect(Object.keys(split)).toEqual(["orbit", "field", "broad"]);
+    expect(Math.min(...Object.values(split))).toBeGreaterThanOrEqual(1);
+    expect(split.field).toBe(Math.max(1, Math.min(98, percent)));
+  });
+  it("keeps the proportions of the others", () => {
+    expect(withShare({ a: 60, b: 30, c: 10 }, "c", 40)).toEqual({
+      a: 40,
+      b: 20,
+      c: 40,
+    });
+  });
+});
+
+describe("the next group of variations", () => {
+  const devices = ["desktop", "phone"] as const;
+  const themes = ["light", "dark"] as const;
+  function list(approved: string[] = []): Variation[] {
+    return ["one", "two", "three"].flatMap((story) =>
+      devices.flatMap((device) =>
+        themes.map((theme) => {
+          const key = `${story}/${device}/${theme}` as const;
+          const isApproved = approved.some((start) => key.startsWith(start));
+          return { key, story, device, theme, isApproved, issues: null };
+        }),
+      ),
+    );
+  }
+  const group = (stories: string[]) => ({
+    stories,
+    devices: [...devices] as ["desktop", "phone"],
+    themes: [...themes] as ["light", "dark"],
+  });
+  const whole = { stories: 1, devices, themes };
+  const next = (
+    variations: Variation[],
+    from: Parameters<typeof variationsIn>[1] | null,
+    size: Parameters<typeof nextGroup>[2] = whole,
+  ) =>
+    nextGroup(variations, from ? variationsIn({ variations }, from) : [], size);
+
+  it("shows one story with all its devices and themes", () => {
+    expect(next(list(), null)).toEqual(group(["one"]));
+    expect(next(list(["one"]), group(["one"]))).toEqual(group(["two"]));
+  });
+  it("starts again at the top, and ends when all is approved", () => {
+    expect(next(list(["three"]), group(["three"]))).toEqual(group(["one"]));
+    expect(next(list(["o", "t"]), group(["three"]))).toBeNull();
+  });
+  it("shows a whole story again when one of its variations is left", () => {
+    const left = list(["one", "two/desktop", "two/phone/light", "three"]);
+    expect(next(left, group(["one"]))).toEqual(group(["two"]));
+  });
+  it("keeps the selected device, then goes on with the others", () => {
+    const phone = {
+      stories: ["one"],
+      devices: ["phone"] as ["phone"],
+      themes: [...themes] as ["light", "dark"],
+    };
+    const size = { stories: 1, devices: phone.devices, themes };
+    expect(next(list(["one/phone"]), phone, size)).toEqual({
+      ...phone,
+      stories: ["two"],
+    });
+    const rest = list(["one/phone", "two/phone", "three/phone"]);
+    expect(next(rest, { ...phone, stories: ["three"] }, size)).toEqual({
+      ...phone,
+      devices: ["desktop"],
+    });
+  });
+  it("keeps the number of stories", () => {
+    const size = { ...whole, stories: 2 };
+    expect(next(list(), null, size)).toEqual(group(["one", "two"]));
+    expect(next(list(["one", "two"]), group(["one", "two"]), size)).toEqual(
+      group(["three"]),
+    );
+  });
+  it("moves one variation along its row", () => {
+    const one = {
+      stories: ["one"],
+      devices: ["desktop"] as ["desktop"],
+      themes: ["light"] as ["light"],
+    };
+    const size = { stories: 1, devices: one.devices, themes: one.themes };
+    expect(next(list(["one/desktop/light"]), one, size)).toEqual({
+      ...one,
+      themes: ["dark"],
+    });
+  });
+  it("makes one row for each story", () => {
+    expect(
+      rowsOf(list()).map(({ story, cells }) => [story, cells.length]),
+    ).toEqual([
+      ["one", 4],
+      ["two", 4],
+      ["three", 4],
+    ]);
+  });
+});
+
+const review = (
+  status: ItemStatus,
+  more: Partial<ItemReview> = {},
+): ItemReview => ({
+  status,
+  uses: [],
+  usedBy: [],
+  decisions: [],
+  changes: [],
+  variations: [],
+  missing: [],
+  approval: null,
+  ...more,
+});
+const state = (items: Record<string, ItemReview>): ReviewState => ({
+  revision: 1,
+  reviewer: null,
+  designs: [],
+  decisions: [],
+  changes: [],
+  items,
+  approving: null,
+  problems: [],
+});
+
+describe("the review list", () => {
+  const item = (id: string): ReviewItem => ({
+    id,
+    name: id,
+    group: "Components",
+    kind: "component",
+    file: `${id}.stories.tsx`,
+    status: null,
+    stories: [{ id: `${id}--a`, slug: "a", name: "A" }],
+    isBuilt: true,
+    versions: [],
+  });
+  const items = ["a", "b", "c", "d", "new"].map(item);
+  const current = state({
+    a: review("waiting"),
+    b: review("approved"),
+    c: review("ready"),
+    d: review("decide"),
+  });
+  it("puts what the reviewer can do first, and leaves out the approved", () => {
+    expect(
+      reviewSections(items, current).map(({ title, items }) => [
+        title,
+        ...items.map(({ id }) => id),
+      ]),
+    ).toEqual([
+      ["Ready to review", "c"],
+      ["Needs design decisions", "d"],
+      ["Waiting on dependencies", "a"],
+    ]);
+    expect(firstToReview(items, current)?.id).toBe("c");
+    expect(firstToReview(items, state({ a: review("approved") }))).toBeNull();
+  });
+  it("opens the first step that misses something, and then Approve", () => {
+    expect(
+      firstOpenStep(
+        review("ready", {
+          missing: [
+            { step: "checks", text: "Run the checks." },
+            { step: "variations", text: "Approve 2 more variations." },
+          ],
+        }),
+      ),
+    ).toBe("variations");
+    expect(firstOpenStep(review("ready"))).toBe("approve");
+  });
+  it("finds the approved items that a change reaches", () => {
+    const linked = state({
+      a: review("ready", { usedBy: ["b"] }),
+      b: review("approved", { usedBy: ["c", "a"] }),
+      c: review("approved"),
+      d: review("approved"),
+    });
+    expect(reopenedBy(["a"], linked).toSorted()).toEqual(["b", "c"]);
+  });
+  it("opens a dependency that waits for nothing itself", () => {
+    const linked = state({
+      page: review("waiting", { uses: ["done", "card"] }),
+      done: review("approved"),
+      card: review("waiting", { uses: ["button", "page"] }),
+      button: review("ready"),
+    });
+    expect(nextDependency("page", linked)).toBe("button");
+    expect(nextDependency("done", linked)).toBeNull();
+  });
+});
+
+describe("the hierarchy graph", () => {
+  const links = {
+    icon: { uses: [], usedBy: ["button", "card"] },
+    button: { uses: ["icon", "gone"], usedBy: ["card"] },
+    card: { uses: ["button", "icon"], usedBy: ["page"] },
+    page: { uses: ["card"], usedBy: [] },
+  };
+  const place = (item: string) => {
+    const graph = layoutGraph(item, links);
+    return {
+      ...graph,
+      top: (id: string) => graph.nodes.find((node) => node.id === id)!.y,
+    };
+  };
+  it("puts what an item uses above it", () => {
+    const { nodes, edges, top, captions } = place("card");
+    expect(nodes).toHaveLength(4);
+    expect(top("icon")).toBeLessThan(top("button"));
+    expect(top("button")).toBeLessThan(top("card"));
+    expect(top("card")).toBeLessThan(top("page"));
+    expect(
+      edges.map(({ from, to }) => `${from.id} ${to.id}`).toSorted(),
+    ).toEqual(["button card", "card page", "icon button", "icon card"]);
+    expect(captions.map(({ text }) => text)).toEqual(["Depends on", "Used by"]);
+  });
+  it("places an item alone", () => {
+    expect(layoutGraph("x", {})).toMatchObject({
+      nodes: [{ id: "x" }],
+      ...NODE,
+    });
+  });
+  it("ends when files import each other", () => {
+    const loop = {
+      a: { uses: ["b"], usedBy: ["b"] },
+      b: { uses: ["a"], usedBy: ["a"] },
+    };
+    expect(
+      layoutGraph("a", loop)
+        .nodes.map(({ id }) => id)
+        .toSorted(),
+    ).toEqual(["a", "b"]);
+  });
+});
+
+describe("the command palette", () => {
+  const command = (
+    id: string,
+    kind: Command["kind"],
+    name: string,
+    rest: Partial<Command> = {},
+  ): Command => ({
+    ...{ id, kind, name },
+    group: kind === "item" ? "Items" : "Commands",
+    icon: null,
+    run: () => {},
+    ...rest,
+  });
+  const commands = [
+    command("1", "item", "Button", { status: "ready", itemGroup: "Pages" }),
+    command("2", "item", "Icon button", { status: "approved" }),
+    command("3", "command", "Show phone", { more: "device" }),
+  ];
+  const names = (
+    query: string,
+    filters: Parameters<typeof searchCommands>[2],
+  ) => searchCommands(commands, query, filters).map(nameOf);
+
+  it("puts a match at the start of the name first", () => {
+    expect(names("button", [])).toEqual(["Button", "Icon button"]);
+    expect(names("device", [])).toEqual(["Show phone"]);
+    expect(names("nothing here", [])).toEqual([]);
+  });
+  it("offers filters as results, and applies each kind once", () => {
+    expect(names("", [])).toEqual([
+      ...["Ready for review", "Approved", "Items", "Commands"],
+      ...["Button", "Icon button", "Show phone"],
+    ]);
+    const items = filterFor("@");
+    expect(items?.name).toBe("Items");
+    expect(names("", items ? [items] : [])).toEqual([
+      ...["Ready for review", "Approved", "Button", "Icon button"],
+    ]);
+    // A group of the item list shows only when the text matches it.
+    expect(names("pages", [])).toEqual(["Pages"]);
+    expect(filterFor("b")).toBeUndefined();
+  });
+});
