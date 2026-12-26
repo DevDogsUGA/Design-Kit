@@ -545,6 +545,9 @@ describe("readMessage", () => {
     expect(phase("loading")).toEqual({ kind: "loading", storyId: "a--b" });
     expect(phase("aborted")).toEqual({ kind: "aborted", storyId: "a--b" });
     expect(phase("completed")).toBeNull();
+    expect(readMessage(storybook("storyHotUpdated"))).toEqual({
+      kind: "updated",
+    });
   });
   it("reads a failure, without the colors of a terminal", () => {
     const red = String.fromCharCode(27) + "[31m";

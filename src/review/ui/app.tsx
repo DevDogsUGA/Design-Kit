@@ -42,6 +42,7 @@ import { Library } from "./library";
 import { Palette } from "./palette";
 import type { PickEvent } from "./palette-search";
 import { Resizer, usePanels } from "./panels";
+import { usePreviews } from "./previews";
 import { ReviewPanel } from "./review-panel";
 import { readSaved, save } from "./saved";
 import { Stage } from "./stage";
@@ -254,7 +255,8 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   };
 
   useRedirects(view);
-  const current = useVariationReview(view, state);
+  const { previews, show: showPreview } = usePreviews();
+  const current = useVariationReview(view, state, previews);
   const reports = useReports(act, state);
   const { frames: checkFrames, ...checks } = useCheckRun(
     project,
@@ -455,6 +457,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               <Stage
                 {...{ view, item, review, current, edits }}
                 report={reports.report}
+                show={showPreview}
                 full={{ isOn: isFull, set: setFull }}
                 onIsolate={isolate}
                 onPrepared={(id, next) =>

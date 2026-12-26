@@ -15,6 +15,7 @@ import type { Edits, Prepared } from "./app";
 import { Canvas } from "./canvas";
 import type { Reports } from "./check-run";
 import { useDesigns, useStudio } from "./context";
+import type { Show } from "./previews";
 import { StoryFrame } from "./story-frame";
 import { cls, useSize } from "./ui";
 import type { VariationReview } from "./variation-review";
@@ -29,6 +30,7 @@ export function Stage({
   current,
   edits,
   report,
+  show,
   onPrepared,
   onIsolate,
   full,
@@ -40,6 +42,7 @@ export function Stage({
   current: VariationReview | null;
   edits: Edits;
   report: Reports["report"];
+  show: Show;
   onPrepared: (storyId: string, prepared: Prepared) => void;
   onIsolate: (frame: Frame) => void;
   full: { isOn: boolean; set: (full: boolean) => void };
@@ -87,11 +90,12 @@ export function Stage({
             const { id, at, design, story, device, theme } = frame;
             const label = labelOf(frame, varying, nameOf);
             const variation = variationOf(frame);
+            // Each design is another component, so it has its own page.
+            const key = `${item.id} ${design} ${id}`;
             return (
               <section
                 className="frame"
-                // Each design is another component, so it has its own page.
-                key={`${item.id} ${design} ${id}`}
+                key={key}
                 style={{
                   gridColumn: (at % columns) + 1,
                   gridRow: Math.floor(at / columns) + 1,
@@ -103,7 +107,12 @@ export function Stage({
                       <ApproveToggle
                         label={label}
                         isApproved={variation.isApproved}
-                        isDisabled={current.isRunning || current.isCovered}
+                        isDisabled={
+                          current.isRunning ||
+                          current.isCovered ||
+                          // Taking an approval back needs no preview.
+                          !(variation.isApproved || current.isSeen(variation))
+                        }
                         onChange={(isApproved) =>
                           current.mark([variation], isApproved)
                         }
@@ -134,7 +143,12 @@ export function Stage({
                   ]
                     .filter(Boolean)
                     .join(", ")}
-                  args={edits[story.id] ?? NO_ARGS}
+                  // Only the Library shows and resets the changed props.
+                  args={
+                    view.area === "library"
+                      ? (edits[story.id] ?? NO_ARGS)
+                      : null
+                  }
                   source={(variation && review?.source) ?? null}
                   needsCheck={variation?.issues === null}
                   reload={reloads[item.id]}
@@ -143,6 +157,18 @@ export function Stage({
                   }
                   onSize={(size) =>
                     setSizes((before) => ({ ...before, [id]: size }))
+                  }
+                  onShow={(preview) =>
+                    show(
+                      key,
+                      preview && variation
+                        ? {
+                            ...preview,
+                            item: item.id,
+                            variation: variation.key,
+                          }
+                        : null,
+                    )
                   }
                   onResult={(result) => {
                     if (variation && result.storyId === story.id)

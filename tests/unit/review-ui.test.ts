@@ -24,6 +24,7 @@ import {
   nameOf,
   searchCommands,
 } from "../../src/review/ui/palette-search";
+import { type ShownPreview, sightOf } from "../../src/review/ui/previews";
 import {
   findAfterMove,
   firstOpenStep,
@@ -188,6 +189,41 @@ const state = (items: Record<string, ItemReview>): ReviewState => ({
   items,
   approving: null,
   problems: [],
+});
+
+describe("what the previews show", () => {
+  const key = "plain/phone/light";
+  const preview = (more: Partial<ShownPreview> = {}): ShownPreview => ({
+    item: "tag",
+    variation: key,
+    storyId: "tag--plain",
+    source: "now",
+    hasRendered: true,
+    ...more,
+  });
+  const sight = (...found: ShownPreview[]) =>
+    sightOf(
+      new Map(found.map((one, index) => [String(index), one])),
+      "tag",
+      review("ready"),
+      { key },
+    );
+  it("counts a preview only when it rendered the current source", () => {
+    expect(sight(preview())).toBe("seen");
+    expect(sight()).toBe("loading");
+    // Another phone width gives the item another source.
+    expect(sight(preview({ source: "before" }))).toBe("loading");
+    expect(sight(preview({ source: null }))).toBe("loading");
+  });
+  it("does not mix up items or variations", () => {
+    expect(sight(preview({ item: "chip" }))).toBe("loading");
+    expect(sight(preview({ variation: "plain/desktop/light" }))).toBe(
+      "loading",
+    );
+  });
+  it("knows a preview that shows an error", () => {
+    expect(sight(preview({ hasRendered: false }))).toBe("failed");
+  });
 });
 
 describe("the review list", () => {
