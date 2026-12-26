@@ -72,7 +72,7 @@ export function messageOf(error: unknown): string {
  * Runs `refresh` now and then again and again, while the page is visible. The
  * returned function runs it at once.
  */
-function usePolling(
+export function usePolling(
   refresh: (signal: AbortSignal) => Promise<unknown>,
   everyMs: number,
 ): () => void {

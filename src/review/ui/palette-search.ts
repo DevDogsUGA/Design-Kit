@@ -9,7 +9,8 @@ export type PickEvent = MouseEvent | KeyboardEvent;
 const KINDS = [
   ["item", "Items", "@"],
   ["story", "Stories", "#"],
-  ["step", "Review steps", "/"],
+  ["page", "Site pages", "/"],
+  ["step", "Review steps", "!"],
   ["command", "Commands", ">"],
 ] as const;
 type Kind = (typeof KINDS)[number][0];
