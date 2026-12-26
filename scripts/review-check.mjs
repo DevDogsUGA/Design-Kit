@@ -2,10 +2,11 @@
 // Runs "design-kit review" in a real app and checks the studio in a browser:
 //
 //   node scripts/review-check.mjs <app directory> [--screenshots <folder>]
+//     [--port <number>]
 //
 // The app needs a design-kit.json, an installed Storybook and this build of the
-// kit. The script writes one story file and edits .storybook/preview, and undoes
-// both at the end.
+// kit. The script writes one story file and edits .storybook/preview and
+// design-kit.json, and undoes all of it at the end.
 import { spawn } from "node:child_process";
 import {
   existsSync,
@@ -19,11 +20,18 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
 
 const app = resolve(process.argv[2]);
-const at = process.argv.indexOf("--screenshots");
-const shots = at === -1 ? null : resolve(process.argv[at + 1]);
+const option = (name) => {
+  const at = process.argv.indexOf(name);
+  return at === -1 ? null : process.argv[at + 1];
+};
+const folder = option("--screenshots");
+const shots = folder && resolve(folder);
 if (shots) mkdirSync(shots, { recursive: true });
+const port = option("--port");
 
-const config = JSON.parse(readFileSync(join(app, "design-kit.json"), "utf8"));
+const configFile = join(app, "design-kit.json");
+const configText = readFileSync(configFile, "utf8");
+const config = JSON.parse(configText);
 // The previews save their check results here.
 const stateFolder = join(app, ".design-kit");
 const hadState = existsSync(stateFolder);
@@ -126,7 +134,8 @@ function check(name, ok, detail = "") {
 }
 
 const kit = join(app, "node_modules/@devdogsuga/design-kit/dist/cli.js");
-const studio = spawn(process.execPath, [kit, "review", "--no-open"], {
+const args = ["review", "--no-open", ...(port ? ["--port", port] : [])];
+const studio = spawn(process.execPath, [kit, ...args], {
   cwd: app,
   env: { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1" },
   stdio: ["ignore", "pipe", "pipe"],
@@ -525,6 +534,85 @@ try {
   await page.getByRole("link", { name: "Library", exact: true }).click();
   await settled(1);
 
+  // Settings.
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const phoneWidth = settings.getByRole("spinbutton", { name: "Phone Width" });
+  const saveButton = settings.getByRole("button", { name: "Save" });
+  const theme = () =>
+    page.locator(".studioApp").evaluate((node) => node.dataset.ui);
+  const onDisk = () => readFileSync(configFile, "utf8");
+  await button("Settings").click();
+  await settings.getByRole("radio", { name: "Dark" }).check();
+  const chosen = await theme();
+  await settings.getByRole("radio", { name: "System" }).check();
+  await page.emulateMedia({ colorScheme: "light" });
+  const light = await theme();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator('.studioApp[data-ui="dark"]').waitFor();
+  await page.emulateMedia({ colorScheme: "light" });
+  check(
+    "The studio theme applies at once, and System follows the computer",
+    chosen === "dark" && light === "light",
+    `${chosen}, ${light}`,
+  );
+  await settings.getByRole("tab", { name: "Studio" }).focus();
+  await page.keyboard.press("ArrowDown");
+  await settings.getByLabel("Drafts").waitFor();
+  const isOnTab = await settings
+    .getByRole("tab", { name: "Design-Kit" })
+    .evaluate((node) => node === document.activeElement);
+  await shot("settings");
+  await page.keyboard.press("Home");
+  check("The arrow keys change the tab", isOnTab);
+  await phoneWidth.fill("402");
+  await page.keyboard.press("Escape");
+  await settings.getByText("Close without saving?").waitFor();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(5, 5);
+  await settings.getByText("Close without saving?").waitFor();
+  await settings.getByRole("button", { name: "Keep editing" }).click();
+  check(
+    "Unsaved settings stay after Escape and a click beside the window",
+    (await phoneWidth.inputValue()) === "402" && onDisk() === configText,
+  );
+  await settings.getByText(/^Saving opens .* again\.$/).waitFor();
+  await saveButton.click();
+  await settings.getByText("Saved.").waitFor();
+  const { review, ...kept } = JSON.parse(onDisk());
+  const { review: reviewBefore, ...keptBefore } = config;
+  check(
+    "A save writes the new size and no other setting",
+    review.breakpoints.phone.width === 402 &&
+      JSON.stringify(kept) === JSON.stringify(keptBefore),
+    JSON.stringify(review),
+  );
+  await settings.getByRole("button", { name: "Use defaults" }).click();
+  await saveButton.click();
+  await settings.getByText("Saved.", { exact: true }).waitFor();
+  check(
+    "The default sizes leave the file as it was",
+    reviewBefore !== undefined || onDisk() === configText,
+  );
+  await phoneWidth.fill("410");
+  const edited = onDisk().replace(/\n?$/, "\n\n");
+  writeFileSync(configFile, edited);
+  await saveButton.click();
+  await settings.getByText("design-kit.json changed on disk").waitFor();
+  check(
+    "A file that changed on disk is not overwritten",
+    onDisk() === edited && (await phoneWidth.inputValue()) === "410",
+  );
+  await page.keyboard.press("Escape");
+  await settings.getByRole("button", { name: "Discard changes" }).click();
+  await settings.waitFor({ state: "detached" });
+  check(
+    "The focus returns to the Settings button",
+    await button("Settings").evaluate(
+      (node) => node === document.activeElement,
+    ),
+  );
+  writeFileSync(configFile, configText);
+
   await page.setViewportSize({ width: 390, height: 800 });
   for (const [opener, label] of [
     ["Details", "Details"],
@@ -587,5 +675,6 @@ try {
   rmSync(component);
   rmSync(stories);
   writeFileSync(previewFile, previewText);
+  writeFileSync(configFile, configText);
 }
 process.exit(results.length > 0 && results.every(Boolean) ? 0 : 1);
