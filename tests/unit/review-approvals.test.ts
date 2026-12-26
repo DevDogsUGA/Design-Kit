@@ -534,7 +534,12 @@ describe("the last question", () => {
 });
 
 it("covers the same files as the studio, which knows every item", async () => {
-  write("src/components/impl.tsx", "export const Button = () => null;\n");
+  // Its path is between the old and the new folder of the draft.
+  write("src/components/ui-old.ts", "");
+  write(
+    "src/components/impl.tsx",
+    'import "./ui-old";\nexport const Button = () => null;\n',
+  );
   const button = component(DRAFT, "button");
   // It only exports from another file, and it has a story beside it.
   write(`${DRAFT}/button.tsx`, 'export { Button } from "../impl";\n');
@@ -546,7 +551,7 @@ it("covers the same files as the studio, which knows every item", async () => {
     id: "ui-button",
     file: `${UI}/button.stories.tsx`,
   };
-  const files: Record<string, unknown> = {};
+  const files: Record<string, Record<string, string>> = {};
   for (const [target, items] of [
     [button, [button, card]],
     [card, [moved, card]],
@@ -565,6 +570,10 @@ it("covers the same files as the studio, which knows every item", async () => {
     "ui-button": sources["ui-button"]!.files,
     "components-card": sources["components-card"]!.files,
   });
+  // A move changes the order, and the text of the file must not depend on it.
+  expect(Object.keys(files["ui-button"]!)).toEqual(
+    Object.keys(sources["ui-button"]!.files),
+  );
   expect(Object.keys(sources["components-card"]!.files)).toContain(
     `${UI}/button.tsx`,
   );

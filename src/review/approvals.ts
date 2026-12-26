@@ -309,10 +309,13 @@ function afterMove(
   };
   return {
     files: Object.fromEntries(
-      Object.entries(files).map(([from, hash]) => {
-        const { path, hash: next } = place(from, hash);
-        return [path, next ?? hash];
-      }),
+      Object.entries(files)
+        .map(([from, hash]) => {
+          const { path, hash: next } = place(from, hash);
+          return [path, next ?? hash] as const;
+        })
+        // The source reader has this order too.
+        .sort(([a], [b]) => (a < b ? -1 : 1)),
     ),
     story: place(story.path, story.hash),
   };
