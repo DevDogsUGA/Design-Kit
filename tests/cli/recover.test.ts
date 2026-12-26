@@ -440,16 +440,15 @@ describe("while another process works", () => {
   });
 });
 
-it("does not approve the files of a promote that was killed", async () => {
-  execFileSync("git", ["config", "user.name", "Ada"], { cwd: dir });
-  await killPromote();
+/** Approves an item that stays in its place. */
+async function approve(file: string) {
   const options = { appDir: dir, config: readDesignKitConfig(dir) };
   const item: ReviewItem = {
     id: "ui-button",
     name: "Button",
     group: "UI components",
     kind: "component",
-    file: `${UI}/button.stories.tsx`,
+    file,
     status: "agreed",
     stories: [{ id: "ui-button--default", slug: "default", name: "Default" }],
     otherFiles: [],
@@ -457,7 +456,7 @@ it("does not approve the files of a promote that was killed", async () => {
     versions: [],
   };
   const sources = await createSourceReader(options).read([item]);
-  const outcome = await runApproval({
+  return runApproval({
     ...options,
     item,
     items: [item],
@@ -472,6 +471,26 @@ it("does not approve the files of a promote that was killed", async () => {
     listItems: async () => [item],
     confirm: async () => null,
   });
+}
+
+it("says who has the lock when a page cannot be approved", async () => {
+  execFileSync("git", ["config", "user.name", "Ada"], { cwd: dir });
+  mkdirSync(join(dir, ".design-kit"));
+  const lock = await takeLock(join(dir, LOCK));
+  write(`${UI}/old.stories.tsx`, 'import "./old";\nexport default {};\n');
+  const outcome = await approve(`${UI}/old.stories.tsx`);
+  expect(outcome).toMatchObject({
+    ok: false,
+    error: expect.stringMatching(/^Another Design-Kit command.*files-lock\.$/),
+  });
+  expect(exists("design-approvals")).toBe(false);
+  await lock?.release();
+}, 30_000);
+
+it("does not approve the files of a promote that was killed", async () => {
+  execFileSync("git", ["config", "user.name", "Ada"], { cwd: dir });
+  await killPromote();
+  const outcome = await approve(`${UI}/button.stories.tsx`);
   expect(outcome).toMatchObject({
     ok: false,
     error: expect.stringContaining("changed after the review"),

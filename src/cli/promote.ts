@@ -335,7 +335,11 @@ async function promoteLocked(
   } catch (error) {
     const failure =
       error instanceof FileConflict
-        ? filesChanged([error.path], NOTHING_MOVED, paths)
+        ? filesChanged(
+            [error.path],
+            "right before Design-Kit changed it, so nothing was promoted",
+            paths,
+          )
         : error;
     return rollBack(result, transaction, paths, failure, {
       exitCode: 1,
@@ -796,10 +800,12 @@ function assertUnchanged(
     transaction.original(to) === null ? [] : [to],
   );
   if (changed.length + created.length > 0)
-    throw filesChanged([...changed, ...created], NOTHING_MOVED, paths);
+    throw filesChanged(
+      [...changed, ...created],
+      "while Design-Kit prepared the move, so nothing moved",
+      paths,
+    );
 }
-
-const NOTHING_MOVED = "while Design-Kit prepared the move, so nothing moved";
 
 function filesChanged(
   files: readonly string[],

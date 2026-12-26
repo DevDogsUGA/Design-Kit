@@ -269,7 +269,8 @@ export async function runApproval(
       onStep("write");
       return await withFilesLock(appDir, async (recovery) => {
         const problem = recovery.find(({ severity }) => severity === "error");
-        if (problem) throw new CommandFailure(1, problem);
+        if (problem)
+          return { ok: false, error: `${problem.message} ${problem.fix}` };
         return await withFileTransaction(
           [],
           async (transaction): Promise<ApprovalOutcome> => ({
