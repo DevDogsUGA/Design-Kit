@@ -265,6 +265,21 @@ describe("the state", () => {
       uses: ["button"],
     });
   });
+  it("needs every variation again when its story file changed", async () => {
+    const book = open();
+    await finish(book, "button");
+    expect(statusOf(await book.readState(), "button")).toBe("ready");
+    write("src/ui/button.stories.tsx", "Another picture.");
+    expect(textsOf(await book.readState(), "button")).toEqual([
+      "Approve 3 more variations.",
+      "Check 3 more variations.",
+    ]);
+    expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+      ok: false,
+    });
+    write("src/ui/button.stories.tsx", "1");
+    expect(textsOf(await book.readState(), "button")).toEqual([]);
+  });
   it("gets a new revision only when a file or the review changed", async () => {
     const book = open();
     let last = (await book.readState()).revision;

@@ -81,7 +81,6 @@ const source = (id: string, uses: string[] = [], version = "1") => ({
   uses,
   files: { [`src/${id}.tsx`]: version },
   source: `${id}${version}`,
-  checkedSource: `${id}${version}+stories`,
   story: "stories",
 });
 const keys: VariationKey[] = (["desktop", "tablet", "phone"] as const).flatMap(
@@ -521,7 +520,7 @@ describe("a check that fails after the approval", () => {
       approvals: given.approvals,
       sources: {
         ...given.sources,
-        button: { ...source("button"), checkedSource: "new story" },
+        button: { ...source("button"), source: "new story" },
       },
     });
     expect(show(next, "button", failed).status).toBe("approved");
@@ -544,7 +543,7 @@ describe("the source of an item", () => {
       "its story file",
       {
         ...given,
-        sources: { button: { ...source("button"), checkedSource: "new" } },
+        sources: { button: { ...source("button"), source: "new" } },
       },
       saved,
     ],
@@ -594,7 +593,7 @@ describe("changed files", () => {
       },
     });
   it("drop the results and the variation approvals, until they are back", () => {
-    const changed = withSource({ source: "new", checkedSource: "new" });
+    const changed = withSource({ source: "new" });
     expect(texts(changed, "button", saved)).toEqual([
       "variations: Approve 6 more variations.",
       "checks: Check 6 more variations.",
@@ -609,11 +608,6 @@ describe("changed files", () => {
     expect(texts(changed, "button", next)).toContain(
       "checks: Check 5 more variations.",
     );
-  });
-  it("in the story file drop only the results", () => {
-    expect(
-      texts(withSource({ checkedSource: "new" }), "button", saved),
-    ).toEqual(["checks: Check 6 more variations."]);
   });
   it("drop one device when only its size changes", () => {
     const wider = facts({

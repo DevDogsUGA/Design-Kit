@@ -346,7 +346,7 @@ function reportChecks(
     results.map(({ variation }) => variation),
   );
   if ("error" in found) return refuse(found.error);
-  const source = own(review.facts.sources, id)?.checkedSource ?? "";
+  const source = own(review.facts.sources, id)?.source ?? "";
   const { devices } = review.facts;
   const before = own(review.saved.checks, id);
   return accept({
@@ -533,20 +533,19 @@ export function moveSources(
 ): SavedReview {
   const move = <T extends Stamp>(
     record: Record<string, T>,
-    kind: keyof MovedSource["from"],
   ): Record<string, T> =>
     Object.fromEntries(
       Object.entries(record).map(([id, entry]) => {
         const change = own(moved, id);
-        return change && entry.source === change.from[kind]
-          ? [id, { ...entry, source: change.to[kind] }]
+        return change && entry.source === change.from
+          ? [id, { ...entry, source: change.to }]
           : [id, entry];
       }),
     );
   return {
     ...saved,
-    approved: move(saved.approved, "source"),
-    checks: move(saved.checks, "checkedSource"),
+    approved: move(saved.approved),
+    checks: move(saved.checks),
   };
 }
 

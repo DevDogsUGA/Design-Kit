@@ -40,10 +40,8 @@ export interface ItemFacts {
   uses: string[];
   /** As in `ApprovalFile.files`. */
   files: Record<string, string>;
-  /** Changes with what a variation approval is about. */
+  /** Changes with `files` and with the story file. */
   source: string;
-  /** Changes with what a check result is about. */
-  checkedSource: string;
   /** `hashSource` of the story file. */
   story: string;
 }
@@ -265,7 +263,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       waivers,
       source: sha256(
         JSON.stringify([
-          source?.checkedSource ?? "",
+          source?.source ?? "",
           DEVICE_IDS.map((device) => facts.devices[device]),
           mine.map((decision) => {
             const { choice } = progressFor(decision);
@@ -283,8 +281,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     isApproved: (key: VariationKey) => boolean,
   ): Variation[] {
     const checks = own(saved.checks, id);
-    const isUsable =
-      checks && checks.source === own(facts.sources, id)?.checkedSource;
+    const isUsable = checks && checks.source === own(facts.sources, id)?.source;
     return keys.map(({ key, story, device, theme }) => {
       const issues =
         isUsable && hasSizeOf(checks, device)

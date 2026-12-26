@@ -467,10 +467,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       const from = before.snapshot.facts.sources[item.id];
       const to = now[item.id];
       const hash = users.get(item.id);
-      if (!hash || !from || !to || from.checkedSource === to.checkedSource)
-        continue;
+      if (!hash || !from || !to || from.source === to.source) continue;
       if ((await hashWithoutFolders(appDir, item, to)) === hash)
-        moved[item.id] = { from, to };
+        moved[item.id] = { from: from.source, to: to.source };
     }
     if (Object.keys(moved).length === 0) return next;
     return publish(
@@ -620,7 +619,8 @@ function hideDrafts(result: ActionResult, actor: Actor): ActionResult {
 
 /**
  * The approval file does not list the story file, because a new story shows as a
- * new variation. A check still depends on it.
+ * new variation. A local mark or check depends on it, because an edited story
+ * can show something else.
  */
 function describeSources(
   sources: ItemSources | undefined,
@@ -632,8 +632,7 @@ function describeSources(
     uses,
     files,
     story,
-    source: sha256(JSON.stringify(entries)),
-    checkedSource: sha256(JSON.stringify([entries, story])),
+    source: sha256(JSON.stringify([entries, story])),
   };
 }
 
