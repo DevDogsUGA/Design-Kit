@@ -7,7 +7,13 @@
 // component, starts Storybook, and acts as the studio from another port.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -60,7 +66,7 @@ export const NoAxe = {
 );
 // Another component, with a word from a file of its own.
 const neighborFiles = {
-  "spike-word.ts": 'export const word = "Neighbor";\n',
+  "spike-word/index.ts": 'export const word = "Neighbor";\n',
   "spike-other.tsx": `import { word } from "./spike-word";
 export function Other() {
   return <p className="p-2">{word}</p>;
@@ -72,6 +78,7 @@ export const Word = { render: () => <Other /> };
 `,
 };
 const neighborPath = (name) => join(app, folder, name);
+mkdirSync(neighborPath("spike-word"));
 for (const [name, text] of Object.entries(neighborFiles))
   writeFileSync(neighborPath(name), text);
 const lineOf = (text, source = component) =>
@@ -314,7 +321,7 @@ try {
   const own = await updates(row);
   const counts = [];
   for (const [name, text] of [
-    ["spike-word.ts", 'export const word = "Next door";\n'],
+    ["spike-word/index.ts", 'export const word = "Next door";\n'],
     ["spike-other.tsx", `${neighborFiles["spike-other.tsx"]}// One\n`],
     [
       "spike-other.stories.tsx",
@@ -330,7 +337,47 @@ try {
     own === 2 && counts.join() === "1,2,3" && (await updates(row)) === own,
     `${own} for its own two, ${counts.join()} for the neighbor`,
   );
-  await neighbor.page.close();
+
+  // A new file takes over the import of a file that does not change.
+  const takeOver = neighborPath("spike-word.ts");
+  const wordOf = async ({ frame }) =>
+    (await frame.locator(".p-2").innerText()).trim();
+  const openWord = async (url) => {
+    const opened = await open(studio.origin, url, "spike-other--word");
+    await opened.frame.locator(".p-2").waitFor();
+    return opened;
+  };
+  const updatesBefore = await updates(neighbor);
+  writeFileSync(takeOver, 'export const word = "Taken over";\n');
+  await neighbor.page.waitForFunction(
+    (before) =>
+      window.messages.filter(({ type }) => type === "updated").length > before,
+    updatesBefore,
+  );
+  const taken = await openWord(linked.url);
+  const takenWord = await wordOf(taken);
+  rmSync(takeOver);
+  await taken.page.waitForFunction(() =>
+    window.messages.some(({ type }) => type === "updated"),
+  );
+  const givenBack = await openWord(linked.url);
+  const givenWord = await wordOf(givenBack);
+  check(
+    "A new page follows a file that takes over an import, and its removal",
+    takenWord === "Taken over" && givenWord === "Next door",
+    `${takenWord}, then ${givenWord}`,
+  );
+  // Some editors save a file under another name first.
+  const saved = `${join(app, file)}.new`;
+  writeFileSync(saved, component);
+  renameSync(saved, join(app, file));
+  await sleep(1500);
+  check(
+    "Files that a page did not load leave it alone",
+    (await updates(givenBack)) === 0 && (await updates(row)) === own + 1,
+    `${await updates(givenBack)} and ${(await updates(row)) - own} updates`,
+  );
+  for (const { page } of [neighbor, taken, givenBack]) await page.close();
 
   const axe = async (story) => {
     const { page, send, next } = await open(studio.origin, linked.url, story, {
@@ -421,6 +468,11 @@ try {
   const early = await open(studio.origin, late.url, "spike--row");
   await early.frame.getByText("Hack night").waitFor();
   await sleep(1500);
+  const words = [await wordOf(await openWord(late.url))];
+  writeFileSync(takeOver, 'export const word = "Taken over";\n');
+  words.push(await wordOf(await openWord(late.url)));
+  rmSync(takeOver);
+  words.push(await wordOf(await openWord(late.url)));
   writeFileSync(join(app, file), component.replace("Hack night", "Late night"));
   const after = await open(studio.origin, late.url, "spike--row");
   const title = await after.frame.getByRole("heading").innerText();
@@ -438,6 +490,11 @@ try {
     `${title}, while the old page has ${oldTitle}`,
   );
   check(
+    "A new page follows an added and a deleted file before Vite sees them",
+    words.join() === "Next door,Taken over,Next door",
+    words.join(),
+  );
+  check(
     "The late hot update makes only the old page old",
     (await updates(after)) === 0,
   );
@@ -450,6 +507,8 @@ try {
   stranger.server.close();
   rmSync(join(app, file));
   rmSync(stories);
+  rmSync(neighborPath("spike-word.ts"), { force: true });
   for (const name of Object.keys(neighborFiles)) rmSync(neighborPath(name));
+  rmdirSync(neighborPath("spike-word"));
 }
 process.exit(results.every(Boolean) ? 0 : 1);

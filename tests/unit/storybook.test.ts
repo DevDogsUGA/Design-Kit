@@ -1,6 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type { Decorator } from "@storybook/react-vite";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -228,6 +236,146 @@ describe("createStorybookViteConfig", () => {
       await server.close();
       rmSync(root, { recursive: true });
     }
+  });
+  describe("a new file that takes over an import", () => {
+    /** Vite with a watcher that sees nothing, and pages like the previews. */
+    async function start() {
+      const root = mkdtempSync(join(tmpdir(), "design-kit-pages-"));
+      const write = (name: string, text: string) => {
+        mkdirSync(dirname(join(root, name)), { recursive: true });
+        writeFileSync(join(root, name), text);
+      };
+      write("src/foo.js", 'import { color } from "./palette"; color;');
+      write("src/palette/index.js", 'export const color = "red";');
+      write("src/other.js", "export {};");
+      // A file from just before the first page looks new to the second one.
+      const before = new Date(Date.now() - 60_000);
+      for (const name of readdirSync(root, {
+        recursive: true,
+        encoding: "utf8",
+      }))
+        utimesSync(join(root, name), before, before);
+      const { config: _, ...frame } = reviewFramePlugin(
+        "http://127.0.0.1:4400",
+      );
+      const server = await createServer({
+        root,
+        configFile: false,
+        logLevel: "silent",
+        optimizeDeps: { noDiscovery: true },
+        server: {
+          middlewareMode: true,
+          ws: false,
+          // Without a watcher, Vite's resolver has no cache.
+          watch: { usePolling: true, interval: 100_000 },
+        },
+        plugins: [
+          frame,
+          {
+            name: "another-folder-first",
+            enforce: "pre",
+            resolveId(id) {
+              const file = join(root, "first/palette.js");
+              return id === "./palette" && existsSync(file) ? file : undefined;
+            },
+          },
+        ],
+      });
+      const sent = vi.spyOn(server.ws, "send");
+      return {
+        ...{ root, write },
+        /** The number of the page, and the file that its import leads to. */
+        async open() {
+          const html = await server.transformIndexHtml("/", "<head></head>");
+          const result = await server.transformRequest("/src/foo.js");
+          await server.transformRequest("/src/other.js");
+          return [
+            Number(html.match(/design-kit-page="(\d+)"/)?.[1]),
+            result?.code.match(/"\/([^"?]*palette[^"?]*)/)?.[1],
+          ];
+        },
+        /** What the pages hear when Vite sees the file. */
+        see(event: "add" | "unlink", name: string): unknown {
+          sent.mockClear();
+          server.watcher.emit("all", event, join(root, name));
+          return sent.mock.lastCall?.[1];
+        },
+        async stop() {
+          await server.close();
+          rmSync(root, { recursive: true });
+        },
+      };
+    }
+    it("shows in every new page, also before Vite sees the file", async () => {
+      const app = await start();
+      try {
+        expect(await app.open()).toEqual([1, "src/palette/index.js"]);
+        app.write("src/palette.js", 'export const color = "blue";');
+        // The plugin allows 100 ms between the clocks of files and pages.
+        await new Promise((done) => setTimeout(done, 150));
+        expect(await app.open()).toEqual([2, "src/palette.js"]);
+        // Only the page from before it is old, also when a third one opened.
+        await app.open();
+        const urls = expect.arrayContaining(["/src/palette/index.js"]);
+        expect(app.see("add", "src/palette.js")).toEqual({ urls, page: 2 });
+        rmSync(join(app.root, "src/palette.js"));
+        expect(await app.open()).toEqual([4, "src/palette/index.js"]);
+        expect(app.see("unlink", "src/palette.js")).toEqual({
+          urls: ["/src/palette.js"],
+          page: 4,
+        });
+      } finally {
+        await app.stop();
+      }
+    });
+    it("opens the pages again that have the other file", async () => {
+      const app = await start();
+      try {
+        await app.open();
+        app.write("src/palette.ts", 'export const color = "blue";');
+        expect(app.see("add", "src/palette.ts")).toEqual({
+          urls: ["/src/palette/index.js"],
+          page: 2,
+        });
+        // No import can lead to it instead of a file that is loaded.
+        app.write("src/unrelated.js", "");
+        expect(app.see("add", "src/unrelated.js")).toBeUndefined();
+        // Such as the file of an editor that saves with a new name.
+        app.write("src/.other.js.tmp", "");
+        expect(app.see("add", "src/.other.js.tmp")).toBeUndefined();
+      } finally {
+        await app.stop();
+      }
+    });
+    it("is not the same as a saved file that Vite sees as added", async () => {
+      const app = await start();
+      try {
+        await app.open();
+        await app.open();
+        const name = "src/palette/index.js";
+        app.write(name, 'export const color = "pink";');
+        const urls = ["/src/palette/index.js"];
+        expect(app.see("add", name)).toEqual({ urls, page: 3 });
+        await app.open();
+        expect(app.see("add", name)).toEqual({ urls, page: 3 });
+      } finally {
+        await app.stop();
+      }
+    });
+    it("counts too when it is in a folder that no page has used", async () => {
+      const app = await start();
+      try {
+        expect(await app.open()).toEqual([1, "src/palette/index.js"]);
+        app.write("first/palette.js", 'export const color = "blue";');
+        expect(app.see("add", "first/palette.js")).toEqual({
+          urls: ["/src/palette/index.js"],
+          page: 2,
+        });
+        expect(await app.open()).toEqual([2, "first/palette.js"]);
+      } finally {
+        await app.stop();
+      }
+    });
   });
   it("replaces the plugins and keeps every other key", async () => {
     const config = {

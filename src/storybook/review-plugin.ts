@@ -53,7 +53,7 @@ export function reviewFramePlugin(origin: string): Plugin {
     throw new Error(
       `${REVIEW_ORIGIN_VARIABLE} must be a loopback origin, such as http://127.0.0.1:4173. It is "${origin}".`,
     );
-  let openPage = () => 0;
+  let openPage = () => Promise.resolve(0);
   return {
     name: "design-kit:review-frame",
     apply: "serve",
@@ -84,10 +84,10 @@ export function reviewFramePlugin(origin: string): Plugin {
       id === `\0${MODULE}`
         ? `import { startReviewFrame } from ${JSON.stringify(ENTRY)};\nstartReviewFrame(${JSON.stringify(origin)}, import.meta.hot);`
         : undefined,
-    transformIndexHtml: () => [
+    transformIndexHtml: async () => [
       {
         tag: "script",
-        attrs: { [PAGE_ATTRIBUTE]: String(openPage()) },
+        attrs: { [PAGE_ATTRIBUTE]: String(await openPage()) },
         // A browser remembers only 250 files, and the script needs them all.
         children: "performance.setResourceTimingBufferSize(100000)",
         injectTo: "head-prepend",
@@ -107,49 +107,122 @@ export function reviewFramePlugin(origin: string): Plugin {
  * The studio can read an edit before Vite's watcher does. Vite would then give a
  * new page the old code. So Vite reads each file again whose time has changed,
  * before a page opens. The returned function does that, and numbers the pages.
+ *
+ * A new file can also take over an import, as `card.ts` does from
+ * `card/index.ts`. The importer did not change, so Vite keeps its old answer.
+ * After every added or deleted file, Vite resolves all imports again.
  */
-function followEdits(server: ViteDevServer): () => number {
-  const fs = process.getBuiltinModule("node:fs");
+function followEdits(server: ViteDevServer): () => Promise<number> {
+  const { readdirSync, statSync } = process.getBuiltinModule("node:fs");
+  const { basename, dirname } = process.getBuiltinModule("node:path");
   const { moduleGraph, watcher, ws } = server;
-  const timeOf = (file: string) =>
-    fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-  /** The time of each file, and the first page that has its code. */
-  const seen = new Map<string, { time: number; page: number }>();
+  const timeOf = (path: string) =>
+    statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+  /** Saving a file can change the time of its folder, but not the names in it. */
+  function namesIn(folder: string): string {
+    try {
+      return readdirSync(folder).sort().join("\n");
+    } catch {
+      return "";
+    }
+  }
+  /** Without virtual files, whose names no file can have. */
+  const files = () =>
+    [...moduleGraph.fileToModulesMap.keys()].filter(
+      (file) => !file.includes("/node_modules/") && !file.includes("\0"),
+    );
+  /** `card.ts`, `card.web.js` and `card/index.ts` can answer the same import. */
+  function importNameOf(file: string): string {
+    const [name = ""] = basename(file).split(".");
+    return name === "index" || name === "package"
+      ? basename(dirname(file))
+      : name;
+  }
+  /**
+   * The time of each file and the names in each folder, and the first page that
+   * has its code.
+   */
+  const seen = new Map<string, { stamp: number | string; page: number }>();
   let page = 0;
   let openedAt = Date.now();
+  let resolved: Promise<void> = Promise.resolve();
+  /** Vite's resolver has a cache of its own, and only this event empties it. */
+  async function resolveAgain(paths: readonly string[]) {
+    const { client } = server.environments;
+    try {
+      for (const path of paths)
+        await client.pluginContainer.watchChange(path, { event: "update" });
+    } catch (error) {
+      // A plugin of the app failed. The page can still open.
+      server.config.logger.error(String(error));
+    }
+    moduleGraph.invalidateAll();
+  }
+  function firstPageWith(path: string, stamp: number | string | undefined) {
+    const known = seen.get(path);
+    return known && known.stamp === stamp ? known.page : page + 1;
+  }
 
-  watcher.on("all", (_event, path) => {
+  watcher.on("all", (event, path) => {
     const file = path.replaceAll("\\", "/");
+    if (file.includes("/node_modules/")) return;
+    const isAdded = event === "add";
+    if (isAdded || event === "unlink")
+      resolved = resolved.then(() => resolveAgain([dirname(file)]));
+    const changed = isAdded
+      ? files().filter((other) => importNameOf(other) === importNameOf(file))
+      : [file];
     // Vite's own message does not say what changed. It names the story list for
     // a story file, and with Tailwind the styles for every file.
-    const modules = [...(moduleGraph.getModulesByFile(file) ?? [])].flatMap(
+    const modules = changed
+      .flatMap((name) => [...(moduleGraph.getModulesByFile(name) ?? [])])
       // The browser never loads a style sheet that another one imports.
-      (module) =>
-        file.endsWith(".css") ? [module, ...module.importers] : [module],
-    );
+      .flatMap((module) =>
+        module.file?.endsWith(".css")
+          ? [module, ...module.importers]
+          : [module],
+      );
     if (modules.length === 0) return;
-    const known = seen.get(file);
+    const folder = dirname(file);
+    const pages: number[] = [];
+    if (event !== "change") pages.push(firstPageWith(folder, namesIn(folder)));
+    // Vite can also see a saved file as deleted and added.
+    if (event === "change" || (isAdded && seen.has(file)))
+      pages.push(firstPageWith(file, timeOf(file)));
     const edit: Edit = {
       urls: modules.map(({ url }) => url),
-      page: known && known.time === timeOf(file) ? known.page : page + 1,
+      page: Math.max(...pages),
     };
     ws.send(EDIT_EVENT, edit);
   });
-  return () => {
+  return async () => {
     page += 1;
+    const number = page;
     // The clock of a file system can be a little behind.
     const since = openedAt - 100;
     openedAt = Date.now();
-    for (const file of moduleGraph.fileToModulesMap.keys()) {
-      // A virtual file has a name that no file can have.
-      if (file.includes("/node_modules/") || file.includes("\0")) continue;
-      const time = timeOf(file);
-      const known = seen.get(file);
-      if (time === undefined || time === known?.time) continue;
-      if (known || time > since) moduleGraph.onFileChange(file);
-      seen.set(file, { time, page });
+    /** True when the file or folder changed after the page before this one. */
+    function isNew(path: string, stamp: number | string | undefined): boolean {
+      const known = seen.get(path);
+      if (stamp === undefined || stamp === known?.stamp) return false;
+      const isChange = known !== undefined || (timeOf(path) ?? 0) > since;
+      // Otherwise the page before this one loaded it, in the same state.
+      seen.set(path, { stamp, page: isChange ? page : page - 1 });
+      return isChange;
     }
-    return page;
+    const folders = new Set<string>();
+    for (const file of files()) {
+      if (isNew(file, timeOf(file))) moduleGraph.onFileChange(file);
+      const folder = dirname(file);
+      // `card.ts` is one folder above `card/index.ts`.
+      folders.add(folder).add(dirname(folder));
+    }
+    // Every folder needs its look, so this does not stop at the first one.
+    const changed = [...folders].filter((path) => isNew(path, namesIn(path)));
+    if (changed.length > 0)
+      resolved = resolved.then(() => resolveAgain(changed));
+    await resolved;
+    return number;
   };
 }
 
