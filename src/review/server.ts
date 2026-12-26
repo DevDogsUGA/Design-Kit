@@ -8,6 +8,7 @@ import {
 import { join } from "node:path";
 import { REVIEW_PROPS_PATH } from "../storybook/review-plugin";
 import type { DesignKitConfig } from "../core/config";
+import { formatDesignKitCommand } from "../core/paths";
 import type { RunCommand } from "../core/transaction";
 import { parseAction } from "./actions";
 import { PAGE_PATHS } from "./address";
@@ -237,6 +238,7 @@ export async function startReviewServer(
       sendJson(response, 200, {
         ...options.project,
         storybook,
+        mcpCommand: formatDesignKitCommand(options.appDir, "mcp"),
       } satisfies StudioProject);
       return;
     }

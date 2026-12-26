@@ -650,6 +650,9 @@ try {
   await connect.getByRole("button", { name: "Copy settings" }).click();
   await connect.getByText("Copied").waitFor();
   const settings = JSON.parse(await clipboard());
+  const { mcpCommand } = await page.evaluate(async () =>
+    (await fetch("/_design-kit/project")).json(),
+  );
   await connect.getByRole("button", { name: "Copy as Markdown" }).click();
   await page.waitForFunction(async () =>
     (await navigator.clipboard.readText()).startsWith("# Review of"),
@@ -657,7 +660,10 @@ try {
   const markdown = await clipboard();
   check(
     "The dialog copies the settings of the server, and the feedback",
-    settings.mcpServers["design-kit"].args.at(-1) === "mcp" &&
+    [
+      settings.mcpServers["design-kit"].command,
+      ...settings.mcpServers["design-kit"].args,
+    ].join(" ") === mcpCommand &&
       markdown.includes("## Badge") &&
       markdown.includes("> Too small") &&
       markdown.includes("comments-check/badge.tsx:2"),

@@ -35,6 +35,9 @@ export interface AgentationDecoratorOptions {
  * Returns a decorator that renders the toolbar next to the story. It renders
  * the story alone on a docs page, in a production build, and when `agentation`
  * is not installed.
+ *
+ * @deprecated Use the review studio, which `design-kit review` starts. This
+ * decorator works in 0.5.x.
  */
 export function createAgentationDecorator(
   options: AgentationDecoratorOptions = {},

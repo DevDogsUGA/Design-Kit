@@ -269,7 +269,7 @@ A new name, description or option text opens a decision again, and so does a new
 }
 ```
 
-In a project with another package manager, take the command and its arguments from [Package managers](#package-managers). In a pnpm project, for example, `command` is `pnpm` and `args` is `["exec", "design-kit", "mcp"]`.
+Connect an agent, in the search of the studio with Ctrl+K, shows these settings with the command of your package manager. You can also take the command and its arguments from [Package managers](#package-managers). In a pnpm project `command` is `pnpm` and `args` is `["exec", "design-kit", "mcp"]`.
 
 Start the agent in the folder that has `design-kit.json`. It can start before the studio. Until `design-kit review` runs, each tool call says to start it.
 

@@ -50,14 +50,20 @@ export function SendFeedback({
   );
 }
 
-const MCP_CONFIG = `{
+/** The MCP settings for the command of the app's package manager. */
+export function mcpSettings(line: string): string {
+  const [command, ...args] = line
+    .split(" ")
+    .map((word) => JSON.stringify(word));
+  return `{
   "mcpServers": {
     "design-kit": {
-      "command": "npx",
-      "args": ["--no", "--", "design-kit", "mcp"]
+      "command": ${command},
+      "args": [${args.join(", ")}]
     }
   }
 }`;
+}
 
 /** `sent` is null when the reviewer only asks how to connect. */
 export function ConnectDialog({
@@ -68,6 +74,7 @@ export function ConnectDialog({
   onClose: () => void;
 }) {
   const { state, project } = useStudio();
+  const settings = mcpSettings(project.mcpCommand);
   return (
     <Dialog title="Connect an agent" onClose={onClose}>
       {(close) => (
@@ -84,7 +91,7 @@ export function ConnectDialog({
             each comment, its element and the line in the source file.
           </p>
           <pre className="settings" tabIndex={0}>
-            {MCP_CONFIG}
+            {settings}
           </pre>
           <p>
             You can also copy the open feedback that you sent, and paste it into
@@ -97,7 +104,7 @@ export function ConnectDialog({
             >
               Copy as Markdown
             </CopyButton>
-            <CopyButton text={() => MCP_CONFIG}>Copy settings</CopyButton>
+            <CopyButton text={() => settings}>Copy settings</CopyButton>
             <button type="button" className="primary" onClick={close}>
               Done
             </button>

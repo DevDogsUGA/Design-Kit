@@ -6,6 +6,8 @@ export interface StudioProject {
   name: string;
   /** Origin of the Storybook that renders the previews. */
   storybook: string;
+  /** Starts `design-kit mcp` with the package manager of the app. */
+  mcpCommand: string;
 }
 
 /**

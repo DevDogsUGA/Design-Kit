@@ -11,6 +11,7 @@ import type {
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import { createReview, EMPTY_REVIEW } from "../../src/review/rules";
+import { mcpSettings } from "../../src/review/ui/feedback";
 import {
   evenSplit,
   keepDesigns,
@@ -647,4 +648,18 @@ describe("the text about new preview sizes", () => {
     );
     expect(describeReopened(null)).not.toMatch(/\d/);
   });
+});
+
+it("writes the MCP settings for the command of a package manager", () => {
+  expect(JSON.parse(mcpSettings("npx --no -- design-kit mcp"))).toEqual({
+    mcpServers: {
+      "design-kit": {
+        command: "npx",
+        args: ["--no", "--", "design-kit", "mcp"],
+      },
+    },
+  });
+  expect(mcpSettings("pnpm exec design-kit mcp")).toContain(
+    '"args": ["exec", "design-kit", "mcp"]',
+  );
 });

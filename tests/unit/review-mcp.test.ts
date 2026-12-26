@@ -613,6 +613,10 @@ describe("design-kit mcp", () => {
       isError: true,
       text: expect.stringContaining("npx --no -- design-kit review"),
     });
+    write("package.json", '{ "packageManager": "pnpm@11.0.0" }');
+    expect((await callText(client, "list_work")).text).toContain(
+      '"pnpm exec design-kit review"',
+    );
     // It looks again at the next call.
     await announce();
     expect((await callText(client, "list_work")).isError).toBe(false);

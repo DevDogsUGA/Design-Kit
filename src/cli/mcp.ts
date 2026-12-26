@@ -8,6 +8,7 @@ import {
   type CallToolResult,
   CallToolResultSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { formatDesignKitCommand } from "../core/paths";
 import {
   type CallTool,
   createToolServer,
@@ -16,10 +17,12 @@ import {
 import { findStudios, type StudioAddress } from "../review/studio-file";
 import { isRecord } from "../review/values";
 
-const NO_STUDIO =
-  'No review studio runs for this app. Ask the user to run "npx --no -- design-kit review", then call this tool again.';
-const LOST_STUDIO =
-  'The review studio stopped during this call. Ask the user to run "npx --no -- design-kit review". Then call list_work to see what was saved.';
+const askToStart = (appDir: string) =>
+  `Ask the user to run "${formatDesignKitCommand(appDir, "review")}"`;
+const noStudio = (appDir: string) =>
+  `No review studio runs for this app. ${askToStart(appDir)}, then call this tool again.`;
+const lostStudio = (appDir: string) =>
+  `The review studio stopped during this call. ${askToStart(appDir)}. Then call list_work to see what was saved.`;
 
 /** Standard output belongs to the protocol, so nothing else prints there. */
 export async function runMcp({ cwd }: { cwd: string }): Promise<void> {
@@ -74,7 +77,7 @@ async function ask(
       signal.throwIfAborted();
       // Nobody has this port any more, so nothing was sent.
       if (isRefused(error)) continue;
-      return LOST_STUDIO;
+      return lostStudio(appDir);
     }
     // Another program has the port of a killed studio now.
     if (response.status === 401 || response.status === 404) {
@@ -82,10 +85,10 @@ async function ask(
       continue;
     }
     const answer: unknown = await response.json().catch(() => null);
-    if (!isRecord(answer)) return LOST_STUDIO;
+    if (!isRecord(answer)) return lostStudio(appDir);
     return typeof answer.error === "string" ? answer.error : answer;
   }
-  return NO_STUDIO;
+  return noStudio(appDir);
 }
 
 const send = (

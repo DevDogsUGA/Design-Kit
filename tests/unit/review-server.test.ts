@@ -216,6 +216,7 @@ describe("the review server", () => {
     expect(await (await get("/_design-kit/project")).json()).toEqual({
       name: "app",
       storybook: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
+      mcpCommand: "npx --no -- design-kit mcp",
     });
     // The id is one value, so it cannot add a parameter.
     const props = await get("/_design-kit/props?id=ui-button%26x");
