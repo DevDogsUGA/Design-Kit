@@ -276,7 +276,6 @@ describe("the review list", () => {
               uses: [],
               files: { "src/ui/tag.tsx": hash },
               source: hash,
-              story: "",
             },
           },
           approvals: {

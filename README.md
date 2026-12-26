@@ -99,6 +99,8 @@ The Review tab lists every item that is not approved. An item goes through six s
 
 Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
 
+A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
+
 | Path                 | Contents                                                              | Git                                          |
 | :------------------- | :-------------------------------------------------------------------- | :------------------------------------------- |
 | `design-approvals/`  | One approval file for each approved item                              | Commit it                                    |
@@ -107,8 +109,7 @@ Approve writes an approval file with your `user.name` from Git. When the compone
 
 These changes open an approved item again:
 
-- An edit to the component or to a file that it imports at any depth. An edit to a button also opens every item that uses the button.
-- A new story. An edit to an approved story only drops the check results of the item. Before the approval, an edit to the story file asks for every variation again.
+- An edit to the component, to its stories, or to a file that it imports at any depth. An edit to a button also opens every item that uses the button.
 - An edit to the theme. It opens every item, because every preview loads the theme. `design-kit add` can write tokens into the theme, and that also opens every item.
 - Another size for a device in `design-kit.json`.
 - Another choice for one of its decisions.

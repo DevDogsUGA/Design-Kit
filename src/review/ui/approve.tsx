@@ -1,6 +1,12 @@
 import { Check, CheckCircle2, LoaderCircle, Undo2 } from "lucide-react";
 import { useState } from "react";
-import type { ApprovalPlan, ApprovalState, ItemReview } from "../contract";
+import {
+  type ApprovalPlan,
+  APPROVALS_FOLDER,
+  type ApprovalState,
+  DESIGN_FILE_NAME,
+  type ItemReview,
+} from "../contract";
 import type { ReviewItem } from "../items";
 import { FailureNote, useAction, useStudio } from "./context";
 import { type Failure, useApprovalPlan } from "./data";
@@ -266,31 +272,55 @@ const CHANGES = {
   delete: "Deleted",
 } as const satisfies Record<ApprovalPlan["files"][number]["change"], string>;
 
-function Plan({ plan }: { plan: ApprovalPlan }) {
+/** Files that hold the review, and no code. */
+const isRecord = (path: string) =>
+  path === DESIGN_FILE_NAME || path.startsWith(`${APPROVALS_FOLDER}/`);
+
+function Plan({ plan: { files, problem } }: { plan: ApprovalPlan }) {
+  const code = files.filter(({ path }) => !isRecord(path));
+  const records = files.filter(({ path }) => isRecord(path));
+  const approvals = records.filter(({ path }) => path !== DESIGN_FILE_NAME);
   return (
     <>
-      {plan.problem !== null && <p role="alert">{plan.problem}</p>}
-      {plan.files.length > 0 && (
+      {problem !== null && <p role="alert">{problem}</p>}
+      {code.length > 0 && (
         <>
           <p>Approve changes these files, then runs the checks of the app.</p>
-          <ul className="fileChanges">
-            {plan.files.map(({ path, change, to }) => (
-              <li key={`${change} ${path}`}>
-                <small className={change}>{CHANGES[change]}</small>
-                <span>
-                  <code>{path}</code>
-                  {to !== undefined && (
-                    <>
-                      {" to "}
-                      <code>{to}</code>
-                    </>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <FileChanges files={code} />
+        </>
+      )}
+      {records.length > 0 && (
+        <>
+          <p>
+            {code.length > 0 ? "It also saves" : "Approve saves"} the review in{" "}
+            {records.length > 1 ? "these files" : "this file"}.
+            {approvals.length > 1 &&
+              " The approvals of other items stay valid."}
+          </p>
+          <FileChanges files={records} />
         </>
       )}
     </>
+  );
+}
+
+function FileChanges({ files }: Pick<ApprovalPlan, "files">) {
+  return (
+    <ul className="fileChanges">
+      {files.map(({ path, change, to }) => (
+        <li key={`${change} ${path}`}>
+          <small className={change}>{CHANGES[change]}</small>
+          <span>
+            <code>{path}</code>
+            {to !== undefined && (
+              <>
+                {" to "}
+                <code>{to}</code>
+              </>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }

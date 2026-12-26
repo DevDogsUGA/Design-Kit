@@ -506,16 +506,61 @@ try {
     "The app's checks failed, so nothing changed.",
     "src/pages/home.tsx(3,1): error TS2307: Cannot find module.",
   );
+  // This name follows the draft. Another item with an approval is hard to have
+  // here, so this adds one to the answer.
+  writeFileSync(
+    designFile,
+    JSON.stringify({
+      ...plan,
+      items: [...plan.items, { id: chip.id, name: chip.name, versions: {} }],
+    }),
+  );
+  const planAddress = /\/api\/review\/approval\?/;
+  const problemText = "The name Panel is in two entries.";
+  await page.route(
+    planAddress,
+    (route) => route.fulfill({ json: { files: [], problem: problemText } }),
+    { times: 1 },
+  );
+  await button("Approve").click();
+  await dialog.getByText(problemText).waitFor();
+  const isStopped = await dialog
+    .getByRole("button", { name: "Approve", exact: true })
+    .isDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.route(
+    planAddress,
+    async (route) => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      const path = "design-approvals/ui-card.json";
+      answer.files.splice(-1, 0, { path, change: "update" });
+      await route.fulfill({ response, json: answer });
+    },
+    { times: 1 },
+  );
   await button("Approve").click();
   await dialog.getByText(`${ui}/approval-chip.tsx`, { exact: true }).waitFor();
-  const changes = await dialog.locator(".fileChanges").innerText();
+  const changes = await dialog.locator(".fileChanges").first().innerText();
+  const records = await dialog.locator(".fileChanges").last().innerText();
+  const isKept = await dialog
+    .getByText("The approvals of other items stay valid.")
+    .isVisible();
   await look("approve-dialog", [1500, 375]);
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await panel.getByText("error TS2307").waitFor();
   check(
     "The dialog shows the file changes, and a failure its output",
     changes.includes(`${draft}/approval-panel.tsx`) &&
-      changes.includes("design-approvals/"),
+      !changes.includes("design-approvals/"),
+  );
+  check(
+    "The dialog lists the files of the review, and a problem stops it",
+    isStopped &&
+      isKept &&
+      records.includes("design-review.json") &&
+      records.includes("design-approvals/ui-card.json"),
+    records.replace(/\s+/g, " "),
   );
   await look("approve-failed");
   await button("Approve").click();
@@ -547,6 +592,13 @@ try {
     `${chip.id} is now ${moved}`,
   );
   await page.getByRole("link", { name: `Review ${open - 1} open` }).waitFor();
+
+  const { items: named } = JSON.parse(readFileSync(designFile, "utf8"));
+  check(
+    "design-review.json names the new id",
+    named.some(({ id }) => id === moved) &&
+      !named.some(({ id }) => id === chip.id),
+  );
 
   // Another studio in the same app reviews and approves the second draft.
   const tag = known.find(({ file }) =>
@@ -886,6 +938,17 @@ try {
     loads.length <= 4,
     `${loads.length} pages, ${source}`,
   );
+
+  // An edited story can show something else, so it opens an approved item.
+  const sidebarStories = `${folder}/sidebar.stories.tsx`;
+  writeFileSync(
+    join(app, sidebarStories),
+    `${files[sidebarStories]}// One more line\n`,
+  );
+  await page.goto(`${origin}/review/approval-sidebar/approve`);
+  await panel.getByText(`${sidebarStories} changed`).first().waitFor();
+  await panel.getByText(`Approve ${all} more variations`).first().waitFor();
+  check("An edit to a story opens an approved item again", true);
 
   // New source drops results. A preview on screen checks it again, but not with
   // edited props.
