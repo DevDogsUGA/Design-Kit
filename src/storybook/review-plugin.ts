@@ -1,5 +1,5 @@
 import type * as CoreServer from "storybook/internal/core-server";
-import type { Plugin, ViteDevServer } from "vite";
+import type { ModuleNode, Plugin, ViteDevServer } from "vite";
 import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
 import {
   type Edit,
@@ -163,37 +163,70 @@ function followEdits(server: ViteDevServer): () => Promise<number> {
     return known && known.stamp === stamp ? known.page : page + 1;
   }
 
+  /** Modules that lost an import to a new file, after Vite resolved it again. */
+  async function lostImport(module: ModuleNode, before: readonly ModuleNode[]) {
+    for (const importer of before) {
+      // A virtual file names its imports in full, so no new file answers them.
+      if (/^(\0|virtual:)/.test(importer.id ?? "\0")) continue;
+      try {
+        await server.transformRequest(importer.url);
+        const now = [...importer.importedModules];
+        if (!now.some(({ url }) => url === module.url)) return true;
+      } catch {
+        // The importer has an error, so nobody knows what it imports.
+        return true;
+      }
+    }
+    // A page from before the last look can still have it.
+    return before.length === 0;
+  }
+
   watcher.on("all", (event, path) => {
     const file = path.replaceAll("\\", "/");
     if (file.includes("/node_modules/")) return;
-    const isAdded = event === "add";
-    if (isAdded || event === "unlink")
-      resolved = resolved.then(() => resolveAgain([dirname(file)]));
-    const changed = isAdded
-      ? files().filter((other) => importNameOf(other) === importNameOf(file))
-      : [file];
-    // Vite's own message does not say what changed. It names the story list for
-    // a story file, and with Tailwind the styles for every file.
-    const modules = changed
-      .flatMap((name) => [...(moduleGraph.getModulesByFile(name) ?? [])])
-      // The browser never loads a style sheet that another one imports.
-      .flatMap((module) =>
-        module.file?.endsWith(".css")
-          ? [module, ...module.importers]
-          : [module],
-      );
-    if (modules.length === 0) return;
+    const modulesOf = (name: string) => [
+      ...(moduleGraph.getModulesByFile(name) ?? []),
+    ];
     const folder = dirname(file);
     const pages: number[] = [];
     if (event !== "change") pages.push(firstPageWith(folder, namesIn(folder)));
     // Vite can also see a saved file as deleted and added.
-    if (event === "change" || (isAdded && seen.has(file)))
+    if (event === "change" || (event === "add" && seen.has(file)))
       pages.push(firstPageWith(file, timeOf(file)));
-    const edit: Edit = {
-      urls: modules.map(({ url }) => url),
-      page: Math.max(...pages),
-    };
-    ws.send(EDIT_EVENT, edit);
+    // Vite's own message does not say what changed. It names the story list for
+    // a story file, and with Tailwind the styles for every file.
+    function tell(changed: readonly ModuleNode[]) {
+      if (changed.length === 0) return;
+      const urls = changed
+        // The browser never loads a style sheet that another one imports.
+        .flatMap((module) =>
+          module.file?.endsWith(".css")
+            ? [module, ...module.importers]
+            : [module],
+        )
+        .map(({ url }) => url);
+      const edit: Edit = { urls, page: Math.max(...pages) };
+      ws.send(EDIT_EVENT, edit);
+    }
+    if (event !== "add") {
+      tell(modulesOf(file));
+      if (event === "unlink")
+        resolved = resolved.then(() => resolveAgain([folder]));
+      return;
+    }
+    const own = modulesOf(file);
+    const rivals = files()
+      .filter((name) => name !== file)
+      .filter((name) => importNameOf(name) === importNameOf(file))
+      .flatMap(modulesOf)
+      .map((module) => ({ module, before: [...module.importers] }));
+    resolved = resolved.then(async () => {
+      await resolveAgain([folder]);
+      const lost = [...own];
+      for (const { module, before } of rivals)
+        if (await lostImport(module, before)) lost.push(module);
+      tell(lost);
+    });
   });
   return async () => {
     page += 1;
