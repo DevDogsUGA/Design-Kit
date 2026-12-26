@@ -73,6 +73,8 @@ export type FrameReport =
     }
   | {
       type: "pick";
+      /** The story that had the element. Null when the page cannot say it. */
+      storyId: string | null;
       element: ReviewElement;
       /** From the inner component outward. */
       parts: FramePart[];

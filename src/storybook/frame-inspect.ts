@@ -99,15 +99,18 @@ export function startInspector(
       ? { x: within(at.x - x, width), y: within(at.y - y, height) }
       : { x: 0.5, y: 0.5 };
     const parts = partsOf(element);
+    const storyId = currentStory();
     picks += 1;
     const number = picks;
     void describe(element).then((found) => {
       if (number !== picks || !isInspecting) return;
+      // Another story, or a new render of this one, took its place.
+      if (!element.isConnected) return;
       hovered = null;
       reportHover();
       send({
         type: "pick",
-        ...{ element: found, parts, point, isKeyboard: !at },
+        ...{ storyId, element: found, parts, point, isKeyboard: !at },
       });
     });
   }
@@ -203,10 +206,19 @@ export function startInspector(
       leave();
     },
     track(next) {
+      // The popover keeps its id when it is about another element.
+      const same = new Set(
+        next
+          .filter(({ id, path, name }) =>
+            tracked.some(
+              (old) => old.id === id && old.path === path && old.name === name,
+            ),
+          )
+          .map(({ id }) => id),
+      );
+      for (const id of elements.keys()) if (!same.has(id)) elements.delete(id);
       tracked = next;
       lastPins = "";
-      const ids = new Set(next.map(({ id }) => id));
-      for (const id of elements.keys()) if (!ids.has(id)) elements.delete(id);
       followNow();
     },
     pause,
@@ -217,6 +229,12 @@ export function startInspector(
       }),
   };
 }
+
+/**
+ * Storybook puts the story in the address of the page. Null when a router of the
+ * app has replaced that.
+ */
+const currentStory = () => new URLSearchParams(location.search).get("id");
 
 /** Adds a style with this id, or removes it. */
 function setStyle(id: string, text: string | false) {

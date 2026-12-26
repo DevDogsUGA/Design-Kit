@@ -305,6 +305,19 @@ function readPart(value: unknown): FramePart | null {
   };
 }
 
+/**
+ * True for a pick in a story that the frame no longer shows. A pick can come
+ * late, because the page first reads the source of the element.
+ */
+export const isLatePick = (
+  report: FrameReport,
+  /** The story that the studio wants, and the one that has rendered. */
+  { wanted, rendered }: { wanted: string; rendered: string | null },
+): boolean =>
+  report.type === "pick" &&
+  (rendered !== wanted ||
+    (report.storyId !== null && report.storyId !== wanted));
+
 /** What a frame says about its elements. */
 function readReport(data: Record<string, unknown>): FrameReport | null {
   switch (data.type) {
@@ -336,6 +349,7 @@ function readReport(data: Record<string, unknown>): FrameReport | null {
       const { name, path, text, html } = element;
       return {
         type: "pick",
+        storyId: typeof data.storyId === "string" ? data.storyId : null,
         element: {
           ...{ name, path, text, html, rect },
           sources: listOf(Reflect.get(element, "sources"), readSource),
