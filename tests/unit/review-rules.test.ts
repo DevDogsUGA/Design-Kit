@@ -17,7 +17,7 @@ import type {
 } from "../../src/review/contract";
 import { questionOf } from "../../src/review/choices";
 import { createGraph } from "../../src/review/graph";
-import type { ReviewItem } from "../../src/review/items";
+import type { ItemVersion, ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import {
   createReview,
@@ -1325,6 +1325,36 @@ describe("a decision that changes after its answer", () => {
     expect(
       shown({ items: ["ui-card"] }, renameItem(built, "card", "ui-card")),
     ).toEqual([orbit, "done"]);
+  });
+  const shownIn = (design: string, id: string): ItemVersion => ({
+    design,
+    file: `src/${id}.stories.tsx`,
+    stories: [{ id: `${id}--default`, slug: "default", name: "Default" }],
+  });
+  it("has another version after two designs swap their stories", () => {
+    const [before, after] = [
+      ["a", "b"],
+      ["b", "a"],
+    ].map(([first, second]) =>
+      createReview(
+        {
+          ...given,
+          items: given.items.map((each) => ({
+            ...each,
+            versions: [shownIn("orbit", first!), shownIn("field", second!)],
+          })),
+        },
+        built,
+      ),
+    );
+    expect(after!.decisions[0]!.version).not.toBe(
+      before!.decisions[0]!.version,
+    );
+    expect(after!.review("card").source).not.toBe(
+      before!.review("card").source,
+    );
+    // The agent removes a story after the change, so the answer still counts.
+    expect(after!.changes[0]?.state).toBe("done");
   });
   it("is open again after a design got another name", () => {
     const [first, second, third] = given.designs;

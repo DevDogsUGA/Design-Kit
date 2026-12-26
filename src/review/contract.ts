@@ -169,7 +169,7 @@ export interface ItemReview {
   status: ItemStatus;
   /**
    * Changes with what a reviewer sees of the item: its files, the device sizes,
-   * and its decisions with their texts and choices.
+   * and its decisions with their texts, choices and the stories of each design.
    */
   source: string;
   /**

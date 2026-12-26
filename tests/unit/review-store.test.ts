@@ -161,6 +161,14 @@ describe("the review store", () => {
     rmSync(path(copy!));
     expect((await store.read()).problems).toEqual([]);
   });
+  it("reads an answer without the names of its designs", async () => {
+    const text = JSON.stringify({ schemaVersion: 1, ...full });
+    put("review.json", text.replaceAll(/,"designs":\{[^}]*\}/g, ""));
+    const { saved, problems } = await createReviewStore(app).read();
+    expect(problems).toEqual([]);
+    expect(saved.checks).toEqual(full.checks);
+    expect(saved.decisions.banner!.question.designs).toEqual({});
+  });
   it("copies a damaged file before the first change too", async () => {
     put("review.json", "broken");
     const { saved, problems } = await createReviewStore(app).update(add("a"));

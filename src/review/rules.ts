@@ -182,6 +182,14 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
   const progressFor = (decision: Decision) =>
     progress.get(decision.id) ?? NO_PROGRESS;
   const nameOf = (id: string) => items.get(id)?.name ?? id;
+  /** The stories that show each design, because the reviewer compares them. */
+  const versionsOf = (ids: readonly string[]) =>
+    ids.flatMap((id) =>
+      (items.get(id)?.versions ?? []).map(({ design, stories }) => [
+        design,
+        stories.map((story) => story.id),
+      ]),
+    );
 
   const decisions = facts.decisions.map((decision): DecisionState => {
     const { choice, isSent, addressed, isDone } = progressFor(decision);
@@ -193,6 +201,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
         JSON.stringify([
           decision.id,
           questionOf(decision, facts.designs),
+          versionsOf(decision.items),
           ...[choice, isSent, addressed, isDone],
         ]),
       ),
@@ -304,6 +313,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
             return [
               decision.id,
               questionOf(decision, facts.designs),
+              versionsOf(decision.items),
               isSettled(choice) ? choice : null,
             ];
           }),

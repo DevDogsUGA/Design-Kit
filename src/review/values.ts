@@ -65,7 +65,9 @@ export function readId(value: unknown): string | null {
 export function readQuestion(value: Record<string, unknown>): Question | null {
   const readText = (text: unknown) => (typeof text === "string" ? text : null);
   const options = readRecord(value.options, readText);
-  const designs = readRecord(value.designs, readText);
+  // Without the names, the question differs from the current one. It opens again,
+  // and the rest of the file still counts.
+  const designs = readRecord(value.designs ?? {}, readText);
   const items = readList(value.items, readId);
   const { name, description } = value;
   return typeof name === "string" &&
