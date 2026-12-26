@@ -1,10 +1,13 @@
 /** Reads and restores single files. Transactions and crash recovery share it. */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  constants,
+  copyFileSync,
   existsSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -15,6 +18,7 @@ import {
   rmdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -75,40 +79,71 @@ export function readCurrent(path: string): Buffer | null {
   return existsSync(path) ? readFileSync(path) : null;
 }
 
+/** Whose content is at the path. A folder comes from someone else. */
+export function stateOf(
+  path: string,
+  original: Buffer | null,
+  written: ReadonlySet<string | null>,
+): Content {
+  return existsSync(path) && !isFile(path)
+    ? "foreign"
+    : contentOf(readCurrent(path), original, written);
+}
+
 /** Someone else changed a file that a transaction was about to change. */
 export class FileConflict extends Error {
   readonly path: string;
+  /**
+   * The file with the edit, when it could not stay at `path`. Someone wrote it
+   * through a file that was still open, or saved the path once more.
+   */
+  readonly copy: string | null;
 
-  constructor(path: string) {
+  constructor(path: string, copy: string | null = null) {
     super(`${path} changed while Design-Kit worked on it.`);
     this.path = path;
+    this.copy = copy;
   }
 }
 
 /** Decides from the present content whether a change may go on. */
 export type Accepts = (current: Buffer | null) => boolean;
 
+export interface ChangeOptions {
+  /** A random part of the temporary names. A recovery finds them with it. */
+  id: string;
+  accepts?: Accepts;
+}
+
 /**
  * Writes a file through a temporary one beside it, so that a kill leaves the old
- * content or the new one. Any other content is the edit of a person. A missing
- * mode keeps the one of the present file. Throws `FileConflict`, and changes
- * nothing, when `accepts` refuses what is there.
+ * content or the new one. Any other content is the edit of a person. The old
+ * file first gets another name, and the new one never replaces anything, so an
+ * edit at any moment stays. A missing mode keeps the one of the present file.
+ * Throws `FileConflict` when `accepts` refuses what is there, and when someone
+ * edits the file meanwhile. Without a `copy` in the error, the path keeps the
+ * edit. With one, the path can have the new content.
  */
 export function replaceFile(
   path: string,
   { bytes, mode }: { bytes: Buffer; mode?: number },
-  accepts?: Accepts,
+  options: ChangeOptions,
 ): void {
   const file = linkTarget(path);
-  const temporary = temporaryOf(file);
+  const temporary = temporaryName(file, options.id, "new");
   mkdirSync(dirname(file), { recursive: true });
+  writeDurably(temporary, bytes, { flag: "wx" });
   try {
-    rmSync(temporary, { force: true });
-    writeDurably(temporary, bytes);
     const kept = mode ?? statSync(file, { throwIfNoEntry: false })?.mode;
     if (kept !== undefined) copyMode(temporary, kept);
-    if (accepts?.(readCurrent(file)) === false) throw new FileConflict(path);
-    renameBusy(temporary, file);
+    const old = setAside(file, options);
+    try {
+      place(temporary, file);
+    } catch (error) {
+      const copy = old.putBack();
+      throw isTaken(error) ? new FileConflict(path, copy) : error;
+    }
+    old.drop();
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -116,8 +151,10 @@ export function replaceFile(
 
 /** A file under another name, until its deletion is final. */
 export interface SetAside {
+  /** Throws `FileConflict` when someone wrote into the file in the meantime. */
   drop: () => void;
-  putBack: () => void;
+  /** Returns the `copy` of a `FileConflict`. */
+  putBack: () => string | null;
 }
 
 /**
@@ -125,44 +162,114 @@ export interface SetAside {
  * between the check and the deletion. Throws `FileConflict`, and puts the file
  * back, when `accepts` refuses the content.
  */
-export function setAside(path: string, accepts?: Accepts): SetAside {
-  const aside = asideOf(path);
+export function setAside(
+  path: string,
+  { id, accepts }: ChangeOptions,
+): SetAside {
   if (!existsSync(path)) {
     if (accepts?.(null) === false) throw new FileConflict(path);
-    return { drop: () => {}, putBack: () => {} };
+    return { drop: () => {}, putBack: () => null };
   }
+  const aside = temporaryName(path, id, "old");
   renameBusy(path, aside);
-  const held: SetAside = {
-    drop: () => rmSync(aside, { force: true }),
-    putBack: () => putBack(aside, path),
-  };
-  try {
-    if (accepts?.(readFileSync(aside)) === false) throw new FileConflict(path);
-  } catch (error) {
-    held.putBack();
-    throw error;
+  // Without a check, nobody has to be able to read the file.
+  let known: Buffer | null = null;
+  if (accepts) {
+    try {
+      const bytes = readFileSync(aside);
+      if (accepts(bytes)) known = bytes;
+    } catch (error) {
+      giveBack(aside, path, () => true);
+      throw error;
+    }
+    if (known === null)
+      throw new FileConflict(
+        path,
+        giveBack(aside, path, () => false),
+      );
   }
-  return held;
+  const isKnown = (bytes: Buffer) => known === null || known.equals(bytes);
+  return {
+    drop: () => {
+      if (known !== null && !known.equals(readFileSync(aside)))
+        throw new FileConflict(
+          path,
+          giveBack(aside, path, () => false),
+        );
+      rmSync(aside, { force: true });
+    },
+    putBack: () => giveBack(aside, path, isKnown),
+  };
 }
 
-/** A file that someone saved at the old path in the meantime is newer. */
-function putBack(aside: string, path: string): void {
-  if (existsSync(path)) rmSync(aside, { force: true });
-  else renameBusy(aside, path);
+/**
+ * Puts a file back that was set aside. A file that someone saved at the path in
+ * the meantime is newer and stays. Then the one that was set aside gets a name
+ * of its own when it has an edit too. Returns that name.
+ */
+function giveBack(
+  aside: string,
+  path: string,
+  isKnown: (bytes: Buffer) => boolean,
+): string | null {
+  try {
+    place(aside, path);
+  } catch (error) {
+    if (!isTaken(error)) throw error;
+    const bytes = readFileSync(aside);
+    const isSaved =
+      isKnown(bytes) || (isFile(path) && readFileSync(path).equals(bytes));
+    if (!isSaved) {
+      const copy = temporaryName(path, randomBytes(6).toString("hex"), "edit");
+      renameBusy(aside, copy);
+      return copy;
+    }
+  }
+  rmSync(aside, { force: true });
+  return null;
 }
 
-/** Cleans up after a kill in the middle of a change of this file. */
-export function finishChange(path: string): void {
+/**
+ * Cleans up after a kill in the middle of a change of this file. `isKnown` tells
+ * the content of Design-Kit from an edit. Returns the file with an edit that
+ * could not go back to the path.
+ */
+export function finishChange(
+  path: string,
+  id: string,
+  isKnown: (bytes: Buffer) => boolean,
+): string | null {
   const file = linkTarget(path);
-  rmSync(temporaryOf(file), { force: true });
-  if (existsSync(asideOf(file))) putBack(asideOf(file), file);
+  rmSync(temporaryName(file, id, "new"), { force: true });
+  const aside = temporaryName(file, id, "old");
+  return existsSync(aside) ? giveBack(aside, file, isKnown) : null;
 }
 
 /** No program takes a hidden file with this ending for a source file. */
-const temporaryOf = (file: string) =>
-  join(dirname(file), `.${basename(file)}.design-kit-new.tmp`);
-const asideOf = (file: string) =>
-  join(dirname(file), `.${basename(file)}.design-kit-old.tmp`);
+const temporaryName = (
+  file: string,
+  id: string,
+  kind: "new" | "old" | "edit",
+): string => join(dirname(file), `.${basename(file)}.${id}-${kind}.tmp`);
+
+/** Puts a file at a second path. Fails when something is there. */
+function place(from: string, to: string): void {
+  if (lstatSync(from).isSymbolicLink()) {
+    symlinkSync(readlinkSync(from), to);
+    return;
+  }
+  try {
+    linkSync(from, to);
+  } catch (error) {
+    if (isTaken(error)) throw error;
+    // Some disks have no links. A real problem stops the copy too.
+    copyFileSync(from, to, constants.COPYFILE_EXCL);
+  }
+}
+
+function isTaken(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EEXIST";
+}
 
 /** A rename would replace a link. The file behind the link has to change. */
 function linkTarget(path: string): string {
@@ -199,9 +306,9 @@ const SYNC_WAIT = new Int32Array(new SharedArrayBuffer(4));
 export function writeDurably(
   path: string,
   content: string | Buffer,
-  mode = 0o666,
+  { flag = "w", mode = 0o666 }: { flag?: "w" | "wx"; mode?: number } = {},
 ): void {
-  const file = openSync(path, "w", mode);
+  const file = openSync(path, flag, mode);
   try {
     writeFileSync(file, content);
     fsyncSync(file);
@@ -217,14 +324,15 @@ export function writeDurably(
 export function restoreFile(
   path: string,
   saved: SavedFile | null,
-  accepts?: Accepts,
+  options: ChangeOptions,
 ): void {
+  const { accepts } = options;
   if (existsSync(path) && !isFile(path)) {
     if (accepts) throw new FileConflict(path);
     removeTree(path);
   }
   if (saved === null) {
-    setAside(path, accepts).drop();
+    setAside(path, options).drop();
     return;
   }
   if (isFile(path)) {
@@ -233,7 +341,7 @@ export function restoreFile(
     copyMode(path, saved.mode);
     if (readFileSync(path).equals(saved.bytes)) return;
   }
-  replaceFile(path, saved, accepts);
+  replaceFile(path, saved, options);
 }
 
 /** Sets the mode after a write, because the umask limits the mode of a new file. */

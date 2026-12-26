@@ -12,7 +12,7 @@ import {
   StorybookError,
 } from "../review/storybook";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
-import { recoverProject } from "./recover";
+import { canLock, withFilesLock } from "./recover";
 
 const DEFAULT_PORT = 4400;
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -32,8 +32,11 @@ export async function runReview(
   options: ReviewOptions,
 ): Promise<CommandResult> {
   const result = createResult("review");
-  // Storybook must not start with the files of a killed approval.
-  const recovery = await recoverProject(options.cwd);
+  // Storybook must not start with the files of a killed approval, or of a
+  // command that runs.
+  const recovery = canLock(options.cwd)
+    ? await withFilesLock(options.cwd, "review", async (found) => found)
+    : [];
   if (recovery.some(({ severity }) => severity === "error")) {
     return refuse(result, 1, ...recovery);
   }

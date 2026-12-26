@@ -21,7 +21,6 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import {
-  CONFIG_FILE_NAME,
   type DesignKitConfig,
   DesignKitConfigError,
   readDesignKitConfig,
@@ -77,6 +76,7 @@ import {
   replaceModuleSpecifier,
 } from "./doctor";
 import {
+  canLock,
   describeKeptFiles,
   describeOpenRecoveries,
   withFilesLock,
@@ -233,13 +233,16 @@ export async function runAdd(
   deps: AddDeps = {},
 ): Promise<CommandResult> {
   const result = createResult("add");
-  return changeProject(options, result, () => add(options, deps, result));
+  return changeProject(options, result, (isHeld) =>
+    add(options, deps, result, isHeld),
+  );
 }
 
 async function add(
   options: AddOptions,
   deps: AddDeps,
   result: CommandResult,
+  isHeld?: () => boolean,
 ): Promise<CommandResult> {
   const project = loadProject(options.cwd);
   const invalid = options.components.filter(
@@ -330,6 +333,7 @@ async function add(
 
   const transaction = new FileTransaction({
     journal: { appDir: paths.appDir, command: "add" },
+    isHeld,
     ...deps.transaction,
   });
   try {
@@ -1423,7 +1427,7 @@ export function refuse(
 export async function changeProject(
   { cwd, dryRun }: SharedCliOptions,
   result: CommandResult,
-  change: () => Promise<CommandResult>,
+  change: (isHeld?: () => boolean) => Promise<CommandResult>,
 ): Promise<CommandResult> {
   if (dryRun) {
     result.diagnostics.push(
@@ -1435,12 +1439,12 @@ export async function changeProject(
     return change();
   }
   // The command refuses a folder that is no app, and leaves nothing in it.
-  if (!existsSync(join(cwd, CONFIG_FILE_NAME))) return change();
-  return withFilesLock(cwd, async (recovery) => {
+  if (!canLock(cwd)) return change();
+  return withFilesLock(cwd, result.command, async (recovery, isHeld) => {
     result.diagnostics.push(...recovery);
     return recovery.some(({ severity }) => severity === "error")
       ? refuse(result, 1)
-      : change();
+      : change(isHeld);
   });
 }
 

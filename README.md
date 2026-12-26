@@ -164,9 +164,9 @@ The ids of items and versions are the component ids of Storybook.
 
 If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`. Approve in a running studio also restores the files of a killed command.
 
-While another command changes files, `review`, `promote`, `add` and Approve wait up to 2 seconds and then stop with `files.busy`.
+While another command changes files, `review`, `promote`, `add` and Approve wait up to 2 seconds and then stop with `files.busy`. An open studio keeps its last review meanwhile, and takes no marks or checks until that command ends.
 
-A file that someone else edited in the meantime stays as it is. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. When a file cannot be restored, the command stops with `recovery.failed`.
+A file that someone else edited in the meantime stays as it is. If someone writes into a file at the moment when Design-Kit replaces it, the message names the file that has that change. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. When a file cannot be restored, the command stops with `recovery.failed`.
 
 ## ESLint options
 
