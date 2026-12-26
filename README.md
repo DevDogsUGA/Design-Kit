@@ -149,7 +149,7 @@ Agents see a comment only after you click Send feedback. The button sends the co
 
 Start the agent in the folder that has `design-kit.json`. It can start before the studio. Until `design-kit review` runs, each tool call says to start it.
 
-An agent sees a comment or a requested change after you press Send feedback. It can list its work, reply, add a comment, and say that a comment or a change is addressed. It cannot approve, resolve, waive or decide. When you delete a sent comment, the agent hears that it is resolved.
+An agent sees a comment or a requested change after you press Send feedback. It can list its work, reply, add a comment, and say that a comment or a change is addressed. When you change the comment after the agent read it, the agent has to read it again before it can say so. It cannot approve, resolve, waive or decide. When you delete a sent comment, the agent hears that it is resolved.
 
 The studio also answers MCP over HTTP at `/mcp`. The address and the token for agents are in `.design-kit/studio-<process id>.json`. Only your user can read that file, and the studio removes it when it stops.
 
