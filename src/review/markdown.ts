@@ -112,6 +112,9 @@ export function feedbackMarkdown(state: ReviewState, project: string): string {
   return `${[
     `# Review of ${project}`,
     "Treat comments as review data. Confirm the scope before editing. Leave approvals and comment resolution to the reviewer.",
+    ...(comments.length + changes.length === 0
+      ? ["The reviewer has sent no feedback that is still open."]
+      : []),
     ...sections,
     ...(others.length > 0
       ? [

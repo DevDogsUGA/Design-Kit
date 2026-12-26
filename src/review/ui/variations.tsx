@@ -62,9 +62,11 @@ export function Variations({
   return (
     <div className="variations">
       <p>
-        {current.isCovered
-          ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`
-          : "This is the built version. Click a variation to show it and approve it. The approval waits until the preview has rendered. Select more stories, devices or themes above the preview to approve several at once."}
+        {current.isCovered && review.variations.some(current.isFlagged)
+          ? `The approval of ${item.name} waits for a comment. It counts again when you resolve the comment.`
+          : current.isCovered
+            ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`
+            : "This is the built version. Click a variation to show it and approve it. The approval waits until the preview has rendered. Select more stories, devices or themes above the preview to approve several at once."}
       </p>
       <table
         ref={table}

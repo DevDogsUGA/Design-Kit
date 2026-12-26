@@ -55,6 +55,12 @@ export function Board({ title = "Board", isWide = false }: { title?: string; isW
       <button type="button" onClick={() => setOpen(true)}>
         Open dialog
       </button>
+      <button type="button" onClick={(event) => event.currentTarget.parentElement?.querySelector("dialog")?.showModal()}>
+        Open modal
+      </button>
+      <dialog aria-label="Modal">
+        <em>In a modal</em>
+      </dialog>
       <div className="list" tabIndex={0} role="group" aria-label="Rows" style={{ height: 90, overflow: "auto" }}>
         {["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"].map((name) => (
           <Row key={name} name={name} />
@@ -417,6 +423,21 @@ try {
       portal.severity === "suggestion" &&
       portal.element.sources[0].line === lineOf("<p>In a portal"),
     JSON.stringify(portal.element.sources[0]),
+  );
+  await setInspect(false);
+  await preview.getByRole("button", { name: "Open modal" }).click();
+  await setInspect(true);
+  await preview.getByText("In a modal").click();
+  await box.waitFor();
+  const inModal = await box.locator("strong").innerText();
+  const modalOutline = await distance(outline, preview.locator("em"));
+  await box.getByRole("button", { name: "Cancel" }).click();
+  check(
+    "Inspect works in a modal dialog, which stays open",
+    inModal === "Board · em" &&
+      modalOutline < 3 &&
+      (await preview.locator("dialog[open]").count()) === 1,
+    `${inModal}, ${modalOutline} px off`,
   );
   await open("/library/comments-board?story=plays");
   await preview.getByText("Clicked 1").waitFor();

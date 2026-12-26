@@ -1300,6 +1300,35 @@ try {
     ) && !suggestion.includes("reopens"),
     blocking.replaceAll("\n", " "),
   );
+  await page
+    .frameLocator(".frame iframe:not(.old)")
+    .first()
+    .getByRole("heading", { name: "Panel" })
+    .first()
+    .click();
+  await box.getByRole("textbox", { name: "Comment" }).fill("Too close");
+  await page.keyboard.press("Enter");
+  await box.waitFor({ state: "detached" });
+  const held = (await readState()).items;
+  await page.goto(`${origin}/review/approval-panel/variations`);
+  await panel.getByText("waits for a comment").waitFor();
+  await look("held-variations");
+  await page.goto(`${origin}/review/approval-panel/approve`);
+  await panel.getByText("does not count yet").waitFor();
+  await look("held-approve");
+  await panel.getByRole("button", { name: "Resolve" }).click();
+  await panel.getByText("by Grace Hopper").waitFor();
+  const freed = (await readState()).items;
+  check(
+    "A blocking comment suspends an approval until it is resolved",
+    held["approval-panel"].status === "feedback" &&
+      held["approval-sidebar"].status !== "approved" &&
+      freed["approval-panel"].status === "approved" &&
+      freed["approval-sidebar"].status === "approved",
+    `${held["approval-panel"].status}, ${held["approval-sidebar"].status}`,
+  );
+  await page.goto(`${origin}/library/approval-panel`);
+  await settled(1);
   await bar.getByRole("button", { name: "Orbit" }).click();
   await bar
     .getByRole("button", { name: "Fieldwork" })

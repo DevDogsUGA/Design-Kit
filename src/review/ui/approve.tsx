@@ -40,6 +40,14 @@ export function ApprovalNote({
   review: ItemReview;
   approval: ApprovalState;
 }) {
+  // A comment, or another item, can hold up an approval that is still right.
+  if (outdated.length === 0 && review.status !== "approved")
+    return (
+      <p className="notice">
+        {by} approved this version on {dateOf(at)}. The approval does not count
+        yet.
+      </p>
+    );
   if (outdated.length === 0)
     return (
       <p className="approvalNote">

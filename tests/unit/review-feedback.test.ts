@@ -155,6 +155,11 @@ describe("the feedback as Markdown", () => {
   it("leaves out what is resolved or not sent", () => {
     expect(text).not.toMatch(/Text 1|Text 3|Change size|## Badge/);
   });
+  it("says so when nothing is open", () => {
+    const empty = feedbackMarkdown(stateWith({ comments: [comment(1)] }), "A");
+    expect(empty).toContain("no feedback that is still open");
+    expect(text).not.toContain("no feedback");
+  });
   it("fences HTML that has a fence of its own", () => {
     expect(text).toContain("````html\n<h2>a ``` b</h2>\n````");
   });

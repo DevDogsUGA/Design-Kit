@@ -317,7 +317,7 @@ function Editor({
     onClose();
   }
   async function save() {
-    const text = draft.text.trim();
+    const text = hasText ? draft.text.trim() : comment.text;
     if (!text || isRunning) return;
     const { id } = comment;
     const outcome = await run(
