@@ -1,8 +1,10 @@
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findDeprecatedUses } from "../../src/core/deprecations";
 
@@ -139,5 +141,40 @@ describe("PrototypeCanvas", () => {
       write(`${folder}/page.js`, text);
     write("notes.md", text);
     expect(find()).toEqual(["prototype.canvas-deprecated app/compare.jsx"]);
+  });
+});
+
+// The bundler replaces the text process.env.NODE_ENV in files for the browser,
+// so the source alone does not show what an app gets.
+describe("the built /storybook entry", () => {
+  const entry = pathToFileURL(
+    resolve(import.meta.dirname, "../../dist/storybook.js"),
+  ).href;
+
+  it.each([
+    ["development", 1],
+    ["production", 0],
+  ])("in %s, prints %i warnings", (mode, count) => {
+    write(
+      "src/page.tsx",
+      'import { PrototypeCanvas } from "@devdogsuga/design-kit/prototype";\n',
+    );
+    const { status, stderr } = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `import { createStorybookMain } from ${JSON.stringify(entry)}; createStorybookMain();`,
+      ],
+      {
+        cwd: app,
+        encoding: "utf8",
+        env: { ...process.env, NODE_ENV: mode },
+      },
+    );
+    expect(stderr.split("PrototypeCanvas is deprecated.")).toHaveLength(
+      count + 1,
+    );
+    expect(status).toBe(0);
   });
 });

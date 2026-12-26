@@ -94,7 +94,10 @@ const hasPrinted = new Set<string>();
  * never throws, because a warning must not stop Storybook.
  */
 export function warnAboutDeprecatedUses(appDir: string): void {
-  if (process.env.NODE_ENV !== "development") return;
+  // In files for the browser, the bundler replaces the text process.env.NODE_ENV
+  // with the mode of its own build. This form keeps the value of the app.
+  const { NODE_ENV } = process.env;
+  if (NODE_ENV !== "development") return;
   try {
     const host: DeprecationHost = {
       fs: process.getBuiltinModule("node:fs"),
