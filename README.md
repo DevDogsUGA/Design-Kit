@@ -88,14 +88,17 @@ In the studio's previews, a link to another page does nothing, and the Agentatio
 
 ### Review and approve
 
-The Review tab lists every item that is not approved. An item goes through six steps:
+The Review tab lists every item that is not approved. An item goes through seven steps:
 
 1. Design decisions. Choose one design, or keep several as a prop or an A/B test.
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
 3. Dependencies. Approve the items that this one uses first.
 4. Variations. Approve each story on each device and in each theme. Approve waits until the preview has rendered the current code at the current size. When a file changes just after you approve a variation, the studio takes that approval back and asks you to look again. A story that fails to render cannot be approved.
 5. Checks. Storybook runs axe and the play functions. Fix each failed rule, or waive it for one story. A story that did not render cannot be waived. An MDX page only has to load. A play function that needs the keyboard focus can fail here and pass in Storybook, because Chrome gives a story in the studio no focus. Look at the story in Storybook before you waive it. When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
-6. Approve.
+6. Comments. Resolve each blocking comment. A suggestion does not hold up the approval.
+7. Approve.
+
+The variation where you wrote a blocking comment gets no approval until you resolve the comment. Approve & Next skips it.
 
 Approve writes an approval file with your `user.name` from Git. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
 
@@ -116,6 +119,33 @@ These changes open an approved item again:
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 
 The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
+
+### Comment on a preview
+
+Inspect is on when the Library or the Review opens. Point at an element to see its component. Click it to write a comment. Enter saves the comment, and Shift+Enter starts a new line. Escape closes the box and keeps the text, and a second Escape turns Inspect off so that you can use the component. With the keyboard, focus a control in the preview and press Enter.
+
+- A comment is blocking, unless you choose Suggestion.
+- The box lists the components around the element. The comment belongs to the item in the preview until you choose an inner one. A comment on an inner component holds up that component. The box says when this opens approved items again.
+- Each comment has a pin with its number in the preview where you wrote it. The pin follows its element. A gray dashed pin means that the element is gone, or that it shows only after an interaction, such as a dialog.
+- A click on a pin opens the thread. There you can reply, edit, resolve or delete the comment. A click on the place in the thread restores the story, the design, the device, the theme and the props.
+- The switches in the upper left corner of the canvas turn Inspect, the animations and the pins on and off.
+
+Agents see a comment only after you click Send feedback. The button sends the comments that the item's panel lists, and the item's requested changes. Send all feedback, in the search with Ctrl+K, sends those of every item. The studio shows a message when an agent replies or says that it addressed a comment. You still resolve the comment yourself.
+
+An agent connects with this MCP server:
+
+```json
+{
+  "mcpServers": {
+    "design-kit": {
+      "command": "npx",
+      "args": ["--no", "--", "design-kit", "mcp"]
+    }
+  }
+}
+```
+
+For an agent without MCP, open Connect an agent in the search and choose Copy as Markdown.
 
 A new name, description or option text opens a decision again, and so does a new name for one of its designs. A new item keeps the choice, and its change has to be sent and built again.
 
@@ -302,7 +332,7 @@ pnpm fixture vinext-cloudflare test
 
 If a step fails, the command prints the folder and leaves it in place. Run one fixture at a time, because each run rebuilds `dist`.
 
-`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end.
+`node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 
