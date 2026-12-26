@@ -186,8 +186,13 @@ try {
 
   // Access.
   const closed = await fetch(`${origin}/_design-kit/project`);
-  await page.goto(`${origin}/library/check-notice`);
-  const refusal = await page.getByRole("alert").textContent();
+  // The browser logs the refused requests, so this visitor has its own page.
+  const visitor = await browser.newContext();
+  const visit = await visitor.newPage();
+  visit.on("pageerror", (error) => errors.push(error.message));
+  await visit.goto(`${origin}/library/check-notice`);
+  const refusal = await visit.getByRole("alert").textContent();
+  await visitor.close();
   check(
     "Without the private link, the page only asks for it",
     closed.status === 401 && refusal.startsWith("Open the private link first."),
