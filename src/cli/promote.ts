@@ -94,6 +94,11 @@ export interface PromoteDeps {
   /** Progress messages. Default: stderr. */
   log?: (message: string) => void;
   transaction?: FileTransactionOptions;
+  /**
+   * Keeps the story tests out of a Storybook that already runs. The one of the
+   * review studio adds a script to each preview, and the tests fail with it.
+   */
+  noAttach?: boolean;
   /** Runs at the start of each step. */
   onStep?: (step: PromoteStep) => void;
   /** Runs when every file is in its new place, before the checks. */
@@ -900,14 +905,16 @@ function sourceFiles(root: string): string[] {
 
 // Checks
 
+/** Vitest reports a missing module of its own setup with the second text. */
+const STALE_MODULE =
+  /Failed to (?:fetch dynamically imported module|import test file)/;
+
 /**
  * Vite may rebuild its dependency cache during the first run, and then the
  * browser asks for a file that no longer exists. A second run finds the new one.
  */
 function hasStaleModule({ stdout, stderr }: CommandOutput): boolean {
-  return stripVTControlCharacters(`${stdout}\n${stderr}`).includes(
-    "Failed to fetch dynamically imported module",
-  );
+  return STALE_MODULE.test(stripVTControlCharacters(`${stdout}\n${stderr}`));
 }
 
 /** Runs ESLint and the story tests on the files in the `ui` folder. */
@@ -940,6 +947,7 @@ async function runChecks(
         "tools",
         "test",
         "run",
+        ...(deps.noAttach ? ["--no-attach"] : []),
         ...files.filter((file) => LOADED_STORY.test(file)),
       ],
     ],

@@ -254,6 +254,8 @@ describe("a draft", () => {
       "Writing the approval file",
     ]);
     expect(tools).toHaveLength(2);
+    // The studio's own Storybook would add its script to the tests.
+    expect(tools[1]).toContain("storybook tools test run --no-attach");
     expect(exists(`${DRAFT}/button.tsx`)).toBe(false);
     expect(read(`${UI}/button.stories.tsx`)).toContain('"agreed"');
     expect(read("src/routes/index.tsx")).toContain("~/components/ui/button");

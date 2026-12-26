@@ -368,7 +368,7 @@ function promote(
       json: true,
       dryRun,
     },
-    { runCommand: run, transaction, log, ...hooks },
+    { runCommand: run, transaction, log, noAttach: true, ...hooks },
   );
 }
 

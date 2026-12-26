@@ -1999,18 +1999,35 @@ describe("checks", () => {
         args.includes("eslint") ? "eslint" : "storybook",
       );
 
-    it("runs the story tests once more, and then passes", async () => {
-      draft("button");
-      const runCommand = outputs("storybook", [STALE, OK]);
-      const log = vi.fn();
-      const result = await promote("button", {}, { runCommand, log });
-      expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
-      expect(toolsOf(runCommand)).toEqual(["eslint", "storybook", "storybook"]);
-      expect(runCommand.mock.calls[2]).toEqual(runCommand.mock.calls[1]);
-      expect(log).toHaveBeenLastCalledWith(
-        expect.stringContaining("could not load a module"),
-      );
-    });
+    it.each([
+      ["a story", STALE],
+      [
+        "the test setup",
+        {
+          ...OK,
+          status: 1,
+          stdout: "Error: Failed to import test file /app/setup-file.js",
+        },
+      ],
+    ])(
+      "runs once more after %s did not load, and then passes",
+      async (_, stale) => {
+        draft("button");
+        const runCommand = outputs("storybook", [stale, OK]);
+        const log = vi.fn();
+        const result = await promote("button", {}, { runCommand, log });
+        expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+        expect(toolsOf(runCommand)).toEqual([
+          "eslint",
+          "storybook",
+          "storybook",
+        ]);
+        expect(runCommand.mock.calls[2]).toEqual(runCommand.mock.calls[1]);
+        expect(log).toHaveBeenLastCalledWith(
+          expect.stringContaining("could not load a module"),
+        );
+      },
+    );
 
     it.each([
       ["the same failure", STALE],
