@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { choose, formatAddress, readAddress } from "../../src/review/address";
+import {
+  BUILT,
+  choose,
+  formatAddress,
+  readAddress,
+  storiesOf,
+  versionsOf,
+} from "../../src/review/address";
 import { arrange, bestColumns, labelOf } from "../../src/review/arrange";
 import { readMessage, storybookMessage } from "../../src/review/channel";
-import { listItems } from "../../src/review/items";
+import {
+  listItems,
+  type ReviewItem,
+  type ReviewStory,
+} from "../../src/review/items";
 import { listFields, unionOptions } from "../../src/review/props";
 
 const paths = {
@@ -160,6 +171,127 @@ describe("the address", () => {
         { items, colorSchemes: ["dark"] },
       ).themes,
     ).toEqual(["dark"]);
+  });
+});
+
+describe("the address of the review", () => {
+  const story = (component: string, slug: string) => ({
+    id: `${component}--${slug}`,
+    slug,
+    name: slug,
+  });
+  const versions = [
+    {
+      design: "orbit",
+      file: "orbit.stories.tsx",
+      stories: [story("orbit-button", "default")] as [ReviewStory],
+    },
+    {
+      design: "field",
+      file: "field.stories.tsx",
+      stories: [
+        story("field-button", "wide"),
+        story("field-button", "default"),
+      ] as [ReviewStory, ReviewStory],
+    },
+  ];
+  const designed: ReviewItem = { ...button, versions };
+  const planned: ReviewItem = { ...designed, id: "planned", isBuilt: false };
+  const designProject = { ...project, items: [designed, planned] };
+  const read = (address: string) => {
+    const { pathname, search } = new URL(address, "http://127.0.0.1");
+    return readAddress({ pathname, search }, designProject);
+  };
+  it("reads the area, the item and the step", () => {
+    expect(read("/review/")).toMatchObject({
+      area: "review",
+      item: null,
+      requested: null,
+      step: null,
+    });
+    expect(read("/review/ui-button")).toMatchObject({
+      area: "review",
+      item: designed,
+      step: null,
+    });
+    expect(read("/review/ui-button/nope").step).toBeNull();
+    expect(read("/library/ui-button")).toMatchObject({
+      area: "library",
+      step: null,
+      designs: [BUILT],
+    });
+  });
+  it("compares every design while a decision is made", () => {
+    expect(read("/review/ui-button/decisions").designs).toEqual([
+      "orbit",
+      "field",
+    ]);
+    expect(read("/review/ui-button/changes").designs).toEqual([BUILT]);
+    expect(read("/review/planned/changes").designs).toEqual(["orbit", "field"]);
+    expect(read("/library/planned").designs).toEqual(["orbit"]);
+  });
+  it("shows only the built version where the reviewer approves it", () => {
+    expect(read("/review/ui-button/variations?design=field").designs).toEqual([
+      BUILT,
+    ]);
+    expect(
+      formatAddress(
+        {
+          area: "review",
+          step: "checks",
+          item: designed,
+          designs: ["field"],
+        },
+        designProject,
+      ),
+    ).toBe("/review/ui-button/checks");
+  });
+  it("shows a variation on every device and theme, and names its story", () => {
+    const bare = read("/review/ui-button/variations");
+    expect(bare).toMatchObject({
+      namesStory: false,
+      devices: ["desktop", "tablet", "phone"],
+      themes: ["light", "dark"],
+    });
+    const target = {
+      area: "review",
+      step: "variations",
+      item: designed,
+      stories: ["default"],
+      devices: bare.devices,
+      themes: ["dark"],
+    } as const;
+    const address = formatAddress(target, designProject);
+    expect(address).toBe(
+      "/review/ui-button/variations?story=default&theme=dark",
+    );
+    expect(read(address)).toMatchObject({
+      namesStory: true,
+      stories: ["default"],
+      themes: ["dark"],
+    });
+  });
+  it.each([
+    "/review/ui-button/decisions?story=default&design=field",
+    "/library/ui-button?design=orbit,field&screen=phone",
+    "/library/ui-button?story=wide&design=_built,field",
+    "/review/planned/changes?design=orbit",
+  ])("writes back %s", (address) => {
+    const view = read(address);
+    expect(formatAddress({ ...view, item: view.item! }, designProject)).toBe(
+      address,
+    );
+  });
+  it("lists the stories of several versions once", () => {
+    expect(storiesOf(versionsOf(designed)).map(({ id }) => id)).toEqual([
+      "ui-button--default",
+      "ui-button--outline",
+      "field-button--wide",
+    ]);
+    expect(versionsOf(planned).map(({ design }) => design)).toEqual([
+      "orbit",
+      "field",
+    ]);
   });
 });
 
