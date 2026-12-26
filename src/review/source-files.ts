@@ -68,8 +68,11 @@ export interface SourceFile {
 
 /** What an import leads to. */
 export type Target =
-  /** A file of the app, or of another package in the repository. */
-  | { kind: "file"; file: string }
+  /**
+   * A file of the app, or of another package in the repository. `manifest` is
+   * the package.json that chose it, through `imports` or `exports`.
+   */
+  | { kind: "file"; file: string; manifest?: string }
   /** The repository has the package, and the package does not have the file. */
   | { kind: "missing"; missing: MissingFile }
   /** A package in node_modules. */
@@ -212,13 +215,15 @@ export function createSourceFiles(
     function resolve(specifier: string, from: string): Target {
       const path = withoutQuery(specifier);
       const isStyle = STYLE_FILE.test(from);
+      // Vite looks in package.json first. An alias in tsconfig.json with the same
+      // name can be there for the types.
+      const mapped = path.startsWith("#")
+        ? finder.findImport(path, from, isStyle)
+        : null;
+      if (mapped) return resolveMapped(mapped, isStyle);
       const wanted = findWanted(path, from);
       const file = wanted && findFile(wanted, isStyle);
       if (file !== null) return follow(file);
-      if (path.startsWith("#")) {
-        const found = finder.findImport(path, from, isStyle);
-        if (found) return resolveMapped(found, isStyle);
-      }
       if (/^[./#]/.test(path))
         return wanted === null ? NO_TARGET : describeMissing(wanted);
       return resolveInPackage(path, from, isStyle, wanted);
@@ -232,11 +237,19 @@ export function createSourceFiles(
       { target, from }: { target: string; from: string },
       isStyle: boolean,
     ): Target {
-      if (!target.startsWith("./"))
-        return resolveInPackage(target, from, isStyle, null);
+      if (!/^\.{1,2}\//.test(target))
+        return chosenBy(from, resolveInPackage(target, from, isStyle, null));
       const wanted = join(dirname(from), target);
       const file = findFile(wanted, isStyle);
-      return file === null ? describeMissing(wanted) : follow(file);
+      return file === null
+        ? describeMissing(wanted)
+        : chosenBy(from, follow(file));
+    }
+
+    function chosenBy(manifest: string, target: Target): Target {
+      return target.kind === "file" && isFollowed(manifest)
+        ? { ...target, manifest }
+        : target;
     }
 
     function resolveInPackage(
@@ -247,11 +260,11 @@ export function createSourceFiles(
     ): Target {
       const entry = finder.find(path, from, isStyle);
       if (!entry) return wanted ? describeMissing(wanted) : NO_TARGET;
+      const manifest = join(entry.folder, "package.json");
       const target = entry.target && findFile(entry.target, isStyle);
-      if (target) return follow(target);
+      if (target) return chosenBy(manifest, follow(target));
       const isSource =
-        repository !== null &&
-        isPackageFile(join(entry.folder, "package.json"), repository);
+        repository !== null && isPackageFile(manifest, repository);
       if (!isSource)
         return isInApp(entry.folder + sep) ? NO_TARGET : { kind: "package" };
       return entry.isType

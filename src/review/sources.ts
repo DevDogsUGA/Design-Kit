@@ -41,9 +41,10 @@ interface Reached {
   files: string[];
   /**
    * How each name goes through an index file: the name there, the name in the
-   * next file, and that file.
+   * next file, and that file. A package.json that chooses files has a line for
+   * each import that it decides.
    */
-  links: [index: string, line: string][];
+  links: [through: string, line: string][];
   missing: MissingFile[];
   /** True when the file reads the text of a theme file, as with `?raw`. */
   showsTheme: boolean;
@@ -229,11 +230,18 @@ export function createSourceReader({
       if (found) return found;
       found = { files: [], links: [], missing: [], showsTheme: false };
       const reached = new Set<string>();
-      for (const { text, names, isSearched } of load(file)?.imports ?? []) {
+      const imports = load(file)?.imports ?? [];
+      for (const [place, { text, names, isSearched }] of imports.entries()) {
         if (isSearched) continue;
         const target = files.resolve(text, file);
         if (target.kind === "missing") found.missing.push(target.missing);
         if (target.kind !== "file") continue;
+        // A promotion can change the text of the import, but not its place.
+        if (target.manifest)
+          found.links.push([
+            target.manifest,
+            `${pathInHash(file)} ${place} ${pathInHash(target.file)}`,
+          ]);
         // The tracer covers the files of the theme.
         if (themeFiles.has(target.file)) {
           found.showsTheme ||= withoutQuery(text) !== text;
@@ -319,14 +327,17 @@ export function createSourceReader({
       for (const file of all) {
         const source = load(file);
         if (source) found.set(file, source.hash);
-        for (const [index, line] of importsOf(file).links) {
-          const known = lines.get(index);
+        for (const [through, line] of importsOf(file).links) {
+          const known = lines.get(through);
           if (known) known.add(line);
-          else lines.set(index, new Set([line]));
+          else lines.set(through, new Set([line]));
         }
       }
-      for (const [index, used] of lines)
-        found.set(index, sha256([...used].sort().join("\n")));
+      for (const [through, used] of lines) {
+        // An item can also import the package.json itself.
+        const own = found.get(through) ?? [];
+        found.set(through, sha256([...used].sort().concat(own).join("\n")));
+      }
       for (const [file, hash] of traced.hashes) found.set(file, hash);
       return Object.fromEntries(
         [...found]
