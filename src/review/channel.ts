@@ -9,6 +9,7 @@ import {
   type PageChange,
   REVIEW_CHANNEL,
   type ReviewRect,
+  STUDIO_KEYS,
 } from "./frame-messages";
 import type { PropValue } from "./props";
 import { SITE_PAGE } from "./site";
@@ -327,6 +328,8 @@ function readKey(data: Record<string, unknown>): FrameKey | null {
   if (event === "blur") return { type: "key", event };
   if (event !== "keydown" && event !== "keyup") return null;
   if (typeof key !== "string") return null;
+  // The page has the same list, but a script of the app can send any key.
+  if (!STUDIO_KEYS.includes(key.toLowerCase())) return null;
   return {
     ...{ type: "key", event, key },
     ctrlKey: data.ctrlKey === true,
