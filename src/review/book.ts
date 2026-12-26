@@ -47,6 +47,7 @@ import {
   describeReview,
   type Facts,
   type ItemFacts,
+  listShownDesigns,
   recordApproval,
   type Review,
   type SavedReview,
@@ -514,7 +515,19 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     if (missing.length > 0) return notReadyText(item, missing);
     // The decisions in the approval already name the item by its new id.
     const expected = { ...record, decisions: approval.decisions };
-    if (JSON.stringify(recordApproval(review, id)) !== JSON.stringify(expected))
+    // A design can be a story of the item itself, which has a new id now.
+    const shown = listShownDesigns(before.review, item.id).map((version) => ({
+      ...version,
+      stories: version.stories.map((story) =>
+        story.startsWith(`${item.id}--`)
+          ? id + story.slice(item.id.length)
+          : story,
+      ),
+    }));
+    if (
+      JSON.stringify(recordApproval(review, id)) !== JSON.stringify(expected) ||
+      JSON.stringify(listShownDesigns(review, id)) !== JSON.stringify(shown)
+    )
       return `The review of ${item.name} changed during the approval. Look at it again.`;
     const after = createReview(
       { ...facts, approvals: { ...others, [id]: approval } },

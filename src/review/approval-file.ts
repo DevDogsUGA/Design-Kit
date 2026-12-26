@@ -269,7 +269,11 @@ function readDecision(
   const question = readQuestion(value);
   const choice = readChoice(value.choice);
   return id !== null && question && choice && isComplete(choice)
-    ? { ...value, id, ...question, choice }
+    ? {
+        ...value,
+        ...{ id, ...question },
+        choice: { ...(isRecord(value.choice) && value.choice), ...choice },
+      }
     : null;
 }
 

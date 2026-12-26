@@ -548,6 +548,25 @@ export function recordApproval(review: Review, id: string): ApprovalRecord {
   };
 }
 
+/**
+ * The stories that show each design in the item's decisions. The approval file
+ * does not have them, so an approval compares them before the write.
+ */
+export function listShownDesigns(
+  review: Review,
+  id: string,
+): { design: string; stories: string[] }[] {
+  const mine = review.review(id).decisions;
+  return review.decisions
+    .filter((decision) => mine.includes(decision.id))
+    .flatMap(({ items }) => items)
+    .flatMap((other) => review.item(other)?.versions ?? [])
+    .map(({ design, stories }) => ({
+      design,
+      stories: stories.map((story) => story.id),
+    }));
+}
+
 // ---- Parts of the rules
 
 /** In the order in which a reviewer works. */

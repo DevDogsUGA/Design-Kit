@@ -614,6 +614,54 @@ describe("two studios of one app", () => {
   });
 });
 
+it("approves nothing when two designs swap their stories at the end", async () => {
+  const design = (first: string, second: string) =>
+    write(
+      "design-review.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        designs: [
+          { id: "a", name: "A" },
+          { id: "b", name: "B" },
+        ],
+        items: [
+          { id: "button", name: "Button", versions: { a: first, b: second } },
+        ],
+        decisions: [
+          {
+            id: "shape",
+            name: "Shape",
+            items: ["button"],
+            options: { a: "Round", b: "Square" },
+          },
+        ],
+      }),
+    );
+  design("button", "card");
+  const book = open();
+  await act(book, {
+    type: "decide",
+    decision: "shape",
+    choice: { keep: ["a"], as: null, split: {} },
+  });
+  await act(book, { type: "confirm-change", decision: "shape", isDone: true });
+  await finish(book, "button");
+  approve = (options) => {
+    design("card", "button");
+    return writeApproval(options);
+  };
+  expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+    ok: false,
+    error:
+      "The review of Button changed during the approval. Look at it again.",
+  });
+  design("button", "card");
+  approve = writeApproval;
+  expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
+    ok: true,
+  });
+});
+
 describe("an answer about something that changed since then", () => {
   it("is refused as a whole, and changes nothing", async () => {
     const book = open();

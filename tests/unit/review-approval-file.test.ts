@@ -72,11 +72,15 @@ describe("parseApproval", () => {
     ).toEqual({ ok: true, approval: rest });
   });
 
-  it("reads a decision without the names of its designs, and keeps its note", () => {
+  it("reads a decision without the names of its designs, and keeps its notes", () => {
     const [{ designs: _, ...older }] = approval.decisions as [
       ApprovalFile["decisions"][number],
     ];
-    const noted = { ...older, note: "Ask Ben" };
+    const noted = {
+      ...older,
+      note: "Ask Ben",
+      choice: { ...older.choice, note: "Until May" },
+    };
     expect(
       parseApproval(
         JSON.stringify({ ...approval, decisions: [noted] }),
