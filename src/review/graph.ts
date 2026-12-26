@@ -1,0 +1,48 @@
+/** Which items use which. Two items can use each other. */
+export interface ItemGraph {
+  uses: (id: string) => string[];
+  usedBy: (id: string) => string[];
+  /** The items themselves, and every item that uses one of them at any depth. */
+  withUsers: (ids: readonly string[]) => Set<string>;
+  /**
+   * The items that need an approval before this one. Items that use each other
+   * do not wait for each other, because then nobody could approve either.
+   */
+  waitsFor: (id: string) => string[];
+}
+
+/** `uses` can name items that do not exist. They are left out. */
+export function createGraph(
+  ids: readonly string[],
+  usesOf: (id: string) => readonly string[],
+): ItemGraph {
+  const known = new Set(ids);
+  const uses = new Map<string, string[]>();
+  const usedBy = new Map<string, string[]>(ids.map((id) => [id, []]));
+  for (const id of ids) {
+    const used = [...new Set(usesOf(id))].filter(
+      (other) => other !== id && known.has(other),
+    );
+    uses.set(id, used);
+    for (const other of used) usedBy.get(other)?.push(id);
+  }
+  const reach = (from: readonly string[], next: Map<string, string[]>) => {
+    const found = new Set(from);
+    // A set also visits the values that are added during the loop.
+    for (const id of found)
+      for (const other of next.get(id) ?? []) found.add(other);
+    return found;
+  };
+  return {
+    uses: (id) => uses.get(id) ?? [],
+    usedBy: (id) => usedBy.get(id) ?? [],
+    withUsers: (list) => reach(list, usedBy),
+    waitsFor: (id) => {
+      const users = reach([id], usedBy);
+      const circle = [...reach([id], uses)].filter((other) => users.has(other));
+      return [
+        ...new Set(circle.flatMap((member) => uses.get(member) ?? [])),
+      ].filter((other) => !circle.includes(other));
+    },
+  };
+}
