@@ -13,6 +13,7 @@ import {
 } from "../review/frame-messages";
 import { startInspector } from "./frame-inspect";
 import { sendKeys } from "./frame-keys";
+import { sendWheel } from "./frame-wheel";
 
 export type { ReviewElement, ReviewSource } from "./frame-elements";
 export { REVIEW_CHANNEL, type ReviewRect };
@@ -73,27 +74,8 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
     for (const type of ["load", "transitionend", "animationend"])
       document.addEventListener(type, later, true);
   }
-  /** The studio's canvas zooms, and it moves when the page cannot scroll. */
-  function wheel(event: WheelEvent) {
-    const zoom = event.ctrlKey || event.metaKey;
-    if (!zoom && canScroll(event)) return;
-    event.preventDefault();
-    const { clientX: x, clientY: y, deltaX, deltaY, deltaMode } = event;
-    const { shiftKey: shift } = event;
-    const scale = deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 16;
-    send({
-      type: "wheel",
-      x,
-      y,
-      deltaX: deltaX * scale,
-      deltaY: deltaY * scale,
-      zoom,
-      shift,
-    });
-  }
-
   sendKeys(send);
-  window.addEventListener("wheel", wheel, { passive: false });
+  sendWheel(send);
   window.addEventListener("message", (event) => {
     if (event.origin !== origin || event.source !== window.parent) return;
     const request = event.data as FrameRequest & { channel?: string };
@@ -241,23 +223,4 @@ function contentRect(): ReviewRect {
     width: Math.min(innerWidth, Math.ceil(right)) - x,
     height: Math.min(innerHeight, Math.ceil(bottom)) - y,
   };
-}
-
-function canScroll({ target, deltaX, deltaY }: WheelEvent): boolean {
-  const vertical = Math.abs(deltaY) >= Math.abs(deltaX);
-  for (
-    let node = target instanceof Element ? target : null;
-    node;
-    node = node.parentElement
-  ) {
-    const root = node === document.documentElement;
-    const overflow =
-      getComputedStyle(node)[vertical ? "overflowY" : "overflowX"];
-    if (!root && !/auto|scroll/.test(overflow)) continue;
-    const [position, visible, full, delta] = vertical
-      ? [node.scrollTop, node.clientHeight, node.scrollHeight, deltaY]
-      : [node.scrollLeft, node.clientWidth, node.scrollWidth, deltaX];
-    if (delta < 0 ? position > 0 : position + visible < full - 1) return true;
-  }
-  return false;
 }
