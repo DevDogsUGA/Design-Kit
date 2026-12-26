@@ -412,17 +412,16 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     // What it left is not true yet, so the files go back and are read again.
     // Another studio can also have put them back in between.
     const isNew = snapshot.fingerprint !== last?.fingerprint;
-    if (
+    const isOld =
       hasAbandonedChanges(appDir) ||
-      (isNew && !(await hasSameApprovals(snapshot)))
-    ) {
+      (isNew && !(await hasSameApprovals(snapshot)));
+    const noted = isOld ? null : await noteChanges(snapshot, stored);
+    if (noted === null) {
       if (attempt < MAX_READS) return refresh(attempt + 1);
       return publish(last ?? snapshot, stored);
     }
     last = snapshot;
-    return publish(snapshot, await noteChanges(snapshot, stored), {
-      isVerified: true,
-    });
+    return publish(snapshot, noted, { isVerified: true });
   }
 
   async function hasSameApprovals({ facts }: Snapshot): Promise<boolean> {
@@ -430,11 +429,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     return JSON.stringify(approvals) === JSON.stringify(facts.approvals);
   }
 
-  /** Saves the events of a file edit, or of an approval that ended. */
+  /**
+   * Saves the events of a file edit, or of an approval that ended. Null when
+   * another studio changed an approval after this one read the files. Then
+   * `snapshot` is old, and its events would tell the opposite.
+   */
   async function noteChanges(
     snapshot: Snapshot,
     stored: StoredReview,
-  ): Promise<StoredReview> {
+  ): Promise<StoredReview | null> {
     const { facts, reviewer } = snapshot;
     const cause = {
       by: authorOf(nameActor({ role: "reviewer" }, reviewer)),
@@ -446,14 +449,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return recordEvents(facts, saved, saved, cause, Date.now());
     };
     if (note(stored.saved) === stored.saved) return stored;
-    // Another studio can withdraw an approval after this one read it.
-    if (!(await hasSameApprovals(snapshot))) return stored;
+    if (!(await hasSameApprovals(snapshot))) return null;
     try {
-      return await store.update((saved, approvingElsewhere) =>
-        approvingElsewhere === null && hasSameItems(saved, stored.saved)
-          ? note(saved)
-          : saved,
-      );
+      let isCurrent = false;
+      const noted = await store.update((saved, approvingElsewhere) => {
+        isCurrent =
+          approvingElsewhere === null && hasSameItems(saved, stored.saved);
+        return isCurrent ? note(saved) : saved;
+      });
+      return isCurrent ? noted : null;
     } catch {
       // Reading works without the lock. The next request tries again.
       return stored;

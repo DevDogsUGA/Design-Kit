@@ -541,6 +541,67 @@ describe("a comment during an approval in another studio", () => {
     await other.readState();
     expect(events()).toEqual([...during, "item.approved ui-tag"]);
   });
+  it.each(["approve", "withdraw"] as const)(
+    "reports no opposite event when the other one ends %s before the save",
+    async (type) => {
+      component("ui/chip");
+      component("ui/badge");
+      const book = open();
+      await finish(book, "ui-chip");
+      if (type === "withdraw")
+        await act(book, { type: "approve", item: "ui-chip" });
+      // Runs after the studio read the approvals, and before Storybook answers.
+      let afterRead: (() => Promise<unknown>) | null = null;
+      let hasRead = () => {};
+      const other = createReviewBook({
+        ...{ appDir: app, config },
+        readIndex: async () => {
+          const index = await readIndex();
+          const change = afterRead;
+          if (change) {
+            await new Promise<void>((resolve) => {
+              hasRead = resolve;
+            });
+            afterRead = null;
+            await change();
+          }
+          return index;
+        },
+        files: {
+          ...files,
+          readApprovals: async (folder) => {
+            const found = await files.readApprovals(folder);
+            hasRead();
+            return found;
+          },
+        },
+      });
+      books.push(other);
+      await other.waitForEvents({ after: null, milliseconds: 0 });
+      const before = type === "withdraw" ? events() : [];
+      afterRead = () => act(book, { type, item: "ui-chip" });
+      const result = await other.act(
+        {
+          ...{ type: "report-comment", item: "ui-badge" },
+          ...{ text: "The label is cut.", severity: "suggestion" },
+        },
+        { role: "agent", name: "Codex" },
+      );
+      expect(result.ok).toBe(true);
+      expect(afterRead).toBeNull();
+      // The answer shows the approval as it is now.
+      expect(result.state.items["ui-chip"]?.approval === null).toBe(
+        type === "withdraw",
+      );
+      await book.readState();
+      await other.readState();
+      expect(events()).toEqual([
+        ...before,
+        `item.${type === "approve" ? "approved" : "withdrawn"} ui-chip`,
+        "comment.added ui-badge",
+      ]);
+    },
+  );
 });
 
 describe("comments on a draft", () => {
