@@ -8,6 +8,8 @@
  */
 import { createHmac, randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { prepareStateFolder } from "../core/recovery";
@@ -177,30 +179,51 @@ async function deliver(
 
   async function post(): Promise<{ text: string; canRetry: boolean } | null> {
     const timestamp = String(Math.floor(Date.now() / 1000));
+    const timeout = AbortSignal.timeout(timeoutMs);
     try {
-      const response = await fetch(url, {
-        method: "POST",
-        redirect: "manual",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-        headers: {
+      const status = await sendRequest(
+        url,
+        {
           "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
           "X-Review-Event": event.type,
           "X-Review-Id": id,
           "X-Review-Timestamp": timestamp,
           "X-Review-Signature": sign(secret, timestamp, body),
         },
         body,
-      });
-      await response.body?.cancel();
-      const { ok, status } = response;
-      if (ok) return null;
+        AbortSignal.any([signal, timeout]),
+      );
+      if (status >= 200 && status < 300) return null;
       const canRetry = status >= 500 || status === 408 || status === 429;
       return { text: `HTTP ${status}`, canRetry };
-    } catch (error) {
-      const isLate = error instanceof Error && error.name === "TimeoutError";
-      return { text: isLate ? "no answer" : "no connection", canRetry: true };
+    } catch {
+      const text = timeout.aborted ? "no answer" : "no connection";
+      return { text, canRetry: true };
     }
   }
+}
+
+/**
+ * Returns the status, and follows no redirect. A canceled `fetch` goes on
+ * connecting for ten seconds, and the studio would wait for that when it stops.
+ */
+function sendRequest(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  signal: AbortSignal,
+): Promise<number> {
+  const { request } = new URL(url).protocol === "https:" ? https : http;
+  return new Promise((resolve, reject) => {
+    request(url, { method: "POST", headers, signal, agent: false })
+      .on("response", (response) => {
+        resolve(response.statusCode ?? 0);
+        response.destroy();
+      })
+      .on("error", reject)
+      .end(body);
+  });
 }
 
 /** Every field is named here, so a text can not get out by accident. */

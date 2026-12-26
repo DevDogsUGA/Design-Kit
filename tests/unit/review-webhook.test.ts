@@ -218,6 +218,25 @@ describe("the webhook", () => {
     await until(() => received.length === 4);
     expect(idsOf()).toEqual([1, 2, 2, 3]);
   });
+  it("leaves no connection open that would hold up the end", async () => {
+    const connections = () =>
+      process
+        .getActiveResourcesInfo()
+        .filter((name) => name === "ConnectWrap" || name === "TLSWrap").length;
+    const before = connections();
+    // Nobody has this address, so a connection to it stays without an answer.
+    // Without a network, it fails at once and the test shows nothing.
+    for (const address of ["http://192.0.2.1/", "https://192.0.2.1/"]) {
+      resumeAfter(0);
+      events = [event(1)];
+      const webhook = start({ url: address });
+      await new Promise((done) => setTimeout(done, 200));
+      await webhook.close();
+      await new Promise((done) => setTimeout(done, 50));
+      expect(connections()).toBe(before);
+    }
+  });
+
   it("sends nothing from before it was on", async () => {
     events = [event(1), event(2)];
     start();
