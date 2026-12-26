@@ -486,7 +486,6 @@ describe("an agent with the MCP client", () => {
       StudioAction
     > = {
       decide: { type: "decide", decision: "shape", version: "", choice: null },
-      "send-changes": { type: "send-changes", changes: [] },
       "confirm-change": {
         ...{ type: "confirm-change", decision: "shape", version: "" },
         isDone: true,

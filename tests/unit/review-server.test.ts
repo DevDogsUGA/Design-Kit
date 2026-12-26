@@ -272,7 +272,7 @@ describe("the review server", () => {
     });
   });
   it("refuses an action from another page or without the cookie", async () => {
-    const action = { type: "send-changes", changes: [] };
+    const action = { type: "send-feedback", comments: [], changes: [] };
     expect((await post(action)).status).toBe(200);
     expect((await post(action, { cookie: "" })).status).toBe(401);
     for (const origin of ["http://127.0.0.1:1", "null", ""])

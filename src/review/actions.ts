@@ -116,7 +116,6 @@ export function refuseActor(actor: Actor, action: BookAction): string | null {
     case "reply":
       return null;
     case "decide":
-    case "send-changes":
     case "confirm-change":
     case "mark-variations":
     case "report-checks":
@@ -156,7 +155,6 @@ export function affectedItems(
     case "mark-variations":
     case "report-checks":
       return new Set([action.item]);
-    case "send-changes":
     case "add-comment":
     case "edit-comment":
     case "delete-comment":
@@ -192,8 +190,6 @@ export function applyAction(
   switch (action.type) {
     case "decide":
       return decide(review, action.decision, action.choice, now);
-    case "send-changes":
-      return sendChanges(review, action.changes, now);
     case "confirm-change":
       return confirmChange(review, action.decision, action.isDone, now);
     case "mark-addressed":
@@ -334,7 +330,7 @@ function decide(
 
 function sendChanges(
   review: Review,
-  changes: Extract<SavedAction, { type: "send-changes" }>["changes"],
+  changes: Extract<SavedAction, { type: "send-feedback" }>["changes"],
   now: number,
 ): ActionChange {
   let { saved } = review;
@@ -882,11 +878,6 @@ function readAction(body: unknown): StudioAction {
           body.choice === null
             ? null
             : field("choice", readChoice, "a choice or null"),
-      };
-    case "send-changes":
-      return {
-        type: "send-changes",
-        changes: seenChanges(),
       };
     case "confirm-change":
       return {

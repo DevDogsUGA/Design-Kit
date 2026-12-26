@@ -1001,7 +1001,7 @@ describe("approve", () => {
     expect((await running).ok).toBe(true);
     await closing;
     await expect(
-      book.act({ type: "send-changes", changes: [] }, reviewer),
+      book.act({ type: "send-feedback", comments: [], changes: [] }, reviewer),
     ).rejects.toThrow("The studio is closing.");
   });
   it("ends before the book closes", async () => {
@@ -1419,7 +1419,7 @@ describe("with the app's real files", () => {
       decision: "shape",
       choice: { keep: ["square"], as: null, split: {} },
     });
-    await act(book, { type: "send-changes" });
+    await act(book, { type: "send-feedback" });
     await book.markAddressed({ decision: "shape", text: "Done." }, "Codex");
     await act(book, {
       type: "confirm-change",
@@ -1896,7 +1896,7 @@ describe("an agent", () => {
     expect(
       (await book.markAddressed({ decision: "shape", text: "x" }, "Codex")).ok,
     ).toBe(false);
-    await act(book, { type: "send-changes" });
+    await act(book, { type: "send-feedback" });
     expect(
       await book.markAddressed({ decision: "shape", text: "Round." }, "Codex"),
     ).toMatchObject({

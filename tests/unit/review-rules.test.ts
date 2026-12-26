@@ -185,7 +185,7 @@ const confirm = (isDone = true): AskedAction => ({
   decision: "banner",
   isDone,
 });
-const sendAll: AskedAction = { type: "send-changes" };
+const sendAll: AskedAction = { type: "send-feedback" };
 
 describe("statusOf", () => {
   it("names the first thing that a reviewer has to do", () => {
@@ -982,7 +982,8 @@ describe("a decision", () => {
     expect(back.approved).toEqual({});
   });
   const sendOne = (decision: string, version = "unknown"): AskedAction => ({
-    type: "send-changes",
+    type: "send-feedback",
+    comments: [],
     changes: [{ decision, version }],
   });
   it("sends only the listed drafts, as the reviewer saw them", () => {
@@ -1527,7 +1528,6 @@ describe("agents", () => {
   const seen = { comment: "x", version: "v" };
   const actions: Record<BookAction["type"], BookAction> = {
     decide: { type: "decide", decision: "x", version: "v", choice: null },
-    "send-changes": { type: "send-changes", changes: [] },
     "confirm-change": {
       type: "confirm-change",
       decision: "x",
@@ -1594,7 +1594,7 @@ describe("agents", () => {
       "address-comment",
       "report-comment",
     ]);
-    expect(allowed(reviewer)).toHaveLength(14);
+    expect(allowed(reviewer)).toHaveLength(13);
   });
   it("cannot see or finish a draft", () => {
     const given = facts({ decisions: [banner] });

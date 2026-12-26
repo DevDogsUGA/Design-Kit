@@ -261,11 +261,6 @@ export interface ReviewState {
 export type ReviewAction =
   /** Null opens the decision again. */
   | { type: "decide"; decision: string; version: string; choice: Choice | null }
-  /** Sends the drafts that the reviewer saw. All of them, or none. */
-  | {
-      type: "send-changes";
-      changes: { decision: string; version: string }[];
-    }
   /** Only for the reviewer. False sends the change back to agents. */
   | {
       type: "confirm-change";

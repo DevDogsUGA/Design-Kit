@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseAction } from "../../src/review/actions";
-import type { ReviewAction } from "../../src/review/contract";
+import type { StudioAction } from "../../src/review/contract";
 
-const actions: ReviewAction[] = [
+const actions: StudioAction[] = [
   { type: "decide", decision: "banner", version: "v", choice: null },
   {
     type: "decide",
@@ -10,7 +10,11 @@ const actions: ReviewAction[] = [
     version: "v",
     choice: { keep: ["a", "b"], as: "test", split: { a: 50, b: 50 } },
   },
-  { type: "send-changes", changes: [{ decision: "banner", version: "v" }] },
+  {
+    type: "send-feedback",
+    comments: [{ comment: "c", version: "v" }],
+    changes: [{ decision: "banner", version: "v" }],
+  },
   { type: "confirm-change", decision: "banner", version: "v", isDone: false },
   {
     type: "mark-variations",
@@ -112,7 +116,8 @@ describe("parseAction", () => {
     [
       "too many decisions",
       {
-        type: "send-changes",
+        type: "send-feedback",
+        comments: [],
         changes: Array(1001).fill({ decision: "x", version: "v" }),
       },
     ],

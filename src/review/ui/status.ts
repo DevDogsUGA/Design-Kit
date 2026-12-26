@@ -62,6 +62,10 @@ export function isStepDone(review: ItemReview, step: ReviewStep): boolean {
   if (step === "approve") return review.status === "approved";
   // An open decision has not asked for its change yet.
   if (step === "changes" && !isStepDone(review, "decisions")) return false;
+  // A comment suspends them. Approval waits for the comment, and names no step
+  // for the variations.
+  if (step === "variations" && review.variations.some((one) => !one.isApproved))
+    return false;
   return review.missing.every((missing) => missing.step !== step);
 }
 

@@ -49,8 +49,6 @@ export function withSeen<T extends BookAction>(
       case "waive":
       case "approve":
         return { source: items[asked.item]?.source ?? "unknown" };
-      case "send-changes":
-        return { changes: seenDrafts() };
       case "send-feedback":
         return {
           comments: comments

@@ -267,6 +267,8 @@ describe("the webhook", () => {
     const [first] = [start(), start()];
     events = [event(1), event(2)];
     await until(() => received.length === 2);
+    // A stop before this is saved sends the last event again.
+    await until(() => handled() === 2);
     // The other one takes over.
     await first.close();
     events = [...events, event(3)];

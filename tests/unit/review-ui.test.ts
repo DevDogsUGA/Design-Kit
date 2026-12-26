@@ -354,6 +354,18 @@ describe("the review list", () => {
     expect(isStepDone(review("ready"), "changes")).toBe(true);
     expect(isStepDone(review("ready"), "approve")).toBe(false);
   });
+  it("keeps the variations open while a comment suspends them", () => {
+    const variation = (story: string, isApproved: boolean) => ({
+      ...{ key: `${story}/phone/dark` as const, story, isApproved },
+      ...{ device: "phone" as const, theme: "dark" as const, issues: [] },
+    });
+    const suspended = review("feedback", {
+      variations: [variation("default", false), variation("wide", true)],
+      missing: [{ step: "comments", text: "Resolve comment 1." }],
+    });
+    expect(isStepDone(suspended, "variations")).toBe(false);
+    expect(firstOpenStep(suspended)).toBe("comments");
+  });
   it("lets the reviewer change what an outdated approval no longer covers", () => {
     const approval = {
       by: "Ada",
