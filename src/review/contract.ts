@@ -389,6 +389,11 @@ export interface ApprovalFile {
   /** The id of the draft, when this approval promoted it. Comments follow it. */
   movedFrom?: string;
   /**
+   * ISO 8601. When the draft moved, in an approval that replaced the one that
+   * moved it. Without it, the draft moved at `approvedAt`.
+   */
+  movedAt?: string;
+  /**
    * SHA-256 of the story file or MDX page, of everything in the app that it
    * imports, and of the theme stylesheet with the local files that it imports.
    * The preview loads the theme (`paths.theme` in design-kit.json) for every

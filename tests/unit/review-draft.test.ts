@@ -644,6 +644,32 @@ describe("comments on a draft", () => {
     });
     expect((await book.readState()).items["ui-chip"]?.status).toBe("feedback");
   });
+  it("follow it from an old page after a second approval", async () => {
+    component("draft/chip");
+    const old = open();
+    const before = await old.readState();
+    const book = open();
+    await finish(book, "draft-chip");
+    await act(book, { type: "approve", item: "draft-chip" });
+    const approveAgain = async (code: string) => {
+      write("src/ui/chip.tsx", `export const Chip = () => ${code};\n`);
+      await finish(book, "ui-chip");
+      await act(book, { type: "approve", item: "ui-chip" });
+    };
+    await approveAgain("1");
+    // Another draft with the old id. Its comments know the first approval.
+    component("draft/chip", "// The second one");
+    storyFiles = { "ui-chip--default": "src/ui/chip.stories.tsx" };
+    await act(book, comment("suggestion"));
+    await approveAgain("2");
+    await old.act(withSeen(comment("blocking"), before), reviewer);
+    const state = await open().readState();
+    expect(state.comments.map(({ item }) => item)).toEqual([
+      "draft-chip",
+      "ui-chip",
+    ]);
+    expect(state.items["ui-chip"]?.status).toBe("feedback");
+  });
   it("stop the approval when they arrive during the checks", async () => {
     component("draft/chip");
     const book = open();

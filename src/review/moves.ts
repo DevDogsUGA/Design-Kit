@@ -5,11 +5,14 @@
  */
 import type { ApprovalFile } from "./contract";
 import type { ReviewItem } from "./items";
-import { type Facts, timeOf } from "./rules";
+import type { Facts } from "./rules";
 import { isCommentAbout, renameInComment, type SavedComment } from "./threads";
 
-const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
-  `${item} ${approvedAt}`;
+/** A second approval has another time, and moved nothing. */
+const movedAt = (approval: ApprovalFile): string =>
+  approval.movedAt ?? approval.approvedAt;
+const moveKey = (approval: ApprovalFile): string =>
+  `${approval.item} ${movedAt(approval)}`;
 /** Nobody knows which draft an approval moved that cannot be read. */
 const unreadKey = (item: string): string => `${item} unread`;
 
@@ -61,7 +64,12 @@ export function followMoves(
       const { item: to, movedFrom: from } = approval;
       return from === undefined
         ? []
-        : [{ from, to, at: timeOf(approval), key: moveKey(approval) }];
+        : [
+            {
+              ...{ from, to, key: moveKey(approval) },
+              at: Date.parse(movedAt(approval)),
+            },
+          ];
     })
     // As times, because an approval from Git can have a time zone.
     .toSorted((a, b) => a.at - b.at);

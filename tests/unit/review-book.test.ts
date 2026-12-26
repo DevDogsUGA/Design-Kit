@@ -2223,12 +2223,25 @@ describe("a comment on a draft that got another id", () => {
       ["library-tag", "library-tag"],
     ]);
   });
-  it("follows the earlier approval when the times have different zones", async () => {
+  it.each<[string, Partial<ApprovalFile>]>([
+    [
+      "the times have different zones",
+      // Nine o'clock in UTC, although the text is greater than the next one.
+      { approvedAt: "2026-01-01T12:00:00+03:00" },
+    ],
+    [
+      "a second approval replaced it",
+      {
+        approvedAt: "2026-01-02T00:00:00.000Z",
+        movedAt: "2026-01-01T09:00:00.000Z",
+      },
+    ],
+  ])("follows the approval that moved it first when %s", async (_, times) => {
     list(from, draft);
     const book = open();
     const first = await book.readState();
-    // Nine o'clock in UTC, although the text is greater than the next one.
-    promoteDraft("2026-01-01T12:00:00+03:00");
+    promoteDraft();
+    approveBuilt({ movedFrom: from, ...times });
     list("library-tag", "src/ui/tag.stories.tsx");
     write(
       "design-approvals/library-tag.json",
