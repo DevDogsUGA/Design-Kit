@@ -141,7 +141,8 @@ function followEdits(server: ViteDevServer): () => number {
     const since = openedAt - 100;
     openedAt = Date.now();
     for (const file of moduleGraph.fileToModulesMap.keys()) {
-      if (file.includes("/node_modules/")) continue;
+      // A virtual file has a name that no file can have.
+      if (file.includes("/node_modules/") || file.includes("\0")) continue;
       const time = timeOf(file);
       const known = seen.get(file);
       if (time === undefined || time === known?.time) continue;

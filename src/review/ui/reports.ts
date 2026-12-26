@@ -127,18 +127,10 @@ export function createReportQueue(
       const outcome = await act({
         type: "report-checks",
         ...{ item, source: review.source },
-        results: batch.map(
-          ([
-            ,
-            {
-              variation,
-              result: { issues },
-            },
-          ]) => ({
-            variation,
-            issues,
-          }),
-        ),
+        results: batch.map(([, { variation, result }]) => ({
+          variation,
+          issues: result.issues,
+        })),
       });
       if (outcome.ok)
         // A newer result can wait under the same name.

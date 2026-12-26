@@ -58,6 +58,22 @@ export const NoAxe = {
 };
 `,
 );
+// Another component, with a word from a file of its own.
+const neighborFiles = {
+  "spike-word.ts": 'export const word = "Neighbor";\n',
+  "spike-other.tsx": `import { word } from "./spike-word";
+export function Other() {
+  return <p className="p-2">{word}</p>;
+}
+`,
+  "spike-other.stories.tsx": `import { Other } from "./spike-other";
+export default { title: "Spike other" };
+export const Word = { render: () => <Other /> };
+`,
+};
+const neighborPath = (name) => join(app, folder, name);
+for (const [name, text] of Object.entries(neighborFiles))
+  writeFileSync(neighborPath(name), text);
 const lineOf = (text, source = component) =>
   source.slice(0, source.indexOf(text)).split("\n").length;
 
@@ -91,8 +107,8 @@ async function host() {
   await once(server, "listening");
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
-async function storybook(port, origin) {
-  const env = { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1" };
+async function storybook(port, origin, more = {}) {
+  const env = { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1", ...more };
   if (origin) env.DESIGN_KIT_REVIEW_ORIGIN = origin;
   const child = spawn(
     process.execPath,
@@ -111,7 +127,13 @@ async function storybook(port, origin) {
   for (let i = 0; i < 200; i += 1) {
     if (child.exitCode !== null) throw new Error(output);
     if ((await fetch(url + "/index.json").catch(() => null))?.ok)
-      return { url };
+      return {
+        url,
+        async stop() {
+          process.kill(-child.pid, "SIGKILL");
+          await once(child, "exit");
+        },
+      };
     await sleep(250);
   }
   throw new Error(`Storybook did not start.\n${output}`);
@@ -125,7 +147,7 @@ async function freePort() {
   await once(server, "close");
   return new URL(origin).port;
 }
-const ports = [await freePort(), await freePort()];
+const ports = [await freePort(), await freePort(), await freePort()];
 const browser = await chromium.launch();
 try {
   const [linked, plain] = await Promise.all([
@@ -279,6 +301,36 @@ try {
     JSON.stringify(edited.sources[0]),
   );
   writeFileSync(join(app, file), component);
+  await row.send({ type: "inspect", active: false });
+
+  // An edit makes only those pages old that have loaded the file.
+  const updates = ({ page }) =>
+    page.evaluate(
+      () => window.messages.filter(({ type }) => type === "updated").length,
+    );
+  const neighbor = await open(studio.origin, linked.url, "spike-other--word");
+  await neighbor.frame.getByText("Neighbor").waitFor();
+  await sleep(2500);
+  const own = await updates(row);
+  const counts = [];
+  for (const [name, text] of [
+    ["spike-word.ts", 'export const word = "Next door";\n'],
+    ["spike-other.tsx", `${neighborFiles["spike-other.tsx"]}// One\n`],
+    [
+      "spike-other.stories.tsx",
+      `${neighborFiles["spike-other.stories.tsx"]}// One\n`,
+    ],
+  ]) {
+    writeFileSync(neighborPath(name), text);
+    await sleep(1500);
+    counts.push(await updates(neighbor));
+  }
+  check(
+    "An edit is reported to the pages that have loaded the file",
+    own === 2 && counts.join() === "1,2,3" && (await updates(row)) === own,
+    `${own} for its own two, ${counts.join()} for the neighbor`,
+  );
+  await neighbor.page.close();
 
   const axe = async (story) => {
     const { page, send, next } = await open(studio.origin, linked.url, story, {
@@ -358,6 +410,37 @@ try {
       false,
       plain.message.slice(0, 300),
     );
+
+  // A watcher that looks only every 8 seconds. The two Storybooks have the same
+  // cache folder, so they cannot run at once.
+  await linked.stop();
+  const late = await storybook(ports[2], studio.origin, {
+    CHOKIDAR_USEPOLLING: "1",
+    CHOKIDAR_INTERVAL: "8000",
+  });
+  const early = await open(studio.origin, late.url, "spike--row");
+  await early.frame.getByText("Hack night").waitFor();
+  await sleep(1500);
+  writeFileSync(join(app, file), component.replace("Hack night", "Late night"));
+  const after = await open(studio.origin, late.url, "spike--row");
+  const title = await after.frame.getByRole("heading").innerText();
+  const oldTitle = await early.frame.getByRole("heading").innerText();
+  await early.page.waitForFunction(() =>
+    window.messages.some(({ type }) => type === "updated"),
+  );
+  await after.page.waitForFunction(() =>
+    window.events.some(({ type }) => type === "storyHotUpdated"),
+  );
+  await sleep(300);
+  check(
+    "A new page has the new code before Vite's watcher sees the edit",
+    title === "Late night" && oldTitle === "Hack night",
+    `${title}, while the old page has ${oldTitle}`,
+  );
+  check(
+    "The late hot update makes only the old page old",
+    (await updates(after)) === 0,
+  );
 } catch (error) {
   check("The check ran to the end", false, error.stack);
 } finally {
@@ -367,5 +450,6 @@ try {
   stranger.server.close();
   rmSync(join(app, file));
   rmSync(stories);
+  for (const name of Object.keys(neighborFiles)) rmSync(neighborPath(name));
 }
 process.exit(results.every(Boolean) ? 0 : 1);
