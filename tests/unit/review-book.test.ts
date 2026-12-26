@@ -1789,22 +1789,51 @@ describe("events", () => {
     ]);
   });
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "tell about it also when the first review could not be saved",
+    "give no cursor before the first review is saved",
     async () => {
       const book = open();
       const folder = join(app, ".design-kit");
       mkdirSync(folder, { mode: 0o500 });
-      const { cursor } = await book.waitForEvents({
-        ...{ after: null, milliseconds: 0 },
-      });
-      expect(readdirSync(folder)).toEqual([]);
+      const first = { after: null, milliseconds: 0 };
+      await expect(book.waitForEvents(first)).rejects.toThrow();
       chmodSync(folder, 0o700);
+      const { cursor } = await book.waitForEvents(first);
       const file = "design-approvals/button.json";
       write(file, JSON.stringify(approvalOf("button")));
+      await open().readState();
       const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
       expect(next.events).toMatchObject([{ type: "item.approved" }]);
     },
   );
+  it("give no first cursor during an approval that can go back", async () => {
+    const lock = await createReviewStore(app).lockApproval("card");
+    const file = "design-approvals/card.json";
+    write(file, JSON.stringify(approvalOf("card")));
+    const first = { after: null, milliseconds: 0 };
+    let isEnding = false;
+    const book = open({
+      ...files,
+      // The approval goes back while this studio reads.
+      readApprovals: async (...given) => {
+        const found = await files.readApprovals(...given);
+        if (isEnding) {
+          isEnding = false;
+          rmSync(join(app, file));
+          await lock?.release();
+        }
+        return found;
+      },
+    });
+    await expect(book.waitForEvents(first)).rejects.toThrow("Try again");
+    isEnding = true;
+    await expect(book.waitForEvents(first)).rejects.toThrow("Try again");
+    const { cursor } = await book.waitForEvents(first);
+    write("design-approvals/button.json", JSON.stringify(approvalOf("button")));
+    const next = await book.waitForEvents({ after: cursor, milliseconds: 0 });
+    expect(next.events).toMatchObject([
+      { type: "item.approved", item: "button" },
+    ]);
+  });
   it.each([
     ["is still there", false],
     ["was put back by another studio meanwhile", true],
@@ -2001,6 +2030,21 @@ describe("a comment on a draft that got another id", () => {
     list(from, draft);
     expect(statusOf(await book.readState(), from)).toBe("feedback");
     expect(statusOf(await book.readState(), to)).not.toBe("feedback");
+  });
+  it("still follows it when a plan names the old id for a moment", async () => {
+    promoteDraft();
+    const plan = {
+      ...{ schemaVersion: 1, designs: [{ id: "orbit", name: "Orbit" }] },
+      items: [{ id: from, name: "Chip", versions: { orbit: to } }],
+      decisions: [],
+    };
+    write("design-review.json", JSON.stringify(plan));
+    const book = open();
+    const { items } = (await book.readState()).project;
+    expect(items.find(({ id }) => id === from)?.isBuilt).toBe(false);
+    rmSync(join(app, "design-review.json"));
+    await add(book);
+    expect(await about(open())).toEqual([[to, to]]);
   });
   it("still follows it while Storybook lists the moved file twice", async () => {
     promoteDraft();

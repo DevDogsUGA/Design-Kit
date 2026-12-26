@@ -55,7 +55,6 @@ import {
   recordApproval,
   type Review,
   type SavedReview,
-  type SeenReview,
 } from "./rules";
 import { createSourceReader, type ItemSources } from "./sources";
 import {
@@ -69,6 +68,9 @@ import { own } from "./values";
 /** One promotion. Another one of the same component has another time. */
 const moveKey = ({ item, approvedAt }: ApprovalFile): string =>
   `${item} ${approvedAt}`;
+
+const NOT_READY =
+  "The app's files change at the moment, so agents cannot begin. Try again when the approval or the command ends.";
 
 const REVIEWER_AGE_MS = 10_000;
 /** How long Storybook may take to list a story file that a failure put back. */
@@ -171,6 +173,8 @@ interface Current {
   unrecovered: string | null;
   /** Says which command of another process changes the files now. */
   running: string | null;
+  /** False when the files could be from a change that did not end. */
+  isVerified: boolean;
 }
 
 export function createReviewBook(options: ReviewBookOptions): ReviewBook {
@@ -195,8 +199,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
    * it ends the app is in a state that means nothing for a review.
    */
   let frozen: Snapshot | null = null;
-  /** What agents saw first, when it could not be saved. */
-  let unsavedSeen: SeenReview | null = null;
   /** The last snapshot from before another studio or command began. */
   let last: Snapshot | null = null;
 
@@ -340,7 +342,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return publish(last ?? snapshot, stored);
     }
     last = snapshot;
-    return publish(snapshot, await noteChanges(snapshot, stored));
+    return publish(snapshot, await noteChanges(snapshot, stored), {
+      isVerified: true,
+    });
   }
 
   async function hasSameApprovals({ facts }: Snapshot): Promise<boolean> {
@@ -360,7 +364,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     };
     const note = (before: SavedReview) => {
       const saved = followPromotions(before, facts);
-      return recordEvents(facts, saved, saved, cause, Date.now(), unsavedSeen);
+      return recordEvents(facts, saved, saved, cause, Date.now());
     };
     if (note(stored.saved) === stored.saved) return stored;
     try {
@@ -390,8 +394,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (from === undefined || endedMoves.includes(key)) continue;
       const later = items.find(({ id }) => id === from);
       if (later) {
-        // Storybook can list the old file for a moment after it moved.
-        if (existsSync(join(appDir, later.file)))
+        // Storybook can list the old file for a moment after it moved, and a
+        // plan can name an item that has no story yet.
+        if (later.isBuilt && existsSync(join(appDir, later.file)))
           endedMoves = [...endedMoves, key];
       } else if (
         items.some(({ id }) => id === to) &&
@@ -411,7 +416,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     {
       unrecovered = null,
       running = null,
-    }: Partial<Pick<Current, "unrecovered" | "running">> = {},
+      isVerified = false,
+    }: Partial<Pick<Current, "unrecovered" | "running" | "isVerified">> = {},
   ): Current {
     const { facts } = snapshot;
     const review = createReview(facts, stored.saved);
@@ -456,6 +462,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       state: { revision, ...content },
       unrecovered,
       running,
+      isVerified,
     };
   }
 
@@ -527,7 +534,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           ? saved
           : recordEvents(
               ...[facts, saved, followPromotions(change.saved, facts)],
-              ...[cause, now, unsavedSeen],
+              ...[cause, now],
             );
       }
       error = change.error;
@@ -806,30 +813,24 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   /**
-   * Someone who has a cursor hears about everything after it. So the review that
-   * they saw is saved first, also when it has nothing yet. Another studio could
-   * otherwise begin with a later one.
+   * Someone who has a cursor hears about everything after it. So nobody gets one
+   * before the review that they saw is saved, for this studio and every other.
    */
   async function keepSeen({
     snapshot: { facts },
     stored,
-    running,
+    isVerified,
   }: Current): Promise<StoredReview> {
     if (stored.saved.seen !== null) return stored;
-    // An approval that is not finished can still go back.
-    if (running !== null || stored.approvingElsewhere !== null) return stored;
-    unsavedSeen ??= seenNow(facts, stored.saved);
-    const seen = unsavedSeen;
-    try {
-      return await store.update((saved, approvingElsewhere) =>
-        saved.seen === null && approvingElsewhere === null
-          ? { ...saved, seen }
-          : saved,
-      );
-    } catch {
-      // This studio still knows it, and the next request tries again.
-      return stored;
-    }
+    const kept = isVerified
+      ? await store.update((saved, approvingElsewhere) =>
+          saved.seen === null && approvingElsewhere === null
+            ? { ...saved, seen: seenNow(facts, saved) }
+            : saved,
+        )
+      : stored;
+    if (kept.saved.seen === null) throw new Error(NOT_READY);
+    return kept;
   }
 
   async function waitForEvents({
@@ -842,8 +843,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     let from = after;
     for (;;) {
       // Storybook can have an error while an agent edits a story.
-      const { saved } = await track(readCurrent).then(keepSeen, () =>
-        store.read(),
+      const { saved } = await track(readCurrent).then(
+        keepSeen,
+        async (error: unknown) => {
+          const stored = await store.read();
+          if (stored.saved.seen === null) throw error;
+          return stored;
+        },
       );
       const { lastEvent, events } = saved;
       from ??= lastEvent;
