@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, LockKeyhole } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import {
   type ItemReview,
   REVIEW_STEPS,
@@ -7,6 +7,8 @@ import {
   type ReviewStep,
 } from "../contract";
 import type { ReviewItem } from "../items";
+import { countOpenThreads, threadsOf } from "../places";
+import type { Annotations } from "./annotations";
 import { type Approval, ApproveButton, ApproveStep } from "./approve";
 import {
   changesOf,
@@ -16,6 +18,7 @@ import {
 } from "./changes";
 import type { CheckRun, Reports } from "./check-run";
 import { Checks, CheckSummary } from "./checks";
+import { Comments } from "./comments";
 import { count, useStudio } from "./context";
 import { decisionsOf, DesignDecisions } from "./decisions";
 import { Hierarchy } from "./hierarchy";
@@ -39,11 +42,25 @@ interface ReviewPanelProps {
   checks: CheckRun;
   reports: Reports;
   approval: Approval | null;
+  tool: Annotations;
   onApprove: (source: string) => void;
 }
 
 export function ReviewPanel(props: ReviewPanelProps) {
-  const { item, step, review, state } = props;
+  const { item, step, review, state, tool } = props;
+  const threads = threadsOf(item.id, state.comments);
+  /**
+   * Open comments show next to the other steps. The reviewer can close them,
+   * until they ask for a thread or for the step.
+   */
+  const at = [item.id, tool.opened, step === "comments"].join(" ");
+  const [choice, setChoice] = useState<{ at: string; isOpen: boolean }>();
+  const hasComments =
+    choice?.at === at
+      ? choice.isOpen
+      : countOpenThreads(threads) > 0 ||
+        step === "comments" ||
+        threads.some(({ id }) => id === tool.focused);
   return (
     <>
       <div className="scroll steps">
@@ -54,12 +71,18 @@ export function ReviewPanel(props: ReviewPanelProps) {
             title={STEP_NAMES[id]}
             meta={<Meta step={id} {...{ item, review, state }} />}
             isDone={isStepDone(review, id)}
-            isOpen={step === id}
+            isCurrent={step === id}
+            isOpen={id === "comments" ? hasComments : step === id}
+            onToggle={
+              id === "comments"
+                ? () => setChoice({ at, isOpen: !hasComments })
+                : undefined
+            }
             isLocked={isLocked(review, id)}
             id={id}
             item={item}
           >
-            {step === id && <Body {...props} step={id} />}
+            <Body {...props} step={id} />
           </Step>
         ))}
       </div>
@@ -85,7 +108,9 @@ function Step({
   title,
   meta,
   isDone,
+  isCurrent,
   isOpen,
+  onToggle,
   isLocked: hasLock,
   children,
 }: {
@@ -95,34 +120,51 @@ function Step({
   title: string;
   meta: ReactNode;
   isDone: boolean;
+  isCurrent: boolean;
   isOpen: boolean;
+  /** For a step that opens next to the current one. The others are links. */
+  onToggle: (() => void) | undefined;
   isLocked: boolean;
   children: ReactNode;
 }) {
   const { links } = useStudio();
   const isComplete = isDone && !hasLock;
+  const current = isCurrent ? "step" : undefined;
+  const head = (
+    <>
+      <i className="stepNumber">
+        {isComplete ? <Check aria-label="Done" role="img" /> : number}
+      </i>
+      {title}
+      <small>{meta}</small>
+      {hasLock ? (
+        <LockKeyhole role="img" aria-label="Locked" />
+      ) : isOpen ? (
+        <ChevronDown />
+      ) : (
+        <ChevronRight />
+      )}
+    </>
+  );
   return (
     <section
       className={cls("step", isComplete && "complete", isOpen && "open")}
     >
       <h2>
-        <StudioLink
-          href={links.review(item, id)}
-          aria-current={isOpen ? "step" : undefined}
-        >
-          <i className="stepNumber">
-            {isComplete ? <Check aria-label="Done" role="img" /> : number}
-          </i>
-          {title}
-          <small>{meta}</small>
-          {hasLock ? (
-            <LockKeyhole role="img" aria-label="Locked" />
-          ) : isOpen ? (
-            <ChevronDown />
-          ) : (
-            <ChevronRight />
-          )}
-        </StudioLink>
+        {onToggle ? (
+          <button
+            type="button"
+            aria-expanded={isOpen}
+            aria-current={current}
+            onClick={onToggle}
+          >
+            {head}
+          </button>
+        ) : (
+          <StudioLink href={links.review(item, id)} aria-current={current}>
+            {head}
+          </StudioLink>
+        )}
       </h2>
       {isOpen && <div className="stepBody">{children}</div>}
     </section>
@@ -165,8 +207,10 @@ function Meta({
     }
     case "checks":
       return variations.length > 0 && <CheckSummary variations={variations} />;
-    case "comments":
-      return "None";
+    case "comments": {
+      const open = countOpenThreads(threadsOf(item.id, state.comments));
+      return open > 0 ? `${open} open` : "None open";
+    }
     case "approve":
       return review.status === "approved" && "Approved";
     default: {
@@ -185,6 +229,7 @@ function Body({
   checks,
   reports,
   approval,
+  tool,
 }: ReviewPanelProps & { step: ReviewStep }) {
   switch (step) {
     case "decisions":
@@ -207,9 +252,8 @@ function Body({
     case "checks":
       if (isLocked(review, step)) return <LockReason review={review} />;
       return <Checks {...{ item, review, checks, reports }} />;
-    // TODO(comments): The interface half of phase 3 lists the threads here.
     case "comments":
-      return <p>{item.name} has no comments.</p>;
+      return <Comments key={item.id} item={item} tool={tool} />;
     case "approve":
       return <ApproveStep key={item.id} {...{ item, review, approval }} />;
     default: {

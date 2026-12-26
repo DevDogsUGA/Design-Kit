@@ -99,6 +99,7 @@ export function Section({
   action,
   className,
   forced = false,
+  opener = 0,
   children,
 }: {
   id: string;
@@ -108,9 +109,16 @@ export function Section({
   className?: string;
   /** Shows the content even when the section is closed. */
   forced?: boolean;
+  /** Opens the section each time that it changes. */
+  opener?: number;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(() => !closedSections().includes(id));
+  const [seen, setSeen] = useState(0);
+  if (seen !== opener) {
+    setSeen(opener);
+    setOpen(true);
+  }
   function toggle() {
     const rest = closedSections().filter((other) => other !== id);
     save("closed-sections", open ? [...rest, id] : rest);

@@ -138,6 +138,22 @@ describe("the next group of variations", () => {
       devices: ["desktop"],
     });
   });
+  it("skips a variation that waits for a comment", () => {
+    const one = {
+      stories: ["one"],
+      devices: ["desktop"] as ["desktop"],
+      themes: ["light"] as ["light"],
+    };
+    const size = { stories: 1, devices: one.devices, themes: one.themes };
+    const first = variationsIn({ variations: list() }, one);
+    const skipped = new Set(["one/desktop/dark"] as const);
+    expect(nextGroup(list(), first, size, skipped)).toEqual({
+      ...one,
+      devices: ["phone"],
+    });
+    const rest = list(["one/desktop/light", "one/phone", "two", "three"]);
+    expect(nextGroup(rest, first, size, skipped)).toBeNull();
+  });
   it("keeps the number of stories", () => {
     const size = { ...whole, stories: 2 };
     expect(next(list(), null, size)).toEqual(group(["one", "two"]));

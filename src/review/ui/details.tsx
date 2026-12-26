@@ -2,11 +2,14 @@ import { ChevronRight, ExternalLink, RotateCcw, Shapes } from "lucide-react";
 import type { MouseEvent } from "react";
 import { ITEM_STATUSES, type ItemReview, type ReviewState } from "../contract";
 import type { ReviewItem, ReviewStory } from "../items";
+import { countOpenThreads, threadsOf } from "../places";
 import { listFields, type PropField, type PropValue } from "../props";
+import type { Annotations } from "./annotations";
 import type { Prepared } from "./app";
 import { ApprovalNote } from "./approve";
 import { Checks, CheckSummary } from "./checks";
 import type { CheckRun, Reports } from "./check-run";
+import { Comments } from "./comments";
 import { useStudio } from "./context";
 import { type Loaded, useProps } from "./data";
 import { DecisionSummary } from "./decisions";
@@ -30,6 +33,7 @@ export function Details({
   args,
   checks,
   reports,
+  tool,
   onStory,
   onArgs,
 }: {
@@ -44,6 +48,7 @@ export function Details({
   args: Args;
   checks: CheckRun;
   reports: Reports;
+  tool: Annotations;
   onStory: (slug: string, event: MouseEvent) => void;
   onArgs: (args: Args) => void;
 }) {
@@ -106,7 +111,7 @@ export function Details({
         </>
       )}
       {state && review && (
-        <ReviewDetails {...{ item, state, review, checks, reports }} />
+        <ReviewDetails {...{ item, state, review, checks, reports, tool }} />
       )}
     </div>
   );
@@ -146,15 +151,30 @@ function ReviewDetails({
   review,
   checks,
   reports,
+  tool,
 }: {
   item: ReviewItem;
   state: ReviewState;
   review: ItemReview;
   checks: CheckRun;
   reports: Reports;
+  tool: Annotations;
 }) {
+  const threads = threadsOf(item.id, state.comments);
+  const open = countOpenThreads(threads);
+  const isAsked = threads.some(({ id }) => id === tool.focused);
   return (
     <>
+      {threads.length > 0 && (
+        <Section
+          id="details.comments"
+          title="Comments"
+          opener={isAsked ? tool.opened : 0}
+          meta={<small>{open > 0 ? `${open} open` : "None open"}</small>}
+        >
+          <Comments key={item.id} item={item} tool={tool} />
+        </Section>
+      )}
       {review.decisions.length > 0 && (
         <Section id="details.design" title="Design">
           <DecisionSummary item={item} state={state} />

@@ -6,16 +6,16 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Area } from "../address";
+import { BUILT, formatAddress, type View } from "../address";
 import type { Comment, Severity } from "../comments";
 import type { FrameReport } from "../frame-messages";
 import type { ReviewItem } from "../items";
-import { type LibraryPlace, type Part, partsAt } from "../places";
+import { findPreview, type LibraryPlace, type Part, partsAt } from "../places";
 import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { isWorkspaceCovered } from "./drawer";
-import { useAddress } from "./use-address";
+import { navigate, useAddress } from "./use-address";
 
 export interface Picked {
   place: LibraryPlace;
@@ -63,6 +63,15 @@ export interface Annotations {
   failure: Failure | null;
   /** Throws the draft away. */
   cancel: () => void;
+  /** The comment whose thread or pin the reviewer chose last. */
+  focused: string | null;
+  /** Counts up each time that the reviewer asks for a thread. */
+  opened: number;
+  /** Shows the thread of a comment. */
+  open: (comment: string) => void;
+  canShow: (comment: Comment) => boolean;
+  /** Restores the preview where the comment was written. */
+  show: (comment: Comment) => void;
   /** Closes the box, or turns Inspect off when no box is open. */
   escape: () => void;
 }
@@ -79,14 +88,23 @@ export const labelOf = ({
   component && /^[A-Z]/.test(component) ? `${component} · ${name}` : name;
 
 export function useAnnotations({
-  area,
-  item,
+  view,
   onAdded,
+  openPanel,
+  onShow,
 }: {
-  area: Area;
-  item: ReviewItem | null;
-  onAdded: (comment: Comment, about: ReviewItem) => void;
+  view: View;
+  onAdded: (about: ReviewItem) => void;
+  /** Without `isAsked`, only next to the preview and not over it. */
+  openPanel: (isAsked: boolean) => void;
+  /** Before the page opens the address of a comment's preview. */
+  onShow: (to: {
+    address: string;
+    storyId: string;
+    props: LibraryPlace["props"];
+  }) => void;
 }): Annotations {
+  const { area, item, step } = view;
   const { project, state } = useStudio();
   const [isInspecting, setInspecting] = useState(true);
   const [isPaused, setPaused] = useState(false);
@@ -95,6 +113,8 @@ export function useAnnotations({
   const [draft, setDraft] = useState(BLANK);
   const { run, isRunning: isSaving, failure } = useAction();
   const anchor = useRef<HTMLElement>(null);
+  const [focused, setFocused] = useState<string | null>(null);
+  const [opened, setOpened] = useState(0);
 
   // Library and Review both open with Inspect on.
   useEffect(() => setInspecting(true), [area]);
@@ -127,7 +147,36 @@ export function useAnnotations({
     const added = outcome.state.comments.findLast(
       (comment) => comment.item === part.item.id && comment.text === text,
     );
-    if (added) onAdded(added, part.item);
+    if (added) openThread(added.id, false);
+    onAdded(part.item);
+  }
+  function openThread(comment: string, isAsked: boolean) {
+    setFocused(comment);
+    setOpened((count) => count + 1);
+    openPanel(isAsked);
+  }
+  function show(comment: Comment) {
+    const found = findPreview(comment.place, project.items);
+    if (!found) return;
+    const { place, story } = found;
+    const hasProps = Object.keys(place.props).length > 0;
+    const isVariation =
+      step === "variations" && item?.id === place.item && !place.design;
+    const address = formatAddress(
+      {
+        item: found.item,
+        // Only the Library shows changed props.
+        ...(area === "library" || hasProps
+          ? { area: "library" }
+          : { area, step: isVariation ? step : "comments" }),
+        ...{ designs: [place.design ?? BUILT], stories: [place.story] },
+        ...{ devices: [place.device], themes: [place.theme] },
+      },
+      project,
+    );
+    setFocused(comment.id);
+    onShow({ address, storyId: story.id, props: place.props });
+    navigate(address, "push");
   }
 
   const press = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -153,7 +202,9 @@ export function useAnnotations({
 
   return {
     ...{ isInspecting, isPaused, setPaused, picked, anchor, draft, setDraft },
-    ...{ isSaving, failure, escape },
+    ...{ isSaving, failure, escape, focused, opened, show },
+    open: (comment) => openThread(comment, true),
+    canShow: ({ place }) => findPreview(place, project.items) !== null,
     setInspecting(isOn) {
       setInspecting(isOn);
       if (!isOn) setPicked(null);

@@ -304,9 +304,22 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
         );
     },
   });
+  /** The address of a comment's preview, which the drawer must not cover. */
+  const shownAt = useRef<string | null>(null);
   const tool = useAnnotations({
-    ...{ area, item },
-    onAdded: (_, about) => setToast(`Comment added to ${about.name}.`),
+    view,
+    onAdded: (about) => setToast(`Comment added to ${about.name}.`),
+    openPanel(isAsked) {
+      if (!isAsked && (isCompact || isFull)) return;
+      setFull(false);
+      if (isCompact) setDrawer("right");
+      else setWide((before) => ({ ...before, right: true }));
+    },
+    onShow({ address, storyId, props }) {
+      setEdits((before) => ({ ...before, [storyId]: props }));
+      setDrawer(null);
+      shownAt.current = address;
+    },
   });
   useEffect(() => {
     if (!toast) return;
@@ -321,7 +334,9 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
   useEffect(() => {
     // In a narrow window, the reviewer needs the panel for every other step.
     const needsPanel = area === "review" && step && step !== "variations";
-    setDrawer(needsPanel ? "right" : null);
+    const isPreview = shownAt.current === currentAddress();
+    shownAt.current = null;
+    setDrawer(needsPanel && !isPreview ? "right" : null);
   }, [item?.id, area, step]);
   useEffect(() => {
     function press(event: KeyboardEvent) {
@@ -395,6 +410,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
           args={edits[story.id] ?? {}}
           checks={checks}
           reports={reports}
+          tool={tool}
           onStory={(slug: string, event: MouseEvent) =>
             picks.story(slug, event)
           }
@@ -409,7 +425,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
       );
     return (
       <ReviewPanel
-        {...{ item, step, review, state, checks, reports, approval }}
+        {...{ item, step, review, state, checks, reports, approval, tool }}
         variations={current}
         onApprove={(source) => approve(item, source)}
       />

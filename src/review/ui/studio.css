@@ -1090,6 +1090,177 @@ body {
   }
 }
 
+/* Threads of comments. */
+#studio {
+  .notes + .notes {
+    margin-top: 16px;
+  }
+  .notes h3 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 5px;
+    font-size: 13px;
+    font-weight: 620;
+  }
+  .notes h3 small {
+    margin-left: auto;
+  }
+  .notes svg.lucide {
+    width: 14px;
+    height: 14px;
+  }
+  .notes summary {
+    margin-top: 6px;
+    cursor: pointer;
+  }
+  .comment {
+    margin-top: 8px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--fill);
+    scroll-margin: 12px;
+  }
+  .comment.focusedComment {
+    outline: 2px solid var(--blue);
+  }
+  .comment p {
+    color: var(--ink);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .comment > .row {
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .comment button {
+    flex: none;
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--blue);
+    font-size: 12px;
+  }
+  .comment button:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+  }
+  .comment .locate {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    min-height: 24px;
+    padding: 2px 0;
+    color: var(--soft);
+    font-size: 11px;
+    line-height: 1.5;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .locate svg.lucide {
+    display: inline;
+    margin-left: 3px;
+    vertical-align: -2px;
+  }
+  .commentNumber {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50% 50% 50% 3px;
+    background: var(--pin);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 640;
+    font-variant-numeric: tabular-nums;
+  }
+  .severityTag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 6px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--light);
+    color: var(--blue);
+    font-size: 11px;
+    font-weight: 560;
+  }
+  .notes .severityTag svg.lucide {
+    width: 12px;
+    height: 12px;
+  }
+  .severityTag.blocking {
+    background: #fbe3e3;
+    color: #a3262c;
+  }
+  .commentSource {
+    display: block;
+    margin-top: 3px;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+  .commentSource.noted {
+    color: var(--warn);
+  }
+  .commentBy {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .commentBy strong {
+    color: var(--ink);
+  }
+  .thread {
+    display: grid;
+    gap: 8px;
+    margin: 9px 0 4px;
+    padding: 0 0 0 10px;
+    border-left: 2px solid var(--line);
+    list-style: none;
+  }
+  .comment .addressedNote {
+    margin-top: 8px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    background: #dcf3e8;
+  }
+  .comment > .commentActions {
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin-top: 4px;
+  }
+  .commentActions small {
+    width: 100%;
+  }
+  .commentEditor {
+    display: grid;
+    gap: 7px;
+    margin: 6px 0;
+    scroll-margin: 20px;
+  }
+  .commentEditor .row {
+    justify-content: flex-end;
+  }
+  .comment .commentEditor button {
+    padding: 0 8px;
+  }
+  .comment .severity button {
+    flex: 1;
+  }
+  [data-ui="dark"] .addressedNote {
+    background: #17392b;
+  }
+  [data-ui="dark"] .severityTag.blocking {
+    background: #552a2f;
+    color: #ffb9bc;
+  }
+}
+
 /* Details. */
 #studio {
   .details {
@@ -1324,7 +1495,7 @@ body {
   .details .steps > .step {
     padding: 0;
   }
-  .step > h2 > a {
+  .step > h2 > :is(a, button) {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1333,10 +1504,16 @@ body {
     color: inherit;
     font-size: 14px;
     font-weight: 620;
+    text-align: left;
     text-decoration: none;
     outline-offset: -3px;
   }
-  .step > h2 > a:hover {
+  .step > h2 > button {
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+  .step > h2 > :is(a, button):hover {
     background: var(--fill);
   }
   .step h2 small {
@@ -1825,6 +2002,11 @@ body {
     background: #17392b;
     color: #59cea2;
   }
+  .cellButton.feedback {
+    border-color: transparent;
+    background: var(--light);
+    color: var(--blue);
+  }
   .cellButton[aria-current="true"] {
     outline: 2px solid #4f66e4;
     outline-offset: 0;
@@ -1966,6 +2148,9 @@ body {
   }
   .onScreen small svg.lucide {
     width: 12px;
+  }
+  .onScreen .noted {
+    color: var(--blue);
   }
   .onScreen .link {
     min-height: 18px;

@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BUILT, formatAddress, type View } from "../address";
 import type { ReviewState, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
+import { flaggedVariations } from "../places";
 import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
@@ -23,8 +24,13 @@ export interface VariationReview {
   /** Pending ones whose preview shows an error, so they get no approval. */
   failed: Variation[];
   isSeen: (variation: Variation) => boolean;
+  /** Waits for a blocking comment, so no button approves it. */
+  isFlagged: (variation: Variation) => boolean;
+  /** How many variations of the item are approved. */
+  approved: number;
   /** The item is approved, so nothing can be taken back. */
   isCovered: boolean;
+  /** Not approved, and without a blocking comment. */
   pending: Variation[];
   isRunning: boolean;
   failure: Failure | null;
@@ -78,6 +84,7 @@ export function useVariationReview(
   const { item } = view;
   const review = item ? state?.items[item.id] : undefined;
   const variations = review?.variations ?? [];
+  const flagged = flaggedVariations(item?.id ?? "", state?.comments ?? []);
   const hasApproval = review !== undefined && isCovered(review);
   const isOpen =
     view.area === "review" &&
@@ -110,7 +117,7 @@ export function useVariationReview(
     // The step opens at the first variation that is not approved.
     size.current = { ...sizeOf(view), stories: 1 };
     const { stories, devices, themes } = view;
-    const first = nextGroup(variations, [], size.current);
+    const first = nextGroup(variations, [], size.current, flagged);
     open(item, first ?? { stories, devices, themes }, "replace");
   });
 
@@ -121,7 +128,9 @@ export function useVariationReview(
       : [];
   const sight = (variation: Variation) =>
     item && review ? sightOf(previews, item.id, review, variation) : "loading";
-  const unapproved = shown.filter(({ isApproved }) => !isApproved);
+  const isPending = ({ key, isApproved }: Variation) =>
+    !isApproved && !flagged.has(key);
+  const unapproved = shown.filter(isPending);
   const approvable = unapproved.filter(
     (variation) => sight(variation) === "seen",
   );
@@ -155,7 +164,7 @@ export function useVariationReview(
     const changed = changing.filter(
       (variation) =>
         variation.isApproved !== isApproved &&
-        (!isApproved || sight(variation) === "seen"),
+        (!isApproved || (isPending(variation) && sight(variation) === "seen")),
     );
     if (!item || !review || changed.length === 0) return null;
     setMarked(item.id);
@@ -173,7 +182,7 @@ export function useVariationReview(
     });
   }
   function next() {
-    const group = nextGroup(variations, shown, size.current);
+    const group = nextGroup(variations, shown, size.current, flagged);
     if (item && group) open(item, group, "push");
   }
   async function approveNext() {
@@ -184,16 +193,27 @@ export function useVariationReview(
     if (!outcome?.ok || currentAddress() !== from) return;
     const now = outcome.state.items[item.id];
     if (!now) return;
-    const following = nextGroup(now.variations, shown, size.current);
-    if (following) open(item, following, "push");
-    else navigate(links.review(item, firstOpenStep(now)), "push");
+    const following = nextGroup(
+      now.variations,
+      shown,
+      size.current,
+      flaggedVariations(item.id, outcome.state.comments),
+    );
+    if (following) {
+      open(item, following, "push");
+      return;
+    }
+    const step = firstOpenStep(now);
+    // The variations that are left wait for comments.
+    const to = step === "variations" ? "comments" : step;
+    navigate(links.review(item, to), "push");
   }
   function pick(variation: Variation) {
     if (!item || !review) return;
     const { code, source } = review;
     setDropped(null);
     cover.close();
-    if (!variation.isApproved)
+    if (isPending(variation))
       setPicks((before) => [
         ...before.filter(({ key }) => key !== variation.key),
         { item: item.id, key: variation.key, code, source },
@@ -256,10 +276,12 @@ export function useVariationReview(
 
   if (!isOpen) return { current: null, takeBackMarks };
   const keys = new Set(shown.map(({ key }) => key));
-  const pending = variations.filter(({ isApproved }) => !isApproved);
+  const pending = variations.filter(isPending);
   const current: VariationReview = {
     ...{ shown, approvable, loading, failed, pending, isRunning, pick, undo },
     isSeen: (variation) => sight(variation) === "seen",
+    isFlagged: ({ key, isApproved }) => !isApproved && flagged.has(key),
+    approved: variations.filter(({ isApproved }) => isApproved).length,
     isWaiting: ({ key }) => picks.some((other) => other.key === key),
     failure:
       dropped?.at === currentAddress()

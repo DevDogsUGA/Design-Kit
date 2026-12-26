@@ -125,6 +125,7 @@ export function Stage({
                         isDisabled={
                           current.isRunning ||
                           current.isCovered ||
+                          current.isFlagged(variation) ||
                           // Taking an approval back needs no preview.
                           !(variation.isApproved || current.isSeen(variation))
                         }

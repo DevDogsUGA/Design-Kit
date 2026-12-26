@@ -1,6 +1,6 @@
 /** Which variations the reviewer sees at once, and which come next. */
 import type { ColorScheme } from "../../theme/types";
-import type { ItemReview, Variation } from "../contract";
+import type { ItemReview, Variation, VariationKey } from "../contract";
 import type { View } from "../address";
 import type { Device } from "../project";
 
@@ -46,11 +46,13 @@ export function nextGroup(
   variations: readonly Variation[],
   shown: readonly Variation[],
   size: GroupSize,
+  /** Pending ones that nobody can approve now. */
+  skipped: ReadonlySet<VariationKey> = new Set(),
 ): Group | null {
   const all = rowsOf(variations).flatMap(({ cells }) => cells);
   const seen = new Set(shown.map(({ key }) => key));
   const pending = all.filter(
-    ({ key, isApproved }) => !isApproved && !seen.has(key),
+    ({ key, isApproved }) => !isApproved && !seen.has(key) && !skipped.has(key),
   );
   // One variation moves to the next one in its row, and not to the next story.
   const isSingle =

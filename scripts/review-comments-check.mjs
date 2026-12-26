@@ -225,10 +225,13 @@ try {
     await page.setViewportSize({ width: 1500, height: 900 });
     await page.waitForTimeout(200);
   }
+  /** Null for any number of previews. */
   const settled = (count = 1) =>
     page.waitForFunction(
       (count) =>
-        document.querySelectorAll(".frame .preview").length === count &&
+        (count
+          ? document.querySelectorAll(".frame .preview").length === count
+          : document.querySelector(".frame .preview")) &&
         !document.querySelector(".frame .preview[data-loading]"),
       count,
       { timeout: 45_000 },
@@ -241,6 +244,13 @@ try {
   const box = page.locator(".commentBox");
   const field = box.getByRole("textbox", { name: "Comment" });
   const inspect = page.getByRole("switch", { name: "Inspect" });
+  /** The preview hears about the switch in a message. */
+  async function setInspect(isActive) {
+    if ((await isOn(inspect)) !== isActive) await inspect.click();
+    await preview
+      .locator("#design-kit-review-inspecting")
+      .waitFor({ state: isActive ? "attached" : "detached" });
+  }
   const outline = page.locator(".pickOutline:not(.scope)");
   const toast = page.locator(".toast");
   const isOn = (toggle) =>
@@ -252,6 +262,12 @@ try {
       ...["x", "y", "width", "height"].map((key) => Math.abs(a[key] - b[key])),
     );
   }
+
+  /** The thread with this number in the panel. */
+  const thread = (number) =>
+    page.getByRole("article", { name: `Comment ${number}`, exact: true });
+  const act = (number, name) =>
+    thread(number).getByRole("button", { name, exact: true });
 
   // ---- Inspect
 
@@ -286,11 +302,10 @@ try {
   await field.press("Shift+Enter");
   await field.pressSequentially("af1");
   await preview.getByRole("button", { name: "Not now" }).click({ force: true });
-  await page.waitForFunction(
-    () =>
-      document.querySelector(".commentBox strong").innerText ===
-      "Board · button",
-  );
+  // Both buttons have the same label, so the outline tells them apart.
+  const disabled = preview.getByRole("button", { name: "Not now" });
+  for (let i = 0; i < 40 && (await distance(outline, disabled)) > 3; i += 1)
+    await page.waitForTimeout(50);
   check(
     "The text stays when the reviewer picks another element, also a disabled one",
     (await field.inputValue()) === "Use a verb\naf1",
@@ -303,10 +318,11 @@ try {
     "Escape closes the popover, and then turns Inspect off",
     closed && !(await isOn(inspect)),
   );
+  await setInspect(false);
   await counter.click();
   await preview.getByText("Clicked 1").waitFor();
   check("The app works with Inspect off", (await box.count()) === 0);
-  await inspect.click();
+  await setInspect(true);
 
   // Someone who uses only the keyboard.
   await inspect.focus();
@@ -373,9 +389,9 @@ try {
   );
 
   // Portals, sticky elements and play functions.
-  await inspect.click();
+  await setInspect(false);
   await preview.getByRole("button", { name: "Open dialog" }).click();
-  await inspect.click();
+  await setInspect(true);
   await preview.getByText("In a portal").click();
   await box.waitFor();
   check(
@@ -430,6 +446,149 @@ try {
   await page.getByRole("switch", { name: "Animations" }).click();
   await paused.waitFor({ state: "detached" });
   check("The switch pauses the animations of the previews", true);
+
+  // ---- Threads. 1 is on Badge, 2 and 3 are on Board.
+
+  await open("/library/comments-board?story=plays&theme=dark");
+  await act(2, "Reply").waitFor();
+  check(
+    "The Library lists the item's comments and those on components inside",
+    (await page.locator(".notes").count()) === 2 &&
+      (await page
+        .getByRole("button", { name: /^Comments/ })
+        .innerText()
+        .then((text) => text.includes("3 open"))) &&
+      (await thread(1).innerText()).includes("Badge in Board"),
+    await thread(1).innerText(),
+  );
+  await thread(2).locator(".locate").click();
+  await page.waitForURL((to) => !to.href.includes("plays"));
+  await settled();
+  check(
+    "The place of a comment restores its story, device and theme",
+    !page.url().includes("dark") && !page.url().includes("plays"),
+    page.url(),
+  );
+  const kind = page.locator(".propEditor").getByRole("textbox");
+  await kind.first().fill("Edited");
+  await preview.getByRole("heading", { name: "Edited" }).click();
+  await field.fill("Too long");
+  await field.press("Enter");
+  await box.waitFor({ state: "detached" });
+  check(
+    "A new comment gets the focus in the panel",
+    ((await thread(4).getAttribute("class")) ?? "").includes("focused") &&
+      lastPosted("add-comment").place.props.title === "Edited",
+  );
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await preview.getByRole("heading", { name: "Board" }).waitFor();
+  await thread(4).locator(".locate").click();
+  await preview.getByRole("heading", { name: "Edited" }).waitFor();
+  check("The place of a comment restores its props", true);
+
+  await act(2, "Reply").click();
+  const reply = thread(2).getByRole("textbox", { name: "Reply" });
+  await reply.fill("At most three words");
+  await reply.press("Enter");
+  await thread(2).locator(".thread").waitFor();
+  await act(2, "Edit").click();
+  const edit = thread(2).getByRole("textbox", { name: "Edit comment" });
+  await edit.fill("Much shorter");
+  // The thread changes while the reviewer writes.
+  fake.agent.reply(2, "Which words?");
+  await thread(2).getByText("Which words?").waitFor();
+  await edit.press("Enter");
+  await thread(2).getByRole("alert").waitFor();
+  const isKept = (await edit.inputValue()) === "Much shorter";
+  await edit.press("Enter");
+  await edit.waitFor({ state: "detached" });
+  check(
+    "An edit of an old thread is refused once, and keeps the text",
+    isKept && (await thread(2).innerText()).includes("Much shorter"),
+  );
+  await act(2, "Edit").click();
+  await edit.press("Escape");
+  await edit.waitFor({ state: "detached" });
+  await look("threads", [1500, 900]);
+  await act(2, "Resolve").click();
+  await page.getByText("1 resolved").click();
+  await act(2, "Reopen").click();
+  await act(2, "Resolve").waitFor();
+  check("A comment can be resolved and opened again", true);
+  await act(4, "Delete").click();
+  await act(4, "Keep").click();
+  await act(4, "Delete").click();
+  await act(4, "Delete comment").click();
+  await thread(4).waitFor({ state: "detached" });
+  check("A comment can be deleted after a second click", true);
+  fake.agent.address(3, "It has one word now.");
+  await thread(3).getByText("Claude addressed this.").waitFor();
+  check("The panel says what an agent did about a comment", true);
+
+  // In the Review, comment 3 is on another story than this one.
+  await open("/review/comments-board/variations?story=plain", null);
+  await page.getByRole("switch", { name: "Inspect" }).waitFor();
+  const strip = page.locator(".reviewStrip");
+  const row = page.locator(".variationTable tbody tr");
+  const [total, cells] = [
+    await page.locator(".cellButton").count(),
+    await row.first().locator(".cellButton").count(),
+  ];
+  await title.click();
+  await field.fill("Too close to the edge");
+  await field.press("Enter");
+  await box.waitFor({ state: "detached" });
+  await strip
+    .getByText("with feedback")
+    .or(strip.getByText("Has feedback"))
+    .waitFor();
+  const number = lastPosted("add-comment") && fake.comments.at(-1).number;
+  check(
+    "A blocking comment flags its variation, and the page stays there",
+    page.url().includes("/variations") &&
+      (await row
+        .first()
+        .getByRole("button", { name: /Has feedback/ })
+        .count()) === 1 &&
+      (await act(number, "Resolve").count()) === 1,
+    page.url(),
+  );
+  await look("flagged", [1500, 900, 375]);
+  for (let left = total; left > 0; left -= 1) {
+    if (!page.url().includes("/variations")) break;
+    await page
+      .locator(".frame .preview[data-loading]")
+      .waitFor({ state: "detached" });
+    const next = strip.getByRole("button", { name: /Approve & Next/ });
+    const before = page.url();
+    if (await next.isEnabled().catch(() => false)) {
+      await next.click();
+      await page
+        .waitForURL((to) => to.href !== before, { timeout: 12_000 })
+        .catch(() => {});
+    } else await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(100);
+  }
+  const marked = posted
+    .filter(({ type }) => type === "mark-variations")
+    .flatMap(({ variations }) => variations);
+  const flagged = fake.comments
+    .filter(
+      ({ item, severity, isResolved, place }) =>
+        item === "comments-board" &&
+        severity === "blocking" &&
+        !isResolved &&
+        place,
+    )
+    .map(({ place }) => `${place.story}/${place.device}/${place.theme}`);
+  check(
+    "Approve & Next skips the variations with feedback, then opens another step",
+    !page.url().includes("/variations") &&
+      cells > 0 &&
+      marked.length === total - new Set(flagged).size &&
+      !marked.some((key) => flagged.includes(key)),
+    `${marked.length} of ${total} marked, ${flagged.join()} flagged, ${page.url()}`,
+  );
 
   check("axe finds nothing", found.length === 0, found.join("\n      "));
   check(

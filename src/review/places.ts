@@ -1,8 +1,9 @@
 /** Where comments belong: an item, a preview and a variation. */
+import { BUILT, versionsOf } from "./address";
 import type { Comment, CommentPlace } from "./comments";
 import type { ItemReview, VariationKey } from "./contract";
 import type { FramePart } from "./frame-messages";
-import type { ReviewItem } from "./items";
+import type { ReviewItem, ReviewStory } from "./items";
 
 /** `story` is a slug, so a comment keeps its place when a draft moves. */
 export type LibraryPlace = Extract<CommentPlace, { view: "library" }>;
@@ -64,6 +65,21 @@ export const isSamePlace = (a: LibraryPlace, b: LibraryPlace): boolean =>
     (key) => a[key] === b[key],
   ) && sorted(a.props) === sorted(b.props);
 
+/** Null when the app no longer has the preview. */
+export function findPreview(
+  place: CommentPlace | null,
+  items: readonly ReviewItem[],
+): { item: ReviewItem; story: ReviewStory; place: LibraryPlace } | null {
+  if (place?.view !== "library") return null;
+  const item = items.find(({ id }) => id === place.item);
+  const story =
+    item &&
+    versionsOf(item)
+      .find(({ design }) => design === (place.design ?? BUILT))
+      ?.stories.find(({ slug }) => slug === place.story);
+  return story ? { item, story, place } : null;
+}
+
 /** The comments that an item has to settle. */
 export const commentsOn = (
   item: string,
@@ -79,6 +95,18 @@ export const commentsInside = (
     ({ item: about, place }) =>
       about !== item && place?.view === "library" && place.item === item,
   );
+
+/** Every comment that the item's panel lists. */
+export const threadsOf = (
+  item: string,
+  comments: readonly Comment[],
+): Comment[] => [
+  ...commentsOn(item, comments),
+  ...commentsInside(item, comments),
+];
+
+export const countOpenThreads = (comments: readonly Comment[]): number =>
+  comments.filter(({ isResolved }) => !isResolved).length;
 
 export const isBlocking = ({
   severity,

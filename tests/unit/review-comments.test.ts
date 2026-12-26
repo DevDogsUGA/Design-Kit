@@ -5,6 +5,7 @@ import type { ReviewItem } from "../../src/review/items";
 import {
   commentsInside,
   commentsOn,
+  findPreview,
   flaggedVariations,
   isSamePlace,
   type LibraryPlace,
@@ -41,6 +42,29 @@ function comment(number: number, values: Partial<Comment> = {}): Comment {
     ...values,
   };
 }
+
+describe("the preview of a comment", () => {
+  it("finds the story of the built version", () => {
+    expect(findPreview(place, items)?.story.id).toBe("panel--plain");
+  });
+  it("finds the story of a design", () => {
+    const story = { id: "panel-b--plain", slug: "plain", name: "Plain" };
+    const design = "b";
+    const found = findPreview({ ...place, design }, [
+      {
+        ...panel,
+        versions: [{ design, file: "src/b.stories.tsx", stories: [story] }],
+      },
+    ]);
+    expect(found?.story.id).toBe("panel-b--plain");
+  });
+  it("is null when the item, the design or the story is gone", () => {
+    expect(findPreview(null, items)).toBeNull();
+    expect(findPreview(place, [card])).toBeNull();
+    expect(findPreview({ ...place, design: "b" }, items)).toBeNull();
+    expect(findPreview({ ...place, story: "other" }, items)).toBeNull();
+  });
+});
 
 describe("the components around an element", () => {
   const part = (component: string, file: string) => ({
