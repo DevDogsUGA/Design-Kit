@@ -28,3 +28,18 @@ export const DEVICE_IDS = [
   "tablet",
   "phone",
 ] as const satisfies readonly Device[];
+
+/** The preview sizes, with the ones that design-kit.json sets. */
+export function mergeDevices(
+  sizes: Partial<Record<Device, DeviceSize>> = {},
+): Record<Device, DeviceSize> {
+  const size = (device: Device): DeviceSize => {
+    const { width, height } = sizes[device] ?? DEVICES[device];
+    return { width, height };
+  };
+  return {
+    desktop: size("desktop"),
+    tablet: size("tablet"),
+    phone: size("phone"),
+  };
+}
