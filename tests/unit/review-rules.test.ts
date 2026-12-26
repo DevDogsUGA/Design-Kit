@@ -1524,6 +1524,7 @@ describe("a result that is not complete", () => {
 });
 
 describe("agents", () => {
+  const seen = { comment: "x", version: "v" };
   const actions: Record<BookAction["type"], BookAction> = {
     decide: { type: "decide", decision: "x", version: "v", choice: null },
     "send-changes": { type: "send-changes", changes: [] },
@@ -1557,6 +1558,25 @@ describe("agents", () => {
       results: [],
     },
     "mark-addressed": { type: "mark-addressed", decision: "x", text: "x" },
+    "add-comment": {
+      type: "add-comment",
+      item: "x",
+      place: { view: "site", path: "/", device: "phone", theme: "dark" },
+      element: null,
+      text: "x",
+      severity: "blocking",
+      source: "s",
+    },
+    "edit-comment": {
+      ...seen,
+      type: "edit-comment",
+      text: "x",
+      severity: "blocking",
+    },
+    "delete-comment": { ...seen, type: "delete-comment" },
+    reply: { type: "reply", comment: "x", text: "x" },
+    "resolve-comment": { ...seen, type: "resolve-comment", isResolved: true },
+    "send-feedback": { type: "send-feedback", comments: [], changes: [] },
   };
   it("can only say that a change is built", () => {
     const allowed = (actor: Actor) =>
@@ -1564,7 +1584,7 @@ describe("agents", () => {
         .filter((action) => refuseActor(actor, action) === null)
         .map(({ type }) => type);
     expect(allowed(agent)).toEqual(["mark-addressed"]);
-    expect(allowed(reviewer)).toHaveLength(8);
+    expect(allowed(reviewer)).toHaveLength(14);
   });
   it("cannot see or finish a draft", () => {
     const given = facts({ decisions: [banner] });

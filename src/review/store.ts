@@ -27,16 +27,21 @@ import type {
   Waiver,
 } from "./rules";
 import { EMPTY_REVIEW } from "./rules";
+import type { SavedComment } from "./threads";
 import {
   isRecord,
   isVariationKey,
+  readAuthor,
   readChoice,
   readDevices,
+  readElement,
   readId,
   readIssue,
   readList,
+  readPlace,
   readQuestion,
   readRecord,
+  readSeverity,
   readVariationKey,
 } from "./values";
 
@@ -257,8 +262,59 @@ export function parseSaved(text: string): SavedReview | null {
   const checks = readRecord(value.checks, readChecks);
   const waived = readRecord(value.waived, readWaived);
   const ended = readRecord(value.ended, readEnded);
-  return decisions && approved && checks && waived && ended
-    ? { decisions, approved, checks, waived, ended }
+  // An older version saved no comments.
+  const comments = readList(value.comments ?? [], readComment);
+  if (!(decisions && approved && checks && waived && ended && comments))
+    return null;
+  const numbers = comments.map(({ number }) => number);
+  const { lastNumber } = value;
+  return {
+    ...{ decisions, approved, checks, waived, ended, comments },
+    lastNumber: Math.max(
+      typeof lastNumber === "number" ? lastNumber : 0,
+      ...numbers,
+    ),
+  };
+}
+
+function readComment(value: unknown): SavedComment | null {
+  if (!isRecord(value)) return null;
+  const { number, text, at, isSent, isResolved, isAboutOldCode } = value;
+  const id = readId(value.id);
+  const severity = readSeverity(value.severity);
+  const by = readAuthor(value.by);
+  const replies = readList(value.replies, readReply);
+  const item = value.item === null ? null : readId(value.item);
+  const place = value.place === null ? null : readPlace(value.place);
+  const element = value.element === null ? null : readElement(value.element);
+  const addressed =
+    value.addressed === null ? null : readAddressed(value.addressed);
+  if (
+    (item === null && value.item !== null) ||
+    (place === null && value.place !== null) ||
+    (element === null && value.element !== null) ||
+    (addressed === null && value.addressed !== null) ||
+    !(id && severity && by && replies) ||
+    typeof number !== "number" ||
+    typeof text !== "string" ||
+    typeof at !== "number" ||
+    typeof isSent !== "boolean" ||
+    typeof isResolved !== "boolean" ||
+    typeof isAboutOldCode !== "boolean"
+  )
+    return null;
+  return {
+    ...{ id, number, item, place, element, text, severity, by, at },
+    ...{ isSent, replies, addressed, isResolved, isAboutOldCode },
+  };
+}
+
+function readReply(value: unknown): SavedComment["replies"][number] | null {
+  if (!isRecord(value)) return null;
+  const { text, at } = value;
+  const [id, by] = [readId(value.id), readAuthor(value.by)];
+  return id && by && typeof text === "string" && typeof at === "number"
+    ? { id, by, text, at }
     : null;
 }
 

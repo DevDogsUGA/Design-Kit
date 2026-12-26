@@ -35,8 +35,8 @@ import type {
   ActionResult,
   ApprovalFile,
   ApprovalPlan,
-  ReviewAction,
   ReviewState,
+  StudioAction,
 } from "./contract";
 import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
@@ -71,7 +71,7 @@ export interface ReviewBook {
   /** An agent does not see the drafts of the reviewer. */
   readState: (actor?: Actor) => Promise<ReviewState>;
   /** Resolves when the action is saved. An approval can take minutes. */
-  act: (action: ReviewAction, actor: Actor) => Promise<ActionResult>;
+  act: (action: StudioAction, actor: Actor) => Promise<ActionResult>;
   /** An agent says that a sent change is in the code. */
   markAddressed: (
     change: { decision: string; text: string },
@@ -307,8 +307,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         colorSchemes: [...facts.colorSchemes],
       },
       ...describeReview(review),
-      // TODO(comments): The server half of phase 3 fills both.
-      comments: [],
       hasAgent: false,
       approving:
         approving ??
@@ -393,7 +391,12 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       error =
         running === null ? null : refuseDuringApproval(review, action, running);
       if (error !== null) return saved;
-      const change = applyAction(review, action, actor, Date.now());
+      const change = applyAction(
+        review,
+        action,
+        nameActor(actor, current.snapshot.reviewer),
+        Date.now(),
+      );
       if (change.ok) return change.saved;
       error = change.error;
       return saved;
@@ -701,6 +704,12 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     },
   };
 }
+
+/** The server knows the reviewer's name, and no request can choose it. */
+const nameActor = (actor: Actor, reviewer: string | null): Actor =>
+  actor.role === "agent"
+    ? actor
+    : { role: "reviewer", ...(reviewer !== null && { name: reviewer }) };
 
 const LOST_LOCK =
   "Someone deleted .design-kit/approval-lock, so another studio may change the same files. Nothing was approved or withdrawn. Try again.";

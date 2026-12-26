@@ -30,7 +30,7 @@ import {
   createReviewBook,
   type ReviewBook,
 } from "../../src/review/book";
-import type { ReviewAction } from "../../src/review/contract";
+import type { StudioAction } from "../../src/review/contract";
 import { createSourceReader } from "../../src/review/sources";
 import { type Asked, withSeen } from "./review-asked";
 
@@ -134,13 +134,13 @@ function open(): ReviewBook {
   books.push(book);
   return book;
 }
-async function ask(book: ReviewBook, action: Asked<ReviewAction>) {
+async function ask(book: ReviewBook, action: Asked<StudioAction>) {
   return book.act(
-    withSeen<ReviewAction>(action, await book.readState()),
+    withSeen<StudioAction>(action, await book.readState()),
     reviewer,
   );
 }
-async function act(book: ReviewBook, action: Asked<ReviewAction>) {
+async function act(book: ReviewBook, action: Asked<StudioAction>) {
   const result = await ask(book, action);
   if (!result.ok) throw new Error(result.error);
   return result;
@@ -384,6 +384,62 @@ describe("an approval of a draft", () => {
   });
 });
 
+describe("comments on a draft", () => {
+  const comment = (
+    severity: "blocking" | "suggestion",
+  ): Asked<StudioAction> => ({
+    type: "add-comment",
+    item: "draft-chip",
+    place: {
+      ...{ view: "library", item: "draft-chip", story: "default" },
+      ...{ design: null, device: "phone", theme: "light", props: {} },
+    },
+    element: null,
+    text: "Rounder.",
+    severity,
+  });
+  it("follow it when the approval moves it", async () => {
+    component("draft/chip");
+    const book = open();
+    await act(book, comment("blocking"));
+    const [open_] = (await book.readState()).comments;
+    await act(book, {
+      type: "resolve-comment",
+      comment: open_?.id ?? "",
+      isResolved: true,
+    });
+    await finish(book, "draft-chip");
+    // The reviewer can write while the approval runs.
+    duringChecks = () => act(book, comment("suggestion"));
+    const { state } = await act(book, { type: "approve", item: "draft-chip" });
+    expect(state.items["ui-chip"]?.status).toBe("approved");
+    expect(state.comments).toMatchObject([
+      { number: 1, item: "ui-chip", place: { item: "ui-chip" } },
+      { number: 2, item: "ui-chip", place: { item: "ui-chip" } },
+    ]);
+    await act(book, {
+      type: "resolve-comment",
+      comment: open_?.id ?? "",
+      isResolved: false,
+    });
+    expect((await book.readState()).items["ui-chip"]?.status).toBe("feedback");
+  });
+  it("stop the approval when they arrive during the checks", async () => {
+    component("draft/chip");
+    const book = open();
+    await finish(book, "draft-chip");
+    duringChecks = () => act(book, comment("blocking"));
+    const result = await ask(book, { type: "approve", item: "draft-chip" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Resolve comment 1."),
+    });
+    expect(exists("src/draft/chip.tsx")).toBe(true);
+    expect(result.state.comments).toHaveLength(1);
+    expect(result.state.items["draft-chip"]?.status).toBe("feedback");
+  });
+});
+
 describe("a studio that is killed during an approval", () => {
   let folder: string;
   /** Approves a draft, and stops for ever when the files have moved. */
@@ -535,7 +591,7 @@ describe("a studio that is killed during an approval", () => {
       { type: "report-checks", item: "ui-chip", results: [] },
       { type: "approve", item: "ui-chip" },
       { type: "withdraw", item: "ui-chip" },
-    ] satisfies Asked<ReviewAction>[])
+    ] satisfies Asked<StudioAction>[])
       expect(await ask(book, action), action.type).toMatchObject({
         ok: false,
         error,

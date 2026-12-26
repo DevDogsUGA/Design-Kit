@@ -43,6 +43,14 @@ import {
   type DeviceSize,
   isSameSize,
 } from "./project";
+import {
+  commentTexts,
+  openComments,
+  type SavedComment,
+  type SavedThreads,
+  storyOf,
+  versionOf,
+} from "./threads";
 import { own } from "./values";
 
 // ---- What the book found
@@ -73,7 +81,7 @@ export interface Facts {
 
 // ---- What people and previews said
 
-export interface SavedReview {
+export interface SavedReview extends SavedThreads {
   /** By decision id. */
   decisions: Record<string, Progress>;
   /** By item id, as every record below. */
@@ -133,6 +141,8 @@ export const EMPTY_REVIEW: SavedReview = {
   checks: {},
   waived: {},
   ended: {},
+  comments: [],
+  lastNumber: 0,
 };
 
 // ---- The review
@@ -152,6 +162,8 @@ export interface Review {
    */
   isCovered: (id: string) => boolean;
   approvedVariations: (id: string) => VariationKey[];
+  /** The open comments that hold up a story of the item. */
+  commentsOn: (id: string, story: string) => SavedComment[];
   canUndoWaiver: (id: string, story: string, rule: string) => boolean;
   waivers: (id: string) => Waiver[];
   changes: RequestedChange[];
@@ -282,13 +294,16 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
         ];
     const isCovered = !!approval && uncovered.length === 0;
     const approved = approvedOf(item, keys, approval, changed.length === 0);
+    const comments = openComments(saved.comments, item.id);
     const waivers = waiversOf(item.id, approval);
     const kept = isCovered ? approval.waived : [];
     const variations = showVariations(
       item,
       keys,
       waivers,
-      (key) => isCovered || approved.has(key),
+      ({ key, story }) =>
+        (isCovered || approved.has(key)) &&
+        !comments.some((comment) => storyOf(comment) === story),
       kept,
     );
     const failures = listFailures(item, variations);
@@ -298,6 +313,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       mine,
       blocked,
       shared,
+      comments,
       variations,
       failures,
       // A check on another computer can find what this approval missed. Checks
@@ -335,12 +351,13 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     { id }: ReviewItem,
     keys: readonly VariationParts[],
     waivers: readonly Waiver[],
-    isApproved: (key: VariationKey) => boolean,
+    isApproved: (variation: VariationParts) => boolean,
     kept: readonly Waiver[],
   ): Variation[] {
     const checks = own(saved.checks, id);
     const isUsable = checks && checks.source === own(facts.sources, id)?.source;
-    return keys.map(({ key, story, device, theme }) => {
+    return keys.map((variation) => {
+      const { key, story, device, theme } = variation;
       const issues =
         isUsable && hasSizeOf(checks, device)
           ? own(checks.results, key)
@@ -350,7 +367,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
         story,
         device,
         theme,
-        isApproved: isApproved(key),
+        isApproved: isApproved(variation),
         issues:
           issues?.map((issue) => ({
             ...issue,
@@ -403,8 +420,17 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     found: ReturnType<typeof createDetails>,
     used: readonly UsedItem[],
   ): ItemReview {
-    const { item, approval, mine, blocked, shared, outdated, isCovered } =
-      found;
+    const {
+      item,
+      approval,
+      mine,
+      blocked,
+      shared,
+      comments,
+      outdated,
+      isCovered,
+      approved,
+    } = found;
     const open = mine.filter(
       (decision) => !isSettled(progressFor(decision).choice),
     );
@@ -415,8 +441,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       requested.every(({ state }) => state === "addressed" || state === "done");
     const variations = isReviewable ? found.variations : [];
     const status = statusOf({
-      // Comments come in a later phase.
-      hasFeedback: false,
+      hasFeedback: comments.length > 0,
       // Nobody can answer a decision that names an unknown design.
       isUndecided: open.length > 0 || blocked.length > 0,
       hasDrafts: requested.some(({ state }) => state === "draft"),
@@ -466,10 +491,20 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
       ...draftCircle(item),
       ...(isCovered
         ? []
-        : [...missingApprovals(variations), ...missingChecks(variations)]),
+        : [
+            // An open comment only suspends the mark of a variation.
+            ...missingApprovals(
+              variations.filter(({ key }) => !approved.has(key)).length,
+            ),
+            ...missingChecks(variations),
+          ]),
       ...(isReviewable ? found.failures : []).map((text) => ({
         step: "checks" as const,
         text: `${text}.`,
+      })),
+      ...commentTexts(comments).map((text) => ({
+        step: "comments" as const,
+        text,
       })),
     ];
     const { uses, usedBy } = graph;
@@ -518,6 +553,10 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
     review,
     isCovered: (id) => details.get(id)?.isCovered ?? false,
     approvedVariations: (id) => [...(details.get(id)?.approved ?? [])],
+    commentsOn: (id, story) =>
+      (details.get(id)?.comments ?? []).filter(
+        (comment) => storyOf(comment) === story,
+      ),
     canUndoWaiver: (id, story, rule) => {
       const found = details.get(id);
       return !!found && canUndo(found.waivers, found.kept, story, rule);
@@ -531,11 +570,18 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
 /** Everything in `ReviewState` that the rules decide. */
 export function describeReview(
   review: Review,
-): Pick<ReviewState, "designs" | "decisions" | "changes" | "items"> {
+): Pick<
+  ReviewState,
+  "designs" | "decisions" | "changes" | "comments" | "items"
+> {
   return {
     designs: review.facts.designs,
     decisions: review.decisions,
     changes: review.changes,
+    comments: review.saved.comments.map((comment) => ({
+      ...comment,
+      version: versionOf(comment),
+    })),
     items: Object.fromEntries(
       review.facts.items.map(({ id }) => [id, review.review(id)]),
     ),
@@ -721,6 +767,7 @@ function dependencyText({
   isCovered,
 }: UsedItem): string | null {
   if (status === "approved") return null;
+  if (status === "feedback") return `${name} has an open comment.`;
   if (!approval) return `${name} is not approved.`;
   if (!isCovered) return `${name} changed since its approval.`;
   return approval.outdated.length > 0
@@ -847,10 +894,7 @@ function describeApproval(
 const count = (total: number) =>
   `${total} more variation${total === 1 ? "" : "s"}`;
 
-function missingApprovals(
-  variations: readonly Variation[],
-): ItemReview["missing"] {
-  const open = variations.filter(({ isApproved }) => !isApproved).length;
+function missingApprovals(open: number): ItemReview["missing"] {
   return open > 0
     ? [{ step: "variations", text: `Approve ${count(open)}.` }]
     : [];
