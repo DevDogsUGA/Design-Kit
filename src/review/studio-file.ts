@@ -110,8 +110,8 @@ function readAddress(text: string | null, pid: number): StudioAddress | null {
     const { url, token, startedAt } = value;
     if (typeof url !== "string" || typeof token !== "string") return null;
     if (typeof startedAt !== "number") return null;
-    const began = startOf(pid);
-    if (began !== null && value.process !== began) return null;
+    // Both are null where the system does not say it.
+    if (value.process !== startOf(pid)) return null;
     // Someone could commit such a file, to get what the agent writes.
     const { protocol, hostname } = new URL(url);
     return protocol === "http:" && hostname === "127.0.0.1"

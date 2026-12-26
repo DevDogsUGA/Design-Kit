@@ -707,6 +707,13 @@ describe("design-kit mcp", () => {
     asked = 0;
     expect((await callText(client, "list_work")).isError).toBe(false);
     expect(asked).toBe(0);
+    // Also when the system hides when the process began.
+    putFile(first, {
+      ...stale(`http://127.0.0.1:${address.port}/mcp`),
+      process: "an old start",
+    });
+    expect((await callText(client, "list_work")).isError).toBe(false);
+    expect(asked).toBe(0);
     // Also when another program has its process id.
     if (startOf(first) !== null) {
       putFile(first, stale(`http://127.0.0.1:${address.port}/mcp`));
