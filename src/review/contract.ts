@@ -319,9 +319,11 @@ export interface ApprovalFile {
    * An index file that only exports from other files has no hash of its bytes,
    * because `design-kit promote` adds lines to it. Its value is the SHA-256 of
    * the names that the item takes through it: for each name, the name in the next
-   * file and the path of that file, one per line and sorted. A file in the draft
-   * folder counts as if it were in the `ui` folder. An index file with its own
-   * story has the hash of its bytes.
+   * file and the path of that file with its query, such as `?raw`, one per line
+   * and sorted. A draft counts as the file in the `ui` folder that it will
+   * become, unless that file exists already. Then `promote` refuses the draft,
+   * and each of the two keeps its own path. An index file with its own story has
+   * the hash of its bytes.
    * Paths are relative to design-kit.json and sorted. When `design-kit promote`
    * moves or edits an approved file, it updates the path and the hash here.
    */

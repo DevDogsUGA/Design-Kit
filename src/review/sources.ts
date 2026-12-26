@@ -1,5 +1,5 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -101,11 +101,18 @@ export function createSourceReader({
     result: Record<string, ItemSources>;
   } | null = null;
 
-  /** A draft counts as moved, because a promotion must not end an approval. */
-  function afterPromotion(file: string): string {
-    const folder = file.startsWith(paths.draft + sep) ? paths.draft : null;
-    const path = folder ? join(paths.ui, file.slice(folder.length)) : file;
-    return toPosixPath(relative(paths.appDir, path));
+  /**
+   * The path of a file in the hash of an index file. A draft gets the path that
+   * `promote` will give it, so that the promotion ends no approval. `promote`
+   * refuses a draft when there is a component at that path. Then both files
+   * keep their own paths, because an item can use both.
+   */
+  function pathInHash(file: string): string {
+    const isDraft = file.startsWith(paths.draft + sep);
+    const target = join(paths.ui, relative(paths.draft, file));
+    return toPosixPath(
+      relative(paths.appDir, isDraft && !existsSync(target) ? target : file),
+    );
   }
 
   function readSettings(): Settings {
@@ -252,7 +259,7 @@ export function createSourceReader({
       for (const { text } of source?.imports ?? []) {
         const target = resolve(text, file);
         if (target) found.add(target);
-        state.push(target ?? "");
+        state.push(target ?? "", target ? pathInHash(target) : "");
       }
       if (performance.now() - turn > MAX_TURN_MS) {
         await nextTurn();
@@ -353,9 +360,10 @@ export function createSourceReader({
               const target = resolve(specifier, file);
               // `export *` passes the name on.
               const next = exported === null ? name : source;
+              const query = specifier.slice(withoutQuery(specifier).length);
               links.push([
                 file,
-                `${name ?? exported} ${next} ${target ? afterPromotion(target) : specifier}`,
+                `${name ?? exported} ${next} ${target ? pathInHash(target) + query : specifier}`,
               ]);
               if (target) visit(target, next === null ? undefined : [next]);
             }
