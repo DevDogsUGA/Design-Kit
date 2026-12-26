@@ -24,6 +24,9 @@ const shots = at === -1 ? null : resolve(process.argv[at + 1]);
 if (shots) mkdirSync(shots, { recursive: true });
 
 const config = JSON.parse(readFileSync(join(app, "design-kit.json"), "utf8"));
+// The previews save their check results here.
+const stateFolder = join(app, ".design-kit");
+const hadState = existsSync(stateFolder);
 const component = join(app, config.paths.components, "review-check.tsx");
 const stories = join(app, config.paths.components, "review-check.stories.tsx");
 writeFileSync(
@@ -163,18 +166,6 @@ try {
   page.on("console", (message) => {
     if (message.type() === "error" && message.location().url.startsWith(origin))
       errors.push(message.text());
-  });
-  // The studio also polls the review. A server without one answers 404, and the
-  // Library then works without statuses.
-  await context.route(`${origin}/api/review*`, async (route) => {
-    const response = await route.fetch();
-    if (response.status() !== 404) return route.fulfill({ response });
-    return route.fulfill({
-      json: {
-        ...{ revision: 1, reviewer: null, approving: null, items: {} },
-        ...{ designs: [], decisions: [], changes: [], problems: [] },
-      },
-    });
   });
   const shot = (name) =>
     shots && page.screenshot({ path: join(shots, `${name}.png`) });
@@ -530,6 +521,7 @@ try {
       code === 0 && !alive,
       `exit ${code}, ${Date.now() - stopped} ms`,
     );
+  if (!hadState) rmSync(stateFolder, { recursive: true, force: true });
   rmSync(component);
   rmSync(stories);
   writeFileSync(previewFile, previewText);
