@@ -22,6 +22,11 @@ export type FrameMessage =
   | { kind: "loading"; storyId: string }
   | { kind: "rendered"; storyId: string | null }
   /**
+   * Vite replaced a file while the play function ran, so Storybook stopped the
+   * story. It sends no "finished" for it.
+   */
+  | { kind: "aborted"; storyId: string }
+  /**
    * The story or its play function failed. Storybook shows an error inside the
    * frame. Only a failure that `isLast` has no "finished" after it.
    */
@@ -83,7 +88,8 @@ export function readMessage(data: unknown): FrameMessage | null {
     case "storyRenderPhaseChanged": {
       if (!isRecord(first) || typeof first.storyId !== "string") return null;
       const { newPhase, storyId } = first;
-      if (newPhase === "loading") return { kind: "loading", storyId };
+      if (newPhase === "loading" || newPhase === "aborted")
+        return { kind: newPhase, storyId };
       // The story shows before its play function, which can take long.
       return newPhase === "playing" ? { kind: "rendered", storyId } : null;
     }

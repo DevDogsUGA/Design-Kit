@@ -518,6 +518,7 @@ describe("readMessage", () => {
       );
     expect(phase("playing")).toEqual({ kind: "rendered", storyId: "a--b" });
     expect(phase("loading")).toEqual({ kind: "loading", storyId: "a--b" });
+    expect(phase("aborted")).toEqual({ kind: "aborted", storyId: "a--b" });
     expect(phase("completed")).toBeNull();
   });
   it("reads a failure, without the colors of a terminal", () => {

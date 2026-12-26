@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import type { Decorator } from "@storybook/react-vite";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -29,6 +29,7 @@ import {
 import pkg from "../../package.json";
 import Link, { type LinkProps } from "../../src/storybook/next-link";
 import * as navigation from "../../src/storybook/next-navigation";
+import { reviewFramePlugin } from "../../src/storybook/review-plugin";
 import { toViteAlias } from "../../src/storybook/vite";
 import { measureContrast } from "../../src/theme/contrast";
 import { parseTheme, resolveToken } from "../../src/theme/parse";
@@ -190,6 +191,42 @@ describe("createStorybookViteConfig", () => {
       await expect(names()).rejects.toThrow("loopback");
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+  it("does not watch the files that the studio writes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "design-kit-watch-"));
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, ws: false },
+      plugins: [
+        {
+          ...reviewFramePlugin("http://127.0.0.1:4400"),
+          // The entries of the kit do not exist in this folder.
+          configureServer: undefined,
+        },
+      ],
+    });
+    try {
+      const seen = new Set<string>();
+      server.watcher.on("all", (_, file) => seen.add(relative(root, file)));
+      mkdirSync(join(root, ".design-kit"));
+      mkdirSync(join(root, "design-approvals"));
+      // The watcher may start late, so this writes until it sees a file.
+      await vi.waitFor(() => {
+        const text = String(performance.now());
+        writeFileSync(join(root, ".design-kit/review.json"), text);
+        writeFileSync(join(root, "design-approvals/ui-button.json"), text);
+        writeFileSync(join(root, "design-review.json"), text);
+        writeFileSync(join(root, "last.css"), text);
+        expect(seen).toContain("last.css");
+      }, 5000);
+      expect([...seen]).toEqual(["last.css"]);
+    } finally {
+      await server.close();
+      rmSync(root, { recursive: true });
     }
   });
   it("replaces the plugins and keeps every other key", async () => {

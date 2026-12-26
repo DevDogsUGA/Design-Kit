@@ -201,6 +201,9 @@ export function StoryFrame({
         markRendered();
         if (message.isLast || viewMode === "docs") report(null);
         break;
+      case "aborted":
+        if (message.storyId === storyId) ask({ type: "forceRemount", storyId });
+        break;
       case "finished":
         if (viewMode === "story" && message.storyId === storyId)
           report(message.issues);
