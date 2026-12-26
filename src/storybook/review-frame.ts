@@ -11,7 +11,13 @@ import {
   parseStack,
 } from "bippy/source";
 import { getElementAtPoint, getElementSelector } from "react-grab/primitives";
-import { REVIEW_CHANNEL, type ReviewRect } from "../review/frame-messages";
+import {
+  type Edit,
+  EDIT_EVENT,
+  PAGE_ATTRIBUTE,
+  REVIEW_CHANNEL,
+  type ReviewRect,
+} from "../review/frame-messages";
 
 export { REVIEW_CHANNEL, type ReviewRect };
 
@@ -41,7 +47,12 @@ type Request =
   /** Reports the area that the content covers, now and after each change. */
   | { type: "watch-content" };
 
-export function startReviewFrame(origin: string): void {
+/** The part of Vite's `import.meta.hot` that this file uses. */
+interface Hot {
+  on: (event: string, listener: (data: Edit) => void) => void;
+}
+
+export function startReviewFrame(origin: string, hot?: Hot): void {
   if (window.parent === window) return;
   if (isInsidePreview()) {
     keepHistory();
@@ -183,7 +194,29 @@ export function startReviewFrame(origin: string): void {
       watchContent();
     }
   });
+  if (hot) watchEdits(hot, () => send({ type: "updated" }));
   send({ type: "ready" });
+}
+
+/** Calls `onEdit` when this page has the old code of a file. */
+function watchEdits(hot: Hot, onEdit: () => void) {
+  const edits = new Map<string, number>();
+  const pathOf = (url: string) => new URL(url, location.href).pathname;
+  const isOld = ({ name, startTime }: PerformanceEntry) =>
+    startTime < (edits.get(pathOf(name)) ?? 0);
+  const page = Number(
+    document.querySelector(`[${PAGE_ATTRIBUTE}]`)?.getAttribute(PAGE_ATTRIBUTE),
+  );
+  hot.on(EDIT_EVENT, ({ urls, page: first }) => {
+    if (page >= first) return;
+    edits.clear();
+    for (const url of urls) edits.set(pathOf(url), performance.now());
+    if (performance.getEntriesByType("resource").some(isOld)) onEdit();
+  });
+  // A file that was on its way counts too.
+  new PerformanceObserver((list) => {
+    if (list.getEntries().some(isOld)) onEdit();
+  }).observe({ type: "resource" });
 }
 
 /**

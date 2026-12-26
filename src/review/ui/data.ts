@@ -174,16 +174,6 @@ async function post(action: ReviewAction): Promise<{
   };
 }
 
-/** The item of a refused action that has changed since the action's source. */
-export function changedItem(
-  action: ReviewAction,
-  outcome: Outcome,
-): string | null {
-  if (outcome.ok || !("source" in action)) return null;
-  const now = outcome.state?.items[action.item];
-  return now && now.source !== action.source ? action.item : null;
-}
-
 /**
  * The server's review. The page keeps no other copy. An action returns the new
  * state, and the page takes it at once.
@@ -192,17 +182,9 @@ export function useReview(): {
   state: ReviewState | null;
   error: string | null;
   act: Act;
-  reloads: Readonly<Record<string, number>>;
-  reload: (item: string) => void;
 } {
   const [state, setState] = useState<ReviewState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [reloads, setReloads] = useState<Readonly<Record<string, number>>>({});
-  const reload = useCallback(
-    (item: string) =>
-      setReloads((before) => ({ ...before, [item]: (before[item] ?? 0) + 1 })),
-    [],
-  );
   const revision = useRef<number | null>(null);
   /** Counts finished actions. */
   const finished = useRef(0);
@@ -231,27 +213,19 @@ export function useReview(): {
   const refresh = usePolling(load, REVIEW_MS);
   const act = useCallback<Act>(
     async (action) => {
+      const answer = last.current.then(() => post(action));
       // An approval can take a minute, so nothing waits for it.
-      const answer =
-        action.type === "approve"
-          ? post(action)
-          : last.current.then(() => post(action));
       if (action.type !== "approve") last.current = answer;
       const { outcome, state: next } = await answer;
       finished.current += 1;
       // Of two actions at once, the older state can arrive last.
       if (next && next.revision >= (revision.current ?? 0)) take(next);
       else refresh();
-      // The reviewer acted on something that has changed. The previews must
-      // show the new code before the next click. `reports.ts` loads the
-      // previews behind its own actions.
-      const changed = changedItem(action, outcome);
-      if (action.type !== "report-checks" && changed !== null) reload(changed);
       return outcome;
     },
-    [take, refresh, reload],
+    [take, refresh],
   );
-  return { state, error, act, reloads, reload };
+  return { state, error, act };
 }
 
 /** Prop types of a component, as Storybook reads them from the source. */

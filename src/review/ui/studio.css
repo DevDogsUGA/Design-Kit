@@ -915,6 +915,7 @@ body {
     text-overflow: ellipsis;
   }
   .preview {
+    position: relative;
     overflow: clip;
     border-radius: 14px;
     background: var(--fill);
@@ -923,12 +924,18 @@ body {
       0 18px 35px -16px #23305438;
   }
   .preview iframe {
-    display: block;
+    position: absolute;
+    left: 0;
+    top: 0;
     border: 0;
     transition: opacity 0.13s;
   }
-  .preview[data-loading] iframe {
+  .preview[data-loading] iframe:not(.old) {
     opacity: 0;
+  }
+  /* It takes the place of the old picture at once. */
+  .preview iframe.again {
+    transition: none;
   }
   /* A frame would keep the pointer while the canvas moves. */
   .canvas.dragging iframe {

@@ -12,6 +12,7 @@ import type { CheckIssue } from "../contract";
 import type { ReviewRect } from "../frame-messages";
 import type { PropValue } from "../props";
 import { issuesOf } from "./reports";
+import { cls } from "./ui";
 
 /** Space around the content, for focus rings and shadows. */
 const MARGIN = 24;
@@ -19,8 +20,8 @@ const SMALLEST = 240;
 /** Time for a loaded page to render its story before it is loaded again. */
 const RETRY_MS = 8000;
 const RETRIES = 4;
-/** The server can read an edit before Vite sends it to the previews. */
-const UPDATE_MS = 5000;
+/** Time for the server to find an edit that the page has announced. */
+const EDIT_MS = 2500;
 const NO_ARGS = {};
 
 /** The part of the device to show, or all of it before the first message. */
@@ -44,8 +45,8 @@ function crop(rect: ReviewRect | null, device: Size): ReviewRect {
 /** What a frame shows of a story with its original props. */
 export interface Preview {
   storyId: string;
-  /** `ItemReview.source` when the story began to render. */
-  source: string | null;
+  /** `ItemReview.code` when the page opened. */
+  code: string | null;
   /** False when Storybook shows an error, or nothing at all. */
   hasRendered: boolean;
 }
@@ -53,11 +54,24 @@ export interface Preview {
 /** What Storybook found in a story with its original props. */
 export interface StoryResult {
   storyId: string;
-  /** `ItemReview.source` when the story began to render. */
-  source: string;
+  /** `ItemReview.code` when the page opened. */
+  code: string;
   issues: CheckIssue[];
   /** The Storybook has no accessibility addon. */
   isAxeMissing: boolean;
+}
+
+/**
+ * One iframe element. A page never gets new code for sure, because a hot update
+ * can come late or not at all. So each code of the item has its own page, and
+ * only that one says what the code shows.
+ */
+interface Page {
+  number: number;
+  src: string;
+  code: string | null;
+  /** The code changes with the size, so a page keeps the size it opened with. */
+  device: Size;
 }
 
 /** A failed play function also shows as an error of the story. */
@@ -81,14 +95,13 @@ export function StoryFrame({
   device,
   title,
   args,
-  source,
-  needsCheck = false,
-  reload = 0,
+  code,
   isHidden = false,
   onPrepared,
   onSize,
   onShow,
   onResult,
+  onStale,
 }: {
   storybook: string;
   storyId: string;
@@ -99,15 +112,8 @@ export function StoryFrame({
   title: string;
   /** Props that the user changed. Null always shows the original ones. */
   args: Record<string, PropValue> | null;
-  /** `ItemReview.source` now. Null until the server's first answer. */
-  source: string | null;
-  /**
-   * True when the server has no result for this story. When it becomes true
-   * again, the story renders again.
-   */
-  needsCheck?: boolean;
-  /** Another number loads the page again. */
-  reload?: number;
+  /** `ItemReview.code` now. Null for a design, which nobody approves. */
+  code: string | null;
   /** Keeps the keyboard out of a frame that nobody sees. */
   isHidden?: boolean;
   onPrepared?: (message: FrameMessage & { kind: "prepared" }) => void;
@@ -115,6 +121,8 @@ export function StoryFrame({
   /** Null while the frame shows nothing current. */
   onShow?: (preview: Preview | null) => void;
   onResult: (result: StoryResult) => void;
+  /** An edit came. What the page showed just before can be the old code. */
+  onStale: () => void;
 }) {
   const props = args ?? NO_ARGS;
   const frame = useRef<HTMLIFrameElement>(null);
@@ -126,7 +134,15 @@ export function StoryFrame({
     return url.href;
   }
   /** Each page is a new element, so it adds no entry to the history. */
-  const [page, setPage] = useState(() => ({ number: 0, src: addressNow() }));
+  const pageNow = (number: number): Page => ({
+    ...{ number, src: addressNow(), code, device },
+  });
+  const [page, setPage] = useState(() => pageNow(0));
+  /**
+   * The page before this one. Its picture stays until the new page has rendered,
+   * and nothing that it says counts.
+   */
+  const [last, setLast] = useState<(Page & { storyId: string }) | null>(null);
   const [hasStarted, setStarted] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const retry = useRef(0);
@@ -150,11 +166,8 @@ export function StoryFrame({
   const skipsAxe = useRef(false);
   /** Null until Storybook says it. */
   const addon = useRef<{ isInstalled: boolean; isOff: boolean } | null>(null);
-  /** The story that sent a result, so it can render again for a new one. */
-  const reported = useRef<string | null>(null);
-  /** The source when the story began to render. Null when nobody knows it. */
-  const renderedSource = useRef(source);
-  const sourceChangedAt = useRef(0);
+  /** Set after an edit, until another page opens. */
+  const replacing = useRef(0);
 
   const post = (message: string | typeof watchContent) =>
     frame.current?.contentWindow?.postMessage(message, storybook);
@@ -181,47 +194,32 @@ export function StoryFrame({
   }
   function begin() {
     failures.current = [];
-    renderedSource.current = source;
     setPreview(null);
   }
-  function renderAgain() {
-    reported.current = null;
-    // Storybook renders a docs page again only when it loads.
-    if (viewMode === "docs") {
-      openAgain();
-      return;
-    }
-    begin();
-    ask({ type: "forceRemount", storyId });
-  }
+  /** What the page shows says nothing about the code now. */
+  const isStale = () => page.code !== code || replacing.current !== 0;
   const isEdited = () =>
     edited.current.has(storyId) || Object.keys(props).length > 0;
   /** Axe and the play function did not see the original props after an edit. */
   function finish(report: CheckIssue[] | null) {
-    if (isEdited()) return;
-    // The code changed while the story ran, so nobody knows what this is about.
-    if (renderedSource.current !== source) {
-      renderAgain();
-      return;
-    }
-    reported.current = storyId;
-    if (source === null) return;
+    if (code === null || isEdited() || isStale()) return;
     const isAxeMissing = addon.current?.isInstalled === false;
     const issues = issuesOf({
       ...{ report, failures: failures.current, isDocs: viewMode === "docs" },
       isAxeOff: skipsAxe.current || addon.current?.isOff === true,
       isAxeInstalled: !isAxeMissing,
     });
-    onResult({ storyId, source, issues, isAxeMissing });
+    onResult({ storyId, code, issues, isAxeMissing });
   }
   function markRendered() {
     clearTimeout(retry.current);
+    setLast(null);
     setRendered(storyId);
     setAttempt(0);
-    if (!isEdited())
+    if (!isEdited() && !isStale())
       setPreview({
         storyId,
-        source: renderedSource.current,
+        code,
         // A story whose play function failed is still on the page.
         hasRendered: failures.current.every(({ rule }) => rule !== "error"),
       });
@@ -268,11 +266,11 @@ export function StoryFrame({
         if (message.storyId === storyId) ask({ type: "forceRemount", storyId });
         break;
       case "updated":
-        if (Date.now() - sourceChangedAt.current > UPDATE_MS) break;
-        // The last render can have the code from before this update.
-        renderedSource.current = null;
+        if (code === null || isStale()) break;
+        onStale();
         setPreview(null);
-        if (reported.current === storyId) renderAgain();
+        // A new code opens a new page before that.
+        replacing.current = window.setTimeout(() => again.current(), EDIT_MS);
         break;
       case "finished":
         if (viewMode === "story" && message.storyId === storyId)
@@ -316,17 +314,24 @@ export function StoryFrame({
 
   function openAgain() {
     clearTimeout(retry.current);
+    clearTimeout(replacing.current);
+    replacing.current = 0;
     sent.current.clear();
     edited.current.clear();
     begin();
-    reported.current = null;
     // Storybook reloads its page when another story interrupts a render. A page
     // that opened at the first story again would be interrupted again.
     shown.current = storyId;
     setStarted(false);
     setRendered(null);
-    setPage({ number: page.number + 1, src: addressNow() });
+    // Nobody looks at a hidden frame.
+    if (rendered !== null && !isHidden) setLast({ ...page, storyId: rendered });
+    setPage(pageNow(page.number + 1));
   }
+  const again = useRef(openAgain);
+  useLayoutEffect(() => {
+    again.current = openAgain;
+  });
   function handleLoad() {
     clearTimeout(retry.current);
     // Vite reloads a page after an edit to Storybook's config, and a story can
@@ -345,33 +350,27 @@ export function StoryFrame({
       openAgain();
     }, RETRY_MS);
   }
-  useEffect(() => () => clearTimeout(retry.current), []);
+  useEffect(
+    () => () => {
+      clearTimeout(retry.current);
+      clearTimeout(replacing.current);
+    },
+    [],
+  );
 
+  useEffect(() => {
+    if (page.code === code) return;
+    setAttempt(0);
+    openAgain();
+  });
   useEffect(() => {
     if (hasStarted && shown.current !== storyId) showStory();
   });
-  const neededCheck = useRef(needsCheck);
-  const knownSource = useRef(source);
-  useEffect(() => {
-    if (knownSource.current !== source) sourceChangedAt.current = Date.now();
-    knownSource.current = source;
-    const isNew =
-      renderedSource.current !== source || (needsCheck && !neededCheck.current);
-    neededCheck.current = needsCheck;
-    // A story that still runs renders again when it ends.
-    if (isNew && reported.current === storyId) renderAgain();
-  }, [needsCheck, source]);
   const isOriginal = args === null;
   useEffect(() => {
     // A reset leaves what the story did with the other props.
     if (isOriginal && edited.current.size > 0) openAgain();
   }, [isOriginal]);
-  const loadedFor = useRef(reload);
-  useEffect(() => {
-    if (loadedFor.current === reload) return;
-    loadedFor.current = reload;
-    openAgain();
-  }, [reload]);
   const values = JSON.stringify(props);
   const firstValues = useRef(values);
   useEffect(() => {
@@ -381,41 +380,51 @@ export function StoryFrame({
     sendArgs();
   });
 
-  const area = crop(content?.rect ?? null, device);
-  const { width, height } = area;
-  useLayoutEffect(() => onSize?.({ width, height }), [width, height]);
   const isOn = rendered === storyId;
   const hasGivenUp = !isOn && attempt >= RETRIES;
+  const old = last?.storyId === storyId && !hasGivenUp ? last : null;
+  // Hot updates are enough for a design, so its page also takes a new size.
+  const sizeOf = (one: Page) => (code === null ? device : one.device);
+  const area = crop(content?.rect ?? null, sizeOf(old ?? page));
+  const { width, height } = area;
+  useLayoutEffect(() => onSize?.({ width, height }), [width, height]);
   useLayoutEffect(() => {
-    if (preview?.storyId === storyId && preview.source === source)
+    if (preview?.storyId === storyId && preview.code === code)
       onShow?.(preview);
-    else if (hasGivenUp) onShow?.({ storyId, source, hasRendered: false });
+    else if (hasGivenUp && page.code === code)
+      onShow?.({ storyId, code, hasRendered: false });
     return () => onShow?.(null);
-  }, [preview, storyId, source, hasGivenUp]);
+  }, [preview, storyId, page, code, hasGivenUp]);
   return (
     <div
       className="preview"
       style={{ width, height }}
       data-loading={isOn || hasGivenUp ? undefined : ""}
     >
-      <iframe
-        key={page.number}
-        ref={frame}
-        onLoad={handleLoad}
-        src={page.src}
-        title={title}
-        tabIndex={isHidden ? -1 : undefined}
-        // Without "allow-top-navigation", no link in a story replaces the studio.
-        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
-        allow="clipboard-read; clipboard-write; fullscreen"
-        // Storybook sends its messages to the origin of the referrer.
-        referrerPolicy="origin"
-        style={{
-          width: device.width,
-          height: device.height,
-          transform: `translate(${-area.x}px, ${-area.y}px)`,
-        }}
-      />
+      {/* The old one comes first, so React never moves an element. A page would
+          load again. */}
+      {[...(old ? [old] : []), page].map((one) => (
+        <iframe
+          key={one.number}
+          ref={one === page ? frame : undefined}
+          onLoad={one === page ? handleLoad : undefined}
+          src={one.src}
+          title={title}
+          className={cls(one !== page && "old", one.number > 0 && "again")}
+          inert={one !== page}
+          aria-hidden={one !== page || undefined}
+          tabIndex={isHidden ? -1 : undefined}
+          // Without "allow-top-navigation", no link in a story replaces the studio.
+          sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
+          allow="clipboard-read; clipboard-write; fullscreen"
+          // Storybook sends its messages to the origin of the referrer.
+          referrerPolicy="origin"
+          style={{
+            ...sizeOf(one),
+            transform: `translate(${-area.x}px, ${-area.y}px)`,
+          }}
+        />
+      ))}
     </div>
   );
 }

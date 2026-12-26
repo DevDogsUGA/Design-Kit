@@ -26,7 +26,7 @@ import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
 import type { Approval } from "./approve";
 import { ViewBar } from "./bars";
-import { useCheckRun, useReports } from "./check-run";
+import { type Reports, useChecks } from "./check-run";
 import { listCommands } from "./commands";
 import {
   type Studio,
@@ -75,15 +75,15 @@ export function App() {
     const { pathname, search } = new URL(address, location.origin);
     return project && readAddress({ pathname, search }, project);
   }, [address, project]);
-  const { state, act, reloads, reload } = review;
+  const { state, act } = review;
   const studio = useMemo<Studio | null>(
     () =>
       project &&
       view && {
-        ...{ project, state, act, reloads, reload },
+        ...{ project, state, act },
         links: linksFrom(view, project, state),
       },
-    [project, view, state, act, reloads, reload],
+    [project, view, state, act],
   );
   if (!studio || !view)
     return (
@@ -177,9 +177,11 @@ function useRedirects(view: View) {
  */
 function useApproval({
   act,
+  flush,
   onDone,
 }: {
   act: Act;
+  flush: Reports["flush"];
   onDone: (item: ReviewItem, state: ReviewState, newId: string) => void;
 }): {
   approval: Approval | null;
@@ -193,7 +195,11 @@ function useApproval({
   });
   async function approve(item: ReviewItem, source: string) {
     setApproval({ item: item.id, isRunning: true, failure: null });
-    const outcome = await act({ type: "approve", item: item.id, source });
+    // The server refuses the item when one of these results is a failure.
+    const unsaved = await flush();
+    const outcome = unsaved
+      ? ({ ok: false, ...unsaved } as const)
+      : await act({ type: "approve", item: item.id, source });
     if (!outcome.ok) {
       setApproval({ item: item.id, isRunning: false, failure: outcome });
       return;
@@ -262,18 +268,18 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
 
   useRedirects(view);
   const { previews, show: showPreview } = usePreviews();
-  const current = useVariationReview(view, state, previews, {
+  const { current, takeBackMarks } = useVariationReview(view, state, previews, {
     isOn: isCovered,
     close: () => setDrawer(null),
   });
-  const reports = useReports(act, state);
-  const { frames: checkFrames, ...checks } = useCheckRun(
-    project,
-    state,
-    reports.report,
-  );
+  const {
+    reports,
+    checks,
+    frames: checkFrames,
+  } = useChecks(project, act, state);
   const { approval, approve } = useApproval({
     act,
+    flush: reports.flush,
     onDone(approved, next, newId) {
       setToast(`${approved.name} is approved.`);
       // The list can lose the draft's old id before this answer comes.
@@ -469,6 +475,15 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
               <Stage
                 {...{ view, item, review, current, edits }}
                 report={reports.report}
+                onStale={(changed) => {
+                  reports.takeBack(changed);
+                  void takeBackMarks(changed.id).then((isTaken) => {
+                    if (isTaken)
+                      setToast(
+                        `${changed.name} changed just after you approved a variation. Approve it again.`,
+                      );
+                  });
+                }}
                 show={showPreview}
                 full={{ isOn: isFull, set: setFull }}
                 onIsolate={isolate}

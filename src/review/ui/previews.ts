@@ -32,20 +32,20 @@ export function usePreviews(): { previews: Previews; show: Show } {
 }
 
 /**
- * "seen" when a preview finished rendering the variation for this source. The
- * source also changes with the size of the device.
+ * "seen" when a page that opened for this code has rendered the variation. The
+ * code also changes with the size of the device.
  */
 export function sightOf(
   previews: Previews,
   item: string,
-  { source }: Pick<ItemReview, "source">,
+  { code }: Pick<ItemReview, "code">,
   { key }: Pick<Variation, "key">,
 ): "loading" | "seen" | "failed" {
   const found = [...previews.values()].find(
     (preview) =>
       preview.item === item &&
       preview.variation === key &&
-      preview.source === source,
+      preview.code === code,
   );
   if (!found) return "loading";
   return found.hasRendered ? "seen" : "failed";
@@ -55,8 +55,8 @@ export function sightOf(
 export interface Picked {
   item: string;
   key: VariationKey;
-  /** What the reviewer clicked on. A newer source needs a new look. */
-  source: string;
+  /** What the reviewer clicked on. A newer code needs a new look. */
+  code: string;
 }
 
 /**
@@ -84,7 +84,7 @@ export function settlePicks({
     const found = review.variations.find(({ key }) => key === pick.key);
     // The reviewer went on to another item, or another studio approved this.
     if (pick.item !== item.id || !found || found.isApproved) continue;
-    if (review.source !== pick.source) {
+    if (review.code !== pick.code) {
       reason = `${item.name} changed before its preview showed. Look at it, then click again.`;
       continue;
     }

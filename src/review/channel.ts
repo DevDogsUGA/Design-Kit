@@ -28,7 +28,7 @@ export type FrameMessage =
    * story. It sends no "finished" for it.
    */
   | { kind: "aborted"; storyId: string }
-  /** Vite replaced a file, perhaps one of this story. */
+  /** A file changed that the page has loaded. */
   | { kind: "updated" }
   /**
    * The story or its play function failed. Storybook shows an error inside the
@@ -99,8 +99,6 @@ export function readMessage(data: unknown): FrameMessage | null {
       // The story shows before its play function, which can take long.
       return newPhase === "playing" ? { kind: "rendered", storyId } : null;
     }
-    case "storyHotUpdated":
-      return { kind: "updated" };
     case "storyRendered":
     case "docsRendered":
       return {
@@ -233,7 +231,8 @@ function contrastOf(node: Record<string, unknown> | undefined): string | null {
 function readFrame(data: Record<string, unknown>): FrameMessage | null {
   switch (data.type) {
     case "ready":
-      return { kind: "ready" };
+    case "updated":
+      return { kind: data.type };
     case "content": {
       const { rect } = data;
       if (!isRecord(rect)) return null;

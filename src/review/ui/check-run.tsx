@@ -1,7 +1,8 @@
 /** Collects what Storybook found, and loads the variations nobody opened. */
 import {
+  type Dispatch,
   type ReactNode,
-  useCallback,
+  type SetStateAction,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -13,6 +14,7 @@ import type { ReviewItem } from "../items";
 import type { DeviceSize, ReviewProject } from "../project";
 import type { Act, Failure } from "./data";
 import { createReportQueue, type Report } from "./reports";
+import { findAfterMove } from "./status";
 import { StoryFrame, type StoryResult } from "./story-frame";
 
 /** Pages that load at the same time. */
@@ -23,27 +25,54 @@ const NO_ARGS = {};
 
 export interface Reports {
   report: (found: Report & { result: StoryResult }) => void;
+  /** Files of the item changed, so what came just before says nothing. */
+  takeBack: (item: Pick<ReviewItem, "id">) => void;
+  /** Sends what waits. Returns why a result is not saved. */
+  flush: () => Promise<Failure | null>;
   failure: Failure | null;
   /** True when the Storybook has no accessibility addon. */
   isAxeMissing: boolean;
 }
 
-/** Sends the results that the server does not have yet. */
-export function useReports(act: Act, state: ReviewState | null): Reports {
+/** Collects the results, and runs the checks that nobody opened. */
+export function useChecks(
+  project: ReviewProject,
+  act: Act,
+  state: ReviewState | null,
+): { reports: Reports; checks: CheckRun; frames: ReactNode } {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [isAxeMissing, setAxeMissing] = useState(false);
-  const [queue] = useState(() => createReportQueue(act, setFailure));
-  useLayoutEffect(() => queue.update(state), [queue, state]);
+  /** Checks to run again when no other check and no approval runs. */
+  const [asked, setAsked] = useState<readonly Asked[]>([]);
+  const [queue] = useState(() =>
+    createReportQueue(act, {
+      onFailure: setFailure,
+      onInterrupted: (reports) => setAsked((before) => [...before, ...reports]),
+    }),
+  );
+  useLayoutEffect(() => {
+    if (state) queue.update(state);
+  }, [queue, state]);
   useEffect(() => queue.stop, [queue]);
-  const report = useCallback<Reports["report"]>(
-    (found) => {
+  const [actions] = useState(() => ({
+    report(found: Report & { result: StoryResult }) {
       if (found.result.isAxeMissing) setAxeMissing(true);
       queue.add(found);
     },
-    [queue],
-  );
-  return { report, failure, isAxeMissing };
+    takeBack: ({ id }: Pick<ReviewItem, "id">) => queue.takeBack(id),
+    flush: () => queue.flush(),
+  }));
+  const { frames, ...checks } = useCheckRun(project, state, actions, {
+    list: asked,
+    set: setAsked,
+  });
+  return {
+    reports: { ...actions, failure, isAxeMissing },
+    ...{ checks, frames },
+  };
 }
+
+type Asked = Pick<Report, "item" | "variation">;
 
 export interface CheckRun {
   /** Null while nothing runs. */
@@ -55,8 +84,8 @@ export interface CheckRun {
 
 interface Running {
   item: ReviewItem;
-  /** The source that the results so far are about. */
-  source: string | null;
+  /** The code that the results so far are about. */
+  code: string | null;
   left: readonly Variation[];
   total: number;
   missed: number;
@@ -66,10 +95,14 @@ interface Running {
  * Loads variations in frames that nobody sees. One page shows the stories of one
  * device and theme after each other, so a run opens few pages.
  */
-export function useCheckRun(
+function useCheckRun(
   { storybook, colorSchemes, devices, items }: ReviewProject,
   state: ReviewState | null,
-  report: Reports["report"],
+  { report, takeBack }: Pick<Reports, "report" | "takeBack">,
+  asked: {
+    list: readonly Asked[];
+    set: Dispatch<SetStateAction<readonly Asked[]>>;
+  },
 ): CheckRun & { frames: ReactNode } {
   const [running, setRunning] = useState<Running | null>(null);
   const [missed, setMissed] = useState<CheckRun["missed"]>(null);
@@ -84,10 +117,24 @@ export function useCheckRun(
     if (!running || !state) return;
     // An approved draft can have a new id, and its checks came before that.
     if (!review) setRunning(null);
-    // The server dropped every result of the old source.
-    else if (review.source !== running.source)
-      setRunning(startOf(running.item, review.source, review.variations));
+    // The server dropped every result of the old code.
+    else if (review.code !== running.code)
+      setRunning(startOf(running.item, review.code, review.variations));
   }, [running, review, state]);
+  useEffect(() => {
+    const [first] = asked.list;
+    if (running || !first || !state || state.approving) return;
+    const isSame = ({ item }: Asked) => item.id === first.item.id;
+    asked.set((before) => before.filter((other) => !isSame(other)));
+    const item = findAfterMove(first.item, items);
+    const now = item && state.items[item.id];
+    if (!now) return;
+    const keys = asked.list.filter(isSame).map(({ variation }) => variation);
+    start(
+      item,
+      now.variations.filter(({ key }) => keys.includes(key)),
+    );
+  });
   function settle(key: VariationKey, isMissed: boolean) {
     setRunning(
       (before) =>
@@ -98,27 +145,11 @@ export function useCheckRun(
         },
     );
   }
-  const sourceOf = ({ id }: ReviewItem) => state?.items[id]?.source ?? null;
   function start(item: ReviewItem, variations: readonly Variation[]) {
     if (running) return;
     setMissed(null);
-    setRunning(startOf(item, sourceOf(item), variations));
+    setRunning(startOf(item, state?.items[item.id]?.code ?? null, variations));
   }
-  /** Puts a variation back whose result could not be saved. */
-  function resume(item: ReviewItem, variation: Variation) {
-    setRunning((before) => {
-      if (!before) return startOf(item, sourceOf(item), [variation]);
-      const isKnown = before.left.some(({ key }) => key === variation.key);
-      if (before.item.id !== item.id || isKnown) return before;
-      const left = [...before.left, variation];
-      return { ...before, left, total: Math.max(before.total, left.length) };
-    });
-  }
-  /** A result can come back after a render with a newer state. */
-  const latest = useRef(resume);
-  useLayoutEffect(() => {
-    latest.current = resume;
-  });
   const item =
     items.find(({ id }) => id === running?.item.id) ?? running?.item ?? null;
   const lanes = new Map<string, Variation>();
@@ -144,18 +175,14 @@ export function useCheckRun(
             theme={colorSchemes.length > 1 ? variation.theme : null}
             device={devices[variation.device]}
             item={item}
-            source={review?.source ?? null}
+            code={review?.code ?? null}
             variation={variation}
             onResult={(result) => {
-              report({
-                item: item.id,
-                variation: variation.key,
-                result,
-                again: () => latest.current(item, variation),
-              });
+              report({ item, variation: variation.key, result });
               settle(variation.key, false);
             }}
             onMiss={() => settle(variation.key, true)}
+            onStale={() => takeBack(item)}
           />
         ))}
       </CheckFrames>
@@ -165,10 +192,10 @@ export function useCheckRun(
 
 function startOf(
   item: ReviewItem,
-  source: string | null,
+  code: string | null,
   left: readonly Variation[],
 ): Running {
-  return { item, source, left, total: left.length, missed: 0 };
+  return { item, code, left, total: left.length, missed: 0 };
 }
 
 /** A play function can move the focus into its page. The user gets it back. */
@@ -210,11 +237,12 @@ function CheckLane({
   storybook: string;
   theme: ColorScheme | null;
   device: DeviceSize;
-  source: string | null;
+  code: string | null;
   item: ReviewItem;
   variation: Variation;
   onResult: (result: StoryResult) => void;
   onMiss: () => void;
+  onStale: () => void;
 }) {
   /** A page that hangs is replaced, so the next story can still load. */
   const [page, setPage] = useState(0);
@@ -236,7 +264,6 @@ function CheckLane({
       {...frame}
       key={page}
       isHidden
-      needsCheck
       storyId={story.id}
       viewMode={item.kind === "docs" ? "docs" : "story"}
       title="Automated checks"

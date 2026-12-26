@@ -15,7 +15,6 @@ import {
   toggleDesign,
   withShare,
 } from "../../src/review/ui/choice";
-import { changedItem } from "../../src/review/ui/data";
 import { layoutGraph, NODE } from "../../src/review/ui/graph";
 import { nextGroup, rowsOf, variationsIn } from "../../src/review/ui/groups";
 import {
@@ -203,7 +202,7 @@ describe("what the previews show", () => {
     item: "tag",
     variation: key,
     storyId: "tag--plain",
-    source: "now",
+    code: "now",
     hasRendered: true,
     ...more,
   });
@@ -214,12 +213,12 @@ describe("what the previews show", () => {
       review("ready"),
       { key },
     );
-  it("counts a preview only when it rendered the current source", () => {
+  it("counts a preview only when its page opened for the current code", () => {
     expect(sight(preview())).toBe("seen");
     expect(sight()).toBe("loading");
-    // Another phone width gives the item another source.
-    expect(sight(preview({ source: "before" }))).toBe("loading");
-    expect(sight(preview({ source: null }))).toBe("loading");
+    // Another phone width gives the item another code.
+    expect(sight(preview({ code: "before" }))).toBe("loading");
+    expect(sight(preview({ code: null }))).toBe("loading");
   });
   it("does not mix up items or variations", () => {
     expect(sight(preview({ item: "chip" }))).toBe("loading");
@@ -237,16 +236,17 @@ describe("what the previews show", () => {
     issues: null,
   };
   function settle({
-    source = "now",
+    code = "now",
     isShown = true,
     isApproved = false,
     found = [preview()],
   }) {
     const mine = { ...variation, isApproved };
     const { waiting, ready, reason } = settlePicks({
-      picks: [{ item: "tag", key, source }],
+      picks: [{ item: "tag", key, code }],
       item: { id: "tag", name: "Tag" },
-      review: review("ready", { variations: [mine] }),
+      // A decision gives the item another source, and the same code.
+      review: review("ready", { source: "later", variations: [mine] }),
       shown: isShown ? [mine] : [],
       previews: new Map(found.map((one, index) => [String(index), one])),
     });
@@ -262,7 +262,7 @@ describe("what the previews show", () => {
     expect(settle({ found: [preview({ hasRendered: false })] })).toEqual(
       dropped("did not render"),
     );
-    expect(settle({ source: "before" })).toEqual(dropped("Tag changed"));
+    expect(settle({ code: "before" })).toEqual(dropped("Tag changed"));
     expect(settle({ isShown: false })).toEqual(dropped("left the screen"));
   });
 });
@@ -424,21 +424,6 @@ describe("the review list", () => {
     expect(otherChanges({ missing }, 1)).toEqual([
       expect.stringContaining('have the same component id "tag"'),
     ]);
-  });
-  it("finds the item of a refused action that has changed since", () => {
-    const refusal = {
-      ok: false,
-      error: "Tag changed after you opened it.",
-      state: state({ tag: review("ready", { source: "new" }) }),
-    } as const;
-    const approve = (source: string) =>
-      ({ type: "approve", item: "tag", source }) as const;
-    expect(changedItem(approve("old"), refusal)).toBe("tag");
-    expect(changedItem(approve("new"), refusal)).toBeNull();
-    expect(changedItem(approve("old"), { ok: false, error: "" })).toBeNull();
-    expect(
-      changedItem({ type: "withdraw", item: "tag", approvedAt: "" }, refusal),
-    ).toBeNull();
   });
   it("finds a draft again after its approval moved it", () => {
     const draft = { id: "ui-draft-tag", file: "src/ui-draft/tag.stories.tsx" };

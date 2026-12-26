@@ -17,10 +17,13 @@ const contrast: CheckIssue = { rule: "contrast", text: "Too pale" };
 
 /** A server that answers only when the test says so, and a page that reads it. */
 function start() {
-  let source = "one";
+  let code = "one";
+  let decision = "a";
   let revision = 0;
   let approving: ReviewState["approving"] = null;
+  let isReachable = true;
   const saved = new Map<VariationKey, CheckIssue[]>();
+  const sourceNow = () => `${code} ${decision}`;
   const state = (): ReviewState => ({
     revision,
     reviewer: null,
@@ -31,22 +34,12 @@ function start() {
     items: {
       tag: {
         status: "ready",
-        source,
-        code: source,
+        ...{ source: sourceNow(), code },
         uses: [],
         usedBy: [],
         decisions: [],
         changes: [],
-        variations: ([desktop, phone] as const).map((key) => ({
-          key,
-          story: "plain",
-          device: key === phone ? "phone" : "desktop",
-          theme: "light",
-          isApproved: false,
-          issues:
-            saved.get(key)?.map((issue) => ({ ...issue, isWaived: false })) ??
-            null,
-        })),
+        variations: [],
         missing: [],
         approval: null,
       } satisfies ItemReview,
@@ -54,9 +47,12 @@ function start() {
     approving,
     problems: [],
   });
-  const requests: { results: [VariationKey, number][]; answer: () => void }[] =
-    [];
+  const requests: {
+    results: [VariationKey, ...string[]][];
+    answer: () => void;
+  }[] = [];
   const failures: (string | null)[] = [];
+  const interrupted: VariationKey[] = [];
   let refusal: string | null = null;
   function act(action: ReviewAction): Promise<Outcome> {
     if (action.type !== "report-checks") throw new Error(action.type);
@@ -64,12 +60,16 @@ function start() {
       requests.push({
         results: action.results.map(({ variation, issues }) => [
           variation,
-          issues.length,
+          ...issues.map(({ rule }) => rule),
         ]),
         answer() {
+          if (!isReachable) {
+            done({ ok: false, error: "No answer." });
+            return;
+          }
           revision += 1;
           const error =
-            refusal ?? (action.source === source ? null : "Tag changed.");
+            refusal ?? (action.source === sourceNow() ? null : "Tag changed.");
           if (error !== null || approving) {
             done({ ok: false, error: error ?? "Wait.", state: state() });
             return;
@@ -81,33 +81,42 @@ function start() {
       });
     });
   }
-  const queue = createReportQueue(act, (failure) =>
-    failures.push(failure && failure.error),
-  );
-  const again = vi.fn();
+  const queue = createReportQueue(act, {
+    onFailure: (failure) => failures.push(failure && failure.error),
+    onInterrupted: (reports) =>
+      interrupted.push(...reports.map(({ variation }) => variation)),
+  });
   const read = () => queue.update(state());
   read();
+  const item = { id: "tag", file: "tag.stories.tsx" };
+  const add = (issues: CheckIssue[], variation: VariationKey = phone) =>
+    queue.add({ item, variation, result: { code, issues } });
   return {
-    requests,
-    failures,
-    again,
-    read,
-    async report(issues: CheckIssue[], variation: VariationKey = phone) {
-      queue.add({ item: "tag", variation, result: { source, issues }, again });
+    ...{ queue, requests, failures, interrupted, read, add, saved },
+    async report(issues: CheckIssue[], variation?: VariationKey) {
+      add(issues, variation);
       await vi.advanceTimersByTimeAsync(300);
     },
     async answer() {
       requests.at(-1)?.answer();
       await vi.advanceTimersByTimeAsync(0);
     },
-    issuesOf: (key: VariationKey) => saved.get(key)?.length,
+    rulesOf: (key: VariationKey) => saved.get(key)?.map(({ rule }) => rule),
     edit(next: string) {
-      source = next;
+      code = next;
       saved.clear();
+      revision += 1;
     },
-    approve: (isRunning: boolean) =>
-      (approving = isRunning ? { item: "chip", step: "Running" } : null),
+    decide(next: string) {
+      decision = next;
+      revision += 1;
+    },
+    approve(isRunning: boolean) {
+      approving = isRunning ? { item: "chip", step: "Running" } : null;
+      revision += 1;
+    },
     refuse: (error: string | null) => (refusal = error),
+    connect: (isOn: boolean) => (isReachable = isOn),
   };
 }
 
@@ -115,23 +124,17 @@ describe("the queue of check results", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it("sends a failure that repeats while a pass is on its way", async () => {
+  it("sends every result, also one that looks saved already", async () => {
     const page = start();
     await page.report([contrast]);
     await page.answer();
     page.read();
-    await page.report([]);
+    // Another studio saves a pass, and this page has not read it yet.
+    page.saved.set(phone, []);
     await page.report([contrast]);
+    await page.answer();
     expect(page.requests).toHaveLength(2);
-    // The page has not read the new state when the next request starts.
-    await page.answer();
-    await page.answer();
-    expect(page.requests.map(({ results }) => results)).toEqual([
-      [[phone, 1]],
-      [[phone, 0]],
-      [[phone, 1]],
-    ]);
-    expect(page.issuesOf(phone)).toBe(1);
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
   });
   it("sends one request at a time, with what came in between", async () => {
     const page = start();
@@ -140,60 +143,99 @@ describe("the queue of check results", () => {
     await page.report([], desktop);
     expect(page.requests).toHaveLength(1);
     await page.answer();
-    expect(page.requests[1]?.results).toEqual([
-      [phone, 1],
-      [desktop, 0],
-    ]);
+    expect(page.requests[1]?.results).toEqual([[phone, "contrast"], [desktop]]);
   });
-  it("sends nothing that the server has", async () => {
+  it("sends a result again when only a decision changed", async () => {
     const page = start();
     await page.report([contrast]);
+    page.decide("b");
     await page.answer();
-    page.read();
-    await page.report([contrast]);
-    expect(page.requests).toHaveLength(1);
+    await page.answer();
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+    expect(page.failures).toEqual([null]);
   });
-  it("sends a result again when the server lost it", async () => {
+  it("sends no result about other code", async () => {
     const page = start();
     await page.report([]);
-    await page.answer();
     page.edit("two");
-    page.read();
-    page.edit("one");
-    page.read();
-    await page.report([]);
-    expect(page.requests).toHaveLength(2);
+    await page.answer();
+    expect(page.requests).toHaveLength(1);
+    expect(page.failures).toEqual([null]);
+    expect(page.rulesOf(phone)).toBeUndefined();
   });
-  it("sends a result again after a request that failed", async () => {
+  it("keeps a result until the server has saved it", async () => {
     const page = start();
+    page.connect(false);
+    await page.report([contrast]);
+    await page.answer();
+    expect(page.failures).toEqual(["No answer."]);
+    page.connect(true);
     page.refuse("The review file is locked.");
-    await page.report([]);
+    await vi.advanceTimersByTimeAsync(6000);
     await page.answer();
-    expect(page.failures).toEqual(["The review file is locked."]);
+    expect(page.failures.at(-1)).toBe("The review file is locked.");
     page.refuse(null);
-    await page.report([]);
+    await vi.advanceTimersByTimeAsync(6000);
     await page.answer();
-    expect(page.issuesOf(phone)).toBe(0);
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
     expect(page.failures.at(-1)).toBeNull();
   });
-  it("loads a preview again when the item changed on the way", async () => {
+  it("says before an approval whether everything is saved", async () => {
     const page = start();
-    await page.report([]);
-    page.edit("two");
+    const done = vi.fn();
+    page.add([contrast]);
+    void page.queue.flush().then(done);
+    await vi.advanceTimersByTimeAsync(0);
+    // A result that comes now must be saved first too.
+    page.add([], desktop);
     await page.answer();
-    expect(page.again).toHaveBeenCalledOnce();
-    expect(page.failures).toEqual([]);
+    expect(done).not.toHaveBeenCalled();
+    await page.answer();
+    expect(done).toHaveBeenCalledExactlyOnceWith(null);
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+    page.connect(false);
+    page.add([]);
+    void page.queue.flush().then(done);
+    await page.answer();
+    expect(done).toHaveBeenLastCalledWith(
+      expect.objectContaining({ error: "No answer." }),
+    );
   });
-  it("keeps the reports of an approval until it ends", async () => {
+  it("asks for the checks again that an approval interrupted", async () => {
     const page = start();
-    page.approve(true);
-    page.read();
+    // The approval starts while this one is on its way.
     await page.report([]);
-    expect(page.requests).toHaveLength(0);
-    expect(page.again).not.toHaveBeenCalled();
+    page.approve(true);
+    await page.answer();
+    await page.report([], desktop);
+    expect(page.requests).toHaveLength(1);
+    expect(page.interrupted).toEqual([]);
+    expect(page.failures.every((failure) => failure === null)).toBe(true);
+    // A draft has other code, and perhaps another id.
+    page.edit("two");
     page.approve(false);
     page.read();
-    expect(page.again).toHaveBeenCalledOnce();
+    expect(page.interrupted).toEqual([phone, desktop]);
+    page.read();
+    expect(page.interrupted).toHaveLength(2);
+  });
+  it("opens a check again when an edit comes just after its result", async () => {
+    const page = start();
+    await page.report([]);
+    await page.answer();
+    page.queue.takeBack("chip");
+    page.queue.takeBack("tag");
+    page.queue.takeBack("tag");
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    expect(page.requests).toHaveLength(2);
+    expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
+    await page.report([]);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(6000);
+    page.queue.takeBack("tag");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(page.requests).toHaveLength(3);
   });
 });
 

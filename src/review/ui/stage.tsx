@@ -30,6 +30,7 @@ export function Stage({
   current,
   edits,
   report,
+  onStale,
   show,
   onPrepared,
   onIsolate,
@@ -42,12 +43,14 @@ export function Stage({
   current: VariationReview | null;
   edits: Edits;
   report: Reports["report"];
+  /** Files of the item changed after its previews had loaded them. */
+  onStale: (item: ReviewItem) => void;
   show: Show;
   onPrepared: (storyId: string, prepared: Prepared) => void;
   onIsolate: (frame: Frame) => void;
   full: { isOn: boolean; set: (full: boolean) => void };
 }) {
-  const { project, reloads, reload } = useStudio();
+  const { project } = useStudio();
   const { nameOf } = useDesigns();
   const [host, area] = useSize();
   const [sizes, setSizes] = useState<Readonly<Record<string, Size>>>({});
@@ -149,9 +152,7 @@ export function Stage({
                       ? (edits[story.id] ?? NO_ARGS)
                       : null
                   }
-                  source={(variation && review?.source) ?? null}
-                  needsCheck={variation?.issues === null}
-                  reload={reloads[item.id]}
+                  code={(variation && review?.code) ?? null}
                   onPrepared={({ storyId, ...rest }) =>
                     onPrepared(storyId, rest)
                   }
@@ -173,12 +174,12 @@ export function Stage({
                   onResult={(result) => {
                     if (variation && result.storyId === story.id)
                       report({
-                        item: item.id,
+                        item,
                         variation: variation.key,
                         result,
-                        again: () => reload(item.id),
                       });
                   }}
+                  onStale={() => onStale(item)}
                 />
               </section>
             );

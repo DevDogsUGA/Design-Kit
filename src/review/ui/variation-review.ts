@@ -1,7 +1,7 @@
 /** Moves the reviewer from one group of variations to the next. */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BUILT, formatAddress, type View } from "../address";
-import type { ReviewState, Variation } from "../contract";
+import type { ReviewState, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
 import { isTyping } from "./canvas";
 import { useAction, useStudio } from "./context";
@@ -9,6 +9,7 @@ import type { Failure } from "./data";
 import { isWorkspaceCovered } from "./drawer";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
 import { type Picked, type Previews, settlePicks, sightOf } from "./previews";
+import { isLate } from "./reports";
 import { firstOpenStep, isCovered } from "./status";
 import { currentAddress, navigate } from "./use-address";
 
@@ -56,8 +57,15 @@ export function useVariationReview(
   previews: Previews,
   /** A panel can hide the previews. */
   cover: { isOn: boolean; close: () => void },
-): VariationReview | null {
-  const { project, links } = useStudio();
+): {
+  current: VariationReview | null;
+  /**
+   * Takes back the marks that this page sent just now, because they can be about
+   * old code. The answer is false when there was nothing to take back.
+   */
+  takeBackMarks: (item: string) => Promise<boolean>;
+} {
+  const { project, links, act } = useStudio();
   const { run, isRunning, failure } = useAction();
   /** The item of the last action. Its error says nothing about another one. */
   const [marked, setMarked] = useState<string | null>(null);
@@ -124,6 +132,24 @@ export function useVariationReview(
     (variation) => sight(variation) === "failed",
   );
 
+  const sent = useRef<{ item: string; key: VariationKey; at: number }[]>([]);
+  async function takeBackMarks(id: string) {
+    const late = sent.current.filter(
+      (mark) => mark.item === id && isLate(mark),
+    );
+    sent.current = sent.current.filter((mark) => !late.includes(mark));
+    const source = state?.items[id]?.source;
+    if (late.length === 0 || source === undefined) return false;
+    // The server refuses it for a new source, which has no marks yet.
+    const outcome = await act({
+      type: "mark-variations",
+      item: id,
+      source,
+      variations: late.map(({ key }) => key),
+      isApproved: false,
+    });
+    return outcome.ok;
+  }
   async function mark(changing: readonly Variation[], isApproved: boolean) {
     const changed = changing.filter(
       (variation) =>
@@ -133,6 +159,10 @@ export function useVariationReview(
     if (!item || !review || changed.length === 0) return null;
     setMarked(item.id);
     setDropped(null);
+    if (isApproved)
+      sent.current.push(
+        ...changed.map(({ key }) => ({ item: item.id, key, at: Date.now() })),
+      );
     return run({
       type: "mark-variations",
       item: item.id,
@@ -164,7 +194,7 @@ export function useVariationReview(
     if (!variation.isApproved)
       setPicks((before) => [
         ...before.filter(({ key }) => key !== variation.key),
-        { item: item.id, key: variation.key, source: review.source },
+        { item: item.id, key: variation.key, code: review.code },
       ]);
     if (shown.includes(variation)) return;
     navigate(
@@ -222,10 +252,10 @@ export function useVariationReview(
     return () => window.removeEventListener("keydown", listen);
   }, []);
 
-  if (!isOpen) return null;
+  if (!isOpen) return { current: null, takeBackMarks };
   const keys = new Set(shown.map(({ key }) => key));
   const pending = variations.filter(({ isApproved }) => !isApproved);
-  return {
+  const current: VariationReview = {
     ...{ shown, approvable, loading, failed, pending, isRunning, pick, undo },
     isSeen: (variation) => sight(variation) === "seen",
     isWaiting: ({ key }) => picks.some((other) => other.key === key),
@@ -240,4 +270,5 @@ export function useVariationReview(
     approveNext: () => void approveNext(),
     next: pending.some(({ key }) => !keys.has(key)) ? next : null,
   };
+  return { current, takeBackMarks };
 }

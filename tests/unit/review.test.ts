@@ -9,6 +9,7 @@ import {
 } from "../../src/review/address";
 import { arrange, bestColumns, labelOf } from "../../src/review/arrange";
 import { readMessage, storybookMessage } from "../../src/review/channel";
+import { REVIEW_CHANNEL } from "../../src/review/frame-messages";
 import {
   listItems,
   type ReviewItem,
@@ -565,7 +566,9 @@ describe("readMessage", () => {
     expect(phase("loading")).toEqual({ kind: "loading", storyId: "a--b" });
     expect(phase("aborted")).toEqual({ kind: "aborted", storyId: "a--b" });
     expect(phase("completed")).toBeNull();
-    expect(readMessage(storybook("storyHotUpdated"))).toEqual({
+    // With Tailwind, it also comes after an edit to another component.
+    expect(readMessage(storybook("storyHotUpdated"))).toBeNull();
+    expect(readMessage({ channel: REVIEW_CHANNEL, type: "updated" })).toEqual({
       kind: "updated",
     });
   });

@@ -1,6 +1,11 @@
 import type * as CoreServer from "storybook/internal/core-server";
-import type { Plugin } from "vite";
+import type { Plugin, ViteDevServer } from "vite";
 import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
+import {
+  type Edit,
+  EDIT_EVENT,
+  PAGE_ATTRIBUTE,
+} from "../review/frame-messages";
 
 /** `design-kit review` sets this variable when it starts Storybook. */
 export const REVIEW_ORIGIN_VARIABLE = "DESIGN_KIT_REVIEW_ORIGIN";
@@ -48,6 +53,7 @@ export function reviewFramePlugin(origin: string): Plugin {
     throw new Error(
       `${REVIEW_ORIGIN_VARIABLE} must be a loopback origin, such as http://127.0.0.1:4173. It is "${origin}".`,
     );
+  let openPage = () => 0;
   return {
     name: "design-kit:review-frame",
     apply: "serve",
@@ -58,8 +64,10 @@ export function reviewFramePlugin(origin: string): Plugin {
       optimizeDeps: { include: [ENTRY, ...LATE_ENTRIES] },
       server: { watch: { ignored: REVIEW_FILES } },
     }),
-    configureServer: ({ middlewares }) => {
+    configureServer: (server) => {
+      const { middlewares } = server;
       stopWithReview();
+      openPage = followEdits(server);
       middlewares.use(REVIEW_PROPS_PATH, (request, response) => {
         const { searchParams } = new URL(request.url ?? "", "http://localhost");
         void readProps(searchParams.get("id") ?? "").then(
@@ -74,15 +82,73 @@ export function reviewFramePlugin(origin: string): Plugin {
     resolveId: (id) => (id === MODULE ? `\0${MODULE}` : undefined),
     load: (id) =>
       id === `\0${MODULE}`
-        ? `import { startReviewFrame } from ${JSON.stringify(ENTRY)};\nstartReviewFrame(${JSON.stringify(origin)});`
+        ? `import { startReviewFrame } from ${JSON.stringify(ENTRY)};\nstartReviewFrame(${JSON.stringify(origin)}, import.meta.hot);`
         : undefined,
     transformIndexHtml: () => [
+      {
+        tag: "script",
+        attrs: { [PAGE_ATTRIBUTE]: String(openPage()) },
+        // A browser remembers only 250 files, and the script needs them all.
+        children: "performance.setResourceTimingBufferSize(100000)",
+        injectTo: "head-prepend",
+      },
       {
         tag: "script",
         attrs: { type: "module", src: `/@id/${MODULE}` },
         injectTo: "head",
       },
     ],
+  };
+}
+
+/**
+ * Makes every page show the code of its time, and tells the pages about edits.
+ *
+ * The studio can read an edit before Vite's watcher does. Vite would then give a
+ * new page the old code. So Vite reads each file again whose time has changed,
+ * before a page opens. The returned function does that, and numbers the pages.
+ */
+function followEdits(server: ViteDevServer): () => number {
+  const fs = process.getBuiltinModule("node:fs");
+  const { moduleGraph, watcher, ws } = server;
+  const timeOf = (file: string) =>
+    fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  /** The time of each file, and the first page that has its code. */
+  const seen = new Map<string, { time: number; page: number }>();
+  let page = 0;
+  let openedAt = Date.now();
+
+  watcher.on("all", (_event, path) => {
+    const file = path.replaceAll("\\", "/");
+    // Vite's own message does not say what changed. It names the story list for
+    // a story file, and with Tailwind the styles for every file.
+    const modules = [...(moduleGraph.getModulesByFile(file) ?? [])].flatMap(
+      // The browser never loads a style sheet that another one imports.
+      (module) =>
+        file.endsWith(".css") ? [module, ...module.importers] : [module],
+    );
+    if (modules.length === 0) return;
+    const known = seen.get(file);
+    const edit: Edit = {
+      urls: modules.map(({ url }) => url),
+      page: known && known.time === timeOf(file) ? known.page : page + 1,
+    };
+    ws.send(EDIT_EVENT, edit);
+  });
+  return () => {
+    page += 1;
+    // The clock of a file system can be a little behind.
+    const since = openedAt - 100;
+    openedAt = Date.now();
+    for (const file of moduleGraph.fileToModulesMap.keys()) {
+      if (file.includes("/node_modules/")) continue;
+      const time = timeOf(file);
+      const known = seen.get(file);
+      if (time === undefined || time === known?.time) continue;
+      if (known || time > since) moduleGraph.onFileChange(file);
+      seen.set(file, { time, page });
+    }
+    return page;
   };
 }
 
