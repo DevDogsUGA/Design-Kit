@@ -262,7 +262,7 @@ export function parseSaved(text: string): SavedReview | null {
   if (!isRecord(value) || value.schemaVersion !== 1) return null;
   const decisions = readRecord(value.decisions, readProgress);
   const approved = readRecord(value.approved, readApproved);
-  const checks = readRecord(value.checks, readChecks);
+  const checks = readRecord(dropOldChecks(value.checks), readChecks);
   const waived = readRecord(value.waived, readWaived);
   const ended = readRecord(value.ended, readEnded);
   // An older version saved no comments.
@@ -427,8 +427,21 @@ function readApproved(value: unknown): SavedApprovals | null {
   return stamp && variations ? { ...stamp, variations, at: value.at } : null;
 }
 
+/**
+ * An older version did not save whether the previews had a theme. Such results
+ * can be about another theme, so the checks run again.
+ */
+const dropOldChecks = (value: unknown): unknown =>
+  isRecord(value)
+    ? Object.fromEntries(
+        Object.entries(value).filter(
+          ([, checks]) => !isRecord(checks) || checks.isThemed !== undefined,
+        ),
+      )
+    : value;
+
 function readChecks(value: unknown): SavedChecks | null {
-  if (!isRecord(value)) return null;
+  if (!isRecord(value) || typeof value.isThemed !== "boolean") return null;
   const stamp = readStamp(value);
   const results = readRecord(value.results, (issues, key) =>
     isVariationKey(key) ? readList(issues, readIssue) : null,
@@ -438,7 +451,7 @@ function readChecks(value: unknown): SavedChecks | null {
   return stamp && results
     ? {
         ...stamp,
-        isThemed: value.isThemed === true,
+        isThemed: value.isThemed,
         results,
         ...(value.plays !== undefined && { plays }),
       }

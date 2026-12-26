@@ -253,6 +253,15 @@ describe("the review store", () => {
     expect(saved.checks).toEqual(full.checks);
     expect(saved.decisions.banner!.question.designs).toEqual({});
   });
+  it("drops only the checks that do not say whether the app had two themes", async () => {
+    const { isThemed, ...old } = full.checks.button!;
+    expect(isThemed).toBe(true);
+    const checks = { button: old, card: full.checks.button };
+    put("review.json", JSON.stringify({ schemaVersion: 1, ...full, checks }));
+    const { saved, problems } = await createReviewStore(app).read();
+    expect(problems).toEqual([]);
+    expect(saved).toEqual({ ...full, checks: { card: full.checks.button } });
+  });
   it("copies a damaged file before the first change too", async () => {
     put("review.json", "broken");
     const { saved, problems } = await createReviewStore(app).update(add("a"));
