@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import * as path from "node:path";
 import {
   basename,
   dirname,
@@ -28,6 +30,7 @@ import {
   type DesignKitPaths,
   readDesignKitConfig,
 } from "../core/config";
+import { describeReplacement, findDeprecatedUses } from "../core/deprecations";
 import {
   type ComponentsConfig,
   detectPackageManager,
@@ -38,6 +41,7 @@ import {
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
+import { STATE_FOLDER } from "../core/recovery";
 import {
   applyTextEdits,
   findImportedFile,
@@ -52,10 +56,12 @@ import {
   hashSource,
   readApprovalFiles,
 } from "../review/approval-file";
-import type { ApprovalFile } from "../review/contract";
+import { type ApprovalFile, DESIGN_FILE_NAME } from "../review/contract";
+import { parseDesignFile } from "../review/design-file";
 import { listFileChanges, missingTexts } from "../review/file-changes";
 import { fileAt } from "../review/repository";
 import { createSourceReader, type ItemSources } from "../review/sources";
+import { hasLinkedState } from "../review/studio-file";
 import { parseTheme } from "../theme/parse";
 import { checkStoryCoverage } from "../vitest/story-coverage";
 import { describeOpenRecoveries } from "./recover";
@@ -104,6 +110,8 @@ export async function runDoctor(
       `Run "${formatDesignKitCommand(appDir, "review", packageManager)}". It restores the files first, and so do "promote" and "add".`,
     ),
   );
+  await checkReviewFolder(appDir, run, diagnostics);
+  checkDesignFile(appDir, diagnostics);
   const config = checkConfig(appDir, diagnostics);
   if (config) {
     checkKitVersion(appDir, config, packageManager, diagnostics);
@@ -117,6 +125,7 @@ export async function runDoctor(
     checkCnInstalled(appDir, config, packageManager, diagnostics);
     await checkCnTheme(appDir, config, packageManager, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
+    checkDeprecatedUses(appDir, packageManager, diagnostics);
     await checkApprovals(appDir, config, packageManager, diagnostics);
   }
 
@@ -859,8 +868,94 @@ function checkSkillShims(
   }
 }
 
+function checkDeprecatedUses(
+  appDir: string,
+  packageManager: PackageManager,
+  diagnostics: Diagnostic[],
+): void {
+  const fix = describeReplacement(
+    formatDesignKitCommand(appDir, "review", packageManager),
+  );
+  for (const use of findDeprecatedUses({ fs, path }, appDir))
+    diagnostics.push({ ...use, severity: "warning", fix });
+}
+
 /** How many files one warning names. */
 const MAX_NAMED_FILES = 5;
+
+function nameFiles(files: readonly string[]): string {
+  const more = files.length - MAX_NAMED_FILES;
+  return `${files.slice(0, MAX_NAMED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/**
+ * Checks the folder where `review` keeps its files on this computer. An app
+ * without the folder starts no Git.
+ */
+async function checkReviewFolder(
+  appDir: string,
+  run: RunCommandFn,
+  diagnostics: Diagnostic[],
+): Promise<void> {
+  if (await hasLinkedState(appDir)) {
+    diagnostics.push({
+      id: "review.state-linked",
+      severity: "error",
+      message: `${STATE_FOLDER} is a link, so "design-kit review" refuses to start. It would show and change the review of another folder.`,
+      file: STATE_FOLDER,
+      fix: `Delete the link ${STATE_FOLDER}. The next review makes a folder.`,
+    });
+    return;
+  }
+  if (!existsSync(join(appDir, STATE_FOLDER))) return;
+
+  const listed = async (...flags: string[]) => {
+    const { exitCode, stdout } = await run(
+      "git",
+      ["ls-files", "-z", ...flags, "--", STATE_FOLDER],
+      { cwd: appDir },
+    );
+    // Without Git or a repository, nothing can take the folder. The file that
+    // ignores the others holds nothing private.
+    return exitCode === 0
+      ? stdout
+          .split("\0")
+          .filter((file) => file && file !== `${STATE_FOLDER}/.gitignore`)
+      : [];
+  };
+  const added = await listed("--cached");
+  const files = [...added, ...(await listed("--others", "--exclude-standard"))];
+  if (files.length === 0) return;
+  diagnostics.push({
+    id: "review.not-ignored",
+    severity: "warning",
+    message: `Git does not ignore ${nameFiles(files)}. ${STATE_FOLDER} holds the private review of this computer and the token for agents.`,
+    file: STATE_FOLDER,
+    fix: `Add "${STATE_FOLDER}/" to .gitignore.${added.length > 0 ? ` Then run "git rm -r --cached ${STATE_FOLDER}", which keeps the files on this computer.` : ""}`,
+  });
+}
+
+/** The studio approves nothing while design-review.json has a problem. */
+function checkDesignFile(appDir: string, diagnostics: Diagnostic[]): void {
+  const report = (message: string) =>
+    diagnostics.push({
+      id: "review.designs-invalid",
+      severity: "error",
+      message,
+      file: DESIGN_FILE_NAME,
+    });
+  const file = join(appDir, DESIGN_FILE_NAME);
+  if (!existsSync(file)) return;
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    report(`The file cannot be read. ${errorMessage(error)}`);
+    return;
+  }
+  const result = parseDesignFile(text);
+  if (!result.ok) result.errors.forEach(report);
+}
 
 /**
  * Compares the files in design-approvals with the app. It works out again which
@@ -949,9 +1044,8 @@ async function checkApprovals(
         });
       continue;
     }
-    const more = changes.length - MAX_NAMED_FILES;
     warn("approvals.outdated", {
-      message: `${name} is not the version that ${proposedBy} approved: ${changes.slice(0, MAX_NAMED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
+      message: `${name} is not the version that ${proposedBy} approved: ${nameFiles(changes)}.`,
       file,
       fix: `Review it again with "${command}".`,
     });

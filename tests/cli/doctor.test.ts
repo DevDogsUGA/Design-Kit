@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -685,6 +686,206 @@ describe("approvals", () => {
     expect(result.diagnostics.map(({ id }) => id)).toEqual([
       "approvals.outdated",
     ]);
+  });
+});
+
+describe("review.designs-invalid", () => {
+  const FILE = "design-review.json";
+  const designs = {
+    schemaVersion: 1,
+    designs: [{ id: "calm", name: "Calm" }],
+    items: [],
+    decisions: [],
+  };
+
+  it("accepts a valid file, and an app without one", async () => {
+    expect((await doctor()).diagnostics).toEqual([]);
+    write(FILE, `// Notes\n${JSON.stringify(designs)}\n`);
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("reports each problem with the file", async () => {
+    writeJson(FILE, {
+      ...designs,
+      designs: [{ id: "Calm", name: "Calm" }],
+      decisions: undefined,
+    });
+    const { diagnostics, exitCode } = await doctor();
+    const problem = {
+      id: "review.designs-invalid",
+      severity: "error",
+      file: FILE,
+    };
+    expect(exitCode).toBe(1);
+    expect(diagnostics).toEqual([
+      { ...problem, message: "decisions is missing." },
+      {
+        ...problem,
+        message:
+          'designs[0].id must have only lowercase letters, digits and single hyphens, such as "field-notes".',
+      },
+    ]);
+  });
+
+  it("names the line of broken JSON", async () => {
+    write(FILE, '{\n  "schemaVersion": 1,\n  "designs": [}\n');
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(error("review.designs-invalid"));
+    expect(found.message).toContain("on line 3.");
+  });
+
+  it("reports a path that is no file", async () => {
+    mkdirSync(join(app, FILE));
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(error("review.designs-invalid"));
+    expect(found.message).toContain("cannot be read");
+  });
+});
+
+describe("the folder of the review", () => {
+  const git = async (...args: string[]) => {
+    const { exitCode, stderr } = await runCommand("git", args, { cwd: app });
+    if (exitCode !== 0) throw new Error(stderr);
+  };
+  /** The real Git, and the usual answers of ESLint and Storybook. */
+  const runWithGit = () => {
+    const other = createRun();
+    return vi.fn<RunCommandFn>((command, args, options) =>
+      command === "git"
+        ? runCommand(command, args, options)
+        : other(command, args, options),
+    );
+  };
+  const asksGit = (run: ReturnType<typeof runWithGit>) =>
+    run.mock.calls.some(([command]) => command === "git");
+  /** What `design-kit review` leaves behind. */
+  const writeState = () => {
+    write(".design-kit/.gitignore", "*\n");
+    write(".design-kit/review.json", "{}");
+    write(".design-kit/studio-1.json", "{}");
+  };
+
+  it("does not ask Git in an app that never used review", async () => {
+    await git("init", "--quiet");
+    const run = runWithGit();
+    expect((await doctor({}, run)).diagnostics).toEqual([]);
+    expect(asksGit(run)).toBe(false);
+  });
+
+  it("says nothing while Git ignores the folder", async () => {
+    await git("init", "--quiet");
+    writeState();
+    expect((await doctor({}, runWithGit())).diagnostics).toEqual([]);
+    // Git may keep the file that ignores the others.
+    write(".design-kit/.gitignore", "*\n!.gitignore\n");
+    await git("add", ".design-kit");
+    expect((await doctor({}, runWithGit())).diagnostics).toEqual([]);
+  });
+
+  it("says nothing without a Git repository", async () => {
+    writeState();
+    remove(".design-kit/.gitignore");
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", dirname(app));
+    expect((await doctor({}, runWithGit())).diagnostics).toEqual([]);
+  });
+
+  it("review.not-ignored covers files that Git would add", async () => {
+    await git("init", "--quiet");
+    writeState();
+    remove(".design-kit/.gitignore");
+    const found = await onlyDiagnostic(runWithGit());
+    expect(found).toEqual(warning("review.not-ignored"));
+    expect(found.message).toContain(".design-kit/review.json");
+    expect(found.message).toContain(".design-kit/studio-1.json");
+    expect(found.file).toBe(".design-kit");
+    expect(found.fix).toContain(".gitignore");
+    write(".gitignore", ".design-kit/\n");
+    expect((await doctor({}, runWithGit())).diagnostics).toEqual([]);
+  });
+
+  it("review.not-ignored covers files that Git has already", async () => {
+    await git("init", "--quiet");
+    writeState();
+    await git("add", "--force", ".design-kit/review.json");
+    const found = await onlyDiagnostic(runWithGit());
+    expect(found).toEqual(warning("review.not-ignored"));
+    expect(found.message).not.toContain("studio-1.json");
+    expect(found.fix).toContain("git rm -r --cached .design-kit");
+  });
+
+  it("review.not-ignored works in an app below the root of the repository", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "design-kit-repository-"));
+    try {
+      const nested = join(outside, "web app");
+      cpSync(app, nested, { recursive: true });
+      const inner = app;
+      app = nested;
+      try {
+        await runCommand("git", ["init", "--quiet"], { cwd: outside });
+        writeState();
+        remove(".design-kit/.gitignore");
+        expect((await onlyDiagnostic(runWithGit())).message).toContain(
+          " .design-kit/review.json",
+        );
+      } finally {
+        app = inner;
+      }
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "review.state-linked covers a link, and Git is not asked",
+    async () => {
+      await git("init", "--quiet");
+      write("other/review.json", "{}");
+      symlinkSync(join(app, "other"), join(app, ".design-kit"));
+      const run = runWithGit();
+      const found = await onlyDiagnostic(run);
+      expect(found).toEqual(error("review.state-linked"));
+      expect(found.file).toBe(".design-kit");
+      expect(found.fix).toContain("Delete the link .design-kit");
+      expect(asksGit(run)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "review.state-linked covers a link to nothing",
+    async () => {
+      symlinkSync(join(app, "gone"), join(app, ".design-kit"));
+      expect(await onlyDiagnostic()).toEqual(error("review.state-linked"));
+    },
+  );
+});
+
+describe("deprecated options", () => {
+  const PREVIEW = ".storybook/preview.ts";
+  const preview = (options: string) =>
+    `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";\nexport default createStorybookPreview(${options});\n`;
+
+  it("storybook.annotations-deprecated names the file and the replacement", async () => {
+    write(PREVIEW, preview("{ annotations: true }"));
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(warning("storybook.annotations-deprecated"));
+    expect(found.file).toBe(PREVIEW);
+    expect(found.fix).toContain("npx --no -- design-kit review");
+  });
+
+  it("prototype.canvas-deprecated names each file and the replacement", async () => {
+    const canvas =
+      'import { PrototypeCanvas } from "@devdogsuga/design-kit/prototype";\nexport const Page = () => <PrototypeCanvas variants={[]} />;\n';
+    write("src/prototypes/list.tsx", canvas);
+    write("src/routes/compare.tsx", canvas);
+    const { diagnostics, exitCode } = await doctor();
+    expect(exitCode).toBe(0);
+    expect(
+      diagnostics.map(({ id, severity, file }) => [id, severity, file]),
+    ).toEqual([
+      ["prototype.canvas-deprecated", "warning", "src/prototypes/list.tsx"],
+      ["prototype.canvas-deprecated", "warning", "src/routes/compare.tsx"],
+    ]);
+    expect(diagnostics[0]!.fix).toContain("npx --no -- design-kit review");
   });
 });
 
