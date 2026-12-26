@@ -815,6 +815,7 @@ body {
     background-size: 17px 17px;
   }
   .canvasHost {
+    position: relative;
     display: flex;
     flex: 1;
     min-width: 0;
@@ -937,9 +938,155 @@ body {
   .preview iframe.again {
     transition: none;
   }
+  .previewBox {
+    position: relative;
+  }
   /* A frame would keep the pointer while the canvas moves. */
   .canvas.dragging iframe {
     pointer-events: none;
+  }
+}
+
+/* Inspect and comments. */
+#studio {
+  --pin: #4057da;
+  .previewTools {
+    inset: 10px auto auto 10px;
+    display: grid;
+  }
+  /* It moves with the page inside, and its lines keep their width. */
+  .annotationLayer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .annotationLayer > i {
+    position: absolute;
+  }
+  .pickOutline {
+    position: absolute;
+    border: calc(2px / var(--zoom, 1)) solid var(--pin);
+    border-radius: 3px;
+    background: #4057da14;
+  }
+  .pickOutline.scope {
+    border-style: dashed;
+    background: none;
+  }
+  .pickOutline span {
+    position: absolute;
+    left: calc(-2px / var(--zoom, 1));
+    bottom: 100%;
+    padding: 2px 7px;
+    border-radius: 4px 4px 4px 0;
+    background: var(--pin);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 560;
+    white-space: nowrap;
+    transform: scale(calc(1 / var(--zoom, 1)));
+    transform-origin: 0 100%;
+  }
+  .pickOutline span.inside {
+    bottom: auto;
+    top: calc(-2px / var(--zoom, 1));
+    border-radius: 0 0 4px 0;
+    transform-origin: 0 0;
+  }
+  .commentBox {
+    position: absolute;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    width: min(312px, calc(100% - 16px));
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--white);
+    box-shadow: 0 12px 32px -8px #10193352;
+  }
+  .commentBox > strong {
+    overflow: hidden;
+    color: var(--soft);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .commentBox textarea,
+  .commentEditor textarea {
+    flex: none;
+    min-height: 68px;
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .commentBox .row small {
+    margin-right: auto;
+    font-size: 11px;
+  }
+  .partActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .partActions button {
+    min-height: 28px;
+    padding: 0 9px;
+    font-size: 12.5px;
+  }
+  .partActions svg.lucide {
+    width: 14px;
+  }
+  .partPath > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 0;
+  }
+  .partPath button {
+    min-height: 26px;
+    padding: 0 8px;
+    border-color: transparent;
+    color: var(--soft);
+    font-size: 12px;
+  }
+  .partPath button[aria-pressed="true"] {
+    background: var(--light);
+    color: var(--blue);
+    font-weight: 620;
+  }
+  .partPath button + button {
+    position: relative;
+    margin-left: 13px;
+  }
+  .partPath button + button::before {
+    content: "/";
+    position: absolute;
+    left: -9px;
+    color: var(--soft);
+    font-weight: 440;
+  }
+  .partPath > small {
+    display: block;
+    margin-top: 4px;
+  }
+  .severity button {
+    flex: 1;
+    min-height: 27px;
+    padding: 0 6px;
+    border: 0;
+    font-size: 12px;
+  }
+  .severity svg.lucide {
+    width: 14px;
+  }
+  .severity .blocking.active svg.lucide {
+    color: var(--bad);
+  }
+  .severity .suggestion.active svg.lucide {
+    color: var(--blue);
   }
 }
 

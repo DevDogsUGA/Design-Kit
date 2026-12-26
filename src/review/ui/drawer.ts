@@ -5,9 +5,13 @@ export type Side = "left" | "right";
 
 const isDialogOpen = () => document.querySelector("dialog[open]") !== null;
 
-/** The keys of the workspace do nothing while the user cannot see it. */
+/**
+ * The keys of the workspace do nothing while the user cannot see it, or writes a
+ * comment.
+ */
 export const isWorkspaceCovered = () =>
-  document.querySelector("dialog[open], [aria-modal=true]") !== null;
+  document.querySelector("dialog[open], [aria-modal=true], .commentBox") !==
+  null;
 
 /** For the element around a panel. Empty while nothing covers the workspace. */
 type DrawerProps = (label: string) =>

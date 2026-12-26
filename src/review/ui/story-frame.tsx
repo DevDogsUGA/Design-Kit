@@ -1,15 +1,26 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { ColorScheme } from "../../theme/types";
 import type { Size } from "../arrange";
 import {
+  frameMessage,
   type FrameMessage,
   readMessage,
   storybookMessage,
   type StorybookRequest,
-  watchContent,
 } from "../channel";
 import type { CheckIssue } from "../contract";
-import type { ReviewRect } from "../frame-messages";
+import type {
+  FrameReport,
+  FrameRequest,
+  ReviewRect,
+  TrackedElement,
+} from "../frame-messages";
 import type { PropValue } from "../props";
 import { issuesOf } from "./reports";
 import { cls } from "./ui";
@@ -40,6 +51,19 @@ function crop(rect: ReviewRect | null, device: Size): ReviewRect {
     width,
     height,
   };
+}
+
+/** Lets the reviewer point at the elements of a preview. */
+export interface FrameTools {
+  isInspecting: boolean;
+  isPaused: boolean;
+  tracked: readonly TrackedElement[];
+  onReport: (
+    report: FrameReport,
+    frame: { ask: (request: FrameRequest) => void; focus: () => void },
+  ) => void;
+  /** Drawn above the page. `area` is the part of the page that shows. */
+  layer: (area: ReviewRect) => ReactNode;
 }
 
 /** What a frame shows of a story with its original props. */
@@ -97,6 +121,7 @@ export function StoryFrame({
   args,
   code,
   isHidden = false,
+  tools,
   onPrepared,
   onSize,
   onShow,
@@ -116,6 +141,7 @@ export function StoryFrame({
   code: string | null;
   /** Keeps the keyboard out of a frame that nobody sees. */
   isHidden?: boolean;
+  tools?: FrameTools;
   onPrepared?: (message: FrameMessage & { kind: "prepared" }) => void;
   onSize?: (size: Size) => void;
   /** Null while the frame shows nothing current. */
@@ -169,9 +195,10 @@ export function StoryFrame({
   /** Set after an edit, until another page opens. */
   const replacing = useRef(0);
 
-  const post = (message: string | typeof watchContent) =>
+  const post = (message: string | ReturnType<typeof frameMessage>) =>
     frame.current?.contentWindow?.postMessage(message, storybook);
   const ask = (request: StorybookRequest) => post(storybookMessage(request));
+  const askFrame = (request: FrameRequest) => post(frameMessage(request));
 
   function sendArgs() {
     const before = sent.current.get(storyId) ?? new Set();
@@ -223,7 +250,15 @@ export function StoryFrame({
         // A story whose play function failed is still on the page.
         hasRendered: failures.current.every(({ rule }) => rule !== "error"),
       });
-    post(watchContent);
+    askFrame({ type: "watch-content" });
+  }
+
+  /** Each page needs them again. */
+  function askTools() {
+    if (!tools) return;
+    askFrame({ type: "inspect", active: tools.isInspecting });
+    askFrame({ type: "pause", active: tools.isPaused });
+    askFrame({ type: "track", pins: tools.tracked });
   }
 
   function receive(event: MessageEvent) {
@@ -277,7 +312,14 @@ export function StoryFrame({
           finish(message.issues);
         break;
       case "ready":
-        if (rendered === storyId) post(watchContent);
+        askTools();
+        if (rendered === storyId) askFrame({ type: "watch-content" });
+        break;
+      case "report":
+        tools?.onReport(message.report, {
+          ask: askFrame,
+          focus: () => node.focus(),
+        });
         break;
       case "content":
         if (rendered === storyId) setContent({ storyId, rect: message.rect });
@@ -380,6 +422,16 @@ export function StoryFrame({
     sendArgs();
   });
 
+  const wanted = JSON.stringify([
+    ...[tools?.isInspecting, tools?.isPaused, tools?.tracked],
+  ]);
+  const toolsNow = useRef(askTools);
+  useLayoutEffect(() => {
+    toolsNow.current = askTools;
+  });
+  // Before the page is ready, "ready" sends them.
+  useEffect(() => toolsNow.current(), [wanted]);
+
   const isOn = rendered === storyId;
   const hasGivenUp = !isOn && attempt >= RETRIES;
   const old = last?.storyId === storyId && !hasGivenUp ? last : null;
@@ -395,7 +447,7 @@ export function StoryFrame({
       onShow?.({ storyId, code, hasRendered: false });
     return () => onShow?.(null);
   }, [preview, storyId, page, code, hasGivenUp]);
-  return (
+  const shownPage = (
     <div
       className="preview"
       style={{ width, height }}
@@ -425,6 +477,13 @@ export function StoryFrame({
           }}
         />
       ))}
+    </div>
+  );
+  if (!tools) return shownPage;
+  return (
+    <div className="previewBox">
+      {shownPage}
+      {isOn && tools.layer(area)}
     </div>
   );
 }

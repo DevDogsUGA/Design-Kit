@@ -11,12 +11,14 @@ import { BUILT, versionsOf, type View } from "../address";
 import type { ItemReview, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
 import { DEVICES } from "../project";
+import { AnnotatedStory, CanvasTools } from "./annotated-story";
+import type { Annotations } from "./annotations";
 import type { Edits, Prepared } from "./app";
 import { Canvas } from "./canvas";
 import type { Reports } from "./check-run";
+import { CommentBox } from "./comment-box";
 import { useDesigns, useStudio } from "./context";
 import type { Show } from "./previews";
-import { StoryFrame } from "./story-frame";
 import { cls, useSize } from "./ui";
 import type { VariationReview } from "./variation-review";
 
@@ -29,6 +31,7 @@ export function Stage({
   review,
   current,
   edits,
+  tool,
   report,
   onStale,
   show,
@@ -42,6 +45,7 @@ export function Stage({
   /** Set while the reviewer approves variations. */
   current: VariationReview | null;
   edits: Edits;
+  tool: Annotations;
   report: Reports["report"];
   /** Files of the item changed after its previews had loaded them. */
   onStale: (item: ReviewItem) => void;
@@ -84,7 +88,12 @@ export function Stage({
   }
   return (
     <div className="canvasHost" ref={host}>
-      <Canvas label="Previews" fitKey={fitKey} full={full}>
+      <Canvas
+        label="Previews"
+        fitKey={fitKey}
+        full={full}
+        tools={<CanvasTools tool={tool} />}
+      >
         <div
           className="frames"
           style={{ gridTemplateColumns: `repeat(${columns}, max-content)` }}
@@ -93,6 +102,9 @@ export function Stage({
             const { id, at, design, story, device, theme } = frame;
             const label = labelOf(frame, varying, nameOf);
             const variation = variationOf(frame);
+            // Only the Library shows and resets the changed props.
+            const args =
+              view.area === "library" ? (edits[story.id] ?? NO_ARGS) : null;
             // Each design is another component, so it has its own page.
             const key = `${item.id} ${design} ${id}`;
             return (
@@ -131,7 +143,13 @@ export function Stage({
                     </button>
                   </div>
                 )}
-                <StoryFrame
+                <AnnotatedStory
+                  tool={tool}
+                  place={{
+                    ...{ view: "library", item: item.id, device, theme },
+                    ...{ story: story.slug, props: args ?? NO_ARGS },
+                    design: design === BUILT ? null : design,
+                  }}
                   storybook={project.storybook}
                   storyId={story.id}
                   viewMode={item.kind === "docs" ? "docs" : "story"}
@@ -146,12 +164,7 @@ export function Stage({
                   ]
                     .filter(Boolean)
                     .join(", ")}
-                  // Only the Library shows and resets the changed props.
-                  args={
-                    view.area === "library"
-                      ? (edits[story.id] ?? NO_ARGS)
-                      : null
-                  }
+                  args={args}
                   code={(variation && review?.code) ?? null}
                   onPrepared={({ storyId, ...rest }) =>
                     onPrepared(storyId, rest)
@@ -186,6 +199,9 @@ export function Stage({
           })}
         </div>
       </Canvas>
+      {tool.picked && (
+        <CommentBox tool={tool} picked={tool.picked} area={view.area} />
+      )}
     </div>
   );
 }

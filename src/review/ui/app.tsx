@@ -24,6 +24,7 @@ import type { ReviewState } from "../contract";
 import type { ReviewItem } from "../items";
 import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
+import { useAnnotations } from "./annotations";
 import type { Approval } from "./approve";
 import { ViewBar } from "./bars";
 import { type Reports, useChecks } from "./check-run";
@@ -303,6 +304,10 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
         );
     },
   });
+  const tool = useAnnotations({
+    ...{ area, item },
+    onAdded: (_, about) => setToast(`Comment added to ${about.name}.`),
+  });
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), TOAST_MS);
@@ -473,7 +478,7 @@ function Workspace({ view, error }: { view: View; error: string | null }) {
             )}
             {item ? (
               <Stage
-                {...{ view, item, review, current, edits }}
+                {...{ view, item, review, current, edits, tool }}
                 report={reports.report}
                 onStale={(changed) => {
                   reports.takeBack(changed);

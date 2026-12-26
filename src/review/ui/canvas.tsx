@@ -11,6 +11,8 @@ import { tip } from "./tooltips";
 import { cls, Icon } from "./ui";
 
 const LIMITS = [0.05, 4] as const;
+/** An element closer to the edge of the canvas counts as hidden. */
+const EDGE = 24;
 const clamp = (n: number, low: number, high: number) =>
   Math.max(low, Math.min(high, n));
 
@@ -42,6 +44,7 @@ export function Canvas({
   children,
   fitKey,
   full,
+  tools,
   className,
   padding = 38,
   smallest = LIMITS[0],
@@ -54,6 +57,8 @@ export function Canvas({
    * plain wheel, which a small canvas leaves to the panel around it.
    */
   full?: { isOn: boolean; set: (full: boolean) => void };
+  /** Shown in the upper left corner. */
+  tools?: ReactNode;
   className?: string;
   padding?: number;
   /** Fitting never makes the content smaller than this. */
@@ -113,6 +118,19 @@ export function Canvas({
       y: py - ((py - y) * next) / z,
       z: next,
     });
+  }
+  /** Moves an element into view, when it is outside. */
+  function reveal(event: Event) {
+    if (!view.current || !(event.target instanceof Element)) return;
+    const area = view.current.getBoundingClientRect();
+    const { x, y, width, height } = event.target.getBoundingClientRect();
+    const [left, top] = [x + width / 2 - area.x, y + height / 2 - area.y];
+    const isVisible =
+      left > EDGE &&
+      left < area.width - EDGE &&
+      top > EDGE &&
+      top < area.height - EDGE;
+    if (!isVisible) pan(area.width / 2 - left, area.height / 2 - top);
   }
   const isMain = full !== undefined;
   const step = (by: number) => zoomTo(camera.current.z * by);
@@ -197,6 +215,7 @@ export function Canvas({
     const stop = new AbortController();
     const options = { signal: stop.signal };
     node.addEventListener("fit", fit, options);
+    node.addEventListener(REVEAL_EVENT, reveal, options);
     node.addEventListener("wheel", wheel, { ...options, passive: false });
     node.addEventListener("pointerdown", down, options);
     node.addEventListener("mousedown", preventAutoscroll, options);
@@ -257,6 +276,7 @@ export function Canvas({
       >
         {children}
       </div>
+      {tools}
       <div
         className="canvasControls row"
         role="toolbar"
@@ -310,6 +330,12 @@ export function Canvas({
       </div>
     </div>
   );
+}
+
+const REVEAL_EVENT = "reveal";
+/** Moves the canvas around an element until it shows. */
+export function revealOnCanvas(element: Element) {
+  element.dispatchEvent(new Event(REVEAL_EVENT, { bubbles: true }));
 }
 
 /** Fits the previews, for a command that has no canvas of its own. */

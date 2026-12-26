@@ -3,8 +3,8 @@ import {
   type ActionResult,
   type ApprovalPlan,
   PRIVATE_FOLDER,
-  type ReviewAction,
   type ReviewState,
+  type StudioAction,
 } from "../contract";
 import type { ReviewProject, StudioProject } from "../project";
 
@@ -125,7 +125,7 @@ export type Outcome =
   /** No state when the server did not answer. */
   | ({ ok: false; state?: ReviewState } & Failure);
 
-export type Act = (action: ReviewAction) => Promise<Outcome>;
+export type Act = (action: StudioAction) => Promise<Outcome>;
 
 function isState(value: unknown): value is ReviewState {
   return (
@@ -137,7 +137,7 @@ function isState(value: unknown): value is ReviewState {
   );
 }
 
-async function post(action: ReviewAction): Promise<{
+async function post(action: StudioAction): Promise<{
   outcome: Outcome;
   state: ReviewState | null;
 }> {
