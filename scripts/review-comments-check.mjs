@@ -686,9 +686,9 @@ try {
   await look("flagged", [1500, 900, 375]);
   for (let left = total; left > 0; left -= 1) {
     if (!page.url().includes("/variations")) break;
-    await page
-      .locator(".frame .preview[data-loading]")
-      .waitFor({ state: "detached" });
+    await page.waitForFunction(
+      () => !document.querySelector(".frame .preview[data-loading]"),
+    );
     const next = strip.getByRole("button", { name: /Approve & Next/ });
     const before = page.url();
     if (await next.isEnabled().catch(() => false)) {
