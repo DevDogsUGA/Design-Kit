@@ -2119,7 +2119,12 @@ describe("checks", () => {
       {
         beforeMove: async () => {
           write(path, "// saved now\n");
-          saved = readTree();
+          // The folder of the lock is there only while the command runs.
+          saved = Object.fromEntries(
+            Object.entries(readTree()).filter(
+              ([file]) => !file.includes(".design-kit"),
+            ),
+          );
         },
       },
     );

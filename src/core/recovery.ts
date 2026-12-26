@@ -247,6 +247,11 @@ export interface Recovery extends Omit<OpenRecovery, "files"> {
   problems: string[];
 }
 
+/** Whether a process ended in the middle of its changes. */
+export function hasAbandonedChanges(appDir: string): boolean {
+  return listAbandoned(appDir).length > 0;
+}
+
 /** Lists what a killed command left behind. Changes nothing. */
 export function findOpenRecoveries(appDir: string): OpenRecovery[] {
   return listAbandoned(appDir).flatMap(({ folder, journal }) => {
@@ -587,8 +592,14 @@ function tidy(folder: string): void {
   const root = dirname(folder);
   if (basename(root) !== RECOVERY_FOLDER) return;
   removeIfEmpty(root);
-  // An app that never ran the studio gets no folder from `promote`.
-  const state = dirname(root);
+  removeStateFolder(dirname(root));
+}
+
+/**
+ * Removes the folder when nothing is in it, so that an app that never ran the
+ * studio gets none from `promote`.
+ */
+export function removeStateFolder(state: string): void {
   const ignore = join(state, ".gitignore");
   const names = readdirSync(state);
   if (
@@ -607,7 +618,7 @@ function tidy(folder: string): void {
 }
 
 /** Creates the folder for local state. Git ignores everything in it. */
-function prepareStateFolder(appDir: string): string {
+export function prepareStateFolder(appDir: string): string {
   const folder = join(resolve(appDir), STATE_FOLDER);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const ignore = join(folder, ".gitignore");
@@ -700,7 +711,7 @@ function isOwned(name: string, pid: number, start: string | null): boolean {
 }
 
 /** A text that differs for two processes with one id. Null when unknown. */
-function startOf(pid: number): string | null {
+export function startOf(pid: number): string | null {
   try {
     if (process.platform === "linux") {
       const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8");

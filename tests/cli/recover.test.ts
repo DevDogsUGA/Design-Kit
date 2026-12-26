@@ -15,14 +15,21 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runDoctor } from "../../src/cli/doctor";
 import { type PromoteOptions, runPromote } from "../../src/cli/promote";
+import { recoverProject } from "../../src/cli/recover";
 import { runReview } from "../../src/cli/review";
 import type { CommandResult } from "../../src/core/cli-types";
-import { DEFAULT_PATHS } from "../../src/core/config";
+import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { toPosixPath } from "../../src/core/stories";
+import { runApproval } from "../../src/review/approvals";
+import type { ReviewItem } from "../../src/review/items";
+import { takeLock } from "../../src/review/lock";
+import { mergeDevices } from "../../src/review/project";
+import { createSourceReader } from "../../src/review/sources";
 
 const { draft: DRAFT, ui: UI } = DEFAULT_PATHS;
 const ROUTE = "src/routes/index.tsx";
 const RECOVERY = ".design-kit/recovery";
+const LOCK = ".design-kit/files-lock";
 
 let dir: string;
 let before: Record<string, string>;
@@ -95,6 +102,29 @@ function readTree(): Record<string, string> {
   );
 }
 
+/** Runs code in a real process. `module` is a source file of the kit. */
+function startProcess(file: string, code: string) {
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+        import { runnerImport } from ${JSON.stringify(import.meta.resolve("vite"))};
+        const { module } = await runnerImport(${JSON.stringify(resolve(import.meta.dirname, "../../src", file))});
+        ${code}
+      `,
+    ],
+    { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  children.push(child);
+  const running = { child, output: "" };
+  child.stdout.on("data", (chunk) => (running.output += chunk));
+  child.stderr.on("data", (chunk) => (running.output += chunk));
+  const closed = new Promise((done) => child.on("close", done));
+  return Object.assign(running, { closed });
+}
+
 /**
  * Starts a real process that runs a command until its child process would
  * start, and returns the function that kills it. Node alone does not find a
@@ -104,15 +134,10 @@ async function startCommand(
   module: "promote" | "add",
   call: string,
 ): Promise<() => Promise<void>> {
-  const child = spawn(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      `
-        import { mkdirSync, writeFileSync } from "node:fs";
-        import { runnerImport } from ${JSON.stringify(import.meta.resolve("vite"))};
-        const { module } = await runnerImport(${JSON.stringify(resolve(import.meta.dirname, `../../src/cli/${module}.ts`))});
+  const running = startProcess(
+    `cli/${module}.ts`,
+    `
+        const { mkdirSync, writeFileSync } = await import("node:fs");
         const options = { cwd: process.cwd(), components: ["button"], yes: true, json: true, dryRun: false };
         const hang = () => {
           process.stdout.write("waiting");
@@ -120,21 +145,14 @@ async function startCommand(
           return new Promise(() => {});
         };
         ${call}
-      `,
-    ],
-    { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
+    `,
   );
-  children.push(child);
-  let output = "";
-  child.stdout.on("data", (chunk) => (output += chunk));
-  child.stderr.on("data", (chunk) => (output += chunk));
-  const closed = new Promise((done) => child.on("close", done));
-  await vi.waitFor(() => expect(output).toContain("waiting"), {
+  await vi.waitFor(() => expect(running.output).toContain("waiting"), {
     timeout: 20_000,
   });
   return async () => {
-    child.kill("SIGKILL");
-    await closed;
+    running.child.kill("SIGKILL");
+    await running.closed;
   };
 }
 
@@ -372,12 +390,92 @@ it("keeps a file that someone emptied after the kill", async () => {
   expect(read(ROUTE)).toBe("");
 }, 30_000);
 
-it("leaves the files of a command that still runs", async () => {
-  await startPromote();
-  const running = readTree();
-  expect(await doctor()).toEqual([]);
-  expect(ids(await promote())).not.toContain("recovery.restored");
-  expect(readTree()).toEqual(running);
+describe("while another process works", () => {
+  it("leaves the files of a command that still runs", async () => {
+    await startPromote();
+    const running = readTree();
+    expect(await doctor()).toEqual([]);
+    expect(await recoverProject(dir)).toEqual([]);
+    const refused = await promote();
+    expect(refused.exitCode).toBe(1);
+    expect(ids(refused)).toEqual(["files.busy"]);
+    expect(readTree()).toEqual(running);
+  }, 30_000);
+
+  it("restores the files once when three studios find them", async () => {
+    await killPromote();
+    const studios = [1, 2, 3].map(() =>
+      startProcess(
+        "cli/recover.ts",
+        'console.log("ids", JSON.stringify((await module.recoverProject(process.cwd())).map(({ id }) => id)));',
+      ),
+    );
+    await Promise.all(studios.map(({ closed }) => closed));
+    expect(studios.map(({ output }) => output.trim()).sort()).toEqual([
+      'ids ["recovery.restored"]',
+      "ids []",
+      "ids []",
+    ]);
+    expect(readTree()).toEqual(before);
+  }, 30_000);
+
+  it("waits for a short recovery, and then goes on", async () => {
+    mkdirSync(join(dir, ".design-kit"));
+    const lock = await takeLock(join(dir, LOCK));
+    setTimeout(() => void lock?.release(), 200);
+    expect(ids(await promote({ skipChecks: true }))).toEqual([
+      "promote.checks-skipped",
+    ]);
+  });
+
+  it("does not wait for a lock whose owner is dead", async () => {
+    const start = process.platform === "win32" ? "" : "earlier";
+    // Another program can have the id of the owner now.
+    const pid = process.platform === "win32" ? 2 ** 22 + 1 : process.ppid;
+    write(`${LOCK}/${pid}-0a`, start);
+    expect(ids(await promote({ skipChecks: true }))).toEqual([
+      "promote.checks-skipped",
+    ]);
+    expect(exists(".design-kit")).toBe(false);
+  });
+});
+
+it("does not approve the files of a promote that was killed", async () => {
+  execFileSync("git", ["config", "user.name", "Ada"], { cwd: dir });
+  await killPromote();
+  const options = { appDir: dir, config: readDesignKitConfig(dir) };
+  const item: ReviewItem = {
+    id: "ui-button",
+    name: "Button",
+    group: "UI components",
+    kind: "component",
+    file: `${UI}/button.stories.tsx`,
+    status: "agreed",
+    stories: [{ id: "ui-button--default", slug: "default", name: "Default" }],
+    isBuilt: true,
+    versions: [],
+  };
+  const sources = await createSourceReader(options).read([item]);
+  const outcome = await runApproval({
+    ...options,
+    item,
+    items: [item],
+    record: {
+      decisions: [],
+      variations: [],
+      devices: mergeDevices(),
+      waived: [],
+    },
+    reviewed: sources[item.id]!.files,
+    onStep: () => {},
+    listItems: async () => [item],
+    confirm: async () => null,
+  });
+  expect(outcome).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("changed after the review"),
+  });
+  expect(readTree()).toEqual(before);
 }, 30_000);
 
 it("undoes an add that was killed after shadcn wrote its files", async () => {

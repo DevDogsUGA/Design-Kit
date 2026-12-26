@@ -1,20 +1,105 @@
 /** What the commands say about files that a killed command left behind. */
-import { relative, resolve } from "node:path";
+import { rm } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Diagnostic } from "../core/cli-types";
 import {
   findOpenRecoveries,
+  hasAbandonedChanges,
   type KeptFile,
+  prepareStateFolder,
   type Recovery,
   recoverFiles,
+  removeStateFolder,
+  startOf,
+  STATE_FOLDER,
 } from "../core/recovery";
 import { toPosixPath } from "../core/stories";
+import { hasCode, readLock, takeLock } from "../review/lock";
+
+const LOCK_FOLDER = "files-lock";
+/** A recovery takes less. A promotion takes longer, and nobody waits for it. */
+const LOCK_WAIT_MS = 2000;
+const LOCK_POLL_MS = 25;
 
 /**
  * Restores the files of a `promote`, `add`, or Approve that was killed, and says
- * what it did. Call it before anything reads the app. An error means that some
- * files could not be restored, so the command must stop.
+ * what it did. Every process can call it at any time, because it leaves the
+ * files of a command that runs. Without a killed command it only reads one
+ * folder. An error means that some files may be half changed, so the caller must
+ * stop.
  */
-export function recoverProject(appDir: string): Diagnostic[] {
+export async function recoverProject(appDir: string): Promise<Diagnostic[]> {
+  return hasAbandonedChanges(appDir)
+    ? withFilesLock(appDir, async (recovery) => recovery)
+    : [];
+}
+
+/**
+ * Runs `change` while no other process changes the files of the app through
+ * Design-Kit. It first restores the files of a killed command. `change` gets
+ * what `recoverProject` returns, and it must stop when that has an error. A lock
+ * that another process keeps is such an error.
+ */
+export async function withFilesLock<T>(
+  appDir: string,
+  change: (recovery: Diagnostic[]) => Promise<T>,
+): Promise<T> {
+  const unlock = await lockFiles(appDir);
+  if (unlock === null) {
+    return change([
+      {
+        id: "files.busy",
+        severity: "error",
+        message:
+          "Another Design-Kit command, or an approval in the studio, changes the files of this app.",
+        fix: `Wait for it, and then try again. If none runs, delete the folder ${STATE_FOLDER}/${LOCK_FOLDER}.`,
+      },
+    ]);
+  }
+  try {
+    return await change(restoreFiles(appDir));
+  } finally {
+    await unlock();
+  }
+}
+
+/** Null when another process keeps the lock. */
+async function lockFiles(
+  appDir: string,
+): Promise<(() => Promise<void>) | null> {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const state = prepareStateFolder(appDir);
+      const path = join(state, LOCK_FOLDER);
+      await removeReusedLock(path);
+      const lock = await takeLock(path, startOf(process.pid) ?? "");
+      if (lock) {
+        return async () => {
+          await lock.release();
+          removeStateFolder(state);
+        };
+      }
+    } catch (error) {
+      // Another command has just removed the empty state folder.
+      if (!hasCode(error, "ENOENT")) throw error;
+    }
+    if (Date.now() > deadline) return null;
+    await sleep(LOCK_POLL_MS);
+  }
+}
+
+/** The system can give the id of a dead owner to another program. */
+async function removeReusedLock(path: string): Promise<void> {
+  const found = await readLock(path);
+  if (!found?.note) return;
+  const start = startOf(Number.parseInt(found.owner, 10));
+  if (start !== null && start !== found.note)
+    await rm(join(path, found.owner), { force: true });
+}
+
+function restoreFiles(appDir: string): Diagnostic[] {
   const show = displayIn(appDir);
   return recoverFiles(appDir).flatMap((recovery): Diagnostic[] => {
     const { restored, kept, problems } = recovery;

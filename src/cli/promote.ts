@@ -74,6 +74,7 @@ import {
 import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
+  changeProject,
   CommandFailure,
   createResult,
   describeOutput,
@@ -83,7 +84,6 @@ import {
   isExcluded,
   loadProject,
   PLAIN_NAME,
-  recoverFirst,
   refuse,
   rollBack,
 } from "./add";
@@ -168,7 +168,16 @@ export async function runPromote(
       ),
     );
   }
-  if (!recoverFirst(options, result)) return refuse(result, 1);
+  return changeProject(options, result, () =>
+    promoteLocked(options, deps, result),
+  );
+}
+
+async function promoteLocked(
+  options: PromoteOptions,
+  deps: PromoteDeps,
+  result: CommandResult,
+): Promise<CommandResult> {
   const project = loadProject(options.cwd);
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
 

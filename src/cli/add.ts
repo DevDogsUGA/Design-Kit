@@ -21,6 +21,7 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import {
+  CONFIG_FILE_NAME,
   type DesignKitConfig,
   DesignKitConfigError,
   readDesignKitConfig,
@@ -78,7 +79,7 @@ import {
 import {
   describeKeptFiles,
   describeOpenRecoveries,
-  recoverProject,
+  withFilesLock,
 } from "./recover";
 
 /** Replacements for the network and for child processes in tests. */
@@ -232,7 +233,14 @@ export async function runAdd(
   deps: AddDeps = {},
 ): Promise<CommandResult> {
   const result = createResult("add");
-  if (!recoverFirst(options, result)) return refuse(result, 1);
+  return changeProject(options, result, () => add(options, deps, result));
+}
+
+async function add(
+  options: AddOptions,
+  deps: AddDeps,
+  result: CommandResult,
+): Promise<CommandResult> {
   const project = loadProject(options.cwd);
   const invalid = options.components.filter(
     (spec) =>
@@ -1409,21 +1417,31 @@ export function refuse(
 }
 
 /**
- * Undoes a killed command before this one reads the app. A dry run only reports
- * it. Returns false when some files could not be restored.
+ * Runs a command that changes the app, while no other one does. It first undoes a
+ * killed command. A dry run only reports that one, and takes no lock.
  */
-export function recoverFirst(
+export async function changeProject(
   { cwd, dryRun }: SharedCliOptions,
-  { command, diagnostics }: CommandResult,
-): boolean {
-  const found = dryRun
-    ? describeOpenRecoveries(
+  result: CommandResult,
+  change: () => Promise<CommandResult>,
+): Promise<CommandResult> {
+  if (dryRun) {
+    result.diagnostics.push(
+      ...describeOpenRecoveries(
         cwd,
-        `Run "${formatDesignKitCommand(cwd, command)}" without --dry-run. It restores the files first.`,
-      )
-    : recoverProject(cwd);
-  diagnostics.push(...found);
-  return !found.some(({ severity }) => severity === "error");
+        `Run "${formatDesignKitCommand(cwd, result.command)}" without --dry-run. It restores the files first.`,
+      ),
+    );
+    return change();
+  }
+  // The command refuses a folder that is no app, and leaves nothing in it.
+  if (!existsSync(join(cwd, CONFIG_FILE_NAME))) return change();
+  return withFilesLock(cwd, async (recovery) => {
+    result.diagnostics.push(...recovery);
+    return recovery.some(({ severity }) => severity === "error")
+      ? refuse(result, 1)
+      : change();
+  });
 }
 
 /**

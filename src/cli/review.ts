@@ -33,7 +33,7 @@ export async function runReview(
 ): Promise<CommandResult> {
   const result = createResult("review");
   // Storybook must not start with the files of a killed approval.
-  const recovery = recoverProject(options.cwd);
+  const recovery = await recoverProject(options.cwd);
   if (recovery.some(({ severity }) => severity === "error")) {
     return refuse(result, 1, ...recovery);
   }

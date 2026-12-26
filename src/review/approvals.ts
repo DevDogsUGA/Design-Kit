@@ -18,6 +18,7 @@ import {
   type PromoteStep,
   runPromote,
 } from "../cli/promote";
+import { withFilesLock } from "../cli/recover";
 import type { CommandResult } from "../core/cli-types";
 import type { DesignKitConfig } from "../core/config";
 import { toPosixPath } from "../core/stories";
@@ -246,16 +247,20 @@ export async function runApproval(
 
     if (component === null) {
       onStep("write");
-      assertSame(reviewed, await readFiles(item.file), "after the review");
-      const approval = await withFileTransaction(
-        [],
-        (transaction) => finish(transaction, item.id, item.file, reviewed),
-        {
-          journal: { appDir: project.paths.appDir, command: "review" },
-          ...deps.transaction,
-        },
-      );
-      return { ok: true, item: item.id, approval };
+      return await withFilesLock(appDir, async (recovery) => {
+        const problem = recovery.find(({ severity }) => severity === "error");
+        if (problem) throw new CommandFailure(1, problem);
+        assertSame(reviewed, await readFiles(item.file), "after the review");
+        const approval = await withFileTransaction(
+          [],
+          (transaction) => finish(transaction, item.id, item.file, reviewed),
+          {
+            journal: { appDir: project.paths.appDir, command: "review" },
+            ...deps.transaction,
+          },
+        );
+        return { ok: true, item: item.id, approval };
+      });
     }
 
     let expected = reviewed;
