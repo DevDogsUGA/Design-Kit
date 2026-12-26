@@ -21,6 +21,8 @@ const ASSETS: Readonly<Record<string, string>> = {
 };
 const STORYBOOK_TIMEOUT_MS = 60_000;
 const MAX_BODY_BYTES = 1024 * 1024;
+/** For agents. It has a token of its own, and never reads the cookie. */
+export const MCP_PATH = "/mcp";
 const STARTING = "Storybook is still starting.";
 
 class HttpError extends Error {
@@ -50,6 +52,8 @@ export interface ReviewServer {
   origin: string;
   /** Private link. It signs the browser in with a cookie. */
   url: string;
+  /** For agents, in an Authorization header. It gives none of the reviewer's rights. */
+  agentToken: string;
   /** The review, for a server of agent tools in this process. */
   book: ReviewBook;
   /** Until this call, the server answers no request for the project. */
@@ -63,6 +67,7 @@ export async function startReviewServer(
   options: ReviewServerOptions,
 ): Promise<ReviewServer> {
   const token = randomBytes(24).toString("hex");
+  const agentToken = randomBytes(24).toString("hex");
   let storybook: string | null = null;
   let host = "";
   let origin = "";
@@ -98,6 +103,47 @@ export async function startReviewServer(
     ...(options.runCommand && { runCommand: options.runCommand }),
   });
 
+  async function answerAgent(
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
+    // A program sends no origin. A web page always does.
+    const { origin: from, authorization = "" } = request.headers;
+    if (from !== undefined && from !== origin)
+      throw new HttpError(403, "Only a program on this computer can use this.");
+    if (!isSame(authorization, `Bearer ${agentToken}`)) {
+      response.setHeader("WWW-Authenticate", "Bearer");
+      throw new HttpError(
+        401,
+        'This token is not valid. Connect with "design-kit mcp", which finds the current one.',
+      );
+    }
+    if (request.method !== "POST") {
+      response.setHeader("Allow", "POST");
+      throw new HttpError(405, "Only POST is allowed.");
+    }
+    const body = await readJson(request, response);
+    book.noteAgent();
+    // An agent that leaves must not keep a wait open.
+    const left = new AbortController();
+    response.on("close", () => left.abort());
+    // Most reviews have no agent, so the SDK loads only here.
+    const { answerMcp } = await import("./mcp");
+    const headers = Object.entries(request.headersDistinct).flatMap(
+      ([name, values = []]) =>
+        values.map((value): [string, string] => [name, value]),
+    );
+    const answer = await answerMcp(
+      { book, origin },
+      new Request(origin + MCP_PATH, {
+        ...{ method: "POST", headers, signal: left.signal },
+      }),
+      body,
+    );
+    response.writeHead(answer.status, Object.fromEntries(answer.headers));
+    response.end(await answer.text());
+  }
+
   async function route(
     request: IncomingMessage,
     response: ServerResponse,
@@ -107,6 +153,7 @@ export async function startReviewServer(
       throw new HttpError(403, "Unknown host.");
     const url = new URL(request.url ?? "/", origin);
     const { pathname } = url;
+    if (pathname === MCP_PATH) return answerAgent(request, response);
     const isAction =
       request.method === "POST" && pathname === `${PRIVATE_FOLDER}/review`;
     if (request.method !== "GET" && !isAction)
@@ -233,6 +280,7 @@ export async function startReviewServer(
   return {
     origin,
     url: `${origin}/open/${token}`,
+    agentToken,
     book,
     setStorybook: (next) => {
       storybook = next;

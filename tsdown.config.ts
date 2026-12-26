@@ -36,6 +36,22 @@ export default defineConfig([
       eslint: "src/eslint/index.ts",
       vitest: "src/vitest/index.ts",
     },
+    deps: {
+      // The tools for agents. Only an `import()` reaches them, so they are in
+      // chunks of their own and no other command loads them.
+      onlyBundle: [
+        "@modelcontextprotocol/sdk",
+        "ajv",
+        "ajv-formats",
+        "content-type",
+        "fast-deep-equal",
+        "fast-uri",
+        "json-schema-traverse",
+        "zod",
+        "zod-to-json-schema",
+      ],
+      onlyImport: declaredPackages,
+    },
     banner: ({ fileName }) =>
       fileName === "cli.js" ? "#!/usr/bin/env node" : undefined,
   },

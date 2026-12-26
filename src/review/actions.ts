@@ -8,14 +8,16 @@ import {
   questionOf,
   renameInQuestion,
 } from "./choices";
+import type { Author, CommentAction, Severity } from "./comments";
 import {
   canWaive,
   type Choice,
   type Decision,
   type RequestedChange,
-  type ReviewAction,
+  type StudioAction,
   type VariationKey,
 } from "./contract";
+import { renameInEvents } from "./events";
 import type { ReviewItem } from "./items";
 import { DEVICE_IDS, isSameSize } from "./project";
 import {
@@ -27,17 +29,35 @@ import {
   timeOf,
 } from "./rules";
 import {
+  addComment,
+  addressComment,
+  addReply,
+  deleteComment,
+  editComment,
+  nameComments,
+  renameInComments,
+  resolveComment,
+  type SavedComment,
+  sendComments,
+  versionOf,
+} from "./threads";
+import {
   isDevice,
   isRecord,
+  MAX_COMMENT_LENGTH,
   own,
   readChoice,
+  readCommentText,
+  readElement,
   readId,
   readIssue,
   readList,
+  readPlace,
+  readSeverity,
   readVariationKey,
 } from "./values";
 
-/** An agent says that a sent change is in the code. No route accepts it yet. */
+/** An agent says that a sent change is in the code. */
 export interface AddressAction {
   type: "mark-addressed";
   decision: string;
@@ -45,15 +65,39 @@ export interface AddressAction {
   text: string;
 }
 
-export type BookAction = ReviewAction | AddressAction;
+/** What only agents do. No route of the studio accepts these. */
+export type AgentAction =
+  | AddressAction
+  | { type: "address-comment"; comment: string; text: string }
+  /** About the whole item, because an agent has no preview to point at. */
+  | {
+      type: "report-comment";
+      item: string;
+      text: string;
+      severity: Severity;
+    };
+
+export type BookAction = StudioAction | AgentAction;
 export type SavedAction = Exclude<BookAction, { type: "approve" | "withdraw" }>;
 
-export type Actor = { role: "reviewer" } | { role: "agent"; name: string };
+export type Actor =
+  | {
+      role: "reviewer";
+      /** Git's user.name, when it has one. */
+      name?: string;
+    }
+  | { role: "agent"; name: string };
+
+export const authorOf = (actor: Actor): Author => ({
+  role: actor.role === "agent" ? "agent" : "human",
+  name: actor.name ?? "Reviewer",
+});
 
 /**
  * The only place that decides who may do what. Returns the reason for a refusal.
- * An agent can only say that a change is built. It cannot report checks, because
- * an empty report would hide a failure as a waiver does.
+ * An agent can write and answer comments, and say that something is fixed. It
+ * cannot report checks, because an empty report would hide a failure as a waiver
+ * does.
  */
 export function refuseActor(actor: Actor, action: BookAction): string | null {
   switch (action.type) {
@@ -61,6 +105,16 @@ export function refuseActor(actor: Actor, action: BookAction): string | null {
       return actor.role === "agent"
         ? null
         : "Only an agent reports a change. The reviewer confirms it.";
+    case "address-comment":
+      return actor.role === "agent"
+        ? null
+        : "Only an agent reports a fix. The reviewer resolves the comment.";
+    case "report-comment":
+      return actor.role === "agent"
+        ? null
+        : "Only an agent uses this. The reviewer comments in the studio.";
+    case "reply":
+      return null;
     case "decide":
     case "send-changes":
     case "confirm-change":
@@ -69,6 +123,11 @@ export function refuseActor(actor: Actor, action: BookAction): string | null {
     case "waive":
     case "approve":
     case "withdraw":
+    case "add-comment":
+    case "edit-comment":
+    case "delete-comment":
+    case "resolve-comment":
+    case "send-feedback":
       return actor.role === "reviewer"
         ? null
         : "Only the reviewer can do this. Ask them to do it in the studio.";
@@ -98,6 +157,16 @@ export function affectedItems(
     case "report-checks":
       return new Set([action.item]);
     case "send-changes":
+    case "add-comment":
+    case "edit-comment":
+    case "delete-comment":
+    case "reply":
+    case "resolve-comment":
+    case "send-feedback":
+    case "address-comment":
+    case "report-comment":
+      // A comment is never lost. The last check of the approval finds it, or it
+      // opens the item again right after the approval.
       return new Set();
   }
 }
@@ -111,12 +180,12 @@ export function applyAction(
 ): ActionChange {
   // A file can still change after the review was read. Then the answer is saved
   // for the old source, and does not count for the new one.
-  if ("source" in action) {
+  if ("source" in action && action.type !== "add-comment") {
     const item = review.item(action.item);
     if (item && action.source !== review.review(item.id).source)
       return refuse(changedText(item));
   }
-  if ("version" in action) {
+  if ("version" in action && "decision" in action) {
     const now = review.decisions.find(({ id }) => id === action.decision);
     if (now && action.version !== now.version) return refuse(changedText(now));
   }
@@ -135,7 +204,99 @@ export function applyAction(
       return reportChecks(review, action);
     case "waive":
       return waive(review, action, now);
+    case "send-feedback":
+      return sendFeedback(review, action, now);
+    case "add-comment":
+    case "edit-comment":
+    case "delete-comment":
+    case "reply":
+    case "resolve-comment":
+    case "address-comment":
+    case "report-comment":
+      return changeComments(review, action, authorOf(actor), now);
   }
+}
+
+// ---- Comments
+
+function changeComments(
+  review: Review,
+  action:
+    | Exclude<CommentAction, { type: "send-feedback" }>
+    | Exclude<AgentAction, AddressAction>,
+  by: Author,
+  now: number,
+): ActionChange {
+  const { saved } = review;
+  if (action.type === "add-comment") {
+    const { item, place, element, text, severity, source } = action;
+    // The item can be gone since the click. Its comment stays.
+    const isAboutOldCode =
+      item !== null &&
+      (!review.item(item) || review.review(item).source !== source);
+    return answer(
+      addComment(
+        saved,
+        { item, place, element, text, severity, isAboutOldCode },
+        by,
+        now,
+      ),
+    );
+  }
+  if (action.type === "report-comment") {
+    const { item, text, severity } = action;
+    if (!review.item(item)) return refuse(`There is no item "${item}".`);
+    const about = { place: null, element: null, isAboutOldCode: false };
+    return answer(
+      addComment(saved, { item, text, severity, ...about }, by, now),
+    );
+  }
+  const comment = findComment(saved, action.comment);
+  // An unsent one is private, so an agent gets the same answer as for a wrong id.
+  if (!comment || (by.role === "agent" && !comment.isSent))
+    return refuse(NO_COMMENT);
+  if ("version" in action && action.version !== versionOf(comment))
+    return refuse(changedCommentText(comment));
+  switch (action.type) {
+    case "edit-comment":
+      return answer(editComment(saved, comment, action));
+    case "delete-comment":
+      return accept(deleteComment(saved, comment.id));
+    case "reply":
+      return answer(addReply(saved, comment, action.text, by, now));
+    case "address-comment":
+      return answer(addressComment(saved, comment, action.text, by, now));
+    case "resolve-comment":
+      return accept(resolveComment(saved, comment, action.isResolved));
+  }
+}
+
+const answer = (result: SavedReview | { error: string }): ActionChange =>
+  "error" in result ? refuse(result.error) : accept(result);
+
+const findComment = ({ comments }: SavedReview, id: string) =>
+  comments.find((comment) => comment.id === id);
+
+const NO_COMMENT = "There is no comment with this id.";
+const changedCommentText = ({ number }: SavedComment) =>
+  `Comment ${number} changed after you opened it. Look at it again.`;
+
+/** Everything goes, or nothing. */
+function sendFeedback(
+  review: Review,
+  { comments, changes }: Extract<SavedAction, { type: "send-feedback" }>,
+  now: number,
+): ActionChange {
+  for (const { comment: id, version } of comments) {
+    const comment = findComment(review.saved, id);
+    if (!comment) return refuse(NO_COMMENT);
+    if (version !== versionOf(comment))
+      return refuse(changedCommentText(comment));
+  }
+  const sent = sendChanges(review, changes, now);
+  if (!sent.ok || comments.length === 0) return sent;
+  const ids = new Set(comments.map(({ comment }) => comment));
+  return accept(sendComments(sent.saved, ids));
 }
 
 // ---- Decisions and their changes
@@ -342,10 +503,18 @@ function markVariations(
 ): ActionChange {
   const found = findVariations(review, id, variations);
   if ("error" in found) return refuse(found.error);
+  // An open comment suspends the mark of a variation, and stops a new one.
+  const commentsOn = (key: VariationKey) =>
+    isApproved ? review.commentsOn(id, key.split("/")[0] ?? "") : [];
+  const allowed = variations.filter((key) => commentsOn(key).length === 0);
+  if (variations.length > 0 && allowed.length === 0) {
+    const open = new Set(variations.flatMap(commentsOn));
+    return refuse(`Resolve ${nameComments([...open])} first.`);
+  }
   if (review.isCovered(id))
     return isApproved ? accept(review.saved) : refuse(lockedText(found.item));
   const approved = new Set(review.approvedVariations(id));
-  for (const key of variations) {
+  for (const key of allowed) {
     if (isApproved) approved.add(key);
     else approved.delete(key);
   }
@@ -453,12 +622,7 @@ function waive(
    * approval file does not have this waiver, so it can go again.
    */
   function canWaiveAfterApproval(): boolean {
-    if (!isAccepted)
-      return !isWaived(
-        own(review.facts.approvals, id)?.waived ?? [],
-        story,
-        rule,
-      );
+    if (!isAccepted) return review.canUndoWaiver(id, story, rule);
     return review
       .review(id)
       .variations.some(
@@ -551,6 +715,9 @@ export function renameItem(
     return { ...rest, [to]: entry };
   };
   return {
+    ...saved,
+    comments: renameInComments(saved.comments, from, to),
+    ...renameInEvents(saved, from, to),
     decisions: Object.fromEntries(
       Object.entries(saved.decisions).map(([id, { question, ...progress }]) => [
         id,
@@ -599,9 +766,10 @@ const MAX_VARIATIONS = 5000;
 const MAX_ISSUES = 1000;
 /** A count that no valid action reaches, so a large body stops early. */
 const MAX_DECISIONS = 1000;
+const MAX_SENT = 5000;
 
 export type ParsedAction =
-  { ok: true; action: ReviewAction } | { ok: false; error: string };
+  { ok: true; action: StudioAction } | { ok: false; error: string };
 
 class InvalidAction extends Error {}
 
@@ -616,7 +784,7 @@ export function parseAction(body: unknown): ParsedAction {
   }
 }
 
-function readAction(body: unknown): ReviewAction {
+function readAction(body: unknown): StudioAction {
   if (!isRecord(body)) throw new InvalidAction("The action must be an object.");
   const field = <T>(
     name: string,
@@ -639,8 +807,72 @@ function readAction(body: unknown): ReviewAction {
     field("source", readId, "the source of the item on screen");
   const version = () =>
     field("version", readId, "the version of the decision on screen");
+  const seen = () => field("version", readId, "the version on screen");
+  /** Null stays null, and every other value must be right. */
+  const orNull = <T>(name: string, read: () => T): T | null =>
+    body[name] === null ? null : read();
+  const text = () =>
+    field(
+      "text",
+      readCommentText,
+      `a text of at most ${MAX_COMMENT_LENGTH} characters`,
+    );
+  const severity = () =>
+    field("severity", readSeverity, '"blocking" or "suggestion"');
+
+  const seenChanges = () =>
+    field(
+      "changes",
+      (value) => atMost(readList(value, readSeenChange), MAX_DECISIONS),
+      "a list of decisions with the version on screen",
+    );
 
   switch (body.type) {
+    case "add-comment":
+      return {
+        type: "add-comment",
+        item: orNull("item", () => id("item")),
+        place: field("place", readPlace, "the place of the comment"),
+        element: orNull("element", () =>
+          field("element", readElement, "an element or null"),
+        ),
+        text: text(),
+        severity: severity(),
+        source: orNull("source", source),
+      };
+    case "edit-comment":
+      return {
+        type: "edit-comment",
+        comment: id("comment"),
+        version: seen(),
+        text: text(),
+        severity: severity(),
+      };
+    case "delete-comment":
+      return {
+        type: "delete-comment",
+        comment: id("comment"),
+        version: seen(),
+      };
+    case "reply":
+      return { type: "reply", comment: id("comment"), text: text() };
+    case "resolve-comment":
+      return {
+        type: "resolve-comment",
+        comment: id("comment"),
+        version: seen(),
+        isResolved: flag("isResolved"),
+      };
+    case "send-feedback":
+      return {
+        type: "send-feedback",
+        comments: field(
+          "comments",
+          (value) => atMost(readList(value, readSeenComment), MAX_SENT),
+          "a list of comments with the version on screen",
+        ),
+        changes: seenChanges(),
+      };
     case "decide":
       return {
         type: "decide",
@@ -654,11 +886,7 @@ function readAction(body: unknown): ReviewAction {
     case "send-changes":
       return {
         type: "send-changes",
-        changes: field(
-          "changes",
-          (value) => atMost(readList(value, readSeenChange), MAX_DECISIONS),
-          "a list of decisions with the version on screen",
-        ),
+        changes: seenChanges(),
       };
     case "confirm-change":
       return {
@@ -721,6 +949,13 @@ function readSeenChange(value: unknown) {
   const decision = readId(value.decision);
   const version = readId(value.version);
   return decision !== null && version !== null ? { decision, version } : null;
+}
+
+function readSeenComment(value: unknown) {
+  if (!isRecord(value)) return null;
+  const comment = readId(value.comment);
+  const version = readId(value.version);
+  return comment !== null && version !== null ? { comment, version } : null;
 }
 
 function readResult(value: unknown) {

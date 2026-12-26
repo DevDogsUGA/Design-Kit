@@ -91,7 +91,10 @@ async function findOwner(path: string): Promise<string | null> {
  */
 function isAlive(owner: string): boolean {
   const pid = Number(OWNER_FILE.exec(owner)?.[1]);
-  if (pid === process.pid) return mine.has(owner);
+  return pid === process.pid ? mine.has(owner) : isRunning(pid);
+}
+
+export function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

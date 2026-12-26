@@ -54,6 +54,7 @@ const COMMAND_NAMES: readonly CommandName[] = [
   "doctor",
   "skill",
   "review",
+  "mcp",
 ];
 
 const DEFAULT_HANDLERS: CliHandlers = {
@@ -339,6 +340,17 @@ export function createCli(
         const { runReview } = await import("./review");
         return runReview({ ...shared, port: flags.port, open: flags.open });
       });
+    });
+
+  program
+    .command("mcp")
+    .description(
+      "Connect an agent to the running review studio. The agent's program starts it.",
+    )
+    .addOption(cwd())
+    .action(async (flags: { cwd?: string }) => {
+      const { runMcp } = await import("./mcp");
+      await runMcp({ cwd: resolve(flags.cwd ?? ".") });
     });
 
   program

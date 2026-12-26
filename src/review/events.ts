@@ -1,0 +1,278 @@
+/**
+ * Works out what happened in a review. It compares what agents saw last with
+ * what they see now. So a file edit is an event as well as an action, and no
+ * event can tell about something that the reviewer did not send.
+ *
+ * What they saw last is in the saved review. Then a restart repeats no event,
+ * and two studios of one app do not both report the same one.
+ */
+import { sha256 } from "../core/transaction";
+import type { Author, Comment, ReviewEvent } from "./comments";
+import type { RequestedChange } from "./contract";
+import {
+  createReview,
+  type Facts,
+  type SavedReview,
+  type SeenComment,
+  type SeenItem,
+  type SeenReview,
+} from "./rules";
+import { withoutUnsent } from "./threads";
+import { own } from "./values";
+
+export const MAX_EVENTS = 500;
+
+/** Nobody knows who edited a file. */
+export const FILE_EDIT: Author = { role: "agent", name: "Design-Kit" };
+
+export interface Cause {
+  by: Author;
+  /** False when the files changed, and not the saved review. */
+  isAction: boolean;
+}
+
+/**
+ * Adds the events between two saved reviews. Returns `after` itself when there
+ * is nothing to save.
+ */
+export function recordEvents(
+  facts: Facts,
+  before: SavedReview,
+  after: SavedReview,
+  cause: Cause,
+  now: number,
+): SavedReview {
+  const last = before.seen ?? describe(facts, before, null).seen;
+  const { seen, comments, changes } = describe(facts, after, last);
+  const found = [
+    ...commentEvents(comments, last.comments, cause.by),
+    ...changeEvents(changes, last.changes, cause),
+    ...itemEvents(facts, seen.items, last.items, cause),
+  ];
+  const isSame =
+    found.length === 0 && JSON.stringify(seen) === JSON.stringify(before.seen);
+  // Reading a review that has nothing yet writes no file.
+  const isFirstRead = before.seen === null && after === before;
+  if (isSame || (isFirstRead && isEmpty(seen))) return after;
+  const events = found.map((event, index) => ({
+    id: after.lastEvent + index + 1,
+    at: now,
+    ...event,
+  }));
+  return {
+    ...after,
+    seen,
+    lastEvent: after.lastEvent + events.length,
+    events: [...after.events, ...events].slice(-MAX_EVENTS),
+  };
+}
+
+type News = Omit<ReviewEvent, "id" | "at">;
+
+function isEmpty({ comments, changes, items }: SeenReview): boolean {
+  return (
+    Object.keys(comments).length + Object.keys(changes).length === 0 &&
+    Object.values(items).every(({ approvedAt }) => approvedAt === null)
+  );
+}
+
+function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
+  const review = createReview(facts, withoutUnsent(saved));
+  const { comments } = review.saved;
+  const changes = review.changes.filter(({ state }) => state !== "draft");
+  const hasDrafts = changes.length < review.changes.length;
+  const items = facts.items.map(({ id }): [string, SeenItem] => {
+    const approval = review.review(id).approval;
+    const before = last && own(last.items, id);
+    // A draft ends approvals. Agents hear of that when they can see the change.
+    const isPrivate =
+      hasDrafts &&
+      approval?.reasons.length === 1 &&
+      approval.reasons[0] === "decision";
+    return [
+      id,
+      {
+        approvedAt: approval?.at ?? null,
+        isOutdated: isPrivate
+          ? (before?.isOutdated ?? false)
+          : (approval?.reasons.length ?? 0) > 0,
+      },
+    ];
+  });
+  const seen: SeenReview = {
+    comments: Object.fromEntries(
+      comments.map((comment): [string, SeenComment] => [
+        comment.id,
+        {
+          asked: sha256(JSON.stringify([comment.text, comment.severity])),
+          replies: comment.replies.length,
+          addressedAt: comment.addressed?.at ?? null,
+          isResolved: comment.isResolved,
+        },
+      ]),
+    ),
+    changes: Object.fromEntries(
+      changes.map(({ decision, state, addressed }) => [
+        decision,
+        { state, addressedAt: addressed?.at ?? null },
+      ]),
+    ),
+    // Storybook can leave out an item for a moment, while someone edits it.
+    items: { ...last?.items, ...Object.fromEntries(items) },
+  };
+  return { seen, comments, changes };
+}
+
+function commentEvents(
+  comments: readonly Omit<Comment, "version">[],
+  last: SeenReview["comments"],
+  by: Author,
+): News[] {
+  const gone = Object.entries(last)
+    .filter(([id]) => !comments.some((comment) => comment.id === id))
+    .flatMap(([comment, { isResolved }]): News[] =>
+      // Nobody has to work on it any more.
+      isResolved ? [] : [{ type: "comment.resolved", by, comment }],
+    );
+  const found = comments.flatMap((comment): News[] => {
+    const about = {
+      comment: comment.id,
+      ...(comment.item !== null && { item: comment.item }),
+    };
+    const before = own(last, comment.id);
+    if (!before) {
+      if (comment.isResolved) return [];
+      return [
+        comment.by.role === "agent"
+          ? { type: "comment.added", by: comment.by, ...about }
+          : { type: "feedback.sent", by, ...about },
+      ];
+    }
+    const { replies, addressed, isResolved } = comment;
+    const asked = sha256(JSON.stringify([comment.text, comment.severity]));
+    return [
+      ...(asked === before.asked
+        ? []
+        : [{ type: "feedback.sent" as const, by, ...about }]),
+      ...replies.slice(before.replies).map((reply) => ({
+        type: "comment.replied" as const,
+        by: reply.by,
+        ...about,
+      })),
+      ...(addressed && addressed.at !== before.addressedAt
+        ? [
+            {
+              type: "comment.addressed" as const,
+              by: { role: "agent" as const, name: addressed.by },
+              ...about,
+            },
+          ]
+        : []),
+      ...(isResolved === before.isResolved
+        ? []
+        : [
+            {
+              type: isResolved
+                ? ("comment.resolved" as const)
+                : ("comment.reopened" as const),
+              by,
+              ...about,
+            },
+          ]),
+    ];
+  });
+  return [...gone, ...found];
+}
+
+function changeEvents(
+  changes: readonly RequestedChange[],
+  last: SeenReview["changes"],
+  { by, isAction }: Cause,
+): News[] {
+  const gone = Object.keys(last)
+    .filter((id) => !changes.some(({ decision }) => decision === id))
+    .map((change): News => ({ type: "change.withdrawn", by, change }));
+  const found = changes.flatMap(
+    ({ decision: change, state, addressed }): News[] => {
+      const before = own(last, change);
+      // An approval file of someone else also has answers, all of them done.
+      if (!before && state === "done")
+        return isAction ? [{ type: "change.confirmed", by, change }] : [];
+      const news: News[] = before
+        ? []
+        : [{ type: "feedback.sent", by, change }];
+      if (addressed && addressed.at !== (before?.addressedAt ?? null))
+        news.push({
+          type: "change.addressed",
+          by: { role: "agent", name: addressed.by },
+          change,
+        });
+      if (before && before.state !== state) {
+        if (state === "done")
+          news.push({ type: "change.confirmed", by, change });
+        if (state === "sent")
+          news.push({ type: "change.reopened", by, change });
+      }
+      return news;
+    },
+  );
+  return [...gone, ...found];
+}
+
+function itemEvents(
+  { items, approvals }: Facts,
+  seen: SeenReview["items"],
+  last: SeenReview["items"],
+  { by, isAction }: Cause,
+): News[] {
+  return items.flatMap(({ id: item }): News[] => {
+    const now = own(seen, item);
+    if (!now) return [];
+    const before = own(last, item) ?? { approvedAt: null, isOutdated: false };
+    const isNew = now.approvedAt !== before.approvedAt;
+    const approver = own(approvals, item)?.approvedBy;
+    return [
+      ...(isNew && now.approvedAt === null
+        ? [{ type: "item.withdrawn" as const, by, item }]
+        : []),
+      ...(isNew && now.approvedAt !== null
+        ? [
+            {
+              type: "item.approved" as const,
+              by: { role: "human" as const, name: approver ?? by.name },
+              item,
+            },
+          ]
+        : []),
+      ...(now.isOutdated && (isNew || !before.isOutdated)
+        ? [
+            {
+              type: "item.outdated" as const,
+              by: isAction ? by : FILE_EDIT,
+              item,
+            },
+          ]
+        : []),
+    ];
+  });
+}
+
+/** An approval can give a draft another id. */
+export function renameInEvents(
+  { events, seen }: Pick<SavedReview, "events" | "seen">,
+  from: string,
+  to: string,
+): Pick<SavedReview, "events" | "seen"> {
+  const rename = (id: string) => (id === from ? to : id);
+  return {
+    events: events.map((event) =>
+      event.item === undefined ? event : { ...event, item: rename(event.item) },
+    ),
+    seen: seen && {
+      ...seen,
+      items: Object.fromEntries(
+        Object.entries(seen.items).map(([id, item]) => [rename(id), item]),
+      ),
+    },
+  };
+}

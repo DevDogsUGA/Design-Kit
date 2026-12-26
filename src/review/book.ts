@@ -1,6 +1,6 @@
 /**
  * The one writer of a review. It reads the app, applies the rules, and answers
- * the studio. A later MCP server uses the same book as an agent.
+ * the studio. The tools of `mcp.ts` use the same book as an agent.
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import {
   type Actor,
   affectedItems,
   applyAction,
+  authorOf,
   type BookAction,
   changedText,
   keepApproval,
@@ -35,11 +36,12 @@ import type {
   ActionResult,
   ApprovalFile,
   ApprovalPlan,
-  ReviewAction,
   ReviewState,
 } from "./contract";
+import type { ReviewEvent } from "./comments";
 import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
+import { recordEvents } from "./events";
 import { listItems, type ReviewItem } from "./items";
 import { mergeDevices } from "./project";
 import {
@@ -58,29 +60,55 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
+import { withoutUnsent } from "./threads";
 import { own } from "./values";
 
 const REVIEWER_AGE_MS = 10_000;
 /** How long Storybook may take to list a story file that a failure put back. */
 const RETURN_TIMEOUT_MS = 10_000;
 const RETURN_POLL_MS = 100;
+/** How often a waiting agent looks for a file edit or another studio. */
+const EVENT_POLL_MS = 1000;
 
 export type { Actor } from "./actions";
 
 export interface ReviewBook {
-  /** An agent does not see the drafts of the reviewer. */
+  /** An agent does not see the drafts and unsent comments of the reviewer. */
   readState: (actor?: Actor) => Promise<ReviewState>;
   /** Resolves when the action is saved. An approval can take minutes. */
-  act: (action: ReviewAction, actor: Actor) => Promise<ActionResult>;
+  act: (action: BookAction, actor: Actor) => Promise<ActionResult>;
   /** An agent says that a sent change is in the code. */
   markAddressed: (
     change: { decision: string; text: string },
     agent: string,
   ) => Promise<ActionResult>;
+  /**
+   * The events after `after`, at once or as soon as there is one. Nothing in the
+   * list means that the time is over, the caller left, or the studio closes.
+   */
+  waitForEvents: (options: EventWait) => Promise<EventAnswer>;
+  /** An agent has connected. The studio shows that from now on. */
+  noteAgent: () => void;
   /** Null for an item that does not exist. */
   planApproval: (item: string) => Promise<ApprovalPlan | null>;
   /** Refuses new requests, and waits for every one that it has. */
   close: () => Promise<void>;
+}
+
+export interface EventWait {
+  /** The id of the last event that the caller knows. Null for only new ones. */
+  after: number | null;
+  milliseconds: number;
+  accept?: (event: ReviewEvent) => boolean;
+  signal?: AbortSignal;
+}
+
+export interface EventAnswer {
+  events: ReviewEvent[];
+  /** Pass it as `after` the next time. */
+  cursor: number;
+  /** The review no longer has every event after `after`. */
+  hasMissed: boolean;
 }
 
 /** The functions that read and write the app's files. Tests replace them. */
@@ -148,6 +176,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   // A page can stay open while the studio restarts, so numbers never repeat.
   let revision = Date.now();
   let lastFingerprint = "";
+  let hasAgent = false;
   let approving: ReviewState["approving"] = null;
   /**
    * What the app looked like when the approval began. It moves files, and until
@@ -283,9 +312,32 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const snapshot = await takeSnapshot();
     const stored = await store.read();
     const running = (await findRunning(stored)) ?? runsBefore;
-    if (!isBusy && stored.approvingElsewhere === null && running === null)
-      last = snapshot;
-    return publish(last ?? snapshot, stored, { running });
+    if (isBusy || stored.approvingElsewhere !== null || running !== null)
+      return publish(last ?? snapshot, stored, { running });
+    last = snapshot;
+    return publish(snapshot, await noteChanges(snapshot, stored));
+  }
+
+  /** Saves the events of a file edit, or of an approval that ended. */
+  async function noteChanges(
+    { facts, reviewer }: Snapshot,
+    stored: StoredReview,
+  ): Promise<StoredReview> {
+    const cause = {
+      by: authorOf(nameActor({ role: "reviewer" }, reviewer)),
+      isAction: false,
+    };
+    const note = (saved: SavedReview) =>
+      recordEvents(facts, saved, saved, cause, Date.now());
+    if (note(stored.saved) === stored.saved) return stored;
+    try {
+      return await store.update((saved, approvingElsewhere) =>
+        approvingElsewhere === null ? note(saved) : saved,
+      );
+    } catch {
+      // Reading works without the lock. The next request tries again.
+      return stored;
+    }
   }
 
   /** Gives the state its revision, which grows when anything changed. */
@@ -307,9 +359,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         colorSchemes: [...facts.colorSchemes],
       },
       ...describeReview(review),
-      // TODO(comments): The server half of phase 3 fills both.
-      comments: [],
-      hasAgent: false,
+      hasAgent,
       approving:
         approving ??
         (stored.approvingElsewhere === null
@@ -362,9 +412,19 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     state,
   });
 
+  /** An answer that an agent can get too. */
+  const answer = (
+    current: Current,
+    actor: Actor,
+    error: string | null,
+  ): ActionResult => {
+    const state = viewOf(current, actor);
+    return error === null ? { ok: true, state } : { ok: false, error, state };
+  };
+
   async function run(action: BookAction, actor: Actor): Promise<ActionResult> {
     const refusal = refuseActor(actor, action);
-    if (refusal !== null) return fail(await readCurrent(), refusal);
+    if (refusal !== null) return answer(await readCurrent(), actor, refusal);
     switch (action.type) {
       case "approve":
         return approve(action.item, action.source);
@@ -383,7 +443,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const isJudgment =
       action.type === "mark-variations" || action.type === "report-checks";
     const blocked = isJudgment ? blockedText(current) : current.unrecovered;
-    if (blocked !== null) return fail(current, blocked);
+    if (blocked !== null) return answer(current, actor, blocked);
     let error: string | null = null;
     const stored = await store.update((saved, approvingElsewhere) => {
       // Another studio may have written since the state was read, or may have
@@ -393,13 +453,21 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       error =
         running === null ? null : refuseDuringApproval(review, action, running);
       if (error !== null) return saved;
-      const change = applyAction(review, action, actor, Date.now());
-      if (change.ok) return change.saved;
+      const { facts, reviewer } = current.snapshot;
+      const named = nameActor(actor, reviewer);
+      const now = Date.now();
+      const change = applyAction(review, action, named, now);
+      if (change.ok) {
+        const cause = { by: authorOf(named), isAction: true };
+        return change.saved === saved
+          ? saved
+          : recordEvents(facts, saved, change.saved, cause, now);
+      }
       error = change.error;
       return saved;
     });
     const next = publish(current.snapshot, stored, current);
-    return error === null ? { ok: true, state: next.state } : fail(next, error);
+    return answer(next, actor, error);
   }
 
   function refuseDuringApproval(
@@ -670,14 +738,47 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  const act = async (action: BookAction, actor: Actor) =>
-    hideDrafts(await track(() => run(action, actor)), actor);
+  async function waitForEvents({
+    after,
+    milliseconds,
+    accept = () => true,
+    signal,
+  }: EventWait): Promise<EventAnswer> {
+    const deadline = Date.now() + milliseconds;
+    let from = after;
+    for (;;) {
+      // Storybook can have an error while an agent edits a story.
+      const { saved } = await track(readCurrent).then(
+        ({ stored }) => stored,
+        () => store.read(),
+      );
+      const { lastEvent, events } = saved;
+      from ??= lastEvent;
+      const oldest = events[0]?.id ?? lastEvent + 1;
+      // A new review counts from 1 again.
+      if (from > lastEvent || from < oldest - 1)
+        return { events: [], cursor: lastEvent, hasMissed: true };
+      const since = from;
+      const found = events.filter((event) => event.id > since && accept(event));
+      const left = deadline - Date.now();
+      if (found.length > 0 || left <= 0 || isClosed || signal?.aborted)
+        return { events: found, cursor: lastEvent, hasMissed: false };
+      await sleep(Math.min(left, EVENT_POLL_MS), undefined, { signal }).catch(
+        () => {},
+      );
+    }
+  }
+
+  const act = (action: BookAction, actor: Actor) =>
+    track(() => run(action, actor));
   return {
-    readState: async (actor = { role: "reviewer" }) => {
-      const { state } = await track(readCurrent);
-      return actor.role === "agent" ? withoutDrafts(state) : state;
-    },
+    readState: async (actor = { role: "reviewer" }) =>
+      viewOf(await track(readCurrent), actor),
     act,
+    waitForEvents,
+    noteAgent: () => {
+      hasAgent = true;
+    },
     markAddressed: ({ decision, text }, name) =>
       act({ type: "mark-addressed", decision, text }, { role: "agent", name }),
     planApproval: (id) =>
@@ -702,6 +803,12 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   };
 }
 
+/** The server knows the reviewer's name, and no request can choose it. */
+const nameActor = (actor: Actor, reviewer: string | null): Actor =>
+  actor.role === "agent"
+    ? actor
+    : { role: "reviewer", ...(reviewer !== null && { name: reviewer }) };
+
 const LOST_LOCK =
   "Someone deleted .design-kit/approval-lock, so another studio may change the same files. Nothing was approved or withdrawn. Try again.";
 
@@ -710,6 +817,16 @@ const notReadyText = (
   missing: readonly { text: string }[],
 ): string =>
   `${name} is not ready. ${missing.map(({ text }) => text).join(" ")}`;
+
+/**
+ * What the actor may see. The rules run again without the unsent comments, so no
+ * status and no sentence tells an agent about one.
+ */
+function viewOf({ snapshot, stored, state }: Current, actor: Actor) {
+  if (actor.role === "reviewer") return state;
+  const review = createReview(snapshot.facts, withoutUnsent(stored.saved));
+  return withoutDrafts({ ...state, ...describeReview(review) });
+}
 
 /** Only the reviewer sees a choice and its change before the change is sent. */
 function withoutDrafts(state: ReviewState): ReviewState {
@@ -731,12 +848,6 @@ function withoutDrafts(state: ReviewState): ReviewState {
       ]),
     ),
   };
-}
-
-function hideDrafts(result: ActionResult, actor: Actor): ActionResult {
-  return actor.role === "agent"
-    ? { ...result, state: withoutDrafts(result.state) }
-    : result;
 }
 
 const sourceOf = (files: ItemFacts["files"]): string =>

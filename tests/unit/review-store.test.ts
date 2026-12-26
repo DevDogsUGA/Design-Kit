@@ -47,6 +47,87 @@ beforeEach(() => {
 afterEach(() => rmSync(app, { recursive: true, force: true, maxRetries: 5 }));
 
 const full: SavedReview = {
+  comments: [
+    {
+      id: "c1",
+      number: 2,
+      item: "button",
+      place: {
+        view: "library",
+        item: "card",
+        story: "default",
+        design: null,
+        device: "phone",
+        theme: "dark",
+        props: { size: "lg", wide: true, count: 2 },
+      },
+      element: {
+        name: "button",
+        path: "#root > button",
+        text: "Save",
+        html: "<button>Save</button>",
+        sources: [{ component: "Card", file: "/src/card.tsx", line: 7 }],
+      },
+      text: "Too small.",
+      severity: "blocking",
+      by: { role: "human", name: "Ada" },
+      at: 5,
+      isSent: true,
+      replies: [
+        { id: "r1", by: { role: "agent", name: "Codex" }, text: "Yes.", at: 6 },
+      ],
+      addressed: { by: "Codex", text: "Larger.", at: 7 },
+      isResolved: false,
+      isAboutOldCode: false,
+    },
+    {
+      id: "c2",
+      number: 3,
+      item: null,
+      place: {
+        view: "site",
+        path: "/about",
+        device: "desktop",
+        theme: "light",
+      },
+      element: null,
+      text: "Nice page.",
+      severity: "suggestion",
+      by: { role: "human", name: "Ada" },
+      at: 8,
+      isSent: false,
+      replies: [],
+      addressed: null,
+      isResolved: true,
+      isAboutOldCode: true,
+    },
+  ],
+  // The newest one was deleted.
+  lastNumber: 4,
+  events: [
+    {
+      ...{
+        id: 6,
+        type: "comment.replied",
+        at: 6,
+        item: "button",
+        comment: "c1",
+      },
+      by: { role: "agent", name: "Codex" },
+    },
+    {
+      ...{ id: 7, type: "change.withdrawn", at: 7, change: "icon" },
+      by: { role: "human", name: "Ada" },
+    },
+  ],
+  lastEvent: 7,
+  seen: {
+    comments: {
+      c1: { asked: "h", replies: 1, addressedAt: 7, isResolved: false },
+    },
+    changes: { banner: { state: "addressed", addressedAt: 4 } },
+    items: { button: { approvedAt: "2026-01-10", isOutdated: true } },
+  },
   decisions: {
     banner: {
       question: {

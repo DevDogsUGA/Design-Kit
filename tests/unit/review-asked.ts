@@ -2,7 +2,7 @@ import type { BookAction } from "../../src/review/actions";
 import type { ReviewState } from "../../src/review/contract";
 
 /** What an action says about the state on screen. */
-type Seen = "source" | "version" | "approvedAt" | "changes";
+type Seen = "source" | "version" | "approvedAt" | "changes" | "comments";
 
 /** An action as a test writes it. These fields are only there when they matter. */
 export type Asked<T = BookAction> = T extends unknown
@@ -16,7 +16,8 @@ export function withSeen<T extends BookAction>(
     items,
     decisions,
     changes,
-  }: Pick<ReviewState, "items" | "decisions" | "changes">,
+    comments,
+  }: Pick<ReviewState, "items" | "decisions" | "changes" | "comments">,
 ): T {
   const asked = action as Asked;
   return { ...seen(), ...action } as unknown as T;
@@ -24,6 +25,12 @@ export function withSeen<T extends BookAction>(
   function seenChange(decision: string) {
     const found = decisions.find(({ id }) => id === decision);
     return { decision, version: found?.version ?? "unknown" };
+  }
+
+  function seenDrafts() {
+    return changes
+      .filter(({ state }) => state === "draft")
+      .map(({ decision }) => seenChange(decision));
   }
 
   function seen(): Partial<Record<Seen, unknown>> {
@@ -43,11 +50,29 @@ export function withSeen<T extends BookAction>(
       case "approve":
         return { source: items[asked.item]?.source ?? "unknown" };
       case "send-changes":
+        return { changes: seenDrafts() };
+      case "send-feedback":
         return {
-          changes: changes
-            .filter(({ state }) => state === "draft")
-            .map(({ decision }) => seenChange(decision)),
+          comments: comments
+            .filter(({ isSent }) => !isSent)
+            .map(({ id, version }) => ({ comment: id, version })),
+          changes: seenDrafts(),
         };
+      case "add-comment":
+        return {
+          source: asked.item === null ? null : items[asked.item]?.source,
+        };
+      case "edit-comment":
+      case "delete-comment":
+      case "resolve-comment":
+        return {
+          version:
+            comments.find(({ id }) => id === asked.comment)?.version ??
+            "unknown",
+        };
+      case "reply":
+      case "address-comment":
+      case "report-comment":
       case "mark-addressed":
         return {};
     }

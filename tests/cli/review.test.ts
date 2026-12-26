@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { findStudios } from "../../src/review/studio-file";
 import { runCli } from "../../src/cli/index";
 import { findStorybook, startStorybook } from "../../src/review/storybook";
 
@@ -141,6 +142,35 @@ describe("design-kit review", () => {
         ],
       },
     });
+  });
+  it("tells agents where it runs, until it stops", async () => {
+    writeProject();
+    writeStorybook(`
+const { readdirSync, readFileSync, writeFileSync } = require("node:fs");
+const [name] = readdirSync(".design-kit").filter((name) => /^studio-\\d+\\.json$/.test(name));
+writeFileSync("seen.json", readFileSync(".design-kit/" + name));
+process.exit(1);
+`);
+    expect((await review()).code).toBe(3);
+    const seen = JSON.parse(readFileSync(join(app, "seen.json"), "utf8")) as {
+      url: string;
+    };
+    expect(seen.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    expect(await findStudios(app)).toEqual([]);
+  });
+  it("refuses a webhook that is no web address", async () => {
+    writeProject();
+    writeStorybook("");
+    vi.stubEnv("DESIGN_KIT_WEBHOOK_URL", "file:///x");
+    vi.stubEnv("DESIGN_KIT_WEBHOOK_SECRET", "s");
+    try {
+      expect(await review()).toMatchObject({
+        code: 2,
+        result: { diagnostics: [{ id: "review.webhook-invalid" }] },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
   it.each(["0", "65536", "4.5", "x"])("rejects port %s", async (port) => {
     expect((await review("--port", port)).code).toBe(2);
