@@ -1525,8 +1525,37 @@ try {
     chipText.replace("{label}", "{label} in blue"),
   );
   let withOld = 0;
-  // What the reviewer sees at each approval. The studio waits for the answer,
-  // so the previews stay as they were when the reviewer pressed A.
+  // The page remembers its previews at each A that the studio accepts. It turns
+  // the button off then, and sends the approval after its earlier requests.
+  await page.evaluate(() => {
+    window.addEventListener(
+      "keydown",
+      ({ key }) => {
+        const button = [...document.querySelectorAll("button")].find((node) =>
+          node.textContent.includes("Approve & Next"),
+        );
+        if (key !== "a" || !button || button.disabled) return;
+        const frames = [...document.querySelectorAll(".preview iframe")];
+        const waiting = document.querySelectorAll(
+          ".preview iframe.old, .frame .preview[data-loading]",
+        ).length;
+        window.setTimeout(() => {
+          if (button.disabled || !button.isConnected)
+            window.acceptedPress = { frames, waiting };
+        });
+      },
+      { capture: true },
+    );
+  });
+  // Vite's updates are held, so a preview that is still the same has the same
+  // text when the request comes.
+  const areSame = () =>
+    page.evaluate(() => {
+      const { frames = [], waiting } = window.acceptedPress ?? {};
+      return (
+        waiting === 0 && frames.length > 0 && frames.every((f) => f.isConnected)
+      );
+    });
   const shownAt = [];
   const isReview = (url) => url.pathname === "/_design-kit/review";
   await page.route(isReview, async (route) => {
@@ -1538,7 +1567,7 @@ try {
           .locator(".preview iframe.old, .frame .preview[data-loading]")
           .count();
         const texts = waiting > 0 ? [] : await currentTexts();
-        shownAt.push({ source, waiting, texts });
+        shownAt.push({ source, waiting, texts, isSame: await areSame() });
       }
     }
     await route.continue();
@@ -1580,6 +1609,7 @@ try {
     "the approved group is new": plainTexts.every(isNew),
     "the approval came while the new picture showed":
       lastMark.source === newSource &&
+      lastMark.isSame &&
       lastMark.waiting === 0 &&
       lastMark.texts.length === perStory &&
       lastMark.texts.every(isNew),
