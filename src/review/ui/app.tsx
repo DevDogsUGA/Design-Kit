@@ -71,12 +71,15 @@ export function App() {
     const { pathname, search } = new URL(address, location.origin);
     return project && readAddress({ pathname, search }, project);
   }, [address, project]);
-  const { state, act } = review;
+  const { state, act, reloads, reload } = review;
   const studio = useMemo<Studio | null>(
     () =>
       project &&
-      view && { project, state, act, links: linksFrom(view, project, state) },
-    [project, view, state, act],
+      view && {
+        ...{ project, state, act, reloads, reload },
+        links: linksFrom(view, project, state),
+      },
+    [project, view, state, act, reloads, reload],
   );
   if (!studio || !view)
     return (
@@ -181,16 +184,19 @@ function useApproval({
   act: Act;
   onDone: (item: ReviewItem, state: ReviewState, newId: string) => void;
   refreshProject: () => Promise<ReviewProject | null>;
-}): { approval: Approval | null; approve: (item: ReviewItem) => void } {
+}): {
+  approval: Approval | null;
+  approve: (item: ReviewItem, source: string) => void;
+} {
   const { project, state } = useStudio();
   const [approval, setApproval] = useState<Approval | null>(null);
   const done = useRef(onDone);
   useLayoutEffect(() => {
     done.current = onDone;
   });
-  async function approve(item: ReviewItem) {
+  async function approve(item: ReviewItem, source: string) {
     setApproval({ item: item.id, isRunning: true, failure: null });
-    const outcome = await act({ type: "approve", item: item.id });
+    const outcome = await act({ type: "approve", item: item.id, source });
     if (!outcome.ok) {
       setApproval({ item: item.id, isRunning: false, failure: outcome });
       return;
@@ -221,7 +227,7 @@ function useApproval({
         done.current(ended.item, state, now.id);
     });
   }, [state, project, approval, refreshProject]);
-  return { approval, approve: (item) => void approve(item) };
+  return { approval, approve: (item, source) => void approve(item, source) };
 }
 
 function Workspace({
@@ -267,8 +273,8 @@ function Workspace({
   const reports = useReports(act, state);
   const { frames: checkFrames, ...checks } = useCheckRun(
     project,
+    state,
     reports.report,
-    state?.approving != null,
   );
   const { approval, approve } = useApproval({
     act,
@@ -402,7 +408,7 @@ function Workspace({
       <ReviewPanel
         {...{ item, step, review, state, checks, reports, approval }}
         variations={current}
-        onApprove={() => approve(item)}
+        onApprove={(source) => approve(item, source)}
       />
     );
   }

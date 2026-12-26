@@ -40,6 +40,8 @@ function crop(rect: ReviewRect | null, device: Size): ReviewRect {
 /** What Storybook found in a story with its original props. */
 export interface StoryResult {
   storyId: string;
+  /** `ItemReview.source` when the story began to render. */
+  source: string;
   issues: CheckIssue[];
   /** False when axe should have run and did not. */
   hasAxe: boolean;
@@ -66,7 +68,9 @@ export function StoryFrame({
   device,
   title,
   args,
+  source,
   needsCheck = false,
+  reload = 0,
   isHidden = false,
   onPrepared,
   onSize,
@@ -81,11 +85,15 @@ export function StoryFrame({
   title: string;
   /** Props that the user changed. */
   args: Record<string, PropValue>;
+  /** `ItemReview.source` now. Null until the server's first answer. */
+  source: string | null;
   /**
    * True when the server has no result for this story. When it becomes true
-   * again, the code has changed, so the story renders again.
+   * again, or for another source, the story renders again.
    */
   needsCheck?: boolean;
+  /** Another number loads the page again. */
+  reload?: number;
   /** Keeps the keyboard out of a frame that nobody sees. */
   isHidden?: boolean;
   onPrepared?: (message: FrameMessage & { kind: "prepared" }) => void;
@@ -123,6 +131,8 @@ export function StoryFrame({
   const skipsAxe = useRef(false);
   /** The story that sent a result, so it can render again for a new one. */
   const reported = useRef<string | null>(null);
+  /** The source when the story began to render. */
+  const renderedSource = useRef(source);
 
   const post = (message: string | typeof watchContent) =>
     frame.current?.contentWindow?.postMessage(message, storybook);
@@ -142,18 +152,39 @@ export function StoryFrame({
   }
   function showStory() {
     shown.current = storyId;
-    failures.current = [];
+    begin();
     // It opens with the props that it has now.
     edited.current.delete(storyId);
     ask({ type: "setCurrentStory", storyId, viewMode });
   }
+  function begin() {
+    failures.current = [];
+    renderedSource.current = source;
+  }
+  function renderAgain() {
+    reported.current = null;
+    // Storybook renders a docs page again only when it loads.
+    if (viewMode === "docs") {
+      openAgain();
+      return;
+    }
+    begin();
+    ask({ type: "forceRemount", storyId });
+  }
   /** Axe and the play function did not see the original props after an edit. */
   function report(issues: CheckIssue[] | null) {
     if (edited.current.has(storyId) || Object.keys(args).length > 0) return;
+    // The code changed while the story ran, so nobody knows what this is about.
+    if (renderedSource.current !== source) {
+      renderAgain();
+      return;
+    }
     reported.current = storyId;
+    if (source === null) return;
     const found = [...failures.current, ...(issues ?? [])];
     onResult({
       storyId,
+      source,
       issues: found,
       hasAxe:
         issues !== null ||
@@ -187,7 +218,7 @@ export function StoryFrame({
         sendArgs();
         break;
       case "loading":
-        if (message.storyId === storyId) failures.current = [];
+        if (message.storyId === storyId) begin();
         break;
       case "rendered":
         if (message.storyId !== null && message.storyId !== storyId) break;
@@ -248,7 +279,7 @@ export function StoryFrame({
     clearTimeout(retry.current);
     sent.current.clear();
     edited.current.clear();
-    failures.current = [];
+    begin();
     reported.current = null;
     // Storybook reloads its page when another story interrupts a render. A page
     // that opened at the first story again would be interrupted again.
@@ -282,11 +313,19 @@ export function StoryFrame({
   });
   const neededCheck = useRef(needsCheck);
   useEffect(() => {
-    const isNew = needsCheck && !neededCheck.current;
+    // The page opened before the server's first answer.
+    renderedSource.current ??= source;
+    const isNew =
+      needsCheck && (!neededCheck.current || renderedSource.current !== source);
     neededCheck.current = needsCheck;
-    if (isNew && viewMode === "story" && reported.current === storyId)
-      ask({ type: "forceRemount", storyId });
-  }, [needsCheck]);
+    if (isNew && reported.current === storyId) renderAgain();
+  }, [needsCheck, source]);
+  const loadedFor = useRef(reload);
+  useEffect(() => {
+    if (loadedFor.current === reload) return;
+    loadedFor.current = reload;
+    openAgain();
+  }, [reload]);
   const values = JSON.stringify(args);
   const firstValues = useRef(values);
   useEffect(() => {

@@ -1,12 +1,12 @@
-/* global document, fetch, history, innerWidth, location, window */
+/* global document, fetch, history, innerWidth, localStorage, location, window */
 // Reviews and approves components in a real app, and checks the studio's Review
 // in a browser:
 //
 //   node scripts/review-approval-check.mjs <app directory> [--screenshots <folder>]
 //
 // The app needs a design-kit.json, an installed Storybook with its story tests,
-// a Git repository and this build of the kit. The script writes three drafts, one
-// component, designs and a design-review.json. Three approvals move files. At the
+// a Git repository and this build of the kit. The script writes four drafts, one
+// component, designs and a design-review.json. Four approvals move files. At the
 // end every file of the app is as it was before.
 //
 // The server is the real one. `refuseNext` answers one action with an error that
@@ -129,6 +129,14 @@ export const Strong = { args: { label: "Strong chip", isStrong: true } };
 export default { component: Tag, tags: ["proposed"] };
 export const Plain = {};
 `,
+  [`${draft}/approval-note.tsx`]: `export function Note() {
+  return <span className="p-2">Note</span>;
+}
+`,
+  [`${draft}/approval-note.stories.tsx`]: `import { Note } from "./approval-note";
+export default { title: "Approval/Note", component: Note, tags: ["proposed"] };
+export const Plain = {};
+`,
   [`${draft}/approval-panel.tsx`]: `import type { ReactNode } from "react";
 import { Chip } from "./approval-chip";
 
@@ -180,7 +188,12 @@ export const TakesFocus = {
 export const SlowPlay = {
   play: () => new Promise((done) => setTimeout(done, 5000)),
 };
-export const Last = {};
+// It fails for a reason that no file of the app has.
+export const Last = {
+  play: () => {
+    if (localStorage.getItem("approval-check")) throw new Error("It failed later.");
+  },
+};
 `,
   [`${folder}/panel-fieldwork.stories.tsx`]: `import { Panel } from "${toDraft}/approval-panel";
 export default { title: "Designs/Panel Fieldwork", component: Panel };
@@ -308,8 +321,19 @@ try {
     if (request.method() === "POST" && request.url() === `${origin}/api/review`)
       posted.push(request.postDataJSON());
   });
-  const readState = () =>
-    page.evaluate(() => fetch("/api/review").then((answer) => answer.json()));
+  /** Not through the page, because one step holds back its requests. */
+  const readState = async () =>
+    (await context.request.get(`${origin}/api/review`)).json();
+  /** Waits until the server's state passes a test. */
+  async function stateWith(test, timeout = 20_000) {
+    const end = Date.now() + timeout;
+    for (;;) {
+      const state = await readState();
+      if (test(state)) return state;
+      if (Date.now() > end) throw new Error(`The state never had: ${test}`);
+      await sleep(200);
+    }
+  }
   /** Answers the next action of this type with an error. */
   async function refuseNext(type, error, details) {
     const state = await readState();
@@ -482,16 +506,61 @@ try {
     "The app's checks failed, so nothing changed.",
     "src/pages/home.tsx(3,1): error TS2307: Cannot find module.",
   );
+  // This name follows the draft. Another item with an approval is hard to have
+  // here, so this adds one to the answer.
+  writeFileSync(
+    designFile,
+    JSON.stringify({
+      ...plan,
+      items: [...plan.items, { id: chip.id, name: chip.name, versions: {} }],
+    }),
+  );
+  const planAddress = /\/api\/review\/approval\?/;
+  const problemText = "The name Panel is in two entries.";
+  await page.route(
+    planAddress,
+    (route) => route.fulfill({ json: { files: [], problem: problemText } }),
+    { times: 1 },
+  );
+  await button("Approve").click();
+  await dialog.getByText(problemText).waitFor();
+  const isStopped = await dialog
+    .getByRole("button", { name: "Approve", exact: true })
+    .isDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.route(
+    planAddress,
+    async (route) => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      const path = "design-approvals/ui-card.json";
+      answer.files.splice(-1, 0, { path, change: "update" });
+      await route.fulfill({ response, json: answer });
+    },
+    { times: 1 },
+  );
   await button("Approve").click();
   await dialog.getByText(`${ui}/approval-chip.tsx`, { exact: true }).waitFor();
-  const changes = await dialog.locator(".fileChanges").innerText();
+  const changes = await dialog.locator(".fileChanges").first().innerText();
+  const records = await dialog.locator(".fileChanges").last().innerText();
+  const isKept = await dialog
+    .getByText("The approvals of other items stay valid.")
+    .isVisible();
   await look("approve-dialog", [1500, 375]);
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await panel.getByText("error TS2307").waitFor();
   check(
     "The dialog shows the file changes, and a failure its output",
     changes.includes(`${draft}/approval-panel.tsx`) &&
-      changes.includes("design-approvals/"),
+      !changes.includes("design-approvals/"),
+  );
+  check(
+    "The dialog lists the files of the review, and a problem stops it",
+    isStopped &&
+      isKept &&
+      records.includes("design-review.json") &&
+      records.includes("design-approvals/ui-card.json"),
+    records.replace(/\s+/g, " "),
   );
   await look("approve-failed");
   await button("Approve").click();
@@ -524,29 +593,50 @@ try {
   );
   await page.getByRole("link", { name: `Review ${open - 1} open` }).waitFor();
 
+  const { items: named } = JSON.parse(readFileSync(designFile, "utf8"));
+  check(
+    "design-review.json names the new id",
+    named.some(({ id }) => id === moved) &&
+      !named.some(({ id }) => id === chip.id),
+  );
+
   // Another studio in the same app reviews and approves the second draft.
   const tag = known.find(({ file }) =>
     file.endsWith("approval-tag.stories.tsx"),
   );
-  const variations = (await readState()).items[tag.id].variations.map(
-    ({ key }) => key,
-  );
   const send = async (action) => {
+    const item = action.item ?? tag.id;
+    const { source } = (await readState()).items[item];
     const answer = await context.request.post(`${origin}/api/review`, {
       headers: { origin },
-      data: { item: tag.id, ...action },
+      data: { item, source, ...action },
       timeout: APPROVAL_MS,
     });
     const { ok, error } = await answer.json();
     if (!ok) throw new Error(error);
   };
+  const keysOf = async (item) =>
+    (await readState()).items[item].variations.map(({ key }) => key);
+  const markAll = async (item) =>
+    send({
+      type: "mark-variations",
+      item,
+      variations: await keysOf(item),
+      isApproved: true,
+    });
+  const passAll = async (item) =>
+    send({
+      type: "report-checks",
+      item,
+      results: (await keysOf(item)).map((variation) => ({
+        variation,
+        issues: [],
+      })),
+    });
   await page.goto(`${origin}/review/${tag.id}/approve`);
   await settled(1);
-  await send({ type: "mark-variations", variations, isApproved: true });
-  await send({
-    type: "report-checks",
-    results: variations.map((variation) => ({ variation, issues: [] })),
-  });
+  await markAll(tag.id);
+  await passAll(tag.id);
   const other = send({ type: "approve" });
   await panel
     .getByText(/^(Moving the files|Running|Waiting for Storybook)/)
@@ -771,6 +861,36 @@ try {
     `${offers} buttons`,
   );
 
+  // A check that fails later opens the item again, and a waiver ends that.
+  const approvalOf = (id) =>
+    readFileSync(join(approvals, `${id}.json`), "utf8");
+  const sidebarFile = approvalOf("approval-sidebar");
+  const storybookPage = () =>
+    page.frames().find((frame) => frame.url().includes("/iframe.html"));
+  await storybookPage().evaluate(() =>
+    localStorage.setItem("approval-check", "on"),
+  );
+  await page.goto(`${origin}/review/approval-sidebar/approve?story=last`);
+  await panel.getByText("does not count while a check fails").waitFor();
+  await panel.getByText("The play function of Last fails").first().waitFor();
+  await look("late-failure", [1500, 375]);
+  const suspended = (await readState()).items["approval-sidebar"].status;
+  await panel.getByRole("link", { name: "Open checks" }).click();
+  await button("Waive play in Last").click();
+  await panel.getByRole("link", { name: "Open in Library" }).waitFor();
+  const renewed = (await readState()).items["approval-sidebar"];
+  check(
+    "A check that fails later opens the item, and a waiver approves it again",
+    suspended === "outdated" &&
+      renewed.status === "approved" &&
+      renewed.approval.outdated.length === 0 &&
+      approvalOf("approval-sidebar") === sidebarFile,
+    `${suspended}, then ${renewed.status}`,
+  );
+  await storybookPage().evaluate(() =>
+    localStorage.removeItem("approval-check"),
+  );
+
   // The Library.
   const [tab] = await Promise.all([
     context.waitForEvent("page"),
@@ -818,6 +938,17 @@ try {
     loads.length <= 4,
     `${loads.length} pages, ${source}`,
   );
+
+  // An edited story can show something else, so it opens an approved item.
+  const sidebarStories = `${folder}/sidebar.stories.tsx`;
+  writeFileSync(
+    join(app, sidebarStories),
+    `${files[sidebarStories]}// One more line\n`,
+  );
+  await page.goto(`${origin}/review/approval-sidebar/approve`);
+  await panel.getByText(`${sidebarStories} changed`).first().waitFor();
+  await panel.getByText(`Approve ${all} more variations`).first().waitFor();
+  check("An edit to a story opens an approved item again", true);
 
   // New source drops results. A preview on screen checks it again, but not with
   // edited props.
@@ -880,6 +1011,116 @@ try {
   check(
     "An approval can be withdrawn",
     !existsSync(join(approvals, approvalFile)),
+  );
+
+  // The reviewer clicks before the page knows that the code changed.
+  await page.goto(`${origin}/review/${moved}/variations?story=plain`);
+  await settled(perStory);
+  const passed = panel
+    .getByRole("group", { name: "On screen" })
+    .getByText("Checks passed");
+  const allPassed = () => passed.nth(perStory - 1).waitFor({ timeout: 30_000 });
+  await allPassed();
+  const old = (await readState()).items[moved].source;
+  let release;
+  const held = new Promise((done) => (release = done));
+  const stateAddress = /\/api\/review(\?.*)?$/;
+  async function hold(route) {
+    if (route.request().method() === "GET") await held;
+    return route.fallback();
+  }
+  await page.route(stateAddress, hold);
+  edit("Three");
+  await stateWith(({ items }) => items[moved].source !== old);
+  const pages = [];
+  const count = (frame) => pages.push(frame);
+  page.on("frameattached", count);
+  await one.click();
+  await strip.getByText("changed after you opened it").waitFor();
+  const refused = (await readState()).items[moved];
+  await settled(perStory);
+  page.off("frameattached", count);
+  release();
+  await allPassed();
+  check(
+    "A click on an old version is refused, and its previews load again",
+    refused.variations.every(({ isApproved }) => !isApproved) &&
+      pages.length === perStory &&
+      posted.at(-1).type === "report-checks" &&
+      (await page.getByRole("alert").count()) === 1,
+    `${pages.length} pages`,
+  );
+  await look("refused", [1500, 375]);
+  await one.click();
+  await strip.getByText(`${total - 1} of ${total} pending`).waitFor();
+  check("The next click approves the new version", true);
+
+  // The story file and the sizes decide what a variation shows.
+  const storyFile = join(app, `${ui}/approval-chip.stories.tsx`);
+  writeFileSync(storyFile, `${readFileSync(storyFile, "utf8")}// One\n`);
+  await strip.getByText(`${total} of ${total} pending`).waitFor();
+  await allPassed();
+  check("An edit to the story file opens every variation again", true);
+  await markAll(moved);
+  await strip.getByText("None pending").waitFor();
+  writeFileSync(
+    join(app, "design-kit.json"),
+    JSON.stringify({
+      ...config,
+      review: { breakpoints: { tablet: { width: 820, height: 1000 } } },
+    }),
+  );
+  await strip.getByText(`${total / 3} of ${total} pending`).waitFor();
+  await panel.getByText("820", { exact: true }).waitFor();
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll(".frame iframe")].some(
+      ({ style }) => style.width === "820px",
+    ),
+  );
+  await allPassed();
+  check("Another tablet size opens only the tablet variations", true);
+
+  // A docs page has one story, and a result for each device and theme.
+  const docs = known.find(({ kind }) => kind === "docs");
+  const checkedDocs = ({ items }) =>
+    items[docs.id].variations.filter(({ issues }) => issues).length;
+  const editDocs = (text) =>
+    writeFileSync(
+      join(app, docs.file),
+      `${readFileSync(join(app, docs.file), "utf8")}\n${text}\n`,
+    );
+  await page.goto(`${origin}/review/${docs.id}/variations`);
+  await settled(perStory);
+  await allPassed();
+  const oldDocs = (await readState()).items[docs.id].source;
+  editDocs("One more line.");
+  await stateWith(
+    (state) =>
+      state.items[docs.id].source !== oldDocs &&
+      checkedDocs(state) === perStory,
+  );
+  check("Every variation of a docs page is checked again after an edit", true);
+
+  // Results wait while an approval runs, and come after it.
+  await page.goto(`${origin}/library/approval-panel`);
+  await settled(1);
+  editDocs("Another line.");
+  await stateWith((state) => checkedDocs(state) === 0);
+  await markAll("approval-note");
+  await passAll("approval-note");
+  const last = send({ type: "approve", item: "approval-note" });
+  await stateWith(({ approving }) => approving !== null);
+  await page.goto(`${origin}/review/${docs.id}/variations`);
+  await settled(perStory);
+  await page.waitForTimeout(500);
+  const during = await readState();
+  await last;
+  await stateWith((state) => checkedDocs(state) === perStory);
+  check(
+    "Results from the time of an approval come after it",
+    during.approving !== null &&
+      checkedDocs(during) === 0 &&
+      (await page.getByRole("alert").count()) === 0,
   );
 
   // The command palette.

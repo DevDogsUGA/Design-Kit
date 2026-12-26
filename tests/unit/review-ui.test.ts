@@ -4,14 +4,18 @@ import type {
   ItemStatus,
   ReviewState,
   Variation,
+  VariationKey,
 } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
+import { mergeDevices } from "../../src/review/project";
+import { createReview, EMPTY_REVIEW } from "../../src/review/rules";
 import {
   evenSplit,
   keepDesigns,
   toggleDesign,
   withShare,
 } from "../../src/review/ui/choice";
+import { changedItem } from "../../src/review/ui/data";
 import { layoutGraph, NODE } from "../../src/review/ui/graph";
 import { nextGroup, rowsOf, variationsIn } from "../../src/review/ui/groups";
 import {
@@ -164,6 +168,7 @@ const review = (
   more: Partial<ItemReview> = {},
 ): ItemReview => ({
   status,
+  source: "now",
   uses: [],
   usedBy: [],
   decisions: [],
@@ -244,10 +249,79 @@ describe("the review list", () => {
     expect(isCovered(review("ready"))).toBe(false);
     expect(isCovered(review("approved", { approval }))).toBe(true);
     expect(isCovered(review("waiting", { approval }))).toBe(true);
-    const outdated = ["A check fails"];
+    const outdated = ["src/ui/tag.tsx changed"];
     expect(
       isCovered(review("outdated", { approval: { ...approval, outdated } })),
     ).toBe(false);
+  });
+  it("knows an approval that only waits for a waiver", () => {
+    const tag: ReviewItem = {
+      ...item("ui-tag"),
+      stories: [{ id: "ui-tag--default", slug: "default", name: "Default" }],
+    };
+    const devices = mergeDevices();
+    const variations = (["desktop", "tablet", "phone"] as const).map(
+      (device): VariationKey => `default/${device}/light`,
+    );
+    const issues = [{ rule: "play", text: "The menu did not open." }];
+    /** The server's own rules, because the page compares their sentences. */
+    const reviewAt = (hash: string) =>
+      createReview(
+        {
+          items: [tag],
+          designs: [],
+          decisions: [],
+          sources: {
+            "ui-tag": {
+              uses: [],
+              files: { "src/ui/tag.tsx": hash },
+              source: hash,
+            },
+          },
+          approvals: {
+            "ui-tag": {
+              schemaVersion: 1,
+              item: "ui-tag",
+              name: "ui-tag",
+              approvedBy: "Ada",
+              approvedAt: "2026-12-25T10:00:00Z",
+              decisions: [],
+              ...{ variations, devices },
+              waived: [],
+              files: { "src/ui/tag.tsx": "1" },
+            },
+          },
+          devices,
+          colorSchemes: ["light"],
+          hasValidDesigns: true,
+          blocked: {},
+        },
+        {
+          ...EMPTY_REVIEW,
+          checks: {
+            "ui-tag": {
+              ...{ source: hash, devices },
+              results: { "default/phone/light": issues },
+            },
+          },
+        },
+      ).review("ui-tag");
+    expect(reviewAt("1")).toMatchObject({ status: "outdated" });
+    expect(isCovered(reviewAt("1"))).toBe(true);
+    expect(isCovered(reviewAt("2"))).toBe(false);
+  });
+  it("finds the item of a refused action that has changed since", () => {
+    const refusal = {
+      ok: false,
+      error: "Tag changed after you opened it.",
+      state: state({ tag: review("ready", { source: "new" }) }),
+    } as const;
+    const approve = (source: string) =>
+      ({ type: "approve", item: "tag", source }) as const;
+    expect(changedItem(approve("old"), refusal)).toBe("tag");
+    expect(changedItem(approve("new"), refusal)).toBeNull();
+    expect(changedItem(approve("old"), { ok: false, error: "" })).toBeNull();
+    expect(changedItem({ type: "withdraw", item: "tag" }, refusal)).toBeNull();
   });
   it("finds a draft again after its approval moved it", () => {
     const draft = { id: "ui-draft-tag", file: "src/ui-draft/tag.stories.tsx" };

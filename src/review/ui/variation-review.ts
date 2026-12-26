@@ -1,5 +1,5 @@
 /** Moves the reviewer from one group of variations to the next. */
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { formatAddress, type View } from "../address";
 import type { ReviewState, Variation } from "../contract";
 import type { ReviewItem } from "../items";
@@ -45,6 +45,8 @@ export function useVariationReview(
 ): VariationReview | null {
   const { project, links } = useStudio();
   const { run, isRunning, failure } = useAction();
+  /** The item of the last action. Its error says nothing about another one. */
+  const [marked, setMarked] = useState<string | null>(null);
   const { item } = view;
   const review = item ? state?.items[item.id] : undefined;
   const variations = review?.variations ?? [];
@@ -90,10 +92,12 @@ export function useVariationReview(
     const changed = changing.filter(
       (variation) => variation.isApproved !== isApproved,
     );
-    if (!item || changed.length === 0) return null;
+    if (!item || !review || changed.length === 0) return null;
+    setMarked(item.id);
     return run({
       type: "mark-variations",
       item: item.id,
+      source: review.source,
       variations: changed.map(({ key }) => key),
       isApproved,
     });
@@ -163,7 +167,8 @@ export function useVariationReview(
   const keys = new Set(shown.map(({ key }) => key));
   const pending = variations.filter(({ isApproved }) => !isApproved);
   return {
-    ...{ shown, pending, isRunning, failure, pick, undo },
+    ...{ shown, pending, isRunning, pick, undo },
+    failure: marked === item?.id ? failure : null,
     isCovered: hasApproval,
     mark: (changing, isApproved) => void mark(changing, isApproved),
     approveNext: () => void approveNext(),

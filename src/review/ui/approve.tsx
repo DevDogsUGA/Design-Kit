@@ -1,10 +1,17 @@
 import { Check, CheckCircle2, LoaderCircle, Undo2 } from "lucide-react";
 import { useState } from "react";
-import type { ApprovalPlan, ApprovalState, ItemReview } from "../contract";
+import {
+  type ApprovalPlan,
+  APPROVALS_FOLDER,
+  type ApprovalState,
+  DESIGN_FILE_NAME,
+  type ItemReview,
+} from "../contract";
 import type { ReviewItem } from "../items";
 import { FailureNote, useAction, useStudio } from "./context";
 import { type Failure, useApprovalPlan } from "./data";
 import { Dialog } from "./dialog";
+import { isCovered } from "./status";
 import { StudioLink } from "./ui";
 
 /** The last approval that this page started. It can run for a minute. */
@@ -26,8 +33,13 @@ function dateOf(text: string): string {
 }
 
 /** Who approved the item, and why that no longer counts. */
-export function ApprovalNote({ approval }: { approval: ApprovalState }) {
-  const { by, at, outdated } = approval;
+export function ApprovalNote({
+  review,
+  approval: { by, at, outdated },
+}: {
+  review: ItemReview;
+  approval: ApprovalState;
+}) {
   if (outdated.length === 0)
     return (
       <p className="approvalNote">
@@ -41,8 +53,9 @@ export function ApprovalNote({ approval }: { approval: ApprovalState }) {
   return (
     <div className="notice">
       <p>
-        {by} approved an earlier version on {dateOf(at)}. The approval no longer
-        counts:
+        {isCovered(review)
+          ? `${by} approved this version on ${dateOf(at)}. The approval does not count while a check fails:`
+          : `${by} approved an earlier version on ${dateOf(at)}. The approval no longer counts:`}
       </p>
       <ul>
         {outdated.map((reason) => (
@@ -70,10 +83,16 @@ export function ApproveStep({
   const isRunning = running?.item === item.id || mine?.isRunning === true;
   return (
     <div className="approve">
-      {review.approval && <ApprovalNote approval={review.approval} />}
+      {review.approval && (
+        <ApprovalNote review={review} approval={review.approval} />
+      )}
       {review.missing.length > 0 && (
         <>
-          <p>Before you can approve {item.name}:</p>
+          <p>
+            {isCovered(review)
+              ? "Before the approval counts again:"
+              : `Before you can approve ${item.name}:`}
+          </p>
           <ul className="missing">
             {review.missing.map(({ step, text }) => (
               <li key={step + text}>
@@ -173,9 +192,10 @@ export function ApproveButton({
   item: ReviewItem;
   review: ItemReview;
   approval: Approval | null;
-  onApprove: () => void;
+  onApprove: (source: string) => void;
 }) {
-  const [isOpen, setOpen] = useState(false);
+  /** The source when the dialog opened. The reviewer decided about that one. */
+  const [opened, setOpened] = useState<string | null>(null);
   const isRunning =
     approval?.isRunning === true || useStudio().state?.approving != null;
   return (
@@ -184,16 +204,16 @@ export function ApproveButton({
         type="button"
         className="primary"
         disabled={review.missing.length > 0 || isRunning}
-        onClick={() => setOpen(true)}
+        onClick={() => setOpened(review.source)}
       >
         <Check />
         Approve
       </button>
-      {isOpen && (
+      {opened !== null && (
         <ApproveDialog
           item={item}
-          onClose={() => setOpen(false)}
-          onApprove={onApprove}
+          onClose={() => setOpened(null)}
+          onApprove={() => onApprove(opened)}
         />
       )}
     </>
@@ -252,31 +272,55 @@ const CHANGES = {
   delete: "Deleted",
 } as const satisfies Record<ApprovalPlan["files"][number]["change"], string>;
 
-function Plan({ plan }: { plan: ApprovalPlan }) {
+/** Files that hold the review, and no code. */
+const isRecord = (path: string) =>
+  path === DESIGN_FILE_NAME || path.startsWith(`${APPROVALS_FOLDER}/`);
+
+function Plan({ plan: { files, problem } }: { plan: ApprovalPlan }) {
+  const code = files.filter(({ path }) => !isRecord(path));
+  const records = files.filter(({ path }) => isRecord(path));
+  const approvals = records.filter(({ path }) => path !== DESIGN_FILE_NAME);
   return (
     <>
-      {plan.problem !== null && <p role="alert">{plan.problem}</p>}
-      {plan.files.length > 0 && (
+      {problem !== null && <p role="alert">{problem}</p>}
+      {code.length > 0 && (
         <>
           <p>Approve changes these files, then runs the checks of the app.</p>
-          <ul className="fileChanges">
-            {plan.files.map(({ path, change, to }) => (
-              <li key={`${change} ${path}`}>
-                <small className={change}>{CHANGES[change]}</small>
-                <span>
-                  <code>{path}</code>
-                  {to !== undefined && (
-                    <>
-                      {" to "}
-                      <code>{to}</code>
-                    </>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <FileChanges files={code} />
+        </>
+      )}
+      {records.length > 0 && (
+        <>
+          <p>
+            {code.length > 0 ? "It also saves" : "Approve saves"} the review in{" "}
+            {records.length > 1 ? "these files" : "this file"}.
+            {approvals.length > 1 &&
+              " The approvals of other items stay valid."}
+          </p>
+          <FileChanges files={records} />
         </>
       )}
     </>
+  );
+}
+
+function FileChanges({ files }: Pick<ApprovalPlan, "files">) {
+  return (
+    <ul className="fileChanges">
+      {files.map(({ path, change, to }) => (
+        <li key={`${change} ${path}`}>
+          <small className={change}>{CHANGES[change]}</small>
+          <span>
+            <code>{path}</code>
+            {to !== undefined && (
+              <>
+                {" to "}
+                <code>{to}</code>
+              </>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
