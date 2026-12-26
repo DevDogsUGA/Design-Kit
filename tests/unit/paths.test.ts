@@ -1,16 +1,25 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createServer } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import {
   detectFramework,
   detectPackageManager,
   findGitRoot,
+  findImportedFile,
   readComponentsConfig,
   resolveProjectPaths,
   resolveTsconfigAlias,
 } from "../../src/core/paths";
+import { toPosixPath } from "../../src/core/stories";
 import { kitDriftNotice, readKitDriftNotice } from "../../src/core/version";
 
 let dir: string;
@@ -49,6 +58,57 @@ describe("resolveProjectPaths", () => {
       theme: resolve(dir, "..", "theme.css"),
       foundations: join(dir, "src", "design"),
     });
+  });
+});
+
+describe("findImportedFile", () => {
+  const files: [specifier: string, files: string[]][] = [
+    ["./a", ["a.ts", "a.tsx"]],
+    ["./a", ["a.js", "a.ts", "a.mts"]],
+    ["./a", ["a.mjs", "a.js"]],
+    ["./a", ["a.jsx", "a.tsx", "a.json"]],
+    ["./a", ["a.tsx", "a/index.ts"]],
+    ["./a", ["a/index.ts", "a/index.tsx"]],
+    ["./a.js", ["a.ts", "a.tsx"]],
+    ["./a.js", ["a.js", "a.ts"]],
+    ["./a.js", ["a.tsx", "a.jsx"]],
+    ["./a.jsx", ["a.tsx", "a.ts"]],
+    ["./a.mjs", ["a.mts", "a.ts"]],
+    ["./a.b", ["a.b.ts", "a.ts"]],
+    ["./a.js", ["a.js.ts", "a.js/index.ts"]],
+  ];
+
+  it("finds the file that the installed Vite loads", async () => {
+    const server = await createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+    });
+    try {
+      for (const [index, [specifier, names]] of files.entries()) {
+        const folder = join(dir, String(index));
+        for (const name of names) write(`${index}/${name}`);
+        const resolved =
+          await server.environments.client.pluginContainer.resolveId(
+            specifier,
+            join(folder, "from.tsx"),
+          );
+        const found = findImportedFile(join(folder, specifier));
+        expect(
+          found && toPosixPath(realpathSync(found)),
+          `${specifier} with ${names.join(", ")}`,
+        ).toBe(resolved?.id);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("finds a TSX file for the path of a TS file", () => {
+    write("a.tsx");
+    expect(findImportedFile(join(dir, "a.ts"))).toBe(join(dir, "a.tsx"));
   });
 });
 

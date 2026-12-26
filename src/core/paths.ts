@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
 import {
@@ -192,18 +192,26 @@ export function withoutScriptExtension(path: string): string {
   return path.replace(SCRIPT_EXTENSION, "");
 }
 
-const SCRIPT_SUFFIXES = [".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs"];
+/** Vite's default for `resolve.extensions`, in its order. */
+const VITE_EXTENSIONS = [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json"];
 const SUFFIXES = [
   "",
-  ...SCRIPT_SUFFIXES,
-  ".json",
-  ...SCRIPT_SUFFIXES.map((suffix) => `/index${suffix}`),
-  "/index.json",
+  ...VITE_EXTENSIONS,
+  ...VITE_EXTENSIONS.map((extension) => `/index${extension}`),
 ];
 
+/** What a JavaScript path can stand for when it has no file. */
+const COMPILED_FROM: Record<string, string[]> = {
+  ".js": [".ts", ".tsx"],
+  ".jsx": [".ts", ".tsx"],
+  ".mjs": [".mts"],
+  ".cjs": [".cts"],
+};
+
 /**
- * Finds the file behind a resolved import path. `./button.js` finds
- * `button.tsx`, as TypeScript does. Returns null when no file exists.
+ * Finds the file that Vite loads for a resolved import path. `./button.js` can
+ * stand for `button.ts` or `button.tsx`. Nothing reads `resolve.extensions` from
+ * the app's Vite config. Returns null when no file exists.
  */
 export function findImportedFile(
   path: string,
@@ -211,11 +219,16 @@ export function findImportedFile(
 ): string | null {
   const isFile = (candidate: string) =>
     statSync(candidate, { throwIfNoEntry: false })?.isFile();
-  for (const base of new Set([path, withoutScriptExtension(path)])) {
-    const suffix = suffixes.find((each) => isFile(base + each));
-    if (suffix !== undefined) return resolve(base + suffix);
-  }
-  return null;
+  const compiled = COMPILED_FROM[extname(path)] ?? [];
+  const stem = withoutScriptExtension(path);
+  const found = [
+    path,
+    ...compiled.map((extension) => stem + extension),
+    ...suffixes.map((suffix) => path + suffix),
+    // TypeScript also accepts `./button.ts` for a file that is now a TSX file.
+    ...(stem === path ? [] : suffixes.map((suffix) => stem + suffix)),
+  ].find(isFile);
+  return found === undefined ? null : resolve(found);
 }
 
 interface TsconfigPaths {
