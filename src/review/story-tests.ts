@@ -369,8 +369,10 @@ export function createStoryTester({
   return {
     update(tests) {
       if (closing.signal.aborted) return;
-      const names = tests.map(describeTest).join("\n");
-      if (names !== wanted.map(describeTest).join("\n")) changedAt = Date.now();
+      const known = new Set(wanted.map(describeTest));
+      // The end of a run also changes the list, and the next one can start.
+      if (tests.some((test) => !known.has(describeTest(test))))
+        changedAt = Date.now();
       wanted = tests;
       if (current && !tests.some((test) => nameOf(test) === current?.name))
         current.stop.abort();

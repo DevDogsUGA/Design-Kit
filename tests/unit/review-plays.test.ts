@@ -415,11 +415,14 @@ function fakeRuns() {
 
 describe("the story tests of a studio", () => {
   let close: () => Promise<void>;
-  const start = (confirm = () => Promise.resolve(true)) => {
+  const start = ({
+    confirm = () => Promise.resolve(true),
+    gatherMs = 50,
+  } = {}) => {
     const { runs, run } = fakeRuns();
     const saved: PlayAnswers[] = [];
     const tester = createStoryTester({
-      ...{ appDir: app, confirm, run, gatherMs: 50 },
+      ...{ appDir: app, confirm, run, gatherMs },
       save: (test, answers) => {
         saved.push(answers);
         tester.update(rest.filter((other) => other !== test));
@@ -455,6 +458,14 @@ describe("the story tests of a studio", () => {
     runs[1]?.end();
     await wait(() => saved.length === 2);
   });
+  it("follow each other without another wait", async () => {
+    const { runs, update } = start({ gatherMs: 600 });
+    update([box, { ...box, device: "desktop" }]);
+    await wait(() => runs.length === 1);
+    runs[0]?.end();
+    await pause(300);
+    expect(runs).toHaveLength(2);
+  });
   it("stop when the review does not need them any more", async () => {
     const { runs, saved, update } = start();
     update([box]);
@@ -488,7 +499,9 @@ describe("the story tests of a studio", () => {
   });
   it("do not start for code that is gone", async () => {
     let isCurrent = false;
-    const { runs, update } = start(() => Promise.resolve(isCurrent));
+    const { runs, update } = start({
+      confirm: () => Promise.resolve(isCurrent),
+    });
     update([box]);
     await pause(200);
     expect(runs).toEqual([]);
