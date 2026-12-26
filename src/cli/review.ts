@@ -12,6 +12,7 @@ import {
   StorybookError,
 } from "../review/storybook";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
+import { recoverProject } from "./recover";
 
 const DEFAULT_PORT = 4400;
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -31,6 +32,12 @@ export async function runReview(
   options: ReviewOptions,
 ): Promise<CommandResult> {
   const result = createResult("review");
+  // Storybook must not start with the files of a killed approval.
+  const recovery = recoverProject(options.cwd);
+  if (recovery.some(({ severity }) => severity === "error")) {
+    return refuse(result, 1, ...recovery);
+  }
+  for (const { message } of recovery) console.error(message);
   const project = loadProject(options.cwd);
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
   const program = findStorybook(options.cwd);

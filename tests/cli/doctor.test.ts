@@ -504,6 +504,11 @@ describe("stories", () => {
 describe("approvals", () => {
   const FILE = "design-approvals/ui-button.json";
   const component = `${paths.ui}/button.tsx`;
+  const code = 'import "../../lib/a";\nexport const Button = () => null;\n';
+  /** Every approval covers the theme. */
+  const theme = {
+    [paths.theme]: sha256("@theme {\n  --text-sm: 0.8rem;\n}\n"),
+  };
   const approval = {
     schemaVersion: 1,
     item: "ui-button",
@@ -517,7 +522,7 @@ describe("approvals", () => {
     storyFile: `${paths.ui}/button.stories.tsx`,
   };
   beforeEach(() => {
-    write(component, "export const Button = () => null;\n");
+    write(component, code);
     write(
       approval.storyFile,
       'import { Button } from "./button";\nexport default { component: Button, tags: ["agreed"] };\n',
@@ -526,14 +531,15 @@ describe("approvals", () => {
     writeJson(FILE, {
       ...approval,
       files: {
-        [component]: sha256("export const Button = () => null;\n"),
+        [component]: sha256(code),
         "src/lib/a.ts": sha256("// a\n"),
+        ...theme,
       },
     });
   });
 
   it("says nothing while every file is the approved one", async () => {
-    write(component, "export const Button = () => null;\r\n");
+    write(component, code.replaceAll("\n", "\r\n"));
     write("design-approvals/README.md", "notes");
     expect(await doctor({ strict: true })).toMatchObject({
       ok: true,
@@ -573,6 +579,69 @@ describe("approvals", () => {
     remove(component);
     remove(storyFile);
     expect(await onlyDiagnostic()).toEqual(warning("approvals.orphaned"));
+  });
+
+  describe("a component that imports a file with only exports", () => {
+    const tokens = "src/lib/tokens.ts";
+    beforeEach(() => {
+      const text = 'import { n } from "../../lib/tokens";\nexport { n };\n';
+      write(component, text);
+      write(tokens, 'export { n } from "./old";\n');
+      write("src/lib/old.ts", "export const n = 1;\n");
+      write("src/lib/new.ts", "export const n = 2;\n");
+      writeJson(FILE, {
+        ...approval,
+        files: {
+          [component]: sha256(text),
+          "src/lib/old.ts": sha256("export const n = 1;\n"),
+          ...theme,
+        },
+      });
+    });
+
+    it("says nothing about the file with the exports", async () => {
+      expect((await doctor({ strict: true })).diagnostics).toEqual([]);
+    });
+
+    it("approvals.outdated finds an export that leads to another file", async () => {
+      write(tokens, 'export { n } from "./new";\n');
+      expect((await onlyDiagnostic()).message).toBe(
+        "Button is not the version that Ada approved: src/lib/new.ts is new, src/lib/old.ts is not used any more.",
+      );
+    });
+  });
+
+  it("approvals.outdated finds a file that the story of another item owns", async () => {
+    // An export file with a story is in the approval, and doctor accepts it.
+    const text = 'import { Icon } from "../icon";\nexport { Icon };\n';
+    write(component, text);
+    write("src/components/icon.tsx", 'export { Icon } from "../lib/a";\n');
+    write("src/components/icon.stories.tsx", "export default {};\n");
+    const files = {
+      [component]: sha256(text),
+      "src/components/icon.tsx": sha256('export { Icon } from "../lib/a";\n'),
+      "src/lib/a.ts": sha256("// a\n"),
+      ...theme,
+    };
+    writeJson(FILE, { ...approval, files });
+    expect((await doctor({ strict: true })).diagnostics).toEqual([]);
+    write("src/components/icon.tsx", 'export { Icon } from "../lib/a"; \n');
+    expect((await onlyDiagnostic()).message).toContain("icon.tsx changed");
+  });
+
+  it("approvals.invalid covers one bad path, and the others are checked", async () => {
+    writeJson("design-approvals/ui-card.json", {
+      ...approval,
+      item: "ui-card",
+      name: "Card",
+      files: { "a\u0000b": sha256("") },
+    });
+    write("src/lib/a.ts", "// b\n");
+    const { diagnostics } = await doctor();
+    expect(diagnostics.map(({ id, file }) => [id, file])).toEqual([
+      ["approvals.invalid", "design-approvals/ui-card.json"],
+      ["approvals.outdated", FILE],
+    ]);
   });
 
   it("approvals.invalid covers a damaged file", async () => {

@@ -5,9 +5,12 @@ import { basename, dirname, join, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { DesignKitConfig } from "../core/config";
 import {
+  besideStyle,
   fileSpecifiers,
   MDX_FILE,
   SCRIPT_FILE,
+  STYLE_FILE,
+  STYLE_SUFFIXES,
   withoutQuery,
 } from "../core/imports";
 import { readComponentsConfig, resolveProjectPaths } from "../core/paths";
@@ -33,13 +36,14 @@ export interface ItemSources {
   uses: string[];
 }
 
+export type SourceItem = Pick<ReviewItem, "id" | "kind" | "file">;
+
 export interface SourceReader {
   /** By item id. Unchanged files come from a cache. */
-  read: (items: readonly ReviewItem[]) => Promise<Record<string, ItemSources>>;
+  read: (items: readonly SourceItem[]) => Promise<Record<string, ItemSources>>;
 }
 
 const STORY_SUFFIX = /\.stories\.[cm]?[jt]sx?$/;
-const STYLE_FILE = /\.css$/;
 /** How long a first read may keep the server from other requests. */
 const MAX_TURN_MS = 25;
 
@@ -66,7 +70,8 @@ interface Settings {
 /**
  * Follows imports from each item's story through the app. It stops at packages,
  * at files outside the app, at files that Git ignores, and at `.storybook`,
- * whose preview file belongs to no component.
+ * whose preview file belongs to no component. The preview loads the theme for
+ * every item, so each one also gets `paths.theme` and what that file imports.
  */
 export function createSourceReader({
   appDir,
@@ -78,6 +83,7 @@ export function createSourceReader({
   const paths = resolveProjectPaths(appDir, config);
   const root = paths.appDir + sep;
   const storybook = join(paths.appDir, ".storybook") + sep;
+  const theme = paths.theme;
   const cache = new Map<string, SourceFile>();
   let settings: Settings | null = null;
   let last: {
@@ -129,7 +135,10 @@ export function createSourceReader({
     const source: SourceFile = {
       stamp,
       hash: hashSource(content),
-      imports: text === null ? [] : fileSpecifiers(text, file),
+      imports:
+        text === null
+          ? []
+          : fileSpecifiers(text, file).filter(({ isSearched }) => !isSearched),
       exports:
         text !== null && isScript
           ? fileExports(text, file)
@@ -160,18 +169,31 @@ export function createSourceReader({
     /** The app's file behind an import, or null for anything else. */
     function resolve(specifier: string, from: string): string | null {
       const path = withoutQuery(specifier);
-      const target = imports.resolve(path, dirname(from));
-      const key = target ?? path;
+      const target =
+        imports.resolve(path, dirname(from)) ??
+        besideStyle(path, from) ??
+        findRootFile(path);
+      const isStyle = STYLE_FILE.test(from);
+      const key = `${isStyle ? "css" : ""} ${target ?? path}`;
       let file = targets.get(key);
       if (file === undefined) {
         file = target
-          ? findImportedFile(target)
+          ? findImportedFile(target, isStyle ? STYLE_SUFFIXES : undefined)
           : path.startsWith("#")
             ? resolvePackageImport(path)
             : null;
         targets.set(key, file);
       }
       return file !== null && isFollowed(file) ? file : null;
+    }
+
+    /** In Vite, "/src/a.ts" starts at the app folder, and "/a.png" at `public`. */
+    function findRootFile(path: string): string | null {
+      if (!path.startsWith("/")) return null;
+      const inApp = join(paths.appDir, path);
+      return findImportedFile(inApp)
+        ? inApp
+        : join(paths.appDir, "public", path);
     }
 
     /** Package imports are slow to resolve, so they stay while the file exists. */
@@ -191,7 +213,7 @@ export function createSourceReader({
         ignored.get(file) !== true
       );
     }
-    return { load, resolve };
+    return { load, resolve, isFollowed };
   }
 
   /**
@@ -236,11 +258,11 @@ export function createSourceReader({
       const entries = items.map(({ file }) => join(paths.appDir, file));
       const state = [
         ...items.map(({ id, kind, file }) => `${id} ${kind} ${file}`),
-        await loadAll(current, entries),
+        await loadAll(current, [...entries, theme]),
       ].join("\n");
       if (last?.state === state) return last.result;
 
-      const { load, resolve } = openFiles(current);
+      const { load, resolve, isFollowed } = openFiles(current);
       const owners = findOwners();
       const targets = new Map<string, string[]>();
 
@@ -361,15 +383,22 @@ export function createSourceReader({
         return found;
       };
 
+      const reach = (start: string): Set<string> => {
+        const reached = new Set([start]);
+        // A set also visits what the loop adds.
+        for (const file of reached) {
+          for (const target of importsOf(file)) reached.add(target);
+        }
+        return reached;
+      };
+      const themeFiles = isFollowed(theme) ? reach(theme) : [];
+
       const result = Object.fromEntries(
         items.map(({ id, kind }, index): [string, ItemSources] => {
           const entry = entries[index]!;
-          const reached = new Set([entry]);
-          // A set also visits what the loop adds.
-          for (const file of reached) {
-            for (const target of importsOf(file)) reached.add(target);
-          }
+          const reached = reach(entry);
           if (kind !== "docs") reached.delete(entry);
+          for (const file of themeFiles) reached.add(file);
 
           const uses = new Set<string>();
           const own = new Set([entry]);

@@ -42,7 +42,8 @@ beforeEach(() => {
       schemaVersion: 1,
       kitVersion: "0.4.1",
       framework: "vite",
-      paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/app.css" },
+      // Most tests have no theme file, so that they list only their own files.
+      paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/theme.css" },
     },
   });
 });
@@ -133,6 +134,81 @@ const load = () => import("../lib/lazy");`,
     });
   });
 
+  it.each<[string, string, string]>([
+    ["an index.js file", 'import "../lib";', "src/lib/index.js"],
+    ["an index.jsx file", 'import "../lib";', "src/lib/index.jsx"],
+    ["a file with .mjs", 'import "../lib/a";', "src/lib/a.mjs"],
+    ["a file with .json", 'import data from "../lib/a";', "src/lib/a.json"],
+    ["a path from the app folder", 'import "/src/lib/a";', "src/lib/a.ts"],
+    ["a file as text", 'import a from "../lib/a.txt?raw";', "src/lib/a.txt"],
+    [
+      "a file behind new URL",
+      'const a = new URL("../lib/a.png", import.meta.url).href;',
+      "src/lib/a.png",
+    ],
+  ])("follows %s", async (_, code, path) => {
+    write(path, "");
+    expect((await read(component("card", code))).card!.files).toEqual(
+      [path, "src/ui/card.tsx"].sort(),
+    );
+  });
+
+  it.each([
+    "url(./logo.png)",
+    "url( logo.png )",
+    'url("logo.png")',
+    "url(~/ui/logo.png)",
+    "url(/src/ui/logo.png)",
+    "url(./logo.png#mark)",
+    "url(./logo.png?inline)",
+  ])("follows %s in a style sheet", async (value) => {
+    write("src/ui/logo.png", "");
+    write("src/ui/card.css", `.a { background: ${value} no-repeat; }\n`);
+    expect(
+      (await read(component("card", 'import "./card.css";'))).card!.files,
+    ).toEqual(["src/ui/card.css", "src/ui/card.tsx", "src/ui/logo.png"]);
+  });
+
+  it.each([
+    "@import url(./base.css) screen;",
+    "@import url(base.css);",
+    '@import "base.css";',
+    '@import "./base";',
+    '@import "~/ui/base.css" layer(base);',
+  ])("follows %s", async (rule) => {
+    write("src/ui/base.css", "");
+    write(
+      "src/ui/card.css",
+      `@import "tailwindcss";\n@source "../ui";\n${rule}\n.a { mask: url(#a); background: url(data:image/png;base64,AA==) }\n`,
+    );
+    write("src/ui/index.ts", "export const other = 1;\n");
+    expect(
+      (await read(component("card", 'import "./card.css";'))).card!.files,
+    ).toEqual(["src/ui/base.css", "src/ui/card.css", "src/ui/card.tsx"]);
+  });
+
+  it("takes the first target of an alias that has a file", async () => {
+    write(
+      "tsconfig.json",
+      '{ "compilerOptions": { "paths": { "~/*": ["./custom/*", "./src/*"] } } }',
+    );
+    write("src/lib/color.ts", "");
+    write("src/lib/folder/index.js", "");
+    // A folder without an index file is no import.
+    write("custom/lib/folder/other.ts", "");
+    const card = component(
+      "card",
+      'import "~/lib/color";\nimport "~/lib/folder";',
+    );
+    expect((await read(card)).card!.files).toEqual([
+      "src/lib/color.ts",
+      "src/lib/folder/index.js",
+      "src/ui/card.tsx",
+    ]);
+    write("custom/lib/color.ts", "");
+    expect((await read(card)).card!.files).toContain("custom/lib/color.ts");
+  });
+
   it("stops at packages and at files outside the app", async () => {
     write("node_modules/kit/index.js", "");
     write("../outside.ts", "");
@@ -196,6 +272,47 @@ const load = () => import("../lib/lazy");`,
     expect(await read(item("card", "src/ui/card.stories.tsx"))).toEqual({
       card: { files: [], uses: [] },
     });
+  });
+});
+
+describe("the theme", () => {
+  it("belongs to every item, with the files that it imports", async () => {
+    write(
+      "src/theme.css",
+      '@import "tailwindcss";\n@import "./tokens.css";\n@plugin "./plugin.js";\n@source "./ui/card.tsx";\n',
+    );
+    write("src/tokens.css", ":root { --brand: #123456; }\n");
+    write("src/plugin.js", "");
+    write("src/design/Foundations.mdx", "# Foundations\n");
+    const theme = ["src/plugin.js", "src/theme.css", "src/tokens.css"];
+    expect(
+      await read(
+        component("card"),
+        component("tabs"),
+        item("foundations", "src/design/Foundations.mdx", "docs"),
+      ),
+    ).toEqual({
+      card: { files: [...theme, "src/ui/card.tsx"], uses: [] },
+      tabs: { files: [...theme, "src/ui/tabs.tsx"], uses: [] },
+      foundations: {
+        files: ["src/design/Foundations.mdx", ...theme],
+        uses: [],
+      },
+    });
+  });
+
+  it("changes the result when it changes, and counts only when Git has it", async () => {
+    const card = component("card");
+    const hash = async () =>
+      (await reader.read([card])).card!.files["src/theme.css"];
+    expect(await hash()).toBeUndefined();
+    write("src/theme.css", ":root { --brand: #123456; }\n");
+    expect(await hash()).toBe(sha256(":root { --brand: #123456; }\n"));
+    write("src/theme.css", ":root { --brand: #654321; }\n");
+    expect(await hash()).toBe(sha256(":root { --brand: #654321; }\n"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    write(".gitignore", "src/theme.css\n");
+    expect(await hash()).toBeUndefined();
   });
 });
 

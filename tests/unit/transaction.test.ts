@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FileTransaction,
@@ -110,16 +109,18 @@ function isAlive(pid: number): boolean {
  * process, and returns the changed text after the process ends.
  */
 function startInstaller(installer: string, options = {}) {
-  const module = pathToFileURL(
-    resolve(import.meta.dirname, "../../src/core/transaction.ts"),
-  ).href;
+  // Node alone does not find a source file without its extension.
+  const vite = import.meta.resolve("vite");
+  const module = resolve(import.meta.dirname, "../../src/core/transaction.ts");
   const parent = spawn(
     process.execPath,
     [
       "--input-type=module",
       "-e",
       `
-        import { FileTransaction, runCommand } from ${JSON.stringify(module)};
+        import { runnerImport } from ${JSON.stringify(vite)};
+        const { module } = await runnerImport(${JSON.stringify(module)});
+        const { FileTransaction, runCommand } = module;
         const transaction = new FileTransaction(${JSON.stringify(options)});
         transaction.snapshot("package.json", "pnpm-lock.yaml", "draft");
         await runCommand(process.execPath, ["-e", ${JSON.stringify(installer)}]);
@@ -308,6 +309,92 @@ describe("FileTransaction", () => {
     transaction.rollback();
     expect(Object.keys(readTree())).toEqual(["src", "src/other.ts"]);
   });
+
+  it("leaves the files alone that it did not change", () => {
+    project();
+    const transaction = new FileTransaction();
+    transaction.move(
+      join(dir, "draft", "button.tsx"),
+      join(dir, "ui", "button.tsx"),
+    );
+    write("draft/nested/part.tsx", "edited");
+    write("ui/new.tsx", "new");
+    transaction.rollback();
+    expect(readFileSync(join(dir, "draft/nested/part.tsx"), "utf8")).toBe(
+      "edited",
+    );
+    expect(readdirSync(join(dir, "ui"))).toEqual(["new.tsx"]);
+    expect(readFileSync(join(dir, "draft/button.tsx"), "utf8")).toBe(
+      "button\n",
+    );
+    expect(transaction.kept).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "keeps the edit of someone else in a file that it wrote, with a journal: %s",
+    (hasJournal) => {
+      project();
+      const transaction = new FileTransaction(
+        hasJournal ? { journal: { appDir: dir, command: "test" } } : {},
+      );
+      const manifest = join(dir, "package.json");
+      const created = join(dir, "created.ts");
+      transaction.write(manifest, "written");
+      transaction.write(created, "written");
+      write("package.json", "edited");
+      write("created.ts", "edited");
+      transaction.rollback();
+      expect(readFileSync(manifest, "utf8")).toBe("edited");
+      expect(readFileSync(created, "utf8")).toBe("edited");
+      expect(transaction.kept).toEqual([
+        { path: manifest, original: expect.any(String) },
+        { path: created, original: null },
+      ]);
+      const saved = transaction.kept[0]!.original!;
+      expect(readFileSync(saved, "utf8")).toBe('{ "name": "app" }\n');
+      expect(saved.startsWith(join(dir, ".design-kit", "recovery"))).toBe(
+        hasJournal,
+      );
+      if (!hasJournal) {
+        rmSync(dirname(saved).split("originals")[0]!, { recursive: true });
+      }
+    },
+  );
+
+  it("saves the originals before it changes a file, and deletes them at the end", () => {
+    project();
+    const before = readTree();
+    const steps: string[][] = [];
+    const transaction = new FileTransaction({
+      journal: { appDir: dir, command: "test" },
+      beforeChange: () =>
+        steps.push(
+          Object.keys(readTree()).filter((path) =>
+            path.endsWith("originals/package.json"),
+          ),
+        ),
+    });
+    transaction.write(join(dir, "package.json"), "written");
+    expect(steps).toEqual([[expect.any(String)]]);
+    transaction.rollback();
+    expect(readTree()).toEqual(before);
+  });
+
+  // Windows has no such modes.
+  it.skipIf(process.platform === "win32")(
+    "keeps the mode of a file that it moves or restores",
+    () => {
+      const script = write("draft/run.sh", "run");
+      const moved = join(dir, "ui", "run.sh");
+      chmodSync(script, 0o775);
+      const modeOf = (file: string) => statSync(file).mode & 0o777;
+      const transaction = new FileTransaction();
+      transaction.move(script, moved, "changed");
+      expect(modeOf(moved)).toBe(0o775);
+      transaction.rollback();
+      expect(modeOf(script)).toBe(0o775);
+    },
+  );
 
   it.each([1, 2, 3, 4])("rolls back when step %i fails", async (step) => {
     project();

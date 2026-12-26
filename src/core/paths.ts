@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
@@ -149,22 +149,71 @@ export function findGitRoot(startDir: string): string | null {
  * Resolves an import alias such as `~/components/ui` through
  * `compilerOptions.paths`, including paths that tsconfig.json gets from
  * `extends` or `references`. Returns an absolute path without adding a file
- * extension, or null when no pattern matches. When a pattern has several
- * targets, the first one that exists wins, then the first one listed.
+ * extension, or null when no pattern matches. `chooseAliasTarget` picks one of
+ * several targets.
  */
 export function resolveTsconfigAlias(
   appDir: string,
   alias: string,
 ): string | null {
+  return chooseAliasTarget(findAliasTargets(appDir, alias));
+}
+
+/**
+ * As in TypeScript, the first target with a file behind it wins. The file may
+ * have an extension that the import leaves out. Without any file, the first
+ * folder wins, and then the first target.
+ */
+export function chooseAliasTarget(targets: readonly string[]): string | null {
+  if (targets.length < 2) return targets[0] ?? null;
+  return (
+    targets.find((target) => findImportedFile(target) !== null) ??
+    targets.find((target) => existsSync(target)) ??
+    targets[0]!
+  );
+}
+
+/** Every path that `alias` can mean, in the order of tsconfig.json. */
+export function findAliasTargets(appDir: string, alias: string): string[] {
   for (const { base, paths } of readTsconfigPaths(
     join(resolve(appDir), "tsconfig.json"),
   )) {
     const targets = matchPathPattern(alias, paths)?.map((target) =>
       resolve(base, target),
     );
-    if (targets?.length) {
-      return targets.find((target) => existsSync(target)) ?? targets[0]!;
-    }
+    if (targets?.length) return targets;
+  }
+  return [];
+}
+
+export const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
+
+export function withoutScriptExtension(path: string): string {
+  return path.replace(SCRIPT_EXTENSION, "");
+}
+
+const SCRIPT_SUFFIXES = [".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs"];
+const SUFFIXES = [
+  "",
+  ...SCRIPT_SUFFIXES,
+  ".json",
+  ...SCRIPT_SUFFIXES.map((suffix) => `/index${suffix}`),
+  "/index.json",
+];
+
+/**
+ * Finds the file behind a resolved import path. `./button.js` finds
+ * `button.tsx`, as TypeScript does. Returns null when no file exists.
+ */
+export function findImportedFile(
+  path: string,
+  suffixes: readonly string[] = SUFFIXES,
+): string | null {
+  const isFile = (candidate: string) =>
+    statSync(candidate, { throwIfNoEntry: false })?.isFile();
+  for (const base of new Set([path, withoutScriptExtension(path)])) {
+    const suffix = suffixes.find((each) => isFile(base + each));
+    if (suffix !== undefined) return resolve(base + suffix);
   }
   return null;
 }

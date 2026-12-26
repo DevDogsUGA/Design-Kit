@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runDoctor } from "../../src/cli/doctor";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { toPosixPath } from "../../src/core/stories";
 import {
@@ -30,6 +31,7 @@ import {
 } from "../../src/review/approvals";
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
+import { createSourceReader } from "../../src/review/sources";
 
 const { draft: DRAFT, ui: UI } = DEFAULT_PATHS;
 const OK: CommandOutput = { status: 0, signal: null, stdout: "", stderr: "" };
@@ -147,12 +149,22 @@ const runner =
 
 const options = () => ({ appDir: dir, config: readDesignKitConfig(dir) });
 
-function approve(
+/** What the studio showed to the reviewer. */
+async function reviewOf(target: ReviewItem, items = [target]) {
+  const sources = await createSourceReader(options()).read(items);
+  return {
+    files: sources[target.id]!.files,
+    story: exists(target.file) ? sha256(read(target.file)) : "",
+  };
+}
+
+async function approve(
   target: ReviewItem,
   listed: () => ReviewItem[] = () => [
     { ...target, id: "ui-button", file: `${UI}/button.stories.tsx` },
   ],
   deps: ApprovalDeps = {},
+  more: Partial<Parameters<typeof runApproval>[0]> = {},
 ) {
   const steps: string[] = [];
   return runApproval(
@@ -162,6 +174,10 @@ function approve(
       record,
       onStep: (step) => steps.push(step),
       listItems: async () => listed(),
+      items: [target],
+      reviewed: await reviewOf(target, more.items && [...more.items]),
+      confirm: async () => null,
+      ...more,
     },
     { runCommand: runner(), indexTimeoutMs: 0, ...deps },
   ).then((outcome) => ({ outcome, steps }));
@@ -378,6 +394,246 @@ describe("a draft", () => {
   });
 });
 
+describe("what the reviewer did not see", () => {
+  const shared = "src/lib/shared.ts";
+  const ready = async () => {
+    write(shared, "export const gap = 4;\n");
+    const draft = component(DRAFT, "button", {
+      code: 'import "../../lib/shared";\n',
+    });
+    return { draft, reviewed: await reviewOf(draft) };
+  };
+  const notCalled = runner(() => {
+    throw new Error("The checks ran.");
+  });
+
+  it("stops a draft before it moves", async () => {
+    const { draft, reviewed } = await ready();
+    write(shared, "export const gap = 8;\n");
+    const failure = await expectFailure(
+      draft,
+      undefined,
+      { runCommand: notCalled },
+      { reviewed },
+    );
+    expect(failure.error).toBe(
+      `${shared} changed after the review, so nothing was approved. Review the item again.`,
+    );
+  });
+
+  it("stops an item that stays in its place", async () => {
+    const page = component("src/routes", "home");
+    const reviewed = await reviewOf(page);
+    write(page.file, `${read(page.file)}export const Other = {};\n`);
+    const failure = await expectFailure(page, undefined, {}, { reviewed });
+    expect(failure.error).toContain(`${page.file} changed after the review`);
+  });
+
+  it("stops when the draft changes while the move is prepared", async () => {
+    const { draft, reviewed } = await ready();
+    const { outcome } = await approve(
+      draft,
+      undefined,
+      { runCommand: notCalled },
+      {
+        reviewed,
+        onStep: () =>
+          write(`${DRAFT}/button.tsx`, 'import "../../lib/shared";\n'),
+      },
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`${DRAFT}/button.tsx changed after`),
+    });
+    expect(read(`${DRAFT}/button.tsx`)).toBe('import "../../lib/shared";\n');
+    expect(exists(`${UI}/button.tsx`)).toBe(false);
+  });
+
+  it("stops when a file changes during the move", async () => {
+    const { draft, reviewed } = await ready();
+    const { outcome } = await approve(
+      draft,
+      undefined,
+      {
+        runCommand: notCalled,
+        transaction: {
+          beforeChange: () => write(shared, "export const gap = 8;\n"),
+        },
+      },
+      { reviewed },
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`${shared} changed during the approval`),
+    });
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+  });
+
+  it("stops when the story changes while the checks run, and keeps the edit", async () => {
+    const { draft, reviewed } = await ready();
+    const story = `${UI}/button.stories.tsx`;
+    const original = read(draft.file);
+    const { outcome } = await approve(
+      draft,
+      undefined,
+      {
+        runCommand: runner(() => {
+          write(story, `${read(story)}export const New = {};\n`);
+          return OK;
+        }),
+      },
+      { reviewed },
+    );
+    if (outcome.ok) throw new Error("The approval passed.");
+    expect(outcome.error).toContain(`${story} changed during the approval`);
+    expect(outcome.error).toContain(`${story} has a change that Design-Kit`);
+    expect(read(story)).toContain("New");
+    expect(read(draft.file)).toBe(original);
+    expect(exists("design-approvals")).toBe(false);
+  });
+
+  it("stops when a file changes during the last question", async () => {
+    const { draft, reviewed } = await ready();
+    const { outcome } = await approve(draft, undefined, undefined, {
+      reviewed,
+      confirm: async () => {
+        write(shared, "export const gap = 8;\n");
+        return null;
+      },
+    });
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`${shared} changed during the approval`),
+    });
+    expect(exists("design-approvals")).toBe(false);
+  });
+});
+
+describe("the last question", () => {
+  it.each([DRAFT, "src/routes"])(
+    "comes after the checks, and its answer stops the approval in %s",
+    async (folder) => {
+      const target = component(folder, "button");
+      const steps: string[] = [];
+      const failure = await expectFailure(
+        target,
+        undefined,
+        {},
+        {
+          onStep: (step) => steps.push(step),
+          confirm: async () => {
+            steps.push("confirm");
+            expect(exists("design-approvals")).toBe(false);
+            return "The phone width changed. Review the item again.";
+          },
+        },
+      );
+      expect(failure.error).toBe(
+        "The phone width changed. Review the item again.",
+      );
+      expect(steps.slice(-2)).toEqual(["Writing the approval file", "confirm"]);
+    },
+  );
+});
+
+it("ends every approval when a color of the theme changes", async () => {
+  write("src/app.css", '@import "./colors.css";\n');
+  write("src/colors.css", ":root { --brand: #123456; }\n");
+  const button = component(DRAFT, "button");
+  const page = component("src/routes", "home");
+  for (const target of [button, page]) {
+    const { outcome } = await approve(target);
+    expect(outcome).toMatchObject({ ok: true });
+  }
+  const warnings = async () => {
+    const { diagnostics } = await runDoctor(
+      {
+        cwd: dir,
+        yes: true,
+        json: true,
+        dryRun: false,
+        strict: false,
+        skipStorybook: true,
+      },
+      { run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+    );
+    return diagnostics
+      .filter(({ id }) => id.startsWith("approvals."))
+      .map(({ message }) => message);
+  };
+  expect(await warnings()).toEqual([]);
+  write("src/colors.css", ":root { --brand: #654321; }\n");
+  expect(await warnings()).toEqual([
+    "Button is not the version that Ada Lovelace approved: src/colors.css changed.",
+    "Button is not the version that Ada Lovelace approved: src/colors.css changed.",
+  ]);
+});
+
+it("covers the same files as the studio, which knows every item", async () => {
+  // Its path is between the old and the new folder of the draft.
+  write("src/components/ui-old.ts", "");
+  write(
+    "src/components/impl.tsx",
+    'import "./ui-old";\nexport const Button = () => null;\n',
+  );
+  const button = component(DRAFT, "button");
+  // It only exports from another file, and it has a story beside it.
+  write(`${DRAFT}/button.tsx`, 'export { Button } from "../impl";\n');
+  const card = component("src/components", "card", {
+    code: 'import { Button as B } from "./ui-draft/button";\n',
+  });
+  const moved = {
+    ...button,
+    id: "ui-button",
+    file: `${UI}/button.stories.tsx`,
+  };
+  const files: Record<string, Record<string, string>> = {};
+  for (const [target, items] of [
+    [button, [button, card]],
+    [card, [moved, card]],
+  ] as const) {
+    const { outcome } = await approve(
+      target,
+      () => [moved, card],
+      {},
+      { items },
+    );
+    if (!outcome.ok) throw new Error(outcome.error);
+    files[outcome.item] = outcome.approval.files;
+  }
+  const sources = await createSourceReader(options()).read([moved, card]);
+  expect(files).toEqual({
+    "ui-button": sources["ui-button"]!.files,
+    "components-card": sources["components-card"]!.files,
+  });
+  // A move changes the order, and the text of the file must not depend on it.
+  expect(Object.keys(files["ui-button"]!)).toEqual(
+    Object.keys(sources["ui-button"]!.files),
+  );
+  expect(Object.keys(sources["components-card"]!.files)).toContain(
+    `${UI}/button.tsx`,
+  );
+});
+
+it.each([DRAFT, "src/routes"])(
+  "refuses a record in %s that the reader of the file would refuse",
+  async (folder) => {
+    const failure = await expectFailure(
+      component(folder, "button"),
+      undefined,
+      {
+        runCommand: runner(() => {
+          throw new Error("The checks ran.");
+        }),
+      },
+      { record: { ...record, waived: [{ story: "default", rule: " " }] } },
+    );
+    expect(failure.error).toBe(
+      "Design-Kit cannot write the approval of Button. waived must be a list of stories and rules.",
+    );
+  },
+);
+
 describe("a listed ui component", () => {
   const listed = () => {
     configure([`${UI}/button.tsx`]);
@@ -407,6 +663,9 @@ describe("a listed ui component", () => {
         record,
         onStep: () => {},
         listItems: async () => [],
+        items: [button],
+        reviewed: await reviewOf(button),
+        confirm: async () => null,
       },
       { runCommand: runner() },
     );

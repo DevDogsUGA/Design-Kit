@@ -1013,6 +1013,15 @@ describe("with the app's real files", () => {
         return real.runApproval({
           ...options,
           item: { ...options.item, file: "src/ui/button.stories.tsx" },
+          reviewed: {
+            ...options.reviewed,
+            files: Object.fromEntries(
+              Object.entries(options.reviewed.files).map(([path, hash]) => [
+                path.replace("src/components/button", "src/ui/button"),
+                hash,
+              ]),
+            ),
+          },
         });
       },
     });

@@ -20,6 +20,7 @@ import type {
 } from "../core/cli-types";
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
+  besideStyle,
   fileSpecifiers,
   MDX_FILE,
   SCRIPT_FILE,
@@ -70,6 +71,7 @@ import {
   isExcluded,
   loadProject,
   PLAIN_NAME,
+  recoverFirst,
   refuse,
   rollBack,
 } from "./add";
@@ -101,6 +103,8 @@ export interface PromoteDeps {
   noAttach?: boolean;
   /** Runs at the start of each step. */
   onStep?: (step: PromoteStep) => void;
+  /** Runs before the first change. An error here changes nothing. */
+  beforeMove?: () => Promise<void>;
   /** Runs when every file is in its new place, before the checks. */
   afterMove?: (change: PromotedChange) => Promise<void>;
   /** Runs after the checks. An error here restores every file too. */
@@ -151,6 +155,7 @@ export async function runPromote(
       ),
     );
   }
+  if (!recoverFirst(options, result)) return refuse(result, 1);
   const project = loadProject(options.cwd);
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
 
@@ -204,7 +209,10 @@ export async function runPromote(
   const unavailable = runsChecks ? findMissingTestSetup(paths) : null;
   if (unavailable) return refuse(result, 1, unavailable);
 
-  const transaction = new FileTransaction(deps.transaction);
+  const transaction = new FileTransaction({
+    journal: { appDir: paths.appDir, command: "promote" },
+    ...deps.transaction,
+  });
   try {
     deps.onStep?.("move");
     const plan = await planPromotion(selection, paths, imports);
@@ -220,11 +228,20 @@ export async function runPromote(
       return result;
     }
 
-    transaction.snapshot(
-      paths.draft,
-      paths.ui,
-      paths.configFile,
-      ...plan.updates.keys(),
+    await deps.beforeMove?.();
+    // Nothing else runs between this check and the last write.
+    assertUnchanged(plan, paths);
+    transaction.prepare(
+      new Map<string, string | Buffer | null>([
+        ...plan.moves.flatMap(
+          ({ from, to, content }) =>
+            [
+              [to, content],
+              [from, null],
+            ] as const,
+        ),
+        ...plan.updates,
+      ]),
     );
     for (const { from, to, content } of plan.moves) {
       transaction.move(from, to, content);
@@ -531,6 +548,8 @@ interface PromotionPlan {
   moves: { from: string; to: string; content: string | Buffer }[];
   /** New text of files that stay where they are. */
   updates: Map<string, string>;
+  /** The files as the plan read them. */
+  sources: Map<string, Buffer>;
 }
 
 /** How long the plan may keep the review server from other requests. */
@@ -548,11 +567,12 @@ async function planPromotion(
   );
   const rewrite = createImportRewriter(targets, paths, imports);
 
+  const sources = new Map<string, Buffer>();
   const moves = [...targets].map(([from, to]) => {
-    if (!REWRITTEN_FILE.test(from)) {
-      return { from, to, content: readFileSync(from) };
-    }
-    const content = rewrite(readFileSync(from, "utf8"), from, to);
+    const bytes = readFileSync(from);
+    sources.set(from, bytes);
+    if (!REWRITTEN_FILE.test(from)) return { from, to, content: bytes };
+    const content = rewrite(bytes.toString("utf8"), from, to);
     return {
       from,
       to,
@@ -563,6 +583,15 @@ async function planPromotion(
   });
 
   const updates = new Map<string, string>();
+  /** Applies one more change to a file. */
+  const update = (file: string, change: (content: string) => string): void => {
+    const bytes = sources.get(file) ?? readFileSync(file);
+    const content = updates.get(file) ?? bytes.toString("utf8");
+    const next = change(content);
+    if (next === content) return;
+    sources.set(file, bytes);
+    updates.set(file, next);
+  };
   const files = new Set([
     ...sourceFiles(paths.appDir),
     ...sourceFiles(paths.draft),
@@ -575,48 +604,61 @@ async function planPromotion(
       turn = performance.now();
     }
     if (targets.has(file)) continue;
-    const content = readFileSync(file, "utf8");
-    const next = rewrite(content, file, file);
-    if (next !== content) updates.set(file, next);
+    update(file, (content) => rewrite(content, file, file));
   }
 
   for (const name of selection.inPlace.keys()) {
     // The story may also import a draft that moves.
     for (const story of findStories(join(paths.ui, `${name}.tsx`))) {
-      updates.set(
-        story,
-        setStoryStatus(
-          updates.get(story) ?? readFileSync(story, "utf8"),
-          "agreed",
-          story,
-        ),
-      );
+      update(story, (content) => setStoryStatus(content, "agreed", story));
     }
   }
 
   const index = join(paths.ui, "index.ts");
   if (existsSync(index)) {
-    const content = readFileSync(index, "utf8");
-    const next = addIndexExports(updates.get(index) ?? content, [
-      ...selection.files.keys(),
-    ]);
-    if (next !== content) updates.set(index, next);
+    update(index, (content) =>
+      addIndexExports(content, [...selection.files.keys()]),
+    );
   }
 
-  const config = readFileSync(paths.configFile, "utf8");
-  const nextConfig = removeExcludes(
-    config,
-    [...selection.files.keys(), ...selection.inPlace.keys()].flatMap((name) =>
-      [paths.ui, paths.draft].map((folder) =>
-        displayPath(paths, join(folder, `${name}.tsx`)),
-      ),
+  const promoted = [
+    ...selection.files.keys(),
+    ...selection.inPlace.keys(),
+  ].flatMap((name) =>
+    [paths.ui, paths.draft].map((folder) =>
+      displayPath(paths, join(folder, `${name}.tsx`)),
     ),
   );
-  if (nextConfig !== config) {
-    assertValidConfig(nextConfig, displayPath(paths, paths.configFile));
-    updates.set(paths.configFile, nextConfig);
-  }
-  return { moves, updates };
+  update(paths.configFile, (config) => {
+    const next = removeExcludes(config, promoted);
+    if (next !== config) {
+      assertValidConfig(next, displayPath(paths, paths.configFile));
+    }
+    return next;
+  });
+  return { moves, updates, sources };
+}
+
+/**
+ * The plan takes a while, and it lets other work run. A file that someone saved
+ * since then would lose that change.
+ */
+function assertUnchanged(
+  { moves, sources }: PromotionPlan,
+  paths: ResolvedProjectPaths,
+): void {
+  const changed = [...sources].flatMap(([file, bytes]) =>
+    existsSync(file) && readFileSync(file).equals(bytes) ? [] : [file],
+  );
+  const created = moves.flatMap(({ to }) => (existsSync(to) ? [to] : []));
+  if (changed.length + created.length === 0) return;
+  throw new CommandFailure(1, {
+    ...errorDiagnostic(
+      "promote.files-changed",
+      `${[...changed, ...created].map((file) => displayPath(paths, file)).join(", ")} changed while Design-Kit prepared the move, so nothing moved.`,
+    ),
+    fix: "Try again.",
+  });
 }
 
 /**
@@ -816,16 +858,19 @@ function createImportRewriter(
   const nextSpecifier = (text: string, from: string, to: string): string => {
     const path = withoutQuery(text);
     const query = text.slice(path.length);
-    const target = imports.resolve(path, dirname(from));
+    const isBeside = besideStyle(path, from) !== null;
+    const at = (folder: string) =>
+      isBeside ? join(folder, path) : imports.resolve(path, folder);
+    const target = at(dirname(from));
     if (!target) return text;
     const base = withoutScriptExtension(target);
     const extension = target.slice(base.length);
     const exact = moved.get(target);
     const next = exact ?? moved.get(base);
-    if (path.startsWith(".")) {
+    if (isBeside || path.startsWith(".")) {
       const destination = next ? next + (exact ? "" : extension) : target;
       // Two files that move together keep the import between them.
-      if (imports.resolve(path, dirname(to)) === destination) return text;
+      if (at(dirname(to)) === destination) return text;
       return relativeSpecifier(dirname(to), destination) + query;
     }
     if (!next) return text;

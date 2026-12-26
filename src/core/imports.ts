@@ -1,4 +1,6 @@
 /** Import paths in every kind of file that an app's source can import. */
+import { dirname, join } from "node:path";
+import { findImportedFile } from "./paths";
 import {
   hasSyntaxErrors,
   type ModuleSpecifier,
@@ -7,6 +9,7 @@ import {
 
 export const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 export const MDX_FILE = /\.mdx$/;
+export const STYLE_FILE = /\.css$/;
 
 /** Finds import paths in a script, MDX, or CSS file. */
 export function fileSpecifiers(
@@ -23,13 +26,22 @@ export function fileSpecifiers(
       })),
     );
   }
-  const pattern =
-    /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(["'])(\.{1,2}\/[^"'\n]+)\2/g;
-  return [...content.matchAll(pattern)].map((match) => {
-    const start = match.index + match[1]!.length + 1;
-    return { text: match[3]!, start, end: start + match[3]!.length };
+  return [...content.matchAll(CSS_PATH)].flatMap((match) => {
+    const [, before = "", quote = "", quoted, plain] = match;
+    const text = quoted ?? plain ?? "";
+    // An address, an element of the page, or a data URL is no file.
+    if (/^(#|\/\/|[a-z][a-z\d+.-]*:)/i.test(text)) return [];
+    const start = match.index + before.length + quote.length;
+    const end = start + text.length;
+    return before.startsWith("@source")
+      ? [{ text, start, end, isSearched: true as const }]
+      : [{ text, start, end }];
   });
 }
+
+/** `@import "x"`, `url("x")`, and `url(x)`. A path with an escape is left out. */
+const CSS_PATH =
+  /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(?:(["'])([^"'\n]+)\2|([^\s"'()\\;]+)(?=\s*\)))/g;
 
 /** Opens fenced code. The fence may be inside a quote or a list item. */
 const MDX_FENCE = /^((?:\s|>|[-*+]\s|\d+[.)]\s)*)(`{3,}(?=[^`]*$)|~{3,})/;
@@ -130,7 +142,32 @@ function mdxModuleBlocks(content: string): { text: string; start: number }[] {
   return blocks;
 }
 
-/** Removes a Vite query such as `?raw`. */
+/**
+ * Removes a Vite query such as `?raw`, and the element of an SVG file as in
+ * `icons.svg#close`. The first character stays, because "#lib/date" is an import
+ * of the package itself.
+ */
 export function withoutQuery(specifier: string): string {
-  return specifier.replace(/\?.*$/, "");
+  return specifier.replace(/(?!^)[?#].*$/, "");
 }
+
+/** A style sheet may leave out the `./` of a file beside it. */
+export function besideStyle(specifier: string, file: string): string | null {
+  if (!STYLE_FILE.test(file) || /^[./]/.test(specifier)) return null;
+  const path = join(dirname(file), specifier);
+  return findImportedFile(path, STYLE_SUFFIXES) && path;
+}
+
+/**
+ * What a style sheet may leave out of a path. It has no index files, because
+ * the path of `@source` is a folder.
+ */
+export const STYLE_SUFFIXES = [
+  "",
+  ".css",
+  ".ts",
+  ".js",
+  ".mts",
+  ".mjs",
+  ".cjs",
+];

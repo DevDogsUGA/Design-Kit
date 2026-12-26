@@ -1,0 +1,716 @@
+/**
+ * Undoes the changes of a command that was killed. A transaction writes each
+ * step to a journal in `.design-kit/recovery/<id>/` before it touches a file.
+ * The folder goes away when the transaction ends, so a folder that stays after
+ * its process is gone belongs to a command that stopped half way.
+ *
+ * `journal.jsonl` holds one JSON object per line, and `originals/` holds the
+ * files from before the command. `kept.json` replaces the journal when a file
+ * had the edit of someone else, so its original has to stay on disk.
+ */
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import {
+  basename,
+  dirname,
+  join,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
+import {
+  contentOf,
+  isFile,
+  isFolder,
+  listTree,
+  removeIfEmpty,
+  removeTree,
+  restoreFile,
+  type SavedFile,
+  sha256,
+} from "./files";
+
+export const STATE_FOLDER = ".design-kit";
+const RECOVERY_FOLDER = "recovery";
+const JOURNAL_FILE = "journal.jsonl";
+const KEPT_FILE = "kept.json";
+const ORIGINALS_FOLDER = "originals";
+const GITIGNORE = "*\n";
+
+/** A file that has the edit of someone else, so nobody restored it. */
+export interface KeptFile {
+  /** Absolute. */
+  path: string;
+  /** The saved original. Null when the file did not exist before. */
+  original: string | null;
+}
+
+export interface JournalOptions {
+  appDir: string;
+  /** Such as "promote", for the messages about a recovery. */
+  command: string;
+}
+
+type Line =
+  | { type: "start"; schemaVersion: 1; command: string; startedAt: string }
+  /** A recovery adds its own process here. */
+  | { type: "owner"; pid: number; start: string | null }
+  | { type: "file"; path: string; original: OriginalLine | null }
+  /** Written before the change. A null hash stands for a deletion. */
+  | { type: "write"; path: string; hash: string | null }
+  /** A folder that the transaction creates for its files. */
+  | { type: "folder"; path: string }
+  /** A path that commands of the transaction can also fill. */
+  | { type: "tracked"; path: string }
+  | { type: "done" };
+
+interface OriginalLine {
+  /** Relative to the recovery folder. */
+  copy: string;
+  hash: string;
+  mode: number;
+}
+
+/** Folder names of the transactions that this process has open. */
+const openJournals = new Set<string>();
+
+/** Writes the journal of one transaction. The first entry creates its folder. */
+export class Journal {
+  readonly #options: JournalOptions | undefined;
+  #folder: string | null = null;
+  #file: number | null = null;
+  readonly #copies = new Map<string, string>();
+  readonly #recorded = new Map<string, string | null>();
+
+  /** Without options it writes nothing, except the originals of kept files. */
+  constructor(options: JournalOptions | undefined) {
+    this.#options = options;
+  }
+
+  save(
+    files: readonly (readonly [path: string, original: SavedFile | null])[],
+    { folders = [], tracked = [] }: { folders?: string[]; tracked?: string[] },
+  ): void {
+    if (!this.#options || files.length + folders.length + tracked.length === 0)
+      return;
+    const folder = this.#open(this.#options);
+    this.#append([
+      ...tracked.map((path) => ({ type: "tracked", path }) as const),
+      ...folders.map((path) => ({ type: "folder", path }) as const),
+      ...files.map(([path, saved]) => ({
+        type: "file" as const,
+        path,
+        original: saved && {
+          copy: this.#copy(folder, path, saved),
+          hash: sha256(saved.bytes),
+          mode: saved.mode,
+        },
+      })),
+    ]);
+  }
+
+  /** Call it before the change, because a kill can follow at any time. */
+  record(
+    changes: readonly (readonly [path: string, hash: string | null])[],
+  ): void {
+    if (!this.#options) return;
+    const added = changes.filter(
+      ([path, hash]) => this.#recorded.get(path) !== hash,
+    );
+    if (added.length === 0) return;
+    this.#open(this.#options);
+    this.#append(added.map(([path, hash]) => ({ type: "write", path, hash })));
+    for (const [path, hash] of added) this.#recorded.set(path, hash);
+  }
+
+  /**
+   * Marks the changes as final, so that no recovery undoes them. Throws when
+   * the disk does not take the mark.
+   */
+  finish(): void {
+    if (this.#folder === null) return;
+    if (this.#file !== null) this.#append([{ type: "done" }]);
+    this.#close();
+    // The mark counts. The next recovery deletes a folder that stays.
+    attempt(() => tidy(this.#folder!));
+  }
+
+  /** Ends the journal, but its folder keeps the originals of these files. */
+  keep(files: readonly (readonly [string, SavedFile | null])[]): KeptFile[] {
+    const copyOf = (path: string, saved: SavedFile): string => {
+      this.#folder ??= mkdtempSync(join(tmpdir(), "design-kit-recovery-"));
+      return join(this.#folder, this.#copy(this.#folder, path, saved));
+    };
+    const kept = files.map(([path, saved]) => ({
+      path,
+      original: saved && copyOf(path, saved),
+    }));
+    if (this.#folder !== null) writeKept(this.#folder, kept);
+    this.finish();
+    return kept;
+  }
+
+  /** Leaves the journal open for the next recovery. */
+  abandon(): void {
+    this.#close();
+  }
+
+  #copy(folder: string, path: string, saved: SavedFile): string {
+    const known = this.#copies.get(path);
+    if (known !== undefined) return known;
+    const copy = `${ORIGINALS_FOLDER}/${relativePath(
+      this.#options?.appDir ?? parse(path).root,
+      path,
+    )
+      .replaceAll("../", "_parent/")
+      .replace(":", "")}`;
+    const file = join(folder, copy);
+    mkdirSync(dirname(file), { recursive: true });
+    writeDurably(file, saved.bytes);
+    this.#copies.set(path, copy);
+    return copy;
+  }
+
+  #open({ appDir, command }: JournalOptions): string {
+    if (this.#folder !== null) return this.#folder;
+    const now = new Date().toISOString();
+    const root = join(prepareStateFolder(appDir), RECOVERY_FOLDER);
+    const name = folderName(now.replaceAll(/[:.]/g, "-"));
+    openJournals.add(name);
+    const folder = join(root, name);
+    mkdirSync(folder, { recursive: true });
+    this.#folder = folder;
+    this.#file = openSync(join(folder, JOURNAL_FILE), "ax", 0o600);
+    this.#append([
+      { type: "start", schemaVersion: 1, command, startedAt: now },
+      thisProcess(),
+    ]);
+    return folder;
+  }
+
+  #append(lines: readonly Line[]): void {
+    if (this.#file === null) throw new Error("The journal is closed.");
+    const { appDir } = this.#options!;
+    appendLines(
+      this.#file,
+      lines.map((line) =>
+        "path" in line
+          ? { ...line, path: relativePath(appDir, line.path) }
+          : line,
+      ),
+    );
+  }
+
+  #close(): void {
+    if (this.#file !== null) closeSync(this.#file);
+    this.#file = null;
+    if (this.#folder !== null) openJournals.delete(basename(this.#folder));
+  }
+}
+
+// ---- Recovery
+
+export interface OpenRecovery {
+  command: string;
+  startedAt: string;
+  /** Absolute. */
+  folder: string;
+  /** Files that differ from their original. Absolute. */
+  files: string[];
+}
+
+export interface Recovery extends Omit<OpenRecovery, "files"> {
+  restored: string[];
+  kept: KeptFile[];
+  /** Files that could not be restored. The next recovery tries again. */
+  problems: string[];
+}
+
+/** Lists what a killed command left behind. Changes nothing. */
+export function findOpenRecoveries(appDir: string): OpenRecovery[] {
+  return listAbandoned(appDir).flatMap(({ folder, journal }) => {
+    if (journal === null || (journal !== "damaged" && journal.isDone))
+      return [];
+    if (journal === "damaged") {
+      return isFolder(join(folder, ORIGINALS_FOLDER))
+        ? [{ ...UNKNOWN, folder, files: [] }]
+        : [];
+    }
+    const { command, startedAt } = journal;
+    const files = [
+      ...[...journal.files]
+        .filter(([path, { original, written }]) => {
+          const copy = original && join(folder, original.copy);
+          // The recovery reports a copy that is gone.
+          if (copy !== null && !isFile(copy)) return true;
+          const bytes = copy === null ? null : readFileSync(copy);
+          return contentOf(path, bytes, written) !== "original";
+        })
+        .map(([path]) => path),
+      ...unknownFiles(journal),
+    ];
+    return files.length > 0 ? [{ command, startedAt, folder, files }] : [];
+  });
+}
+
+/**
+ * Restores the files of every command that was killed. A file is restored only
+ * when it still has the content that the command wrote. Any other file stays as
+ * it is, and its original stays in the recovery folder.
+ */
+export function recoverFiles(appDir: string): Recovery[] {
+  const found: Recovery[] = [];
+  for (const { folder: abandoned, journal } of listAbandoned(appDir)) {
+    if (journal === null || (journal !== "damaged" && journal.isDone)) {
+      attempt(() => tidy(abandoned));
+      continue;
+    }
+    if (journal === "damaged") {
+      if (isFolder(join(abandoned, ORIGINALS_FOLDER))) {
+        found.push({
+          ...UNKNOWN,
+          folder: abandoned,
+          restored: [],
+          kept: [],
+          problems: [
+            `${relativePath(appDir, join(abandoned, JOURNAL_FILE))} cannot be read. Compare the files in ${ORIGINALS_FOLDER} beside it with the app, then delete the folder.`,
+          ],
+        });
+      } else attempt(() => tidy(abandoned));
+      continue;
+    }
+    const folder = claim(abandoned);
+    // Another process was faster, and it restores the files.
+    if (folder === null) continue;
+    try {
+      found.push({
+        command: journal.command,
+        startedAt: journal.startedAt,
+        folder,
+        ...restoreAll(folder, journal),
+      });
+    } finally {
+      openJournals.delete(basename(folder));
+    }
+  }
+  return found.filter(
+    ({ restored, kept, problems }) =>
+      restored.length + kept.length + problems.length > 0,
+  );
+}
+
+const UNKNOWN = { command: "", startedAt: "" } as const;
+
+function restoreAll(
+  folder: string,
+  journal: JournalContent,
+): Pick<Recovery, "restored" | "kept" | "problems"> {
+  const restored: string[] = [];
+  const kept: KeptFile[] = [];
+  const problems: string[] = [];
+  for (const [path, { original, written }] of journal.files) {
+    try {
+      const copy = original && join(folder, original.copy);
+      const bytes = copy === null ? null : readFileSync(copy);
+      if (bytes !== null && sha256(bytes) !== original?.hash) {
+        problems.push(`The saved original of ${path} is damaged.`);
+        continue;
+      }
+      switch (contentOf(path, bytes, written)) {
+        case "original":
+          break;
+        case "written":
+          restoreFile(
+            path,
+            bytes && original ? { bytes, mode: original.mode } : null,
+          );
+          restored.push(path);
+          break;
+        case "foreign":
+          kept.push({ path, original: copy });
+          break;
+      }
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  for (const path of unknownFiles(journal)) kept.push({ path, original: null });
+
+  for (const path of restored) {
+    const top = journal.tracked.find((root) => path.startsWith(root + sep));
+    let parent = dirname(path);
+    while (top !== undefined && parent.startsWith(top + sep)) {
+      const empty = parent;
+      attempt(() => removeIfEmpty(empty));
+      parent = dirname(parent);
+    }
+  }
+  for (const path of journal.folders.sort().reverse()) {
+    attempt(() => removeIfEmpty(path));
+  }
+  if (problems.length === 0) {
+    writeKept(folder, kept);
+    appendTo(folder, { type: "done" });
+    attempt(() => tidy(folder));
+  }
+  return { restored, kept, problems };
+}
+
+/** New files where a command could write. The journal does not know them. */
+function unknownFiles({ files, tracked }: JournalContent): string[] {
+  return tracked.flatMap((root) =>
+    (isFile(root) ? [root] : listTree(root).files).filter(
+      (path) => !files.has(path),
+    ),
+  );
+}
+
+interface JournalContent {
+  command: string;
+  startedAt: string;
+  owner: { pid: number; start: string | null } | null;
+  files: Map<
+    string,
+    { original: OriginalLine | null; written: Set<string | null> }
+  >;
+  folders: string[];
+  tracked: string[];
+  isDone: boolean;
+}
+
+/** The newest comes first, because it changed what the older ones left. */
+function listAbandoned(
+  appDir: string,
+): { folder: string; journal: JournalContent | "damaged" | null }[] {
+  const root = join(resolve(appDir), STATE_FOLDER, RECOVERY_FOLDER);
+  if (!isFolder(root)) return [];
+  return readdirSync(root)
+    .sort()
+    .reverse()
+    .flatMap((name) => {
+      const pid = Number(FOLDER_NAME.exec(name)?.[1] ?? 0);
+      if (pid === 0) return [];
+      const folder = join(root, name);
+      const journal = readJournal(folder, resolve(appDir));
+      const start =
+        journal !== null && journal !== "damaged" && journal.owner?.pid === pid
+          ? journal.owner.start
+          : null;
+      return isOwned(name, pid, start) ? [] : [{ folder, journal }];
+    });
+}
+
+/** Null when there is no journal. */
+function readJournal(
+  folder: string,
+  appDir: string,
+): JournalContent | "damaged" | null {
+  const file = join(folder, JOURNAL_FILE);
+  if (!isFile(file)) return null;
+  const content: JournalContent = {
+    command: "",
+    startedAt: "",
+    owner: null,
+    files: new Map(),
+    folders: [],
+    tracked: [],
+    isDone: false,
+  };
+  const entryOf = (path: string) => {
+    let entry = content.files.get(path);
+    if (!entry) {
+      entry = { original: null, written: new Set() };
+      content.files.set(path, entry);
+    }
+    return entry;
+  };
+  let isStarted = false;
+  for (const text of readFileSync(file, "utf8").split("\n")) {
+    const line = parseLine(text);
+    // A kill can cut a line. The change after it did not happen.
+    if (line === null) continue;
+    if (!isStarted && line.type !== "start") return "damaged";
+    switch (line.type) {
+      case "start":
+        content.command = line.command;
+        content.startedAt = line.startedAt;
+        isStarted = true;
+        break;
+      case "owner":
+        content.owner = line;
+        break;
+      case "file":
+        entryOf(resolve(appDir, line.path)).original = line.original;
+        break;
+      case "write":
+        entryOf(resolve(appDir, line.path)).written.add(line.hash);
+        break;
+      case "folder":
+        content.folders.push(resolve(appDir, line.path));
+        break;
+      case "tracked":
+        content.tracked.push(resolve(appDir, line.path));
+        break;
+      case "done":
+        content.isDone = true;
+        break;
+    }
+  }
+  return isStarted ? content : "damaged";
+}
+
+function parseLine(text: string): Line | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value)) return null;
+  const { type, path } = value;
+  if (type === "done") return { type };
+  if (type === "start") {
+    const { schemaVersion, command, startedAt } = value;
+    return schemaVersion === 1 &&
+      typeof command === "string" &&
+      typeof startedAt === "string"
+      ? { type, schemaVersion, command, startedAt }
+      : null;
+  }
+  if (type === "owner") {
+    const { pid, start } = value;
+    return typeof pid === "number" &&
+      (start === null || typeof start === "string")
+      ? { type, pid, start }
+      : null;
+  }
+  if (typeof path !== "string") return null;
+  switch (type) {
+    case "folder":
+    case "tracked":
+      return { type, path };
+    case "write": {
+      const { hash } = value;
+      return hash === null || typeof hash === "string"
+        ? { type, path, hash }
+        : null;
+    }
+    case "file": {
+      const { original } = value;
+      if (original === null) return { type, path, original };
+      if (!isRecord(original)) return null;
+      const { copy, hash, mode } = original;
+      return typeof copy === "string" &&
+        typeof hash === "string" &&
+        typeof mode === "number"
+        ? { type, path, original: { copy, hash, mode } }
+        : null;
+    }
+    default:
+      return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+// ---- Folders
+
+/** The process id in the name shows who works on the folder. */
+const FOLDER_NAME = /_(\d+)_[0-9a-f]+$/;
+
+function folderName(time: string): string {
+  return `${time}_${process.pid}_${randomBytes(4).toString("hex")}`;
+}
+
+/** Takes the folder of a dead process. Null when someone else has taken it. */
+function claim(folder: string): string | null {
+  const name = folderName(basename(folder).replace(FOLDER_NAME, ""));
+  const claimed = join(dirname(folder), name);
+  openJournals.add(name);
+  try {
+    renameSync(folder, claimed);
+    appendTo(claimed, thisProcess());
+    return claimed;
+  } catch {
+    openJournals.delete(name);
+    return null;
+  }
+}
+
+/** Deletes what a finished transaction does not need any more. */
+function tidy(folder: string): void {
+  const kept = readKept(folder);
+  if (kept === null) removeTree(folder);
+  else {
+    rmSync(join(folder, JOURNAL_FILE), { force: true });
+    const { files, folders } = listTree(join(folder, ORIGINALS_FOLDER));
+    for (const file of files) {
+      if (!kept.has(relativePath(folder, file))) rmSync(file, { force: true });
+    }
+    for (const each of folders.reverse()) removeIfEmpty(each);
+  }
+  const root = dirname(folder);
+  if (basename(root) !== RECOVERY_FOLDER) return;
+  removeIfEmpty(root);
+  // An app that never ran the studio gets no folder from `promote`.
+  const state = dirname(root);
+  const ignore = join(state, ".gitignore");
+  const names = readdirSync(state);
+  if (
+    names.length !== 1 ||
+    names[0] !== ".gitignore" ||
+    readFileSync(ignore, "utf8") !== GITIGNORE
+  )
+    return;
+  rmSync(ignore);
+  try {
+    rmdirSync(state);
+  } catch {
+    // Another command has just put a file there.
+    writeFileSync(ignore, GITIGNORE);
+  }
+}
+
+/** Creates the folder for local state. Git ignores everything in it. */
+function prepareStateFolder(appDir: string): string {
+  const folder = join(resolve(appDir), STATE_FOLDER);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const ignore = join(folder, ".gitignore");
+  if (!existsSync(ignore)) writeFileSync(ignore, GITIGNORE);
+  return folder;
+}
+
+/** Does nothing when no original has to stay. */
+function writeKept(folder: string, kept: readonly KeptFile[]): void {
+  if (kept.every(({ original }) => original === null)) return;
+  const files = kept.map(({ path, original }) => ({
+    path,
+    original: original && relativePath(folder, original),
+  }));
+  writeDurably(
+    join(folder, KEPT_FILE),
+    `${JSON.stringify({ files }, null, 2)}\n`,
+  );
+}
+
+/** The originals that must stay, relative to the folder. */
+function readKept(folder: string): Set<string> | null {
+  const file = join(folder, KEPT_FILE);
+  if (!isFile(file)) return null;
+  try {
+    const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (!isRecord(value) || !Array.isArray(value.files)) return null;
+    return new Set(
+      value.files.flatMap((entry: unknown) =>
+        isRecord(entry) && typeof entry.original === "string"
+          ? [entry.original]
+          : [],
+      ),
+    );
+  } catch {
+    // The journal is still there, and the recovery writes this file again.
+    return null;
+  }
+}
+
+function appendTo(folder: string, line: Line): void {
+  const file = openSync(join(folder, JOURNAL_FILE), "a");
+  try {
+    // A kill can leave a line without its end.
+    writeSync(file, "\n");
+    appendLines(file, [line]);
+  } finally {
+    closeSync(file);
+  }
+}
+
+function appendLines(file: number, lines: readonly Line[]): void {
+  writeSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+  fsyncSync(file);
+}
+
+function writeDurably(path: string, content: string | Buffer): void {
+  const file = openSync(path, "w", 0o600);
+  try {
+    writeFileSync(file, content);
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+}
+
+/** With forward slashes, so that the messages and files look the same everywhere. */
+function relativePath(from: string, path: string): string {
+  return relative(from, path).replaceAll("\\", "/");
+}
+
+function attempt(action: () => void): void {
+  try {
+    action();
+  } catch {
+    // The next recovery cleans up.
+  }
+}
+
+// ---- Processes
+
+function thisProcess(): Line {
+  return { type: "owner", pid: process.pid, start: startOf(process.pid) };
+}
+
+function isOwned(name: string, pid: number, start: string | null): boolean {
+  if (pid === process.pid) return openJournals.has(name);
+  try {
+    // Signal 0 only checks that the process exists.
+    process.kill(pid, 0);
+  } catch (error) {
+    // Any other error means that the process belongs to another user.
+    if (error instanceof Error && "code" in error && error.code === "ESRCH")
+      return false;
+  }
+  // The system can give the id of a dead process to a new one.
+  const current = start === null ? null : startOf(pid);
+  return current === null || current === start;
+}
+
+/** A text that differs for two processes with one id. Null when unknown. */
+function startOf(pid: number): string | null {
+  try {
+    if (process.platform === "linux") {
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8");
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      // The name of the program is in parentheses, and it may hold spaces.
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return fields[19] === undefined ? null : `${boot.trim()} ${fields[19]}`;
+    }
+    if (process.platform === "darwin") {
+      const { stdout } = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+      });
+      return stdout.trim() || null;
+    }
+  } catch {
+    // The process ended, or the system does not say.
+  }
+  return null;
+}
