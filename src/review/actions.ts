@@ -8,12 +8,13 @@ import {
   questionOf,
   renameInQuestion,
 } from "./choices";
-import type {
-  Choice,
-  Decision,
-  RequestedChange,
-  ReviewAction,
-  VariationKey,
+import {
+  canWaive,
+  type Choice,
+  type Decision,
+  type RequestedChange,
+  type ReviewAction,
+  type VariationKey,
 } from "./contract";
 import type { ReviewItem } from "./items";
 import { DEVICE_IDS, isSameSize } from "./project";
@@ -422,9 +423,11 @@ function waive(
   if (!item) return refuse(`There is no item "${id}".`);
   if (!item.stories.some(({ slug }) => slug === story))
     return refuse(`${item.name} has no story "${story}".`);
-  if (isAccepted && rule === "error")
+  if (isAccepted && !canWaive(rule))
     return refuse(
-      "A story that did not render shows nothing to approve. Fix the story, then run its checks again.",
+      rule === "error"
+        ? "A story that did not render shows nothing to approve. Fix the story, then run its checks again."
+        : "Nobody knows yet what this check finds. Run the checks again.",
     );
   const rules = review.waivers(id);
   if (isWaived(rules, story, rule) === isAccepted) return accept(review.saved);

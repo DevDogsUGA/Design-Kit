@@ -17,20 +17,22 @@ import {
   questionOf,
   readSavedChoice,
 } from "./choices";
-import type {
-  ApprovalFile,
-  ApprovalState,
-  CheckIssue,
-  Choice,
-  Decision,
-  DecisionState,
-  Design,
-  ItemReview,
-  ItemStatus,
-  RequestedChange,
-  ReviewState,
-  Variation,
-  VariationKey,
+import {
+  type ApprovalFile,
+  type ApprovalState,
+  canWaive,
+  type CheckIssue,
+  type Choice,
+  type Decision,
+  type DecisionState,
+  type Design,
+  type ItemReview,
+  type ItemStatus,
+  type RequestedChange,
+  type ReviewState,
+  UNCHECKED,
+  type Variation,
+  type VariationKey,
 } from "./contract";
 import { createGraph, type ItemGraph } from "./graph";
 import type { ReviewItem, ReviewStory } from "./items";
@@ -370,7 +372,7 @@ export function createReview(facts: Facts, saved: SavedReview): Review {
         ? approval.waived
         : (entry?.rules ?? []);
     // A person can add one to a file. The story still shows nothing.
-    return rules.filter(({ rule }) => rule !== "error");
+    return rules.filter(({ rule }) => canWaive(rule));
   }
 
   function reviewItem(
@@ -805,6 +807,8 @@ function failureText(rule: string, story: string): string {
       return `The play function of ${story} fails`;
     case "axe":
       return `axe could not check ${story}`;
+    case UNCHECKED:
+      return `The checks of ${story} are not complete`;
     default:
       return `${story} fails the check ${rule}`;
   }

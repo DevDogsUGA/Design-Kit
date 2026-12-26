@@ -1355,6 +1355,77 @@ describe("a waiver of a story that did not render", () => {
   });
 });
 
+describe("a result that is not complete", () => {
+  const unchecked = { rule: "unchecked", text: "Axe sent no report." };
+  const play = { rule: "play", text: "The menu did not open." };
+  const waiver = { story: "default", rule: "unchecked" };
+  const waivePlay: AskedAction = {
+    type: "waive",
+    item: "button",
+    story: "default",
+    rule: "play",
+    isWaived: true,
+  };
+  it("opens a check that passed before", () => {
+    const passed = run(facts(), [markAll("button"), report("button", [])]);
+    expect(texts(facts(), "button", passed)).toEqual([]);
+    const rerun = run(facts(), [report("button", [unchecked])], passed);
+    expect(texts(facts(), "button", rerun)).toEqual([
+      "checks: The checks of Default are not complete.",
+    ]);
+  });
+  it("stays open next to a waived failure", () => {
+    const failed = run(facts(), [
+      markAll("button"),
+      report("button", [play, unchecked]),
+    ]);
+    expect(texts(facts(), "button", failed)).toEqual([
+      "checks: The play function of Default fails.",
+      "checks: The checks of Default are not complete.",
+    ]);
+    expect(texts(facts(), "button", run(facts(), [waivePlay], failed))).toEqual(
+      ["checks: The checks of Default are not complete."],
+    );
+  });
+  it("has no waiver", () => {
+    const failed = run(facts(), [
+      markAll("button"),
+      report("button", [unchecked]),
+    ]);
+    expect(
+      send(
+        createReview(facts(), failed),
+        { ...waivePlay, rule: "unchecked" },
+        reviewer,
+        NOW,
+      ).ok,
+    ).toBe(false);
+    const saved = {
+      ...failed,
+      waived: { button: { rules: [waiver], at: NOW } },
+    };
+    expect(texts(facts(), "button", saved)).toEqual([
+      "checks: The checks of Default are not complete.",
+    ]);
+  });
+  it("ends an approval until the checks ran again", () => {
+    const approved = facts({ approvals: { button: approval("button") } });
+    const status = (...issues: (typeof play)[][]) =>
+      show(
+        approved,
+        "button",
+        run(
+          approved,
+          issues.map((found) => report("button", found)),
+        ),
+      ).status;
+    expect(status([unchecked])).toBe("outdated");
+    // It must not hide what an earlier run found.
+    expect(status([play], [unchecked])).toBe("outdated");
+    expect(status([unchecked], [])).toBe("approved");
+  });
+});
+
 describe("agents", () => {
   const actions: Record<BookAction["type"], BookAction> = {
     decide: { type: "decide", decision: "x", version: "v", choice: null },

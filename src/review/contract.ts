@@ -108,10 +108,21 @@ export interface RequestedChange {
 /** "<story slug>/<device>/<theme>", such as "outline/phone/dark". */
 export type VariationKey = `${string}/${Device}/${ColorScheme}`;
 
+/**
+ * The rule of a result that is not complete, for example because axe sent no
+ * report. The check stays open, next to the other issues of the result.
+ */
+export const UNCHECKED = "unchecked";
+
+/** A waiver accepts what a check found, and not that nothing was checked. */
+export const canWaive = (rule: string): boolean =>
+  rule !== "error" && rule !== UNCHECKED;
+
 export interface CheckIssue {
   /**
    * An axe rule, "play" for a failed play function, "axe" when axe could not
-   * run, or "error" when the story did not render. No waiver covers "error".
+   * run, "error" when the story did not render, or `UNCHECKED`. No waiver covers
+   * the last two.
    */
   rule: string;
   text: string;
