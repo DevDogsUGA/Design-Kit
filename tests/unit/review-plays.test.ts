@@ -523,6 +523,26 @@ describe("the story tests of a studio", () => {
     runs[1]?.end();
     await wait(() => saved.length === 1);
   });
+  it("let a command continue that began while they read the app again", async () => {
+    // In the studio, that read waits for the end of a withdrawal.
+    let isFree = false;
+    const { runs, update } = start({
+      confirm: async () => {
+        await wait(() => isFree);
+        return true;
+      },
+    });
+    update([box]);
+    await wait(() => existsSync(join(app, ".design-kit/story-test-lock")));
+    const begin = Date.now();
+    await withFilesLock(app, "review", async (recovery) => {
+      expect(recovery).toEqual([]);
+      expect(Date.now() - begin).toBeLessThan(2000);
+    });
+    expect(runs).toEqual([]);
+    isFree = true;
+    await wait(() => runs.length === 1);
+  });
   it("wait for the ones of another studio", async () => {
     mkdirSync(join(app, ".design-kit"), { recursive: true });
     const lock = await takeLock(join(app, ".design-kit/story-test-lock"));

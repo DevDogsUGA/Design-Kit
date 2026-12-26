@@ -335,16 +335,37 @@ export function createStoryTester({
   ): Promise<PlayAnswers | null> {
     if ((await describeRunning(appDir)) !== null) return null;
     const files = await watchFiles(appDir, test.files);
-    // It reads the files after the watch began, so no edit falls in between.
-    if (!(await confirm(test)) || stop.signal.aborted) return null;
     const ended = new AbortController();
     const watching = watch(files, stop, ended.signal);
-    const answers = await run(appDir, test, stop.signal).finally(() => {
+    try {
+      // It reads the files after the watch began, so no edit falls in between.
+      if (!(await confirmUntil(test, stop.signal))) return null;
+      const answers = await run(appDir, test, stop.signal);
+      const isOld = (await files.haveChanged()) || stop.signal.aborted;
+      return isOld ? null : answers;
+    } finally {
       ended.abort();
-    });
-    await watching;
-    const isOld = (await files.haveChanged()) || stop.signal.aborted;
-    return isOld ? null : answers;
+      await watching;
+    }
+  }
+
+  /**
+   * False as soon as the run has to stop. `confirm` can wait for a withdrawal in
+   * this studio, and the withdrawal waits for the lock of this run.
+   */
+  async function confirmUntil(
+    test: PlayTest,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const done = new AbortController();
+    const stopped = sleep(RUN_LIMIT_MS, false, {
+      signal: AbortSignal.any([signal, done.signal]),
+    }).catch(() => false);
+    try {
+      return (await Promise.race([confirm(test), stopped])) && !signal.aborted;
+    } finally {
+      done.abort();
+    }
   }
 
   /** Stops the run at the first edit, and when a command begins. */
