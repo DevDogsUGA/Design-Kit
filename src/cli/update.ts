@@ -116,8 +116,11 @@ export async function runUpdate(
   }
 
   let config: DesignKitConfig;
+  let oldVersion: string;
   try {
-    config = migrateConfig(readDesignKitConfig(appDir));
+    const old = readDesignKitConfig(appDir);
+    oldVersion = old.kitVersion;
+    config = migrateConfig(old);
   } catch (error) {
     if (!(error instanceof DesignKitConfigError)) throw error;
     return failedResult(result, 2, {
@@ -130,7 +133,18 @@ export async function runUpdate(
   const stderr =
     deps.stderr ?? ((text: string) => void process.stderr.write(text));
   const files = new ProjectFiles(appDir, options.dryRun, result);
-  syncTemplates(files, config, result, stderr);
+  const changed = syncTemplates(files, config, result, stderr);
+  if (changed !== null) {
+    // With the old version, the next command still says that an update is due.
+    files.writeConfig({ ...config, kitVersion: oldVersion });
+    return failedResult(result, 1, {
+      id: "update.file-changed",
+      message:
+        "Someone changed the file during the update, so update stopped and left it as it is.",
+      file: changed,
+      fix: `Run "${formatDesignKitCommand(appDir, "update")}" again.`,
+    });
+  }
   if (options.checkComponents || options.applyComponents) {
     await syncComponents(files, config, options, deps, result, stderr);
   }
@@ -177,12 +191,13 @@ function migrateConfig(config: DesignKitConfig): DesignKitConfig {
   return { ...config, kitVersion: KIT_VERSION };
 }
 
+/** Returns the path of a file that someone changed during the update, or null. */
 function syncTemplates(
   files: ProjectFiles,
   config: DesignKitConfig,
   result: CommandResult,
   stderr: (text: string) => void,
-): void {
+): string | null {
   for (const { path, content } of renderManagedTemplates(
     files.appDir,
     config,
@@ -220,11 +235,12 @@ function syncTemplates(
       continue;
     }
     if (!isCurrent) {
-      files.write(path, content);
+      if (!files.replace(path, current, content)) return path;
       warnAboutThemesAddon(files.appDir, content, result);
     }
     config.templateHashes = { ...config.templateHashes, [path]: hash };
   }
+  return null;
 }
 
 /**
