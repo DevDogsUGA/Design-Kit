@@ -85,9 +85,11 @@ export type Target =
   | { kind: "missing"; missing: MissingFile }
   /** A package in node_modules. */
   | { kind: "package" }
+  /** A file of the app that Git ignores. An approval does not cover it. */
+  | { kind: "ignored"; file: string }
   /**
    * Nothing that an approval covers. `isUnread` is true for code that can name
-   * something of the theme, such as a file that Git ignores.
+   * something of the theme, such as a file that is not there.
    */
   | { kind: "none"; isUnread: boolean };
 
@@ -350,7 +352,7 @@ export function createSourceFiles(
       if (isInApp(file)) {
         if (isFollowed(file)) return { kind: "file", file };
         // `.storybook` counts for every item anyway.
-        return isInStorybook(file) ? NO_TARGET : UNREAD;
+        return isInStorybook(file) ? NO_TARGET : { kind: "ignored", file };
       }
       let target = outside.get(file);
       if (!target) {
@@ -456,6 +458,9 @@ export function createSourceFiles(
               break;
             case "missing":
               state.push(target.missing.file, target.missing.package);
+              break;
+            case "ignored":
+              state.push(target.file, files.load(target.file)?.stamp ?? "");
               break;
             case "package":
             case "none":

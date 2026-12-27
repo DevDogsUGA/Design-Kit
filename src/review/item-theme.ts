@@ -141,6 +141,13 @@ export function createItemTheme({
     ),
   );
 
+  /** The files that Git ignores and that this file imports. */
+  const ignoredBy = cached((file) =>
+    (files.load(file)?.imports ?? []).flatMap(({ text }) => {
+      const target = files.resolve(text, file);
+      return target.kind === "ignored" ? [target.file] : [];
+    }),
+  );
   /** True when code of the item can name something that nobody here has read. */
   const isUnread = cached((file) => {
     const { hasOpenImports = false, imports = [] } = files.load(file) ?? {};
@@ -150,6 +157,11 @@ export function createItemTheme({
       imports.some(({ text }) => {
         const target = files.resolve(text, file);
         return target.kind === "none" && target.isUnread;
+      }) ||
+      // Such a file is read only when it is all there is to read.
+      ignoredBy(file).some((ignored) => {
+        const source = files.load(ignored);
+        return !source || source.hasOpenImports || source.imports.length > 0;
       })
     );
   });
@@ -171,15 +183,27 @@ export function createItemTheme({
         hasDataset ||= found.hasDataset;
         for (const entry of packagesOf(file)) packages.add(entry);
       }
+      const ignored = new Set([...own, ...setup].flatMap(ignoredBy));
+      const wholeInIgnored = new Set<string>();
+      const allPieces = new Set(pieces);
+      for (const file of ignored) {
+        const found = namesOf(file);
+        for (const name of found.names) wholeInIgnored.add(name);
+        for (const name of found.attributes) attributes.add(name);
+        for (const piece of found.pieces) allPieces.add(piece);
+        hasDataset ||= found.hasDataset;
+      }
       const names = {
         words,
         packages: [...packages],
         canName: (name: string) => whole.has(name) || canJoin(name, pieces),
+        canNameWithIgnored: (name: string) =>
+          wholeInIgnored.has(name) || canJoin(name, allPieces),
         canSet: (name: string) =>
           attributes.has(name) ||
-          canJoin(name, pieces) ||
+          canJoin(name, allPieces) ||
           // `dataset.kind` sets `data-kind`.
-          (hasDataset && canJoin(name.slice("data-".length), pieces)),
+          (hasDataset && canJoin(name.slice("data-".length), allPieces)),
       };
       const earlier = tracer.traceEarlier(names);
       return {

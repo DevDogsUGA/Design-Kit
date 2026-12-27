@@ -45,6 +45,12 @@ export interface ItemNames {
    * `words` alone says too much. Left out, they decide.
    */
   canName?: (name: string) => boolean;
+  /**
+   * The same together with the files that Git ignores. It decides only about a
+   * name that no component has and a page has, because 0.5.0-rc.2 did not look
+   * into those files, and `traceEarlier` has to have every part of `trace`.
+   */
+  canNameWithIgnored?: (name: string) => boolean;
   /** The same for an attribute of `theme.attributes`. */
   canSet?: (attribute: string) => boolean;
   packages: readonly PackageNames[];
@@ -303,7 +309,13 @@ export function createThemeTracer({
   }
 
   function countParts(
-    { words, packages, canName, canSet }: ItemNames,
+    {
+      words,
+      packages,
+      canName,
+      canNameWithIgnored = () => false,
+      canSet,
+    }: ItemNames,
     isEarlier: boolean,
   ): Uint8Array {
     const isInFiles = (name: string, wanted: readonly string[]) =>
@@ -328,7 +340,8 @@ export function createThemeTracer({
       return (
         isInFiles(name, entry.words) ||
         isSetByPackage(name) ||
-        inWords.classes.has(name)
+        inWords.classes.has(name) ||
+        (entry.isElsewhere && canNameWithIgnored(name))
       );
     });
     const isAttributePossible = remember((name) => {
@@ -370,7 +383,12 @@ export function createThemeTracer({
     };
 
     for (const index of always.gates)
-      if (isEarlier || !pageGates.has(index)) openGate(index);
+      if (
+        isEarlier ||
+        !pageGates.has(index) ||
+        canNameWithIgnored(gates[index]!.gate.name)
+      )
+        openGate(index);
     for (const entry of inPackages) entry.possible.gates.forEach(openGate);
     gates.forEach(({ gate, words: wanted }, index) => {
       if (isInFiles(gate.name, wanted) || isSetByPackage(gate.name))

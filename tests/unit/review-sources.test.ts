@@ -822,11 +822,58 @@ describe("the theme", () => {
     ])("counts for a component that imports %s", async (_, code) => {
       execFileSync("git", ["init", "-q"], { cwd: dir });
       write(".gitignore", "src/generated.ts\n");
-      write("src/generated.ts", 'export const a = "hero";\n');
+      write("src/generated.ts", 'export const a = "hero data-kind";\n');
       setPage('<main className="hero" data-kind="build" />');
       const items = [component("card", code), component("tabs")];
       expect(await edited(items, ".hero")).toEqual(["card"]);
       expect(await edited(items, "[data-kind]")).toEqual(["card"]);
+    });
+
+    it("reads the names in a file that Git ignores", async () => {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      write(".gitignore", "src/tables.ts\n");
+      write("src/tables.ts", 'export default ["flex", "btn-"];\n');
+      write(".storybook/preview.ts", 'import "../src/lib/cn";\n');
+      write("src/lib/cn.ts", 'import tables from "../tables";\n');
+      setPage(
+        '<main className="hero btn-shadow wrap" data-kind="build" data-wide />',
+      );
+      const items = [
+        component("card", 'const tone = "shadow";'),
+        component("tabs"),
+      ];
+      expect(await edited(items, ".hero")).toEqual([]);
+      expect(await edited(items, "[data-kind]")).toEqual([]);
+      // The component can join its own piece with one from that file.
+      expect(await edited(items, ".btn-shadow")).toEqual(["card"]);
+      const utility = (width: number) =>
+        `@utility wrap { width: ${width}px; }\n`;
+      expect(await reopened(items, utility(1), utility(2))).toEqual([]);
+
+      // The reader notices an edit of the file, and it is in no approval.
+      write("src/tables.ts", 'export default ["hero", "wrap", "data-kind"];\n');
+      expect(await edited(items, ".hero")).toEqual(["card", "tabs"]);
+      expect(await edited(items, "[data-kind]")).toEqual(["card", "tabs"]);
+      expect(await edited(items, "[data-wide]")).toEqual([]);
+      expect(await reopened(items, utility(1), utility(2))).toEqual([
+        "card",
+        "tabs",
+      ]);
+      const { card } = await reader.read(items);
+      expect(Object.keys(card?.files ?? {})).not.toContain("src/tables.ts");
+    });
+
+    it("cannot tell when a file that Git ignores imports another", async () => {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      write(".gitignore", "src/tables.ts\n");
+      write("src/tables.ts", 'export * from "./more";\n');
+      write("src/more.ts", "export const more = 1;\n");
+      setPage('<main className="hero" />');
+      const items = [
+        component("card", 'import { more } from "../tables";'),
+        component("tabs"),
+      ];
+      expect(await edited(items, ".hero")).toEqual(["card"]);
     });
 
     it("counts for a class that TanStack Router sets", async () => {
