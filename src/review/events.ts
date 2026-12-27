@@ -60,6 +60,7 @@ export function recordEvents(
   const news = [
     ...commentEvents(comments, last.comments, cause.by),
     ...changeEvents(
+      facts,
       changes.filter(({ decision }) => isNews(decision)),
       filterKeys(last.changes, (id) => isNews(id) && !own(unknown, id)),
       cause,
@@ -247,13 +248,22 @@ function commentEvents(
 }
 
 function changeEvents(
+  { decisions }: Pick<Facts, "decisions">,
   changes: readonly RequestedChange[],
   last: SeenReview["changes"],
   { by, isAction }: Cause,
 ): News[] {
-  const gone = Object.keys(last)
-    .filter((id) => !changes.some(({ decision }) => decision === id))
-    .map((change): News => ({ type: "change.withdrawn", by, change }));
+  const gone = Object.entries(last)
+    .filter(([id]) => !changes.some(({ decision }) => decision === id))
+    .flatMap(([change, { state }]): News[] => {
+      const isRemoved = !decisions.some(({ id }) => id === change);
+      // Someone cleaned up after the change, and nobody has to stop work.
+      if (isRemoved && state === "done") return [];
+      // Only an edit of design-review.json removes a decision.
+      return [
+        { type: "change.withdrawn", by: isRemoved ? FILE_EDIT : by, change },
+      ];
+    });
   const found = changes.flatMap(
     ({ decision: change, state, addressed }): News[] => {
       const before = own(last, change);

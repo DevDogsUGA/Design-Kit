@@ -354,7 +354,7 @@ export function PagesOfItem({
               title={`Add ${exampleLine(page)} to "review", "pages" in design-kit.json.`}
             >
               {page.name}
-              <small>Needs an example path</small>
+              <small>{page.route}, needs an example path</small>
             </span>
           ) : (
             <StudioLink href={links.site(page.path, item)}>

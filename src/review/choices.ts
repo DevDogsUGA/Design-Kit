@@ -170,6 +170,8 @@ export function listSteps(
   choice: Choice,
   designs: readonly Design[],
   items: readonly string[],
+  /** Stories show the designs, and design-review.json names them. */
+  hasVersions: boolean,
 ): string[] {
   // The text can be a whole sentence, so it is a quote.
   const options = designs.flatMap(({ id, name }) => {
@@ -185,7 +187,12 @@ export function listSteps(
     ...buildSteps(),
     ...(removed.length > 0
       ? [
-          `Remove ${list(removed.map(({ label }) => label))} from the code, stories and tests.`,
+          `Remove ${list(removed.map(({ label }) => label))} from the code${hasVersions ? " and tests" : ", stories and tests"} of ${where}.`,
+        ]
+      : []),
+    ...(hasVersions
+      ? [
+          `Until the reviewer has approved ${where}, keep the stories of each design and their entries in design-review.json. After that you can delete both.`,
         ]
       : []),
   ];

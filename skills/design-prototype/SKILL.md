@@ -70,7 +70,7 @@ Do not edit the files at `paths.theme` or `paths.ui` in this step. Do not use `P
 
 ## 2. Review in the studio
 
-1. Run the story tests, and run `npx --no -- design-kit doctor --json`. Fix each `review.designs-invalid`.
+1. Run the story tests, and run `npx --no -- design-kit doctor --json`. Fix each `review.designs-invalid`. Doctor cannot see an id that Storybook does not have. The studio reports those to you as `problems`.
 2. Ask the user to start `npx --no -- design-kit review`. Ask them to comment on all variants first, to say in each comment what to keep, change, or drop, to choose a design for each decision, and then to press Send feedback once.
 3. Call `list_work`, then `get_item` with the `item` id. Without these tools, ask the user to add `npx --no -- design-kit mcp` to your MCP servers, or to paste the text from Copy as Markdown.
 4. Read every comment and every requested change before you edit anything. If two comments conflict, ask the user which one wins.

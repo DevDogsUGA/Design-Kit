@@ -33,7 +33,7 @@ export function changesOf(
 const isOpenChange = ({ state }: RequestedChange) => state !== "done";
 /** Agents also see a draft when the reviewer marks it as done. */
 const DONE_LABELS = {
-  draft: "Send as done",
+  draft: "Already in the code",
   sent: "Mark done",
   addressed: "Confirm",
 } as const satisfies Record<Exclude<RequestedChange["state"], "done">, string>;

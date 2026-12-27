@@ -162,7 +162,8 @@ export function PageSelect({
           >
             <span>{page.name}</span>
             <small>
-              {page.path === null ? "Needs an example" : page.route}
+              {page.route}
+              {page.path === null && ", needs an example"}
             </small>
             {isSelected(page) && <Check />}
           </div>

@@ -646,7 +646,8 @@ describe("a check that fails after the approval", () => {
     expect(kinds({ files: { "src/a.tsx": "1", "src/b.tsx": "1" } })).toEqual([
       "files",
     ]);
-    expect(kinds({ decisions: [answered(orbit)] })).toEqual(["decision"]);
+    const asked: Decision = { ...banner, items: ["button"] };
+    expect(kinds({}, { decisions: [asked] })).toEqual(["decision"]);
     expect(
       kinds({
         devices: { ...mergeDevices(), phone: { width: 300, height: 600 } },
@@ -1429,15 +1430,26 @@ describe("a decision", () => {
       `The decision ${change.name ?? "Banner"} changed`,
     );
   });
-  it("ends the approval of its items when it is gone", () => {
+  it("leaves the approval of its items alone when it is gone", () => {
     const approvals = {
       button: approval("button"),
       card: approval("card", { decisions: [answered(orbit)] }),
     };
     expect(show(facts({ approvals }), "card")).toMatchObject({
-      status: "outdated",
-      approval: { outdated: ["The decision Banner is gone"] },
+      status: "approved",
+      approval: { outdated: [] },
     });
+    // The reviewer wanted another design before someone removed the decision.
+    const saved = {
+      ...EMPTY_REVIEW,
+      ended: {
+        card: {
+          approvedAt: approvals.card.approvedAt,
+          reason: "The decision Banner changed",
+        },
+      },
+    };
+    expect(show(facts({ approvals }), "card", saved).status).toBe("outdated");
   });
   it("lists the steps for each way to ship", () => {
     const steps = (choice: Choice) =>
@@ -1445,7 +1457,7 @@ describe("a decision", () => {
     expect(steps(orbit)).toEqual([
       'Use Orbit ("Red banner") in Card.',
       "Update the stories and tests that show another option.",
-      'Remove Field ("Green ticket") and Broad ("Blue block") from the code, stories and tests.',
+      'Remove Field ("Green ticket") and Broad ("Blue block") from the code, stories and tests of Card.',
     ]);
     expect(
       steps({ keep: ["orbit", "field", "broad"], as: "prop", split: {} }),
@@ -1646,6 +1658,24 @@ describe("a decision that changes after its answer", () => {
     );
     // The agent removes a story after the change, so the answer still counts.
     expect(after!.changes[0]?.state).toBe("done");
+  });
+  it("asks to keep the stories of the designs until the approval", () => {
+    const steps = createReview(
+      {
+        ...given,
+        items: given.items.map((each) => ({
+          ...each,
+          versions: [shownIn("orbit", "a"), shownIn("field", "b")],
+        })),
+      },
+      built,
+    ).changes[0]?.steps;
+    expect(steps?.slice(-2)).toEqual([
+      expect.stringMatching(/^Remove .* from the code and tests of /),
+      expect.stringMatching(
+        /^Until the reviewer has approved .*, keep the stories of each design/,
+      ),
+    ]);
   });
   it("is open again after a design got another name", () => {
     const [first, second, third] = given.designs;

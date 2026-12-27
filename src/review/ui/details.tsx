@@ -19,6 +19,7 @@ import { DecisionSummary } from "./decisions";
 import { type OnSent, SendFeedback } from "./feedback";
 import { Hierarchy } from "./hierarchy";
 import { PagesOfItem } from "./site";
+import { isCovered } from "./status";
 import { Section, StudioLink } from "./ui";
 
 type Args = Record<string, PropValue>;
@@ -221,7 +222,10 @@ function ReviewDetails({
           title="Checks"
           meta={
             <small>
-              <CheckSummary variations={review.variations} />
+              <CheckSummary
+                variations={review.variations}
+                isApproved={isCovered(review)}
+              />
             </small>
           }
         >

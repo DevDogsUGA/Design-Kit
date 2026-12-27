@@ -12,6 +12,7 @@ import { DEVICE_IDS, DEVICES } from "../project";
 import type { CheckRun, Reports } from "./check-run";
 import { count, FailureNote, listNames, useAction, useStudio } from "./context";
 import { NO_AXE_REPORT } from "./reports";
+import { isCovered } from "./status";
 import { cls } from "./ui";
 
 /** What the checks found, and nobody accepted. */
@@ -40,13 +41,23 @@ function countChecks(variations: readonly Variation[]) {
 
 export function CheckSummary({
   variations,
+  isApproved,
 }: {
   variations: readonly Variation[];
+  /** An approval needs every check, so they passed then. */
+  isApproved: boolean;
 }) {
   const { unchecked, failed, passed } = countChecks(variations);
   const testing = variations.filter(hasRunningTest).length;
   if (failed > 0) return <span className="failed">{failed} failed</span>;
-  if (unchecked > testing) return <span>{unchecked - testing} not run</span>;
+  if (unchecked > testing)
+    return (
+      <span>
+        {isApproved
+          ? "Passed at the approval"
+          : `${unchecked - testing} not run`}
+      </span>
+    );
   if (testing > 0) return <span>{testing} running</span>;
   return <span className="done">{passed} passed</span>;
 }
@@ -202,7 +213,9 @@ export function Checks({
     if (mine) return "";
     if (progress) return "The checks of another item are running.";
     if (unchecked.length > 0)
-      return `${count(unchecked.length, "variation")} not checked`;
+      return isCovered(review)
+        ? `The checks passed at the approval. ${count(unchecked.length, "variation")} not checked since then.`
+        : `${count(unchecked.length, "variation")} not checked`;
     if (testing > 0)
       return `The story test is running for ${count(testing, "variation")}.`;
     return failed === 0 ? "Every check passed." : "";

@@ -67,6 +67,13 @@ export function applyAnswer(
   });
 }
 
+/** The picture of the preview then can show what the failed play left. */
+export const passedOnlyInTest = (
+  issues: readonly CheckIssue[],
+  answer: PlayAnswer | undefined,
+): boolean =>
+  answer?.result === "passed" && issues.some(({ rule }) => rule === PLAY);
+
 export const isTesting = ({ rule, text }: CheckIssue): boolean =>
   rule === UNCHECKED && text === STORY_TEST_RUNNING;
 

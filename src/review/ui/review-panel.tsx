@@ -14,6 +14,7 @@ import {
   type Approval,
   ApproveButton,
   ApproveStep,
+  ReopenedNote,
   type SeenApproval,
 } from "./approve";
 import { changesOf, otherChangesOf, RequestedChanges } from "./changes";
@@ -26,6 +27,7 @@ import { type OnSent, SendFeedback } from "./feedback";
 import { Hierarchy } from "./hierarchy";
 import {
   firstOpenStep,
+  isCovered,
   isStepDone,
   nextDependency,
   STEP_NAMES,
@@ -69,6 +71,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
   return (
     <>
       <div className="scroll steps">
+        {step !== "approve" && <ReopenedNote item={item} review={review} />}
         {REVIEW_STEPS.map((id, index) => (
           <Step
             key={id}
@@ -216,7 +219,14 @@ function Meta({
       return variations.length > 0 && `${approved} / ${variations.length}`;
     }
     case "checks":
-      return variations.length > 0 && <CheckSummary variations={variations} />;
+      return (
+        variations.length > 0 && (
+          <CheckSummary
+            variations={variations}
+            isApproved={isCovered(review)}
+          />
+        )
+      );
     case "comments": {
       const open = countOpenThreads(threadsOf(item.id, state.comments));
       return open > 0 ? `${open} open` : "None open";
@@ -323,7 +333,7 @@ function Next({
             className="button primary"
             href={links.review(dependency)}
           >
-            Open {dependency.name}
+            Review {dependency.name} first
             <ChevronRight />
           </StudioLink>
         ) : (

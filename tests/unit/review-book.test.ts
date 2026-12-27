@@ -1880,6 +1880,33 @@ describe("events", () => {
       "change.withdrawn",
     ]);
   });
+  it("say nothing when a finished decision leaves the file, and stop open work", async () => {
+    const book = open();
+    const send = async (isDone: boolean) => {
+      await act(book, { type: "decide", decision: "shape", choice: orbit });
+      await act(book, { type: "send-feedback" });
+      if (isDone)
+        await act(book, {
+          ...{ type: "confirm-change", decision: "shape", isDone },
+        });
+    };
+    const text = read("design-review.json");
+    const last = () => eventsOf().at(-1);
+    await send(true);
+    const before = eventsOf();
+    expect(last()?.[0]).toBe("change.confirmed");
+    rmSync(join(app, "design-review.json"));
+    await book.readState();
+    expect(eventsOf()).toEqual(before);
+    write("design-review.json", text);
+    await act(book, {
+      ...{ type: "confirm-change", decision: "shape", isDone: false },
+    });
+    rmSync(join(app, "design-review.json"));
+    await book.readState();
+    // No person withdrew it.
+    expect(last()).toEqual(["change.withdrawn", "Design-Kit"]);
+  });
   it("tell about an approval, a file edit and a withdrawal once", async () => {
     const [book, other] = [open(), open()];
     await finish(book, "button");

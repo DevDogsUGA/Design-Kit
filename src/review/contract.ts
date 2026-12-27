@@ -147,6 +147,8 @@ export interface Variation {
   device: Device;
   theme: ColorScheme;
   isApproved: boolean;
+  /** The play function failed in the preview, and its story test passed. */
+  passedOnlyInTest?: boolean;
   /** Null until a preview reported a result for the current source. */
   issues: ShownIssue[] | null;
 }

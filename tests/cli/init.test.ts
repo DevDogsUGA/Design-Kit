@@ -236,7 +236,9 @@ describe("generated files", () => {
     expect(read("src/design/design-kit.test.ts")).toContain(
       'cssFiles: ["src/styles/app.css"]',
     );
-    expect(read(".gitignore")).toBe("node_modules\nstorybook-static\n");
+    expect(read(".gitignore")).toBe(
+      "node_modules\nstorybook-static\n.design-kit\n",
+    );
     expect(installedPackages(run)).toContain("@storybook/addon-themes@11.0.7");
   });
 

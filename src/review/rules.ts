@@ -39,7 +39,12 @@ import {
 import { createGraph, type ItemGraph } from "./graph";
 import { listFileChanges, missingTexts } from "./file-changes";
 import type { ReviewItem, ReviewStory } from "./items";
-import { applyAnswer, isTesting, type PlayAnswer } from "./play-answers";
+import {
+  applyAnswer,
+  isTesting,
+  passedOnlyInTest,
+  type PlayAnswer,
+} from "./play-answers";
 import {
   DEVICE_IDS,
   type Device,
@@ -362,6 +367,9 @@ function applyRules(
           found.choice,
           facts.designs,
           decision.items.map(nameOf),
+          decision.items.some(
+            (id) => (items.get(id)?.versions ?? []).length > 0,
+          ),
         ),
         version: sha256(JSON.stringify(asked)).slice(0, 16),
         state: stateOf(found),
@@ -508,20 +516,22 @@ function applyRules(
         isUsable && hasSizeOf(checks, device)
           ? own(checks.results, key)
           : undefined;
+      const answer = own(checks?.plays ?? {}, key);
       return {
         key,
         story,
         device,
         theme,
         isApproved: isApproved(variation),
+        ...(issues && passedOnlyInTest(issues, answer)
+          ? { passedOnlyInTest: true }
+          : {}),
         issues:
-          (issues && applyAnswer(issues, own(checks?.plays ?? {}, key)))?.map(
-            (issue) => ({
-              ...issue,
-              isWaived: isWaived(waivers, story, issue.rule),
-              canUndoWaiver: canUndo(waivers, kept, story, issue.rule),
-            }),
-          ) ?? null,
+          (issues && applyAnswer(issues, answer))?.map((issue) => ({
+            ...issue,
+            isWaived: isWaived(waivers, story, issue.rule),
+            canUndoWaiver: canUndo(waivers, kept, story, issue.rule),
+          })) ?? null,
       };
     });
   }
@@ -981,27 +991,24 @@ function listVariations(
   );
 }
 
+/**
+ * A decision that is no longer in design-review.json changes nothing. Its answer
+ * was in the code when the reviewer approved it.
+ */
 function changedDecisions(
   approval: ApprovalFile,
   decisions: readonly Decision[],
   designs: readonly Design[],
   progress: (decision: Decision) => Progress,
 ): string[] {
-  const isGone = ({ id }: { id: string }) =>
-    !decisions.some((decision) => decision.id === id);
-  return [
-    ...decisions.flatMap((decision) => {
-      const before = approval.decisions.find(({ id }) => id === decision.id);
-      if (!before) return [`The decision ${decision.name} is new`];
-      return isSameQuestion(before, questionOf(decision, designs)) &&
-        isSameChoice(before.choice, progress(decision).choice)
-        ? []
-        : [`The decision ${decision.name} changed`];
-    }),
-    ...approval.decisions
-      .filter(isGone)
-      .map(({ name }) => `The decision ${name} is gone`),
-  ];
+  return decisions.flatMap((decision) => {
+    const before = approval.decisions.find(({ id }) => id === decision.id);
+    if (!before) return [`The decision ${decision.name} is new`];
+    return isSameQuestion(before, questionOf(decision, designs)) &&
+      isSameChoice(before.choice, progress(decision).choice)
+      ? []
+      : [`The decision ${decision.name} changed`];
+  });
 }
 
 function describeChanges(

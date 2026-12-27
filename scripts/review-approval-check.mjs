@@ -1053,6 +1053,19 @@ try {
     (await panel.getByRole("button", { name: /^Waive/ }).count()) === 0,
   );
 
+  // Its picture shows the state after a failed play function.
+  const sidebarStep = `${origin}/review/approval-sidebar`;
+  await page.goto(`${sidebarStep}/variations?story=takes-focus`);
+  await panel.getByText(/^The play function failed in th/).waitFor();
+  await look("only-story-test", [1500, 375]);
+  await page.goto(`${sidebarStep}/variations?story=plain`);
+  await settled(1);
+  check(
+    "A preview says when only the story test passed",
+    (await panel.getByText(/^The play function failed in th/).count()) === 0,
+  );
+  await page.goto(`${sidebarStep}/checks`);
+
   // A story that fails to render gets no approval, so an agent repairs it.
   await step("Variations").click();
   await at("/review/approval-sidebar/variations?story=plain");
@@ -1432,6 +1445,16 @@ try {
   await panel.getByText(`${sidebarStories} changed`).first().waitFor();
   await panel.getByText(`Approve ${all} more variations`).first().waitFor();
   check("An edit to a story opens an approved item again", true);
+  await page.goto(`${origin}/review/approval-sidebar/variations?story=plain`);
+  await panel
+    .getByText(
+      `The last approval does not count now: ${sidebarStories} changed`,
+    )
+    .waitFor();
+  await look("reopened", [1500, 375]);
+  await panel.getByRole("link", { name: "Show details" }).click();
+  await at("/review/approval-sidebar/approve");
+  check("The other steps say what opened an approved item again", true);
 
   // New source drops results. A preview on screen checks it again, but not with
   // edited props.

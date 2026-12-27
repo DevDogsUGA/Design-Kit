@@ -22,7 +22,7 @@ import {
   storyName,
   useScreenName,
 } from "./checks";
-import { count, FailureNote, useStudio } from "./context";
+import { count, FailureNote, listNames, useStudio } from "./context";
 import { rowsOf } from "./groups";
 import { waitsForComment } from "./status";
 import { tip } from "./tooltips";
@@ -150,6 +150,16 @@ export function Variations({
               </li>
             ))}
           </ul>
+          {shown.some((variation) => variation.passedOnlyInTest) && (
+            <p className="warning">
+              {shown.length === 1
+                ? "The play function failed in this preview"
+                : `The play function failed in the preview of ${listNames(shown.filter((variation) => variation.passedOnlyInTest).map(nameOf))}`}{" "}
+              and passed in its story test. The preview may show a state that
+              the story does not end in, for example when the play function
+              needs the keyboard focus. Open the story in Storybook to compare.
+            </p>
+          )}
           <Findings item={item} review={review} variations={shown} />
         </div>
       )}

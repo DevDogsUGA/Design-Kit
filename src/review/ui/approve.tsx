@@ -8,7 +8,7 @@ import {
   type ItemReview,
 } from "../contract";
 import type { ReviewItem } from "../items";
-import { FailureNote, useAction, useStudio } from "./context";
+import { count, FailureNote, useAction, useStudio } from "./context";
 import { type Failure, useApprovalPlan } from "./data";
 import { Dialog } from "./dialog";
 import { isCovered } from "./status";
@@ -82,6 +82,28 @@ export function ApprovalNote({
         ))}
       </ul>
     </div>
+  );
+}
+
+/** What opened an approved item again. The Approve step lists all of it. */
+export function ReopenedNote({
+  item,
+  review,
+}: {
+  item: ReviewItem;
+  review: ItemReview;
+}) {
+  const { links } = useStudio();
+  const [first, ...others] = review.approval?.outdated ?? [];
+  // The Checks step says which check failed.
+  if (first === undefined || isCovered(review)) return null;
+  return (
+    <p className="notice reopened">
+      The last approval does not count now: {first}
+      {others.length > 0 &&
+        `, and ${count(others.length, "more reason")}`}.{" "}
+      <StudioLink href={links.review(item, "approve")}>Show details</StudioLink>
+    </p>
   );
 }
 

@@ -154,6 +154,19 @@ describe("a play function that failed in a preview", () => {
     expect(issuesOf(facts, saved)).toEqual(issues);
     expect(testsOf(facts, saved)).toEqual([]);
   });
+  it("is noted when only its story test passed, as the preview can differ", () => {
+    const noted = (saved: SavedReview) =>
+      createReview(facts, saved)
+        .review("ui-box")
+        .variations.filter(({ passedOnlyInTest }) => passedOnlyInTest)
+        .map(({ key }) => key);
+    const answers = (given: PlayAnswer) =>
+      noted(answer(facts, failed, { [phone]: given }));
+    expect(noted(failed)).toEqual([]);
+    expect(answers({ result: "passed" })).toEqual([phone]);
+    expect(answers({ result: "failed", text: "x" })).toEqual([]);
+    expect(answers({ result: "unknown", text: "x" })).toEqual([]);
+  });
   it("needs no test when it passed, or when only axe found something", () => {
     expect(testsOf(facts, report(facts, [{ key: phone, issues: [] }]))).toEqual(
       [],

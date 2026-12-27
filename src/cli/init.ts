@@ -58,6 +58,7 @@ import {
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
+import { STATE_FOLDER } from "../core/recovery";
 import {
   findImportedFile,
   moduleExports,
@@ -385,7 +386,11 @@ async function initialize(
   writeTemplates(({ path }) => path.startsWith(".storybook/"));
   files.write(
     ".gitignore",
-    addLines(files.read(".gitignore") ?? "", ["storybook-static"]),
+    // Prettier reads this file, and not the one inside the folder.
+    addLines(files.read(".gitignore") ?? "", [
+      "storybook-static",
+      STATE_FOLDER,
+    ]),
   );
 
   const hasUnitProject = await configureVitest(

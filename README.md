@@ -103,18 +103,18 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
 
 `npx --no -- design-kit doctor` checks the config and the generated files, and writes nothing. It exits with 1 for an error. With `--strict`, a warning counts too. These checks are about the review and the deprecated options, and need no running Storybook:
 
-| ID                                 | Severity | Meaning                                                                                                 |
-| :--------------------------------- | :------- | :------------------------------------------------------------------------------------------------------ |
-| `review.designs-invalid`           | Error    | `design-review.json` has a mistake, and the studio approves nothing until you fix it. One line for each |
-| `review.state-linked`              | Error    | `.design-kit` is a link, so `review` refuses to start                                                   |
-| `review.not-ignored`               | Warning  | Git has or would add a file in `.design-kit/`, which holds the private review and the token for agents  |
-| `approvals.outdated`               | Warning  | An approved component has changed                                                                       |
-| `approvals.orphaned`               | Warning  | The component of an approval no longer exists                                                           |
-| `approvals.unbuilt`                | Warning  | A generated file of another package is missing, so an approval cannot be checked                        |
-| `approvals.invalid`                | Warning  | An approval file is damaged                                                                             |
-| `recovery.open`                    | Warning  | [A killed command](#after-a-killed-command) left files half changed                                     |
-| `storybook.annotations-deprecated` | Warning  | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)             |
-| `prototype.canvas-deprecated`      | Warning  | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                  |
+| ID                                 | Severity | Meaning                                                                                                                                                                                                                                           |
+| :--------------------------------- | :------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `review.designs-invalid`           | Error    | `design-review.json` has a mistake, and the studio approves nothing until you fix it. One line for each. Doctor does not ask Storybook, so it cannot see an id that has no stories. The studio shows that, and `list_work` names it in `problems` |
+| `review.state-linked`              | Error    | `.design-kit` is a link, so `review` refuses to start                                                                                                                                                                                             |
+| `review.not-ignored`               | Warning  | Git has or would add a file in `.design-kit/`, which holds the private review and the token for agents                                                                                                                                            |
+| `approvals.outdated`               | Warning  | An approved component has changed                                                                                                                                                                                                                 |
+| `approvals.orphaned`               | Warning  | The component of an approval no longer exists                                                                                                                                                                                                     |
+| `approvals.unbuilt`                | Warning  | A generated file of another package is missing, so an approval cannot be checked                                                                                                                                                                  |
+| `approvals.invalid`                | Warning  | An approval file is damaged                                                                                                                                                                                                                       |
+| `recovery.open`                    | Warning  | [A killed command](#after-a-killed-command) left files half changed                                                                                                                                                                               |
+| `storybook.annotations-deprecated` | Warning  | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)                                                                                                                                                       |
+| `prototype.canvas-deprecated`      | Warning  | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                                                                                                                                                            |
 
 The last two read the source of the app and can miss a use, such as options that `.storybook/preview` imports from another file. They do not look for `createAgentationDecorator`, which is deprecated too.
 
@@ -165,15 +165,15 @@ Approve writes an approval file with your `user.name` from Git, in the field `pr
 
 A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`, and to the approvals of other items that share a decision with it. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
 
-| Path                 | Contents                                                                                                       | Git                                          |
-| :------------------- | :------------------------------------------------------------------------------------------------------------- | :------------------------------------------- |
-| `design-approvals/`  | One approval file for each approved item                                                                       | Commit it                                    |
-| `design-review.json` | The designs, and the decisions for the reviewer. The file is optional                                          | Commit it                                    |
-| `.design-kit/`       | The review so far on this computer, the address of the running studio for agents, and the files for a recovery | Ignored. The folder has its own `.gitignore` |
+| Path                 | Contents                                                                                                       | Git                                                                                                                                                                                                   |
+| :------------------- | :------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `design-approvals/`  | One approval file for each approved item                                                                       | Commit it                                                                                                                                                                                             |
+| `design-review.json` | The designs, and the decisions for the reviewer. The file is optional                                          | Commit it                                                                                                                                                                                             |
+| `.design-kit/`       | The review so far on this computer, the address of the running studio for agents, and the files for a recovery | Ignored. The folder has its own `.gitignore`. Prettier does not read that one, so `init` also adds the folder to the `.gitignore` of the app. In an app from before 0.5.0, add `.design-kit` yourself |
 
 ### Checks
 
-When a play function fails in a preview, the studio runs the story test of that story at the same size and in the same theme, and the result of the test counts. A story in the studio gets no keyboard focus from Chrome, and a story test has a page of its own. This needs `createStorybookTestProject()` from this version in the Vitest config. If the test cannot run, the failure stays and its text says why.
+When a play function fails in a preview, the studio runs the story test of that story at the same size and in the same theme, and the result of the test counts. A story in the studio gets no keyboard focus from Chrome, and a story test has a page of its own. This needs `createStorybookTestProject()` from this version in the Vitest config. If the test cannot run, the failure stays and its text says why. When only the story test passes, the Variations step says so, because the preview then may show another state than the story ends in.
 
 - A failed play function stays open until its story test passes or you run the checks again. A preview that you open later does not clear it.
 - Storybook runs a play function before `withThemeByClassName` sets the class, so a play function cannot tell the dark theme from the light one. Axe runs after it.
@@ -190,7 +190,7 @@ These changes open an approved item again. `design-kit doctor` reports a changed
 - An edit to `imports` or `exports` in a package.json that leads an import of the item to another file. Other edits of package.json open nothing.
 - Another size for a device in `design-kit.json`.
 - A change from two color schemes to one, or back. With one, the previews get no theme.
-- Another choice for one of its decisions. An edit to a design that the decision compares opens the item only when the item's own files import it.
+- Another choice for one of its decisions, or a new decision about it. An edit to a design that the decision compares opens the item only when the item's own files import it. When a decision is settled and its items are approved, you can delete the stories of its designs and remove it from `design-review.json`. The approvals stay valid.
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 
 The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports inside `.scss` and `.less` files, or packages in `node_modules`. It also does not follow a folder entry such as `"#x/"` in the `imports` of package.json, and it does not notice when two aliases in tsconfig.json change places. For `url()` in a style sheet, it reads package.json with the conditions for `@import`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
@@ -262,7 +262,7 @@ Site preview, in the top bar, shows the app's own pages at the size of each devi
 - See it on the site, in the panel of a component, lists the pages that import it and outlines it on the page. Two components in one file get their outlines together.
 - Inspect and comments work as in the Library. A comment belongs to the component that you choose, or to the page when the page is an item of the review. Its pin shows only on the device and theme where you wrote it.
 - A link to another site does not open. The studio shows where it leads.
-- The site gets the environment of the command, so `with-env design-kit review` works. The preview does not sign in for you, and a form can change real data that the app reaches. With Cloudflare, it works on a copy of the local data from its start.
+- The site gets the environment of the command, so `with-env design-kit review` works. With the Vite plugin of Cloudflare, also set `CLOUDFLARE_INCLUDE_PROCESS_ENV=true`, or the Worker does not get those variables. The preview does not sign in for you. When your own dev server on `127.0.0.1` gives you a session cookie, the preview uses it too, because a cookie counts for every port of a host. A form can change real data that the app reaches. With Cloudflare, it works on a copy of the local data from its start.
 - The theme sets `prefers-color-scheme` and the class or attribute that `.storybook/preview` sets. The studio reads that from the source, so `withThemeByClassName` or `withThemeByDataAttribute` needs its `themes` written out in the call. It does not change a theme that the app keeps in local storage.
 
 The preview does not support a Vite `base` other than `/`, and does not list the `@slot` pages of vinext. A form that sends data with POST adds a history entry of its own. While you type in a field that changes the address, the other devices load the page again.
