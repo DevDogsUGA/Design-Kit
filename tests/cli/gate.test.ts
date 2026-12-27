@@ -279,8 +279,12 @@ describe("design-kit gate --host local", () => {
       write(PAGE, "# Start here\n");
     });
 
-    it("waits when only code names the stories", async () => {
-      writeMain("[...more]");
+    it.each([
+      "[...more]",
+      // These options can have another list.
+      '["../src/**/*.stories.tsx"], ...options',
+    ])("waits when only code names the stories: %s", async (stories) => {
+      writeMain(stories);
       commit("Names in code");
       const { gate } = await runJson();
       expect(gate?.items.find(({ story }) => story === PAGE)).toMatchObject({
@@ -289,12 +293,18 @@ describe("design-kit gate --host local", () => {
       });
     });
 
-    it("counts as removed when the config leaves it out in text", async () => {
-      writeMain('["../src/**/*.stories.tsx"]');
-      commit("No guide");
-      const { gate } = await runJson();
-      expect(gate?.items.map(({ story }) => story)).not.toContain(PAGE);
-    });
+    it.each([
+      '["../src/**/*.stories.tsx"]',
+      '["../src/**/*.stories.tsx"], ...{ addons: [] }',
+    ])(
+      "counts as removed when the config leaves it out in text: %s",
+      async (stories) => {
+        writeMain(stories);
+        commit("No guide");
+        const { gate } = await runJson();
+        expect(gate?.items.map(({ story }) => story)).not.toContain(PAGE);
+      },
+    );
   });
 
   it("refuses a commit whose config has a mistake", async () => {
@@ -391,20 +401,30 @@ describe("design-kit gate --host local", () => {
       );
     });
 
-    it("holds a component back that moves into a new app", async () => {
-      git("mv", "apps/web/src/ui/badge.tsx", "apps/web/src/badge.tsx");
-      write("apps/web/new/design-kit.json", "{}");
-      mkdirSync(join(root, "apps/web/new/ui"));
-      git("mv", BADGE, "apps/web/new/ui/badge.stories.tsx");
-      commit("Move the badge into a new app");
-      const result = await runJson();
-      expect(result.exitCode).toBe(1);
-      expect(
-        result.gate?.items.find(({ story }) => story === BADGE),
-      ).toMatchObject({
-        state: "unknown",
-        reasons: [expect.stringContaining("the new app apps/web/new has")],
-      });
+    it.each(["badge.stories.tsx", "label.stories.tsx"])(
+      "holds a component back that moves into a new app as %s",
+      async (name) => {
+        git("mv", "apps/web/src/ui/badge.tsx", "apps/web/src/badge.tsx");
+        write("apps/web/new/design-kit.json", "{}");
+        mkdirSync(join(root, "apps/web/new/ui"));
+        git("mv", BADGE, `apps/web/new/ui/${name}`);
+        commit("Move the badge into a new app");
+        const result = await runJson();
+        expect(result.exitCode).toBe(1);
+        expect(
+          result.gate?.items.find(({ story }) => story === BADGE),
+        ).toMatchObject({
+          state: "unknown",
+          reasons: [expect.stringContaining("the new app apps/web/new has")],
+        });
+      },
+    );
+
+    it("lets a component go when the new app has no stories", async () => {
+      write("apps/new/design-kit.json", "{}");
+      git("rm", "-q", BADGE);
+      commit("A new app, and no badge");
+      expect(storiesOf(await runJson())).toEqual([CARD]);
     });
 
     it("lets an app move as a whole, with a note", async () => {

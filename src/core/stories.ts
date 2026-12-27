@@ -387,10 +387,27 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
     node !== undefined &&
     (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
     node.text === "tags";
-  /** Also for `meta.input` and `(meta as Meta)`. */
+  const hasName = (binding: TsMorph.ts.BindingName, text: string): boolean =>
+    ts.isIdentifier(binding)
+      ? binding.text === text
+      : binding.elements.some(
+          (part) => ts.isBindingElement(part) && hasName(part.name, text),
+        );
+  /** A parameter of a function around it with the name of the meta. */
+  const isParameter = (node: TsMorph.ts.Identifier): boolean => {
+    for (let around: Node = node; around !== file; around = around.parent)
+      if (
+        ts.isFunctionLike(around) &&
+        around.parameters.some((one) => hasName(one.name, node.text))
+      )
+        return true;
+    return false;
+  };
+  const names = new Set([name.text]);
+  /** Also for `meta.input`, `(meta as Meta)`, and another name of the meta. */
   const isOfMeta = (node: Node): boolean =>
     ts.isIdentifier(node)
-      ? node.text === name.text
+      ? names.has(node.text) && !isParameter(node)
       : (ts.isPropertyAccessExpression(node) ||
           ts.isElementAccessExpression(node) ||
           ts.isParenthesizedExpression(node) ||
@@ -398,6 +415,21 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
           ts.isSatisfiesExpression(node) ||
           ts.isNonNullExpression(node)) &&
         isOfMeta(node.expression);
+  const addNames = (node: Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined &&
+      isOfMeta(node.initializer)
+    )
+      names.add(node.name.text);
+    ts.forEachChild(node, addNames);
+  };
+  // A name can come from another one that a later line declares.
+  for (let count = 0; count < names.size;) {
+    count = names.size;
+    addNames(file);
+  }
   const visit = (node: Node): boolean => {
     if (ts.isPropertyAssignment(node) && isTags(node.name)) return false;
     const isRead =

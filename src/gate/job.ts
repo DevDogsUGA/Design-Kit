@@ -140,6 +140,8 @@ export async function runGateJob<Files>({
       });
       // Each line names the people whose reviews count for it.
       if (now.state !== state || !isDeepStrictEqual(now.lines, lines)) continue;
+      // A person can take an approval back while the job reads the roles.
+      if (!isDeepStrictEqual(await client.listComments(), comments)) continue;
     }
     await gatekeeper.setGate(head, { name: GATE_NAME, state, text, ...link });
     return { kind: "set", ...result };

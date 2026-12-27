@@ -163,8 +163,8 @@ export function readStoriesConfig(
   const folder = join(appDir, ".storybook");
   const matchers = listMainFiles(commit, appDir).flatMap((config) => {
     const name = commit.nameOf(config);
-    const entries = readEntries(commit, config);
-    if (entries === null) {
+    const entries = readEntries(commit, config)?.entries;
+    if (entries === undefined) {
       onNote(
         `Nobody can read the stories in ${name} without running it, so a story or a document outside the usual folders may be missing here.`,
       );
@@ -202,13 +202,16 @@ export function readStoriesConfig(
     matchers.some((isMatch) => isMatch(file));
 }
 
-/** The config whose stories only code can name, from the root. Null for none. */
+/**
+ * The config whose stories only code can name, from the root. That includes one
+ * that code can replace. Null for none.
+ */
 export function findUnreadConfig(
   commit: CommitFiles,
   appDir: string,
 ): string | null {
   const config = listMainFiles(commit, appDir).find(
-    (file) => readEntries(commit, file) === null,
+    (file) => readEntries(commit, file)?.isFinal !== true,
   );
   return config === undefined ? null : commit.nameOf(config);
 }
@@ -243,15 +246,17 @@ function splitPattern(
 
 /**
  * The entries of every `stories` in a config. Null when code decides them. A
- * config that Design-Kit makes and that names none has the usual stories.
+ * config that Design-Kit makes and that names none has the usual stories. The
+ * list is not final when `...options` after it can bring another one.
  */
 function readStories(
   text: string,
   fileName: string,
-): (string | StoriesEntry)[] | null {
+): { entries: (string | StoriesEntry)[]; isFinal: boolean } | null {
   const ts = loadTs();
   const entries: (string | StoriesEntry | null)[] = [];
   let isFromKit = false;
+  let isFinal = true;
 
   const plain = (node: Node): Node =>
     ts.isAsExpression(node) ||
@@ -295,6 +300,17 @@ function readStories(
       if (ts.isArrayLiteralExpression(value))
         entries.push(...value.elements.map(readEntry));
       else entries.push(null);
+      const { properties } = node.parent;
+      if (
+        properties
+          .slice(properties.indexOf(node) + 1)
+          .some(
+            (other) =>
+              ts.isSpreadAssignment(other) &&
+              !ts.isObjectLiteralExpression(plain(other.expression)),
+          )
+      )
+        isFinal = false;
       return;
     }
     // `{ stories }`, `stories() {}`, and `config.stories = []`.
@@ -326,10 +342,10 @@ function readStories(
   visit(parseSource(ts, text, fileName));
   if (entries.length === 0 && !isFromKit) return null;
   const known = entries.filter((entry) => entry !== null);
-  return known.length < entries.length
-    ? null
-    : // A pattern that leaves stories out makes the list no longer.
-      known.filter(
-        (entry) => typeof entry !== "string" || !entry.startsWith("!"),
-      );
+  if (known.length < entries.length) return null;
+  // A pattern that leaves stories out makes the list no longer.
+  const named = known.filter(
+    (entry) => typeof entry !== "string" || !entry.startsWith("!"),
+  );
+  return { entries: named, isFinal };
 }

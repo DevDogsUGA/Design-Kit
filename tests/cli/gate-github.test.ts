@@ -692,9 +692,9 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     const count = requests.length;
     // The newest commit, its status, "pending", the pull request with its merge
     // base, the comments, the role of Ada, the pull request with its merge base
-    // again, the open pull requests, the comments and the role of Ada again, and
-    // the result.
-    expect(count).toBe(13);
+    // again, the open pull requests, the comments and the role of Ada again, the
+    // comments once more, and the result.
+    expect(count).toBe(14);
 
     // Only 404 has a meaning of its own here. host-github.test.ts has the others.
     for (const status of [404, 500])
@@ -819,6 +819,24 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       expectNoFolders();
     });
 
+    it("does not pass with an approval that someone deletes during the last look at the roles", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      github.start();
+      fetchFolders();
+      let isLast = false;
+      github.before = ({ path }) => {
+        if (path.startsWith(`${API}/pulls?`)) isLast = true;
+        else if (isLast && path.includes("/collaborators/"))
+          github.comments = [];
+        return undefined;
+      };
+      expect((await check()).gate?.state).toBe("pending");
+      expect(github.statesOf()).toEqual(["pending"]);
+      expectNoFolders();
+    });
+
     it("does not pass when an approver loses write access during the run", async () => {
       writeComponent("card", '"bg-card p-2"');
       push();
@@ -843,8 +861,9 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       });
       await check();
       expect(github.statesOf()).toEqual(["success"]);
+      // One for the first decision, and two before the success.
       expect(requests.filter(({ path }) => path === "/graphql")).toHaveLength(
-        2,
+        3,
       );
     });
 
@@ -1237,8 +1256,8 @@ describe.runIf(canPlay)("several apps", () => {
     push();
     const out = join(folder, "gate.json");
     const result = await run("--out", out);
-    expect(statesOf(result)).toEqual({ [CARD]: "waiting" });
-    expect(result.gate?.notes.join()).toContain(`${GONE}: ${BADGE}.`);
+    // The badge could be the panel of the new app, so it waits too.
+    expect(statesOf(result)).toEqual({ [BADGE]: "unknown", [CARD]: "waiting" });
     expect(result.gate?.notes.join()).toContain(
       "apps/web/src/ui has a design-kit.json",
     );

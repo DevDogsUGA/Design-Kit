@@ -415,7 +415,7 @@ The workflow runs `design-kit gate --host github --pull <number> --repository <o
 
 A pull request has one status and one record for all apps. The list of apps comes from the default branch:
 
-- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder. When the new app is inside another app, only its new stories belong to it. A story that is on the default branch stays with its app and is still checked. A story that moves from an app into a new one waits, because nobody could see its change. Add the new app in a pull request of its own first, and then move the component.
+- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder. When the new app is inside another app, only its new stories belong to it. A story that is on the default branch stays with its app and is still checked. When a pull request adds an app with stories and also deletes a story of another app, the deleted story waits. It could have moved into the new app with a change that nobody sees. Add the new app in a pull request of its own first, and then move or delete the component.
 - An app without a valid `design-kit.json` in the pull request holds the status back while other files of the app are there. Delete the whole folder to remove the app. To remove Design-Kit from an app that stays, first stop requiring the status.
 - A pull request from before the app had Design-Kit waits in the same way. Merge the default branch into it.
 - The author's own approval counts only when each checked app has `review.authorCanApprove` on the default branch.

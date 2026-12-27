@@ -111,12 +111,13 @@ export async function readApps({
     for (const folder of listAppsOf(old)) oldApps.add(folder);
   }
   const newApps = listAppsOf(commit).filter((folder) => !oldApps.has(folder));
-  const newStories = newApps.flatMap((folder) =>
+  const newWithStories = newApps.find((folder) =>
     commit
       .list(join(commit.root, folder))
-      .filter((path) => commit.isSource(path))
-      .map((path) => ({ folder, story: commit.nameOf(path) }))
-      .filter(({ story }) => /\.mdx$|\.stories\.[^./]+$/.test(story)),
+      .some(
+        (path) =>
+          commit.isSource(path) && /\.mdx$|\.stories\.[^./]+$/.test(path),
+      ),
   );
   for (const { folder, id } of apps) {
     const one = await readApp(commit, { base, head, installed, folder });
@@ -133,7 +134,11 @@ export async function readApps({
     const isThere = listAppsOf(commit).includes(folder);
     const own = one.items
       .filter(({ story }) => isOwn(story))
-      .map((item) => (isThere ? keepMoved(item, newStories) : item));
+      .map((item) =>
+        isThere && newWithStories !== undefined
+          ? keepRemoved(item, newWithStories)
+          : item,
+      );
     reading.items.push(...own.map((item) => ({ ...item, app: id })));
     const place = apps.length > 1 ? `${folder}: ` : "";
     reading.notes.push(...one.notes.map((note) => `${place}${note}`));
@@ -290,20 +295,13 @@ function keepHidden(
 
 /**
  * The check does not cover an app that only the pull request has. So a story
- * could move there with a change, and nobody would review it.
+ * could move there with a change and under another name, and nobody would review
+ * it. So every removal waits.
  */
-function keepMoved(
-  item: DecideItem,
-  newStories: readonly { folder: string; story: string }[],
-): DecideItem {
+function keepRemoved(item: DecideItem, newApp: string): DecideItem {
   if (item.state !== "removed") return item;
-  const { story } = item;
-  const moved = newStories.find(
-    (other) => posix.basename(other.story) === posix.basename(story),
-  );
-  if (!moved) return item;
-  const reason = `The file is gone here, and the new app ${moved.folder} has ${moved.story}. The check does not cover a new app before the merge, so nobody would see a change of this component. Add the new app in a pull request of its own first, and then move the component`;
-  return { story, state: "unknown", reasons: [reason] };
+  const reason = `The file is gone here, and the new app ${newApp} has stories. The check does not cover a new app before the merge, so nobody would see it if this component moved there with a change. Add the new app in a pull request of its own first, and then move or delete the component`;
+  return { story: item.story, state: "unknown", reasons: [reason] };
 }
 
 /** An approval file is data of the pull request here, so it only informs. */
