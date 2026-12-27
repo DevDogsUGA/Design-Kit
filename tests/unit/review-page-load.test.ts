@@ -188,6 +188,16 @@ describe("the files of the page", () => {
         gateWith("a"),
         { ...BUNDLE, head: OTHER },
       ],
+      ...(["file", "storybook", "images"] as const).map(
+        (part): [string, object, object] => [
+          `another build of the same commit, by its digest "${part}"`,
+          gateWith("a"),
+          {
+            ...BUNDLE,
+            digests: { ...BUNDLE.digests, [part]: "7".repeat(64) },
+          },
+        ],
+      ),
       ["a new commit next to a damaged file", gateWith("a", OTHER), 500],
       ["a later version of the file", { designKitGate: 2 }, BUNDLE],
     ])("say that there is a newer version: %s", async (_, gate, bundle) => {

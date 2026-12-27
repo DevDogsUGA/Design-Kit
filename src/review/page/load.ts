@@ -3,6 +3,7 @@ import {
   BUNDLE_FILE_NAME,
   BUNDLE_LIMITS,
   readBundle,
+  type ReviewBundle,
   STORYBOOK_FOLDER,
 } from "../../bundle/bundle-file";
 import {
@@ -202,10 +203,17 @@ async function checkBundle(
   if (state.kind === "none") return unreadable(state.reason);
   return before &&
     before.kind !== "none" &&
-    before.bundle.head === state.bundle.head
+    isSameBuild(before.bundle, state.bundle)
     ? { kind: "same" }
     : { kind: "newer" };
 }
+
+/** One commit can have two builds, and the later one can show something else. */
+const isSameBuild = (a: ReviewBundle, b: ReviewBundle): boolean =>
+  a.head === b.head &&
+  a.digests.file === b.digests.file &&
+  a.digests.storybook === b.digests.storybook &&
+  a.digests.images === b.digests.images;
 
 // ---- Addresses
 
