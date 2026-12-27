@@ -31,9 +31,15 @@ export interface PackageVersions {
    * The folders with this package name, when a package.json asks for a package
    * of the repository. The package manager can copy such a package into
    * node_modules, where it is no link. Null for every other package, and for an
-   * archive such as "file:vendor/a.tgz", because nothing here unpacks one.
+   * archive such as "file:vendor/a.tgz", because nothing here unpacks one. With
+   * `isCopy`, only a "file:" range counts, because one package manager makes a
+   * link for it and another one a copy.
    */
-  foldersOf: (name: string, from: string) => readonly string[] | null;
+  foldersOf: (
+    name: string,
+    from: string,
+    isCopy?: boolean,
+  ) => readonly string[] | null;
 }
 
 export function createPackageVersions(commit: CommitFiles): PackageVersions {
@@ -129,9 +135,13 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       return answer;
     },
     isAsked: (name, from) => findRanges(root, name, from).length > 0,
-    foldersOf(name, from) {
-      const isLocal = findRanges(root, name, from).some((range) =>
-        /^(workspace|file|link|portal):(?!.*\.(tgz|tar|tar\.gz)$)/.test(range),
+    foldersOf(name, from, isCopy = false) {
+      const isLocal = findRanges(root, name, from).some(
+        (range) =>
+          /^(workspace|file|link|portal):(?!.*\.(tgz|tar|tar\.gz)$)/.test(
+            range,
+          ) &&
+          (!isCopy || range.startsWith("file:")),
       );
       if (!isLocal) return null;
       folders ??= findFolders();

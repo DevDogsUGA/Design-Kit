@@ -348,8 +348,9 @@ export function createSourceReader({
       // A set also visits what the loop adds.
       for (const file of seen) {
         for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
-          if (isSearched) continue;
-          for (const target of files.resolveAll(text, file, isType)) {
+          // The browser loads nothing for a type.
+          if (isSearched || isType) continue;
+          for (const target of files.resolveAll(text, file)) {
             const more = nothingReached();
             const behindIt =
               target.kind === "file" ? [target.file] : note(target, more);

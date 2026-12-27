@@ -105,14 +105,20 @@ export function createPackageScanner(
     ),
   ];
 
+  /** Null for the name of a package. */
+  function findPath(path: string, from: string): string | null {
+    if (!path.startsWith(".")) return null;
+    const wanted = resolve(dirname(from), path);
+    return locate ? locate(wanted) : wanted;
+  }
+
   function findTarget(
     path: string,
     from: string,
     isStyle: boolean,
     isProduction: boolean,
   ) {
-    const wanted = path.startsWith(".") ? resolve(dirname(from), path) : null;
-    const start = wanted && locate ? locate(wanted) : wanted;
+    const start = findPath(path, from);
     const key =
       start ??
       `${isStyle ? "css" : "js"} ${isProduction}\n${path}\n${dirname(from)}`;
@@ -120,9 +126,16 @@ export function createPackageScanner(
     if (target !== undefined) return target;
     let file = start;
     if (file === null) {
-      const found = finder.find(path, from, isStyle, isProduction);
-      file =
-        found && !isPlainPackage(found.name, isStyle) ? found.target : null;
+      // A name such as "#theme" stands for a file or a package.
+      const mapped = path.startsWith("#")
+        ? finder.findImport(path, from, isStyle, isProduction)
+        : { target: path, from };
+      file = mapped && findPath(mapped.target, mapped.from);
+      const found =
+        mapped && file === null
+          ? finder.find(mapped.target, mapped.from, isStyle, isProduction)
+          : null;
+      if (found && !isPlainPackage(found.name, isStyle)) file = found.target;
     }
     target = file && findImportedFile(file, isStyle ? ["", ".css"] : SUFFIXES);
     if (target && !SCANNED_FILE.test(target)) target = null;

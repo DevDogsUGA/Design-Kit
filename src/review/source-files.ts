@@ -334,10 +334,13 @@ export function createSourceFiles(
       const wanted = findWanted(path, from);
       const file = wanted && findFile(wanted, isStyle);
       if (wanted !== null && file !== null) {
-        const target = follow(file);
-        return commit && target.kind === "package"
-          ? resolveInstalledPath(commit, wanted, path, from, isStyle)
-          : target;
+        const target = followPath(wanted, file, from, isStyle);
+        if (!commit || target.kind !== "package" || /^[./]/.test(path))
+          return target;
+        const folder = findSettingsFolder(commit, from);
+        const place = placeInCommit(commit, wanted);
+        const chosen = `./${toPosixPath(relative(folder, place))}`;
+        return withChoice(join(folder, "tsconfig.json"), chosen, target);
       }
       if (/^[./#]/.test(path)) {
         if (wanted !== null) return describeMissing(wanted);
@@ -364,7 +367,10 @@ export function createSourceFiles(
       }
       const wanted = join(dirname(from), target);
       const file = findFile(wanted, isStyle);
-      const found = file === null ? describeMissing(wanted) : follow(file);
+      const found =
+        file === null
+          ? describeMissing(wanted)
+          : followPath(wanted, file, from, isStyle);
       return withChoice(from, target, found);
     }
 
@@ -381,42 +387,69 @@ export function createSourceFiles(
         : target;
     }
 
-    /** For a path into node_modules, in an import or behind an alias. */
-    function resolveInstalledPath(
-      commit: CommitFiles,
+    /**
+     * `file` is what `wanted` leads to. For a commit, `wanted` can be a path into
+     * node_modules, in an import or behind an alias. Then what holds for the
+     * package holds here too, also when the package is a link to a folder of the
+     * repository.
+     */
+    function followPath(
       wanted: string,
-      path: string,
+      file: string,
       from: string,
       isStyle: boolean,
     ): Target {
-      const { root, installed } = commit;
-      // The same path in every checkout. The reader finds the package from it.
-      const place = isInside(installed, wanted)
-        ? join(root, relative(installed, wanted))
-        : wanted;
-      const [, name = ""] =
-        /^.*[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i.exec(place) ??
-        [];
-      const target = describeInstalled(toPosixPath(name), from, isStyle);
-      if (/^[./]/.test(path)) return target;
-      const folder = findSettingsFolder(commit, from);
-      const chosen = `./${toPosixPath(relative(folder, place))}`;
-      return withChoice(join(folder, "tsconfig.json"), chosen, target);
+      const target = follow(file);
+      if (!commit) return target;
+      const [, folder, entry = ""] =
+        /^(.*)[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i.exec(
+          placeInCommit(commit, wanted),
+        ) ?? [];
+      const name = toPosixPath(entry);
+      if (folder !== undefined) {
+        const owner = join(folder, "package.json");
+        if (commit.hasOwnCopy(name, owner)) return ownCopy(name);
+        const reason = target.kind === "file" && describeLink(name, owner);
+        if (reason) return hidden(reason);
+      }
+      return target.kind === "package"
+        ? describeInstalled(name, from, isStyle)
+        : target;
     }
+
+    /** The same path in every checkout. The reader finds the package from it. */
+    const placeInCommit = ({ root, installed }: CommitFiles, path: string) =>
+      isInside(installed, path) ? join(root, relative(installed, path)) : path;
+
+    /**
+     * Why an install of the pull request can take a package of the repository
+     * from another folder than the link in the trusted checkout names.
+     */
+    function describeLink(name: string, from: string): string | null {
+      const folders = finder.versions?.foldersOf(name, from, true) ?? [];
+      return folders.length > 1
+        ? severalFolders(folders, name)
+        : (finder.versions?.problemOf(name, from, true) ?? null);
+    }
+
+    const severalFolders = (folders: readonly string[], name: string) =>
+      `${folders.length} folders have a package with the name ${name}`;
+
+    const ownCopy = (name: string) =>
+      hidden(`The commit has its own copy of ${name} in node_modules`);
 
     function describeInstalled(
       name: string,
       from: string,
       isStyle: boolean,
     ): Target {
-      if (commit!.hasOwnCopy(name, from))
-        return hidden(`The commit has its own copy of ${name} in node_modules`);
+      if (commit!.hasOwnCopy(name, from)) return ownCopy(name);
       const isPlain = isPlainPackage(name, isStyle);
       const folders = isPlain ? null : finder.versions?.foldersOf(name, from);
       if (folders)
         return hidden(
           folders.length > 1
-            ? `${folders.length} folders have a package with the name ${name}`
+            ? severalFolders(folders, name)
             : `No folder of the pull request has a package with the name ${name}`,
         );
       const text = isPlain ? null : finder.versions?.problemOf(name, from);
@@ -485,8 +518,7 @@ export function createSourceFiles(
           },
         };
       }
-      if (hasOwnCopy(name, from))
-        return hidden(`The commit has its own copy of ${name} in node_modules`);
+      if (hasOwnCopy(name, from)) return ownCopy(name);
       if (!isSource(entry.folder))
         return describeInstalled(name, from, isStyle);
       const manifest = join(entry.folder, "package.json");
@@ -496,8 +528,7 @@ export function createSourceFiles(
         );
       const reason = hiddenBy(manifest);
       if (reason) return hidden(reason);
-      // An install of the pull request can take the package from elsewhere.
-      const change = finder.versions?.problemOf(name, from, true);
+      const change = describeLink(name, from);
       if (change) return hidden(change);
       if (entry.target !== null && !isInside(commit!.root, entry.target))
         return hidden(

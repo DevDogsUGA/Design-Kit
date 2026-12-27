@@ -54,8 +54,8 @@ export function findPreviewFiles(
     const file = join(appDir, ".storybook", name);
     const text = commit.readText(file) ?? "";
     const paths = [
-      ...[...text.matchAll(ATTRIBUTE)].map(
-        ([, double, single, plain]) => double ?? single ?? plain ?? "",
+      ...[...text.matchAll(ATTRIBUTE)].map(([, double, single, plain]) =>
+        decodeReferences(double ?? single ?? plain ?? ""),
       ),
       ...fileSpecifiers(text, "page.css").map((specifier) => specifier.text),
       ...[...text.matchAll(INLINE_SCRIPT)].flatMap(([, script = ""]) =>
@@ -90,6 +90,38 @@ const scriptPaths = (text: string): string[] =>
   moduleSpecifiers(text, "page.js")
     .map((specifier) => specifier.text)
     .filter((path) => /^\.{0,2}\//.test(path));
+
+/** The names that HTML has for characters of a path or an address. */
+const REFERENCES = new Map([
+  ["amp", "&"],
+  ["apos", "'"],
+  ["colon", ":"],
+  ["commat", "@"],
+  ["equals", "="],
+  ["lowbar", "_"],
+  ["num", "#"],
+  ["percnt", "%"],
+  ["period", "."],
+  ["plus", "+"],
+  ["quest", "?"],
+  ["quot", '"'],
+  ["sol", "/"],
+]);
+
+/**
+ * A browser reads `&#46;` in an attribute as a dot. An unknown name stays, and
+ * then the path has no file and becomes a note.
+ */
+function decodeReferences(text: string): string {
+  return text.replace(
+    /&(?:#x([\da-f]+)|#(\d+)|([a-z]+));?/gi,
+    (all: string, hex?: string, decimal?: string, name?: string) => {
+      if (name !== undefined) return REFERENCES.get(name) ?? all;
+      const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    },
+  );
+}
 
 /**
  * A path without its query and without the dots at its start. Empty for an
