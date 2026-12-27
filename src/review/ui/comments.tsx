@@ -9,7 +9,7 @@ import {
 } from "react";
 import type { Comment, CommentPlace } from "../comments";
 import type { ReviewItem } from "../items";
-import { commentsInside, commentsOn } from "../places";
+import { commentsInside, commentsOn, isOnPage } from "../places";
 import type { Annotations } from "./annotations";
 import {
   BUILT_NAME,
@@ -28,7 +28,7 @@ import {
   watchDrafts,
   type Written,
 } from "./drafts";
-import { SEVERITIES, SeverityChoice, SeverityTag } from "./severity";
+import { SeverityChoice, severitiesOf, SeverityTag } from "./severity";
 import { LostDrafts } from "./strays";
 import { cls } from "./ui";
 
@@ -60,11 +60,14 @@ export function List({
   tool,
   comments,
   title,
+  about,
   empty,
 }: {
   tool: Annotations;
   comments: readonly Comment[];
   title?: string;
+  /** A sentence about all of them. */
+  about?: string;
   empty?: string;
 }) {
   const open = comments.filter(({ isResolved }) => !isResolved);
@@ -81,6 +84,7 @@ export function List({
           {title} <small>{open.length} open</small>
         </h3>
       )}
+      {about && <p>{about}</p>}
       {open.map(card)}
       {open.length === 0 && empty && <p>{empty}</p>}
       {resolved.length > 0 && (
@@ -146,7 +150,7 @@ function CommentCard({
         <Editor comment={comment} kind="edit" onClose={closeEditor} />
       ) : (
         <p>
-          <SeverityTag severity={severity} />
+          <SeverityTag severity={severity} isOnPage={isOnPage(comment)} />
           {text}
         </p>
       )}
@@ -244,10 +248,11 @@ function Place({ tool, comment }: { tool: Annotations; comment: Comment }) {
         {[gone, "The whole item"].filter(Boolean).join(" · ")}
       </span>
     );
-  const host = place.view === "library" ? place.item : null;
-  const isInner = about !== null && host !== null && about !== host;
+  const host = place.item ?? null;
+  const isInner = about !== null && about !== host;
+  const named = [about, host].filter((id) => id !== null);
   const parts: ReactNode[] = [
-    isInner ? [...itemNames([about]), ...itemNames([host])].join(" in ") : gone,
+    isInner ? named.flatMap((id) => itemNames([id])).join(" in ") : gone,
     placeName(place),
   ];
   const text = parts.filter(Boolean).join(" · ");
@@ -394,12 +399,14 @@ function Editor({
       {isOld && <small>The comment is now: {comment.text}</small>}
       {hasNewSeverity && (
         <small>
-          Someone changed the severity to {SEVERITIES[comment.severity][0]}.
+          Someone changed the severity to{" "}
+          {severitiesOf(isOnPage(comment))[comment.severity][0]}.
         </small>
       )}
       {isEdit && (
         <SeverityChoice
           value={draft.severity}
+          isOnPage={isOnPage(comment)}
           onChange={(severity) => change({ severity })}
         />
       )}

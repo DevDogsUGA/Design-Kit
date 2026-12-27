@@ -34,7 +34,7 @@ import {
 } from "../feedback";
 import type { ReviewItem } from "../items";
 import { type News, newsIn } from "../news";
-import { threadsOf } from "../places";
+import { isOnPage, threadsOf } from "../places";
 import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
 import { pageAt } from "../site";
@@ -57,6 +57,7 @@ import { type Side, useDrawer } from "./drawer";
 import { ConnectDialog, type OnSent } from "./feedback";
 import { Header } from "./header";
 import { Library } from "./library";
+import { useOpenPageComments } from "./page-comments";
 import { Palette } from "./palette";
 import type { PickEvent } from "./palette-search";
 import { Resizer, usePanels } from "./panels";
@@ -370,6 +371,7 @@ function Workspace({
   );
   const [hasStrays, setStrays] = useState(false);
   const strays = { count: useStrayCount(), open: () => setStrays(true) };
+  const onPages = { count: useOpenPageComments(), open: openPageComments };
   const onSent: OnSent = (sent, { hasAgent }) => {
     if (hasAgent) say(`Agents now see ${describeFeedback(sent)} from you.`);
     else setConnect({ sent });
@@ -444,14 +446,19 @@ function Workspace({
   });
   /** The address of a comment's preview, which the drawer must not cover. */
   const shownAt = useRef<string | null>(null);
+  /** Site preview opens next, with its panel. */
+  const opensSitePanel = useRef(false);
   const tool = useAnnotations({
     ...{ view, site },
-    onAdded: (about) => say(`Comment added to ${about.name}.`),
+    onAdded: (about) => say(`Comment added to ${about}.`),
     openPanel(isAsked) {
       if (!isAsked && (isCompact || isFull)) return;
       setFull(false);
       if (isCompact) setDrawer("right");
-      else setWide((before) => ({ ...before, right: true }));
+      else {
+        const set = opensSitePanel.current ? setSitePanels : setWide;
+        set((before) => ({ ...before, right: true }));
+      }
     },
     onShow({ address, story }) {
       if (story) setEdits((before) => ({ ...before, [story.id]: story.props }));
@@ -478,7 +485,9 @@ function Workspace({
     const needsPanel = area === "review" && step && step !== "variations";
     const isPreview = shownAt.current === currentAddress();
     shownAt.current = null;
-    setDrawer(needsPanel && !isPreview ? "right" : null);
+    const isAsked = opensSitePanel.current;
+    opensSitePanel.current = false;
+    setDrawer(isAsked || (needsPanel && !isPreview) ? "right" : null);
   }, [item?.id, area, step, isOnSite]);
   useEffect(() => {
     function press(event: KeyboardEvent) {
@@ -555,8 +564,27 @@ function Workspace({
       news: first,
     }),
   );
+  /** The panel of Site preview lists all of them, whatever page it shows. */
+  function openPageComments() {
+    if (!isOnSite) {
+      opensSitePanel.current = true;
+      navigate(links.siteStart, "push");
+    }
+    setFull(false);
+    if (isCompact) setDrawer("right");
+    else setSitePanels((before) => ({ ...before, right: true }));
+  }
   function openNews({ item: about, comment }: News) {
     setToast(null);
+    const thread = state?.comments.find(({ id }) => id === comment);
+    if (thread && isOnPage(thread)) {
+      if (!isOnSite) {
+        opensSitePanel.current = true;
+        tool.show(thread);
+      }
+      tool.open(thread.id);
+      return;
+    }
     const target = project.items.find(({ id }) => id === about);
     if (!target && comment !== null) setStrays(true);
     if (!target || !state) return;
@@ -586,7 +614,7 @@ function Workspace({
   const message = (
     <div role="status" className={cls("toast", !toast && "empty")}>
       {toast?.text}
-      {toast?.news?.item && (
+      {toast?.news && (
         <button
           type="button"
           onClick={() => toast.news && openNews(toast.news)}
@@ -598,7 +626,7 @@ function Workspace({
   );
 
   function rightPanel(): ReactNode {
-    if (site && !item) return <PageDetails site={site} tool={tool} />;
+    if (site && !item) return <PageDetails {...{ site, tool, onSent }} />;
     if (!item || !story) return null;
     if (area === "library")
       return (
@@ -612,7 +640,7 @@ function Workspace({
           checks={checks}
           reports={reports}
           tool={tool}
-          isOnSite={isOnSite}
+          shown={site}
           onSent={onSent}
           onStory={(slug: string, event: MouseEvent) =>
             picks.story(slug, event)
@@ -672,7 +700,7 @@ function Workspace({
         {bars && open.left && (
           <div className="panelHost" {...drawerProps("Items")}>
             <Library
-              {...{ area, strays }}
+              {...{ area, strays, onPages }}
               current={item}
               onClose={closeDrawer}
             />
@@ -779,6 +807,7 @@ function Workspace({
               send: () => void sendAll(),
               connect: () => setConnect({ sent: null }),
               strays,
+              onPages,
             },
             toggles: {
               compare: { name: "Compare", ...compare },

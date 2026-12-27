@@ -4,6 +4,7 @@ import type { Comment, CommentPlace } from "../../src/review/comments";
 import type { Variation } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import {
+  commentsInPages,
   commentsInside,
   commentsOn,
   findPreview,
@@ -14,7 +15,13 @@ import {
   partsOnPage,
   pinsIn,
   type SitePlace,
+  sortPageComments,
+  strayComments,
+  subjectsOnPage,
+  threadsOf,
 } from "../../src/review/places";
+import type { SitePage } from "../../src/review/site";
+import { isComponentOf, pathInStack } from "../../src/review/story-file";
 
 const item = (id: string, file: string): ReviewItem => ({
   ...{ id, file, name: id, group: "Components", kind: "component" },
@@ -118,6 +125,79 @@ describe("a comment on a page of the site", () => {
   });
 });
 
+describe("a comment about a page", () => {
+  const page = (route: string): SitePage => ({
+    ...{ route, name: route, path: null, item: null, uses: [] },
+    file: `src/routes${route}.tsx`,
+  });
+  const pages = [page("/about"), page("/events/$id")];
+  const on = (number: number, path: string, values: Partial<Comment> = {}) =>
+    comment(number, {
+      item: null,
+      place: { ...{ view: "site", path, device: "phone", theme: "dark" } },
+      ...values,
+    });
+  const list = [
+    on(1, "/events/7?tab=map"),
+    on(2, "/gone"),
+    on(3, "/about#team"),
+    on(4, "/events/8", { isResolved: true }),
+    on(5, "/events/7", { item: "card" }),
+    comment(6),
+  ];
+  const sorted = (known: SitePage[] | null, ...shown: string[]) => {
+    const found = sortPageComments(list, { pages: known, shown });
+    const numbers = (comments: Comment[]) =>
+      comments.map(({ number }) => number);
+    return [found.here, found.elsewhere, found.unlisted].map(numbers);
+  };
+
+  it("is listed with its page, whatever the parameters are", () => {
+    expect(sorted(pages, "/events/9")).toEqual([[1, 4], [3], [2]]);
+    expect(sorted(pages, "/")).toEqual([[], [3, 1, 4], [2]]);
+    expect(sorted(pages, "/about", "/events/1")).toEqual([[1, 3, 4], [], [2]]);
+  });
+  it("stays listed when no page has its path", () => {
+    expect(sorted(pages, "/gone?a=1")[0]).toEqual([2]);
+    expect(sorted([], "/")).toEqual([[], [], [1, 2, 3, 4]]);
+  });
+  it("is not outside the page list before the studio knows the pages", () => {
+    expect(sorted(null, "/gone")).toEqual([[2], [1, 3, 4], []]);
+  });
+  it("is no comment on a missing item, and holds up no item", () => {
+    expect(strayComments(items, list)).toEqual([]);
+    expect(strayComments([], list).map(({ number }) => number)).toEqual([5, 6]);
+    // The page got a story after someone wrote it.
+    const place: SitePlace = {
+      ...{ view: "site", item: "panel", path: "/" },
+      ...{ device: "phone", theme: "dark" },
+    };
+    expect(threadsOf("panel", [on(1, "/", { place })])).toEqual([]);
+    // Nothing says where this one was, so only the other list can have it.
+    const lost = comment(7, { item: null, place: null });
+    expect(strayComments(items, [lost])).toEqual([lost]);
+  });
+  it("is apart from a comment on a component of the page", () => {
+    const shown = { pages, shown: ["/events/1"] };
+    expect(commentsInPages(list, shown)).toEqual([list[4]]);
+  });
+  it("is the first choice on a page, unless the page is an item", () => {
+    const found = [
+      {
+        ...{ component: "Card", path: "#card", name: "div" },
+        file: "/src/components/ui/card.tsx",
+      },
+    ];
+    const names = (item: ReviewItem | null, parts = found) =>
+      subjectsOnPage(parts, { item, items }).map((subject) =>
+        subject.kind === "page" ? "page" : subject.part.item.id,
+      );
+    expect(names(null)).toEqual(["page", "card"]);
+    expect(names(null, [])).toEqual(["page"]);
+    expect(names(panel)).toEqual(["panel", "card"]);
+  });
+});
+
 describe("the preview of a comment", () => {
   it("finds the story of the built version", () => {
     expect(findPreview(place, items)?.story.id).toBe("panel--plain");
@@ -138,6 +218,26 @@ describe("the preview of a comment", () => {
     expect(findPreview(place, [card])).toBeNull();
     expect(findPreview({ ...place, design: "b" }, items)).toBeNull();
     expect(findPreview({ ...place, story: "other" }, items)).toBeNull();
+  });
+});
+
+describe("the file of an element", () => {
+  const read = (name: string) => pathInStack(name, "http://127.0.0.1:5173/a");
+  it("is the path on the dev server", () => {
+    expect(read("http://127.0.0.1:5173/src/routes/events.%24id.tsx?t=1")).toBe(
+      "/src/routes/events.$id.tsx",
+    );
+    expect(read("/@fs/home/ada/ui/card.tsx")).toBe("/@fs/home/ada/ui/card.tsx");
+  });
+  it("is an absolute path for a server component", () => {
+    const file = read(
+      "about://React/Server/file:///home/ada/app/src/app/%5Bid%5D/page.tsx?7",
+    );
+    expect(file).toBe("/@fs/home/ada/app/src/app/[id]/page.tsx");
+    expect(isComponentOf(file, "src/app/[id]/page.stories.tsx")).toBe(true);
+    expect(read("about://React/Server/file:///C:/app/page.tsx")).toBe(
+      "/@fs/C:/app/page.tsx",
+    );
   });
 });
 

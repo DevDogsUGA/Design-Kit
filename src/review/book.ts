@@ -69,7 +69,7 @@ import type {
   SettingsAnswer,
   SettingsRequest,
 } from "./settings-form";
-import type { SitePage } from "./site";
+import type { SitePage, SiteRoute } from "./site";
 import { readPages } from "./site-pages";
 import { createSourceReader, type SourceReader } from "./sources";
 import { createStoryTester, type StoryTesterOptions } from "./story-tests";
@@ -124,6 +124,8 @@ export interface ReviewBook {
   countReopened: (previews: Partial<Previews>) => Promise<Reopened | null>;
   /** The pages of the site, with the items that each one shows. */
   readSitePages: () => Promise<SitePage[]>;
+  /** The same pages without the items, which need every import of the app. */
+  readRoutes: () => Promise<SiteRoute[]>;
   /** Refuses new requests, and waits for every one that it has. */
   close: () => Promise<void>;
 }
@@ -1108,6 +1110,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         return isVerified
           ? countReopened(snapshot.facts, stored.saved, previews)
           : null;
+      }),
+    readRoutes: () =>
+      track(async () => {
+        const { config: current } = (await readCurrent()).snapshot;
+        return readPages(appDir, current).map(({ files: _, ...page }) => page);
       }),
     readSitePages: () =>
       track(async () => {

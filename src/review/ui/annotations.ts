@@ -15,38 +15,39 @@ import {
 } from "../address";
 import type { Comment, CommentPlace } from "../comments";
 import type { FrameReport } from "../frame-messages";
-import type { ReviewItem } from "../items";
 import {
   findPreview,
   type LibraryPlace,
-  type Part,
   partsAt,
-  partsOnPage,
+  type Subject,
+  subjectsOnPage,
 } from "../places";
+import type { SitePage } from "../site";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { typedSince, type Written } from "./drafts";
 import { isWorkspaceCovered } from "./drawer";
 import { ANSWER_MS, createPicks } from "./picks";
 import { INSPECT_KEY, isTyping, useIsHeld } from "./shortcuts";
+import { pageName } from "./site-pages";
 import { navigate, useAddress } from "./use-address";
 
 export interface Picked {
   place: CommentPlace;
   element: NonNullable<Comment["element"]>;
   label: string;
-  /** Empty on a page that is no item, with no item around the element. */
-  parts: readonly Part[];
-  /** The one that the comment belongs to. Null when there is none. */
-  part: Part | null;
+  /** What the comment can be about. The usual one comes first. */
+  subjects: readonly [Subject, ...Subject[]];
+  /** The one that the reviewer chose. */
+  subject: Subject;
   /** Where the click was in the element, from 0 to 1. */
   point: { x: number; y: number };
   /**
-   * `ItemReview.source` of each part when the reviewer picked the element. The
+   * `ItemReview.source` of each item when the reviewer picked the element. The
    * code can change while they write.
    */
   sources: Readonly<Record<string, string>>;
-  /** `ItemReview.earlierMoves` of each part, from the same moment. */
+  /** `ItemReview.earlierMoves` of each item, from the same moment. */
   earlierMoves: Readonly<Record<string, readonly string[]>>;
   /** After a pick with the keyboard, the focus goes back to the preview. */
   refocus: (() => void) | null;
@@ -78,7 +79,7 @@ export interface Annotations {
     place: CommentPlace,
     focus: () => void,
   ) => void;
-  choosePart: (part: Part) => void;
+  chooseSubject: (subject: Subject) => void;
   draft: Written;
   setDraft: (draft: Written) => void;
   /** Saves the draft as a comment. */
@@ -186,6 +187,16 @@ export const labelOf = ({
   // A story's own function has a name that says nothing, such as "render".
   component && /^[A-Z]/.test(component) ? `${component} · ${name}` : name;
 
+/** The name of what a comment is about, for the reviewer. */
+export function subjectName(
+  subject: Subject,
+  place: CommentPlace,
+  pages: readonly SitePage[],
+): string {
+  if (subject.kind === "item") return subject.part.item.name;
+  return place.view === "site" ? pageName(pages, place.path) : "";
+}
+
 export function useAnnotations({
   view,
   site,
@@ -196,7 +207,8 @@ export function useAnnotations({
   view: View;
   /** Set while the pages of the site are on screen. */
   site: SiteView | null;
-  onAdded: (about: ReviewItem) => void;
+  /** Gets the name of the item or the page that the new comment is about. */
+  onAdded: (about: string) => void;
   /** Without `isAsked`, only next to the preview and not over it. */
   openPanel: (isAsked: boolean) => void;
   /** Before the page opens the address of a comment's preview. */
@@ -207,7 +219,8 @@ export function useAnnotations({
   }) => void;
 }): Annotations {
   const { area, item, step } = view;
-  const { project, state } = useStudio();
+  const { project, state, site: known } = useStudio();
+  const { pages } = known;
   const inspect = useInspect(site ? "site" : area);
   const [isPaused, setPaused] = useState(false);
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -252,14 +265,15 @@ export function useAnnotations({
   }
   async function save() {
     const text = draft.text.trim();
-    if (!picked?.part || picked.next || !text || isSaving) return;
-    const { place, element, part, sources, earlierMoves } = picked;
+    if (!picked || picked.next || !text || isSaving) return;
+    const { place, element, subject, sources, earlierMoves } = picked;
+    const about = subject.kind === "item" ? subject.part.item : null;
     const outcome = await run({
       type: "add-comment",
-      item: part.item.id,
+      item: about?.id ?? null,
       ...{ place, element, text, severity: draft.severity },
-      source: sources[part.item.id] ?? null,
-      earlierMoves: [part.item.id, place.item ?? ""].flatMap(
+      source: about ? (sources[about.id] ?? null) : null,
+      earlierMoves: [about?.id ?? "", place.item ?? ""].flatMap(
         (id) => earlierMoves[id] ?? [],
       ),
     });
@@ -270,10 +284,11 @@ export function useAnnotations({
     setDraft(rest ? { ...latest.current, text: rest } : BLANK);
     if (!rest) close();
     const added = outcome.state.comments.findLast(
-      (comment) => comment.item === part.item.id && comment.text === text,
+      (comment) =>
+        comment.item === (about?.id ?? null) && comment.text === text,
     );
     if (added) openThread(added.id, false);
-    onAdded(part.item);
+    onAdded(subjectName(subject, place, pages));
   }
   function openThread(comment: string, isAsked: boolean) {
     setFocused(comment);
@@ -361,20 +376,30 @@ export function useAnnotations({
       setNext("gone");
       if (!state || isSaving) return;
       const { items } = project;
-      let parts: Part[];
+      let subjects: Picked["subjects"];
       if (place.view === "site") {
         const own = items.find(({ id }) => id === place.item) ?? null;
-        parts = partsOnPage(report.parts, { item: own, items });
+        subjects = subjectsOnPage(report.parts, { item: own, items });
       } else {
         if (!item || !state.items[item.id]) return;
-        parts = partsAt(report.parts, { item, items, reviews: state.items });
+        const reviews = state.items;
+        const [own, ...inner] = partsAt(report.parts, { item, items, reviews });
+        subjects = [
+          { kind: "item", part: own },
+          ...inner.map((part): Subject => ({ kind: "item", part })),
+        ];
       }
+      const parts = subjects.flatMap((one) =>
+        one.kind === "item" ? [one.part] : [],
+      );
       // Inside the outline, the reviewer looks at that component.
-      const part =
-        parts.find((one) => one.item.id === site?.item) ?? parts[0] ?? null;
+      const subject =
+        subjects.find(
+          (one) => one.kind === "item" && one.part.item.id === site?.item,
+        ) ?? subjects[0];
       const { rect: _, ...element } = report.element;
       setPicked({
-        ...{ place, element, parts, part, point: report.point },
+        ...{ place, element, subjects, subject, point: report.point },
         label: labelOf({
           name: element.name,
           component: element.sources[0]?.component,
@@ -395,7 +420,7 @@ export function useAnnotations({
         next: null,
       });
     },
-    choosePart: (part) => setPicked(picked && { ...picked, part }),
+    chooseSubject: (subject) => setPicked(picked && { ...picked, subject }),
     save: () => void save(),
     cancel() {
       setDraft(BLANK);

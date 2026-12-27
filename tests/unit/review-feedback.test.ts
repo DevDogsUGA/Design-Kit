@@ -8,12 +8,15 @@ import type {
 import {
   describeFeedback,
   sendingOf,
+  unsentAmong,
   unsentFeedback,
   unsentStrays,
 } from "../../src/review/feedback";
 import type { ReviewItem } from "../../src/review/items";
 import { feedbackMarkdown } from "../../src/review/markdown";
+import type { SitePlace } from "../../src/review/places";
 import { mergeDevices } from "../../src/review/project";
+import type { SitePage } from "../../src/review/site";
 
 const item = (id: string, name: string): ReviewItem => ({
   ...{ id, name, file: `src/${id}.stories.tsx`, group: "Components" },
@@ -130,6 +133,25 @@ describe("the feedback to send", () => {
     expect(strays.comments.map(({ number }) => number)).toEqual([2, 3, 6]);
     expect(strays.changes).toEqual([]);
   });
+  it("has the comments on pages, which no item can lose", () => {
+    const place: SitePlace = {
+      ...{ view: "site", path: "/about", device: "phone", theme: "dark" },
+    };
+    const pages = stateWith({
+      comments: [
+        comment(1, { item: null, place }),
+        comment(2, { item: null, place: { ...place, path: "/gone" } }),
+        comment(3, { item: null, place, isSent: true }),
+        comment(4, { item: "card", place }),
+      ],
+    });
+    const sent = (feedback: { comments: Comment[] }) =>
+      feedback.comments.map(({ number }) => number);
+    expect(sent(unsentFeedback(pages, null))).toEqual([1, 2, 4]);
+    expect(sent(unsentFeedback(pages, "card"))).toEqual([4]);
+    expect(sent(unsentStrays(pages))).toEqual([]);
+    expect(sent(unsentAmong(pages.comments.slice(1, 3)))).toEqual([2]);
+  });
   it("carries the versions that are on screen", () => {
     expect(sendingOf(unsentFeedback(state, "card"), state)).toEqual({
       type: "send-feedback",
@@ -172,6 +194,7 @@ describe("the feedback as Markdown", () => {
       changes: [change("look", "sent"), change("size", "draft")],
     }),
     "Shop",
+    [],
   );
   it("has the open feedback that was sent", () => {
     expect(text).toContain("# Review of Shop");
@@ -186,11 +209,58 @@ describe("the feedback as Markdown", () => {
     expect(text).toContain("- Claude replied: Which verb?");
     expect(text).toContain("### Change: Change look\n\n- Build it.");
   });
+  it("has the comments on a page with its route, its file and its path", () => {
+    const place: SitePlace = {
+      ...{ view: "site", path: "/events/7?tab=map" },
+      ...{ device: "phone", theme: "dark" },
+    };
+    const page: SitePage = {
+      ...{ route: "/events/$id", name: "$id", path: "/events/42" },
+      ...{ file: "src/routes/events.$id.tsx", item: null, uses: [] },
+    };
+    const about = { item: null, isSent: true } as const;
+    const onPages = feedbackMarkdown(
+      stateWith({
+        comments: [
+          comment(1, { ...about, place }),
+          comment(2, { ...about, place: { ...place, path: "/gone#top" } }),
+          comment(3, {
+            ...about,
+            place: { ...place, path: "/events/8" },
+            severity: "suggestion",
+          }),
+        ],
+      }),
+      "Shop",
+      [page],
+    );
+    expect(onPages).toContain(
+      "## Route `/events/$id`\n\nPage file: `src/routes/events.$id.tsx`\n\n### Comment 1, must fix\n\n> Text 1\n\n- Preview: page `/events/7?tab=map`, 375 px, dark theme\n\n### Comment 3, suggestion",
+    );
+    expect(onPages).toContain(
+      "## Path `/gone`\n\nNo route file has this path.\n\n### Comment 2",
+    );
+    expect(onPages).not.toContain("Other comments");
+  });
+  it("says nothing about route files while the pages are not read", () => {
+    const place: SitePlace = {
+      ...{ view: "site", path: "/events/7" },
+      ...{ device: "phone", theme: "dark" },
+    };
+    const comments = [comment(1, { item: null, isSent: true, place })];
+    const unread = feedbackMarkdown(stateWith({ comments }), "Shop", null);
+    expect(unread).toContain("## Path `/events/7`\n\n### Comment 1");
+    expect(unread).not.toContain("route file");
+  });
   it("leaves out what is resolved or not sent", () => {
     expect(text).not.toMatch(/Text 1|Text 3|Change size|## Badge/);
   });
   it("says so when nothing is open", () => {
-    const empty = feedbackMarkdown(stateWith({ comments: [comment(1)] }), "A");
+    const empty = feedbackMarkdown(
+      stateWith({ comments: [comment(1)] }),
+      "A",
+      [],
+    );
     expect(empty).toContain("no feedback that is still open");
     expect(text).not.toContain("no feedback");
   });
@@ -201,6 +271,7 @@ describe("the feedback as Markdown", () => {
       feedbackMarkdown(
         stateWith({ comments: [comment(1, { isSent: true, replies })] }),
         "Shop",
+        [],
       ),
     ).toContain("- Eve \\#\\# Comment 9 \\<b\\> replied: Done.");
   });

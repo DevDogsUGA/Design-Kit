@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Comment } from "../../src/review/comments";
 import type { ReviewItem } from "../../src/review/items";
+import type { SitePlace } from "../../src/review/places";
 import { mergeDevices } from "../../src/review/project";
 import {
   draftAfterSave,
   draftOf,
   lostDrafts,
+  lostPageDrafts,
   readDrafts,
   setDraft,
   takeOver,
@@ -128,6 +130,21 @@ describe("a draft whose comment is gone", () => {
     expect(keys(state([]), "card")).toEqual(["reply c1", "edit c2"]);
     expect(keys(state([]), "badge")).toEqual([]);
     expect(keys(state([]), null)).toEqual([]);
+  });
+  it("shows with the comments on pages when it was one", () => {
+    const place: SitePlace = {
+      ...{ view: "site", path: "/about", device: "phone", theme: "dark" },
+    };
+    const onPage = comment({ item: null, place });
+    const written = new Map([
+      ["reply c1", draftOf(onPage, "My reply")],
+    ] as const);
+    expect(lostPageDrafts(written, state([])).map(([key]) => key)).toEqual([
+      "reply c1",
+    ]);
+    expect(lostPageDrafts(written, state([onPage]))).toEqual([]);
+    expect(lostPageDrafts(drafts, state([]))).toEqual([]);
+    expect(lostDrafts(written, state([]), null)).toEqual([]);
   });
   it("shows with the stray comments when its item is gone too", () => {
     expect(keys(state([], []), null)).toEqual(["reply c1", "edit c2"]);

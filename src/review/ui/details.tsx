@@ -1,5 +1,6 @@
 import { ChevronRight, ExternalLink, RotateCcw, Shapes } from "lucide-react";
 import type { MouseEvent } from "react";
+import type { SiteView } from "../address";
 import { ITEM_STATUSES, type ItemReview, type ReviewState } from "../contract";
 import type { ReviewItem, ReviewStory } from "../items";
 import { unsentFeedback } from "../feedback";
@@ -18,6 +19,7 @@ import { type Loaded, useProps } from "./data";
 import { DecisionSummary } from "./decisions";
 import { type OnSent, SendFeedback } from "./feedback";
 import { Hierarchy } from "./hierarchy";
+import { PageComments } from "./page-comments";
 import { PagesOfItem } from "./site";
 import { isCovered } from "./status";
 import { Section, StudioLink } from "./ui";
@@ -40,7 +42,7 @@ export function Details({
   checks,
   reports,
   tool,
-  isOnSite,
+  shown,
   onSent,
   onStory,
   onArgs,
@@ -57,13 +59,14 @@ export function Details({
   checks: CheckRun;
   reports: Reports;
   tool: Annotations;
-  /** The pages are on screen, so no story shows and no props change. */
-  isOnSite: boolean;
+  /** Set while pages are on screen, so no story shows and no props change. */
+  shown: SiteView | null;
   onSent: OnSent;
   onStory: (slug: string, event: MouseEvent) => void;
   onArgs: (args: Args) => void;
 }) {
   const { project, state, site } = useStudio();
+  const isOnSite = shown !== null;
   const pages = pagesOf(item.id, site.pages);
   // A design of the item is another component of the app's Storybook.
   const component = story.id.slice(0, story.id.lastIndexOf("--"));
@@ -133,6 +136,7 @@ export function Details({
           <PagesOfItem item={item} pages={pages} />
         </Section>
       )}
+      {shown && <PageComments {...{ tool, onSent }} site={shown} hasItem />}
       {state && review && (
         <ReviewDetails
           {...{ item, state, review, checks, reports, tool, onSent }}

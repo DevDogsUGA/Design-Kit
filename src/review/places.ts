@@ -4,6 +4,7 @@ import type { Comment, CommentPlace } from "./comments";
 import type { ItemReview, VariationKey } from "./contract";
 import type { FramePart } from "./frame-messages";
 import type { ReviewItem, ReviewStory } from "./items";
+import { pageAt, pageKeyOf, type SitePage } from "./site";
 import { isComponentOf } from "./story-file";
 
 /** `story` is a slug, so a comment keeps its place when a draft moves. */
@@ -62,6 +63,25 @@ export function partsOnPage(
   ];
 }
 
+/** What a comment is about: a page of the site, or an item. */
+export type Subject = { kind: "page" } | { kind: "item"; part: Part };
+
+/**
+ * What a comment on an element of a page can be about. The page comes first. A
+ * page with a story is an item of the library, so that item stands for it.
+ */
+export function subjectsOnPage(
+  found: readonly FramePart[],
+  about: Parameters<typeof partsOnPage>[1],
+): [Subject, ...Subject[]] {
+  const [first, ...others] = partsOnPage(found, about).map((part): Subject => ({
+    kind: "item",
+    part,
+  }));
+  if (!first) return [{ kind: "page" }];
+  return about.item ? [first, ...others] : [{ kind: "page" }, first, ...others];
+}
+
 function innerParts(
   found: readonly FramePart[],
   others: readonly ReviewItem[],
@@ -107,6 +127,74 @@ export function findPreview(
   return story ? { item, story, place } : null;
 }
 
+/** A comment on a page of the site. It has no item, and holds nothing up. */
+export type PageComment = Comment & { item: null; place: SitePlace };
+export const isOnPage = (comment: Comment): comment is PageComment =>
+  comment.item === null && comment.place?.view === "site";
+
+export interface PageComments {
+  /** On the pages that are on screen, with any parameters. */
+  here: PageComment[];
+  /** In the order of the page list. */
+  elsewhere: PageComment[];
+  /**
+   * The page list has no page for their path. The page can be gone, or it is one
+   * that the list never had, such as a static file.
+   */
+  unlisted: PageComment[];
+}
+
+interface ShownPages {
+  /** Null until the studio knows the pages. */
+  pages: readonly SitePage[] | null;
+  /** Paths of the pages on screen. */
+  shown: readonly string[];
+}
+
+/** True for a path of a page that is on screen. */
+function createIsShown({ pages, shown }: ShownPages) {
+  const known = pages ?? [];
+  const keys = new Set(shown.map((path) => pageKeyOf(known, path)));
+  return (path: string) => keys.has(pageKeyOf(known, path));
+}
+
+/** Comments on components that someone wrote on a page that is on screen. */
+export function commentsInPages(
+  comments: readonly Comment[],
+  shown: ShownPages,
+): Comment[] {
+  const isShown = createIsShown(shown);
+  return comments.filter(
+    ({ item, place }) =>
+      item !== null && place?.view === "site" && isShown(place.path),
+  );
+}
+
+/** Every comment on a page, once. */
+export function sortPageComments(
+  comments: readonly Comment[],
+  { pages, shown }: ShownPages,
+): PageComments {
+  const known = pages ?? [];
+  const isShown = createIsShown({ pages, shown });
+  const isHere = ({ place }: PageComment) => isShown(place.path);
+  const orderOf = ({ place }: PageComment) => {
+    const page = pageAt(known, place.path);
+    return page ? known.indexOf(page) : -1;
+  };
+  const all = comments.filter(isOnPage);
+  const others = all.filter((comment) => !isHere(comment));
+  const isListed = (comment: PageComment) =>
+    pages === null || orderOf(comment) !== -1;
+  return {
+    here: all.filter(isHere),
+    elsewhere: others
+      .filter(isListed)
+      .sort((a, b) => orderOf(a) - orderOf(b) || a.number - b.number),
+    unlisted: others.filter((comment) => !isListed(comment)),
+  };
+}
+
 /** The comments that an item has to settle. */
 export const commentsOn = (
   item: string,
@@ -122,7 +210,10 @@ export const commentsInside = (
   comments: readonly Comment[],
 ): Comment[] =>
   comments.filter(
-    ({ item: about, place }) => about !== item && place?.item === item,
+    (comment) =>
+      comment.item !== item &&
+      comment.place?.item === item &&
+      !isOnPage(comment),
   );
 
 /** Every comment that the item's panel lists. */
@@ -134,13 +225,18 @@ export const threadsOf = (
   ...commentsInside(item, comments),
 ];
 
-/** Comments that no item's panel lists, because the app lost their item. */
+/**
+ * Comments that no panel lists, because the app lost their item. The panel of
+ * Site preview has those on a page.
+ */
 export const strayComments = (
   items: readonly Pick<ReviewItem, "id">[],
   comments: readonly Comment[],
 ): Comment[] =>
-  comments.filter((comment) =>
-    items.every(({ id }) => threadsOf(id, [comment]).length === 0),
+  comments.filter(
+    (comment) =>
+      !isOnPage(comment) &&
+      items.every(({ id }) => threadsOf(id, [comment]).length === 0),
   );
 
 export const countOpenThreads = (comments: readonly Comment[]): number =>

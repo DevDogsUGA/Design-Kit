@@ -20,6 +20,7 @@ import {
 } from "./agent-work";
 import type { ReviewBook } from "./book";
 import type { ReviewEvent } from "./comments";
+import type { ReviewState } from "./contract";
 import { FILE_EDIT } from "./events";
 
 /** More of them would not fit in the context of an agent. */
@@ -59,7 +60,14 @@ function createRunner({ book, origin }: Studio, closed: AbortSignal): CallTool {
       milliseconds: 0,
     });
     const state = await book.readState({ role: "agent", name });
-    return { state, origin, cursor };
+    return { ...(await workOf(state)), cursor };
+  }
+
+  async function workOf(state: ReviewState): Promise<Work> {
+    const isAsked = state.comments.some(({ place }) => place?.view === "site");
+    // A route file that disappears now must not take the comments away.
+    const pages = isAsked ? await book.readRoutes().catch(() => []) : [];
+    return { state, origin, pages };
   }
 
   async function act(
@@ -73,7 +81,7 @@ function createRunner({ book, origin }: Studio, closed: AbortSignal): CallTool {
       name: name.replace(/\s+/g, " "),
     });
     return result.ok
-      ? answer(describe({ state: result.state, origin }))
+      ? answer(describe(await workOf(result.state)))
       : failure(result.error);
   }
 

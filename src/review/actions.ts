@@ -281,7 +281,7 @@ function changeComments(
   if (isOld)
     return refuse(
       by.role === "agent"
-        ? `Comment ${comment.number} changed after you read it. Call get_item again.`
+        ? `Comment ${comment.number} changed after you read it. Call ${comment.item === null ? "list_work" : "get_item"} again.`
         : changedCommentText(comment),
     );
   switch (action.type) {

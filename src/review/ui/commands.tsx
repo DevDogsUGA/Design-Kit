@@ -80,6 +80,7 @@ export function listCommands({
     send: () => void;
     connect: () => void;
     strays: { count: number; open: () => void };
+    onPages: { count: number; open: () => void };
   };
 }): Command[] {
   const { item } = view;
@@ -180,6 +181,20 @@ export function listCommands({
             note: String(feedback.unsent),
             more: "agents comments changes",
             run: feedback.send,
+          } satisfies Command,
+        ]
+      : []),
+    ...(feedback.onPages.count > 0
+      ? [
+          {
+            id: "page comments",
+            kind: "command",
+            group: "Commands",
+            name: "Comments on pages",
+            icon: MessageSquare,
+            note: String(feedback.onPages.count),
+            more: "site preview",
+            run: feedback.onPages.open,
           } satisfies Command,
         ]
       : []),

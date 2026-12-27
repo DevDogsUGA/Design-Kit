@@ -11,12 +11,15 @@ import {
   type Variation,
 } from "./contract";
 import type { ReviewItem } from "./items";
+import { pageAt, type SiteRoute } from "./site";
 import { askedIn } from "./threads";
 
 /** `origin` is the address of the studio. */
 export interface Work {
   state: ReviewState;
   origin: string;
+  /** Of the site. Empty when no comment needs them. */
+  pages: readonly SiteRoute[];
 }
 
 const timeText = (at: number) => new Date(at).toISOString();
@@ -27,7 +30,7 @@ const statusOf = (state: ReviewState, id: string) => {
   return review && ITEM_STATUSES[review.status];
 };
 
-export function describeComment({ state, origin }: Work, comment: Comment) {
+export function describeComment(work: Work, comment: Comment) {
   const { place, element, addressed } = comment;
   const [source] = element?.sources ?? [];
   return {
@@ -61,7 +64,7 @@ export function describeComment({ state, origin }: Work, comment: Comment) {
         html: element.html,
       },
     }),
-    ...(place && { place: describePlace({ state, origin }, place) }),
+    ...(place && { place: describePlace(work, place) }),
     replies: comment.replies.map(({ by, text, at }) => ({
       ...{ by, text },
       at: timeText(at),
@@ -82,14 +85,18 @@ function sourceText({ file, line }: { file: string; line: number }): string {
 }
 
 function describePlace(
-  { state, origin }: Work,
+  { state, origin, pages }: Work,
   place: NonNullable<Comment["place"]>,
 ) {
   if (place.view === "site") {
     const { path, device, theme } = place;
     const shown = { pages: [path], devices: [device], themes: [theme] };
+    const page = pageAt(pages, path);
     return {
-      ...{ page: path, device, theme },
+      page: path,
+      // Null for a page that is gone, or that has no route file.
+      ...{ route: page?.route ?? null, file: page?.file ?? null },
+      ...{ device, theme },
       open: origin + formatSiteAddress(shown, state.project),
     };
   }
@@ -275,7 +282,8 @@ export function listWork(work: Work, all: boolean) {
             item.requestedChanges.length > 0 ||
             item.failedChecks > 0,
         ),
-    // About a page of the site, or about an item that is gone.
+    // About a page of the site, or about an item that is gone. Nothing else
+    // names these, so an agent works from this list.
     otherComments: open
       .filter(({ item }) => !itemOf(state, item))
       .map((comment) => describeComment(work, comment)),
