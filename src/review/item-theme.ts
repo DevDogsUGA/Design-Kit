@@ -27,12 +27,15 @@ export interface ItemTheme {
 
 export function createItemTheme({
   theme,
+  built,
   files,
   components,
   setup,
   scanner,
 }: {
   theme: ThemeSheets;
+  /** The source of the built files that the theme loads. */
+  built: ReadonlySet<string>;
   files: OpenFiles;
   /**
    * The files of every component. A page of documentation can name each class of
@@ -46,7 +49,26 @@ export function createItemTheme({
   if (theme.sheets.length === 0)
     return { trace: () => NO_THEME, all: () => NO_THEME };
 
-  const loaded = theme.packages.map(scanner.read);
+  const packagesOf = cached((file) =>
+    (files.load(file)?.imports ?? []).flatMap(
+      ({ text, names, isSearched }): FoundNames[] =>
+        !isSearched && files.resolve(text, file).kind === "package"
+          ? [
+              scanner.read({
+                path: withoutQuery(text),
+                from: file,
+                isStyle: STYLE_FILE.test(file),
+                ...(names && { names }),
+              }),
+            ]
+          : [],
+    ),
+  );
+  const loaded = [
+    ...theme.packages.map(scanner.read),
+    ...(built.size > 0 ? [namesOf(built, files)] : []),
+    ...[...built].flatMap(packagesOf),
+  ];
   const tracer = createThemeTracer({
     sheets: theme.sheets,
     known: (name) => !ALWAYS_NAMED.includes(name) && isNamed(name),
@@ -77,21 +99,6 @@ export function createItemTheme({
   const wordsIn = cached((file) => [
     ...new Set([...(files.load(file)?.names ?? [])].flatMap(wordsOfName)),
   ]);
-  const packagesOf = cached((file) =>
-    (files.load(file)?.imports ?? []).flatMap(
-      ({ text, names, isSearched }): FoundNames[] =>
-        !isSearched && files.resolve(text, file).kind === "package"
-          ? [
-              scanner.read({
-                path: withoutQuery(text),
-                from: file,
-                isStyle: STYLE_FILE.test(file),
-                ...(names && { names }),
-              }),
-            ]
-          : [],
-    ),
-  );
 
   return {
     trace(own) {
@@ -105,6 +112,18 @@ export function createItemTheme({
     },
     all: tracer.all,
   };
+}
+
+/**
+ * What a built style sheet can take from the theme. Nobody can read that sheet,
+ * so each full name of a token in the source of its package counts.
+ */
+function namesOf(paths: ReadonlySet<string>, files: OpenFiles): FoundNames {
+  const names = new Set(
+    [...paths].flatMap((file) => [...(files.load(file)?.names ?? [])]),
+  );
+  const tokens = [...names].filter((name) => name.startsWith("--"));
+  return { tokens: new Set(tokens), classes: new Set(), calls: [], names };
 }
 
 function cached<T>(read: (key: string) => T): (key: string) => T {

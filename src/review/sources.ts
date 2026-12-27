@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import type { DesignKitConfig } from "../core/config";
 import { withoutQuery } from "../core/imports";
 import { sha256 } from "../core/transaction";
+import type { CommitFiles } from "./commit-files";
 import { createItemTheme } from "./item-theme";
 import type { ReviewItem } from "./items";
 import { createPackageScanner } from "./package-names";
@@ -11,7 +12,9 @@ import type { MissingFile } from "./repository";
 import {
   createSourceFiles,
   type OpenFiles,
+  type Problem,
   STORY_SUFFIX,
+  type Target,
 } from "./source-files";
 import { createThemeSheetReader } from "./theme-sheets";
 import type { TracedTheme } from "./theme-trace";
@@ -27,6 +30,13 @@ export interface ItemSources {
    * out when nothing is missing.
    */
   missing?: MissingFile[];
+  /**
+   * Only for a commit. The packages with a file that a build writes, so `files`
+   * has everything that the commit has of them. Left out without one.
+   */
+  standIns?: string[];
+  /** Only for a commit. Why `files` is not complete. Left out without one. */
+  problems?: Problem[];
 }
 
 export type SourceItem = Pick<ReviewItem, "id" | "kind" | "file">;
@@ -62,6 +72,11 @@ interface Reached {
    */
   links: [through: string, line: string][];
   missing: MissingFile[];
+  /** Names of packages, as in `ItemSources`. */
+  standIns: string[];
+  /** Files of those packages that count without their imports. */
+  quiet: string[];
+  problems: Problem[];
   /** True when the file reads the text of a theme file, as with `?raw`. */
   showsTheme: boolean;
 }
@@ -72,17 +87,26 @@ interface Reached {
  * files of the app that Git ignores, and at `.storybook`, whose preview file
  * belongs to no component. The preview loads the theme for every item, so each
  * one also gets the parts of the theme that it depends on.
+ *
+ * With `commit`, it reads the files of a commit that nobody trusts. Then every
+ * import has to lead to something: a file of the commit, a package of the
+ * trusted checkout, or a package whose built file the commit lacks.
  */
 export function createSourceReader({
   appDir,
   config,
+  commit,
 }: {
   appDir: string;
   config: DesignKitConfig;
+  commit?: CommitFiles;
 }): SourceReader & PageSourceReader {
-  const finder = createPackageFinder();
-  const scanner = createPackageScanner(finder);
-  const sourceFiles = createSourceFiles({ appDir, config }, finder);
+  const finder = createPackageFinder(commit);
+  const scanner = createPackageScanner(finder, commit?.locate);
+  const sourceFiles = createSourceFiles(
+    { appDir, config, ...(commit && { commit }) },
+    finder,
+  );
   const { paths, keyOf, pathInHash } = sourceFiles;
   const themeSheets = createThemeSheetReader(sourceFiles);
   let scanned = finder.version();
@@ -199,10 +223,10 @@ export function createSourceReader({
       start: string,
       names: readonly string[] | undefined,
       ownersOf: (file: string) => Set<string> | undefined,
-    ): Pick<Reached, "files" | "links" | "missing"> {
+    ): Omit<Reached, "showsTheme"> {
       const found = new Set<string>();
-      const links: Reached["links"] = [];
-      const missing: MissingFile[] = [];
+      const more = nothingReached();
+      const { links } = more;
       const seen = new Set<string>();
       const visit = (file: string, wanted?: readonly string[]) => {
         const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
@@ -226,7 +250,7 @@ export function createSourceReader({
               file,
               `${name ?? exported} ${next} ${target.kind === "file" ? pathInHash(target.file) + query : specifier}`,
             ]);
-            if (target.kind === "missing") missing.push(target.missing);
+            for (const entry of note(target, more)) found.add(entry);
             if (target.kind === "file")
               visit(target.file, next === null ? undefined : [next]);
           }
@@ -244,7 +268,35 @@ export function createSourceReader({
         }
       };
       visit(start, names);
-      return { files: [...found], links, missing };
+      return { ...more, files: [...found] };
+    }
+
+    /** Keeps what a target says about the item, and gives the files behind it. */
+    function note(
+      target: Target,
+      into: Pick<Reached, "missing" | "standIns" | "quiet" | "problems">,
+    ): readonly string[] {
+      switch (target.kind) {
+        case "missing":
+          into.missing.push(target.missing);
+          return [];
+        case "built":
+          into.standIns.push(target.package);
+          into.quiet.push(...target.quiet);
+          into.problems.push(...target.problems);
+          return target.files;
+        case "package":
+        case "unknown":
+          if (target.problem) into.problems.push(target.problem);
+          return [];
+        case "file":
+        case "none":
+          return [];
+        default: {
+          const _exhaustive: never = target;
+          return _exhaustive;
+        }
+      }
     }
 
     function hasExport(
@@ -267,13 +319,14 @@ export function createSourceReader({
     function importsOf(file: string): Reached {
       let found = targets.get(file);
       if (found) return found;
-      found = { files: [], links: [], missing: [], showsTheme: false };
+      found = { ...nothingReached(), showsTheme: false };
       const reached = new Set<string>();
       const imports = load(file)?.imports ?? [];
-      for (const [place, { text, names, isSearched }] of imports.entries()) {
+      for (const [place, specifier] of imports.entries()) {
+        const { text, names, isSearched, isType } = specifier;
         if (isSearched) continue;
-        const target = files.resolve(text, file);
-        if (target.kind === "missing") found.missing.push(target.missing);
+        const target = files.resolve(text, file, isType);
+        for (const entry of note(target, found)) reached.add(entry);
         if (target.kind !== "file") continue;
         // A promotion can change the text of the import, but not its place.
         if (target.manifest)
@@ -290,6 +343,9 @@ export function createSourceReader({
         for (const entry of next.files) reached.add(entry);
         found.links.push(...next.links);
         found.missing.push(...next.missing);
+        found.standIns.push(...next.standIns);
+        found.quiet.push(...next.quiet);
+        found.problems.push(...next.problems);
       }
       found.files = [...reached];
       targets.set(file, found);
@@ -311,8 +367,11 @@ export function createSourceReader({
     }
     const reached = entries.map((entry) => reach([entry]));
     const setup = reach(storybook);
+    // The theme loads these for every item.
+    const builtForTheme = reach(theme.built.flatMap((target) => target.files));
     const itemTheme = createItemTheme({
       theme,
+      built: builtForTheme,
       files,
       components: new Set(
         reached.flatMap((own, index) =>
@@ -326,6 +385,11 @@ export function createSourceReader({
       ...theme.missing,
       ...[...setup].flatMap((file) => importsOf(file).missing),
     ];
+    const problemsForAll = [
+      ...theme.problems,
+      ...theme.built.flatMap((target) => target.problems),
+      ...[...setup].flatMap((file) => importsOf(file).problems),
+    ];
 
     return Object.fromEntries(
       items.map(({ id, kind }, index): [string, ItemSources] => {
@@ -335,7 +399,11 @@ export function createSourceReader({
           kind === "docs" ||
           [...own].some((file) => importsOf(file).showsTheme);
         const traced = showsTheme ? itemTheme.all() : itemTheme.trace(own);
-        const all = new Set([...own, ...reach(traced.files)]);
+        const all = new Set([...own, ...reach(traced.files), ...builtForTheme]);
+        const quiet = [
+          ...theme.built.flatMap((target) => target.quiet),
+          ...[...all].flatMap((file) => importsOf(file).quiet),
+        ].filter((file) => !all.has(file));
 
         const uses = new Set<string>();
         const mine = new Set([entry]);
@@ -350,12 +418,24 @@ export function createSourceReader({
           ...always,
           ...[...all].flatMap((file) => importsOf(file).missing),
         ]);
+        const standIns = new Set([
+          ...theme.built.map((target) => target.package),
+          ...[...all].flatMap((file) => importsOf(file).standIns),
+        ]);
+        const problems = new Map(
+          [
+            ...problemsForAll,
+            ...[...all].flatMap((file) => importsOf(file).problems),
+          ].map((problem) => [problem.text, problem]),
+        );
         return [
           id,
           {
-            files: hashes(all, traced),
+            files: hashes(all, quiet, traced),
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
+            ...(standIns.size > 0 && { standIns: [...standIns].sort() }),
+            ...(problems.size > 0 && { problems: [...problems.values()] }),
           },
         ];
       }),
@@ -363,9 +443,14 @@ export function createSourceReader({
 
     function hashes(
       all: Iterable<string>,
+      quiet: Iterable<string>,
       traced: TracedTheme,
     ): Record<string, string> {
       const found = new Map<string, string>();
+      for (const file of quiet) {
+        const source = load(file);
+        if (source) found.set(file, source.hash);
+      }
       const lines = new Map<string, Set<string>>();
       for (const file of all) {
         const source = load(file);
@@ -381,7 +466,11 @@ export function createSourceReader({
         const own = found.get(through) ?? [];
         found.set(through, sha256([...used].sort().concat(own).join("\n")));
       }
-      for (const [file, hash] of traced.hashes) found.set(file, hash);
+      for (const [file, hash] of traced.hashes) {
+        // A built file can come from any part of a sheet in the same package.
+        const whole = commit && found.get(file);
+        found.set(file, whole ? sha256(`${whole}\n${hash}`) : hash);
+      }
       return Object.fromEntries(
         [...found]
           .map(([file, hash]) => [keyOf(file), hash] as const)
@@ -390,6 +479,15 @@ export function createSourceReader({
     }
   }
 }
+
+const nothingReached = (): Omit<Reached, "showsTheme"> => ({
+  files: [],
+  links: [],
+  missing: [],
+  standIns: [],
+  quiet: [],
+  problems: [],
+});
 
 function distinct(files: readonly MissingFile[]): MissingFile[] {
   return [...new Map(files.map((entry) => [entry.file, entry])).values()].sort(

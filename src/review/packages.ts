@@ -6,6 +6,11 @@ import {
   resolveImportsEntry,
   splitPackageSpecifier,
 } from "../core/theme-files";
+import type { CommitFiles } from "./commit-files";
+import {
+  createPackageVersions,
+  type PackageVersions,
+} from "./package-versions";
 import { stampOf } from "./stamp";
 import { isRecord } from "./values";
 
@@ -50,6 +55,8 @@ export interface PackageFinder {
   ) => { target: string; from: string } | null;
   /** The folder and the name of the package that a file belongs to. */
   packageOf: (file: string) => { name: string; folder: string } | null;
+  /** Only for a commit, whose package.json files can ask for other versions. */
+  versions?: PackageVersions;
   /**
    * Looks again at each `package.json` that an answer depends on. After an
    * install, every answer is new and `version` is another one.
@@ -60,18 +67,28 @@ export interface PackageFinder {
 
 type Manifest = Record<string, unknown>;
 
-export function createPackageFinder(): PackageFinder {
+/**
+ * With `commit`, packages come only from its trusted checkout, and the folder of
+ * a package of the repository is the one in the commit.
+ */
+export function createPackageFinder(commit?: CommitFiles): PackageFinder {
   /** Every `package.json` that was looked for, also the ones that are not there. */
   const stamps = new Map<string, string | null>();
   const manifests = new Map<string, Manifest | null>();
   const folders = new Map<string, string | null>();
   const answers = new Map<string, FoundPackage | null>();
+  const versions = commit && createPackageVersions(commit);
   let version = 0;
 
   function readManifest(folder: string): Manifest | null {
     const file = join(folder, "package.json");
     let manifest = manifests.get(file);
     if (manifest !== undefined) return manifest;
+    // A build can write a package.json too, and that one is not in the commit.
+    if (commit?.isSource(file) && !commit.isFile(file)) {
+      manifests.set(file, null);
+      return null;
+    }
     const stamp = stampOf(file);
     stamps.set(file, stamp);
     manifest = null;
@@ -92,7 +109,7 @@ export function createPackageFinder(): PackageFinder {
     for (let folder = dirname(file); ; folder = dirname(folder)) {
       const name = readManifest(folder)?.name;
       if (typeof name === "string") return { name, folder };
-      if (folder === dirname(folder)) return null;
+      if (folder === dirname(folder) || folder === commit?.root) return null;
     }
   }
 
@@ -101,11 +118,15 @@ export function createPackageFinder(): PackageFinder {
     const key = `${name}\n${folder}`;
     let found = folders.get(key);
     if (found === undefined) {
-      const candidate = join(folder, "node_modules", name);
+      const wanted = join(folder, "node_modules", name);
+      const candidate = commit ? commit.locate(wanted) : wanted;
       const above = dirname(folder);
-      found = readManifest(candidate)
-        ? realpathSync.native(candidate)
-        : above === folder
+      const isThere = commit?.isSource(candidate) || readManifest(candidate);
+      found = isThere
+        ? commit
+          ? candidate
+          : realpathSync.native(candidate)
+        : above === folder || folder === commit?.root
           ? null
           : findFolder(name, above);
       folders.set(key, found);
@@ -151,10 +172,12 @@ export function createPackageFinder(): PackageFinder {
       const parts = splitPackageSpecifier(path);
       // A package can import itself by its name.
       const own = parts && packageOf(from);
-      const folder =
+      let folder =
         own?.name === parts?.name
           ? own?.folder
           : parts && findFolder(parts.name, start);
+      if (parts && folder && commit?.isSource(from) && !commit.isSource(folder))
+        folder = versions?.folderOfCopy(parts.name, from) ?? folder;
       answer =
         parts && folder
           ? {
@@ -168,7 +191,11 @@ export function createPackageFinder(): PackageFinder {
     },
     findImport(path, from, isStyle) {
       let folder = dirname(from);
-      while (!readManifest(folder) && folder !== dirname(folder))
+      while (
+        !readManifest(folder) &&
+        folder !== dirname(folder) &&
+        folder !== commit?.root
+      )
         folder = dirname(folder);
       const imports = readManifest(folder)?.imports;
       const target = isRecord(imports)
@@ -183,6 +210,7 @@ export function createPackageFinder(): PackageFinder {
         : { target, from: join(folder, "package.json") };
     },
     packageOf,
+    ...(versions && { versions }),
     refresh() {
       const isSame = [...stamps].every(
         ([file, stamp]) => stampOf(file) === stamp,
