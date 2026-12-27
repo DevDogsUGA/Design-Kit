@@ -130,7 +130,7 @@ describe("a write into the app", () => {
       }),
     ).toEqual(["deep", "new.ts"]);
     expect(fs.readdirSync(src, { recursive: true })).toEqual([
-      ...["deep", "deep/a.ts", "deep/b.ts", "new.ts"],
+      ...["deep", join("deep", "a.ts"), join("deep", "b.ts"), "new.ts"],
     ]);
     const entries = fs.readdirSync(src, { withFileTypes: true });
     expect(

@@ -37,6 +37,10 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
+// This process keeps the journal open, and Windows cannot rename or delete the
+// folder of an open file. tests/cli/recover.test.ts kills real processes there.
+const isWindows = process.platform === "win32";
+
 let dir: string;
 let root: string;
 beforeEach(() => {
@@ -69,14 +73,14 @@ function endBeforeReadOf(end: string) {
   return ended;
 }
 
-it("finds the changes of a process that died", () => {
+it.skipIf(isWindows)("finds the changes of a process that died", () => {
   expect(hasAbandonedChanges(dir)).toBe(true);
   expect(findOpenRecoveries(dir)).toMatchObject([
     { command: "add", files: [join(dir, "package.json")] },
   ]);
 });
 
-describe("when another process ends the recovery meanwhile", () => {
+describe.skipIf(isWindows)("when another process ends it meanwhile", () => {
   it.each(["recovery", "journal.jsonl"])(
     "finds nothing without the %s",
     (end) => {

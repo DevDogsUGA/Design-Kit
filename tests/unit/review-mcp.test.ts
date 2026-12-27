@@ -745,8 +745,11 @@ describe("design-kit mcp", () => {
       ...{ url, token: "x", startedAt: later },
       process: pid && startOf(pid),
     });
-    // Two processes that run, and are not a studio.
-    const [first, second] = [process.ppid, 1];
+    // Two processes that run, and are not a studio. On Windows, 4 is the system.
+    const [first, second] = [
+      process.ppid,
+      process.platform === "win32" ? 4 : 1,
+    ];
     putFile(first, stale(`http://127.0.0.1:${free.port}/mcp`, first));
     putFile(second, stale(`http://127.0.0.1:${address.port}/mcp`, second));
     expect(await findStudios(app)).toHaveLength(3);

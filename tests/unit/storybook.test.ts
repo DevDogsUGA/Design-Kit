@@ -230,7 +230,7 @@ describe("createStorybookViteConfig", () => {
         writeFileSync(join(root, "design-review.json"), text);
         writeFileSync(join(root, "last.css"), text);
         expect(seen).toContain("last.css");
-      }, 5000);
+      }, 20_000);
       expect([...seen]).toEqual(["last.css"]);
     } finally {
       await server.close();

@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   appendFileSync,
   closeSync,
@@ -80,9 +81,15 @@ beforeEach(() => {
   write(ROUTE, 'import "~/components/ui-draft/button";\n');
   before = readTree();
 });
-afterEach(() => {
-  for (const child of children.splice(0)) child.kill("SIGKILL");
-  rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  for (const child of children.splice(0)) {
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    const ended = once(child, "exit");
+    child.kill("SIGKILL");
+    // Windows cannot delete the folder that a process works in.
+    await ended;
+  }
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 const read = (path: string) => readFileSync(join(dir, path), "utf8");

@@ -2086,7 +2086,8 @@ describe("events", () => {
     await act(book, { type: "send-feedback" });
     expect(eventsOf()).toEqual([["feedback.sent", "Ada Lovelace"]]);
   });
-  it.each([
+  // This process keeps the journal open, and Windows cannot rename its folder.
+  it.skipIf(process.platform === "win32").each([
     ["is still there", false],
     ["was put back by another studio meanwhile", true],
   ])(

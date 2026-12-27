@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import { createServer, defaultClientConditions } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createPackageScanner } from "../../src/review/package-names";
@@ -275,7 +275,8 @@ describe("a map in package.json leads to the file that Vite loads", () => {
         ? await resolveStyle(path, from)
         : (await client.pluginContainer.resolveId(path, from))?.id;
       const wanted = join(root, "node_modules/x", file);
-      expect(loaded).toBe(wanted);
+      // Vite writes every path with "/".
+      expect(loaded && normalize(loaded)).toBe(wanted);
       const finder = createPackageFinder();
       if (kind === "exports")
         expect(finder.find(path, from, isStyle)?.target).toBe(wanted);
