@@ -287,7 +287,7 @@ function writeImages(bundle) {
     for (let at = 0; at < pixels.length; at += 4) pixels.set(color, at);
     writeFileSync(
       join(bundle, "images", name),
-      color ? encodePng({ width, height, pixels }) : "<svg/>",
+      encodePng({ width, height, pixels }),
     );
   };
   const images = config.colorSchemes.flatMap((theme) => {
@@ -312,7 +312,8 @@ function writeImages(bundle) {
     add(after, [0, 90, 200, 255]);
     if (image.state === "added") return { ...image, after };
     const before = `${index + 1}-before.png`;
-    add(before, image.state === "same" ? null : [200, 40, 40, 255]);
+    if (image.state === "changed") add(before, [200, 40, 40, 255]);
+    else writeFileSync(join(bundle, "images", before), "<svg/>");
     return { ...image, before, after };
   });
   const names = readdirSync(join(bundle, "images"));

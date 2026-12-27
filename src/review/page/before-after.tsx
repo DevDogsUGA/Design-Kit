@@ -36,8 +36,9 @@ export function BeforeAfter({
             />
           </div>
           <small>
-            The build of the pull request took this on a page of {shown.width}{" "}
-            by {shown.height} pixels.
+            The build of the pull request took{" "}
+            {shown.before === null ? "this image" : "these images"} on a page of{" "}
+            {shown.width} by {shown.height} pixels.
           </small>
         </>
       )}
