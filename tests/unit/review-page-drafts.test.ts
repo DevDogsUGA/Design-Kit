@@ -14,6 +14,7 @@ import {
   NOTHING_SEEN,
   type PreviewState,
   reasonToWait,
+  renderOf,
   see,
 } from "../../src/review/page/seen";
 
@@ -78,12 +79,44 @@ describe("a draft", () => {
       ["a.tsx", written],
       ["b.tsx", { text: "Hm", variation: null, element: null }],
     ]);
-    expect(readDrafts(formatDrafts(drafts))).toEqual(drafts);
+    const version = () => "1";
+    expect(readDrafts(formatDrafts(drafts, version), version)).toEqual(drafts);
+  });
+
+  it("keeps its text and loses its element when the previews are other ones", () => {
+    const drafts = new Map<string, Draft>([
+      ["a.tsx", written],
+      ["b.tsx", { text: "Hm", variation: PHONE, element: null }],
+      ["c.tsx", picked],
+    ]);
+    const old = formatDrafts(drafts, () => "1");
+    for (const now of ["2", null]) {
+      const read = readDrafts(old, () => now);
+      // Without a text and an element there is no draft.
+      expect([...read.keys()]).toEqual(["a.tsx", "b.tsx"]);
+      expect(read.get("b.tsx")).toEqual(drafts.get("b.tsx"));
+      const lost = read.get("a.tsx");
+      if (!lost) throw new Error("There is no draft.");
+      expect(lost).toEqual({
+        ...{ text: "Too large.", variation: PHONE, element: null },
+        lost: 'On the element h2 with the text "Hello"',
+      });
+      expect(commentOf(lost)).toEqual({ text: "Too large.", variation: PHONE });
+      // It says so until the person answers, also after one more reload.
+      const later = writeDraft(lost, "Too large!", PHONE);
+      if (!later) throw new Error("There is no draft.");
+      const again = formatDrafts(new Map([["a.tsx", later]]), () => now);
+      expect(readDrafts(again, () => now).get("a.tsx")).toEqual({
+        ...{ ...lost, text: "Too large!" },
+      });
+      expect(pickElement(later, HEADING, PHONE).lost).toBeUndefined();
+      expect(forgetElement(later)?.lost).toBeUndefined();
+    }
   });
 
   it("does not come back when the page would not have written it", () => {
     for (const text of [null, "{", "{}", '["a.tsx"]']) {
-      expect(readDrafts(text).size).toBe(0);
+      expect(readDrafts(text, () => null).size).toBe(0);
     }
     for (const draft of [
       null,
@@ -92,7 +125,9 @@ describe("a draft", () => {
       { text: "x".repeat(5001), variation: null, element: null },
       { text: "Hm", variation: 1, element: null },
     ])
-      expect(readDrafts(JSON.stringify([["a.tsx", draft]])).size).toBe(0);
+      expect(
+        readDrafts(JSON.stringify([["a.tsx", draft, null]]), () => null).size,
+      ).toBe(0);
   });
 });
 
@@ -107,6 +142,17 @@ describe("what the previews have said", () => {
     expect(after("rendered")).toBeNull();
     // A slow preview can still render.
     expect(after("silent", "rendered")).toBeNull();
+  });
+
+  it("counts only the story that the page asked for", () => {
+    expect(renderOf("tile--plain", "tile--plain")).toBe("rendered");
+    // The code of a preview can open another story, or name none.
+    for (const reported of ["panel--plain", null]) {
+      const state = renderOf(reported, "tile--plain");
+      expect(after(state)).toContain("shows another story");
+      expect(after(state, "rendered")).toBeNull();
+      expect(after("rendered", state)).toBeNull();
+    }
   });
 
   it("needs one story, and not each one", () => {

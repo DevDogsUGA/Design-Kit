@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -8,17 +9,21 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ReviewBundle } from "../../src/bundle/bundle-file";
 import {
   digestOfFiles,
+  formatBundle,
   hashFiles,
   isInside,
   measureFolder,
   overlap,
+  refusalOfFolder,
   replaceFolder,
 } from "../../src/bundle/output-folder";
 
@@ -54,6 +59,29 @@ describe("the files of a folder", () => {
     expect(digestOfFiles(hashFiles(path("a")))).not.toBe(before);
   });
 
+  it("have the usual SHA-256, also when they are read in parts", () => {
+    write("a/large.txt", "0123456789".repeat(300_000));
+    write("a/empty.txt", "");
+    const files = hashFiles(path("a"));
+    for (const name of ["large.txt", "empty.txt"])
+      expect(files.get(name)).toBe(
+        createHash("sha256")
+          .update(readFileSync(path(`a/${name}`)))
+          .digest("hex"),
+      );
+  });
+
+  // The file has a hole, so it needs no space on the disk. On Windows it does.
+  onUnix(
+    "can be larger than what Node reads at once",
+    { timeout: 60_000 },
+    () => {
+      write("a/film.mp4", "");
+      truncateSync(path("a/film.mp4"), 2 ** 31 + 1);
+      expect(hashFiles(path("a")).get("film.mp4")).toMatch(/^[0-9a-f]{64}$/);
+    },
+  );
+
   onUnix("are never those behind a link", () => {
     write("a/one.txt", "1");
     write("a/sub/two.txt", "2");
@@ -66,6 +94,45 @@ describe("the files of a folder", () => {
     expect([files.get("loop"), files.get("sub/up")]).toEqual([null, null]);
     expect(digestOfFiles(files)).toBeNull();
     expect(measureFolder(path("a"))).toBeNull();
+  });
+});
+
+describe("the folder of a bundle", () => {
+  const writeBundle = () => {
+    write("out/storybook/index.html", "<html>");
+    const bundle = {
+      ...{ designKitBundle: 1, kitVersion: "0.6.0", head: null, base: null },
+      ...{ app: { name: "web", path: "" }, colorSchemes: ["light" as const] },
+      devices: {
+        desktop: { width: 1280, height: 800 },
+        tablet: { width: 768, height: 1024 },
+        phone: { width: 390, height: 844 },
+      },
+      ...{ items: [], design: null, storyTests: null, problems: [] },
+      storybook: { files: 1, bytes: 6 },
+      digests: { file: "", storybook: "", images: null },
+    } satisfies ReviewBundle;
+    write("out/review.json", formatBundle(path("out"), bundle));
+  };
+
+  it("can be replaced as long as nobody changed it", () => {
+    writeBundle();
+    expect(refusalOfFolder(path("out"))).toBeNull();
+    write("out/images/mine.png", "mine");
+    expect(refusalOfFolder(path("out"))).toContain("Something changed");
+  });
+
+  onUnix("cannot when it has a link, also where the bundle had nothing", () => {
+    writeBundle();
+    write("out/images/mine.png", "mine");
+    symlinkSync("mine.png", path("out/images/link.png"));
+    expect(refusalOfFolder(path("out"))).toContain('"images/link.png"');
+    rmSync(path("out/images"), { recursive: true });
+    symlinkSync(root, path("out/images"));
+    expect(refusalOfFolder(path("out"))).toContain('"images"');
+    rmSync(path("out/images"));
+    symlinkSync("index.html", path("out/storybook/link.html"));
+    expect(refusalOfFolder(path("out"))).toContain('"storybook/link.html"');
   });
 });
 
@@ -154,6 +221,64 @@ describe("replaceFolder", () => {
     expect(answer).toEqual({ kind: "refused", reason: "Mine." });
     expect(read("out/mine.txt")).toBe("mine");
     expect(names()).toEqual(["out"]);
+  });
+
+  describe("with an edit between the last look and the first move", () => {
+    const refusal = (folder: string) =>
+      readFileSync(join(folder, "old.txt"), "utf8") === "old" ? null : "Mine.";
+    /** Saves the edit right before the first move. Then `fails` moves fail. */
+    const editFirst = (fails: number) => {
+      let moves = 0;
+      return (from: string, to: string) => {
+        moves += 1;
+        if (moves === 1) write("out/old.txt", "mine");
+        else if (moves <= 1 + fails) throw new Error("It is locked.");
+        renameSync(from, to);
+      };
+    };
+    const replace = (rename: (from: string, to: string) => void) =>
+      replaceFolder({ out: path("out"), refusal, write: put("new"), rename });
+
+    it("moves the old output back and refuses", async () => {
+      write("out/old.txt", "old");
+      expect(await replace(editFirst(0))).toEqual({
+        ...{ kind: "refused", reason: "Mine." },
+      });
+      expect(readdirSync(path("out"))).toEqual(["old.txt"]);
+      expect(read("out/old.txt")).toBe("mine");
+      expect(names()).toEqual(["out"]);
+    });
+
+    it("keeps the old output, and says where, when it cannot move back", async () => {
+      write("out/old.txt", "old");
+      const error: unknown = await replace(editFirst(1)).catch(
+        (reason: unknown) => reason,
+      );
+      const [left = ""] = names();
+      expect(names()).toHaveLength(1);
+      expect(read(`${left}/old/old.txt`)).toBe("mine");
+      expect(String(error)).toContain(join(root, left, "old"));
+      expect(String(error)).toContain("Mine.");
+    });
+
+    it("moves the old output back when nobody can read it", async () => {
+      write("out/old.txt", "old");
+      let looks = 0;
+      const failing = () => {
+        looks += 1;
+        if (looks > 1) throw new Error("It is unreadable.");
+        return null;
+      };
+      await expect(
+        replaceFolder({
+          out: path("out"),
+          refusal: failing,
+          write: put("new"),
+        }),
+      ).rejects.toThrow("unreadable");
+      expect(read("out/old.txt")).toBe("old");
+      expect(names()).toEqual(["out"]);
+    });
   });
 
   /** Fails from the second move on, `times` times. */

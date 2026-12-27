@@ -21,6 +21,11 @@ export interface Draft {
   /** Such as "outline/phone/dark". Null when there was no preview. */
   variation: string | null;
   element: DraftElement | null;
+  /**
+   * The element in words, when the person picked it in other previews. Its
+   * selector can lead to another element by now.
+   */
+  lost?: string;
 }
 
 /** `shown` is the variation on the screen. A new draft is about that one. */
@@ -29,9 +34,9 @@ export function writeDraft(
   text: string,
   shown: string | null,
 ): Draft | null {
-  const element = draft?.element ?? null;
-  if (text === "" && !element) return null;
-  return { text, element, variation: draft?.variation ?? shown };
+  if (text === "" && !draft?.element) return null;
+  const variation = draft?.variation ?? shown;
+  return { element: null, ...draft, text, variation };
 }
 
 /** The element is in the preview on the screen, so the draft moves there. */
@@ -45,8 +50,8 @@ export const pickElement = (
   element: { path, name, text },
 });
 
-export const forgetElement = (draft: Draft): Draft | null =>
-  draft.text === "" ? null : { ...draft, element: null };
+export const forgetElement = ({ text, variation }: Draft): Draft | null =>
+  text === "" ? null : { text, variation, element: null };
 
 /** The element belongs to the other variation, so it does not come along. */
 export const moveDraft = (draft: Draft, shown: string): Draft | null =>
@@ -86,14 +91,22 @@ export interface DraftStore {
   set: (story: string, draft: Draft | null) => void;
 }
 
-export const formatDrafts = (drafts: Drafts): string =>
-  JSON.stringify([...drafts]);
+/** Names the previews of an item. Null when there are none. */
+export type VersionOf = (story: string) => string | null;
+
+export const formatDrafts = (drafts: Drafts, versionOf: VersionOf): string =>
+  JSON.stringify(
+    [...drafts].map(([story, draft]) => [story, draft, versionOf(story)]),
+  );
 
 const LONGEST_NAME = 5000;
 const isShort = (value: unknown): value is string =>
   typeof value === "string" && value.length <= LONGEST_NAME;
 
-export function readDrafts(stored: string | null): Drafts {
+export function readDrafts(
+  stored: string | null,
+  versionOf: VersionOf,
+): Drafts {
   let entries: unknown;
   try {
     entries = JSON.parse(stored ?? "[]");
@@ -104,16 +117,26 @@ export function readDrafts(stored: string | null): Drafts {
   return new Map(
     entries.flatMap((entry: unknown): [string, Draft][] => {
       if (!Array.isArray(entry)) return [];
-      const [story, value]: unknown[] = entry;
-      const draft = readDraft(value);
-      return isShort(story) && draft ? [[story, draft]] : [];
+      const [story, value, version]: unknown[] = entry;
+      if (!isShort(story)) return [];
+      const read = readDraft(value);
+      const draft =
+        read?.element && version !== versionOf(story)
+          ? loseElement(read, read.element)
+          : read;
+      return draft ? [[story, draft]] : [];
     }),
   );
 }
 
+function loseElement(draft: Draft, element: DraftElement): Draft | null {
+  const rest = forgetElement(draft);
+  return rest && { ...rest, lost: describePin(element) };
+}
+
 function readDraft(value: unknown): Draft | null {
   if (!isRecord(value)) return null;
-  const { text, variation, element } = value;
+  const { text, variation, element, lost } = value;
   if (typeof text !== "string" || text.length > LONGEST_COMMENT) return null;
   if (variation !== null && !isShort(variation)) return null;
   const { path, name, text: words } = isRecord(element) ? element : {};
@@ -121,5 +144,9 @@ function readDraft(value: unknown): Draft | null {
     isShort(path) && isShort(name) && typeof words === "string"
       ? { path, name, text: words }
       : null;
-  return text === "" && !read ? null : { text, variation, element: read };
+  if (text === "" && !read) return null;
+  return {
+    ...{ text, variation, element: read },
+    ...(!read && isShort(lost) && { lost }),
+  };
 }

@@ -49,7 +49,8 @@ export interface ReviewBundle {
   storybook: { files: number; bytes: number };
   /**
    * SHA-256 of what the command wrote. Its next run compares them, so that it
-   * replaces no file that someone changed. They prove nothing to anyone else.
+   * replaces no file that someone changed. An open review page compares them to
+   * notice another build. They prove nothing to anyone else.
    */
   digests: {
     /** Of this file, with an empty text in the place of this digest. */

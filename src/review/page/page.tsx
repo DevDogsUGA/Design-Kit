@@ -49,7 +49,8 @@ function watchScheme(listener: () => void): () => void {
 }
 
 /** Asks the server each time, because each publish writes the same names again. */
-const get = (address: string) => fetch(address, { cache: "no-cache" });
+const get = (address: string, signal?: AbortSignal) =>
+  fetch(address, { cache: "no-cache", ...(signal && { signal }) });
 
 export function ReviewPage() {
   const isDark = useSyncExternalStore(watchScheme, () => darkQuery().matches);
@@ -75,6 +76,8 @@ export function ReviewPage() {
     </div>
   );
 }
+
+const reload = () => location.reload();
 
 /** A browser can keep nothing. Marks and drafts then last until a reload. */
 function readStored(key: string): string | null {
@@ -107,15 +110,26 @@ function useMarks(gate: GateFile, items: readonly PageItem[]) {
   return [marks, change, latest] as const;
 }
 
-function openDrafts(gate: GateFile): DraftStore {
+function openDrafts({
+  gate,
+  bundles,
+}: Pick<PageData, "gate" | "bundles">): DraftStore {
   const key = storageKey(gate, "drafts");
-  const drafts = new Map(readDrafts(readStored(key)));
+  const apps = new Map(gate.items.map(({ story, app }) => [story, app]));
+  // Two commits can have the same previews, and then the element is the same.
+  const versionOf = (story: string) => {
+    const state = bundles.get(apps.get(story) ?? "");
+    return !state || state.kind === "none"
+      ? null
+      : state.bundle.digests.storybook;
+  };
+  const drafts = new Map(readDrafts(readStored(key), versionOf));
   return {
     get: (story) => drafts.get(story) ?? null,
     set(story, draft) {
       if (draft) drafts.set(story, draft);
       else drafts.delete(story);
-      writeStored(key, formatDrafts(drafts));
+      writeStored(key, formatDrafts(drafts, versionOf));
     },
   };
 }
@@ -137,7 +151,7 @@ function Review({ data }: { data: PageData }) {
     return isOutdated ? closeApprovals(all, OUTDATED) : all;
   }, [gate, bundles, isOutdated]);
   const [marks, change, latestMarks] = useMarks(gate, items);
-  const [drafts] = useState(() => openDrafts(gate));
+  const [drafts] = useState(() => openDrafts(data));
   // An older answer of the server can come after the one that says "newer".
   const wasOutdated = useRef(false);
   async function look(item: PageItem): Promise<VersionCheck> {
@@ -189,21 +203,25 @@ function Review({ data }: { data: PageData }) {
           </div>
         </nav>
       </header>
-      {isOutdated && (
+      {isOutdated && step !== "finish" && (
         <div className="notice row outdated" role="alert">
           <span>
             There is a newer version of this review. Your comments, and your
             approvals of components that did not change again, stay when you
             load it.
           </span>
-          <button type="button" onClick={() => location.reload()}>
+          <button type="button" onClick={reload}>
             Load the page again
           </button>
         </div>
       )}
       <main className="pageBody">
         {step === "finish" ? (
-          <Finish {...{ gate, items, marks, drafts }} onChange={change} />
+          <Finish
+            {...{ gate, items, marks, drafts, isOutdated }}
+            onChange={change}
+            onReload={reload}
+          />
         ) : step === "code" ? (
           <Code {...{ gate, items, story }} />
         ) : (

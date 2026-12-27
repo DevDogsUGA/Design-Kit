@@ -9,7 +9,15 @@ export type PreviewState =
   /** It said nothing for a while. It can still render later. */
   | "silent"
   | "failed"
+  /** Its code opened another story than the page asked for. */
+  | "other"
   | "rendered";
+
+/** A render counts only when Storybook names the story that the page wants. */
+export const renderOf = (
+  reported: string | null,
+  wanted: string,
+): "rendered" | "other" => (reported === wanted ? "rendered" : "other");
 
 export interface Seen {
   /** At least one story of the component has rendered. */
@@ -35,6 +43,8 @@ export function reasonToWait({ hasRendered, current }: Seen): string | null {
       return "The preview did not start, so you cannot approve the component.";
     case "failed":
       return "The story reported an error, so you cannot approve the component. Look at another story, or ask for a change.";
+    case "other":
+      return "The preview shows another story than the one that you opened, so you cannot approve the component. Look at another story, or ask for a change.";
     case "rendered":
       return null;
   }
