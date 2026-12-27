@@ -57,13 +57,14 @@ const kindOf = (entry: Dirent): Entry["kind"] =>
   entry.isFile() ? "file" : entry.isDirectory() ? "folder" : "other";
 
 /**
- * True for a path that no build of a Storybook has a reason for. Git reads a
- * folder `.git` as another repository, and runs what its config names.
+ * True for a path that no build of a Storybook has a reason for. Windows can read
+ * `git~1` as `.git`, so Git refuses it. A name such as `.gitkeep` can come from the
+ * public files of an app. It is hidden, so it is left out and not refused.
  */
 export const isHostilePath = (path: string): boolean =>
   !isRepositoryPath(path) ||
   /[":\ufffd]|\p{Cf}/u.test(path) ||
-  path.split("/").some((part) => /^(\.git|git~\d)/i.test(part));
+  path.split("/").some((part) => /^git~\d/i.test(part));
 
 /** What a browser loads from a built Storybook or the public files of an app. */
 const ENDINGS = new Set([

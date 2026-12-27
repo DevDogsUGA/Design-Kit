@@ -68,6 +68,18 @@ describe("unpackArchive", () => {
     ]);
   });
 
+  it("reads an archive whose sizes come after each file", () => {
+    const text = "hello ".repeat(1000);
+    unpack(
+      zip(
+        { name: "root/a.txt", content: text, isStreamed: true },
+        { name: "b.txt", content: "b", method: 0, isStreamed: true },
+      ),
+    );
+    expect(readFileSync(join(out, "root/a.txt"), "utf8")).toBe(text);
+    expect(readFileSync(join(out, "b.txt"), "utf8")).toBe("b");
+  });
+
   it("reads an archive that another program wrote", ({ skip }) => {
     writeBundle(join(root, "bundle"));
     try {
@@ -96,7 +108,7 @@ describe("unpackArchive", () => {
     "..\\evil.txt",
     "\\\\server\\evil.txt",
     "a\0.txt",
-    "root/.git/config",
+    "root/git~1/config",
     "a\n::error::b.txt",
     "",
   ])("refuses the name %j", (name) => {

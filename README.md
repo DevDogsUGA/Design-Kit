@@ -451,8 +451,8 @@ It writes `site/pr/12/` and replaces that folder as a whole. `--bundle` has one 
 
 The code of the pull request wrote the bundle, so the command checks all of it before it copies a file:
 
-- It refuses the whole bundle for a link, a special file, a name such as `.git` or one with a control character, more than 5,000 files or 150 MB, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
-- It leaves out other files and names them: a folder that is no app in `gate.json`, a hidden name such as `.assetsignore`, and a file with an ending that Design-Kit does not know.
+- It refuses the whole bundle for a link, a special file, a name with a control character, a quote, a colon or a backslash, more than 5,000 files or 150 MB, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
+- It leaves out other files and names them: a folder that is no app in `gate.json`, a hidden name such as `.assetsignore` or `.git`, and a file with an ending that Design-Kit does not know.
 - It stops before the site has more than 900 MB, and names the largest pull requests.
 
 `--artifact <file>` takes the zip file of a GitHub artifact in the place of `--bundle`, and checks every entry before it unpacks one.

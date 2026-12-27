@@ -83,6 +83,8 @@ describe("checkBundle", () => {
     write(folder, "root/images/a.png", "x");
     write(folder, "root/storybook/.assetsignore", "x");
     write(folder, "root/storybook/.hidden/a.js", "x");
+    write(folder, "root/storybook/.git/config", "x");
+    write(folder, "root/storybook/assets/.gitattributes", "x");
     write(folder, "root/storybook/setup.exe", "x");
     write(folder, "root/storybook/_redirects", "x");
     write(folder, "root/storybook/LOGO.SVG", "x");
@@ -100,8 +102,10 @@ describe("checkBundle", () => {
       "root/images",
       "root/index.html",
       "root/storybook/.assetsignore",
+      "root/storybook/.git",
       "root/storybook/.hidden",
       "root/storybook/_redirects",
+      "root/storybook/assets/.gitattributes",
       "root/storybook/setup.exe",
     ]);
   });
@@ -144,11 +148,8 @@ describe("checkBundle", () => {
   it
     .skipIf(process.platform === "win32")
     .each([
-      ".git/config",
-      ".GIT/config",
-      ".gitattributes",
-      ".gitignore",
       "git~1/config",
+      "GIT~2",
       "a\nb.js",
       "a\\..\\b.js",
       'a"b.js',

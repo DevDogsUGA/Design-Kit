@@ -11,6 +11,8 @@ export interface ZipPart {
   /** What the list of files says. Default: the truth. */
   size?: number;
   checksum?: number;
+  /** The header has zeros, and the numbers come after the content. */
+  isStreamed?: boolean;
 }
 
 export function zip(...parts: ZipPart[]): Buffer {
@@ -18,7 +20,8 @@ export function zip(...parts: ZipPart[]): Buffer {
   const list: Buffer[] = [];
   let offset = 0;
   for (const part of parts) {
-    const { flags = 0, method = 8, mode = 0o100644 } = part;
+    const { method = 8, mode = 0o100644, isStreamed = false } = part;
+    const { flags = isStreamed ? 8 : 0 } = part;
     const name = Buffer.from(part.name);
     const content = Buffer.from(part.content ?? "");
     const data = method === 8 ? deflateRawSync(content) : content;
@@ -29,11 +32,16 @@ export function zip(...parts: ZipPart[]): Buffer {
     header.writeUInt32LE(0x04034b50, 0);
     header.writeUInt16LE(flags, 6);
     header.writeUInt16LE(method, 8);
-    header.writeUInt32LE(checksum, 14);
-    header.writeUInt32LE(data.length, 18);
-    header.writeUInt32LE(size, 22);
+    const numbers = Buffer.alloc(12);
+    numbers.writeUInt32LE(checksum, 0);
+    numbers.writeUInt32LE(data.length, 4);
+    numbers.writeUInt32LE(size, 8);
+    if (!isStreamed) numbers.copy(header, 14);
     header.writeUInt16LE(name.length, 26);
-    files.push(header, name, data);
+    const after = isStreamed
+      ? Buffer.concat([Buffer.from("PK\x07\x08", "latin1"), numbers])
+      : Buffer.alloc(0);
+    files.push(header, name, data, after);
 
     const entry = Buffer.alloc(46);
     entry.writeUInt32LE(0x02014b50, 0);
@@ -47,7 +55,7 @@ export function zip(...parts: ZipPart[]): Buffer {
     entry.writeUInt32LE(mode * 0x10000, 38);
     entry.writeUInt32LE(offset, 42);
     list.push(entry, name);
-    offset += header.length + name.length + data.length;
+    offset += header.length + name.length + data.length + after.length;
   }
   const directory = Buffer.concat(list);
   const end = Buffer.alloc(22);

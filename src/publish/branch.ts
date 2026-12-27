@@ -6,7 +6,7 @@
  * logins of this computer. It never adds a folder by itself. It gets a list of
  * plain files, so no `.gitattributes` or `.git` in them has an effect.
  */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand } from "../core/transaction";
 import { plainText } from "../gate/decide";
@@ -157,6 +157,13 @@ export async function createSiteBranch({
   };
 
   await git(["init", "--quiet", "--bare", "--template="]);
+  // This file wins over a .gitattributes on the branch, so that Git writes the
+  // bytes of each file as they are.
+  mkdirSync(join(store, "info"), { recursive: true });
+  writeFileSync(
+    join(store, "info/attributes"),
+    "* -text -eol -filter -ident -working-tree-encoding\n",
+  );
   let tries = 0;
 
   return {

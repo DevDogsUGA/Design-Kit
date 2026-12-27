@@ -175,17 +175,20 @@ describe("runPublishJob", () => {
   });
 
   it("keeps the files that people put on the branch", async () => {
-    await run(preview(12));
-    const blob = execFileSync(
-      "git",
-      ["-C", remote, "hash-object", "-w", "--stdin"],
-      { input: "a\r\nb\n", encoding: "utf8" },
-    ).trim();
+    await run(preview(12, "a\n$Id$\n"));
+    const store = (input: string) =>
+      execFileSync("git", ["-C", remote, "hash-object", "-w", "--stdin"], {
+        input,
+        encoding: "utf8",
+      }).trim();
+    const blob = store("a\r\nb\n");
     const entries = [
       git("ls-tree", BRANCH),
       `100644 blob ${blob}\tCNAME`,
-      `100644 blob ${blob}\t.gitattributes`,
+      // It would change the bytes of every file on the branch.
+      `100644 blob ${store("* text eol=crlf ident\n")}\t.gitattributes`,
     ];
+    const before = git("rev-parse", `${BRANCH}:pr/12`);
     const tree = execFileSync("git", ["-C", remote, "mktree"], {
       input: `${entries.join("\n")}\n`,
       encoding: "utf8",
@@ -197,6 +200,7 @@ describe("runPublishJob", () => {
     git("update-ref", `refs/heads/${BRANCH}`, commit);
     await run(preview(13));
     expect(git("rev-parse", `${BRANCH}:CNAME`)).toBe(blob);
+    expect(git("rev-parse", `${BRANCH}:pr/12`)).toBe(before);
     expect(pullsOf()).toEqual([12, 13]);
   });
 

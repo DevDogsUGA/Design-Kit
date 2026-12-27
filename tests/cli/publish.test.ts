@@ -118,7 +118,7 @@ describe("design-kit publish --site", () => {
 
   it("changes nothing for a bundle that it refuses", async () => {
     await publish();
-    write(join(root, "bundle"), "root/storybook/.git/config", "x");
+    write(join(root, "bundle"), "root/storybook/git~1/config", "x");
     const result = await publish();
     expect(result).toMatchObject({ ok: false, exitCode: 1, updated: [] });
     expect(idsOf(result)).toEqual(["publish.bundle-refused"]);
