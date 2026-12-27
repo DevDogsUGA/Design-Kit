@@ -135,7 +135,7 @@ export function describeMissingDarkTheme(
   return [
     'design-kit.json lists the color scheme "dark", but the contrast test finds no dark theme in the CSS.',
     'It looks for custom properties under .dark, [data-theme="dark"] or the selector of "@custom-variant dark", alone or after :root or html, and not inside @media.',
-    `${test ? `In ${test}, pass` : "To name another selector, pass"} scopes: { base: [":root"], dark: [":root", ".my-dark"] } with that selector to defineDesignKitTests().`,
+    `${test ? `In ${test}, pass` : "To name another selector, pass"} scopes: { base: [":root"], dark: [":root", ".my-dark"] } to defineDesignKitTests(), with your selector in place of .my-dark.`,
     'To measure only the light theme, pass scopes: { base: [":root"] }.',
   ].join(" ");
 }

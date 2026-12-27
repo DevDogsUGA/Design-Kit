@@ -130,6 +130,13 @@ export function readStoryTestCss(
 /** These keys do not change how a page looks. */
 const OTHER_CSS_OPTIONS = ["devSourcemap", "preprocessorMaxWorkers"];
 
+/**
+ * Packages whose Vite plugins do not load Tailwind CSS. A plugin of any other
+ * package may be a preset that does.
+ */
+const OTHER_PLUGINS =
+  /^(@vitejs\/|@cloudflare\/vite-plugin$|@tanstack\/|@rolldown\/|@sentry\/|@mdx-js\/|vinext$|vite-tsconfig-paths$|vite-plugin-(pwa|svgr)$)/;
+
 /** The answer that all of them give, or null when they differ. */
 function sameAnswer(answers: readonly (boolean | null)[]): boolean | null {
   const [first = null] = answers;
@@ -408,11 +415,11 @@ class ConfigReader {
       return this.#loadsTailwind(expression.expression);
     }
     return sameAnswer(
-      this.#valuesOf(expression).map((callee) =>
-        !isNode(callee) && "from" in callee
-          ? /tailwind/i.test(callee.from)
-          : null,
-      ),
+      this.#valuesOf(expression).map((callee) => {
+        if (isNode(callee) || !("from" in callee)) return null;
+        if (/tailwind/i.test(callee.from)) return true;
+        return OTHER_PLUGINS.test(callee.from) ? false : null;
+      }),
     );
   }
 

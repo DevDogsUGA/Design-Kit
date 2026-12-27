@@ -167,6 +167,11 @@ it.each<[string, string, string]>([
     vite("plugins: [process.env.A && tailwindcss()]"),
   ],
   [
+    "a plugin of a package that could load it",
+    "vite.config.ts",
+    `import { preset } from "@acme/vite";\n${vite("plugins: [react(), preset()]")}`,
+  ],
+  [
     "a wrapper of another package",
     "vite.config.ts",
     'import { getViteConfig } from "astro/config";\nexport default getViteConfig({});\n',
