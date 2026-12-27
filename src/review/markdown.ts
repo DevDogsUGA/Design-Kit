@@ -90,11 +90,14 @@ const describeChange = ({ name, steps }: RequestedChange) =>
     "\n\n",
   );
 
-/** The open comments and changes that the reviewer has sent. */
+/**
+ * The open comments and changes that the reviewer has sent. The pages are null
+ * while nobody has read them, and the text then says nothing about route files.
+ */
 export function feedbackMarkdown(
   state: ReviewState,
   project: string,
-  pages: readonly SitePage[],
+  pages: readonly SitePage[] | null,
 ): string {
   const comments = state.comments.filter(
     ({ isSent, isResolved }) => isSent && !isResolved,
@@ -122,12 +125,13 @@ export function feedbackMarkdown(
       : [];
   });
   const onPages = comments.filter(isOnPage);
-  const keyOf = ({ place }: PageComment) => pageKeyOf(pages, place.path);
+  const keyOf = ({ place }: PageComment) => pageKeyOf(pages ?? [], place.path);
   const pageSections = [...new Set(onPages.map(keyOf))].flatMap((key) => {
-    const page = pages.find(({ route }) => route === key);
+    const page = pages?.find(({ route }) => route === key);
     return [
       `## ${page ? "Route" : "Path"} ${code(key)}`,
-      page ? `Page file: ${code(page.file)}` : "No route file has this path.",
+      ...(page ? [`Page file: ${code(page.file)}`] : []),
+      ...(pages && !page ? ["No route file has this path."] : []),
       ...onPages
         .filter((comment) => keyOf(comment) === key)
         .map((comment) => describeComment(comment, state)),

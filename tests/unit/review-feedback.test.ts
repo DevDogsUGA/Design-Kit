@@ -242,6 +242,16 @@ describe("the feedback as Markdown", () => {
     );
     expect(onPages).not.toContain("Other comments");
   });
+  it("says nothing about route files while the pages are not read", () => {
+    const place: SitePlace = {
+      ...{ view: "site", path: "/events/7" },
+      ...{ device: "phone", theme: "dark" },
+    };
+    const comments = [comment(1, { item: null, isSent: true, place })];
+    const unread = feedbackMarkdown(stateWith({ comments }), "Shop", null);
+    expect(unread).toContain("## Path `/events/7`\n\n### Comment 1");
+    expect(unread).not.toContain("route file");
+  });
   it("leaves out what is resolved or not sent", () => {
     expect(text).not.toMatch(/Text 1|Text 3|Change size|## Badge/);
   });

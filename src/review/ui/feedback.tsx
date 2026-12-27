@@ -101,7 +101,13 @@ export function ConnectDialog({
           <footer>
             <CopyButton
               text={() =>
-                state ? feedbackMarkdown(state, project.name, site.pages) : ""
+                state
+                  ? feedbackMarkdown(
+                      state,
+                      project.name,
+                      site.state && site.pages,
+                    )
+                  : ""
               }
             >
               Copy as Markdown
