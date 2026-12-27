@@ -179,6 +179,19 @@ describe("A switch of the branch during a call", () => {
     }
   });
 
+  it("fails for uncommitted work, whose files are others now", async () => {
+    commit("Start");
+    git("branch", "other");
+    const client = open({
+      uncommitted: true,
+      runCommand: switchBefore((args) => args[0] === "merge-base"),
+    });
+    await expectProblem(client.getChange(), {
+      kind: "invalid",
+      reason: "outdated",
+    });
+  });
+
   it("saves no comment after it", async () => {
     commit("Start");
     git("branch", "other");

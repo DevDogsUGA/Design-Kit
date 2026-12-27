@@ -195,7 +195,7 @@ function openGitLab(): World {
   const options = { project: "example/app", fetch, token: TOKEN };
   return {
     client: createGitLabClient({ ...options, number: 133 }),
-    gatekeeper: createGitLabGatekeeper(options),
+    gatekeeper: createGitLabGatekeeper({ ...options, pipelineId: 12 }),
     person: { id: "1", name: "raymond_smith", isBot: false },
     damage: () => (isDamaged = true),
     gate: () =>

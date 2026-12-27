@@ -60,9 +60,9 @@ export interface GitLabGateOptions extends Project {
   token: string;
   /**
    * The pipeline of the merge request that gets the status. A commit can have
-   * several, and without this GitLab chooses one, which can be the wrong one.
+   * several, and without this GitLab would choose one, perhaps the wrong one.
    */
-  pipelineId?: number;
+  pipelineId: number;
 }
 
 export function createGitLabClient(options: GitLabOptions): ReviewClient {
@@ -165,6 +165,8 @@ export function createGitLabClient(options: GitLabOptions): ReviewClient {
 export function createGitLabGatekeeper(options: GitLabGateOptions): Gatekeeper {
   const { send, path } = connect(options);
   const { pipelineId } = options;
+  if (!Number.isSafeInteger(pipelineId) || pipelineId < 1)
+    throw invalid("The number of a pipeline is a positive whole number.");
 
   // https://docs.gitlab.com/api/project_members/#retrieve-a-member-of-a-project
   async function getRole(person: Person): Promise<Role> {
@@ -203,7 +205,7 @@ export function createGitLabGatekeeper(options: GitLabGateOptions): Gatekeeper {
         state,
         description: cutText(gate.text, MAX_STATUS_LENGTH),
         ...(gate.url !== undefined && { target_url: gate.url }),
-        ...(pipelineId !== undefined && { pipeline_id: pipelineId }),
+        pipeline_id: pipelineId,
       }).then(
         () => null,
         (error: unknown) => error,
@@ -216,10 +218,9 @@ export function createGitLabGatekeeper(options: GitLabGateOptions): Gatekeeper {
         continue;
       }
       // GitLab refuses the state that a status has already. This is not in the
-      // documentation. The old text then stays. Without the pipeline, the status
-      // that has this state can be the one of another branch.
+      // documentation. The old text then stays. Only the same pipeline counts,
+      // because another branch can have a status for this commit too.
       if (
-        pipelineId !== undefined &&
         status === 400 &&
         /cannot transition status/i.test(String(problem)) &&
         (await readState(commit, gate.name, pipelineId)) === state
@@ -407,7 +408,11 @@ function readGlobalId(value: unknown, what: string) {
   return { type, id: idOf(id, what) };
 }
 
-/** Null for a note of GitLab itself, and for one on a file or a line. */
+/**
+ * Null for a note of GitLab itself, and for one on a file, a line or a commit.
+ * A reply in a thread stays, because a person can answer there with a newer
+ * record, and that one has to replace their older one.
+ */
 function readGraphNote(value: unknown): HostComment | null {
   const note = recordOf(value, "note");
   const { type, id } = readGlobalId(note.id, "id of a note");
@@ -417,9 +422,12 @@ function readGraphNote(value: unknown): HostComment | null {
   if (position !== null) recordOf(position, "position of a note");
   if (lastEditedBy !== null) recordOf(lastEditedBy, "editor of a note");
   if (system || position !== null || type.endsWith("DiffNote")) return null;
+  // GitLab also lists the comments on single commits of the merge request.
+  const url = nameOf(note.url, "URL of a note");
+  if (!/\/-\/merge_requests\/\d+#note_\d+$/.test(url)) return null;
   return {
     id,
-    url: nameOf(note.url, "URL of a note"),
+    url,
     author: readGraphPerson(note.author),
     body: textOf(note.body, "text of a note"),
     createdAt: timeOf(note.createdAt, "time"),
