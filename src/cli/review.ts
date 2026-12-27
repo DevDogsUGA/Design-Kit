@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import spawn from "cross-spawn";
 import type { CommandResult, SharedCliOptions } from "../core/cli-types";
 import { isInteractive } from "../core/notifier";
 import { packageRoot } from "../core/package-root";
+import { readAppName } from "../core/paths";
 import { STATE_FOLDER } from "../core/recovery";
 import {
   MCP_PATH,
@@ -90,7 +90,7 @@ export async function runReview(
       appDir: options.cwd,
       config,
       project: {
-        name: readName(options.cwd),
+        name: readAppName(options.cwd),
       },
     });
   let server: ReviewServer;
@@ -184,25 +184,6 @@ function isPortInUse(error: unknown): boolean {
   return (
     error instanceof Error && "code" in error && error.code === "EADDRINUSE"
   );
-}
-
-function readName(appDir: string): string {
-  try {
-    const manifest: unknown = JSON.parse(
-      readFileSync(join(appDir, "package.json"), "utf8"),
-    );
-    if (
-      typeof manifest === "object" &&
-      manifest !== null &&
-      "name" in manifest &&
-      typeof manifest.name === "string" &&
-      manifest.name
-    )
-      return manifest.name;
-  } catch {
-    // The folder name is good enough for a title.
-  }
-  return basename(appDir);
 }
 
 /** The link stays in the terminal, so a failure here needs no message. */

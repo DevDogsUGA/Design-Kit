@@ -1,5 +1,13 @@
 export type CommandName =
-  "init" | "add" | "promote" | "update" | "doctor" | "skill" | "review" | "mcp";
+  | "init"
+  | "add"
+  | "promote"
+  | "update"
+  | "doctor"
+  | "skill"
+  | "review"
+  | "bundle"
+  | "mcp";
 
 /**
  * 0: finished, or nothing to do.

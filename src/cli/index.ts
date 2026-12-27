@@ -30,6 +30,8 @@ import {
 } from "../core/notifier";
 import type { PackageManager } from "../core/paths";
 import { KIT_VERSION } from "../core/version";
+import { COMMIT_ID } from "../bundle/bundle-file";
+import { isPageOrigin } from "../storybook/review-plugin";
 import { BUNDLED_SKILLS, runSkill } from "./skill";
 
 export interface PromoteOptions extends SharedCliOptions {
@@ -54,6 +56,7 @@ const COMMAND_NAMES: readonly CommandName[] = [
   "doctor",
   "skill",
   "review",
+  "bundle",
   "mcp",
 ];
 
@@ -343,6 +346,62 @@ export function createCli(
     });
 
   program
+    .command("bundle")
+    .description(
+      "Build the Storybook of a pull request as static files for a review page.",
+    )
+    .requiredOption(
+      "--out <folder>",
+      "Folder for the files. It must be new, empty, or from an earlier run.",
+    )
+    .option(
+      "--head <commit>",
+      "Full id of the commit that the files show.",
+      parseCommit,
+    )
+    .option(
+      "--base <commit>",
+      "Full id of the commit that the pull request starts from.",
+      parseCommit,
+    )
+    .option(
+      "--page-origin <origin>",
+      "Origin of the review page, such as https://example.com. Default: the origin of the files themselves.",
+      parseOrigin,
+    )
+    .option(
+      "--story-tests <report>",
+      "JSON report of the story tests, from vitest run --reporter=json.",
+    )
+    .addOption(cwd())
+    .addOption(json())
+    .action(
+      async (
+        flags: SharedFlags & {
+          out: string;
+          head?: string;
+          base?: string;
+          pageOrigin?: string;
+          storyTests?: string;
+        },
+      ) => {
+        const { out, head, base, pageOrigin, storyTests } = flags;
+        const shared = readShared(flags);
+        await execute("bundle", shared, async () => {
+          const { runBundle } = await import("./bundle");
+          return runBundle({
+            ...shared,
+            out,
+            head,
+            base,
+            pageOrigin,
+            storyTests,
+          });
+        });
+      },
+    );
+
+  program
     .command("mcp")
     .description(
       "Connect an agent to the running review studio. The agent's program starts it.",
@@ -486,6 +545,22 @@ function parsePort(value: string): number {
     throw new InvalidArgumentError("Pass a number from 1 to 65535.");
   }
   return port;
+}
+
+function parseCommit(value: string): string {
+  if (!COMMIT_ID.test(value))
+    throw new InvalidArgumentError(
+      "Pass the full id of a commit, as git rev-parse prints it.",
+    );
+  return value;
+}
+
+function parseOrigin(value: string): string {
+  if (!isPageOrigin(value))
+    throw new InvalidArgumentError(
+      "Pass one origin without a path, such as https://example.com.",
+    );
+  return value;
 }
 
 function requireHandler<Handler>(
