@@ -1,6 +1,9 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer as createViteServer } from "vite";
 import { afterEach, describe, expect, it } from "vitest";
-import { letStudioFrame } from "../../src/review/site-plugin";
+import { letStudioFrame, sitePlugin } from "../../src/review/site-plugin";
 
 const STUDIO = "http://127.0.0.1:4400";
 let server: Server | null = null;
@@ -28,6 +31,37 @@ async function open(answer: (response: ServerResponse) => void, isPage = true) {
     text: await response.text(),
   };
 }
+
+it("checks the app's plugins before one of them starts anything", async () => {
+  let names: string[] = [];
+  let hasStarted = false;
+  const start = createViteServer({
+    ...{ configFile: false, envFile: false, logLevel: "silent" },
+    root: import.meta.dirname,
+    server: { middlewareMode: true, ws: false },
+    plugins: [
+      {
+        name: "app",
+        enforce: "pre",
+        configureServer() {
+          hasStarted = true;
+        },
+      },
+      sitePlugin({
+        ...{ script: "", cacheDir: join(tmpdir(), "design-kit-vite") },
+        writes: { find: () => null },
+        frame: { origin: STUDIO, theme: null },
+        check(plugins) {
+          names = plugins.map(({ name }) => name);
+          throw new Error("Not allowed.");
+        },
+      }),
+    ],
+  });
+  await expect(start).rejects.toThrow("Not allowed.");
+  expect(names).toContain("app");
+  expect(hasStarted).toBe(false);
+});
 
 describe("the headers of a page", () => {
   it("let only the studio and the app itself frame it", async () => {

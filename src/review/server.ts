@@ -7,7 +7,7 @@ import {
 } from "node:http";
 import { join } from "node:path";
 import { REVIEW_PROPS_PATH } from "../storybook/review-plugin";
-import type { DesignKitConfig } from "../core/config";
+import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { formatDesignKitCommand } from "../core/paths";
 import type { RunCommand } from "../core/transaction";
 import { parseAction } from "./actions";
@@ -346,6 +346,8 @@ export async function startReviewServer(
       options.siteProgram ?? join(options.assets, "../review-site-server.js"),
     script: join(options.assets, "site-frame.js"),
     readTheme: () => readThemeSwitch(options.appDir),
+    allowsRemoteBindings: () =>
+      readDesignKitConfig(options.appDir).review?.remoteBindings === true,
   });
 
   return {

@@ -28,6 +28,7 @@ export async function createSiteProcess({
   program,
   script,
   readTheme = () => null,
+  allowsRemoteBindings = () => false,
 }: {
   appDir: string;
   studioOrigin: string;
@@ -36,6 +37,8 @@ export async function createSiteProcess({
   /** Path of the built `site-frame.ts`. */
   script: string;
   readTheme?: () => ThemeSwitch | null;
+  /** Asked at each start, so an edit to design-kit.json counts at the next one. */
+  allowsRemoteBindings?: () => boolean;
 }): Promise<SiteProcess> {
   let held: Server | null = await holdPort(0);
   const address = held?.address();
@@ -59,12 +62,13 @@ export async function createSiteProcess({
     if (!isClosed) held ??= await holdPort(port);
   }
   async function launch(signal: AbortSignal): Promise<ChildServer | null> {
-    const options: SiteServerOptions = {
-      ...{ appDir, port, script },
-      folder: join(appDir, "node_modules/.cache/design-kit-site"),
-      frame: { origin: studioOrigin, theme: readTheme() },
-    };
     try {
+      const options: SiteServerOptions = {
+        ...{ appDir, port, script },
+        folder: join(appDir, "node_modules/.cache/design-kit-site"),
+        frame: { origin: studioOrigin, theme: readTheme() },
+        remoteBindings: allowsRemoteBindings(),
+      };
       await free();
       const server = await startChildServer({
         name: "The app's Vite server",

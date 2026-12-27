@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { REVIEW_FILES } from "../storybook/review-plugin";
+import type { CloudflareTools } from "./site-cloudflare";
 import type { SiteFrameOptions } from "./site-frame";
 import type { KeptWrites } from "./site-writes";
 
@@ -20,12 +21,15 @@ export function sitePlugin({
   cacheDir,
   writes,
   frame,
+  check,
 }: {
   /** Path of the built script for pages. */
   script: string;
   cacheDir: string;
   writes: Pick<KeptWrites, "find">;
   frame: SiteFrameOptions;
+  /** Stops the start by throwing, before a plugin of the app starts anything. */
+  check: CloudflareTools["check"];
 }): Plugin {
   return {
     name: "design-kit:site",
@@ -42,6 +46,9 @@ export function sitePlugin({
         cacheDir,
         server: { open: false, watch: { ignored: REVIEW_FILES } },
       };
+    },
+    configResolved({ plugins }) {
+      check(plugins);
     },
     configureServer({ middlewares }) {
       middlewares.use((request, response, next) => {

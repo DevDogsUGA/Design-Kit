@@ -1,0 +1,248 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { findRemoteBindings } from "../../src/review/site-cloudflare";
+
+let app: string;
+beforeEach(() => {
+  app = mkdtempSync(join(tmpdir(), "design-kit-cloudflare-"));
+});
+afterEach(() => rmSync(app, { recursive: true, maxRetries: 5 }));
+
+function write(file: string, text: string) {
+  mkdirSync(dirname(join(app, file)), { recursive: true });
+  writeFileSync(join(app, file), text);
+}
+
+/** Stands in for Cloudflare's packages. Each function returns its options. */
+function writePackages() {
+  write("package.json", '{ "type": "module" }');
+  write(
+    "node_modules/@cloudflare/vite-plugin/package.json",
+    '{ "type": "module", "exports": "./index.mjs" }',
+  );
+  write(
+    "node_modules/@cloudflare/vite-plugin/index.mjs",
+    `import { getPlatformProxy } from "wrangler";
+export const cloudflare = (options) => ({ options, own: getPlatformProxy({ a: 1 }) });
+export const other = "other";
+`,
+  );
+  write(
+    "node_modules/wrangler/package.json",
+    '{ "main": "wrangler-dist/cli.js" }',
+  );
+  write(
+    "node_modules/wrangler/wrangler-dist/cli.js",
+    `exports.getPlatformProxy = (options) => options;
+exports.version = "4";
+`,
+  );
+}
+
+/**
+ * Runs the config of an app in a process of its own, as the site preview does,
+ * because the change to Node's imports has no end. Returns what the config
+ * exports and the error of the check.
+ */
+function run(
+  config: string,
+  { remoteBindings = false, plugins = "[]" } = {},
+): { result: unknown; error: string | null } {
+  write("config.mjs", config);
+  const source = resolve("src/review/site-cloudflare.ts");
+  write(
+    "program.mjs",
+    `import { wrapCloudflare } from ${JSON.stringify(source)};
+const tools = wrapCloudflare(${JSON.stringify({ appDir: app, folder: join(app, "copy"), remoteBindings })});
+const { default: result } = await import("./config.mjs");
+let error = null;
+try { tools.check(${plugins}); } catch (thrown) { error = thrown.message; }
+console.log(JSON.stringify({ result, error }));
+`,
+  );
+  const output = execFileSync(process.execPath, [join(app, "program.mjs")], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  return JSON.parse(output);
+}
+
+const PLUGIN = 'import { cloudflare, other } from "@cloudflare/vite-plugin";';
+const OFF = { remoteBindings: false, experimental: { remoteBindings: false } };
+const EMAIL = '{ "send_email": [{ "name": "EMAIL", "remote": true }] }';
+
+describe("the options of Cloudflare's tools", () => {
+  beforeEach(writePackages);
+
+  it("turn remote bindings off in the Vite plugin, also when the app turns them on", () => {
+    write("wrangler.jsonc", EMAIL);
+    const { result, error } = run(`${PLUGIN}
+export default [
+  cloudflare(),
+  cloudflare({ remoteBindings: true, persistState: false, experimental: { remoteBindings: true, b: 2 } }),
+  other,
+];`);
+    expect(error).toBeNull();
+    expect(result).toEqual([
+      {
+        options: { ...OFF, persistState: { path: join(app, "copy") } },
+        // The plugin's own calls stay as they are.
+        own: { a: 1 },
+      },
+      {
+        options: {
+          ...{ remoteBindings: false, persistState: false },
+          experimental: { remoteBindings: false, b: 2 },
+        },
+        own: { a: 1 },
+      },
+      "other",
+    ]);
+  });
+
+  it("turn them off in wrangler's proxy, for every way to import it", () => {
+    write("wrangler.jsonc", EMAIL);
+    write(
+      "old.cjs",
+      'module.exports = require("wrangler").getPlatformProxy();',
+    );
+    const { result, error } =
+      run(`import wrangler, { getPlatformProxy, version } from "wrangler";
+import old from "./old.cjs";
+export default [
+  getPlatformProxy({ environment: "x" }), wrangler.getPlatformProxy(), old,
+  version, wrangler.version,
+];`);
+    expect(error).toBeNull();
+    expect(result).toEqual([
+      { ...OFF, environment: "x" },
+      ...[OFF, OFF, "4", "4"],
+    ]);
+  });
+
+  it("stay as the app has them when the project allows remote bindings", () => {
+    write("wrangler.jsonc", EMAIL);
+    const options = { remoteBindings: true };
+    expect(
+      run(
+        `${PLUGIN}
+import { getPlatformProxy } from "wrangler";
+export default [cloudflare({ persistState: false }).options, getPlatformProxy({ a: 1 })];`,
+        options,
+      ),
+    ).toEqual({ result: [{ persistState: false }, { a: 1 }], error: null });
+    expect(run("export default 1;", options).error).toBeNull();
+  });
+
+  it("still point to a copy of the local data", () => {
+    write(".wrangler/state/v3/d1/data.sqlite", "rows");
+    run(`${PLUGIN}\nexport default cloudflare();`);
+    const copy = join(app, "copy/v3/d1/data.sqlite");
+    expect(existsSync(copy) && readFileSync(copy, "utf8")).toBe("rows");
+  });
+});
+
+describe("a binding that the preview cannot turn off", () => {
+  it("stops the start, and the message names it", () => {
+    write("wrangler.jsonc", EMAIL);
+    const { error } = run("export default 1;");
+    expect(error).toContain(
+      `- EMAIL, in send_email of ${join(app, "wrangler.jsonc")}`,
+    );
+    expect(error).toContain("review.remoteBindings");
+  });
+
+  it("is possible for each copy of the Vite plugin that the preview did not see", () => {
+    const plugins = '[{ name: "vite-plugin-cloudflare" }]';
+    expect(run("export default 1;", { plugins }).error).toContain(
+      "cannot reach the options of Cloudflare's Vite plugin",
+    );
+  });
+
+  it("does not exist in an app without one", () => {
+    expect(run("export default 1;").error).toBeNull();
+    write("wrangler.jsonc", '{ "d1_databases": [{ "binding": "DB" }] }');
+    expect(run("export default 1;").error).toBeNull();
+  });
+});
+
+describe("the remote bindings of a wrangler config", () => {
+  const names = (folder = app) =>
+    findRemoteBindings(folder).map(
+      ({ name, section }) => `${section}: ${name}`,
+    );
+
+  it("are found for every kind, in every environment", () => {
+    write(
+      "wrangler.jsonc",
+      `{
+  // The comment and the last comma are fine.
+  "vars": { "FLAGS": { "name": "x", "remote": true } },
+  "d1_databases": [{ "binding": "DB", "remote": true }, { "binding": "LOCAL" }],
+  "kv_namespaces": [{ "binding": "KV", "remote": true }],
+  "r2_buckets": [{ "binding": "FILES", "remote": true }],
+  "queues": { "producers": [{ "binding": "JOBS", "queue": "jobs", "remote": true }] },
+  "services": [{ "binding": "API", "service": "api", "remote": true }],
+  "send_email": [{ "name": "EMAIL", "remote": true }, { "name": "OFF", "remote": false }],
+  "ai": { "binding": "AI" },
+  "env": { "staging": { "images": { "binding": "IMAGES", "remote": true } } },
+  "previews": { "send_email": [{ "name": "PREVIEW", "remote": true }] },
+}`,
+    );
+    expect(names()).toEqual([
+      ...["d1_databases: DB", "kv_namespaces: KV", "r2_buckets: FILES"],
+      ...["queues.producers: JOBS", "services: API", "send_email: EMAIL"],
+      ...["ai: AI", "env.staging.images: IMAGES"],
+    ]);
+  });
+
+  it("are found in TOML, as tables and between braces", () => {
+    write(
+      "wrangler.toml",
+      `name = "app"
+kv_namespaces = [
+  { binding = "KV", id = "1", remote = true },
+  { binding = "LOCAL", id = "2" },
+]
+# remote = true
+[vars]
+remote = true
+[[d1_databases]]
+binding = "DB"
+remote = true # the real one
+[[d1_databases]]
+binding = "OTHER"
+[[queues.producers]]
+queue = "jobs"
+binding = 'JOBS'
+remote = true
+[ai]
+binding = "AI"
+[env.staging]
+send_email = [{ name = "EMAIL", remote = true }]
+`,
+    );
+    expect(names()).toEqual([
+      ...["kv_namespaces: KV", "d1_databases: DB", "queues.producers: JOBS"],
+      ...["ai: AI", "env.staging.send_email: EMAIL"],
+    ]);
+  });
+
+  it("are found in a folder above the app, as wrangler does", () => {
+    write("wrangler.json", EMAIL);
+    mkdirSync(join(app, "apps/web"), { recursive: true });
+    expect(names(join(app, "apps/web"))).toEqual(["send_email: EMAIL"]);
+    write("apps/web/wrangler.jsonc", "{}");
+    expect(names(join(app, "apps/web"))).toEqual([]);
+  });
+});
