@@ -511,14 +511,18 @@ A build is a production build of React, so Inspect names the element, its text a
 
 ### Review page of a pull request
 
-`design-kit review-page` puts a static page together, on which a person reviews the changed components of a pull request:
+`design-kit review-page` puts a static page together, on which a person reviews the changed components of a pull request. To try it with the last commit of an app at the root of its repository:
 
 ```sh
-npx --no -- design-kit review-page --gate gate.json --bundle bundles --out review-page
-npx http-server review-page --cors -a 127.0.0.1 -c-1
+npx --no -- design-kit gate --host local --out ../gate.json
+npx --no -- design-kit bundle --out ../bundles/root --head "$(git rev-parse HEAD)"
+npx --no -- design-kit review-page --gate ../gate.json --bundle ../bundles --out ../review-page
+npx http-server ../review-page --cors -a 127.0.0.1 -c-1
 ```
 
-- `--gate <file>` is the `gate.json` from the check of the pull request. It names the changed components and their review hashes.
+The first command exits with 1 while components wait for a review, and it still writes the file.
+
+- `--gate <file>` is the `gate.json` that `design-kit gate` writes. It names the changed components and their review hashes.
 - `--bundle <folder>` has the output of `design-kit bundle` for each app. The name of a subfolder is `root` for an app at the root of the repository, and otherwise the path of the app with `--` for each slash, such as `apps--web`. An app without a bundle gets no previews, and the others still work.
 - `--out <folder>` gets the page. The command replaces a page of its own, and refuses a folder with any other file.
 

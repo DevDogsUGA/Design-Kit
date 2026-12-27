@@ -5,9 +5,10 @@
 //     [--port <number>]
 //
 // The app needs a design-kit.json, an installed Storybook and Chromium, and this
-// build of the kit. It has to be the root of its repository. The script writes
-// components with stories, and removes them at the end. Everything else goes to a
-// temporary folder.
+// build of the kit. It has to be the root of its repository, with "main" or
+// "master" checked out. The script commits components with stories there and on a
+// new branch, and removes both at the end, so use a copy. Everything else goes to
+// a temporary folder.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -15,6 +16,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -44,7 +46,8 @@ if (existsSync(join(app, folder)))
   throw new Error(`${join(app, folder)} exists. Remove it first.`);
 const work = mkdtempSync(join(tmpdir(), "design-kit-page-check-"));
 
-const HEAD = "a".repeat(40);
+/** The commit with the change, after `commitChange`. */
+let HEAD = null;
 const NEWER = "b".repeat(40);
 const hash = (digit) => digit.repeat(64);
 const HOSTILE = "<img src=x onerror=window.pwned=1>";
@@ -156,16 +159,70 @@ const shoot = async (page, name) => {
 };
 
 const cli = join(app, "node_modules/@devdogsuga/design-kit/dist/cli.js");
-function run(...args) {
+const run = (...args) => runWith([0], ...args);
+function runWith(codes, ...args) {
   const result = spawnSync(process.execPath, [cli, ...args, "--json"], {
     cwd: app,
     encoding: "utf8",
     env: { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1" },
     maxBuffer: 1e8,
   });
-  if (result.status !== 0)
+  if (!codes.includes(result.status))
     throw new Error(`${result.stdout}\n${result.stderr.slice(-3000)}`);
   return JSON.parse(result.stdout);
+}
+
+function git(...args) {
+  const own = ["user.name=check", "user.email=check@example.invalid"];
+  const settings = [...own, "commit.gpgSign=false", "core.hooksPath=/dev/null"];
+  const { status, stdout, stderr } = spawnSync(
+    "git",
+    [...settings.flatMap((one) => ["-c", one]), ...args],
+    { cwd: app, encoding: "utf8" },
+  );
+  if (status !== 0) throw new Error(`git ${args.join(" ")}: ${stderr}`);
+  return stdout.trim();
+}
+function commitFiles(texts, message) {
+  mkdirSync(join(app, folder), { recursive: true });
+  for (const [name, text] of Object.entries(texts))
+    writeFileSync(join(app, folder, name), text);
+  git("add", "--force", "--", folder);
+  git("commit", "--quiet", "-m", message, "--", folder);
+}
+const reviews = join(app, ".design-kit/reviews");
+const listReviews = () => (existsSync(reviews) ? readdirSync(reviews) : []);
+const oldReviews = listReviews();
+const BRANCH = "page-check";
+const before = {
+  branch: git("symbolic-ref", "--short", "HEAD"),
+  commit: git("rev-parse", "HEAD"),
+};
+/** The default branch gets an older version, and a new branch the change. */
+function commitChange() {
+  const { "tile.tsx": tile, ...others } = files;
+  const old = Object.entries(others).filter(([name]) => /^[tp]/.test(name));
+  commitFiles(
+    {
+      ...Object.fromEntries(old),
+      "tile.tsx": tile.replace("padding: 16", "padding: 8"),
+    },
+    "Add components",
+  );
+  git("switch", "--quiet", "--create", BRANCH);
+  commitFiles(files, "Change a component");
+  return git("rev-parse", "HEAD");
+}
+/** Only the commits, the branch and the reviews of this script go away. */
+function restoreApp() {
+  for (const name of listReviews())
+    if (!oldReviews.includes(name)) rmSync(join(reviews, name));
+  if (git("symbolic-ref", "--short", "HEAD") === BRANCH)
+    git("switch", "--quiet", before.branch);
+  git("update-ref", `refs/heads/${before.branch}`, before.commit);
+  git("reset", "--quiet");
+  if (git("branch", "--list", BRANCH))
+    git("branch", "--quiet", "--delete", "--force", BRANCH);
 }
 
 const diff = (path) => ({
@@ -247,9 +304,7 @@ let browser;
 let page;
 const servers = [];
 try {
-  mkdirSync(join(app, folder), { recursive: true });
-  for (const [name, text] of Object.entries(files))
-    writeFileSync(join(app, folder, name), text);
+  HEAD = commitChange();
   const bundles = join(work, "bundles");
   run("bundle", "--out", join(bundles, "root"), "--head", HEAD);
 
@@ -264,6 +319,11 @@ try {
     );
   }
   publish("12", gateFile());
+  // The others name a pull request on GitHub, and this one is what the check of
+  // the kit writes.
+  const real = join(work, "real.json");
+  runWith([0, 1], "gate", "--host", "local", "--out", real);
+  publish("real", JSON.parse(readFileSync(real, "utf8")));
   publish(
     "13",
     gateFile({ change: { ...gateFile().change, id: "13", head: NEWER } }),
@@ -527,7 +587,7 @@ try {
   check(
     "A bundle of another commit names it, and offers no Approve",
     (await page
-      .getByText("The previews show the commit aaaaaaaa.")
+      .getByText(`The previews show the commit ${HEAD.slice(0, 8)}.`)
       .isVisible()) && (await button("Approve").count()) === 0,
   );
   await shoot(page, "old");
@@ -554,6 +614,43 @@ try {
     groups.join() === "Root,apps/other" &&
       (await button("Approve").isVisible()),
     groups.join(),
+  );
+
+  // ---- From the check to the page, and back to the check
+  await open("real");
+  const found = await list().getByRole("link").allInnerTexts();
+  check(
+    "The page reads what the check of a change wrote",
+    found.map((name) => name.replaceAll("\n", " ")).join("|") ===
+      ["Tile Changed", `${HOSTILE} New`, "Panel Not changed"].join("|"),
+    found.join(" | ").replaceAll("\n", " "),
+  );
+  await step("Code");
+  const added = page
+    .getByRole("table", { name: `Changes in ${file("tile.tsx")}` })
+    .locator("tr.added");
+  check(
+    "The Code step shows the real diff",
+    (await added.innerText()).includes("style={{ width: 300, padding: 16 }}"),
+    (await added.innerText()).replace(/\s+/g, " "),
+  );
+  await step("Design");
+  for (const name of ["Tile", HOSTILE]) {
+    await list().getByRole("link", { name }).click();
+    await page.getByRole("heading", { name, exact: true }).waitFor();
+    await button("Approve").click();
+    await page.getByText("Undo the approval").waitFor();
+  }
+  await step("Finish");
+  const review = join(work, "review.md");
+  writeFileSync(review, (await record()).text);
+  run("gate", "--host", "local", "--add", review);
+  const { gate } = runWith([0, 1], "gate", "--host", "local");
+  check(
+    "The check passes with the review that the page wrote",
+    gate.state === "passed" &&
+      gate.items.map(({ state }) => state).join() === "approved,approved",
+    gate.text,
   );
 
   // ---- A phone, a dark scheme, and the keyboard alone
@@ -664,6 +761,7 @@ try {
   await browser?.close();
   for (const server of servers) server.close();
   rmSync(work, { recursive: true, force: true });
+  restoreApp();
   rmSync(join(app, folder), { recursive: true, force: true });
 }
 process.exit(results.every(Boolean) ? 0 : 1);
