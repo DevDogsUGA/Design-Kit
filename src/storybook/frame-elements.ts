@@ -16,6 +16,7 @@ import {
 } from "bippy/source";
 import { getElementSelector } from "react-grab/primitives";
 import type { FramePart, ReviewRect } from "../review/frame-messages";
+import { pathInStack } from "../review/story-file";
 
 /** A line of JSX, and the component that contains it. */
 export interface ReviewSource {
@@ -129,12 +130,12 @@ function jsxOf(fiber: Fiber): Jsx | null {
   const stack = (fiber._debugStack as Error | undefined)?.stack;
   const [frame] = stack ? parseStack(formatOwnerStack(stack)) : [];
   if (!frame?.fileName || !frame.lineNumber) return null;
-  const { pathname } = new URL(frame.fileName, location.href);
-  if (pathname.includes("/node_modules/")) return null;
+  const file = pathInStack(frame.fileName, location.href);
+  if (file.includes("/node_modules/")) return null;
   const { fileName, lineNumber } = frame;
   return {
     frame: { ...frame, fileName, lineNumber },
-    file: decodeURIComponent(pathname),
+    file,
   };
 }
 

@@ -21,6 +21,7 @@ import {
   threadsOf,
 } from "../../src/review/places";
 import type { SitePage } from "../../src/review/site";
+import { isComponentOf, pathInStack } from "../../src/review/story-file";
 
 const item = (id: string, file: string): ReviewItem => ({
   ...{ id, file, name: id, group: "Components", kind: "component" },
@@ -217,6 +218,26 @@ describe("the preview of a comment", () => {
     expect(findPreview(place, [card])).toBeNull();
     expect(findPreview({ ...place, design: "b" }, items)).toBeNull();
     expect(findPreview({ ...place, story: "other" }, items)).toBeNull();
+  });
+});
+
+describe("the file of an element", () => {
+  const read = (name: string) => pathInStack(name, "http://127.0.0.1:5173/a");
+  it("is the path on the dev server", () => {
+    expect(read("http://127.0.0.1:5173/src/routes/events.%24id.tsx?t=1")).toBe(
+      "/src/routes/events.$id.tsx",
+    );
+    expect(read("/@fs/home/ada/ui/card.tsx")).toBe("/@fs/home/ada/ui/card.tsx");
+  });
+  it("is an absolute path for a server component", () => {
+    const file = read(
+      "about://React/Server/file:///home/ada/app/src/app/%5Bid%5D/page.tsx?7",
+    );
+    expect(file).toBe("/@fs/home/ada/app/src/app/[id]/page.tsx");
+    expect(isComponentOf(file, "src/app/[id]/page.stories.tsx")).toBe(true);
+    expect(read("about://React/Server/file:///C:/app/page.tsx")).toBe(
+      "/@fs/C:/app/page.tsx",
+    );
   });
 });
 
