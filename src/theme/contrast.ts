@@ -12,8 +12,15 @@ import {
   useMode,
   wcagContrast,
 } from "culori/fn";
-import { hasToken, isNamedColor, parseTheme, resolveToken } from "./parse";
+import {
+  findDarkSelectors,
+  hasToken,
+  isNamedColor,
+  parseTheme,
+  resolveToken,
+} from "./parse";
 import type {
+  ColorScheme,
   ContrastPair,
   ContrastReport,
   DisallowedPair,
@@ -109,6 +116,28 @@ export function inspectContrast(input: ThemeContrastInput): {
     }
   }
   return { report, problems };
+}
+
+/**
+ * Says that the contrast test without `scopes` measures no dark theme, although
+ * the app has one. Returns null when the test finds it. An app with only a dark
+ * color scheme has its dark theme in `:root`, which the test always measures.
+ * `test` names the file that has to pass `scopes`.
+ */
+export function describeMissingDarkTheme(
+  css: string | readonly string[],
+  colorSchemes: readonly ColorScheme[] | undefined,
+  test?: string,
+): string | null {
+  const hasBoth =
+    colorSchemes?.includes("light") && colorSchemes.includes("dark");
+  if (!hasBoth || findDarkSelectors(css).length > 0) return null;
+  return [
+    'design-kit.json lists the color scheme "dark", but the contrast test finds no dark theme in the CSS.',
+    'It looks for custom properties under .dark, [data-theme="dark"] or the selector of "@custom-variant dark", alone or after :root or html, and not inside @media.',
+    `${test ? `In ${test}, pass` : "To name another selector, pass"} scopes: { base: [":root"], dark: [":root", ".my-dark"] } to defineDesignKitTests(), with your selector in place of .my-dark.`,
+    'To measure only the light theme, pass scopes: { base: [":root"] }.',
+  ].join(" ");
 }
 
 /** Rounds a ratio down to two decimals, so 4.499 prints as "4.49". */

@@ -2676,31 +2676,119 @@ describe("the workflows of the design review", () => {
 });
 
 describe("a dark theme under another selector than .dark", () => {
-  const nextSteps = async (css: string) => {
-    writeProject({ css });
-    return (await init()).nextSteps.join("\n");
+  /** What init says about the dark theme. The doctor at its end finds it. */
+  const report = async (colorSchemes?: ColorScheme[]) => {
+    const { nextSteps, diagnostics } = await init({ colorSchemes });
+    return [...nextSteps, ...diagnostics.map(({ message }) => message)].join(
+      "\n",
+    );
   };
+  const TEST = "src/design/design-kit.test.ts";
+  const LIGHT = ":root { --background: #fff; }\n";
+
+  it.each([".dark", ":root.dark", "html.dark", '[data-theme="dark"]'])(
+    "says nothing about %s, which the contrast test measures",
+    async (selector) => {
+      writeProject({ css: DARK_CSS.replace(".dark", selector) });
+      expect(await report(["light", "dark"])).not.toContain("scopes");
+    },
+  );
 
   it.each([
-    [":root.dark", ":root.dark"],
-    ["html.dark", "html.dark"],
-    ['[data-theme="dark"]', '[data-theme=\\"dark\\"]'],
-  ])("names %s and what the contrast test needs", async (selector, text) => {
-    const css = DARK_CSS.replace(".dark", selector);
-    expect(await nextSteps(css)).toContain(`dark: [":root", "${text}"]`);
-
-    write(
-      "src/design/design-kit.test.ts",
-      `${read("src/design/design-kit.test.ts")}// scopes\n`,
+    "@media (prefers-color-scheme: dark) { :root.dark { --background: #111; } }\n",
+    '.preview[data-theme="dark"] { --background: #111; }\n',
+    '[data-theme="dark"] { color-scheme: dark; }\n',
+    '@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));\n',
+  ])("says when the contrast test finds no dark theme: %#", async (css) => {
+    writeProject({ css: LIGHT + css });
+    expect(await report(["light", "dark"])).toContain(
+      `In ${TEST}, pass scopes`,
     );
-    expect((await init()).nextSteps.join("\n")).not.toContain("scopes");
+    // A comment is no option.
+    write(TEST, `${read(TEST)}// scopes\n`);
+    expect(await report()).toContain("pass scopes");
+    write(
+      TEST,
+      read(TEST).replace(
+        "rootDir:",
+        'scopes: { base: [":root"] },\n  rootDir:',
+      ),
+    );
+    expect(await report()).not.toContain("scopes");
   });
 
+  it("says nothing for an app with only a light theme", async () => {
+    writeProject({ css: LIGHT });
+    expect(await report(["light"])).not.toContain("scopes");
+  });
+});
+
+describe("an alias that tsconfig.json does not have", () => {
+  const writeAliases = (aliases: Record<string, string>) =>
+    writeJson("components.json", {
+      style: "new-york",
+      tailwind: { css: "src/styles/app.css" },
+      aliases: { ui: "~/components/ui", ...aliases },
+    });
+
   it.each([
-    DARK_CSS,
-    ':root { --background: #fff; }\n@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));\n',
-  ])("says nothing without one: %#", async (css) => {
-    expect(await nextSteps(css)).not.toContain("scopes");
+    ["ui", "@/components/ui"],
+    ["hooks", "@/hooks"],
+    ["components", "@/components"],
+    ["utils", "@/lib/utils"],
+    ["hooks", "#hooks"],
+  ])("stops for %s with %s and changes nothing", async (key, alias) => {
+    writeProject();
+    writeAliases({ [key]: alias });
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      diagnostics: [{ id: "components.invalid", file: "components.json" }],
+    });
+    const { message } = result.diagnostics[0]!;
+    expect(message).toContain(`${key} alias "${alias}"`);
+    expect(message).toContain("components.json");
+    expect(message).toContain("tsconfig.json");
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("names every such alias at once, also in a dry run", async () => {
+    writeProject();
+    writeAliases({ ui: "@/ui", hooks: "@/hooks" });
+    const { diagnostics } = await init({ dryRun: true });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.message).toMatch(/"@\/ui".*"@\/hooks"/);
+  });
+
+  it("goes on when design-kit.json already names the folders", async () => {
+    writeProject();
+    await init();
+    writeAliases({ hooks: "@/hooks" });
+    const result = await init();
+    expect(result.exitCode).toBe(0);
+    // The doctor at the end of init names the alias.
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "components.invalid",
+        severity: "warning",
+        message: expect.stringContaining('hooks alias "@/hooks"'),
+      }),
+    );
+  });
+
+  it("accepts utils from a package that the app has", async () => {
+    writeProject({
+      packageJson: {
+        dependencies: { "@acme/ui": "workspace:*" },
+        devDependencies: { vite: "8.4.4" },
+      },
+    });
+    writeAliases({ utils: "@acme/ui/lib/utils" });
+    expect((await init()).exitCode).toBe(0);
   });
 });
 

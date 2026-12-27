@@ -588,6 +588,47 @@ export function parseComponentsConfig(
   };
 }
 
+export interface MissingAlias {
+  key: keyof ComponentsJsonAliases;
+  message: string;
+}
+
+/**
+ * Lists the aliases of components.json that tsconfig.json does not resolve.
+ * Design-Kit reads the folders behind `ui` and `hooks`, so they need an entry.
+ * `components` and `utils` may also name another package or an entry of
+ * `imports` in package.json.
+ */
+export function findMissingAliases(
+  appDir: string,
+  { aliases, unresolvedAliases }: ComponentsConfig,
+): MissingAlias[] {
+  const manifest = readJson(join(appDir, "package.json")) ?? {};
+  const isIn = (field: string, name: string) => {
+    const entries = manifest[field];
+    return typeof entries === "object" && entries !== null && name in entries;
+  };
+  const isPackage = (alias: string) => {
+    if (alias.startsWith("#")) return "imports" in manifest;
+    const name = alias
+      .split("/")
+      .slice(0, alias.startsWith("@") ? 2 : 1)
+      .join("/");
+    return isIn("dependencies", name) || isIn("devDependencies", name);
+  };
+  return unresolvedAliases.flatMap((key) => {
+    const alias = aliases[key];
+    if (alias === undefined) return [];
+    if (key !== "ui" && key !== "hooks" && isPackage(alias)) return [];
+    return [
+      {
+        key,
+        message: `components.json has the ${key} alias "${alias}", but no entry of compilerOptions.paths in tsconfig.json matches it.`,
+      },
+    ];
+  });
+}
+
 /**
  * The physical path of `startDir` and the folders above it that belong to the
  * same project: up to the git root, or without git up to the closest

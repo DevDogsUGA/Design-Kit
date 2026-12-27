@@ -64,13 +64,15 @@ When the app has no `components.json`, `init` looks at your CSS files first.
 - If one CSS file only loads Tailwind CSS, and no other file sets variables or names that import, `init` runs `shadcn init` with the preset `nova`. That adds packages, writes the variables of the preset to the file, and can load its font in the root layout. Look at those files before you commit. To choose another preset, run `shadcn init` yourself before `init`.
 - In any other case `init` stops, says why, and changes nothing. Create `components.json` yourself then.
 
+When `components.json` has an alias that `tsconfig.json` does not have, `init` stops before it creates `design-kit.json`, and names both. In an app that is set up already, `doctor` reports the alias. `utils` and `components` may also name a package of the app.
+
 In a repository with several apps, run each command in the folder of the app, or pass `--cwd <folder>`. Each app has its own `design-kit.json`, Storybook, and approvals. Unless you pass `--no-skills`, Storybook installs its skills once, usually in the root of the repository.
 
 In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.
 
 When `paths.theme` uses unconditional `@import` rules for local or package `.css` files, `init`, `doctor`, and the Vitest contrast checks follow those imports in cascade order. A file that the cascade applies twice counts twice, and the later copy wins. As in a browser, an `@import` after any rule other than `@charset`, another `@import`, or `@layer a, b;` does not count. An `@import` of a theme file with `layer` or `layer(name)` stops the check with an error, because Design-Kit cannot measure the precedence of cascade layers. List those files in `cssFiles` instead, or remove the `layer` modifier.
 
-The contrast checks find a dark theme only under the selector `.dark`. For another one, such as `:root.dark`, pass `scopes: { base: [":root"], dark: [":root", ":root.dark"] }` to `defineDesignKitTests()`. Without it, they measure the light theme only and can pass. `init` names the selector when it finds one.
+The contrast checks find a dark theme under the selector of `@custom-variant dark`, `.dark`, or `[data-theme="dark"]`, alone or after `:root` or `html`, and not inside `@media`. For another one, such as `body.dark`, pass `scopes: { base: [":root"], dark: [":root", "body.dark"] }` to `defineDesignKitTests()`. When `colorSchemes` lists both schemes and the contrast test finds no dark theme, it fails, and `doctor` warns. To measure only the light theme, pass `scopes: { base: [":root"] }`.
 
 When `components.json` points `aliases.utils` at an existing local helper file that exports `cn` and does not import `cn`, and `package.json` does not declare `cn`, `init` skips installing the `cn` package. `add` and `update --apply-components` then rewrite bare `cn` imports in drafts, hooks, and downloaded registry stories to `aliases.utils`. Every name that a file imports from `cn` must be exported by the helper. Otherwise `add` rolls back with `add.unsupported-utils-import`, and `update` skips the component with `update.unsupported-utils-import`.
 
@@ -712,7 +714,7 @@ In an entry, `*` matches one or more characters. An entry also matches the class
 
 `createStorybookMain()` accepts `disableTelemetry: true`, which stops Storybook from sending usage data.
 
-Storybook takes its plugins and CSS options from your Vite config. A package of components without a `vite.config.ts` needs one with the plugin of Tailwind CSS. Without it, stories have no styles in the studio, although the story tests load Tailwind CSS by themselves.
+Storybook takes its plugins and CSS options from your Vite config. A package of components without a `vite.config.ts` needs one with the plugin of Tailwind CSS. Without it, stories have no styles in the studio, although the story tests load Tailwind CSS by themselves. The story tests do not read the CSS options, so pass the same `css` to their project: `{ ...createStorybookTestProject({ ... }), css: { ... } }`. `doctor` warns about both cases, unless only running the config would show them.
 
 `createStorybookPreview()` accepts `docsBackground` (for example `"#101010"`) to set the docs preview canvas color (`appContentBg`) while keeping your light or dark docs base theme.
 

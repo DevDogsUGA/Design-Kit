@@ -55,6 +55,7 @@ import {
   detectPackageManager,
   detectPackageManagerMetadata,
   findGitRoot,
+  findMissingAliases,
   formatDesignKitCommand,
   formatLocalCommand,
   type PackageManager,
@@ -259,6 +260,18 @@ async function initialize(
   );
 
   let components = readComponentsConfig(appDir);
+  // A new design-kit.json gets its folders from these aliases.
+  const missingAliases =
+    components.ok && !existingConfig
+      ? findMissingAliases(appDir, components.config)
+      : [];
+  if (missingAliases.length > 0) {
+    return failedResult(result, 2, {
+      id: "components.invalid",
+      message: `${missingAliases.map(({ message }) => message).join(" ")} Add the entry to tsconfig.json or change the alias in components.json, and run init again.`,
+      file: "components.json",
+    });
+  }
   const plan =
     !components.ok && components.reason === "missing"
       ? planComponentsFile(appDir, framework, existingConfig?.paths.theme)
@@ -454,7 +467,6 @@ async function initialize(
     path.startsWith(`${normalizePath(config.paths.foundations)}/`),
   );
   await checkContrastExports(files, config, result);
-  if (!theme.hasDarkMode) checkDarkSelector(files, config, result);
 
   // 10. Create both component folders. createConfig did step 11.
   for (const folder of [config.paths.ui, config.paths.draft]) {
@@ -2428,24 +2440,6 @@ function writeDesignFiles(
   createOnce(
     posix.join(foundations, "contrast.ts"),
     renderContrast(readThemeCss(files, theme)),
-  );
-}
-
-const OTHER_DARK_SELECTOR =
-  /((?::root|html)\.dark|(?::root|html)?\[data-[\w-]+=["']?dark["']?\])\s*\{/;
-
-/** Without `scopes`, the contrast test finds a dark theme only under `.dark`. */
-function checkDarkSelector(
-  files: ProjectFiles,
-  { paths }: DesignKitConfig,
-  result: CommandResult,
-): void {
-  const css = readThemeCss(files, paths.theme)?.join("\n") ?? "";
-  const selector = OTHER_DARK_SELECTOR.exec(css)?.[1];
-  const test = posix.join(paths.foundations, "design-kit.test.ts");
-  if (!selector || files.read(test)?.includes("scopes")) return;
-  result.nextSteps.push(
-    `The contrast test does not measure the dark theme, because its selector is ${selector} and not .dark. In ${test}, pass scopes: { base: [":root"], dark: [":root", ${JSON.stringify(selector)}] } to defineDesignKitTests().`,
   );
 }
 

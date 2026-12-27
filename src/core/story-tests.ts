@@ -102,6 +102,63 @@ export function registersStoryProject(file: string): boolean {
   return new ConfigReader().registersProject(file);
 }
 
+/** What a config says about CSS. Null stands for what only running it shows. */
+export interface CssSetup {
+  /** True when a plugin loads Tailwind CSS. */
+  tailwind: boolean | null;
+  /** Keys of `css` that change how a page looks, such as `preprocessorOptions`. */
+  options: string[] | null;
+}
+
+/** The CSS setup of a Vite config, which Storybook reads. */
+export function readViteCss(file: string): CssSetup {
+  return new ConfigReader().viteCss(file);
+}
+
+/**
+ * The CSS setup of the story tests in a Vitest config. Null when the config has
+ * no project for them that this can find. `hasTailwind` says whether
+ * `createStorybookTestProject` loads Tailwind CSS in this app.
+ */
+export function readStoryTestCss(
+  file: string,
+  hasTailwind: boolean | null,
+): CssSetup | null {
+  return new ConfigReader().storyTestCss(file, hasTailwind);
+}
+
+/** These keys do not change how a page looks. */
+const OTHER_CSS_OPTIONS = ["devSourcemap", "preprocessorMaxWorkers"];
+
+/**
+ * Packages whose Vite plugins do not load Tailwind CSS. A plugin of any other
+ * package may be a preset that does.
+ */
+const OTHER_PLUGINS =
+  /^(@vitejs\/|@storybook\/addon-vitest\/|@cloudflare\/vite-plugin$|@tanstack\/|@rolldown\/|@sentry\/|@mdx-js\/|vinext$|vite-tsconfig-paths$|vite-plugin-(pwa|svgr)$)/;
+
+/** The answer that all of them give, or null when they differ. */
+function sameAnswer(answers: readonly (boolean | null)[]): boolean | null {
+  const [first = null] = answers;
+  return answers.every((answer) => answer === first) ? first : null;
+}
+
+/** True when one of them is true, and null when only an unknown one could be. */
+function anyAnswer(answers: readonly (boolean | null)[]): boolean | null {
+  if (answers.includes(true)) return true;
+  return answers.includes(null) ? null : false;
+}
+
+function joinCss(parts: readonly CssSetup[]): CssSetup {
+  const options = parts.map((part) => part.options);
+  return {
+    tailwind: anyAnswer(parts.map(({ tailwind }) => tailwind)),
+    options: options.every((keys) => keys !== null)
+      ? [...new Set(options.flat())]
+      : null,
+  };
+}
+
 /**
  * Reads config files without running them. It follows variables, function
  * calls, and imports of local files to the values that they hold.
@@ -168,6 +225,200 @@ class ConfigReader {
           projects.length > 0 &&
           projects.every(({ isCertain }) => isCertain);
         return !hasProjects && isOwnProject();
+      }),
+    );
+  }
+
+  viteCss(file: string): CssSetup {
+    return this.#sameCss(this.#exported(file, "default"));
+  }
+
+  storyTestCss(file: string, hasTailwind: boolean | null): CssSetup | null {
+    const configs = this.#exported(file, "default");
+    const projects: Node[] = [];
+    for (const config of configs) {
+      for (const test of this.#property(config, "test").values) {
+        for (const value of this.#valuesOf(test)) {
+          for (const list of this.#property(value, "projects").values) {
+            this.#someItem(list, (item) => {
+              if (isNode(item) && this.#hasStoryPlugin(item))
+                projects.push(item);
+              return false;
+            });
+          }
+        }
+      }
+    }
+    // Several projects can test different stories.
+    const [project] = projects;
+    if (!project || projects.length > 1) return null;
+    if (this.#isKitProject(project))
+      return { tailwind: hasTailwind, options: [] };
+
+    const own = this.#cssOf(project, hasTailwind);
+    const values = this.#property(project, "extends").values.flatMap((value) =>
+      this.#valuesOf(value),
+    );
+    const [value] = values;
+    const { SyntaxKind } = this.#ts;
+    if (value && values.length === 1 && isNode(value)) {
+      if (value.kind === SyntaxKind.FalseKeyword) return own;
+      if (value.kind === SyntaxKind.TrueKeyword)
+        return joinCss([own, this.#sameCss(configs)]);
+      const path = this.#text(value);
+      if (path !== null)
+        return joinCss([own, this.viteCss(resolve(dirname(file), path))]);
+    }
+    // The default of `extends` changed in Vitest 5. `createStorybookTestProject`
+    // sets it to false.
+    const isSpread =
+      values.length === 0 &&
+      this.#ts.isObjectLiteralExpression(project) &&
+      project.properties.some(
+        (property) =>
+          this.#ts.isSpreadAssignment(property) &&
+          this.#valuesOf(property.expression).some((spread) =>
+            this.#isKitProject(spread),
+          ),
+      );
+    return isSpread ? own : null;
+  }
+
+  #isKitProject(value: Value): boolean {
+    return this.#calls(value, "createStorybookTestProject");
+  }
+
+  /** The setup of a config that has one form for each value. */
+  #sameCss(
+    configs: readonly Value[],
+    hasTailwind: boolean | null = false,
+  ): CssSetup {
+    const setups = configs.map((config) => this.#cssOf(config, hasTailwind));
+    const keys = setups.map(({ options }) => options?.toSorted().join());
+    return {
+      tailwind: sameAnswer(setups.map(({ tailwind }) => tailwind)),
+      options: new Set(keys).size === 1 ? (setups[0]?.options ?? null) : null,
+    };
+  }
+
+  #cssOf(config: Value, hasTailwind: boolean | null): CssSetup {
+    const ts = this.#ts;
+    const unknown: CssSetup = { tailwind: null, options: null };
+    if (!isNode(config)) return unknown;
+    return this.#once("css", config, unknown, () => {
+      if (this.#isFunction(config)) {
+        const returned = this.#returned(config, []).flatMap((value) =>
+          this.#valuesOf(value),
+        );
+        return this.#sameCss(returned, hasTailwind);
+      }
+      if (ts.isCallExpression(config)) {
+        if (this.#isKitProject(config))
+          return { tailwind: hasTailwind, options: [] };
+        // Another function can add plugins that its arguments do not show.
+        const isKnown = ["defineConfig", "defineProject", "mergeConfig"].some(
+          (name) => this.#calls(config, name),
+        );
+        if (!isKnown) return unknown;
+        return joinCss(
+          config.arguments
+            .filter((argument) => !this.#isBoolean(argument))
+            .map((argument) =>
+              this.#sameCss(this.#valuesOf(argument), hasTailwind),
+            ),
+        );
+      }
+      if (!ts.isObjectLiteralExpression(config)) return unknown;
+      let setup: CssSetup = { tailwind: false, options: [] };
+      for (const property of config.properties) {
+        if (ts.isSpreadAssignment(property)) {
+          const values = this.#valuesOf(property.expression);
+          setup = joinCss([setup, this.#sameCss(values, hasTailwind)]);
+          continue;
+        }
+        const key = this.#nameOf(property.name);
+        if (key === null) return unknown;
+        if (key !== "plugins" && key !== "css") continue;
+        const value = ts.isPropertyAssignment(property)
+          ? property.initializer
+          : ts.isShorthandPropertyAssignment(property)
+            ? property.name
+            : null;
+        if (value === null) return unknown;
+        // A later key replaces the one of a spread.
+        if (key === "plugins") setup.tailwind = this.#loadsTailwind(value);
+        else setup.options = this.#cssOptions(value);
+      }
+      return setup;
+    });
+  }
+
+  /** The third argument of `mergeConfig`. */
+  #isBoolean(node: Node): boolean {
+    const { SyntaxKind } = this.#ts;
+    return (
+      node.kind === SyntaxKind.TrueKeyword ||
+      node.kind === SyntaxKind.FalseKeyword
+    );
+  }
+
+  #cssOptions(value: Node): string[] | null {
+    const ts = this.#ts;
+    const values = this.#valuesOf(value);
+    const [node] = values;
+    if (!node || values.length > 1 || !isNode(node)) return null;
+    if (!ts.isObjectLiteralExpression(node)) return null;
+    const keys = node.properties.map((property) =>
+      ts.isSpreadAssignment(property) ? null : this.#nameOf(property.name),
+    );
+    const known = keys.filter((key) => key !== null);
+    if (known.length < keys.length) return null;
+    return known.filter((key) => !OTHER_CSS_OPTIONS.includes(key));
+  }
+
+  /** Reports whether a plugin, or a list of them, loads Tailwind CSS. */
+  #loadsTailwind(value: Node): boolean | null {
+    const ts = this.#ts;
+    return this.#once("tailwind", value, null, () =>
+      sameAnswer(
+        this.#valuesOf(value).map((plugin): boolean | null => {
+          // An imported value that is no call. Few packages have one.
+          if (!isNode(plugin)) return null;
+          if (ts.isArrayLiteralExpression(plugin)) {
+            return anyAnswer(
+              plugin.elements.map((element) =>
+                this.#loadsTailwind(
+                  ts.isSpreadElement(element) ? element.expression : element,
+                ),
+              ),
+            );
+          }
+          if (ts.isCallExpression(plugin)) return this.#isTailwindCall(plugin);
+          const isNothing =
+            this.#isBoolean(plugin) ||
+            plugin.kind === ts.SyntaxKind.NullKeyword ||
+            // This is `a && plugin()` while `a` is false.
+            ts.isBinaryExpression(plugin) ||
+            ts.isObjectLiteralExpression(plugin);
+          return isNothing ? false : null;
+        }),
+      ),
+    );
+  }
+
+  #isTailwindCall(call: TsMorph.ts.CallExpression): boolean | null {
+    const { expression } = call;
+    if (
+      this.#ts.isPropertyAccessExpression(expression) &&
+      expression.name.text === "filter"
+    ) {
+      return this.#loadsTailwind(expression.expression);
+    }
+    return sameAnswer(
+      this.#valuesOf(expression).map((callee) => {
+        if (isNode(callee) || !("from" in callee)) return null;
+        if (/tailwind/i.test(callee.from)) return true;
+        return OTHER_PLUGINS.test(callee.from) ? false : null;
       }),
     );
   }
