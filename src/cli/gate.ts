@@ -90,9 +90,9 @@ export async function runGate(options: GateOptions): Promise<CommandResult> {
   }
 
   const comments = await client.listComments();
-  let report: { text: string; exitCode: 0 | 1 } = { text: "", exitCode: 1 };
-  const gatekeeper = createLocalGatekeeper((text) => {
-    report = text;
+  let exitCode: 0 | 1 = 1;
+  const gatekeeper = createLocalGatekeeper((report) => {
+    exitCode = report.exitCode;
   });
   const decision = decide({
     items: read.items,
@@ -106,13 +106,13 @@ export async function runGate(options: GateOptions): Promise<CommandResult> {
   const warning = await findUncommitted(root);
   return {
     ...result,
-    ok: report.exitCode === 0,
-    exitCode: report.exitCode,
+    ok: decision.state === "passed",
+    exitCode,
     diagnostics: warning ? [warning] : [],
     nextSteps: listNextSteps(cwd, decision),
     gate: {
       state: decision.state,
-      text: report.text,
+      text: decision.text,
       base: base.commit,
       head,
       items: decision.lines.map((line) => ({

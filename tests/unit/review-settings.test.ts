@@ -174,6 +174,19 @@ describe("saveSettings", () => {
     expect(readSettings(app).problems).toEqual([]);
   });
 
+  it("keeps whether authors can approve, which the window does not show", async () => {
+    const { desktop, phone, tablet } = DEVICES;
+    const key = '"authorCanApprove": true // one maintainer';
+    write(
+      "design-kit.json",
+      TEXT.replace(" // the club phone\n    }", `\n    },\n    ${key}`),
+    );
+    await save({ sizes: { desktop, phone, tablet }, disableTelemetry: false });
+    expect(read()).toContain(key);
+    expect(read()).not.toContain("breakpoints");
+    expect(readSettings(app).problems).toEqual([]);
+  });
+
   it.each([
     ["in it", '{ "width": 375, /* the small phone */ "height": 850 }'],
     ["behind it", '{ "width": 375, "height": 850 } // the small phone'],

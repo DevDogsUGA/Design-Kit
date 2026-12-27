@@ -102,15 +102,20 @@ export function decide({
       ? [describe(item, votes, canApprove)]
       : [],
   );
-  const known = new Set(lines.map(({ story }) => story));
+  const listed = new Set(lines.map(({ story }) => story));
+  const known = new Set(items.map(({ story }) => story));
   const notes = votes.flatMap(({ person, items: marks }) =>
-    [...marks.values()].flatMap(({ story, verdict }) =>
-      verdict === "changes" && !known.has(story)
-        ? [
-            `${nameOf(person)} asks for a change to ${plainText(story, PATH_LENGTH)}, and this change does not touch it.`,
-          ]
-        : [],
-    ),
+    [...marks.values()].flatMap(({ story, verdict }) => {
+      const path = plainText(story, PATH_LENGTH);
+      if (verdict === "changes" && !listed.has(story))
+        return [
+          `${nameOf(person)} asks for a change to ${path}, and this change does not touch it.`,
+        ];
+      // Someone can mistype a path, or the story file has another name now.
+      return known.has(story)
+        ? []
+        : [`${nameOf(person)} approved ${path}, and there is no such story.`];
+    }),
   );
   // Rule 8. It comes before rule 6, because there is nothing to hold back.
   if (lines.length === 0)

@@ -202,8 +202,17 @@ describe("Rule 4: one approval for the current review hash", () => {
     ]);
   });
 
-  it("takes no approval of another item", () => {
-    expect(run([comment(ADA, [approve(BUTTON)])]).state).toBe("pending");
+  it("takes no approval of another item, and names one that does not exist", () => {
+    const items: DecideItem[] = [
+      changed(CARD),
+      { story: BUTTON, state: "unchanged" },
+    ];
+    const comments = [comment(ADA, [approve(BUTTON), approve("cards.mdx")])];
+    const result = run(comments, { items });
+    expect(result.state).toBe("pending");
+    expect(result.notes).toEqual([
+      "ada approved cards.mdx, and there is no such story.",
+    ]);
   });
 
   it("joins two people who approve different items", () => {

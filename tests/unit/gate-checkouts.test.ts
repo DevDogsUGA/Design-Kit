@@ -121,9 +121,20 @@ describe("withCheckouts", () => {
     git("config", "core.fsmonitor", `echo x > '${markerOf("monitor")}' #`);
     await withCheckouts(repository, commits, async () => {});
     expect(ran()).toEqual([]);
-    // The hooks work, so the test above says something.
+    // Each of them works, so the test above says something. Git before 2.54 has
+    // no hooks in the config.
     git("switch", "--detach", commits.base);
-    expect(ran()).toContain("ran-post-checkout");
+    git("status");
+    const hasConfigHooks = git("help", "--config").includes("hook.");
+    expect(ran().sort()).toEqual(
+      [
+        ...(hasConfigHooks ? ["ran-config"] : []),
+        "ran-monitor",
+        "ran-post-checkout",
+        "ran-post-index-change",
+        "ran-reference-transaction",
+      ].sort(),
+    );
   });
 
   it("runs no filter, also a required one", async () => {

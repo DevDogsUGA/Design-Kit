@@ -673,6 +673,7 @@ export function formatResult(result: CommandResult): string {
 
 /** Names of files and texts of people come from anyone, so no line has a code in it. */
 function formatGate({
+  state: result,
   text,
   items,
   problems,
@@ -680,7 +681,7 @@ function formatGate({
 }: GateReport): [title: string, lines: string[]][] {
   const clean = (line: string) => plainText(line, 1000);
   return [
-    ["Result", [clean(text)]],
+    ["Result", [`Design review: ${result}. ${clean(text)}`]],
     ["Reviews that nobody can use", problems.map(clean)],
     [
       "Components",
