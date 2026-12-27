@@ -11,6 +11,11 @@ import type { FrameTools } from "./story-frame";
 const FOLLOW_MS = 120;
 /** A change this soon after the studio opened a page is the page's own. */
 const ANSWER_MS = 5000;
+/** A page that needs longer to open gets the next address anyway. */
+const VISIT_MS = 3000;
+
+/** Another hash opens no page. */
+const withoutHash = (path: string) => path.split("#", 1)[0];
 
 type Found = readonly Omit<TrackedElement, "id">[];
 
@@ -59,6 +64,11 @@ export function SiteFrame({
    */
   const [page, setPage] = useState({ number: 0, src: origin + path });
   const at = useRef({ path, openedAt: Date.now() });
+  /**
+   * The page that the studio has asked for and that has not opened yet. Until
+   * then the frame may hear nothing, so it gets no other address.
+   */
+  const visiting = useRef<{ path: string; until: number } | null>(null);
   /** The page in the frame has the script. */
   const [isConnected, setConnected] = useState(false);
   /** The script spoke since the last load. */
@@ -69,6 +79,12 @@ export function SiteFrame({
   const ask = (request: FrameRequest) =>
     frame.current?.contentWindow?.postMessage(frameMessage(request), origin);
 
+  function visit() {
+    const isLoad = withoutHash(path) !== withoutHash(at.current.path);
+    at.current = { path, openedAt: Date.now() };
+    visiting.current = isLoad ? { path, until: Date.now() + VISIT_MS } : null;
+    ask({ type: "visit", path });
+  }
   function askTools() {
     ask({ type: "inspect", active: tools.isInspecting });
     ask({ type: "pause", active: tools.isPaused });
@@ -97,12 +113,17 @@ export function SiteFrame({
     if (!node || event.source !== node.contentWindow) return;
     if (event.origin !== origin) return;
     const message = readMessage(event.data);
+    const visited = visiting.current;
     switch (message?.kind) {
       case "arrived":
+        visiting.current = null;
         hasSpoken.current = true;
         isRevealed.current = false;
         setConnected(true);
         if (message.isRestored) restore(message.path);
+        // Another device has moved on since, so this page is no news.
+        else if (visited && ![visited.path, message.path].includes(path))
+          visit();
         // The server can send the page on to another address.
         else move(message.path, "replace");
         ask({ type: "theme", theme });
@@ -111,6 +132,9 @@ export function SiteFrame({
         break;
       case "navigated":
         if (message.how === "restore") restore(message.path);
+        // The page that this frame is about to leave.
+        else if (visited && message.how === "replace" && !message.isWaiting)
+          break;
         else {
           move(message.path, message.how);
           // Any other page is there already, and can be further on by now.
@@ -139,9 +163,9 @@ export function SiteFrame({
         break;
     }
   }
-  const latest = useRef({ receive, askTools });
+  const latest = useRef({ receive, askTools, visit });
   useLayoutEffect(() => {
-    latest.current = { receive, askTools };
+    latest.current = { receive, askTools, visit };
   });
   useEffect(() => {
     const listen = (event: MessageEvent) => latest.current.receive(event);
@@ -151,17 +175,17 @@ export function SiteFrame({
 
   useEffect(() => {
     if (path === at.current.path) return;
-    const timer = setTimeout(() => {
+    let timer = setTimeout(follow, FOLLOW_MS);
+    function follow() {
       if (path === at.current.path) return;
-      at.current = { path, openedAt: Date.now() };
-      if (isConnected)
-        frame.current?.contentWindow?.postMessage(
-          frameMessage({ type: "visit", path }),
-          origin,
-        );
-      else
+      const rest = (visiting.current?.until ?? 0) - Date.now();
+      if (rest > 0) timer = setTimeout(follow, rest);
+      else if (isConnected) latest.current.visit();
+      else {
+        at.current = { path, openedAt: Date.now() };
         setPage(({ number }) => ({ number: number + 1, src: origin + path }));
-    }, FOLLOW_MS);
+      }
+    }
     return () => clearTimeout(timer);
   }, [path, origin, isConnected]);
   // A new page gets these when it arrives.
@@ -194,7 +218,10 @@ export function SiteFrame({
           onLoad={() => {
             // The script comes with the page, and speaks before this. A page
             // that loads it later still connects then.
-            if (!hasSpoken.current) setConnected(false);
+            if (!hasSpoken.current) {
+              visiting.current = null;
+              setConnected(false);
+            }
             hasSpoken.current = false;
           }}
           // Without "allow-top-navigation", no link replaces the studio.

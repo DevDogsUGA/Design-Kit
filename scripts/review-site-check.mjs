@@ -615,9 +615,16 @@ try {
   await page.goto(`${url}/site/site-check?screen=desktop,phone`);
   await Promise.all([ready(0), ready(1)]);
 
-  // The page changes its own address, faster than the studio answers.
+  // The page changes its own address, faster than the other device can load it.
   await page.goto(`${url}/site/site-check?screen=desktop,phone`);
   await Promise.all([ready(0), ready(1)]);
+  // The page is open by then, and hears nothing before its script starts.
+  const scripts = /design-kit-site-script/;
+  await page.route(scripts, async (route) => {
+    await sleep(500);
+    // The next letter can replace this page.
+    await route.continue().catch(() => {});
+  });
   await frame(0).getByLabel("Search").pressSequentially("dogs", { delay: 200 });
   await arrives("/site/site-check?query=%3Fq%3Ddogs&screen=desktop,phone");
   const addressOf = (index) =>
@@ -631,6 +638,7 @@ try {
       (await addressOf(1)) === "/site-check?q=dogs",
     `${await addressOf(0)}, ${await addressOf(1)}`,
   );
+  await page.unroute(scripts);
   await page.goto(`${url}/site/site-check?screen=desktop,phone`);
   await Promise.all([ready(0), ready(1)]);
   await frame(0).getByRole("button", { name: "Two steps" }).click();
