@@ -47,7 +47,7 @@ export function createThemeSheetReader({
   }
 
   return {
-    read(theme, { load, resolve, resolvePath }) {
+    read(theme, { load, resolveAll, resolvePath }) {
       const result: ThemeSheets = {
         sheets: [],
         packages: [],
@@ -67,28 +67,37 @@ export function createThemeSheetReader({
       for (const file of queue) {
         const { css, imports = [] } = load(file) ?? {};
         if (typeof css !== "string") continue;
-        const targets = new Map<string, string>();
+        const targets = new Map<string, string[]>();
         /**
          * The path of a file as an approval has it. A promotion that changes
          * the path in the theme then changes no hash.
          */
         const text = replaceSpecifiers(css, imports, (specifier) => {
           const { text: path, isSearched } = specifier;
-          const target = resolve(path, file);
-          if (!isSearched) note(target);
+          const all = resolveAll(path, file);
           if (isSearched) result.isPackageSearched ||= isInPackage(path);
-          else if (target.kind === "missing")
-            result.missing.push(target.missing);
-          else if (target.kind === "package")
-            result.packages.push({
-              path: withoutQuery(path),
-              from: file,
-              isStyle: true,
-            });
-          if (target.kind !== "file") return path;
+          for (const target of isSearched ? [] : all) {
+            note(target);
+            if (target.kind === "missing") result.missing.push(target.missing);
+            else if (target.kind === "package")
+              result.packages.push({
+                path: target.chosen?.path ?? withoutQuery(path),
+                from: target.chosen?.by ?? file,
+                isStyle: true,
+              });
+          }
+          const found = all.flatMap((target) =>
+            target.kind === "file" ? [target.file] : [],
+          );
+          // Settings can give an alias another package, and the sheet stays.
+          const chosen = all.flatMap((target) =>
+            "chosen" in target && target.chosen ? [target.chosen.path] : [],
+          );
+          if (found.length + chosen.length === 0) return path;
           const query = path.slice(withoutQuery(path).length);
-          const key = quotable(pathInHash(target.file)) + query;
-          if (!isSearched) targets.set(key, target.file);
+          const names = [...found.map(pathInHash), ...chosen];
+          const key = quotable(names.join("|")) + query;
+          if (!isSearched) targets.set(key, found);
           return key;
         });
         const parts = split(file, text);

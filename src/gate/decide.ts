@@ -279,6 +279,8 @@ const nameOf = ({ name }: Person): string =>
 /** The name of the story file, because nobody ran the code that has the title. */
 function titleOf(story: string): string {
   const file = story.split("/").at(-1) ?? story;
+  // The item of an app whose settings nobody can read.
+  if (file === "design-kit.json") return file;
   return (
     plainText(file.replace(/(\.stories)?\.[^.]+$/, ""), NAME_LENGTH) || "a file"
   );

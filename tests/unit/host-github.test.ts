@@ -427,6 +427,55 @@ describe("setGate", () => {
   });
 });
 
+describe("readGate", () => {
+  const pageWith = (...entries: [string, string][]) => ({
+    body: { statuses: entries.map(([context, state]) => ({ context, state })) },
+  });
+
+  it.each([
+    ["success", "passed"],
+    ["pending", "pending"],
+    ["failure", "failed"],
+    ["error", "failed"],
+  ])("reads the state %s", async (state, expected) => {
+    const { gate, requests } = openGate(() =>
+      pageWith(["CI", "error"], ["Design review", state]),
+    );
+    expect(await gate.readGate?.(HEAD, "Design review")).toBe(expected);
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET ${root}/commits/${HEAD}/status?per_page=100&page=1`,
+    ]);
+  });
+
+  it("looks on every page, and takes only the same name", async () => {
+    const others = Array.from({ length: 100 }, (_, at): [string, string] => [
+      `design review ${at}`,
+      "success",
+    ]);
+    const { gate, requests } = openGate((_, count) =>
+      count === 1
+        ? pageWith(...others)
+        : pageWith(["Design review", "success"]),
+    );
+    expect(await gate.readGate?.(HEAD, "Design review")).toBe("passed");
+    expect(requests).toHaveLength(2);
+    const { gate: other } = openGate(() =>
+      pageWith(["Design reviews", "success"]),
+    );
+    expect(await other.readGate?.(HEAD, "Design review")).toBeNull();
+  });
+
+  it("takes no answer that it does not know", async () => {
+    for (const body of [{}, { statuses: [null] }]) {
+      const { gate } = openGate(() => ({ body }));
+      await expect(gate.readGate?.(HEAD, "x")).rejects.toThrow();
+    }
+    const { gate } = openGate(() => pageWith(["x", "passed"]));
+    await expect(gate.readGate?.(HEAD, "x")).rejects.toThrow("known state");
+    await expect(gate.readGate?.("main", "x")).rejects.toThrow();
+  });
+});
+
 describe("Errors", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });

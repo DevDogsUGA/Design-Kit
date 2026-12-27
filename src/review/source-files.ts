@@ -21,6 +21,8 @@ import {
 } from "../core/imports";
 import {
   CN_TABLES,
+  chooseAliasTarget,
+  createAliasFinder,
   readComponentsConfig,
   type ResolvedProjectPaths,
   resolveProjectPaths,
@@ -83,7 +85,7 @@ export type Target =
   /** The repository has the package, and the package does not have the file. */
   | { kind: "missing"; missing: MissingFile }
   /** A package in node_modules. */
-  | { kind: "package"; problem?: Problem }
+  | { kind: "package"; problem?: Problem; chosen?: Choice }
   /**
    * Only in a commit. It does not have the file, so a build of the package
    * writes it. `files` and `quiet` are everything that the commit has of the
@@ -95,11 +97,22 @@ export type Target =
       files: string[];
       quiet: string[];
       problems: Problem[];
+      chosen?: Choice;
     }
   /** Only in a commit. */
-  | { kind: "unknown"; problem: Problem }
+  | { kind: "unknown"; problem: Problem; chosen?: Choice }
   /** Nothing that an approval covers. */
-  | { kind: "none" };
+  | { kind: "none"; chosen?: Choice };
+
+/**
+ * Only in a commit. The settings file that says what an alias stands for, and
+ * what it says. The importing file stays the same when the settings change.
+ */
+export interface Choice {
+  by: string;
+  /** A package, or a path from the folder of `by`. */
+  path: string;
+}
 
 /** Why the files of an item do not say everything about it. */
 export interface Problem {
@@ -114,8 +127,12 @@ export interface Problem {
 
 export interface OpenFiles {
   load: (file: string) => SourceFile | null;
-  /** `isType` is true for `import type`. */
-  resolve: (specifier: string, from: string, isType?: boolean) => Target;
+  /**
+   * `isType` is true for `import type`. For a commit, a second target is what a
+   * build loads, when a package.json has another one for it. The gate reads both,
+   * because the studio shows one and the published Storybook the other.
+   */
+  resolveAll: (specifier: string, from: string, isType?: boolean) => Target[];
   /** False for a file of the app that an approval does not cover. */
   isFollowed: (file: string) => boolean;
   /** Where a path of the config leads, such as `paths.theme`. */
@@ -212,7 +229,7 @@ export function createSourceFiles(
         .map((name) => `${name} ${stampOf(join(paths.appDir, name))}`),
     ].join("\n");
     if (settings?.stamp !== stamp) {
-      const components = readComponentsConfig(paths.appDir);
+      const components = readComponentsConfig(paths.appDir, commit);
       settings = {
         stamp,
         repository,
@@ -261,6 +278,7 @@ export function createSourceFiles(
     const found = new Map<string, string | null>();
     const outside = new Map<string, Target>();
     const built = new Map<string, Target>();
+    const aliases = new Map<string, (alias: string) => string[]>();
     const approvals = join(paths.appDir, APPROVALS_FOLDER);
 
     function load(file: string): SourceFile | null {
@@ -272,8 +290,25 @@ export function createSourceFiles(
       return source;
     }
 
-    function resolve(specifier: string, from: string, isType = false): Target {
-      const target = resolveAny(specifier, from);
+    function resolveAll(
+      specifier: string,
+      from: string,
+      isType = false,
+    ): Target[] {
+      const target = resolve(specifier, from, isType);
+      // Only a package.json has another answer for a build.
+      if (!commit || /^[./]/.test(specifier)) return [target];
+      const inBuild = resolve(specifier, from, isType, true);
+      return isSameTarget(target, inBuild) ? [target] : [target, inBuild];
+    }
+
+    function resolve(
+      specifier: string,
+      from: string,
+      isType = false,
+      isProduction = false,
+    ): Target {
+      const target = resolveAny(specifier, from, isProduction);
       if (!commit) return target;
       // A build leaves the import of a type out, so its version is no problem.
       if (isType && target.kind !== "file") return NO_TARGET;
@@ -283,24 +318,34 @@ export function createSourceFiles(
       );
     }
 
-    function resolveAny(specifier: string, from: string): Target {
+    function resolveAny(
+      specifier: string,
+      from: string,
+      isProduction: boolean,
+    ): Target {
       const path = withoutQuery(specifier);
       const isStyle = STYLE_FILE.test(from);
       // Vite looks in package.json first. An alias in tsconfig.json with the same
       // name can be there for the types.
       const mapped = path.startsWith("#")
-        ? finder.findImport(path, from, isStyle)
+        ? finder.findImport(path, from, isStyle, isProduction)
         : null;
-      if (mapped) return resolveMapped(mapped, isStyle);
+      if (mapped) return resolveMapped(mapped, isStyle, isProduction);
       const wanted = findWanted(path, from);
       const file = wanted && findFile(wanted, isStyle);
-      if (file !== null) return follow(file);
+      if (wanted !== null && file !== null) {
+        const target = follow(file);
+        return commit && target.kind === "package"
+          ? resolveInstalledPath(commit, wanted, path, from, isStyle)
+          : target;
+      }
       if (/^[./#]/.test(path)) {
         if (wanted !== null) return describeMissing(wanted);
         // In a style sheet, `url(#x)` is an element of the page.
         return commit && !isStyle ? builtBeside(from) : NO_TARGET;
       }
-      return resolveInPackage(path, from, isStyle, wanted);
+      const entry = finder.find(path, from, isStyle, isProduction);
+      return resolveInPackage(entry, path, from, isStyle, wanted);
     }
 
     /**
@@ -310,14 +355,24 @@ export function createSourceFiles(
     function resolveMapped(
       { target, from }: { target: string; from: string },
       isStyle: boolean,
+      isProduction: boolean,
     ): Target {
-      if (!/^\.{1,2}\//.test(target))
-        return chosenBy(from, resolveInPackage(target, from, isStyle, null));
+      if (!/^\.{1,2}\//.test(target)) {
+        const entry = finder.find(target, from, isStyle, isProduction);
+        const found = resolveInPackage(entry, target, from, isStyle, null);
+        return withChoice(from, target, found);
+      }
       const wanted = join(dirname(from), target);
       const file = findFile(wanted, isStyle);
-      return file === null
-        ? describeMissing(wanted)
-        : chosenBy(from, follow(file));
+      const found = file === null ? describeMissing(wanted) : follow(file);
+      return withChoice(from, target, found);
+    }
+
+    function withChoice(by: string, path: string, target: Target): Target {
+      if (target.kind === "file") return chosenBy(by, target);
+      return commit && target.kind !== "missing"
+        ? { ...target, chosen: { by, path } }
+        : target;
     }
 
     function chosenBy(manifest: string, target: Target): Target {
@@ -326,14 +381,61 @@ export function createSourceFiles(
         : target;
     }
 
+    /** For a path into node_modules, in an import or behind an alias. */
+    function resolveInstalledPath(
+      commit: CommitFiles,
+      wanted: string,
+      path: string,
+      from: string,
+      isStyle: boolean,
+    ): Target {
+      const { root, installed } = commit;
+      // The same path in every checkout. The reader finds the package from it.
+      const place = isInside(installed, wanted)
+        ? join(root, relative(installed, wanted))
+        : wanted;
+      const [, name = ""] =
+        /^.*[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i.exec(place) ??
+        [];
+      const target = describeInstalled(toPosixPath(name), from, isStyle);
+      if (/^[./]/.test(path)) return target;
+      const folder = findSettingsFolder(commit, from);
+      const chosen = `./${toPosixPath(relative(folder, place))}`;
+      return withChoice(join(folder, "tsconfig.json"), chosen, target);
+    }
+
+    function describeInstalled(
+      name: string,
+      from: string,
+      isStyle: boolean,
+    ): Target {
+      if (commit!.hasOwnCopy(name, from))
+        return hidden(`The commit has its own copy of ${name} in node_modules`);
+      const isPlain = isPlainPackage(name, isStyle);
+      const folders = isPlain ? null : finder.versions?.foldersOf(name, from);
+      if (folders)
+        return hidden(
+          folders.length > 1
+            ? `${folders.length} folders have a package with the name ${name}`
+            : `No folder of the pull request has a package with the name ${name}`,
+        );
+      const text = isPlain ? null : finder.versions?.problemOf(name, from);
+      return {
+        kind: "package",
+        ...(text && { problem: { text, isHidden: false } }),
+      };
+    }
+
+    /** `entry` is null when the package is not installed. */
     function resolveInPackage(
+      entry: FoundPackage | null,
       path: string,
       from: string,
       isStyle: boolean,
       wanted: string | null,
     ): Target {
-      const entry = finder.find(path, from, isStyle);
-      if (commit) return resolveInCommit(commit, entry, path, from, wanted);
+      if (commit)
+        return resolveInCommit(commit, entry, path, from, isStyle, wanted);
       if (!entry) return wanted ? describeMissing(wanted) : NO_TARGET;
       const manifest = join(entry.folder, "package.json");
       const target = entry.target && findFile(entry.target, isStyle);
@@ -355,16 +457,15 @@ export function createSourceFiles(
           };
     }
 
-    /** For the import of a package in a commit. `entry` is null without one. */
     function resolveInCommit(
       { isSource, isFile, hiddenBy, hasOwnCopy, nameOf }: CommitFiles,
       entry: FoundPackage | null,
       path: string,
       from: string,
+      isStyle: boolean,
       wanted: string | null,
     ): Target {
       const name = splitPackageSpecifier(path)?.name ?? path;
-      const isStyle = STYLE_FILE.test(from);
       const isPlain = isPlainPackage(name, isStyle);
       if (!entry) {
         const isAsked = finder.versions?.isAsked(name, from) ?? false;
@@ -373,23 +474,21 @@ export function createSourceFiles(
         if (!PACKAGE_NAME.test(name)) return builtBeside(from);
         const types = `@types/${name.replace(/^@/, "").replace("/", "__")}`;
         if (finder.find(types, from, false)) return NO_TARGET;
+        // Nobody asks for such a package, so it is an alias in the Vite config.
+        if (!isAsked) return builtBeside(from);
         return {
           kind: "unknown",
           problem: {
             text: `${name} is not installed on the default branch`,
-            isHidden: false,
+            // The files of a package of the repository belong into the hash.
+            isHidden: finder.versions?.foldersOf(name, from) != null,
           },
         };
       }
       if (hasOwnCopy(name, from))
         return hidden(`The commit has its own copy of ${name} in node_modules`);
-      if (!isSource(entry.folder)) {
-        const text = isPlain ? null : finder.versions?.problemOf(name, from);
-        return {
-          kind: "package",
-          ...(text && { problem: { text, isHidden: false } }),
-        };
-      }
+      if (!isSource(entry.folder))
+        return describeInstalled(name, from, isStyle);
       const manifest = join(entry.folder, "package.json");
       if (!isFile(manifest))
         return hidden(
@@ -397,6 +496,9 @@ export function createSourceFiles(
         );
       const reason = hiddenBy(manifest);
       if (reason) return hidden(reason);
+      // An install of the pull request can take the package from elsewhere.
+      const change = finder.versions?.problemOf(name, from, true);
+      if (change) return hidden(change);
       if (entry.target !== null && !isInside(commit!.root, entry.target))
         return hidden(
           `${nameOf(manifest)} names a file outside the repository`,
@@ -450,13 +552,42 @@ export function createSourceFiles(
       if (!isInApp(from))
         return /^\.{1,2}(\/|$)/.test(path)
           ? resolvePath(dirname(from), path)
-          : (besideStyle(path, from, isFile) ??
+          : ((commit && findOutsideAlias(commit, path, from)) ??
+              besideStyle(path, from, isFile) ??
               (commit ? findRootFile(path) : null));
       return (
         imports.resolve(path, dirname(from)) ??
         besideStyle(path, from, isFile) ??
         findRootFile(path)
       );
+    }
+
+    /** The folder of the tsconfig.json whose aliases a file can use. */
+    function findSettingsFolder(commit: CommitFiles, from: string): string {
+      if (isInApp(from)) return paths.appDir;
+      let folder = dirname(from);
+      while (
+        folder !== commit.root &&
+        !commit.isFile(join(folder, "tsconfig.json"))
+      )
+        folder = dirname(folder);
+      return folder;
+    }
+
+    /** An alias in another package of the repository. */
+    function findOutsideAlias(
+      commit: CommitFiles,
+      path: string,
+      from: string,
+    ): string | null {
+      if (path.startsWith("/")) return null;
+      const folder = findSettingsFolder(commit, from);
+      let find = aliases.get(folder);
+      if (!find) {
+        find = createAliasFinder(folder, commit);
+        aliases.set(folder, find);
+      }
+      return chooseAliasTarget(find(path), commit);
     }
 
     /** In Vite, "/src/a.ts" starts at the app folder, and "/a.png" at `public`. */
@@ -468,7 +599,12 @@ export function createSourceFiles(
         : join(paths.appDir, "public", path);
     }
 
-    function findFile(path: string, isStyle: boolean): string | null {
+    function findFile(wanted: string, isStyle: boolean): string | null {
+      // The settings of a trusted package can name a path in its own checkout.
+      const path =
+        commit && !isInside(commit.root, wanted)
+          ? commit.locate(wanted)
+          : wanted;
       const key = `${isStyle ? "css" : ""} ${path}`;
       let file = found.get(key);
       if (file === undefined) {
@@ -557,7 +693,7 @@ export function createSourceFiles(
         return commit.isFile(path) ? follow(path) : describeMissing(path);
       return isFollowed(path) ? { kind: "file", file: path } : NO_TARGET;
     }
-    return { load, resolve, isFollowed, resolvePath: resolveConfigPath };
+    return { load, resolveAll, isFollowed, resolvePath: resolveConfigPath };
   }
 
   return {
@@ -579,8 +715,13 @@ export function createSourceFiles(
       for (const file of found) {
         const source = files.load(file);
         state.push(file, source?.stamp ?? "");
-        for (const { text, isSearched, isType } of source?.imports ?? []) {
-          const target = files.resolve(text, file, isType);
+        const targets = (source?.imports ?? []).flatMap(
+          ({ text, isSearched, isType }) =>
+            files
+              .resolveAll(text, file, isType)
+              .map((target) => ({ target, isSearched })),
+        );
+        for (const { target, isSearched } of targets) {
           switch (target.kind) {
             case "built":
               if (!isSearched)
@@ -626,6 +767,10 @@ export function createSourceFiles(
     },
   };
 }
+
+/** The target of one built package is always the same object. */
+const isSameTarget = (a: Target, b: Target): boolean =>
+  a === b || (a.kind === b.kind && JSON.stringify(a) === JSON.stringify(b));
 
 const NONE = { ui: null, components: null, hooks: null, utils: null } as const;
 const NO_NAMES: ReadonlySet<string> = new Set();
