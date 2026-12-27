@@ -587,7 +587,7 @@ When the bundle has [images before and after](#images-before-and-after), the Des
 
 You can approve a component only when the previews show the newest commit of the pull request, and after at least one of its stories has rendered on the page. Until the next build is ready, you can still ask for a change. The path below the name is what you approve, and the preview is only what the build of the pull request says that it is.
 
-The page looks for a newer version after each preview has rendered and when you press Approve. When it finds one, you cannot approve anything until you load the page again. Your comments, your drafts, and your approvals of components that did not change again stay in the tab.
+The page looks for a newer version after each preview has rendered and when you press Approve. A second build of the same commit counts as a newer version too. When it finds one, you cannot approve anything or copy your review until you load the page again. Your comments, your drafts, and your approvals of components that did not change again stay in the tab.
 
 A comment that you have not added yet keeps its story, size, theme and element while you look at another one.
 

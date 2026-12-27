@@ -32,14 +32,19 @@ export function Finish({
   items,
   marks,
   drafts,
+  isOutdated,
   onChange,
+  onReload,
 }: {
   gate: GateFile;
   items: readonly PageItem[];
   marks: Marks;
   /** Comments that the person wrote and did not add, by the key of the item. */
   drafts: DraftStore;
+  /** True when the page found a newer version of the review. */
+  isOutdated: boolean;
   onChange: (marks: Marks) => void;
+  onReload: () => void;
 }) {
   const record = recordOf(gate, items, marks);
   const open = items.filter(
@@ -66,19 +71,39 @@ export function Finish({
           add it, so it is not in the review.
         </p>
       )}
-      {record.items.length > 0 ? (
-        <>
-          <Decided {...{ items, marks, onChange }} />
-          <RecordText gate={gate} text={formatRecord(record)} />
-        </>
+      {record.items.length > 0 && <Decided {...{ items, marks, onChange }} />}
+      {isOutdated ? (
+        <Outdated onReload={onReload} />
+      ) : record.items.length > 0 ? (
+        <RecordText gate={gate} text={formatRecord(record)} />
       ) : (
         <p>
           You have marked nothing yet. Approve a component or ask for a change
           first.
         </p>
       )}
-      <Older {...{ gate, items, marks, onChange }} />
+      {/* Its approvals would all count as those of another version here. */}
+      {!isOutdated && <Older {...{ gate, items, marks, onChange }} />}
     </div>
+  );
+}
+
+/** A copy would have hashes that the check refuses by now. */
+function Outdated({ onReload }: { onReload: () => void }) {
+  return (
+    <section aria-label="Your review">
+      <h3>Your review</h3>
+      <p className="notice" role="alert">
+        There is a newer version of this review, so you cannot copy this one.
+        Your marks stay in this tab. Load the page again, look at what changed,
+        and then copy your review.
+      </p>
+      <div className="row">
+        <button type="button" className="primary" onClick={onReload}>
+          Load the page again
+        </button>
+      </div>
+    </section>
   );
 }
 

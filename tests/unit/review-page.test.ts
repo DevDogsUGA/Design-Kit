@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
 import type { BundleItem, ReviewBundle } from "../../src/bundle/bundle-file";
 import type { GateFile, GateItem } from "../../src/gate/gate-file";
 import { formatRecord, readRecord } from "../../src/gate/record";
+import { Finish } from "../../src/review/page/finish";
 import {
   type BundleState,
   bundleStateOf,
@@ -22,6 +25,13 @@ import {
   withdraw,
   writeMarks,
 } from "../../src/review/page/marks";
+import type * as Shortcuts from "../../src/review/ui/shortcuts";
+
+// The real hook has no answer for a render without a browser.
+vi.mock("../../src/review/ui/shortcuts", async (importOriginal) => ({
+  ...(await importOriginal<typeof Shortcuts>()),
+  useIsHeld: () => false,
+}));
 
 const HEAD = "1".repeat(40);
 const OLD = "3".repeat(40);
@@ -429,6 +439,31 @@ describe("the marks", () => {
       items: [{ story: "a.tsx", verdict: "approved", hash: hash("a") }],
     });
     expect(older).toMatchObject({ added: 0, dropped: ["a.tsx"] });
+  });
+
+  it("give a review to copy only while the page is up to date", () => {
+    const show = (isOutdated: boolean) =>
+      renderToStaticMarkup(
+        createElement(Finish, {
+          ...{ gate: file, items, isOutdated },
+          marks: approve(none, a),
+          drafts: { get: () => null, set: () => {} },
+          onChange: () => {},
+          onReload: () => {},
+        }),
+      );
+    const current = show(false);
+    expect(current).toContain("Copy the review");
+    expect(current).toContain(hash("a"));
+    expect(current).not.toContain("Load the page again");
+    const outdated = show(true);
+    expect(outdated).not.toContain("Copy the review");
+    // The text of the review is not there to select either.
+    expect(outdated).not.toContain(hash("a"));
+    expect(outdated).toContain("so you cannot copy this one");
+    expect(outdated).toContain("Load the page again");
+    // The person still sees what they decided.
+    expect(outdated).toContain("You approve");
   });
 
   it("take over an older review, and keep the new marks", () => {

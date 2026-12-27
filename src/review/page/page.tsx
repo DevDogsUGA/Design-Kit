@@ -77,6 +77,8 @@ export function ReviewPage() {
   );
 }
 
+const reload = () => location.reload();
+
 /** A browser can keep nothing. Marks and drafts then last until a reload. */
 function readStored(key: string): string | null {
   try {
@@ -190,21 +192,25 @@ function Review({ data }: { data: PageData }) {
           </div>
         </nav>
       </header>
-      {isOutdated && (
+      {isOutdated && step !== "finish" && (
         <div className="notice row outdated" role="alert">
           <span>
             There is a newer version of this review. Your comments, and your
             approvals of components that did not change again, stay when you
             load it.
           </span>
-          <button type="button" onClick={() => location.reload()}>
+          <button type="button" onClick={reload}>
             Load the page again
           </button>
         </div>
       )}
       <main className="pageBody">
         {step === "finish" ? (
-          <Finish {...{ gate, items, marks, drafts }} onChange={change} />
+          <Finish
+            {...{ gate, items, marks, drafts, isOutdated }}
+            onChange={change}
+            onReload={reload}
+          />
         ) : step === "code" ? (
           <Code {...{ gate, items, story }} />
         ) : (

@@ -794,6 +794,19 @@ try {
       (await page.getByText("Undo the approval").count()) === 0,
   );
   await shoot(page, "newer");
+  await step("Finish");
+  await page.getByText("so you cannot copy this one").waitFor();
+  check(
+    "Nobody can copy a review of an older version",
+    (await button("Copy the review").count()) === 0 &&
+      (await page
+        .getByRole("textbox", { name: "Text of the review" })
+        .count()) === 0 &&
+      (await page.getByRole("region", { name: "You approve" }).isVisible()),
+  );
+  await shoot(page, "newer-finish");
+  await step("Design");
+  await list().getByRole("link", { name: "Tile" }).click();
   await reload.click();
   await page
     .getByText(`acme/web at ${NEWER.slice(0, 8)}`)
