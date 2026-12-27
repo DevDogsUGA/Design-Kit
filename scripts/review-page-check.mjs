@@ -860,16 +860,18 @@ try {
   await lost.waitFor({ state: "hidden" });
 
   // ---- A preview that opens another story, as its code can
-  await open("12");
-  const plainTile = (url) =>
-    url.pathname.endsWith("/iframe.html") &&
-    url.searchParams.get("id") === "check-tile--plain";
-  await page.route(plainTile, (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: '<script>location.replace("iframe.html?viewMode=story&id=check-panel--plain")</script>',
-    }),
+  publish("18", gateFile());
+  const preview = join(site, "18/bundle/root/storybook/iframe.html");
+  const code = `if (location.search.includes("check-tile--plain"))
+    history.replaceState(null, "", "?viewMode=story&id=check-panel--plain");`;
+  writeFileSync(
+    preview,
+    readFileSync(preview, "utf8").replace(
+      /<head[^>]*>/,
+      (head) => `${head}<script>${code}</script>`,
+    ),
   );
+  await open("18");
   await list().getByRole("link", { name: "Tile" }).click();
   await frame().getByRole("heading", { name: "In a panel" }).waitFor();
   await page.getByText("The preview shows another story").waitFor();
