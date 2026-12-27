@@ -65,7 +65,7 @@ const FUNCTIONS: Readonly<Record<string, Uses>> = {
   chmod: ["write"],
   chown: ["write"],
   copyFile: ["read", "write"],
-  cp: ["read", "tree"],
+  cp: ["look", "tree"],
   link: ["share", "create"],
   symlink: [null, "create"],
   rename: ["tree", "tree"],
@@ -77,7 +77,7 @@ const FUNCTIONS: Readonly<Record<string, Uses>> = {
   open: ["open"],
 };
 /** These return a path, which has to be the one in the app. */
-const RETURN_PATH = ["realpath", "mkdir", "mkdtemp"];
+const RETURN_PATH = ["realpath", "readlink", "mkdir", "mkdtemp"];
 
 /** These reach the file behind a link, and the others the link itself. */
 const FOLLOWS: readonly Use[] = ["read", "write", "make", "open"];
@@ -101,9 +101,9 @@ export function keepWritesOut({
   onWrite: (path: string) => void;
 }): KeptWrites {
   const root = resolve(appDir);
-  const { existsSync, mkdirSync, statSync, copyFileSync } = fs;
+  const { existsSync, mkdirSync, rmSync, statSync, copyFileSync } = fs;
   const { lstatSync, readdirSync, readlinkSync, symlinkSync } = fs;
-  fs.rmSync(folder, { recursive: true, force: true });
+  rmSync(folder, { recursive: true, force: true });
   mkdirSync(folder, { recursive: true });
   const [realRoot, realFolder] = [root, folder].map((path) =>
     fs.realpathSync(path),
@@ -148,7 +148,8 @@ export function keepWritesOut({
       const link = join(root, ...names.slice(0, depth + 1));
       current = resolve(
         dirname(link),
-        readlinkSync(privateOf(link)),
+        // `cp` makes a link to the private place of a file.
+        String(pathInApp(readlinkSync(privateOf(link)))),
         ...names.slice(depth + 1),
       );
       if (!isKept(current)) return current;
@@ -188,6 +189,8 @@ export function keepWritesOut({
     if (hasPrivate(path)) return target;
     mkdirSync(dirname(target), { recursive: true });
     const stats = statSync(path, { throwIfNoEntry: false });
+    // From before another program changed the app. A copy would go through it.
+    if (isLink(target)) rmSync(target);
     if (stats?.isFile()) copyFileSync(path, target);
     else if (stats) mkdirSync(target, { recursive: true });
     written.set(path, stats?.mtimeMs ?? null);
@@ -214,11 +217,28 @@ export function keepWritesOut({
       if (copies && !entry.isSymbolicLink()) claim(child);
       else {
         written.set(child, timeOf(child));
+        rmSync(privateOf(child), { recursive: true, force: true });
         if (copies)
           symlinkSync(resolve(path, readlinkSync(child)), privateOf(child));
       }
     }
     return target;
+  }
+  /**
+   * Gives the links in a private folder a private file or folder to point to.
+   * `cp` copies through a link that is already in its way.
+   */
+  function claimLinks(path: string) {
+    const place = privateOf(path);
+    if (hasPrivate(path) && isLink(place)) {
+      const target = follow(path, true);
+      if (!isKept(target)) return;
+      claimTree(target, true);
+      rmSync(place);
+      symlinkSync(privateOf(target), place);
+      return;
+    }
+    for (const { name } of entriesOf(place)) claimLinks(join(path, name));
   }
   /** Remembers what a function put into a private folder. */
   function noteTree(path: string) {
@@ -320,6 +340,7 @@ export function keepWritesOut({
               isSource && isFolder(path) && existsSync(privateOf(path))
                 ? claimTree(path, true)
                 : redirect(path, use, args[1]);
+            if (name.startsWith("cp") && use === "tree") claimLinks(path);
             if (place === given) continue;
             next[index] = place;
             const isTree = use === "tree" || use === "remove";

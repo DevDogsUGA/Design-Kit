@@ -16,7 +16,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type KeptWrites, keepWritesOut } from "../../src/review/site-writes";
 
@@ -236,6 +236,53 @@ describe("a write into the app", () => {
       fs.unlinkSync(link);
       expect(existsSync(link)).toBe(false);
       expect(readFileSync(join(app, "src/tree.ts"), "utf8")).toBe("changed");
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["a file", "a folder"])(
+    "does not reach the app when a copy goes through a link to %s",
+    async (kind) => {
+      const at = (path: string) => join(app, path);
+      const inner = kind === "a file" ? "tree.ts" : "src/tree.ts";
+      node.mkdirSync(at("assets"));
+      node.symlinkSync(
+        kind === "a file" ? "../src/tree.ts" : "../src",
+        at(kind === "a file" ? "assets/tree.ts" : "assets/src"),
+      );
+      node.mkdirSync(dirname(at(`more/${inner}`)), { recursive: true });
+      node.writeFileSync(at(`more/${inner}`), "changed");
+      fs.cpSync(at("assets"), at("out"), { recursive: true });
+      expect(readFileSync(at(`out/${inner}`), "utf8")).toBe("old");
+      // Node refuses a folder in the place of a link without `dereference`.
+      const options = { recursive: true, dereference: true };
+      fs.cpSync(at("more"), at("out"), options);
+      await cp(at("more"), at("out"), options);
+      expect(readFileSync(at(`out/${inner}`), "utf8")).toBe("changed");
+      expect(real.read("src/tree.ts")).toBe("old");
+      expect(real.has("out")).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "copies a link as a link, and replaces one that another program replaced",
+    () => {
+      const [alias, tree] = [join(app, "alias"), join(app, "src/tree.ts")];
+      fs.symlinkSync(tree, alias);
+      fs.cpSync(alias, join(app, "copy"));
+      expect(fs.lstatSync(join(app, "copy")).isSymbolicLink()).toBe(true);
+      expect(fs.readlinkSync(join(app, "copy"))).toBe(tree);
+
+      node.writeFileSync(alias, "external");
+      writeFileSync(alias, "private");
+      expect(readFileSync(alias, "utf8")).toBe("private");
+      expect(real.read("alias")).toBe("external");
+      expect(real.read("src/tree.ts")).toBe("old");
+
+      const folder = join(app, "new");
+      mkdirSync(folder);
+      fs.symlinkSync("../src/tree.ts", join(folder, "file"));
+      fs.cpSync(folder, join(app, "newer"), { recursive: true });
+      expect(readFileSync(join(app, "newer/file"), "utf8")).toBe("old");
     },
   );
 
