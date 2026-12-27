@@ -165,12 +165,12 @@ export function designRefusalOf(design: DesignFile): string | null {
 /** Makes a text that the parser accepts from any text. */
 export function cleanText(text: string, longest: number): string {
   const clean = text
-    .toWellFormed()
     .replaceAll(/\r\n?/g, "\n")
     .replaceAll(new RegExp(HIDDEN_IN_TEXT, "gu"), " ")
     .trim();
+  // The cut can leave the first half of a character at the end.
   return clean.length > longest
-    ? `${clean.slice(0, longest - 1).toWellFormed()}…`
+    ? `${clean.slice(0, longest - 1).replace(/\p{Cs}$/u, "")}…`
     : clean;
 }
 

@@ -362,8 +362,8 @@ describe("the functions for the writer", () => {
 
   it("make a text that the parser takes", () => {
     const hostile = "a\r\nb\u0000\u202e\ud800\tc";
-    expect(cleanText(hostile, 100)).toBe("a\nb  \ufffd\tc");
-    expect(cleanName(` ${hostile} `)).toBe("a b  \ufffd c");
+    expect(cleanText(hostile, 100)).toBe("a\nb   \tc");
+    expect(cleanName(` ${hostile} `)).toBe("a b    c");
     const long = cleanName("😀".repeat(400));
     expect(long.length).toBeLessThanOrEqual(BUNDLE_LIMITS.name);
     expect(read(withItem({ name: long })).kind).toBe("read");
