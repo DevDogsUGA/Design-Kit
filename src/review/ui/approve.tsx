@@ -1,10 +1,10 @@
 import { Check, CheckCircle2, LoaderCircle, Undo2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type ApprovalPlan,
-  APPROVALS_FOLDER,
   type ApprovalState,
   DESIGN_FILE_NAME,
+  isReviewFile,
   type ItemReview,
 } from "../contract";
 import type { ReviewItem } from "../items";
@@ -19,6 +19,15 @@ export interface Approval {
   item: string;
   isRunning: boolean;
   failure: Failure | null;
+  /** Approve would change other files than its dialog listed. */
+  hasOtherPlan?: boolean;
+}
+
+/** What was on screen when the reviewer pressed Approve. */
+export interface SeenApproval {
+  source: string;
+  /** `ApprovalPlan.version`. */
+  plan: string;
 }
 
 const dates = new Intl.DateTimeFormat("en", {
@@ -217,19 +226,33 @@ export function ApproveButton({
   item: ReviewItem;
   review: ItemReview;
   approval: Approval | null;
-  onApprove: (source: string) => void;
+  onApprove: (seen: SeenApproval) => void;
 }) {
-  /** The source when the dialog opened. The reviewer decided about that one. */
-  const [opened, setOpened] = useState<string | null>(null);
+  const [opened, setOpened] = useState<{
+    /** From that moment. The reviewer decided about this one. */
+    source: string;
+    /** Why the dialog is open again. */
+    failure: Failure | null;
+  } | null>(null);
   const isRunning =
     approval?.isRunning === true || useStudio().state?.approving != null;
+  /** True from the click on Approve in this dialog until its answer. */
+  const isAsked = useRef(false);
+  useEffect(() => {
+    if (approval?.isRunning) return;
+    // The dialog opens again, and loads the new list.
+    if (isAsked.current && approval?.hasOtherPlan)
+      setOpened({ source: review.source, failure: approval.failure });
+    isAsked.current = false;
+    // Only the answer opens it.
+  }, [approval]);
   return (
     <>
       <button
         type="button"
         className="primary"
         disabled={review.missing.length > 0 || isRunning}
-        onClick={() => setOpened(review.source)}
+        onClick={() => setOpened({ source: review.source, failure: null })}
       >
         <Check />
         Approve
@@ -237,8 +260,12 @@ export function ApproveButton({
       {opened !== null && (
         <ApproveDialog
           item={item}
+          failure={opened.failure}
           onClose={() => setOpened(null)}
-          onApprove={() => onApprove(opened)}
+          onApprove={(plan) => {
+            isAsked.current = true;
+            onApprove({ source: opened.source, plan });
+          }}
         />
       )}
     </>
@@ -247,24 +274,31 @@ export function ApproveButton({
 
 function ApproveDialog({
   item,
+  failure,
   onClose,
   onApprove,
 }: {
   item: ReviewItem;
+  /** Why the dialog is open again. */
+  failure: Failure | null;
   onClose: () => void;
-  onApprove: () => void;
+  onApprove: (plan: string) => void;
 }) {
   const plan = useApprovalPlan(item.id);
   const { state } = useStudio();
-  const canRun = plan.status === "ready" && plan.value.problem === null;
+  const listed =
+    plan.status === "ready" && plan.value.problem === null
+      ? plan.value.version
+      : null;
   return (
     <Dialog title={`Approve ${item.name}`} onClose={onClose}>
       {(close) => (
         <>
+          <FailureNote failure={failure} />
           {plan.status === "loading" && <p>Loading the file changes.</p>}
           {plan.status === "failed" && <p role="alert">{plan.error}</p>}
           {plan.status === "ready" && <Plan plan={plan.value} />}
-          {canRun && state?.reviewer && (
+          {listed !== null && state?.reviewer && (
             <p>The approval file names {state.reviewer} as the reviewer.</p>
           )}
           <footer>
@@ -274,10 +308,11 @@ function ApproveDialog({
             <button
               type="button"
               className="primary"
-              disabled={!canRun}
+              disabled={listed === null}
               onClick={() => {
+                if (listed === null) return;
                 close();
-                onApprove();
+                onApprove(listed);
               }}
             >
               <Check />
@@ -297,13 +332,9 @@ const CHANGES = {
   delete: "Deleted",
 } as const satisfies Record<ApprovalPlan["files"][number]["change"], string>;
 
-/** Files that hold the review, and no code. */
-const isRecord = (path: string) =>
-  path === DESIGN_FILE_NAME || path.startsWith(`${APPROVALS_FOLDER}/`);
-
 function Plan({ plan: { files, problem } }: { plan: ApprovalPlan }) {
-  const code = files.filter(({ path }) => !isRecord(path));
-  const records = files.filter(({ path }) => isRecord(path));
+  const code = files.filter(({ path }) => !isReviewFile(path));
+  const records = files.filter(({ path }) => isReviewFile(path));
   const approvals = records.filter(({ path }) => path !== DESIGN_FILE_NAME);
   return (
     <>

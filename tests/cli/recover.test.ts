@@ -630,7 +630,7 @@ describe("the studio while another process promotes", () => {
     expect(state.problems).toEqual([expect.stringContaining(SENTENCE)]);
     const refused: ReviewAction[] = [
       ...answers(item),
-      { type: "approve", item: ITEM, source: item.source },
+      { type: "approve", item: ITEM, source: item.source, plan: "p" },
     ];
     for (const answer of refused)
       expect(await book.act(answer, reviewer)).toMatchObject({
@@ -719,6 +719,7 @@ async function approve(
       devices: mergeDevices(),
       waived: [],
     },
+    planned: [],
     reviewed: sources[item.id]!.files,
     onStep: () => {},
     listItems: async () => [item],

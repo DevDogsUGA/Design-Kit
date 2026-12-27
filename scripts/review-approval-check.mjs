@@ -639,6 +639,27 @@ try {
   );
   await look("approve-failed");
   await button("Approve").click();
+  // Somebody edits the folders while the dialog is open.
+  const settingsFile = join(app, "design-kit.json");
+  const settingsText = readFileSync(settingsFile, "utf8");
+  const settings = JSON.parse(settingsText);
+  settings.paths = { ...settings.paths, ui: `${ui}-other` };
+  await dialog.getByText(`${ui}/approval-chip.tsx`, { exact: true }).waitFor();
+  writeFileSync(settingsFile, JSON.stringify(settings));
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await dialog
+    .getByText(`${ui}-other/approval-chip.tsx`, { exact: true })
+    .waitFor();
+  check(
+    "The dialog opens again with the new list when the folders changed",
+    await dialog
+      .getByText("The list of files that Approve changes")
+      .isVisible(),
+  );
+  await look("approve-other-list");
+  writeFileSync(settingsFile, settingsText);
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await dialog.getByText(`${ui}/approval-chip.tsx`, { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await panel
     .getByText(/^(Moving the files|Running|Waiting for Storybook)/)
@@ -679,13 +700,22 @@ try {
   const tag = known.find(({ file }) =>
     file.endsWith("approval-tag.stories.tsx"),
   );
+  const versionOfPlan = async (item) => {
+    const answer = await context.request.get(
+      `${origin}/_design-kit/review/approval`,
+      { params: { item } },
+    );
+    return (await answer.json()).version;
+  };
   const send = async (action) => {
     // An action about a decision names no item.
     const item = action.decision ? undefined : (action.item ?? tag.id);
     const source = item && (await readState()).items[item].source;
+    const plan =
+      action.type === "approve" ? await versionOfPlan(item) : undefined;
     const answer = await context.request.post(`${origin}/_design-kit/review`, {
       headers: { origin },
-      data: { item, source, ...action },
+      data: { item, source, plan, ...action },
       timeout: APPROVAL_MS,
     });
     const { ok, error } = await answer.json();

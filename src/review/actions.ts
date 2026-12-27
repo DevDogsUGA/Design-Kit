@@ -988,7 +988,12 @@ function readAction(body: unknown): StudioAction {
         isWaived: flag("isWaived"),
       };
     case "approve":
-      return { type: "approve", item: id("item"), source: source() };
+      return {
+        type: "approve",
+        item: id("item"),
+        source: source(),
+        plan: field("plan", readId, "the version of the list on screen"),
+      };
     case "withdraw":
       return {
         type: "withdraw",

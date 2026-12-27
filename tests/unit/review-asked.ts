@@ -1,14 +1,31 @@
 import type { BookAction } from "../../src/review/actions";
+import type { ReviewBook } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
 
 /** What an action says about the state on screen. */
 type Seen =
-  "source" | "version" | "approvedAt" | "changes" | "comments" | "earlierMoves";
+  | "source"
+  | "version"
+  | "approvedAt"
+  | "plan"
+  | "changes"
+  | "comments"
+  | "earlierMoves";
 
 /** An action as a test writes it. These fields are only there when they matter. */
 export type Asked<T = BookAction> = T extends unknown
   ? Omit<T, Seen> & Partial<Pick<T, Extract<keyof T, Seen>>>
   : never;
+
+/** Adds the list of files that the Approve dialog would show now. */
+export async function withPlan<T extends { type: string }>(
+  action: T,
+  book: Pick<ReviewBook, "planApproval">,
+): Promise<T> {
+  if (action.type !== "approve" || !("item" in action)) return action;
+  const plan = await book.planApproval(String(action.item));
+  return { plan: plan?.version || "unknown", ...action };
+}
 
 /** Adds what is on screen, as the studio does. */
 export function withSeen<T extends BookAction>(
@@ -48,8 +65,12 @@ export function withSeen<T extends BookAction>(
       case "mark-variations":
       case "report-checks":
       case "waive":
-      case "approve":
         return { source: items[asked.item]?.source ?? "unknown" };
+      case "approve":
+        return {
+          source: items[asked.item]?.source ?? "unknown",
+          plan: "unknown",
+        };
       case "send-feedback":
         return {
           comments: comments

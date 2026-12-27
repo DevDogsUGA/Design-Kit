@@ -47,6 +47,7 @@ import {
   type ApprovalFile,
   type ApprovalPlan,
   DESIGN_FILE_NAME,
+  isReviewFile,
 } from "./contract";
 import { idAfterMove, renameInDesignFile } from "./design-ids";
 import { changedFiles, missingTexts } from "./file-changes";
@@ -117,7 +118,7 @@ export async function planApproval(
   { appDir, config }: ApprovalOptions,
   item: ReviewItem,
   deps: ApprovalDeps = {},
-): Promise<ApprovalPlan> {
+): Promise<Omit<ApprovalPlan, "version">> {
   const start = await prepare(appDir, item, deps.runCommand);
   if (!start.ok) return { files: [], problem: start.error };
   const { project, component } = start;
@@ -196,6 +197,12 @@ export async function runApproval(
      */
     reviewed: Record<string, string>;
     /**
+     * What the reviewer read in the dialog. The approval stops when it would
+     * change other code. The names of the review's own files follow the new id,
+     * which only Storybook knows.
+     */
+    planned: ApprovalPlan["files"];
+    /**
      * Runs when every other file is in place, directly before the write of this
      * approval. `changes` has every file that the approval wrote or moved so
      * far. A sentence for the reviewer stops it.
@@ -207,7 +214,7 @@ export async function runApproval(
   },
   deps: ApprovalDeps = {},
 ): Promise<ApprovalOutcome> {
-  const { appDir, item, record, reviewed, listItems } = options;
+  const { appDir, item, record, reviewed, planned, listItems } = options;
   const onStep = (step: keyof typeof STEP_TEXTS) =>
     options.onStep(STEP_TEXTS[step]);
   try {
@@ -320,6 +327,7 @@ export async function runApproval(
     formatApproval(createApproval(item.id, item.file, reviewed), place);
 
     if (component === null) {
+      assertPlanned(planned, []);
       onStep("write");
       return await withFilesLock(appDir, "review", async (recovery, isHeld) => {
         const problem = describeFailure(recovery);
@@ -362,8 +370,10 @@ export async function runApproval(
           assertSame(reviewed, await readFiles(item.file), "after the review"),
         afterMove: async (change) => {
           storyFile = movedPath(item.file, change);
+          const moved = listChanges(change, appDir);
+          assertPlanned(planned, moved);
           // Only the transaction may make a difference.
-          expected = followChanges(reviewed, listChanges(change, appDir));
+          expected = followChanges(reviewed, moved);
           assertSame(
             expected,
             await readFiles(storyFile),
@@ -463,6 +473,27 @@ export function hashBytes(appDir: string, files: readonly string[]): Hashes {
       const file = fileAt(appDir, path);
       return file === null ? [] : [[path, hashSource(readFileSync(file))]];
     }),
+  );
+}
+
+/** Someone can edit design-kit.json until the files move. */
+function assertPlanned(
+  planned: ApprovalPlan["files"],
+  changes: readonly Pick<FileChange, "from" | "to">[],
+): void {
+  const listCode = (files: readonly Pick<FileChange, "from" | "to">[]) =>
+    files
+      .filter(({ from }) => !isReviewFile(from))
+      .map(({ from, to }) => `${from} ${to}`)
+      .sort();
+  const listed = planned.map(({ path, to = path }) => ({ from: path, to }));
+  if (isDeepStrictEqual(listCode(listed), listCode(changes))) return;
+  throw new CommandFailure(
+    1,
+    errorDiagnostic(
+      "approve.plan-changed",
+      "Approve would now change other files than the ones in its list, so nothing was approved. Open the list again.",
+    ),
   );
 }
 

@@ -278,9 +278,10 @@ export interface ReviewState {
 // ---- Actions
 
 /**
- * `source` is `ItemReview.source`, `version` is `DecisionState.version`, and
- * `approvedAt` is `ApprovalState.at`, each from the state that was on screen. The
- * server refuses an action when they are not the current ones.
+ * `source` is `ItemReview.source`, `version` is `DecisionState.version`,
+ * `approvedAt` is `ApprovalState.at`, and `plan` is `ApprovalPlan.version`, each
+ * from what was on screen. The server refuses an action when they are not the
+ * current ones.
  */
 export type ReviewAction =
   /** Null opens the decision again. */
@@ -330,7 +331,7 @@ export type ReviewAction =
       isWaived: boolean;
     }
   /** Writes the approval file. A draft is also promoted. */
-  | { type: "approve"; item: string; source: string }
+  | { type: "approve"; item: string; source: string; plan: string }
   /** Deletes the approval file. It moves no component back. */
   | { type: "withdraw"; item: string; approvedAt: string };
 
@@ -344,8 +345,17 @@ export type ActionResult =
       /** The item's id after an approval, because a move can change it. */
       item?: string;
     }
-  /** `details` is the output of a failed command. */
-  | { ok: false; error: string; details?: string; state: ReviewState };
+  /**
+   * `details` is the output of a failed command. `hasOtherPlan` when Approve
+   * would change other files than the dialog listed.
+   */
+  | {
+      ok: false;
+      error: string;
+      details?: string;
+      hasOtherPlan?: true;
+      state: ReviewState;
+    };
 
 /** What Approve will do. The dialog shows it first. */
 export interface ApprovalPlan {
@@ -357,11 +367,17 @@ export interface ApprovalPlan {
   }[];
   /** Why it cannot run, such as a missing Git user name. */
   problem: string | null;
+  /** Changes with `files`. */
+  version: string;
 }
 
 // ---- design-approvals/<item id>.json, which the server writes and people commit
 
 export const APPROVALS_FOLDER = "design-approvals";
+
+/** True for a file that holds the review, and no code. */
+export const isReviewFile = (path: string): boolean =>
+  path === DESIGN_FILE_NAME || path.startsWith(`${APPROVALS_FOLDER}/`);
 
 export interface ApprovalFile {
   schemaVersion: 1;

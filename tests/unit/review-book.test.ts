@@ -44,7 +44,7 @@ import type { SavedReview } from "../../src/review/rules";
 import { readSettings } from "../../src/review/settings";
 import { createSourceReader } from "../../src/review/sources";
 import { createReviewStore, parseSaved } from "../../src/review/store";
-import { type Asked, withSeen } from "./review-asked";
+import { type Asked, withPlan, withSeen } from "./review-asked";
 
 const reviewer = { role: "reviewer" } as const;
 const config: DesignKitConfig = {
@@ -197,7 +197,9 @@ async function ask(
   action: Asked<BookAction>,
   actor: Actor = reviewer,
 ) {
-  return book.act(withSeen<BookAction>(action, await book.readState()), actor);
+  const state = await book.readState();
+  const asked = await withPlan(action, book);
+  return book.act(withSeen<BookAction>(asked, state), actor);
 }
 async function act(book: ReviewBook, action: Asked<BookAction>) {
   const result = await ask(book, action);
@@ -800,7 +802,7 @@ describe("an answer about something that changed since then", () => {
         rule: "x",
         isWaived: true,
       },
-      { type: "approve", item: "button", source },
+      { type: "approve", item: "button", source, plan: "p" },
     ];
     for (const action of late)
       expect(await book.act(action, reviewer), action.type).toMatchObject({
@@ -1075,9 +1077,10 @@ describe("approve", () => {
     const book = open();
     await finish(book, "button");
     const source = (await book.readState()).items.button?.source ?? "";
+    const plan = (await book.planApproval("button"))?.version ?? "";
     const { begun, release } = holdApproval();
     const running = book.act(
-      { type: "approve", item: "button", source },
+      { type: "approve", item: "button", source, plan },
       reviewer,
     );
     let isClosed = false;
@@ -1286,6 +1289,7 @@ describe("with the app's real files", () => {
     expect(await book.planApproval("button")).toEqual({
       files: [{ path: "design-approvals/button.json", change: "create" }],
       problem: null,
+      version: expect.stringMatching(/./),
     });
     for (const id of ["button", "card"]) {
       await finish(book, id);

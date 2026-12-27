@@ -32,8 +32,10 @@ import {
   type ReviewBook,
 } from "../../src/review/book";
 import type { StudioAction } from "../../src/review/contract";
+import { readSettings } from "../../src/review/settings";
+import type { SettingsChanges } from "../../src/review/settings-form";
 import { createSourceReader } from "../../src/review/sources";
-import { type Asked, withSeen } from "./review-asked";
+import { type Asked, withPlan, withSeen } from "./review-asked";
 
 /** What the next recoveries say in place of the real one. */
 const recovery = vi.hoisted(() => ({ result: null as Diagnostic[] | null }));
@@ -122,6 +124,12 @@ const readIndex = async () => {
 const files: AppFiles = {
   ...appFunctions,
   createSourceReader,
+  planApproval: (options, item) =>
+    appFunctions.planApproval(options, item, {
+      runCommand: () => ({
+        ...{ status: 0, signal: null, stdout: "Ada\n", stderr: "" },
+      }),
+    }),
   runApproval: (options) =>
     appFunctions.runApproval(options, {
       runCommand: async (command) => {
@@ -140,10 +148,9 @@ function open(): ReviewBook {
   return book;
 }
 async function ask(book: ReviewBook, action: Asked<StudioAction>) {
-  return book.act(
-    withSeen<StudioAction>(action, await book.readState()),
-    reviewer,
-  );
+  const state = await book.readState();
+  const asked = await withPlan(action, book);
+  return book.act(withSeen<StudioAction>(asked, state), reviewer);
 }
 async function act(book: ReviewBook, action: Asked<StudioAction>) {
   const result = await ask(book, action);
@@ -221,6 +228,101 @@ beforeEach(() => {
 afterEach(async () => {
   await Promise.all(books.map((book) => book.close()));
   rmSync(app, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe("the list in the Approve dialog", () => {
+  const save = (book: ReviewBook, paths: SettingsChanges["paths"]) =>
+    book.saveSettings({
+      version: readSettings(app).version,
+      changes: { paths },
+    });
+  /** What the reviewer sees when the dialog opens. */
+  async function openDialog(book: ReviewBook, item: string) {
+    const action = await withPlan({ type: "approve", item } as const, book);
+    return withSeen<StudioAction>(action, await book.readState());
+  }
+
+  it("has to be the current one when the draft folder changed", async () => {
+    write("design-kit.json", {
+      ...config,
+      paths: { ...config.paths, draft: "src/staging" },
+    });
+    const item = component("draft/chip");
+    const [book, other] = [open(), open()];
+    await finish(book, item);
+    const seen = await openDialog(book, item);
+    expect((await book.planApproval(item))?.files).toHaveLength(1);
+    expect((await save(other, { draft: "src/draft" })).kind).toBe("saved");
+
+    expect(await book.act(seen, reviewer)).toMatchObject({
+      ok: false,
+      error:
+        "The list of files that Approve changes for chip changed after you opened it. Look at it again.",
+      hasOtherPlan: true,
+    });
+    expect(exists("src/draft/chip.tsx")).toBe(true);
+    expect(exists("design-approvals")).toBe(false);
+    // The new list, which the reviewer reads next.
+    const { item: moved } = await act(book, { type: "approve", item });
+    expect(moved).toBe("ui-chip");
+  });
+
+  it("has to be the current one when someone edits the folders by hand", async () => {
+    const item = component("draft/chip");
+    const book = open();
+    await finish(book, item);
+    const seen = await openDialog(book, item);
+    const { revision } = await book.readState();
+    write("design-kit.json", {
+      ...config,
+      paths: { ...config.paths, ui: "src/changed" },
+    });
+    expect((await book.readState()).revision).toBe(revision);
+    expect(await book.act(seen, reviewer)).toMatchObject({
+      ...{ ok: false, hasOtherPlan: true },
+    });
+    expect(exists("src/draft/chip.tsx")).toBe(true);
+    expect(exists("src/changed")).toBe(false);
+  });
+
+  it("has to be the current one when another file imports the draft", async () => {
+    const item = component("draft/chip");
+    const book = open();
+    await finish(book, item);
+    const seen = await openDialog(book, item);
+    write("src/routes/home.tsx", 'import "../draft/chip";\n');
+    expect(await book.act(seen, reviewer)).toMatchObject({
+      ...{ ok: false, hasOtherPlan: true },
+    });
+    expect(exists("src/draft/chip.tsx")).toBe(true);
+  });
+
+  it("counts until the files move", async () => {
+    const item = component("draft/chip");
+    const book = createReviewBook({
+      ...{ appDir: app, config, readIndex },
+      files: {
+        ...files,
+        runApproval: (options) => {
+          // After the book compared the lists.
+          write("design-kit.json", {
+            ...config,
+            paths: { ...config.paths, ui: "src/changed" },
+          });
+          return files.runApproval(options);
+        },
+      },
+    });
+    books.push(book);
+    await finish(book, item);
+    expect(await ask(book, { type: "approve", item })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Approve would now change other files"),
+    });
+    expect(exists("src/draft/chip.tsx")).toBe(true);
+    expect(exists("src/changed/chip.tsx")).toBe(false);
+    expect(exists("design-approvals/changed-chip.json")).toBe(false);
+  });
 });
 
 describe("an approval of a draft", () => {
@@ -874,12 +976,17 @@ describe("a studio that is killed during an approval", () => {
       files: {
         ...approvals,
         createSourceReader,
+        planApproval: (options, item) =>
+          approvals.planApproval(options, item, {
+            runCommand: () => ({ status: 0, signal: null, stdout: "Ada\\n", stderr: "" }),
+          }),
         runApproval: (options) => approvals.runApproval(options, { runCommand }),
       },
     });
     const { items } = await book.readState();
+    const { version: plan } = await book.planApproval(item);
     const result = await book.act(
-      { type: "approve", item, source: items[item].source },
+      { type: "approve", item, source: items[item].source, plan },
       { role: "reviewer" },
     );
     console.error(result.error);
@@ -962,9 +1069,13 @@ describe("a studio that is killed during an approval", () => {
     const book = open();
     await finish(book, "draft-chip");
     const { items } = await book.readState();
+    const plan = (await book.planApproval("draft-chip"))?.version ?? "";
     await killDuring("draft-chip", () => Promise.resolve());
     const { source } = items["draft-chip"] ?? { source: "" };
-    const approve = { type: "approve", item: "draft-chip", source } as const;
+    const approve = {
+      ...({ type: "approve", item: "draft-chip" } as const),
+      ...{ source, plan },
+    };
     expect(await book.act(approve, reviewer)).toMatchObject({
       ok: true,
       item: "ui-chip",
@@ -997,6 +1108,7 @@ describe("a studio that is killed during an approval", () => {
     expect(await book.planApproval("ui-chip")).toEqual({
       files: [],
       problem: error,
+      version: "",
     });
     for (const action of [
       { type: "decide", decision: "color", choice: null },

@@ -42,7 +42,7 @@ const actions: StudioAction[] = [
     rule: "region",
     isWaived: true,
   },
-  { type: "approve", item: "button", source: "s" },
+  { type: "approve", item: "button", source: "s", plan: "p" },
   { type: "withdraw", item: "button", approvedAt: "2026-01-10T10:00:00.000Z" },
 ];
 
