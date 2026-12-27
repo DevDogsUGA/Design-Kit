@@ -528,16 +528,13 @@ async function initialize(
   }
 
   if (hasWorkflows) {
-    for (const workflow of workflows)
-      writeTemplate(files, config, workflow, result);
+    // A hash of an earlier run does not say what is in the file now.
+    const kept = workflows.filter(
+      (workflow) =>
+        writeTemplate(files, config, workflow, result) === "modified",
+    )[0];
     files.writeConfig(config);
     if (workflows.some(({ path }) => result.created.includes(path))) {
-      // A file with a hash is one of these two that a person edited.
-      const kept = workflows.find(
-        ({ path }) =>
-          !Object.hasOwn(config.templateHashes ?? {}, path) &&
-          result.skipped.some((entry) => entry.path === path),
-      );
       result.nextSteps.push(
         ...(kept
           ? [describeKeptWorkflow(kept.path)]
@@ -853,13 +850,14 @@ function sortKeys(value: unknown): unknown {
 /**
  * Creates a generated file and records its hash. It never records the hash of
  * a file with other content, because `update` would then overwrite that file.
+ * Returns why it left such a file alone, or null when the template is in place.
  */
 function writeTemplate(
   files: ProjectFiles,
   config: DesignKitConfig,
   { path, content }: RenderedTemplate,
   result: CommandResult,
-): void {
+): "outdated" | "modified" | null {
   // .storybook/main.js and .storybook/main.ts must not both exist.
   const stem = path.startsWith(".storybook/") ? path.replace(/\.ts$/, "") : "";
   const other = stem ? findConfigFile(files.appDir, stem) : null;
@@ -870,17 +868,16 @@ function writeTemplate(
   const recorded = config.templateHashes?.[path];
   if (current !== null && !(target === path && hasHash(current, hash))) {
     const untouched = recorded !== undefined && hasHash(current, recorded);
-    result.skipped.push({
-      path: target,
-      reason: untouched ? "outdated" : "modified",
-    });
-    return;
+    const reason = untouched ? "outdated" : "modified";
+    result.skipped.push({ path: target, reason });
+    return reason;
   }
   if (current === null && !files.create(path, content)) {
     result.skipped.push({ path, reason: "modified" });
-    return;
+    return "modified";
   }
   config.templateHashes = { ...config.templateHashes, [path]: hash };
+  return null;
 }
 
 interface WantedPackage {

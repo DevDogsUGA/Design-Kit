@@ -2719,6 +2719,39 @@ describe("the workflows of the design review", () => {
     expect(again.nextSteps.join()).toContain("owns the branch");
   });
 
+  it.each([
+    [REVIEW, BUILD],
+    [BUILD, REVIEW],
+  ])("says so too when an earlier run wrote %s", async (own, other) => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    write(own, "name: Mine\n");
+    rmSync(join(app, other));
+    const result = await init({ githubWorkflows: true });
+    expect(result.created).toEqual([other]);
+    expect(read(own)).toBe("name: Mine\n");
+    const steps = result.nextSteps.filter((step) => step.includes(".yml"));
+    expect(steps).toEqual([expect.stringContaining(`${own} was there`)]);
+    expect(result.nextSteps.join()).not.toContain("Settings, Rules");
+  });
+
+  it("gives the setup when the other file is one of an older version", async () => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    const old = "name: Older\n";
+    write(REVIEW, old);
+    writeDesignKitConfig(app, {
+      ...readDesignKitConfig(app),
+      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
+    });
+    rmSync(join(app, BUILD));
+    const result = await init({ githubWorkflows: true });
+    expect(result.created).toEqual([BUILD]);
+    expect(result.nextSteps.join()).toContain("Settings, Rules");
+  });
+
   it("never replaces a file that appears during the run", async () => {
     createRepository();
     writeProject();
