@@ -133,7 +133,23 @@ describe("the names that a page can set", () => {
       'let root; const f = () => root.classList.add("hero"); root = document.body;',
       "hero",
     ],
-    // One name for two elements in a function counts for both.
+    [
+      'let root; const f = () => { const a = root ?? other; a.className = "hero"; }; root ??= document.body;',
+      "hero",
+    ],
+    [
+      'import { ThemeProvider as P } from "x"; <P attribute="class" value="hero" />',
+      "hero",
+    ],
+    // One name for two elements counts for both, in the whole file.
+    [
+      'const f = () => { const root = document.body; root.className = "hero"; }; const g = () => { const root = ref.current; root.className = "wide"; };',
+      "hero wide",
+    ],
+    [
+      'const root = document.body; const f = () => { if (a) { const root = b; } root.classList.add("hero"); };',
+      "hero",
+    ],
     [
       'const root = document.body; for (const root of all) root.focus(); root.className = "hero";',
       "hero",
@@ -145,14 +161,7 @@ describe("the names that a page can set", () => {
     // These change another element, or no class.
     ['<Observer attribute="class" className="hero" />', ""],
     ['document.querySelector("body > p").className = "hero"', ""],
-    [
-      'const f = () => { const root = document.body; root.className = "hero"; }; const g = () => { const root = ref.current; root.className = "wide"; };',
-      "hero",
-    ],
-    [
-      'const root = document.body; const f = (root) => root.classList.add("hero");',
-      "",
-    ],
+    ['parsed.querySelector("body").className = "hero"; document.body', ""],
     ['document.body.style.overflow = "hidden"; const a = "hero"', ""],
     ['document.body.append(a); a.classList.add("hero")', ""],
     ['document.body.classList.remove("hero")', ""],

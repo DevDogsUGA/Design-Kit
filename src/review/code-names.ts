@@ -119,7 +119,7 @@ export interface SetNames {
 
 /** `document.body`, `document.querySelector("html")` and the like. */
 const ONE_PAGE_ELEMENT =
-  /\bdocumentElement\b|document\s*\??\.\s*body\b|\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]*>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)/i;
+  /\bdocumentElement\b|document\s*\??\.\s*body\b|document\s*\??\.\s*(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]*>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)/i;
 const PAGE_ELEMENT = new RegExp(
   `${ONE_PAGE_ELEMENT.source}|\\bbody\\b[^{}]*\\}\\s*=\\s*\\w*document\\b`,
   "i",
@@ -189,7 +189,8 @@ export function settableNames(content: string, fileName: string): SetNames {
       // `<ThemeProvider attribute="class" themes={["ocean"]}>` of a theme package.
       const tag = node.parent.tagName.getText();
       const isTheme =
-        /theme/i.test(tag) &&
+        // The import can give the provider another name.
+        /theme/i.test(content) &&
         node.properties.some((attribute) =>
           /^attribute=\{?["']class["']\}?$/.test(attribute.getText()),
         );
@@ -249,66 +250,53 @@ export function settableNames(content: string, fileName: string): SetNames {
 
 /**
  * Gives the values in `document.body.classList.add(a, b)`, `className = a` and
- * `setAttribute("class", a)`, also when `body` has another name there. A name is
- * the page in a whole function when any code of the function makes it that. To
- * tell blocks and loops apart could only lose an edit.
+ * `setAttribute("class", a)`, also when `body` has another name there. When any
+ * code of the file gives a name to `body`, the name stands for it in the whole
+ * file. To tell functions and blocks apart could only lose an edit.
  */
 function readPageClasses(
   ts: Ts,
   file: TsMorph.ts.SourceFile,
 ): (node: Node) => readonly Node[] {
-  /** For each function that declares names, and for the file. */
-  const declared = new Map<Node, Map<string, boolean>>();
-  const declare = (scope: Node, name: string, isPageElement: boolean) => {
-    const names = declared.get(scope) ?? new Map<string, boolean>();
-    declared.set(scope, names.set(name, isPageElement || !!names.get(name)));
+  const others = new Set<string>();
+  const isPage = (node: Node): boolean => {
+    if (ts.isIdentifier(node)) return others.has(node.text);
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isAsExpression(node)
+    )
+      return isPage(node.expression);
+    if (ts.isConditionalExpression(node))
+      return isPage(node.whenTrue) || isPage(node.whenFalse);
+    if (ts.isBinaryExpression(node))
+      return isPage(node.left) || isPage(node.right);
+    return IS_PAGE_ELEMENT.test(node.getText());
   };
-  const functionOf = (node: Node): Node => {
-    let scope = node.parent;
-    while (!ts.isFunctionLike(scope) && !ts.isSourceFile(scope))
-      scope = scope.parent;
-    return scope;
-  };
-  const scopeOf = (name: TsMorph.ts.Identifier): Node => {
-    let scope = functionOf(name);
-    while (!ts.isSourceFile(scope) && !declared.get(scope)?.has(name.text))
-      scope = functionOf(scope);
-    return scope;
-  };
-  const isPage = (node: Node): boolean =>
-    ts.isIdentifier(node)
-      ? !!declared.get(scopeOf(node))?.get(node.text)
-      : IS_PAGE_ELEMENT.test(node.getText());
   const learn = (node: Node): void => {
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const { name, initializer } = node;
-      const scope = functionOf(node);
-      if (ts.isIdentifier(name))
-        declare(scope, name.text, !!initializer && isPage(initializer));
-      else {
-        const isDocument =
-          !!initializer && /\bdocument$/i.test(initializer.getText());
-        for (const element of name.elements)
-          if (ts.isBindingElement(element) && ts.isIdentifier(element.name))
-            declare(
-              scope,
-              element.name.text,
-              isDocument &&
-                /^(?:documentElement|body)$/.test(
-                  (element.propertyName ?? element.name).getText(),
-                ),
-            );
-      }
+      if (initializer && ts.isIdentifier(name)) {
+        if (isPage(initializer)) others.add(name.text);
+      } else if (initializer && /\bdocument$/i.test(initializer.getText()))
+        for (const [, body, other = body] of name
+          .getText()
+          .matchAll(/\b(documentElement|body)\b(?:\s*:\s*(\w+))?/g))
+          if (other) others.add(other);
     } else if (
       ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
       ts.isIdentifier(node.left) &&
+      /^(?:\?\?|\|\|)?=$/.test(node.operatorToken.getText()) &&
       isPage(node.right)
     )
-      declare(scopeOf(node.left), node.left.text, true);
+      others.add(node.left.text);
     ts.forEachChild(node, learn);
   };
-  learn(file);
+  // One name can come from another that the file sets further down.
+  for (let count = -1; count < others.size;) {
+    count = others.size;
+    learn(file);
+  }
   return (node) => {
     if (
       ts.isBinaryExpression(node) &&
