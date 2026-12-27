@@ -2017,7 +2017,7 @@ try {
   writeFileSync(noteApproval, noteText);
   await about.getByText("Proposed", { exact: true }).waitFor();
   await page.goto(shownBefore);
-  await settled(1);
+  await settled(2);
 
   // Problems.
   const wrong = { id: "approval-old", name: "Old", versions: {} };
