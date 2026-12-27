@@ -17,13 +17,18 @@ export type Asked<T = BookAction> = T extends unknown
   ? Omit<T, Seen> & Partial<Pick<T, Extract<keyof T, Seen>>>
   : never;
 
-/** Adds the list of files that the Approve dialog would show now. */
+/** Adds the list of files that the dialog of the action would show now. */
 export async function withPlan<T extends { type: string }>(
   action: T,
-  book: Pick<ReviewBook, "planApproval">,
+  book: Pick<ReviewBook, "planApproval" | "planWithdrawal">,
 ): Promise<T> {
-  if (action.type !== "approve" || !("item" in action)) return action;
-  const plan = await book.planApproval(String(action.item));
+  const { type } = action;
+  if ((type !== "approve" && type !== "withdraw") || !("item" in action))
+    return action;
+  const id = String(action.item);
+  const plan = await (type === "approve"
+    ? book.planApproval(id)
+    : book.planWithdrawal(id));
   return { plan: plan?.version || "unknown", ...action };
 }
 
@@ -61,7 +66,10 @@ export function withSeen<T extends BookAction>(
             "unknown",
         };
       case "withdraw":
-        return { approvedAt: items[asked.item]?.approval?.at ?? "unknown" };
+        return {
+          approvedAt: items[asked.item]?.approval?.at ?? "unknown",
+          plan: "unknown",
+        };
       case "mark-variations":
       case "report-checks":
       case "waive":

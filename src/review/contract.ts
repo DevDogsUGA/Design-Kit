@@ -352,7 +352,8 @@ export type ReviewAction =
    * Deletes the approval file, and takes back the tag `agreed` of the story. It
    * moves no component back.
    */
-  | { type: "withdraw"; item: string; approvedAt: string };
+  /** `plan` is the version of the list that the dialog showed. */
+  | { type: "withdraw"; item: string; approvedAt: string; plan: string };
 
 /** Everything that the studio sends. */
 export type StudioAction = ReviewAction | CommentAction;
@@ -391,7 +392,7 @@ export interface ApprovalPlan {
 }
 
 /** What Withdraw will do. It moves no file. */
-export type WithdrawalPlan = Omit<ApprovalPlan, "version">;
+export type WithdrawalPlan = ApprovalPlan;
 
 // ---- design-approvals/<item id>.json, which the server writes and people commit
 

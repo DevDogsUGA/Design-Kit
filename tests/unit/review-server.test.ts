@@ -353,6 +353,7 @@ describe("the review server", () => {
     expect(await (await get(`${path}?item=ui-button`)).json()).toEqual({
       files: [],
       problem: expect.stringContaining("has no approval to withdraw"),
+      version: "",
     });
     expect((await get(`${path}?item=x`)).status).toBe(404);
     expect((await get(path)).status).toBe(404);

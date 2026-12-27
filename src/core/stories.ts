@@ -243,7 +243,8 @@ export function transformRegistryStory(
 
 /**
  * Sets the only status tag of the story meta. Other tags, comments, and
- * formatting stay. Throws `StoryMetaError` when the tags are not literal.
+ * formatting stay. Throws `StoryMetaError` when the tags are not literal, or when
+ * the change would reach more than the tags of the meta.
  */
 export function setStoryStatus(
   content: string,
@@ -295,6 +296,7 @@ export function setStoryStatus(
         text: `${last ? ", " : ""}"${status}"`,
       });
     }
+    assertOnlyTags(ts, file, property, edits);
   }
 
   const result = applyTextEdits(content, edits);
@@ -305,6 +307,75 @@ export function setStoryStatus(
     );
   }
   return result;
+}
+
+/**
+ * A tag can come from a constant. An edit of that constant would also change a
+ * label, an export or another story that uses it. Throws for such a constant, and
+ * for one that a constant like that is made of.
+ */
+function assertOnlyTags(
+  ts: Ts,
+  file: SourceFile,
+  tags: Node,
+  edits: readonly TextEdit[],
+): void {
+  const holds = (node: Node, position: number) =>
+    position >= node.getStart(file) && position <= node.getEnd();
+  const constants = file.statements.flatMap((statement) =>
+    ts.isVariableStatement(statement)
+      ? statement.declarationList.declarations.map((node) => ({
+          node,
+          isExported: statement.modifiers?.some(
+            ({ kind }) => kind === ts.SyntaxKind.ExportKeyword,
+          ),
+        }))
+      : [],
+  );
+  const constantAt = (position: number) =>
+    constants.find(({ node }) => holds(node, position));
+  const uses = identifiersOf(ts, file);
+  // It grows while the loop runs.
+  const changed = new Set(
+    edits
+      .filter(({ start }) => !holds(tags, start))
+      .map(({ start }) => constantAt(start)),
+  );
+  for (const constant of changed) {
+    const name = constant?.node.name;
+    if (!constant || !name || !ts.isIdentifier(name)) {
+      throw new StoryMetaError("The story meta tags are not in one place.");
+    }
+    const places = uses
+      .filter((use) => use !== name && use.text === name.text)
+      .map((use) => use.getStart(file))
+      .filter((position) => !holds(tags, position))
+      .map(constantAt);
+    if (constant.isExported || places.includes(undefined)) {
+      throw new StoryMetaError(
+        `The tag comes from the constant "${name.text}", and the story uses that for more than the tags.`,
+      );
+    }
+    for (const place of places) changed.add(place);
+  }
+}
+
+/** Every name that stands for a value, and no key of an object. */
+function identifiersOf(ts: Ts, file: SourceFile): TsMorph.ts.Identifier[] {
+  const found: TsMorph.ts.Identifier[] = [];
+  const visit = (node: Node): void => {
+    if (ts.isIdentifier(node)) {
+      const { parent } = node;
+      const isKey =
+        (ts.isPropertyAssignment(parent) ||
+          ts.isPropertyAccessExpression(parent)) &&
+        parent.name === node;
+      if (!isKey) found.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
 }
 
 /** Finds the status tags of an array, and of the literal arrays it spreads. */

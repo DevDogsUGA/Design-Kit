@@ -751,9 +751,10 @@ try {
   const tag = known.find(({ file }) =>
     file.endsWith("approval-tag.stories.tsx"),
   );
-  const versionOfPlan = async (item) => {
+  const plans = { approve: "approval", withdraw: "withdrawal" };
+  const versionOfPlan = async (type, item) => {
     const answer = await context.request.get(
-      `${origin}/_design-kit/review/approval`,
+      `${origin}/_design-kit/review/${plans[type]}`,
       { params: { item } },
     );
     return (await answer.json()).version;
@@ -763,7 +764,7 @@ try {
     const item = action.decision ? undefined : (action.item ?? tag.id);
     const source = item && (await readState()).items[item].source;
     const plan =
-      action.type === "approve" ? await versionOfPlan(item) : undefined;
+      action.type in plans ? await versionOfPlan(action.type, item) : undefined;
     const answer = await context.request.post(`${origin}/_design-kit/review`, {
       headers: { origin },
       data: { item, source, plan, ...action },
