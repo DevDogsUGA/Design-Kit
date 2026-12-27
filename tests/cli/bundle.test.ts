@@ -166,7 +166,7 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "services/core/docgen"), { recursive: true });
 const origin = process.env.DESIGN_KIT_BUNDLE_ORIGIN;
 writeFileSync(join(out, "iframe.html"), ${hasScript} ? '<meta name="design-kit-bundle" content="' + origin + '">' : "");
-writeFileSync(join(out, "index.html"), "manager");
+writeFileSync(join(out, "index.html"), "manager in " + process.env.NODE_ENV);
 writeFileSync(join(out, "index.json"), ${JSON.stringify(JSON.stringify(index))});
 writeFileSync(join(out, "services/core/docgen/a.json"), ${JSON.stringify(JSON.stringify(docgen))});
 ${program}
@@ -269,6 +269,16 @@ describe("design-kit bundle", () => {
     expect(page()).toContain('content="own"');
     await bundle("--page-origin", "https://example.com");
     expect(page()).toContain('content="https://example.com"');
+  });
+
+  it("makes a production build, whatever the shell says", async () => {
+    writeProject();
+    writeStorybook();
+    vi.stubEnv("NODE_ENV", "development");
+    await bundle();
+    expect(readFileSync(join(out, "storybook/index.html"), "utf8")).toBe(
+      "manager in production",
+    );
   });
 
   it.each([

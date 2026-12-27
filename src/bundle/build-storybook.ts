@@ -36,7 +36,13 @@ export async function buildStorybook({
     [program, "build", "--output-dir", folder],
     {
       cwd: appDir,
-      env: { ...process.env, [BUNDLE_ORIGIN_VARIABLE]: origin },
+      env: {
+        ...process.env,
+        // With "development" from the shell, Inspect would name minified
+        // components and lines of built files as the source.
+        NODE_ENV: "production",
+        [BUNDLE_ORIGIN_VARIABLE]: origin,
+      },
       stdio: ["ignore", "pipe", "pipe"],
       // Storybook starts processes of its own. A group stops them together.
       detached: process.platform !== "win32",

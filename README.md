@@ -40,15 +40,15 @@ You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Nod
 
 ## What the package contains
 
-| Part                               | Purpose                                                                    |
-| :--------------------------------- | :------------------------------------------------------------------------- |
-| `design-kit` command               | `init`, `add`, `review`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
-| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story     |
-| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                           |
-| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages      |
-| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side            |
-| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app             |
-| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from           |
+| Part                               | Purpose                                                                              |
+| :--------------------------------- | :----------------------------------------------------------------------------------- |
+| `design-kit` command               | `init`, `add`, `review`, `bundle`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
+| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story               |
+| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                                     |
+| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages                |
+| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side                      |
+| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app                       |
+| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from                     |
 
 The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
@@ -319,6 +319,24 @@ Set both variables before `design-kit review` to send each event of the review t
 A webhook can leave this computer. Its body has the ids and names of the item, comment or change, and the role and name of the person or agent. It never has the text of a comment.
 
 Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have. When the studio starts again after its saved review was damaged, the webhook can miss the first event.
+
+### Bundle a pull request
+
+`design-kit bundle` writes the review of an app as static files, so a web page can show a pull request without a server:
+
+```sh
+npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit>
+```
+
+The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own, and refuses a folder with other files. When it cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`.
+
+- `--page-origin <origin>` names the one origin whose page can use Inspect in the previews, such as `https://review.example.com`. Without it, that is the origin of the bundle. The page must not have the referrer policy `no-referrer`.
+- `--story-tests <report>` adds the results of the story tests. The report comes from `vitest run --project storybook --reporter=json --outputFile=<report>`.
+- `--head` and `--base` take full commit ids. The command does not compare them with Git.
+
+The previews run the code of the pull request, and `review.json` can say anything. Put bundles on an origin of their own, without cookies or logins, and name your page with `--page-origin`. Never let a bundle decide whether a pull request can merge. A page that shows the previews can also change props through Storybook's own messages, which every built Storybook takes from any origin.
+
+A build is a production build of React, so Inspect names the element, its text and its path, but not the component or the line of the source. A normal `storybook build` stays as it is.
 
 ### After a killed command
 
