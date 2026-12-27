@@ -1,6 +1,7 @@
 /** How the selected previews are placed on the canvas. */
 import type { ColorScheme } from "../theme/types";
 import type { ShownVersion } from "./address";
+import type { ReviewRect } from "./frame-messages";
 import type { ReviewStory } from "./items";
 import { DEVICE_IDS, type Device, DEVICES } from "./project";
 
@@ -129,6 +130,28 @@ export function arrangePages(selected: {
 export interface Size {
   width: number;
   height: number;
+}
+
+/** Space around the content, for focus rings and shadows. */
+const MARGIN = 24;
+const SMALLEST = 240;
+
+/** The part of the device to show, or all of it before the first message. */
+export function crop(rect: ReviewRect | null, device: Size): ReviewRect {
+  if (!rect) return { x: 0, y: 0, ...device };
+  // The space is the same on both sides, also when the content is near an edge.
+  const sides = Math.min(MARGIN, rect.x) * 2;
+  const ends = Math.min(MARGIN, rect.y) * 2;
+  const width = Math.min(device.width, Math.max(SMALLEST, rect.width + sides));
+  const height = Math.min(device.height, rect.height + ends);
+  const place = (start: number, size: number, shown: number, all: number) =>
+    Math.max(0, Math.min(all - shown, start + (size - shown) / 2));
+  return {
+    x: place(rect.x, rect.width, width, device.width),
+    y: place(rect.y, rect.height, height, device.height),
+    width,
+    height,
+  };
 }
 
 /** The column count that shows the frames at the largest scale. */
