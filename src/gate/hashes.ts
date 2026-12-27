@@ -5,11 +5,18 @@
  *
  * It does not notice these changes:
  * - The lockfile or a patch gives a package another version, and every range
- *   stays the same.
+ *   stays the same. The same holds for an archive such as "file:vendor/a.tgz".
  * - The config of Vite, PostCSS or Tailwind is another one.
+ * - A Git ignore rule changes in which files Tailwind looks for classes. A
+ *   tracked file still counts, and its class can lose its styles.
  * - A file that only `import.meta.glob`, an alias in the Vite config or a build
  *   script names. When an import leads to nothing because of that, all files of
  *   the app or the package count.
+ * - A script behind an unused export of an index file changes the page when it
+ *   loads. Style sheets there do count.
+ *
+ * `onNote` gets what the reader sees that it cannot read: stories that only code
+ * names, stories outside the app, and paths in the preview HTML without a file.
  */
 import { join, posix } from "node:path";
 import {
