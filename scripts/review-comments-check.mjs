@@ -510,6 +510,26 @@ try {
   );
   await box.getByRole("button", { name: "Cancel" }).click();
 
+  await slowDown();
+  await button.focus();
+  await page.keyboard.down("i");
+  await other.locator("#design-kit-review-inspecting").waitFor({
+    state: "attached",
+  });
+  await button.click();
+  await box.waitFor();
+  await title.click();
+  await page.keyboard.up("i");
+  await box.getByText("Loading the element that you clicked.").waitFor();
+  await field.fill("About a page that reloads");
+  await title.evaluate(() => location.reload());
+  await box.getByText("The preview no longer has").waitFor({ timeout: 15_000 });
+  check(
+    "The comment box stops waiting for a page that reloaded",
+    (await field.inputValue()) === "About a page that reloads",
+  );
+  await box.getByRole("button", { name: "Cancel" }).click();
+
   // The reviewer turns Inspect on and off before the element is gone.
   await slowDown();
   await setInspect(true);

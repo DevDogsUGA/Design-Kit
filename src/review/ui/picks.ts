@@ -6,7 +6,7 @@
 import type { FrameReport } from "../frame-messages";
 
 /** Later than this, a preview sends no element. Its page may be gone. */
-const ANSWER_MS = 10_000;
+export const ANSWER_MS = 10_000;
 
 type Click = Pick<FrameReport & { type: "click" }, "pick" | "at">;
 

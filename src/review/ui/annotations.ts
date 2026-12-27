@@ -27,7 +27,7 @@ import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { typedSince, type Written } from "./drafts";
 import { isWorkspaceCovered } from "./drawer";
-import { createPicks } from "./picks";
+import { ANSWER_MS, createPicks } from "./picks";
 import { INSPECT_KEY, isTyping, useIsHeld } from "./shortcuts";
 import { navigate, useAddress } from "./use-address";
 
@@ -238,6 +238,12 @@ export function useAnnotations({
   }
   const setNext = (next: Picked["next"]) =>
     setPicked((current) => current && { ...current, next });
+  useEffect(() => {
+    if (picked?.next !== "loading") return;
+    // The page of the click can be gone, and then nothing answers.
+    const timer = setTimeout(() => setNext("gone"), ANSWER_MS);
+    return () => clearTimeout(timer);
+  }, [picked]);
   function escape() {
     inspect.drop();
     setNext(null);
