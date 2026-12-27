@@ -255,6 +255,8 @@ let exited;
 let browser;
 let page;
 let agent;
+/** Errors of the page, and every answer of the studio that refuses something. */
+const errors = [];
 try {
   mkdirSync(join(app, folder));
   for (const [path, text] of Object.entries(files))
@@ -324,7 +326,6 @@ try {
     () => devtools.send("HeapProfiler.collectGarbage").catch(() => {}),
     10_000,
   ).unref();
-  const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
     const { url } = message.location();
@@ -1977,6 +1978,7 @@ try {
 } catch (error) {
   check("The check ran to the end", false, error.stack);
   if (shots) await page?.screenshot({ path: join(shots, "failure.png") });
+  if (errors.length > 0) console.log(`Errors so far:\n${errors.join("\n")}`);
   console.log(output);
 } finally {
   await browser?.close();
