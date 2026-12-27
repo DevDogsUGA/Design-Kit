@@ -157,7 +157,7 @@ const damaged = (reason: string): ReadRecord => ({ kind: "damaged", reason });
 interface JsonBlock {
   text: string;
   hasEnd: boolean;
-  /** It is in HTML that a page does not show, such as a comment. */
+  /** It is in HTML, such as a comment, where it is no block for Markdown. */
   isHidden: boolean;
 }
 
@@ -171,6 +171,8 @@ const HTML_BLOCKS: readonly { start: RegExp; end: RegExp }[] = [
     start: /^<(?:pre|script|style|textarea)(?:[\s>]|$)/i,
     end: /<\/(?:pre|script|style|textarea)>/i,
   },
+  // Any other tag. Markdown starts again after an empty line.
+  { start: /^<\/?[a-z][a-z\d-]*(?:[\s/>]|$)/i, end: /^\s*$/ },
 ];
 
 /** Such HTML can start a line, and also the text of an entry in a list. */
@@ -181,8 +183,9 @@ const LINE_START = /^\s*(?:(?:[-+*]|\d{1,9}[.)])\s+)*/;
  * with ">", so it opens none, and neither does a line inside another block. In
  * GitLab, everything between two lines with only ">>>" is a quote too.
  *
- * A block in an HTML comment is in the list, because its author may not know
- * that nobody sees it.
+ * A block in HTML is in the list, because its author may not know that nobody
+ * sees it as a block. This reads a tag in an indented example as HTML too. Then a
+ * review waits that could count, and its author can post it again without that.
  */
 function listJsonBlocks(body: string): JsonBlock[] {
   const blocks: JsonBlock[] = [];
@@ -241,7 +244,7 @@ const BROKEN_KEY = new RegExp(
 );
 
 const HIDDEN =
-  "Its block is in HTML that the page does not show, so nobody sees it.";
+  "Its block is inside HTML, so the page does not show it as a block. Post it without the HTML around it.";
 
 function readBlock({ text, hasEnd, isHidden }: JsonBlock): ReadRecord {
   let value: unknown;

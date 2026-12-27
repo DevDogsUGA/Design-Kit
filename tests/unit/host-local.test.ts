@@ -192,6 +192,23 @@ describe("A switch of the branch during a call", () => {
     });
   });
 
+  it("fails when it comes while the branch is read again", async () => {
+    commit("Start");
+    git("branch", "other");
+    let hasBase = false;
+    const client = open({
+      uncommitted: true,
+      runCommand: switchBefore((args) => {
+        hasBase ||= args[0] === "merge-base";
+        return hasBase && args[0] === "rev-parse";
+      }),
+    });
+    await expectProblem(client.getChange(), {
+      kind: "invalid",
+      reason: "outdated",
+    });
+  });
+
   it("saves no comment after it", async () => {
     commit("Start");
     git("branch", "other");

@@ -401,15 +401,21 @@ export function createSourceFiles(
     ): Target {
       const target = follow(file);
       if (!commit) return target;
-      const [, folder, entry = ""] =
-        /^(.*)[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i.exec(
-          placeInCommit(commit, wanted),
-        ) ?? [];
-      const name = toPosixPath(entry);
-      if (folder !== undefined) {
-        const owner = join(folder, "package.json");
-        if (commit.hasOwnCopy(name, owner)) return ownCopy(name);
-        const reason = target.kind === "file" && describeLink(name, owner);
+      const place = placeInCommit(commit, wanted);
+      // A path can lead through the packages of a package.
+      const steps = [
+        ...place.matchAll(
+          /[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/gi,
+        ),
+      ].map(({ index, 1: entry = "" }) => ({
+        name: toPosixPath(entry),
+        owner: join(place.slice(0, index), "package.json"),
+      }));
+      const { name } = steps.at(-1) ?? { name: "" };
+      for (const step of steps) {
+        if (commit.hasOwnCopy(step.name, step.owner)) return ownCopy(step.name);
+        const isLink = target.kind === "file" || step.name !== name;
+        const reason = isLink && describeLink(step.name, step.owner);
         if (reason) return hidden(reason);
       }
       return target.kind === "package"

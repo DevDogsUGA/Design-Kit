@@ -1140,6 +1140,17 @@ describe("a local package", () => {
     }
   });
 
+  it("counts on each step of a path through several packages", async () => {
+    const files = plainWith(
+      'import "../../node_modules/@acme/sdk/node_modules/@acme/shared/src/index.ts";',
+    );
+    const before = await read(checkout({ files }));
+    expect(before[PLAIN_STORY]?.kind).toBe("known");
+    const links = { "apps/web/node_modules/@acme/sdk": "../../two" };
+    const after = await read(checkout({ files, links }));
+    expect(after[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
+  });
+
   it("is the same behind a path in the imports of package.json", async () => {
     const web = webWith(
       {

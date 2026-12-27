@@ -225,6 +225,7 @@ describe("A record", () => {
       `<!--\n\`\`\`\n-->\n${own}`,
       `See \`<!--\` and\n\`\`\`html\n<!--\n\`\`\`\n${own}`,
       `<details>\n<summary>Review</summary>\n\n${own}\n</details>`,
+      `<https://example.com>\n${own}`,
     ])
       expect(read(body).items).toEqual([approval]);
   });
@@ -285,20 +286,25 @@ describe("A damaged record", () => {
     ],
     ["a key without quotes", fence("{designKitReview: 1}"), "not valid JSON"],
     ["a cut key", '```json\n{ "designKitReview', "has no end"],
-    ["a comment around it", `<!--\n${fence(good)}\n-->`, "nobody sees"],
-    ["a comment in a list", `- <!--\n  ${fence(good)}\n  -->`, "nobody sees"],
-    ["a comment without an end", `<!-- a\n${fence(good)}`, "nobody sees"],
+    ["a comment around it", `<!--\n${fence(good)}\n-->`, "inside HTML"],
+    ["a comment in a list", `- <!--\n  ${fence(good)}\n  -->`, "inside HTML"],
+    ["a comment without an end", `<!-- a\n${fence(good)}`, "inside HTML"],
     [
       "a comment that ends in the block",
       `<!--\n${fence(good).replace(/\n```$/, "\n-->")}`,
-      "nobody sees",
+      "inside HTML",
     ],
     [
       "a script and a tag with a question mark",
       `<?x\n${fence(good)}\n?>\n<script>\n</script>`,
-      "nobody sees",
+      "inside HTML",
     ],
-    ["a style", `<style>\n\n${fence(good)}\n</style>`, "nobody sees"],
+    [
+      "a tag without an empty line after it",
+      `<div>\n${fence(good)}\n</div>`,
+      "inside HTML",
+    ],
+    ["a style", `<style>\n\n${fence(good)}\n</style>`, "inside HTML"],
     [
       "a key twice",
       fence(

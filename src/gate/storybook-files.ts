@@ -114,7 +114,7 @@ const REFERENCES = new Map([
  */
 function decodeReferences(text: string): string {
   return text.replace(
-    /&(?:#x([\da-f]+)|#(\d+)|([a-z]+));?/gi,
+    /&(?:#x([\da-f]+);?|#(\d+);?|([a-z]+);)/gi,
     (all: string, hex?: string, decimal?: string, name?: string) => {
       if (name !== undefined) return REFERENCES.get(name) ?? all;
       const code = hex ? Number.parseInt(hex, 16) : Number(decimal);

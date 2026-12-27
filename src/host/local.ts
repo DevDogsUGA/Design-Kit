@@ -72,14 +72,17 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
     const head = await git.readCommit(
       branch === null ? "HEAD" : `refs/heads/${branch}`,
     );
+    // A later call asks whether the same branch is still there, also at its end.
+    const last = first === null ? branch : await git.readBranch();
     if (head === null)
       throw invalid("The repository has no commit, so there is no change yet.");
     // No branch has a space in its name.
-    const now = branch ?? `commit ${head}`;
-    first ??= now;
-    if (now !== first)
+    const nameOfPlace = (at: string | null) => at ?? `commit ${head}`;
+    first ??= nameOfPlace(branch);
+    const other = [branch, last].map(nameOfPlace).find((at) => at !== first);
+    if (other !== undefined)
       throw invalid(
-        `This review is about ${first}, and ${now} is checked out now. Open the review again.`,
+        `This review is about ${first}, and ${other} is checked out now. Open the review again.`,
         "outdated",
       );
     return { branch, head };
