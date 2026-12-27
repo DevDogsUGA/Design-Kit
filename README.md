@@ -599,6 +599,7 @@ A comment that you have not added yet keeps its story, size, theme and element w
 | The preview did not start.                                    | Let the web server send the header `Access-Control-Allow-Origin: *` with every file. GitHub Pages does that |
 | The build has no preview of this component.                   | Give the component a story that the build can render                                                        |
 | The story reported an error.                                  | Look at another story of the component, or ask for a change                                                 |
+| The preview shows another story.                              | Look at another story of the component, or ask for a change                                                 |
 | There is a newer version of this review.                      | Press "Load the page again"                                                                                 |
 | The page could not find out whether there is a newer version. | Press Approve again when the server of the page answers                                                     |
 

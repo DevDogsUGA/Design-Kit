@@ -824,6 +824,30 @@ try {
     `${draft} ${JSON.stringify(kept)}`,
   );
 
+  // ---- A preview that opens another story, as its code can
+  await open("12");
+  const plainTile = (url) =>
+    url.pathname.endsWith("/iframe.html") &&
+    url.searchParams.get("id") === "check-tile--plain";
+  await page.route(plainTile, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<script>location.replace("iframe.html?viewMode=story&id=check-panel--plain")</script>',
+    }),
+  );
+  await list().getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "In a panel" }).waitFor();
+  await page.getByText("The preview shows another story").waitFor();
+  check(
+    "A preview of another story opens no approval",
+    await button("Approve").isDisabled(),
+  );
+  await shoot(page, "other-story");
+  await button("Long").click();
+  await frame().getByRole("heading", { name: "A longer title" }).waitFor();
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
+  check("The next story of the component opens it", true);
+
   // ---- From the check to the page, and back to the check
   await open("real");
   const found = await list().getByRole("link").allInnerTexts();

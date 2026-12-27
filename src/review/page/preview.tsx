@@ -10,7 +10,7 @@ import type {
   TrackedElement,
 } from "../frame-messages";
 import { cls, useSize } from "../ui/ui";
-import type { PreviewState } from "./seen";
+import { type PreviewState, renderOf } from "./seen";
 
 /**
  * The preview runs the code of the pull request, on the same origin as this
@@ -135,8 +135,11 @@ export function Preview({
         setShown(true);
         // Storybook says it twice for a story with a play function, and a
         // hostile preview without an end. Each one makes the page read files.
-        if (!hasRendered.current) onState("rendered");
-        hasRendered.current = true;
+        if (!hasRendered.current) {
+          const state = renderOf(message.storyId, storyId);
+          hasRendered.current = state === "rendered";
+          onState(state);
+        }
         ask({ type: "watch-content" });
         break;
       case "failed":

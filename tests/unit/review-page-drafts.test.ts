@@ -14,6 +14,7 @@ import {
   NOTHING_SEEN,
   type PreviewState,
   reasonToWait,
+  renderOf,
   see,
 } from "../../src/review/page/seen";
 
@@ -107,6 +108,17 @@ describe("what the previews have said", () => {
     expect(after("rendered")).toBeNull();
     // A slow preview can still render.
     expect(after("silent", "rendered")).toBeNull();
+  });
+
+  it("counts only the story that the page asked for", () => {
+    expect(renderOf("tile--plain", "tile--plain")).toBe("rendered");
+    // The code of a preview can open another story, or name none.
+    for (const reported of ["panel--plain", null]) {
+      const state = renderOf(reported, "tile--plain");
+      expect(after(state)).toContain("shows another story");
+      expect(after(state, "rendered")).toBeNull();
+      expect(after("rendered", state)).toBeNull();
+    }
   });
 
   it("needs one story, and not each one", () => {
