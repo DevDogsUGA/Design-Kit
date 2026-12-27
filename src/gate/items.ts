@@ -36,8 +36,11 @@ export async function readDecideItems({
   app,
   installed,
 }: DecideItemsOptions): Promise<ReadItems> {
-  const after = await readReviewHashes({ root: head, app, installed });
-  const before = await readBaseHashes({ root: base, app, installed });
+  // Both commits often have the same text to say.
+  const unread = new Set<string>();
+  const onNote = (note: string) => void unread.add(note);
+  const after = await readReviewHashes({ root: head, app, installed, onNote });
+  const before = await readBaseHashes({ root: base, app, installed, onNote });
   const { items, notes } = listDecideItems(before ?? {}, after);
   return {
     items,
@@ -47,6 +50,7 @@ export async function readDecideItems({
             "The default branch has no valid design-kit.json, so every component counts as new.",
           ]
         : []),
+      ...unread,
       ...notes,
     ],
     before: before ?? {},

@@ -762,6 +762,36 @@ describe.runIf(canPlay)("a pull request from a stranger", () => {
     expect(github.statesOf()).toEqual(["pending"]);
   });
 
+  it("gets one note for what nobody can read in the config of Storybook", async () => {
+    const config = (text: string) =>
+      write(
+        "apps/web/.storybook/main.ts",
+        `export default { stories: ${text} };\n`,
+      );
+    git(fork, "switch", "--quiet", "main");
+    config("find()");
+    merge();
+    git(fork, "switch", "--quiet", "--create", "feat/config");
+    writeComponent("card", '"bg-card p-2"');
+    push();
+    const out = join(folder, "gate.json");
+    const about = (notes: readonly string[] = []) =>
+      notes.filter((note) => note.includes("Nobody can read the stories in"));
+    const same = await run("--out", out);
+    expect(about(same.gate?.notes)).toHaveLength(1);
+    expect(about(readGate(out).notes)).toHaveLength(1);
+    expect(summary()).toContain("Nobody can read the stories in");
+
+    // Also when only the head has it.
+    git(fork, "switch", "--quiet", "main");
+    config("[]");
+    merge();
+    git(fork, "switch", "--quiet", "--create", "feat/other");
+    config("find()");
+    push();
+    expect(about((await run()).gate?.notes)).toHaveLength(1);
+  });
+
   it("gets a note when it deletes a story and keeps the component", async () => {
     rmSync(join(fork, CARD));
     push();

@@ -231,6 +231,10 @@ describe("design-kit gate --host local", () => {
       `${APP}/src/ui/card.tsx`,
       'import { ghost } from "ghost";\nexport const card = ghost;\n',
     );
+    write(
+      `${APP}/package.json`,
+      '{ "name": "web", "dependencies": { "ghost": "1.0.0" } }',
+    );
     commit("Ghost");
     const { exitCode, text } = await run();
     expect(exitCode).toBe(1);
