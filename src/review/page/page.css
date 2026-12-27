@@ -29,7 +29,8 @@
   h2:focus {
     outline: none;
   }
-  p {
+  p,
+  .scrollArea > a {
     font-size: 13px;
   }
   .row {
@@ -181,6 +182,8 @@
     flex-wrap: wrap;
     align-items: flex-end;
     gap: 8px 14px;
+    padding: 0;
+    border: 0;
   }
   .stories {
     display: flex;
@@ -270,6 +273,72 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
+  }
+  .code > section {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .code h3:focus {
+    outline: none;
+  }
+  .changedFile {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .changedFile > summary {
+    padding: 7px 10px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  /* The box cuts off an outline around it. */
+  .changedFile > summary:focus-visible {
+    outline-offset: -2px;
+  }
+  .changedFile > :is(p, button) {
+    margin: 0 10px 8px;
+  }
+  .diff {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    border-top: 1px solid var(--line);
+    font: 12px/1.55 monospace;
+  }
+  .diff td {
+    padding: 0 6px;
+    vertical-align: top;
+  }
+  .diff .number {
+    width: 52px;
+    text-align: right;
+    color: var(--soft);
+  }
+  .diff .sign {
+    position: relative;
+    width: 20px;
+  }
+  .diff .text,
+  .diff :is(.gap, .note) td {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    /* A right-to-left word must not move the rest of its line. */
+    unicode-bidi: isolate;
+    tab-size: 4;
+  }
+  .diff :is(.gap, .note) td {
+    height: 1.55em;
+    background: var(--fill);
+    color: var(--soft);
+  }
+  .diff .added {
+    background: color-mix(in srgb, var(--good) 13%, transparent);
+  }
+  .diff .removed {
+    background: color-mix(in srgb, var(--bad) 13%, transparent);
   }
   .notes {
     padding-left: 18px;

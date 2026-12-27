@@ -13,6 +13,7 @@ import {
 import type { GateFile } from "../../gate/gate-file";
 import { count } from "../ui/context";
 import { Tooltips } from "../ui/tooltips";
+import { Code } from "./code";
 import { ItemList, ItemPanel } from "./design";
 import { AuthorNote, changeName, Finish } from "./finish";
 import {
@@ -24,7 +25,7 @@ import {
 } from "./items";
 import { type Loading, loadPage, type PageData } from "./load";
 import { type Marks, readMarks, storageKey, writeMarks } from "./marks";
-import { placeLink, type Step, usePlace } from "./place";
+import { placeLink, type Step, STEPS, usePlace } from "./place";
 
 const darkQuery = () => matchMedia("(prefers-color-scheme: dark)");
 function watchScheme(listener: () => void): () => void {
@@ -108,7 +109,7 @@ function Review({ data: { gate, bundles } }: { data: PageData }) {
         </div>
         <nav aria-label="Steps">
           <div className="seg">
-            {(["design", "finish"] as const).map((one) => (
+            {STEPS.map((one) => (
               <a
                 key={one}
                 href={placeLink(one)}
@@ -134,6 +135,8 @@ function Review({ data: { gate, bundles } }: { data: PageData }) {
             drafts={drafts.current}
             onChange={change}
           />
+        ) : step === "code" ? (
+          <Code {...{ gate, items, story }} />
         ) : (
           <div className="design" data-open={item ? "" : undefined}>
             <div className="listArea">

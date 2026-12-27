@@ -256,6 +256,9 @@ export function ItemPanel({
             fits. It needs no approval.
           </p>
         )}
+        {gate.files.length > 0 && (
+          <a href={placeLink("code", story)}>Show the code</a>
+        )}
         <Variations
           {...{ item, marks, drafts, onChange, field }}
           bundle={!bundle || bundle.kind === "none" ? null : bundle.bundle}
