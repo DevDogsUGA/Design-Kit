@@ -354,12 +354,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       decisions: placed.decisions,
       sources: Object.fromEntries(
         placed.items.map(({ id }) => {
-          const { files = {}, uses = [], missing } = read[id] ?? {};
+          const { files = {}, uses = [], earlier, missing } = read[id] ?? {};
           return [
             id,
             {
               uses: uses.filter((other) => !shadows.has(other)),
               ...{ files, source: sourceOf(files) },
+              ...(earlier && { earlier }),
               ...(missing && { missing }),
             },
           ];

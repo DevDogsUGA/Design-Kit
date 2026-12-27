@@ -69,6 +69,8 @@ export interface ItemFacts {
   uses: string[];
   /** As in `ApprovalFile.files`. */
   files: Record<string, string>;
+  /** As in `ItemSources`. */
+  earlier?: Record<string, string>;
   /** Changes with `files`. */
   source: string;
   /** As in `ItemSources`. */
@@ -1013,7 +1015,7 @@ function changedDecisions(
 
 function describeChanges(
   before: ApprovalFile["files"],
-  after: Pick<ItemFacts, "files" | "missing">,
+  after: Pick<ItemFacts, "files" | "earlier" | "missing">,
 ): string[] {
   return listFileChanges(before, after).map(({ path, kind }) =>
     kind === "changed" ? `${path} changed` : `${path} is ${kind}`,
