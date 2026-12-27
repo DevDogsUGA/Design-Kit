@@ -897,14 +897,41 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     });
   });
 
-  it("refuses folders that have another commit", async () => {
+  it("fetches the commits itself after a push since the folders were made", async () => {
     writeComponent("card", '"bg-card p-2"');
     push();
     await approve(ADA);
     github.start();
     fetchFolders();
     writeComponent("card", '"bg-card p-9"');
+    const newer = push();
+    const result = await check();
+    expect(result).toMatchObject({
+      exitCode: 0,
+      gate: { state: "pending", head: newer },
+    });
+    expect(github.statesOf()).toEqual(["pending"]);
+  });
+
+  it("does the same when the merge base moved since then", async () => {
+    writeComponent("card", '"bg-card p-2"');
+    const between = commit();
+    write("README.md", "# Hello\n");
     push();
+    github.start();
+    fetchFolders();
+    github.base = between;
+    const result = await check();
+    expect(result.gate).toMatchObject({ state: "passed", base: between });
+    expect(github.statesOf()).toEqual(["success"]);
+  });
+
+  it("refuses a folder that lacks the files of its commit", async () => {
+    write("README.md", "# Hello\n");
+    push();
+    github.start();
+    fetchFolders();
+    git(join(temporary, "head"), "rm", "--quiet", "--cached", "README.md");
     const result = await check();
     expect(result.exitCode).toBe(1);
     expect(result.diagnostics[0]?.message).toContain("--head-dir");

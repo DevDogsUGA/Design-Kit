@@ -58,7 +58,7 @@ export interface GateJobOptions<Files> {
   url: string | undefined;
   /**
    * Gives `use` the files of both commits for as long as it runs. It rejects when
-   * it does not have those commits. `attempt` starts at 1.
+   * it cannot get those commits. `attempt` starts at 1.
    */
   withFiles: <T>(
     change: ReadChange,
