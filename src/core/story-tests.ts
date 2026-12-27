@@ -116,9 +116,10 @@ export function readViteCss(file: string): CssSetup {
 }
 
 /**
- * The CSS setup of the story tests in a Vitest config. Null when the config has
- * no project for them that this can find. `hasTailwind` says whether
- * `createStorybookTestProject` loads Tailwind CSS in this app.
+ * The CSS setup of the story tests in a Vitest config, from their project or
+ * from a config that runs them itself. Null when this finds neither.
+ * `hasTailwind` says whether `createStorybookTestProject` loads Tailwind CSS in
+ * this app.
  */
 export function readStoryTestCss(
   file: string,
@@ -249,6 +250,14 @@ class ConfigReader {
         }
       }
     }
+    // Storybook may read the same file, and then both load the same plugins. So
+    // this does not say whether `createStorybookTestProject` loads Tailwind CSS.
+    if (
+      configs.length > 0 &&
+      configs.every((config) => this.#runsAlone(config))
+    )
+      return this.#sameCss(configs, null);
+
     // Several projects can test different stories.
     const [project] = projects;
     if (!project || projects.length > 1) return null;
@@ -282,6 +291,33 @@ class ConfigReader {
           ),
       );
     return isSpread ? own : null;
+  }
+
+  /**
+   * Reports whether a config runs the story tests through its own `plugins`.
+   * False when its `test` has projects, or could have some that this cannot see.
+   */
+  #runsAlone(config: Value): boolean {
+    const ts = this.#ts;
+    return (
+      this.#hasStoryPlugin(config) &&
+      this.#property(config, "test").values.every((test) => {
+        const values = this.#valuesOf(test);
+        return (
+          values.length > 0 &&
+          values.every(
+            (value) =>
+              this.#isKitProject(value) ||
+              (isNode(value) &&
+                ts.isObjectLiteralExpression(value) &&
+                value.properties.every((property) => {
+                  const key = this.#nameOf(property.name);
+                  return key !== null && key !== "projects";
+                })),
+          )
+        );
+      })
+    );
   }
 
   #isKitProject(value: Value): boolean {

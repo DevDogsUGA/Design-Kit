@@ -105,6 +105,54 @@ it("names story tests that do not load the plugin of the Vite config", () => {
   expect(problems()).toEqual([]);
 });
 
+const standalone = (plugins: string, rest = "") =>
+  `import { storybookTest } from "@storybook/addon-vitest/vitest-plugin";
+import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";
+${vite(`plugins: [${plugins}], ${rest}`)}`;
+
+it.each([
+  ["no test settings", ""],
+  ["test settings", 'test: { name: "storybook" }'],
+])(
+  "reads a config that runs the story tests itself, with %s",
+  (_name, rest) => {
+    write("vite.config.ts", vite(`plugins: [tailwindcss()], ${SCSS}`));
+    write("vitest.config.ts", standalone("storybookTest()", rest));
+    expect(problems()).toMatchObject([
+      {
+        file: "vitest.config.ts",
+        message: expect.stringContaining("Tailwind"),
+      },
+      {
+        file: "vitest.config.ts",
+        message: expect.stringContaining("css.preprocessorOptions"),
+      },
+    ]);
+    write(
+      "vitest.config.ts",
+      standalone("tailwindcss(), storybookTest()", `${SCSS}, ${rest}`),
+    );
+    expect(problems()).toEqual([]);
+  },
+);
+
+it.each([
+  ["projects", 'test: { projects: ["packages/*"] }'],
+  ["test settings that may have projects", "test: { ...shared }"],
+  ["test settings of a function", "test: load()"],
+])("says nothing when such a config has %s", (_name, rest) => {
+  write("vitest.config.ts", standalone("storybookTest()", rest));
+  expect(problems()).toEqual([]);
+});
+
+it("accepts one config for the app and its story tests", () => {
+  rmSync(join(app, "vitest.config.ts"));
+  write("vite.config.ts", standalone("storybookTest()"));
+  expect(problems()).toEqual([]);
+  write("vite.config.ts", standalone("react()", `...${PROJECT}`));
+  expect(problems()).toEqual([]);
+});
+
 it("names the CSS options that the story tests do not read", () => {
   write("vite.config.ts", vite(`plugins: [tailwindcss()], ${SCSS}`));
   const found = problems();
