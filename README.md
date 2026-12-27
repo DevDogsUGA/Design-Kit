@@ -414,7 +414,7 @@ The workflow runs `design-kit gate --host github --pull <number> --repository <o
 
 A pull request has one status and one record for all apps. The list of apps comes from the default branch:
 
-- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder. When the new app is inside another app, only its new stories belong to it. A story that is on the default branch stays with its app and is still checked.
+- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder. When the new app is inside another app, only its new stories belong to it. A story that is on the default branch stays with its app and is still checked. A story that moves from an app into a new one waits, because nobody could see its change. Add the new app in a pull request of its own first, and then move the component.
 - An app without a valid `design-kit.json` in the pull request holds the status back while other files of the app are there. Delete the whole folder to remove the app. To remove Design-Kit from an app that stays, first stop requiring the status.
 - A pull request from before the app had Design-Kit waits in the same way. Merge the default branch into it.
 - The author's own approval counts only when each checked app has `review.authorCanApprove` on the default branch.
@@ -485,7 +485,7 @@ One comment holds the whole design review of one person. It can start with any t
 5. A request for a change holds its component back, also after new commits and when someone else approves. It ends when that person posts a new review without it, or when the comment is deleted. An edit that removes the whole review from a comment has the same effect as deleting it. A request for a component that the change does not touch holds nothing back, and becomes a note.
 6. When the newest review of a person is edited, damaged or of another version, it approves nothing and nothing passes. A request for a change could be in it.
 7. A component that Design-Kit cannot check waits, and nobody can approve it.
-8. Without a changed component, the gate passes at once. A removed component needs no approval.
+8. Without a changed component, the gate passes at once. A removed component needs no approval. A page whose file is still there counts as removed only when `stories` in the Storybook config names its paths as text.
 
 | Message                                                               | What to do                                                                                                                       |
 | :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |

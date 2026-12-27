@@ -12,6 +12,7 @@ import type { DecideItem, GateSettings } from "./decide";
 import { type GateApp, idOfApp, isAppId } from "./gate-file";
 import type { ReviewHashes } from "./hashes";
 import { readBaseHashes, readDecideItems, readGateSettings } from "./items";
+import { findUnreadConfig } from "./storybook-files";
 
 export interface AppsOptions {
   /** A checkout of the merge base, and one of the head. */
@@ -110,6 +111,13 @@ export async function readApps({
     for (const folder of listAppsOf(old)) oldApps.add(folder);
   }
   const newApps = listAppsOf(commit).filter((folder) => !oldApps.has(folder));
+  const newStories = newApps.flatMap((folder) =>
+    commit
+      .list(join(commit.root, folder))
+      .filter((path) => commit.isSource(path))
+      .map((path) => ({ folder, story: commit.nameOf(path) }))
+      .filter(({ story }) => /\.mdx$|\.stories\.[^./]+$/.test(story)),
+  );
   for (const { folder, id } of apps) {
     const one = await readApp(commit, { base, head, installed, folder });
     if (one.errors) reading.broken.push({ folder, errors: one.errors });
@@ -121,7 +129,11 @@ export async function readApps({
         story,
         oldFiles.has(story) ? folders : [...folders, ...newApps],
       ) === folder;
-    const own = one.items.filter(({ story }) => isOwn(story));
+    // An app that moves as a whole has a new folder, and a note says so.
+    const isThere = listAppsOf(commit).includes(folder);
+    const own = one.items
+      .filter(({ story }) => isOwn(story))
+      .map((item) => (isThere ? keepMoved(item, newStories) : item));
     reading.items.push(...own.map((item) => ({ ...item, app: id })));
     const place = apps.length > 1 ? `${folder}: ` : "";
     reading.notes.push(...one.notes.map((note) => `${place}${note}`));
@@ -218,7 +230,7 @@ async function readApp(
   if (!isGone)
     try {
       const reading = await readDecideItems({ base, head, app, installed });
-      return { ...reading, items: keepHidden(commit, reading.items) };
+      return { ...reading, items: keepHidden(commit, app, reading.items) };
     } catch (error) {
       if (!(error instanceof DesignKitConfigError)) throw error;
       return {
@@ -243,7 +255,7 @@ async function readApp(
     .sort()
     .map((story): DecideItem => ({ story, state: "removed" }));
   return {
-    items: keepHidden(commit, removed),
+    items: keepHidden(commit, app, removed),
     notes: [],
     before,
     after: {},
@@ -252,19 +264,47 @@ async function readApp(
 
 /**
  * A story is not removed when a link or a submodule took the place of a folder
- * above it. The app can still have it, and nobody can see what it is now.
+ * above it, or when its file is there and only code names the stories. The app
+ * can still have it, and nobody can see what it is now.
  */
-const keepHidden = (
+function keepHidden(
   commit: CommitFiles,
+  folder: string,
   items: readonly DecideItem[],
-): DecideItem[] =>
-  items.map((item) => {
+): DecideItem[] {
+  const config = findUnreadConfig(commit, join(commit.root, folder));
+  return items.map((item) => {
     if (item.state !== "removed") return item;
-    const reason = commit.hiddenBy(join(commit.root, item.story));
+    const { story } = item;
+    const path = join(commit.root, story);
+    const reason =
+      commit.hiddenBy(path) ??
+      (config !== null && commit.isFile(path)
+        ? `The file is still there, and ${config} names its stories only in code, so nobody can tell if Storybook shows it. Write the paths in the config as text, or delete the file`
+        : null);
     return reason === null
       ? item
-      : { story: item.story, state: "unknown", reasons: [reason] };
+      : { story, state: "unknown", reasons: [reason] };
   });
+}
+
+/**
+ * The check does not cover an app that only the pull request has. So a story
+ * could move there with a change, and nobody would review it.
+ */
+function keepMoved(
+  item: DecideItem,
+  newStories: readonly { folder: string; story: string }[],
+): DecideItem {
+  if (item.state !== "removed") return item;
+  const { story } = item;
+  const moved = newStories.find(
+    (other) => posix.basename(other.story) === posix.basename(story),
+  );
+  if (!moved) return item;
+  const reason = `The file is gone here, and the new app ${moved.folder} has ${moved.story}. The check does not cover a new app before the merge, so nobody would see a change of this component. Add the new app in a pull request of its own first, and then move the component`;
+  return { story, state: "unknown", reasons: [reason] };
+}
 
 /** An approval file is data of the pull request here, so it only informs. */
 function listWithoutApproval(

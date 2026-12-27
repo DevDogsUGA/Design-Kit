@@ -303,6 +303,28 @@ describe("transformRegistryStory", () => {
     );
   });
 
+  it.each([
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { args: { label: meta.tags[0] } };',
+    'const meta = preview.meta({ tags: ["agreed"] });\nexport default meta;\nexport const A = meta.story({ args: { label: meta.input["tags"] } });',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst { tags: list } = meta as Meta;\nexport const A = { args: { list } };',
+  ])("changes no tag that the story shows: %j", (story) => {
+    expect(() => setStoryStatus(story, "proposed")).toThrow(
+      "reads the tags of its meta",
+    );
+    // Nothing changes here, so nothing can go wrong.
+    expect(setStoryStatus(story, "agreed")).toBe(story);
+  });
+
+  it.each([
+    // Another object can have tags too, and a story can add one to its own.
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: (args) => args.tags.join() };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { tags: [...meta.tags, "x"] };',
+  ])("changes the tag when the story shows other tags: %j", (story) => {
+    expect(setStoryStatus(story, "proposed")).toBe(
+      story.replace('"agreed"', '"proposed"'),
+    );
+  });
+
   it("flips only the meta tag, and not a negated or story tag", () => {
     const story = `export default preview.meta({ tags: ["autodocs", "proposed"] });
 export const A = meta.story({ tags: ["!proposed"], args: { label: "proposed" } });

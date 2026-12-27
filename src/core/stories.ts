@@ -300,6 +300,11 @@ export function setStoryStatus(
   }
 
   const result = applyTextEdits(content, edits);
+  if (result !== content && readsTagsOf(ts, file, meta)) {
+    throw new StoryMetaError(
+      "The story reads the tags of its meta, and uses them for more than the tags.",
+    );
+  }
   const tags = readMetaTags(result, fileName);
   if (STATUS_TAGS.some((tag) => tags.has(tag) !== (tag === status))) {
     throw new StoryMetaError(
@@ -358,6 +363,60 @@ function assertOnlyTags(
     }
     for (const place of places) changed.add(place);
   }
+}
+
+/**
+ * True for `meta.tags` or `const { tags } = meta` anywhere but in other tags. The
+ * new tag would then change what the story shows.
+ */
+function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
+  const name = file.statements
+    .flatMap((statement) =>
+      ts.isVariableStatement(statement)
+        ? [...statement.declarationList.declarations]
+        : [],
+    )
+    .find(
+      (node) =>
+        node.getStart(file) <= meta.getStart(file) &&
+        meta.getEnd() <= node.getEnd(),
+    )?.name;
+  if (!name || !ts.isIdentifier(name)) return false;
+
+  const isTags = (node: Node | undefined) =>
+    node !== undefined &&
+    (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+    node.text === "tags";
+  /** Also for `meta.input` and `(meta as Meta)`. */
+  const isOfMeta = (node: Node): boolean =>
+    ts.isIdentifier(node)
+      ? node.text === name.text
+      : (ts.isPropertyAccessExpression(node) ||
+          ts.isElementAccessExpression(node) ||
+          ts.isParenthesizedExpression(node) ||
+          ts.isAsExpression(node) ||
+          ts.isSatisfiesExpression(node) ||
+          ts.isNonNullExpression(node)) &&
+        isOfMeta(node.expression);
+  const visit = (node: Node): boolean => {
+    if (ts.isPropertyAssignment(node) && isTags(node.name)) return false;
+    const isRead =
+      (ts.isPropertyAccessExpression(node) &&
+        isTags(node.name) &&
+        isOfMeta(node.expression)) ||
+      (ts.isElementAccessExpression(node) &&
+        isTags(node.argumentExpression) &&
+        isOfMeta(node.expression)) ||
+      (ts.isVariableDeclaration(node) &&
+        ts.isObjectBindingPattern(node.name) &&
+        node.initializer !== undefined &&
+        isOfMeta(node.initializer) &&
+        node.name.elements.some((part) =>
+          isTags(part.propertyName ?? part.name),
+        ));
+    return isRead || (ts.forEachChild(node, visit) ?? false);
+  };
+  return visit(file);
 }
 
 /** Every name that stands for a value, and no key of an object. */

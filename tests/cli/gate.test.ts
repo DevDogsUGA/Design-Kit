@@ -262,6 +262,41 @@ describe("design-kit gate --host local", () => {
     expect((await run()).exitCode).toBe(0);
   });
 
+  describe("a page that the Storybook config no longer names", () => {
+    const PAGE = `${APP}/guide/start.mdx`;
+    const writeMain = (stories: string) =>
+      write(
+        `${APP}/.storybook/main.ts`,
+        `const more = ["../guide/*.mdx"];\nexport default { stories: ${stories} };\n`,
+      );
+    beforeEach(() => {
+      git("switch", "main");
+      writeMain('["../src/**/*.stories.tsx", "../guide/*.mdx"]');
+      write(PAGE, "# Start\n");
+      commit("Guide");
+      git("switch", "feat/card");
+      git("merge", "--ff-only", "main");
+      write(PAGE, "# Start here\n");
+    });
+
+    it("waits when only code names the stories", async () => {
+      writeMain("[...more]");
+      commit("Names in code");
+      const { gate } = await runJson();
+      expect(gate?.items.find(({ story }) => story === PAGE)).toMatchObject({
+        state: "unknown",
+        reasons: [expect.stringContaining("apps/web/.storybook/main.ts names")],
+      });
+    });
+
+    it("counts as removed when the config leaves it out in text", async () => {
+      writeMain('["../src/**/*.stories.tsx"]');
+      commit("No guide");
+      const { gate } = await runJson();
+      expect(gate?.items.map(({ story }) => story)).not.toContain(PAGE);
+    });
+  });
+
   it("refuses a commit whose config has a mistake", async () => {
     writeConfig({ review: { authorCanApprove: "yes" } });
     commit("Broken");
@@ -353,6 +388,33 @@ describe("design-kit gate --host local", () => {
       expect(storiesOf(result)).toEqual([CARD]);
       expect(result.gate?.notes.join()).toContain(
         "apps/web/src/ui has a design-kit.json",
+      );
+    });
+
+    it("holds a component back that moves into a new app", async () => {
+      git("mv", "apps/web/src/ui/badge.tsx", "apps/web/src/badge.tsx");
+      write("apps/web/new/design-kit.json", "{}");
+      mkdirSync(join(root, "apps/web/new/ui"));
+      git("mv", BADGE, "apps/web/new/ui/badge.stories.tsx");
+      commit("Move the badge into a new app");
+      const result = await runJson();
+      expect(result.exitCode).toBe(1);
+      expect(
+        result.gate?.items.find(({ story }) => story === BADGE),
+      ).toMatchObject({
+        state: "unknown",
+        reasons: [expect.stringContaining("the new app apps/web/new has")],
+      });
+    });
+
+    it("lets an app move as a whole, with a note", async () => {
+      git("mv", "apps/site", "apps/shop");
+      commit("Move the site");
+      app = root;
+      const result = await runJson();
+      expect(storiesOf(result)).toEqual([CARD]);
+      expect(result.gate?.notes.join()).toContain(
+        "apps/shop has a design-kit.json",
       );
     });
 

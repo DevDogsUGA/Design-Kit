@@ -161,17 +161,9 @@ export function readStoriesConfig(
   onNote: OnNote,
 ): (file: string) => boolean {
   const folder = join(appDir, ".storybook");
-  const configs = commit
-    .list(folder)
-    .filter(
-      (file) =>
-        dirname(file) === folder &&
-        /^main\.[cm]?[jt]sx?$/.test(posix.basename(toPosixPath(file))),
-    );
-  const matchers = configs.flatMap((config) => {
+  const matchers = listMainFiles(commit, appDir).flatMap((config) => {
     const name = commit.nameOf(config);
-    const text = commit.readText(config);
-    const entries = text === undefined ? null : readStories(text, config);
+    const entries = readEntries(commit, config);
     if (entries === null) {
       onNote(
         `Nobody can read the stories in ${name} without running it, so a story or a document outside the usual folders may be missing here.`,
@@ -208,6 +200,33 @@ export function readStoriesConfig(
   return (file) =>
     (SCRIPT_FILE.test(file) || file.endsWith(".mdx")) &&
     matchers.some((isMatch) => isMatch(file));
+}
+
+/** The config whose stories only code can name, from the root. Null for none. */
+export function findUnreadConfig(
+  commit: CommitFiles,
+  appDir: string,
+): string | null {
+  const config = listMainFiles(commit, appDir).find(
+    (file) => readEntries(commit, file) === null,
+  );
+  return config === undefined ? null : commit.nameOf(config);
+}
+
+function listMainFiles(commit: CommitFiles, appDir: string): string[] {
+  const folder = join(appDir, ".storybook");
+  return commit
+    .list(folder)
+    .filter(
+      (file) =>
+        dirname(file) === folder &&
+        /^main\.[cm]?[jt]sx?$/.test(posix.basename(toPosixPath(file))),
+    );
+}
+
+function readEntries(commit: CommitFiles, config: string) {
+  const text = commit.readText(config);
+  return text === undefined ? null : readStories(text, config);
 }
 
 /** Splits a pattern as Storybook does. */
