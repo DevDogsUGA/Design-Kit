@@ -39,7 +39,7 @@ const write = (path: string, text: string) => {
 };
 const commit = (message: string) => {
   git("add", "--all");
-  git("commit", "--no-gpg-sign", "--no-verify", "-m", message);
+  git("commit", "--no-gpg-sign", "-m", message);
   return git("rev-parse", "HEAD");
 };
 const writeConfig = (more: object = {}) =>

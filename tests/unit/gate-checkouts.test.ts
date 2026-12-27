@@ -30,7 +30,7 @@ const write = (path: string, text: string) =>
   writeFileSync(join(repository, path), text);
 const commit = (message: string) => {
   git("add", "--all");
-  git("commit", "--allow-empty", "--no-gpg-sign", "--no-verify", "-m", message);
+  git("commit", "--allow-empty", "--no-gpg-sign", "-m", message);
   return git("rev-parse", "HEAD");
 };
 const worktrees = () =>

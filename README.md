@@ -339,6 +339,80 @@ A design review of a pull request is one normal comment on it, and a status show
 - **A pending review on GitHub.** While you have a review there that you did not submit, GitHub refuses your comments on lines and files. A normal comment still works.
 - **Local.** Each branch has a file of its own in `.design-kit/reviews/`, and so has each commit without a branch. Git ignores the folder, so a review stays on this computer.
 
+### Check a design review
+
+`design-kit gate --host local` compares the last commit with its merge base with the default branch. It says whether the design review of the changed components passed, and exits with 0 when it did and 1 when it did not. A wrong flag, a damaged config or a missing default branch exits with 2. Files that are not committed do not count, and the command says so when there are some. It needs the packages of the app, and runs no hook, filter or code of the change.
+
+With `--json`, the field `gate` has the state, the text, and each changed component with its review hash. A review that waits is no error, so `diagnostics` can be empty while the exit code is 1.
+
+`design-kit gate --host local --add <file>` saves a review from a file and does not run the check. The file has the text of a whole comment, or only its JSON.
+
+#### The record of a review
+
+One comment holds the whole design review of one person. It can start with any text, and has one fenced block with the language `json`:
+
+```json
+{
+  "designKitReview": 1,
+  "head": "0f3c1d2b4a5968778695a4b3c2d1e0f123456789",
+  "items": [
+    {
+      "story": "apps/web/src/ui/button.stories.tsx",
+      "verdict": "approved",
+      "hash": "75f5546571ecbd35f138ff0545d00a45e309bd42235e7e7d8cc41cd4b5feb22f"
+    },
+    {
+      "story": "apps/web/src/ui/card.stories.tsx",
+      "verdict": "changes",
+      "comments": [
+        {
+          "text": "The border is too light.",
+          "variation": "outline/phone/dark"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `story` is the path of the story or MDX file from the root of the repository. Each one can be there once.
+- `verdict` is `approved` with the review hash that the gate prints, or `changes`. `comments` and `variation` are optional.
+- `head` is the commit that the person looked at. It is optional and only shown, because the hash decides.
+- Other keys are ignored. A block in a quote or inside another block is no review.
+
+#### Which reviews count
+
+1. Only people with write access count, and no bots. On this computer, everyone counts.
+2. The newest review of a person replaces their older ones, so each review has to be complete. A normal comment replaces nothing.
+3. The approval of the author does not count, but their request for a change does. When one person maintains the repository alone, set `review.authorCanApprove` to `true` in `design-kit.json` on the default branch. The value in the pull request changes nothing. A local change has no known author, so this rule does not apply to it.
+4. A component needs one approval with its current review hash. When its files change, it needs a new one.
+5. A request for a change holds its component back, also after new commits and when someone else approves. It ends when that person posts a new review without it, or when the comment is deleted. A request for a component that the change does not touch holds nothing back, and becomes a note.
+6. When the newest review of a person is edited, damaged or of another version, it approves nothing and nothing passes. A request for a change could be in it.
+7. A component that Design-Kit cannot check waits, and nobody can approve it.
+8. Without a changed component, the gate passes at once. A removed component needs no approval.
+
+| Message                                                               | What to do                                                                                                                       |
+| :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
+| No component changed. / 3 components reviewed.                        | Nothing. The design review passed                                                                                                |
+| 2 of 3 components wait for a design review.                           | Someone with write access reviews them                                                                                           |
+| ada approved another version.                                         | The files changed after that approval. Review the component again                                                                |
+| ada is the author, so their own approval does not count.              | Ask another person with write access                                                                                             |
+| card needs a change, says ada.                                        | Make the change. Then ada posts a new review                                                                                     |
+| ada has to post the review again or delete it, because it was edited. | Post the same review as a new comment, or delete the edited one. The same holds for a damaged review                             |
+| Design-Kit cannot check card.                                         | Read the reasons. A missing package needs an install. Merge a new package or version first, and the component that uses it later |
+
+These diagnostics are errors of the command itself:
+
+| ID                                           | Meaning                                                                                  |
+| :------------------------------------------- | :--------------------------------------------------------------------------------------- |
+| `config.invalid`                             | `design-kit.json` in the folder or in the last commit is missing or has a mistake        |
+| `gate.no-repository`                         | The app is in no Git repository                                                          |
+| `gate.no-change`                             | Git finds no commit, no default branch, or no commit that both share                     |
+| `gate.no-record`, `gate.file-unreadable`     | The file for `--add` has no review, or nobody can read it                                |
+| `gate.record-damaged`, `gate.record-version` | The review in that file has a mistake or another version, so the command did not save it |
+| `gate.uncommitted`                           | A warning. Some files are not committed, and the gate did not count them                 |
+| `gate.failed`                                | Another error, such as a damaged file in `.design-kit/reviews/`                          |
+
 ### After a killed command
 
 If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`. Approve in a running studio also restores the files of a killed command.
