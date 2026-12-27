@@ -38,6 +38,7 @@ import {
   writeDesignKitConfig,
 } from "../../src/core/config";
 import { PromptCancelledError } from "../../src/core/notifier";
+import { FileTransaction } from "../../src/core/transaction";
 import { KIT_VERSION } from "../../src/core/version";
 import {
   withRunner,
@@ -2571,7 +2572,30 @@ describe("the workflows of the design review", () => {
       { run: createRun(), terminal, stderr: () => undefined },
     );
 
-  it("stops an update when someone edits the file during it", async () => {
+  /** Saves the file directly before Design-Kit writes it. */
+  const saveBeforeWrite = (path: string, text: string) => {
+    const change = FileTransaction.prototype.write;
+    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
+      this: FileTransaction,
+      ...args
+    ) {
+      if (args[0] === join(app, path)) write(path, text);
+      change.apply(this, args);
+    });
+    const plain = ProjectFiles.prototype.write;
+    vi.spyOn(ProjectFiles.prototype, "write").mockImplementation(function (
+      this: ProjectFiles,
+      ...args
+    ) {
+      if (args[0] === path) write(path, text);
+      plain.apply(this, args);
+    });
+  };
+
+  it.each([
+    ["after update read it", saveAfterRead],
+    ["directly before the write", saveBeforeWrite],
+  ])("stops an update when someone edits the file %s", async (_, save) => {
     createRepository();
     writeProject();
     await init({ githubWorkflows: true });
@@ -2583,9 +2607,14 @@ describe("the workflows of the design review", () => {
       kitVersion: "0.5.0",
       templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
     });
-    const reading = saveAfterRead(REVIEW, "name: Mine\n");
+    save(REVIEW, "name: Mine\n");
     const result = await update();
-    reading.mockRestore();
+    vi.restoreAllMocks();
+    expect(result.updated).not.toContain(REVIEW);
+    expect(readdirSync(dirname(join(app, REVIEW))).sort()).toEqual([
+      "design-build.yml",
+      "design-review.yml",
+    ]);
     expect(result).toMatchObject({
       ...{ ok: false, exitCode: 1 },
       diagnostics: [{ id: "update.file-changed", file: REVIEW }],
@@ -2594,6 +2623,47 @@ describe("the workflows of the design review", () => {
     expect(hashes()[REVIEW]).toBe(sha256(old));
     // So the next command still says that an update is due.
     expect(readDesignKitConfig(app).kitVersion).toBe("0.5.0");
+  });
+
+  it("names the file with an edit that could not stay at its path", async () => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    const old = "name: Older\n";
+    write(REVIEW, old);
+    writeDesignKitConfig(app, {
+      ...readDesignKitConfig(app),
+      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
+    });
+    const folder = dirname(REVIEW);
+    const others = () =>
+      readdirSync(join(app, folder))
+        .map((name) => `${folder}/${name}`)
+        .filter((path) => path !== REVIEW && path !== BUILD);
+    const change = FileTransaction.prototype.write;
+    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
+      this: FileTransaction,
+      ...args
+    ) {
+      change.apply(this, args);
+      // One program still has the old file open, and another saves the new one.
+      for (const path of others()) write(path, "name: Late\n");
+      write(REVIEW, "name: Mine\n");
+    });
+    const result = await update();
+    vi.restoreAllMocks();
+    const [copy, ...rest] = others();
+    expect(rest).toEqual([]);
+    expect([read(REVIEW), read(copy!)].sort()).toEqual([
+      "name: Late\n",
+      "name: Mine\n",
+    ]);
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostics: [
+        { id: "update.file-changed", message: expect.stringContaining(copy!) },
+      ],
+    });
   });
 
   it("adds none without the flag, and says nothing about them", async () => {

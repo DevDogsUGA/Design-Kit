@@ -81,6 +81,7 @@ import {
   resolvePackageCss,
   resolveThemeCssEntries,
 } from "../core/theme-files";
+import { FileConflict, withFileTransaction } from "../core/transaction";
 import { KIT_VERSION } from "../core/version";
 import { hasToken, parseTheme } from "../theme/parse";
 import { hasCode } from "../review/lock";
@@ -785,14 +786,33 @@ export class ProjectFiles {
   }
 
   /**
-   * Writes a file whose text was `compared` when someone decided about it. False
-   * when it has another text by now, which stays as it is.
+   * Replaces a file whose text was `compared` when someone decided about it.
+   * Returns the conflict when it has another text by the moment of the write.
+   * That text stays, at the path or in the `copy` of the conflict.
    */
-  replace(path: string, compared: string, content: string): boolean {
-    if (!this.dryRun && readText(join(this.appDir, path)) !== compared)
-      return false;
-    this.write(path, content);
-    return true;
+  async replace(
+    path: string,
+    compared: string,
+    content: string,
+  ): Promise<FileConflict | null> {
+    if (this.dryRun) {
+      this.write(path, content);
+      return null;
+    }
+    try {
+      await withFileTransaction([], (transaction) =>
+        transaction.write(
+          join(this.appDir, path),
+          content,
+          Buffer.from(compared),
+        ),
+      );
+    } catch (error) {
+      if (error instanceof FileConflict) return error;
+      throw error;
+    }
+    this.record(path, false);
+    return null;
   }
 
   /** Keeps the comments and formatting of an existing design-kit.json. */

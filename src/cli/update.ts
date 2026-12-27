@@ -51,6 +51,7 @@ import {
   findImportedFile,
   moduleSpecifiers,
   relativeSpecifier,
+  toPosixPath,
   withoutScriptExtension,
 } from "../core/stories";
 import { SHADCN_VERSION, STORYBOOK_VERSION } from "../core/upstream";
@@ -133,15 +134,18 @@ export async function runUpdate(
   const stderr =
     deps.stderr ?? ((text: string) => void process.stderr.write(text));
   const files = new ProjectFiles(appDir, options.dryRun, result);
-  const changed = syncTemplates(files, config, result, stderr);
+  const changed = await syncTemplates(files, config, result, stderr);
   if (changed !== null) {
+    const { path, copy } = changed;
     // With the old version, the next command still says that an update is due.
     files.writeConfig({ ...config, kitVersion: oldVersion });
     return failedResult(result, 1, {
       id: "update.file-changed",
       message:
-        "Someone changed the file during the update, so update stopped and left it as it is.",
-      file: changed,
+        copy === null
+          ? "Someone changed the file during the update, so update stopped and left it as it is."
+          : `Someone changed the file during the update, so update stopped. The file with that change is ${toPosixPath(relative(appDir, copy))}. Compare the two files.`,
+      file: path,
       fix: `Run "${formatDesignKitCommand(appDir, "update")}" again.`,
     });
   }
@@ -191,13 +195,16 @@ function migrateConfig(config: DesignKitConfig): DesignKitConfig {
   return { ...config, kitVersion: KIT_VERSION };
 }
 
-/** Returns the path of a file that someone changed during the update, or null. */
-function syncTemplates(
+/**
+ * Returns the file that someone changed during the update, or null. `path`
+ * starts at the app, and `copy` is absolute.
+ */
+async function syncTemplates(
   files: ProjectFiles,
   config: DesignKitConfig,
   result: CommandResult,
   stderr: (text: string) => void,
-): string | null {
+): Promise<{ path: string; copy: string | null } | null> {
   for (const { path, content } of renderManagedTemplates(
     files.appDir,
     config,
@@ -235,7 +242,8 @@ function syncTemplates(
       continue;
     }
     if (!isCurrent) {
-      if (!files.replace(path, current, content)) return path;
+      const conflict = await files.replace(path, current, content);
+      if (conflict) return { path, copy: conflict.copy };
       warnAboutThemesAddon(files.appDir, content, result);
     }
     config.templateHashes = { ...config.templateHashes, [path]: hash };
