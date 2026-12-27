@@ -157,8 +157,6 @@ function listScripts({ fs, path }: DeprecationHost, appDir: string): string[] {
 
 /** The key of an option that is on, or a short form of it. */
 const ANNOTATIONS_KEY = /^annotations\s*(?:$|:(?!\s*false\b))/;
-/** The same, anywhere in a piece of code. */
-const ANNOTATIONS_INSIDE = /(?<![\w$.])annotations\s*(?:,|\}|:(?!\s*false\b))/;
 
 function usesAnnotations(source: string): boolean {
   if (!source.includes("annotations")) return false;
@@ -175,33 +173,68 @@ function usesAnnotations(source: string): boolean {
   return hasAnnotations(options, code);
 }
 
-/** Whether the value of an expression has the option. */
+/**
+ * Whether an object that the expression can give has the option. It looks at each
+ * object and name in it, such as both sides of a condition.
+ */
 function hasAnnotations(
   expression: string,
   code: string,
   /** Names that this search has followed. */
   followed: readonly string[] = [],
 ): boolean {
-  const value = expression.trim();
-  if (value.startsWith("{"))
-    return listEntries(value).some((entry) =>
-      entry.startsWith("...")
-        ? hasAnnotations(entry.slice(3), code, followed)
-        : ANNOTATIONS_KEY.test(entry),
-    );
-  const name = /^([\w$]+)(?:\s+(?:as|satisfies)\b[^]*)?$/.exec(value)?.[1];
-  // Such as `...(isDev && { annotations: true })`.
-  if (name === undefined) return ANNOTATIONS_INSIDE.test(value);
-  if (followed.includes(name)) return false;
-  const declaration = new RegExp(
-    String.raw`\b(?:const|let|var)\s+${name.replaceAll("$", String.raw`\$`)}(?![\w$])[^=;]*=\s*(?=[\w$]+|\{)`,
-  ).exec(code);
-  // Another file can have it, and nothing here says what is in it.
-  if (!declaration) return false;
-  const rest = code.slice(declaration.index + declaration[0].length);
-  const assigned = rest.startsWith("{") ? rest : /^[\w$]+/.exec(rest)?.[0];
-  return hasAnnotations(assigned ?? "", code, [...followed, name]);
+  let depth = 0;
+  let names = "";
+  for (let index = 0; index < expression.length; index += 1) {
+    const sign = expression.charAt(index);
+    if (sign === "{") {
+      if (depth === 0 && hasOption(expression.slice(index), code, followed))
+        return true;
+      depth += 1;
+    }
+    names += depth === 0 ? sign : " ";
+    if (sign === "}") depth -= 1;
+  }
+  return [...names.matchAll(/(?<![\w$.]|\?\.)[A-Za-z_$][\w$]*/g)].some(
+    ([name]) =>
+      !followed.includes(name) &&
+      hasAnnotations(valueOf(name, code), code, [...followed, name]),
+  );
 }
+
+const hasOption = (
+  object: string,
+  code: string,
+  followed: readonly string[],
+): boolean =>
+  listEntries(object).some((entry) =>
+    entry.startsWith("...")
+      ? hasAnnotations(entry.slice(3), code, followed)
+      : ANNOTATIONS_KEY.test(entry),
+  );
+
+/** Empty for a name from another file, because nothing here says what it is. */
+function valueOf(name: string, code: string): string {
+  const declaration = new RegExp(
+    String.raw`\b(?:const|let|var)\s+${name.replaceAll("$", String.raw`\$`)}(?![\w$])[^=;]*=`,
+  ).exec(code);
+  if (!declaration) return "";
+  const rest = code.slice(declaration.index + declaration[0].length);
+  let depth = 0;
+  for (let index = 0; index < rest.length; index += 1) {
+    const sign = rest.charAt(index);
+    if ("{[(".includes(sign)) depth += 1;
+    if ("}])".includes(sign)) depth -= 1;
+    if (depth > 0) continue;
+    const isEnd = sign === "\n" && STATEMENT.test(rest.slice(index));
+    if (isEnd || depth < 0 || sign === ";") return rest.slice(0, index);
+  }
+  return rest;
+}
+
+/** The next statement, in a file without semicolons. */
+const STATEMENT =
+  /^\n\s*(?:export|import|const|let|var|function|async|class|type|interface)\b/;
 
 /** What stands between the commas of the first pair of brackets. */
 function listEntries(code: string): string[] {
@@ -221,13 +254,27 @@ function listEntries(code: string): string[] {
 }
 
 /** MDX shows the code in fences and between backticks, and runs none of it. */
-const withoutCodeExamples = (text: string): string =>
-  text
-    .replaceAll(
-      /^([ \t>]*)(`{3,}|~{3,})[^]*?(?:^[ \t>]*\2[`~]*[ \t]*$|$(?![^]))/gm,
-      "",
-    )
+function withoutCodeExamples(text: string): string {
+  let fence = "";
+  return text
+    .split("\n")
+    .filter((line) => {
+      if (fence) {
+        const [end = ""] =
+          /(?<=^[ \t>]*)(?:`{3,}|~{3,})(?=\s*$)/.exec(line) ?? [];
+        if (end.startsWith(fence)) fence = "";
+        return false;
+      }
+      // It can stand behind the sign of a list or a quote.
+      [fence = ""] =
+        /(?<=^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*)(?:`{3,}(?=[^`]*$)|~{3,})/.exec(
+          line,
+        ) ?? [];
+      return !fence;
+    })
+    .join("\n")
     .replaceAll(/(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g, "");
+}
 
 function usesCanvas(source: string): boolean {
   if (!source.includes("PrototypeCanvas")) return false;

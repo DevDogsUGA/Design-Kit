@@ -62,6 +62,18 @@ describe("annotations", () => {
       "a part for development",
       "export default createStorybookPreview({ ...(isDev && { annotations: true }) });",
     ],
+    [
+      "one side of a condition",
+      "const options = isDev ? { annotations: true } : {}\nexport default createStorybookPreview({ ...options, tags: [] })",
+    ],
+    [
+      "an object in brackets",
+      "const options = ({ annotations: true } as const);\nexport default createStorybookPreview({ ...options });",
+    ],
+    [
+      "the result of a function",
+      "const read = () => ({ annotations: true });\nexport default createStorybookPreview(read());",
+    ],
   ])("is found as %s", (_name, options) => {
     write(PREVIEW, config(options));
     expect(find()).toEqual(FOUND);
@@ -92,6 +104,14 @@ describe("annotations", () => {
     [
       "with a part from another file",
       'import { common } from "./common";\nexport default createStorybookPreview({ ...common, parameters: { annotations: true } });',
+    ],
+    [
+      "with another option of that name in a part for development",
+      "export default createStorybookPreview({ ...(isDev && { parameters: { annotations: true } }) });",
+    ],
+    [
+      "with an object after the options",
+      "const options = { tags: [] }\nconst other = { annotations: true }\nexport default createStorybookPreview({ ...options })",
     ],
     [
       "beside another object",
@@ -173,12 +193,12 @@ describe("PrototypeCanvas", () => {
     const example = `import { PrototypeCanvas } from "${MODULE}";`;
     write(
       "src/compare.mdx",
-      `# Before\n\n\`\`\`ts\n${example}\n\`\`\`\n\n- A list\n  ~~~~tsx\n  ${example}\n  ~~~~\n\nWrite \`${example}\` here.\n\n\`\`\`ts\n${example}\n`,
+      `# Before\n\n\`\`\`ts\n${example}\n\`\`\`\n\n- A list\n  ~~~~tsx\n  ${example}\n  ~~~~\n- \`\`\`ts\n  ${example}\n  \`\`\`\n1. > \`\`\`\`\n   > \`\`\`\n   > ${example}\n   > \`\`\`\`\n\nWrite \`${example}\` here.\n\n\`\`\`ts\n${example}\n`,
     );
     expect(find()).toEqual([]);
     write(
       "src/compare.mdx",
-      `\`\`\`ts\nconst a = 1;\n\`\`\`\n\n${example}\n\nUse \`it\`.\n`,
+      `- \`\`\`ts\n  const a = 1;\n  \`\`\`\n\n${example}\n\nUse \`it\`.\n`,
     );
     expect(find()).toEqual(["prototype.canvas-deprecated src/compare.mdx"]);
   });
