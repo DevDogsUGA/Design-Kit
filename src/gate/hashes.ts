@@ -2,6 +2,14 @@
  * Says which components a pull request changes, and gives one hash for each, from
  * the files alone. A trusted job calls this, so nothing here runs code of the
  * pull request or looks into its `node_modules`.
+ *
+ * It does not notice these changes:
+ * - The lockfile or a patch gives a package another version, and every range
+ *   stays the same.
+ * - A file in `.storybook`, such as a decorator that wraps every story.
+ * - A file that only `import.meta.glob`, an alias in the Vite config or a build
+ *   script names. When an import leads to nothing because of that, all files of
+ *   the app or the package count.
  */
 import { join, posix } from "node:path";
 import {
