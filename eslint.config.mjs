@@ -26,6 +26,8 @@ export default defineConfig([
   },
   {
     files: [
+      "src/gate/decide.ts",
+      "src/gate/record.ts",
       "src/host/**",
       "src/prototype/**",
       "src/storybook/**",
