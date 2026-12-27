@@ -296,7 +296,10 @@ describe.each([
 
   it("lists every comment, the oldest first", async () => {
     const { client } = open();
-    const bodies = Array.from({ length: 201 }, (_, index) => `Text ${index}`);
+    // Three pages of a host. The local one has no pages, and writes each comment
+    // to the disk.
+    const length = name === "local" ? 12 : 201;
+    const bodies = Array.from({ length }, (_, index) => `Text ${index}`);
     for (const body of bodies) await add(client, body);
     const comments = await client.listComments();
     expect(comments.map(({ body }) => body)).toEqual(bodies);
