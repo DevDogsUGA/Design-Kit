@@ -150,6 +150,9 @@ export function useFrameTools({
         case "click":
           tool.click(report);
           break;
+        case "lost":
+          tool.lose(report.pick);
+          break;
         case "pick":
           tool.pick(report, place, frame.focus);
           break;

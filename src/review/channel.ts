@@ -421,6 +421,10 @@ function readReport(data: Record<string, unknown>): FrameReport | null {
         storyId: typeof storyId === "string" ? storyId : null,
       };
     }
+    case "lost": {
+      const { pick } = data;
+      return typeof pick === "string" ? { type: "lost", pick } : null;
+    }
     case "pick": {
       const { pick, element, point } = data;
       if (typeof pick !== "string") return null;

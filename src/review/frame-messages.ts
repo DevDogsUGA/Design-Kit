@@ -123,7 +123,10 @@ export type FrameReport =
         rect: ReviewRect;
       } | null;
     }
-  /** Comes at once. The "pick" with the same id has the element of the click. */
+  /**
+   * Comes at once. The "pick" with the same id has the element of the click, and
+   * "lost" says that the page no longer has it.
+   */
   | {
       type: "click";
       /** No other page of a preview uses this id. */
@@ -132,6 +135,7 @@ export type FrameReport =
       /** When the reviewer clicked, as in `Date.now()`. */
       at: number;
     }
+  | { type: "lost"; pick: string }
   | {
       type: "pick";
       pick: string;

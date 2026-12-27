@@ -113,7 +113,10 @@ export function startInspector(
     send({ type: "click", pick: id, storyId, at: clicked });
     void describe(element).then((found) => {
       // Another story, or a new render of this one, took its place.
-      if (!element.isConnected) return;
+      if (!element.isConnected) {
+        send({ type: "lost", pick: id });
+        return;
+      }
       hovered = null;
       reportHover();
       send({

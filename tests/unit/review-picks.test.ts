@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { createPicks } from "../../src/review/ui/picks";
 
 /** The first click is in a slow preview, and the second one in another. */
-const slow = { pick: "slow", at: 100 };
-const fast = { pick: "fast", at: 200 };
+const now = Date.now();
+const slow = { pick: "slow", at: now };
+const fast = { pick: "fast", at: now + 1 };
 
 describe("two clicks while the key of Inspect is down", () => {
   it("pick the last element, whichever preview answers first", () => {
@@ -62,6 +63,19 @@ it("says whether the one click of Inspect got no element", () => {
   expect(picks.drop()).toBe(false);
   picks.accept(slow);
   picks.take("slow");
+  expect(picks.drop()).toBe(false);
+});
+
+it("goes on after the one click whose element is gone", () => {
+  const picks = createPicks();
+  picks.start("once");
+  picks.accept(fast);
+  expect(picks.lose("slow")).toBe(false);
+  expect(picks.lose("fast")).toBe(true);
+  expect(picks.take("fast")).toBe(false);
+  // The page of this click is gone, and never said so.
+  picks.start("once");
+  picks.accept({ pick: "old", at: now - 60_000 });
   expect(picks.drop()).toBe(false);
 });
 

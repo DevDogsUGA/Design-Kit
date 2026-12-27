@@ -65,6 +65,8 @@ export interface Annotations {
   anchor: RefObject<HTMLElement | null>;
   /** The preview still reads the source of the element. */
   click: (report: FrameReport & { type: "click" }) => void;
+  /** The preview has no element for this click any more. */
+  lose: (pick: string) => void;
   pick: (
     report: FrameReport & { type: "pick" },
     place: CommentPlace,
@@ -149,6 +151,9 @@ function useInspect(area: View["area"] | "site") {
     /** Another view opened before the element came, so the next click picks. */
     leave() {
       if (picks.drop()) arm(true);
+    },
+    lose(pick: string) {
+      if (picks.lose(pick)) arm(true);
     },
   };
   /** After a click that picks, or when the reviewer stops. */
@@ -323,7 +328,7 @@ export function useAnnotations({
     ...{ hasPins, setPins, revealing, takesFocus },
     open: (comment) => openThread(comment, true),
     canShow: (comment) => targetOf(comment) !== null,
-    click: inspect.click,
+    ...{ click: inspect.click, lose: inspect.lose },
     pick(report, place, focus) {
       if (!inspect.take(report.pick) || !state || isSaving) return;
       const { items } = project;

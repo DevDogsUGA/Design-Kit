@@ -5,6 +5,9 @@
  */
 import type { FrameReport } from "../frame-messages";
 
+/** Later than this, a preview sends no element. Its page may be gone. */
+const ANSWER_MS = 10_000;
+
 type Click = Pick<FrameReport & { type: "click" }, "pick" | "at">;
 
 export interface Picks {
@@ -16,9 +19,11 @@ export interface Picks {
   take: (pick: string) => boolean;
   /**
    * The element of the last click comes too late. True when it was the one click
-   * of Inspect, which then has picked nothing.
+   * of Inspect, which then has picked nothing. An old click does not count.
    */
   drop: () => boolean;
+  /** As `drop`, when this is the last click. */
+  lose: (pick: string) => boolean;
 }
 
 /**
@@ -28,7 +33,13 @@ export interface Picks {
 export function createPicks(): Picks {
   let mode: "once" | "many" | "done" = "done";
   let last = 0;
-  let waiting: { pick: string; isOnly: boolean } | null = null;
+  let waiting: { pick: string; at: number; isOnly: boolean } | null = null;
+  function drop() {
+    const isOnly =
+      waiting?.isOnly === true && Date.now() - waiting.at < ANSWER_MS;
+    waiting = null;
+    return isOnly;
+  }
   return {
     start(next) {
       mode = next;
@@ -37,7 +48,7 @@ export function createPicks(): Picks {
     accept({ pick, at }) {
       if (mode === "done" || at < last) return false;
       last = at;
-      waiting = { pick, isOnly: mode === "once" };
+      waiting = { pick, at, isOnly: mode === "once" };
       if (mode === "once") mode = "done";
       return true;
     },
@@ -46,10 +57,7 @@ export function createPicks(): Picks {
       waiting = null;
       return true;
     },
-    drop() {
-      const isOnly = waiting?.isOnly === true;
-      waiting = null;
-      return isOnly;
-    },
+    drop,
+    lose: (pick) => pick === waiting?.pick && drop(),
   };
 }

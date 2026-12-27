@@ -258,6 +258,9 @@ describe("what a frame says about its elements", () => {
     expect(read(click)).toEqual({ kind: "report", report: click });
     expect(read({ ...click, at: "5" })).toBeNull();
     expect(read({ ...click, pick: 1 })).toBeNull();
+    const lost = { type: "lost", pick: "page 1" };
+    expect(read(lost)).toEqual({ kind: "report", report: lost });
+    expect(read({ type: "lost" })).toBeNull();
   });
   it.each(["click", "pick"])(
     "drops a %s that comes after its story",
