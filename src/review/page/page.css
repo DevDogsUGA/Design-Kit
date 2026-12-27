@@ -219,6 +219,48 @@
   .previewBox .preview {
     border-radius: 8px;
   }
+  .beforeAfter {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+  /* One below the other when two do not fit. */
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+    align-items: start;
+    gap: 12px;
+  }
+  .pair figure {
+    min-width: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .pair figcaption {
+    font-size: 12px;
+    font-weight: 620;
+    color: var(--soft);
+  }
+  .pair a {
+    max-width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .pair a:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+  .pair img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
   .comments {
     width: min(560px, 100%);
     display: flex;

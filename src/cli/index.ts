@@ -448,6 +448,14 @@ export function createCli(
       "--story-tests <report>",
       "JSON report of the story tests, from vitest run --reporter=json.",
     )
+    .option(
+      "--images",
+      "Take images of changed components, before and after. Needs --base-bundle and the Playwright of the app.",
+    )
+    .option(
+      "--base-bundle <folder>",
+      "Folder with the bundle of the commit that the pull request starts from.",
+    )
     .addOption(cwd())
     .addOption(json())
     .action(
@@ -458,10 +466,15 @@ export function createCli(
           base?: string;
           pageOrigin?: string;
           storyTests?: string;
+          images?: boolean;
+          baseBundle?: string;
         },
+        command: Command,
       ) => {
-        const { out, head, base, pageOrigin, storyTests } = flags;
+        const { out, head, base, pageOrigin, storyTests, baseBundle } = flags;
         const shared = readShared(flags);
+        if ((flags.images ?? false) !== (baseBundle !== undefined))
+          command.error("error: --images and --base-bundle need each other.");
         await execute("bundle", shared, async () => {
           const { runBundle } = await import("./bundle");
           return runBundle({
@@ -471,6 +484,7 @@ export function createCli(
             base,
             pageOrigin,
             storyTests,
+            images: baseBundle === undefined ? null : { baseBundle },
           });
         });
       },

@@ -22,7 +22,8 @@ jobs:
     name: Build the previews
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The steps for the images may take 25 minutes of it.
+    timeout-minutes: 60
     steps:
       # The newest commit of the pull request, and not a merge with the default
       # branch. The review is for the files of that commit.
@@ -50,6 +51,62 @@ jobs:
         shell: bash
         run: npm ci
       # When your apps import built files of other packages, build those here.
+
+      # The images before and after need the Storybook of the merge base and a
+      # browser. The previews do not, so a failure in one of these steps does not
+      # stop the job. The images are then missing.
+      - name: Check out the merge base
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ steps.base.outputs.base }}
+          path: design-kit-merge-base
+          persist-credentials: false
+      # Inside the pull request, tools such as Tailwind would read its files too.
+      - name: Move the merge base out of the pull request
+        continue-on-error: true
+        shell: bash
+        run: mv design-kit-merge-base "$RUNNER_TEMP/base"
+      - name: Install the merge base
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        working-directory: ${{ runner.temp }}/base
+        run: npm ci
+      # Build other packages here too when the step above for them exists.
+      - name: Build the Storybook of the merge base
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        working-directory: ${{ runner.temp }}/base
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: |
+          git ls-files -z -- design-kit.json '*/design-kit.json' > "$RUNNER_TEMP/base-apps"
+          while IFS= read -r -d '' file; do
+            app="$(dirname "$file")"
+            id="${app//\//--}"
+            if [ "$app" = . ]; then id=root; fi
+            (
+              cd "$app" &&
+                npx --no -- design-kit bundle --out "$RUNNER_TEMP/base-bundle/$id" \
+                  --head "$BASE" < /dev/null
+            ) || echo "::warning::An app of the merge base has no Storybook, so it gets no images."
+          done < "$RUNNER_TEMP/base-apps"
+      - name: Install the browser for the images
+        continue-on-error: true
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          git ls-files -z -- design-kit.json '*/design-kit.json' > "$RUNNER_TEMP/browser-apps"
+          while IFS= read -r -d '' file; do
+            (
+              cd "$(dirname "$file")" &&
+                npx --no -- playwright install --with-deps --only-shell chromium < /dev/null
+            ) || echo "::warning::An app has no Playwright, so it gets no images."
+          done < "$RUNNER_TEMP/browser-apps"
+
       - name: Build the Storybook of each app
         shell: bash
         env:
@@ -64,7 +121,8 @@ jobs:
             (
               cd "$app"
               npx --no -- design-kit bundle --out "$RUNNER_TEMP/bundle/$id" \
-                --head "$HEAD" --base "$BASE" < /dev/null
+                --head "$HEAD" --base "$BASE" \
+                --images --base-bundle "$RUNNER_TEMP/base-bundle/$id" < /dev/null
             )
           done < "$RUNNER_TEMP/apps"
       - name: Keep the previews for the review page

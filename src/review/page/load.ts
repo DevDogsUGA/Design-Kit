@@ -1,16 +1,24 @@
 /** Reads the files next to the page. It asks no other site. */
 import { readBundle, STORYBOOK_FOLDER } from "../../bundle/bundle-file";
 import {
+  IMAGES_FILE_NAME,
+  IMAGES_FOLDER,
+  readImages,
+} from "../../bundle/images-file";
+import {
   type GateApp,
   type GateFile,
   readGateFile,
 } from "../../gate/gate-file";
+import type { ImagesState } from "./images";
 import { type BundleState, bundleStateOf } from "./items";
 
 export interface PageData {
   gate: GateFile;
   /** By the id of the app. */
   bundles: ReadonlyMap<string, BundleState>;
+  /** By the id of the app. */
+  images: ReadonlyMap<string, ImagesState>;
 }
 
 export type Loading =
@@ -35,12 +43,45 @@ export async function loadPage(base: string, get: Fetch): Promise<Loading> {
   if (reading.kind !== "read") return { kind: "failed", error: reading.error };
   const { gate } = reading;
   // One app without a bundle must not hide the others.
-  const bundles = await Promise.all(
-    gate.apps.map(
-      async (app) => [app.id, await loadBundle(gate, app, base, get)] as const,
-    ),
+  const loaded = await Promise.all(
+    gate.apps.map(async (app) => {
+      const bundle = await loadBundle(gate, app, base, get);
+      const images = await loadImages(bundle, app, base, get);
+      return { id: app.id, bundle, images };
+    }),
   );
-  return { kind: "read", data: { gate, bundles: new Map(bundles) } };
+  return {
+    kind: "read",
+    data: {
+      gate,
+      bundles: new Map(loaded.map(({ id, bundle }) => [id, bundle])),
+      images: new Map(loaded.map(({ id, images }) => [id, images])),
+    },
+  };
+}
+
+async function loadImages(
+  bundle: BundleState,
+  app: GateApp,
+  base: string,
+  get: Fetch,
+): Promise<ImagesState> {
+  if (bundle.kind === "none") return { kind: "none" };
+  const file = await readText(
+    new URL(IMAGES_FILE_NAME, bundleFolder(app, base)).href,
+    get,
+  );
+  if (file.kind === "absent") return { kind: "none" };
+  const failed = (text: string): ImagesState => ({
+    kind: "failed",
+    reason: `The page cannot show the images before and after. ${text}`,
+  });
+  if (file.kind === "failed") return failed(file.error);
+  const reading = readImages(file.text);
+  if (reading.kind === "invalid") return failed(reading.error);
+  return reading.images.head === bundle.bundle.head
+    ? { kind: "read", images: reading.images }
+    : failed("They are of another commit than the previews.");
 }
 
 async function loadBundle(
@@ -77,6 +118,10 @@ const bundleFolder = ({ id }: GateApp, base: string): string =>
 /** The folder of the built Storybook, with a slash at the end. */
 export const storybookOf = (app: GateApp, base: string): string =>
   new URL(`${STORYBOOK_FOLDER}/`, bundleFolder(app, base)).href;
+
+/** The folder of the images before and after, with a slash at the end. */
+export const imageFolderOf = (app: GateApp, base: string): string =>
+  new URL(`${IMAGES_FOLDER}/`, bundleFolder(app, base)).href;
 
 async function readText(
   address: string,

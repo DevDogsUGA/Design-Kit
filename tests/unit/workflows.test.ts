@@ -3,7 +3,13 @@
  * text, because a comment about a rule is no proof that the rule holds.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -183,6 +189,39 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
     expect(build).not.toMatch(/--ignore-scripts|skip-build/);
   });
 
+  it("build the previews also when a step for the images fails", () => {
+    const job = jobsOf(texts().build).build ?? "";
+    const steps = stepsOf(job);
+    const names = steps.map((step) => step.name);
+    const forImages = steps.slice(
+      names.indexOf("Install the packages") + 1,
+      names.indexOf("Build the Storybook of each app"),
+    );
+    expect(forImages.map((step) => step.name)).toEqual([
+      "Check out the merge base",
+      "Move the merge base out of the pull request",
+      "Install the merge base",
+      "Build the Storybook of the merge base",
+      "Install the browser for the images",
+    ]);
+    const minutesOf = (text: string) =>
+      Number(/^ +timeout-minutes: (\d+)$/m.exec(text)?.[1] ?? 0);
+    for (const { text } of forImages)
+      expect(text).toMatch(/^ {8}continue-on-error: true$/m);
+    // The images of one app take 5 minutes, and the previews keep 30.
+    const minutes = forImages.reduce(
+      (sum, step) => sum + minutesOf(step.text),
+      0,
+    );
+    expect(minutes).toBe(25);
+    expect(minutesOf(job)).toBeGreaterThanOrEqual(minutes + 5 + 30);
+    const others = steps.filter((step) => !forImages.includes(step));
+    for (const { text } of others) expect(text).not.toContain("continue-on-");
+    const runOf = (name: string) =>
+      steps.find((step) => step.name === name)?.run;
+    expect(runOf("Install the merge base")).toBe(runOf("Install the packages"));
+  });
+
   it("give the token only to steps that need it", () => {
     const { gate, build } = texts();
     const withToken = [gate, build].flatMap((text) =>
@@ -201,6 +240,45 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
       "Find the merge base",
     ]);
   });
+});
+
+// The job runs on Linux, and Windows has no such script.
+const itOnUnix = it.skipIf(process.platform === "win32");
+itOnUnix("builds the other apps of the merge base when one fails", () => {
+  const programs = join(folder, "programs");
+  mkdirSync(programs);
+  // It stands for the package manager, and one app has no Storybook.
+  writeFileSync(
+    join(programs, "npx"),
+    `#!/bin/sh\necho "$PWD $*" >> "$RUNNER_TEMP/calls"\ncase "$PWD" in */broken) exit 1;; esac\n`,
+    { mode: 0o755 },
+  );
+  for (const app of ["broken", "web"]) {
+    mkdirSync(join(folder, "apps", app), { recursive: true });
+    writeFileSync(join(folder, "apps", app, "design-kit.json"), "{}");
+  }
+  execFileSync("git", ["-C", folder, "add", "apps"]);
+  const script = stepsOf(jobsOf(render("npm").build.content).build ?? "").find(
+    ({ name }) => name === "Build the Storybook of the merge base",
+  )?.run;
+  const { status, stdout } = spawnSync(
+    "bash",
+    ["--noprofile", "--norc", "-eo", "pipefail", "-c", script ?? "exit 9"],
+    {
+      ...{ cwd: folder, encoding: "utf8" },
+      env: {
+        ...process.env,
+        ...{ RUNNER_TEMP: folder, BASE: "b".repeat(40) },
+        PATH: `${programs}:${process.env.PATH ?? ""}`,
+      },
+    },
+  );
+  expect(status).toBe(0);
+  expect(stdout).toContain("::warning::");
+  const calls = readFileSync(join(folder, "calls"), "utf8");
+  expect(calls).toContain(
+    `/apps/web --no -- design-kit bundle --out ${folder}/base-bundle/apps--web --head ${"b".repeat(40)}\n`,
+  );
 });
 
 it("uses the program of the package manager", () => {

@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index";
 import { runReviewPage } from "../../src/cli/review-page";
+import { reviewFile, writeImages } from "../unit/publish-samples";
 
 const GATE = {
   designKitGate: 1,
@@ -94,6 +95,80 @@ describe("design-kit review-page", () => {
         .sort(),
     );
     expect(read("out/gate.json")).toBe(read("gate.json"));
+  });
+
+  describe("the images before and after", () => {
+    beforeEach(() => {
+      const review = JSON.stringify(reviewFile());
+      write("bundle/root/review.json", review);
+      writeImages(path("bundle"));
+    });
+
+    it("come along", async () => {
+      expect((await run()).diagnostics).toEqual([]);
+      expect(filesOf("out/bundle/root/images")).toEqual([
+        "out/bundle/root/images/1-after.png",
+        "out/bundle/root/images/1-before.png",
+      ]);
+      expect(read("out/bundle/root/images.json")).toBe(
+        read("bundle/root/images.json"),
+      );
+      // The next run knows its own files.
+      expect((await run()).ok).toBe(true);
+    });
+
+    it("leave out only the one that is wrong, and what nobody named", async () => {
+      write("bundle/root/images/1-before.png", "<svg>");
+      write("bundle/root/images/9-after.png", "extra");
+      expect(await run()).toMatchObject({
+        ok: true,
+        diagnostics: [
+          {
+            ...{ id: "review-page.images-refused", severity: "warning" },
+            message:
+              "The image 1-before.png of the app at the root is left out, because it is no PNG image.",
+          },
+        ],
+      });
+      expect(readdirSync(path("out/bundle/root/images"))).toEqual([
+        "1-after.png",
+      ]);
+    });
+
+    it("stay out when they are of another commit", async () => {
+      const other = JSON.stringify(reviewFile("", null));
+      write("bundle/root/review.json", other);
+      expect(await run()).toMatchObject({
+        ok: true,
+        diagnostics: [
+          {
+            id: "review-page.images-refused",
+            message: expect.stringContaining("it is for another commit"),
+          },
+        ],
+      });
+      expect(readdirSync(path("out/bundle/root")).sort()).toEqual([
+        ...["review.json", "storybook"],
+      ]);
+    });
+
+    it.skipIf(process.platform === "win32")("follow no link", async () => {
+      write("secret/1-after.png", read("bundle/root/images/1-after.png"));
+      write("secret/1-before.png", "secret");
+      rmSync(path("bundle/root/images/1-after.png"));
+      symlinkSync(
+        path("secret/1-after.png"),
+        path("bundle/root/images/1-after.png"),
+      );
+      expect((await run()).diagnostics).toHaveLength(1);
+      expect(readdirSync(path("out/bundle/root/images"))).toEqual([
+        "1-before.png",
+      ]);
+      rmSync(path("bundle/root/images"), { recursive: true });
+      symlinkSync(path("secret"), path("bundle/root/images"));
+      await run();
+      expect(existsSync(path("out/bundle/root/images"))).toBe(false);
+    });
   });
 
   it("leaves out an app without a bundle, and says so", async () => {

@@ -22,6 +22,7 @@ import {
   HEAD,
   write,
   writeBundle,
+  writeImages,
   writePage,
 } from "../unit/publish-samples";
 import { zip } from "../unit/publish-zip";
@@ -126,19 +127,26 @@ describe("design-kit publish --site", () => {
   });
 
   it("takes the zip file of an artifact", async () => {
-    const parts = ["root/review.json", "root/storybook/iframe.html"].map(
-      (name) => ({
-        name,
-        content: readFileSync(join(root, "bundle", name), "utf8"),
-      }),
-    );
+    writeImages(join(root, "bundle"));
+    const parts = [
+      ...["root/review.json", "root/storybook/iframe.html"],
+      ...["root/images.json", "root/images/1-before.png"],
+      "root/images/1-after.png",
+    ].map((name) => ({
+      name,
+      content: readFileSync(join(root, "bundle", name)),
+    }));
     const archive = join(root, "bundle.zip");
     const flags = () => [
       ...["--site", site, "--pull", "12", "--gate", join(root, "gate.json")],
       ...["--page", join(root, "page"), "--artifact", archive],
     ];
     writeFileSync(archive, zip(...parts));
-    expect(await run(...flags())).toMatchObject({ created: ["pr/12"] });
+    expect(await run(...flags())).toMatchObject({
+      ...{ created: ["pr/12"], skipped: [] },
+    });
+    for (const { name, content } of parts)
+      expect(readFileSync(join(site, "pr/12/bundle", name))).toEqual(content);
     writeFileSync(archive, zip(...parts, { name: "/etc/evil", content: "x" }));
     expect(idsOf(await run(...flags()))).toEqual(["publish.bundle-refused"]);
   });

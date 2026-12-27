@@ -40,6 +40,8 @@ if (shots) mkdirSync(shots, { recursive: true });
 
 const { readRecord } = (await runnerImport(join(kit, "src/gate/record.ts")))
   .module;
+const { encodePng } = (await runnerImport(join(kit, "src/bundle/png.ts")))
+  .module;
 const config = JSON.parse(readFileSync(join(app, "design-kit.json"), "utf8"));
 const folder = posix.join(config.paths.components, "page-check");
 if (existsSync(join(app, folder)))
@@ -273,7 +275,66 @@ function gateFile(change = {}, items = null) {
   };
 }
 
+/**
+ * Made-up images, because the check of the bundle takes real ones. The second
+ * story has a file that is no image, and the text of the third is hostile.
+ */
+function writeImages(bundle) {
+  mkdirSync(join(bundle, "images"));
+  const add = (name, color) => {
+    const [width, height] = [1200, 300];
+    const pixels = new Uint8Array(width * height * 4);
+    for (let at = 0; at < pixels.length; at += 4) pixels.set(color, at);
+    writeFileSync(
+      join(bundle, "images", name),
+      encodePng({ width, height, pixels }),
+    );
+  };
+  const images = config.colorSchemes.flatMap((theme) => {
+    const place = { device: "desktop", width: 1280, height: 800, theme };
+    const tile = { ...place, story: file("tile.stories.tsx") };
+    return [
+      { ...tile, variation: "plain", state: "changed" },
+      { ...tile, variation: "long", state: "same" },
+      {
+        ...{ ...place, story: file("hostile.stories.tsx") },
+        ...{ variation: "plain", state: "added" },
+      },
+      {
+        ...{ ...place, story: file("panel.stories.tsx") },
+        ...{ variation: "plain", state: "failed", reason: HOSTILE },
+      },
+    ];
+  });
+  const named = images.map((image, index) => {
+    if (image.state === "failed") return image;
+    const after = `${index + 1}-after.png`;
+    add(after, [0, 90, 200, 255]);
+    if (image.state === "added") return { ...image, after };
+    const before = `${index + 1}-before.png`;
+    if (image.state === "changed") add(before, [200, 40, 40, 255]);
+    else writeFileSync(join(bundle, "images", before), "<svg/>");
+    return { ...image, before, after };
+  });
+  const names = readdirSync(join(bundle, "images"));
+  const sizes = names.map(
+    (name) => readFileSync(join(bundle, "images", name)).length,
+  );
+  writeFileSync(
+    join(bundle, "images.json"),
+    JSON.stringify({
+      ...{ designKitImages: 1, head: HEAD, base: null },
+      ...{ images: named, leftOut: 0 },
+      folder: {
+        files: names.length,
+        bytes: sizes.reduce((sum, size) => sum + size, 0),
+      },
+    }),
+  );
+}
+
 const TYPES = {
+  ".png": "image/png",
   ".html": "text/html",
   ".js": "text/javascript",
   ".css": "text/css",
@@ -307,6 +368,7 @@ try {
   HEAD = commitChange();
   const bundles = join(work, "bundles");
   run("bundle", "--out", join(bundles, "root"), "--head", HEAD);
+  writeImages(join(bundles, "root"));
 
   /** Puts a page into /pr/<name>/. */
   const site = join(work, "site");
@@ -318,7 +380,18 @@ try {
       ...["review-page", "--gate", path, "--bundle", bundle, "--out", out],
     );
   }
-  publish("12", gateFile());
+  const refused = publish("12", gateFile()).diagnostics.filter(
+    ({ id }) => id === "review-page.images-refused",
+  );
+  check(
+    "The command leaves out only the image that is no PNG file",
+    refused.length === config.colorSchemes.length &&
+      refused.every(
+        ({ message }) =>
+          message.includes("2-before.png") || message.includes("6-before.png"),
+      ),
+    refused.map(({ message }) => message).join(" "),
+  );
   // The others name a pull request on GitHub, and this one is what the check of
   // the kit writes.
   const real = join(work, "real.json");
@@ -481,6 +554,62 @@ try {
     "An item that uses a changed one says so and needs no approval",
     (await page.getByText("It uses Tile.").isVisible()) &&
       (await button("Approve").count()) === 0,
+  );
+
+  // ---- The images before and after
+  const pair = page.getByRole("region", { name: "Before and after" });
+  /** The name of each image, and its width when the browser could read it. */
+  const imagesOf = async () => {
+    await pair.waitFor();
+    await page.waitForTimeout(300);
+    return pair
+      .getByRole("img")
+      .evaluateAll((all) =>
+        all.map(({ alt, naturalWidth }) => `${alt} ${naturalWidth}`),
+      );
+  };
+  check(
+    "The reason of a failed image is only text",
+    (await pair.innerText()).includes(HOSTILE) &&
+      (await page.evaluate(() => window.pwned)) === undefined,
+  );
+  await list().getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "Hello" }).waitFor();
+  const [firstTheme] = config.colorSchemes;
+  const both = await imagesOf();
+  check(
+    "Before and After are below the live preview",
+    both.join() ===
+      `Before: Tile, Plain, ${firstTheme} 1200,After: Tile, Plain, ${firstTheme} 1200` &&
+      (await pair.getByText("The two images differ.").isVisible()) &&
+      (await frame().getByRole("heading", { name: "Hello" }).isVisible()),
+    both.join(),
+  );
+  await pair.scrollIntoViewIfNeeded();
+  await shoot(page, "before-after");
+  if (config.colorSchemes.length > 1) {
+    await button("Dark theme").click();
+    const dark = await imagesOf();
+    check(
+      "The images follow the theme",
+      dark.length === 2 && dark.every((name) => name.endsWith("dark 1200")),
+      dark.join(),
+    );
+  }
+  await page.getByRole("button", { name: /^Long/ }).click();
+  await pair.getByText("This image is missing or damaged.").waitFor();
+  check(
+    "The page says that an image is missing, and shows the other one",
+    (await imagesOf()).length === 1,
+    (await imagesOf()).join(),
+  );
+  await list().getByRole("link", { name: HOSTILE }).click();
+  await pair.getByText("The story is new, so there is no image").waitFor();
+  const single = await imagesOf();
+  check(
+    "A new story has only an image after",
+    single.length === 1 && single[0].startsWith("After: "),
+    single.join(),
   );
 
   // ---- Code

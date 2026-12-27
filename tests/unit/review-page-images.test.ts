@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import type { BundleImage } from "../../src/bundle/images-file";
+import { imagesOf, type ImagesState } from "../../src/review/page/images";
+
+const place = {
+  story: "a.tsx",
+  variation: "plain",
+  device: "desktop",
+  width: 1280,
+  height: 800,
+  theme: "light",
+} as const;
+const CHANGED = {
+  ...place,
+  state: "changed",
+  before: "1-before.png",
+  after: "1-after.png",
+} as const satisfies BundleImage;
+const read = (images: BundleImage[], leftOut = 0): ImagesState => ({
+  kind: "read",
+  images: {
+    ...{ designKitImages: 1, head: null, base: null, images, leftOut },
+    folder: { files: 0, bytes: 0 },
+  },
+});
+const item = { story: "a.tsx", place: "review" } as const;
+const textOf = (state: ImagesState, story = "plain") =>
+  imagesOf(state, item, story, "light")?.text;
+
+describe("imagesOf", () => {
+  it("shows both images of a story, in the theme that is on", () => {
+    const state = read([
+      { ...CHANGED, theme: "dark", before: "2-before.png" },
+      CHANGED,
+    ]);
+    expect(imagesOf(state, item, "plain", "light")).toEqual({
+      ...{ kind: "images", before: "1-before.png", after: "1-after.png" },
+      ...{ text: "The two images differ.", width: 1280, height: 800 },
+    });
+    expect(imagesOf(state, item, "plain", "dark")).toMatchObject({
+      before: "2-before.png",
+    });
+  });
+
+  it("shows only the image after of a new story", () => {
+    const state = read([{ ...place, state: "added", after: "1-after.png" }]);
+    expect(imagesOf(state, item, "plain", "light")).toMatchObject({
+      ...{ kind: "images", before: null },
+      text: "The story is new, so there is no image before.",
+    });
+  });
+
+  it("says how small a difference is that counts as none", () => {
+    expect(textOf(read([{ ...CHANGED, state: "same" }]))).toBe(
+      "Fewer than 0.1% of the pixels differ.",
+    );
+  });
+
+  it("says why there are no images", () => {
+    expect(textOf({ kind: "none" })).toBe(
+      "The build took no images before and after.",
+    );
+    expect(textOf({ kind: "failed", reason: "It is damaged." })).toBe(
+      "It is damaged.",
+    );
+    expect(
+      textOf(read([{ ...place, state: "failed", reason: "It broke." }])),
+    ).toBe("The build could not take images of this story. It broke.");
+    expect(textOf(read([CHANGED], 7), "other")).toBe(
+      "The build took no images of this story. It takes at most 20 pairs, and left out 7.",
+    );
+    expect(textOf(read([]))).toContain("found the same files");
+  });
+
+  it("says nothing about a component that did not change", () => {
+    for (const other of ["user", "other"] as const) {
+      const unchanged = { story: "b.tsx", place: other };
+      for (const state of [
+        read([CHANGED], 3),
+        { kind: "none" as const },
+        { kind: "failed" as const, reason: "x" },
+      ])
+        expect(imagesOf(state, unchanged, "plain", "light")).toBeNull();
+    }
+  });
+});

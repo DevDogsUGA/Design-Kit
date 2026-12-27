@@ -6,8 +6,10 @@ import { DEVICE_IDS, DEVICES, type Device } from "../project";
 import { DEVICE_ICONS, Labelled, THEMES } from "../ui/bars";
 import { listNames } from "../ui/context";
 import { cls, Icon } from "../ui/ui";
+import { BeforeAfter } from "./before-after";
+import { imagesOf, type ImagesState } from "./images";
 import type { BundleState, PageItem } from "./items";
-import { storybookOf } from "./load";
+import { imageFolderOf, storybookOf } from "./load";
 import {
   addComment,
   approve,
@@ -146,6 +148,7 @@ interface Shown {
 export function ItemPanel({
   item,
   bundle,
+  images,
   base,
   marks,
   drafts,
@@ -154,6 +157,8 @@ export function ItemPanel({
 }: {
   item: PageItem;
   bundle: BundleState | null;
+  /** Of the whole app. */
+  images: ImagesState;
   /** The address of the page. */
   base: string;
   marks: Marks;
@@ -262,9 +267,10 @@ export function ItemPanel({
           <a href={placeLink("code", story)}>Show the code</a>
         )}
         <Variations
-          {...{ item, marks, drafts, onChange, field }}
+          {...{ item, marks, drafts, onChange, field, images }}
           bundle={!bundle || bundle.kind === "none" ? null : bundle.bundle}
           storybook={storybookOf(item.app, base)}
+          imageFolder={imageFolderOf(item.app, base)}
         />
       </div>
     </article>
@@ -275,6 +281,8 @@ export function ItemPanel({
 function Variations({
   item,
   bundle,
+  images,
+  imageFolder,
   storybook,
   marks,
   drafts,
@@ -283,6 +291,8 @@ function Variations({
 }: {
   item: PageItem;
   bundle: ReviewBundle | null;
+  images: ImagesState;
+  imageFolder: string;
   storybook: string;
   marks: Marks;
   drafts: Drafts;
@@ -301,6 +311,7 @@ function Variations({
   const [picked, setPicked] = useState<PickedElement | null>(null);
   const story = stories.find(({ slug }) => slug === shown.story);
   const variation = story && `${story.slug}/${shown.device}/${shown.theme}`;
+  const beforeAfter = story && imagesOf(images, item, story.slug, shown.theme);
   const mark = marks.get(item.story);
   const comments = mark?.verdict === "changes" ? mark.comments : [];
   function show(change: Partial<Shown>) {
@@ -411,6 +422,13 @@ function Variations({
             onStop={() => setInspecting(false)}
             onShown={() => setSeen((before) => new Set(before).add(story.slug))}
           />
+          {beforeAfter && (
+            <BeforeAfter
+              shown={beforeAfter}
+              folder={imageFolder}
+              title={`${item.name}, ${story.name}, ${shown.theme}`}
+            />
+          )}
         </>
       )}
       {item.canRequest && item.gate.state !== "removed" && (

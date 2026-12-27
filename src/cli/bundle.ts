@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { addImages } from "../bundle/add-images";
 import {
   BUNDLE_FILE_NAME,
   readBundle,
@@ -7,8 +8,10 @@ import {
 } from "../bundle/bundle-file";
 import { buildStorybook } from "../bundle/build-storybook";
 import { describeBundle } from "../bundle/describe";
+import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "../bundle/images-file";
 import {
   clearFolder,
+  isInside,
   refusalOfFolder,
   writeBundleFile,
 } from "../bundle/output-folder";
@@ -32,6 +35,8 @@ export interface BundleOptions extends SharedCliOptions {
   pageOrigin: string | undefined;
   /** A JSON report of Vitest. */
   storyTests: string | undefined;
+  /** Null for a bundle without images before and after. */
+  images: { baseBundle: string } | null;
 }
 
 /**
@@ -74,6 +79,16 @@ export async function runBundle(
         `The report of the story tests cannot be read. ${report.error}`,
       ),
       fix: "Pass the file that vitest run --reporter=json --outputFile=<file> writes.",
+    });
+  // The command deletes what an earlier run wrote to `out`.
+  const base = options.images && resolve(options.images.baseBundle);
+  if (base !== null && (isInside(out, base) || isInside(base, out)))
+    return refuse(result, 2, {
+      ...errorDiagnostic(
+        "bundle.folders-overlap",
+        "One of the folders --base-bundle and --out is inside the other.",
+      ),
+      fix: "Pass two separate folders.",
     });
   const refusal = refusalOfFolder(out);
   if (refusal !== null)
@@ -121,6 +136,13 @@ export async function runBundle(
             storybook,
           })
         : null;
+    const images =
+      bundle && base !== null && !stopping.signal.aborted
+        ? await addImages({
+            ...{ appDir, out, bundle, signal: stopping.signal },
+            baseBundle: base,
+          })
+        : null;
     if (!bundle || stopping.signal.aborted)
       return refuse(
         result,
@@ -140,9 +162,10 @@ export async function runBundle(
       );
     writeBundleFile(out, text);
     isComplete = true;
-    const written = [BUNDLE_FILE_NAME, STORYBOOK_FOLDER].map((name) =>
-      toPosixPath(relative(appDir, join(out, name))),
-    );
+    const written = [
+      ...[BUNDLE_FILE_NAME, STORYBOOK_FOLDER],
+      ...(images?.isWritten ? [IMAGES_FILE_NAME, IMAGES_FOLDER] : []),
+    ].map((name) => toPosixPath(relative(appDir, join(out, name))));
     result[isUpdate ? "updated" : "created"].push(...written);
     result.diagnostics.push(
       ...bundle.problems.map((message) => ({
@@ -150,12 +173,15 @@ export async function runBundle(
         severity: "warning" as const,
         message,
       })),
+      ...(images?.diagnostics ?? []),
     );
     return result;
   } finally {
     // Without review.json, the next run could not tell whose files these are.
-    if (!isComplete)
-      rmSync(isNew ? out : storybook, { recursive: true, force: true });
+    if (!isComplete) {
+      if (isNew) rmSync(out, { recursive: true, force: true });
+      else clearFolder(out);
+    }
     for (const name of STOP_SIGNALS) process.off(name, stop);
   }
 }

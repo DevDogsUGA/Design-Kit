@@ -88,7 +88,7 @@ const STEP_NAMES = {
   finish: "Finish",
 } as const satisfies Record<Step, string>;
 
-function Review({ data: { gate, bundles } }: { data: PageData }) {
+function Review({ data: { gate, bundles, images } }: { data: PageData }) {
   const items = useMemo(() => listPageItems(gate, bundles), [gate, bundles]);
   const [marks, change] = useMarks(gate, items);
   const drafts = useRef(new Map<string, string>());
@@ -148,6 +148,7 @@ function Review({ data: { gate, bundles } }: { data: PageData }) {
                 {...{ item, marks }}
                 drafts={drafts.current}
                 bundle={bundles.get(item.app.id) ?? null}
+                images={images.get(item.app.id) ?? { kind: "none" }}
                 base={document.baseURI}
                 next={open.find((one) => one !== item) ?? null}
                 onChange={change}
