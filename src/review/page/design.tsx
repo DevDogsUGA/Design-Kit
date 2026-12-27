@@ -252,8 +252,10 @@ export function ItemPanel({
         {item.because.length > 0 && (
           <p>
             It uses {listNames(item.because.slice(0, 10))}
-            {item.because.length > 10 ? " and more" : ""}. Look whether it still
-            fits. It needs no approval.
+            {item.because.length > 10 ? " and more" : ""}
+            {item.place === "user"
+              ? ". Look whether it still fits. It needs no approval."
+              : ", which changed too."}
           </p>
         )}
         {gate.files.length > 0 && (

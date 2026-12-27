@@ -620,13 +620,15 @@ try {
   await open("real");
   const found = await list().getByRole("link").allInnerTexts();
   check(
+    // The hash of Panel covers Tile, so both changed.
     "The page reads what the check of a change wrote",
     found.map((name) => name.replaceAll("\n", " ")).join("|") ===
-      ["Tile Changed", `${HOSTILE} New`, "Panel Not changed"].join("|"),
+      ["Panel Changed", "Tile Changed", `${HOSTILE} New`].join("|"),
     found.join(" | ").replaceAll("\n", " "),
   );
   await step("Code");
   const added = page
+    .getByRole("region", { name: "Tile" })
     .getByRole("table", { name: `Changes in ${file("tile.tsx")}` })
     .locator("tr.added");
   check(
@@ -635,9 +637,11 @@ try {
     (await added.innerText()).replace(/\s+/g, " "),
   );
   await step("Design");
-  for (const name of ["Tile", HOSTILE]) {
+  for (const name of ["Panel", "Tile", HOSTILE]) {
     await list().getByRole("link", { name }).click();
     await page.getByRole("heading", { name, exact: true }).waitFor();
+    if (name === "Panel")
+      await page.getByText("It uses Tile, which changed too.").waitFor();
     await button("Approve").click();
     await page.getByText("Undo the approval").waitFor();
   }
@@ -649,7 +653,8 @@ try {
   check(
     "The check passes with the review that the page wrote",
     gate.state === "passed" &&
-      gate.items.map(({ state }) => state).join() === "approved,approved",
+      gate.items.map(({ state }) => state).join() ===
+        "approved,approved,approved",
     gate.text,
   );
 

@@ -528,7 +528,7 @@ The first command exits with 1 while components wait for a review, and it still 
 
 The page works from any subfolder of a site. It has three steps:
 
-1. **Design.** Changed and new components come first, then the ones that use them. You open each story in the sizes and themes of the app, approve the component, or write what has to change. A comment can name an element that you pick in the preview.
+1. **Design.** Changed and new components come first. A component that uses a changed one counts as changed too, and the page names the one that it uses. You open each story in the sizes and themes of the app, approve the component, or write what has to change. A comment can name an element that you pick in the preview.
 2. **Code.** This step shows the changed files of each component, and the files that belong to none. On GitHub, each line number links to that line of the pull request, where you can comment on it.
 3. **Finish.** The page lists every component that you approve or want changed, and writes the text of your review. You post it as a new comment on the pull request. An edited comment does not count, so post a new one to change your mind.
 

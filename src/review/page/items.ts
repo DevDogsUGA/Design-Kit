@@ -36,7 +36,10 @@ export interface PageItem {
   app: GateApp;
   gate: GateItem;
   place: "review" | "user" | "other" | "removed";
-  /** Names of what it imports that changed, or that uses a changed item. */
+  /**
+   * Names of what it imports that changed, or that uses a changed item. The gate
+   * counts every import, so an item can be "changed" for this reason alone.
+   */
   because: string[];
   shown: BundleItem | null;
   approval: Approval;
@@ -125,7 +128,7 @@ function listAppItems(
       const { story } = gate;
       const own = placeOf(gate);
       const because =
-        own === "other"
+        own !== "removed"
           ? graph
               .uses(story)
               .filter((used) => affected.has(used))
@@ -137,7 +140,7 @@ function listAppItems(
         ...{ story, app, gate, because, canRequest },
         path: pathText(story),
         name: nameOf(story),
-        place: because.length > 0 ? "user" : own,
+        place: own === "other" && because.length > 0 ? "user" : own,
         shown: item,
         approval: approvalOf(gate, state, item !== null, canRequest),
       };

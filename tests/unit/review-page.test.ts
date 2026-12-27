@@ -138,6 +138,29 @@ describe("listPageItems", () => {
     expect(find(items, "button.tsx").because).toEqual([]);
   });
 
+  it("names the changed items that a changed item uses, and keeps its place", () => {
+    // A hash covers every import, so the gate says "changed" for both.
+    const file = gate([
+      gateItem("card.tsx", "changed"),
+      gateItem("button.tsx", "changed"),
+    ]);
+    const items = listPageItems(
+      file,
+      bundles(file, {
+        root: bundle([
+          item("card.tsx", ["button.tsx"], "Card"),
+          item("button.tsx", [], "Button"),
+        ]),
+      }),
+    );
+    expect(find(items, "card.tsx")).toMatchObject({
+      place: "review",
+      because: ["Button"],
+      approval: { kind: "open" },
+    });
+    expect(find(items, "button.tsx").because).toEqual([]);
+  });
+
   it("keeps the items of each app together, in the order of the file", () => {
     const file = gate(
       [
