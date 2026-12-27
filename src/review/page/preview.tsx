@@ -1,0 +1,237 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ColorScheme } from "../../theme/types";
+import { crop, type Size } from "../arrange";
+import { frameMessage, readMessage } from "../channel";
+import type {
+  ElementSpot,
+  FrameReport,
+  FrameRequest,
+  ReviewRect,
+  TrackedElement,
+} from "../frame-messages";
+import { useSize } from "../ui/ui";
+
+/**
+ * The preview runs the code of the pull request, on the same origin as this
+ * page. Without "allow-same-origin" the browser gives it an origin of its own,
+ * so it reaches neither this page nor the storage. Never add that word. A form
+ * runs its own code only with "allow-forms".
+ */
+const SANDBOX = "allow-scripts allow-forms";
+/** What a browser says about such an origin. */
+const OPAQUE_ORIGIN = "null";
+const SLOW_MS = 15_000;
+
+export interface Pin {
+  id: string;
+  /** What the person sees on the pin. */
+  label: string;
+  /** Selector of the element, and its tag. */
+  path: string;
+  name: string;
+}
+
+export type PickedElement = (FrameReport & { type: "pick" })["element"];
+
+/**
+ * One story at the real size of a device, made smaller to fit. Give it a key
+ * with everything that changes its address.
+ */
+export function Preview({
+  storybook,
+  storyId,
+  viewMode,
+  theme,
+  device,
+  title,
+  pins,
+  isInspecting,
+  onPick,
+  onStop,
+  onShown,
+}: {
+  /** Address of the folder with the built Storybook. */
+  storybook: string;
+  storyId: string;
+  viewMode: "story" | "docs";
+  /** Null when the app has one color scheme. */
+  theme: ColorScheme | null;
+  device: Size;
+  title: string;
+  pins: readonly Pin[];
+  isInspecting: boolean;
+  onPick: (element: PickedElement) => void;
+  /** The person pressed Escape in the preview. */
+  onStop: () => void;
+  onShown: () => void;
+}) {
+  const [host, { width: room }] = useSize();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [src] = useState(() => {
+    const url = new URL("iframe.html", storybook);
+    url.searchParams.set("viewMode", viewMode);
+    url.searchParams.set("id", storyId);
+    if (theme) url.searchParams.set("globals", `theme:${theme}`);
+    return url.href;
+  });
+  const [isShown, setShown] = useState(false);
+  const [isSlow, setSlow] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [content, setContent] = useState<ReviewRect | null>(null);
+  const [hovered, setHovered] = useState<{
+    name: string;
+    rect: ReviewRect;
+  } | null>(null);
+  const [spots, setSpots] = useState<ReadonlyMap<string, ElementSpot>>(
+    new Map(),
+  );
+
+  // Its origin has no name, so no message can name it as the receiver.
+  const ask = (request: FrameRequest) =>
+    frame.current?.contentWindow?.postMessage(frameMessage(request), "*");
+  const tracked: TrackedElement[] = pins.map(({ id, path, name }) => ({
+    ...{ id, path, name },
+  }));
+  function askTools() {
+    ask({ type: "inspect", active: isInspecting });
+    ask({ type: "track", pins: tracked });
+  }
+
+  function report(said: FrameReport) {
+    switch (said.type) {
+      case "hover":
+        setHovered(isInspecting ? said.element : null);
+        break;
+      case "pick":
+        setHovered(null);
+        // A preview can say this at any time, and only an answer counts.
+        if (isInspecting) onPick(said.element);
+        break;
+      case "pins":
+        setSpots(new Map(said.pins.map((spot) => [spot.id, spot])));
+        break;
+      case "escape":
+        onStop();
+        break;
+    }
+  }
+  /** Nothing that a preview says can mark an item. */
+  function receive({ source, origin, data }: MessageEvent) {
+    const node = frame.current;
+    if (!node || source !== node.contentWindow || origin !== OPAQUE_ORIGIN)
+      return;
+    const message = readMessage(data);
+    switch (message?.kind) {
+      case "ready":
+        askTools();
+        break;
+      case "rendered":
+        setShown(true);
+        onShown();
+        ask({ type: "watch-content" });
+        break;
+      case "failed":
+        setShown(true);
+        setError(message.issue.text);
+        ask({ type: "watch-content" });
+        break;
+      case "content":
+        setContent(message.rect);
+        break;
+      case "wheel":
+        // Only the box around the preview moves, and never the Approve button.
+        if (node.matches(":hover"))
+          node.closest(".scrollArea")?.scrollBy(message.deltaX, message.deltaY);
+        break;
+      case "report":
+        report(message.report);
+        break;
+    }
+  }
+  const latest = useRef({ receive, askTools });
+  useLayoutEffect(() => {
+    latest.current = { receive, askTools };
+  });
+  useEffect(() => {
+    const listen = (event: MessageEvent) => latest.current.receive(event);
+    window.addEventListener("message", listen);
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => {
+      window.removeEventListener("message", listen);
+      clearTimeout(timer);
+    };
+  }, []);
+  // Before the preview is ready, "ready" sends them.
+  const wanted = JSON.stringify([isInspecting, tracked]);
+  useEffect(() => latest.current.askTools(), [wanted]);
+
+  const area = crop(content, device);
+  const zoom = room > 0 ? Math.min(1, room / area.width) : 1;
+  const at = (rect: ReviewRect) => ({
+    left: rect.x - area.x,
+    top: rect.y - area.y,
+    width: rect.width,
+    height: rect.height,
+  });
+  return (
+    <div className="previewHost" ref={host}>
+      {!isShown && !isSlow && <p role="status">Loading the preview.</p>}
+      {!isShown && isSlow && (
+        <p role="alert">
+          The preview did not start. Its files must come with the header
+          Access-Control-Allow-Origin: *, because the preview has no access to
+          this page. GitHub Pages sends it. A local server may need an option
+          for it.
+        </p>
+      )}
+      {error !== null && (
+        <p className="failed">The story reported an error: {error}</p>
+      )}
+      <div
+        className="previewScale"
+        style={{ width: area.width * zoom, height: area.height * zoom }}
+      >
+        <div
+          className="previewBox"
+          style={{ ["--zoom" as string]: zoom, transform: `scale(${zoom})` }}
+        >
+          <div
+            className="preview"
+            style={{ width: area.width, height: area.height }}
+            data-loading={isShown || isSlow ? undefined : ""}
+          >
+            <iframe
+              ref={frame}
+              src={src}
+              title={title}
+              sandbox={SANDBOX}
+              // The script in the preview answers only this origin.
+              referrerPolicy="origin"
+              style={{
+                ...device,
+                transform: `translate(${-area.x}px, ${-area.y}px)`,
+              }}
+            />
+          </div>
+          {isShown && (
+            <div className="annotationLayer" aria-hidden="true">
+              {hovered && isInspecting && (
+                <div className="pickOutline" style={at(hovered.rect)} />
+              )}
+              {pins.map(({ id, label }) => {
+                const rect = spots.get(id)?.shown;
+                return (
+                  rect && (
+                    <div key={id} className="pickOutline" style={at(rect)}>
+                      <span className="inside">{label}</span>
+                    </div>
+                  )
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

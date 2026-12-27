@@ -150,6 +150,28 @@ const builds: UserConfig[] = [
       alwaysBundle: [/./],
     },
   },
+  {
+    // The static page for the review of a pull request. `design-kit review-page`
+    // copies these four files, so page.js has no imports.
+    ...shared,
+    name: "review-page",
+    platform: "browser",
+    outDir: "dist/review-page",
+    entry: { page: "src/review/page/main.tsx" },
+    dts: false,
+    minify: true,
+    define: { "process.env.NODE_ENV": '"production"' },
+    copy: [
+      "src/review/page/index.html",
+      "src/review/page/page.css",
+      "src/review/ui/studio.css",
+    ],
+    inputOptions: { checks: { moduleLevelDirective: false } },
+    deps: {
+      onlyBundle: ["react", "react-dom", "scheduler", "lucide-react"],
+      alwaysBundle: [/./],
+    },
+  },
 ];
 
 export default defineConfig(builds.map(inOwnChunks));

@@ -60,6 +60,7 @@ const COMMAND_NAMES: readonly CommandName[] = [
   "review",
   "gate",
   "bundle",
+  "review-page",
   "mcp",
 ];
 
@@ -430,6 +431,37 @@ export function createCli(
             pageOrigin,
             storyTests,
           });
+        });
+      },
+    );
+
+  program
+    .command("review-page")
+    .description(
+      "Put the static page for the review of a pull request together.",
+    )
+    .requiredOption(
+      "--gate <file>",
+      "The gate.json that the check of the pull request wrote.",
+    )
+    .requiredOption(
+      "--bundle <folder>",
+      "Folder with one bundle for each app, such as <folder>/root.",
+    )
+    .requiredOption(
+      "--out <folder>",
+      "Folder for the page. It must be new, empty, or from an earlier run.",
+    )
+    .addOption(json())
+    .action(
+      async (
+        flags: SharedFlags & { gate: string; bundle: string; out: string },
+      ) => {
+        const { gate, bundle, out } = flags;
+        const shared = readShared(flags);
+        await execute("review-page", shared, async () => {
+          const { runReviewPage } = await import("./review-page");
+          return runReviewPage({ ...shared, gate, bundle, out });
         });
       },
     );
