@@ -24,6 +24,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
 import { refuseExisting } from "./refuse-existing.mjs";
+import { startAgent } from "./review-agent.mjs";
 
 const app = resolve(process.argv[2]);
 const option = (name) => {
@@ -428,6 +429,7 @@ export const Route = createFileRoute("/site-check/late")({
   }
 }
 
+let agent;
 let browser;
 let page;
 let site;
@@ -834,7 +836,7 @@ try {
   const box = page.getByRole("form", { name: /^Comment on/ });
   await box.waitFor();
   await shot("comment");
-  await box.getByLabel("Comment").fill("Say which place.");
+  await box.getByRole("textbox", { name: "Comment" }).fill("Say which place.");
   await box.getByRole("button", { name: "Add" }).click();
   await box.waitFor({ state: "detached" });
   const pin = page.locator(".pin");
@@ -857,19 +859,204 @@ try {
   await arrives("/site/site-check");
   await page.locator(".pin.focused").waitFor();
   check("A click on the place opens the page again", true);
+
+  // Comments on a page.
+  const readReview = () =>
+    page.evaluate(async () => (await fetch("/_design-kit/review")).json());
+  /** What every item still needs, and what counts as approved. */
+  const approvalsOf = ({ items }) =>
+    JSON.stringify(
+      Object.entries(items).map(([id, { status, missing, variations }]) => [
+        ...[id, status, missing],
+        variations.map(({ key, isApproved }) => [key, isApproved]),
+      ]),
+    );
+  const thread = (number) =>
+    page.getByRole("article", { name: `Comment ${number}`, exact: true });
+  /** The list of the panel that has this heading. */
+  const listOf = (title) =>
+    details.locator(".notes").filter({
+      has: page.getByRole("heading", { name: title }),
+    });
   await page.goto(`${url}/site/site-check/7`);
   await shows("Check item 7");
   await sleep(300);
+  const quiet = approvalsOf(await readReview());
   await button("Inspect").click();
   await frame().getByRole("heading").click();
-  const refusal = await box.innerText();
+  await box.waitFor();
+  const aboutPage = await box.innerText();
+  await shot("page-comment");
   check(
-    "A page that is no item takes no comment, and the box says so",
-    refusal.includes("takes no comment") &&
-      (await box.getByRole("textbox").count()) === 0,
+    "A comment goes to the page by default, and the box says so",
+    aboutPage.includes("About the page /site-check/7.") &&
+      aboutPage.includes("holds up no approval"),
+    aboutPage.replaceAll("\n", " "),
+  );
+  await box.getByRole("textbox", { name: "Comment" }).fill("Say which item.");
+  await box.getByRole("button", { name: "Add" }).click();
+  await box.waitFor({ state: "detached" });
+  await page.locator(".pin").waitFor();
+  const remark = (await readReview()).comments.at(-1);
+  await listOf("On this page")
+    .getByRole("article", { name: `Comment ${remark.number}` })
+    .waitFor();
+  await shot("page-panel");
+  check(
+    "A page without a component of the library takes a comment",
+    remark.item === null &&
+      remark.place.path === "/site-check/7" &&
+      remark.severity === "blocking",
+    `${remark.item}, ${remark.place.path}`,
+  );
+  check(
+    "No approval waits for a comment on a page",
+    approvalsOf(await readReview()) === quiet,
+  );
+  await page.goto(`${url}/site/site-check/about`);
+  await ready();
+  if ((await details.count()) === 0) await button("Details").click();
+  const others = listOf("On other pages");
+  await others
+    .getByRole("article", { name: `Comment ${remark.number}` })
+    .waitFor();
+  const isElsewhere =
+    (await listOf("On this page").getByRole("article").count()) === 0;
+  await shot("other-pages");
+  await others.locator("button.locate").click();
+  await arrives("/site/site-check/7");
+  await page.locator(".pin.focused").waitFor();
+  check(
+    "The panel lists it while another page shows, and opens its page",
+    isElsewhere,
+  );
+
+  await page.goto(`${url}/site/site-check?item=check-site-card`);
+  await ready();
+  if ((await details.count()) === 0) await button("Details").click();
+  await details.getByRole("button", { name: /^Stories/ }).waitFor();
+  await others
+    .getByRole("article", { name: `Comment ${remark.number}` })
+    .waitFor();
+  await shot("page-comments-of-item");
+  check("The panel of an outlined component lists it too", true);
+
+  // An agent.
+  agent = await startAgent(app);
+  const listOthers = async () =>
+    JSON.parse(await agent.call("list_work", {})).otherComments;
+  const isPrivate = (await listOthers()).length === 0;
+  // The comments of the component have a button of their own.
+  await details
+    .locator(".section")
+    .filter({ has: page.getByRole("heading", { name: "Comments on pages" }) })
+    .getByRole("button", { name: /^Send feedback/ })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Connect an agent" })
+    .or(page.getByText("Agents now see 1 comment from you."))
+    .waitFor();
+  await page.keyboard.press("Escape");
+  const [heard] = await listOthers();
+  const idFile = isVinext
+    ? join(routes, "site-check/[id]/page.tsx")
+    : join(routes, "site-check.$id.tsx");
+  check(
+    "An agent sees it after a send, with the route and the file",
+    isPrivate &&
+      heard?.id === remark.id &&
+      heard.item === null &&
+      heard.place.page === "/site-check/7" &&
+      heard.place.route === idRoute &&
+      heard.place.file === idFile &&
+      // An absolute path for a server component of vinext.
+      /^(?!Server)[^:]*:\d+$/.test(heard.element.source) &&
+      heard.element.source.includes(`${idFile}:`),
+    `${JSON.stringify(heard?.place)}, ${heard?.element?.source}`,
+  );
+  await agent.call("reply_to_comment", {
+    comment: remark.id,
+    text: "The number or the name?",
+  });
+  await thread(remark.number).getByText("The number or the name?").waitFor();
+  await page.goto(`${url}/library/check-site-card`);
+  await details.waitFor();
+  await agent.call("mark_addressed", {
+    comment: heard.id,
+    version: (await listOthers())[0].version,
+    summary: "The heading has the name.",
+  });
+  await button("Open comment").click();
+  await arrives("/site/site-check/7");
+  await thread(remark.number).getByText("Claude addressed this.").waitFor();
+  check("The message about its fix opens the thread and the page", true);
+  await thread(remark.number)
+    .getByRole("button", { name: "Resolve", exact: true })
+    .click();
+  await details.getByText("1 resolved").waitFor();
+  check(
+    "A resolved one leaves the work of the agent",
+    (await listOthers()).length === 0,
+  );
+
+  // A component on the page, and a path that no route has.
+  await page.goto(`${url}/site/site-check`);
+  await ready();
+  await sleep(300);
+  await button("Inspect").click();
+  await frame().getByRole("button", { name: "Save a place" }).click();
+  await box.waitFor();
+  const first = await box.innerText();
+  const choices = box.getByRole("group", { name: "Comment on" });
+  await choices.getByRole("button", { name: "Site card" }).click();
+  const second = await box.innerText();
+  await shot("choose-component");
+  check(
+    "The reviewer can choose a component, and the box says what waits",
+    first.includes("About the page ") &&
+      second.includes("About Site card.") &&
+      second.includes("approval waits"),
+    second.replaceAll("\n", " "),
   );
   await page.keyboard.press("Escape");
   await box.waitFor({ state: "detached" });
+  await page.evaluate(async () => {
+    await fetch("/_design-kit/review", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "add-comment",
+        item: null,
+        place: {
+          view: "site",
+          path: "/site-check-gone/here",
+          device: "desktop",
+          theme: "light",
+        },
+        element: null,
+        text: "From a page that is gone.",
+        severity: "suggestion",
+        source: null,
+        earlierMoves: [],
+      }),
+    });
+  });
+  if ((await details.count()) === 0) await button("Details").click();
+  await listOf("On paths outside the page list")
+    .getByText("From a page that is gone.")
+    .waitFor();
+  await shot("page-gone");
+  await page.goto(`${url}/library/check-site-card`);
+  await details.waitFor();
+  check(
+    "A comment on a page that is gone stays in the panel, and no item is missing",
+    (await page
+      .getByRole("button", { name: /^Comments on missing/ })
+      .count()) === 0,
+  );
+  await page.getByRole("button", { name: /^Comments on pages/ }).click();
+  await listOf("On paths outside the page list").waitFor();
+  check("The item list leads to the comments on pages", true);
 
   // The keys.
   await page.goto(`${url}/site/site-check`);
@@ -950,6 +1137,7 @@ try {
   console.log(output);
 } finally {
   await page?.close();
+  await agent?.stop();
   // The hardest end. Nothing in the command can clean up after itself.
   groupProcesses();
   studio.kill("SIGKILL");
