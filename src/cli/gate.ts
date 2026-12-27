@@ -223,11 +223,22 @@ const configDiagnostic = (message: string): Diagnostic => ({
 async function findUncommitted(root: string): Promise<Diagnostic | null> {
   const { status, stdout } = await runCommand(
     "git",
-    ["status", "--porcelain", "--untracked-files=normal"],
+    [
+      ...["-c", "core.fsmonitor=false"],
+      ...["status", "--porcelain", "--untracked-files=normal"],
+    ],
     { cwd: root, env: { GIT_OPTIONAL_LOCKS: "0" } },
   );
+  if (status !== 0)
+    return {
+      id: "gate.uncommitted",
+      severity: "warning",
+      message:
+        "Git could not say whether some files are not committed. The gate counts only committed files.",
+      fix: 'Run "git status" and look at its error.',
+    };
   const count = stdout.split("\n").filter(Boolean).length;
-  if (status !== 0 || count === 0) return null;
+  if (count === 0) return null;
   return {
     id: "gate.uncommitted",
     severity: "warning",

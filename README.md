@@ -472,7 +472,7 @@ One comment holds the whole design review of one person. It can start with any t
 2. The newest review of a person replaces their older ones, so each review has to be complete. A normal comment replaces nothing.
 3. The approval of the author does not count, but their request for a change does. When one person maintains the repository alone, set `review.authorCanApprove` to `true` in `design-kit.json` on the default branch. The value in the pull request changes nothing. A local change has no known author, so this rule does not apply to it.
 4. A component needs one approval with its current review hash. When its files change, it needs a new one.
-5. A request for a change holds its component back, also after new commits and when someone else approves. It ends when that person posts a new review without it, or when the comment is deleted. A request for a component that the change does not touch holds nothing back, and becomes a note.
+5. A request for a change holds its component back, also after new commits and when someone else approves. It ends when that person posts a new review without it, or when the comment is deleted. An edit that removes the whole review from a comment has the same effect as deleting it. A request for a component that the change does not touch holds nothing back, and becomes a note.
 6. When the newest review of a person is edited, damaged or of another version, it approves nothing and nothing passes. A request for a change could be in it.
 7. A component that Design-Kit cannot check waits, and nobody can approve it.
 8. Without a changed component, the gate passes at once. A removed component needs no approval.

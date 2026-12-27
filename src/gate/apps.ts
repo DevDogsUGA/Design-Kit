@@ -196,7 +196,8 @@ async function readApp(
   const isGone = commit.list(join(commit.root, app)).length === 0;
   if (!isGone)
     try {
-      return await readDecideItems({ base, head, app, installed });
+      const reading = await readDecideItems({ base, head, app, installed });
+      return { ...reading, items: keepHidden(commit, reading.items) };
     } catch (error) {
       if (!(error instanceof DesignKitConfigError)) throw error;
       return {
@@ -217,15 +218,32 @@ async function readApp(
       };
     }
   const before = (await readBaseHashes({ root: base, app, installed })) ?? {};
+  const removed = Object.keys(before)
+    .sort()
+    .map((story): DecideItem => ({ story, state: "removed" }));
   return {
-    items: Object.keys(before)
-      .sort()
-      .map((story) => ({ story, state: "removed" })),
+    items: keepHidden(commit, removed),
     notes: [],
     before,
     after: {},
   };
 }
+
+/**
+ * A story is not removed when a link or a submodule took the place of a folder
+ * above it. The app can still have it, and nobody can see what it is now.
+ */
+const keepHidden = (
+  commit: CommitFiles,
+  items: readonly DecideItem[],
+): DecideItem[] =>
+  items.map((item) => {
+    if (item.state !== "removed") return item;
+    const reason = commit.hiddenBy(join(commit.root, item.story));
+    return reason === null
+      ? item
+      : { story: item.story, state: "unknown", reasons: [reason] };
+  });
 
 /** An approval file is data of the pull request here, so it only informs. */
 function listWithoutApproval(

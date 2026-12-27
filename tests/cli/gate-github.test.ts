@@ -896,6 +896,21 @@ describe.runIf(canPlay)("several apps", () => {
     expect(github.statesOf()).toEqual(["pending"]);
   });
 
+  it.each([
+    ["the stories", "apps/web/src/ui"],
+    ["the apps", "apps"],
+  ])("wait when a link takes the place of the folder of %s", async (_, path) => {
+    renameSync(join(fork, path), join(fork, "moved"));
+    symlinkSync("moved", join(fork, path));
+    push();
+    const result = await run();
+    expect(result.gate?.state).toBe("pending");
+    expect(statesOf(result)[CARD]).toBe("unknown");
+    expect(result.gate?.items[0]?.reasons.join()).toContain(
+      `${path} is a link`,
+    );
+  });
+
   it("pass when the pull request deletes the whole folder of one", async () => {
     rmSync(join(fork, "apps/web"), { recursive: true });
     write("README.md", "# Empty\n");

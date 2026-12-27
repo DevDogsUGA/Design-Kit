@@ -157,18 +157,44 @@ const damaged = (reason: string): ReadRecord => ({ kind: "damaged", reason });
 interface JsonBlock {
   text: string;
   hasEnd: boolean;
+  /** It is in HTML that a page does not show, such as a comment. */
+  isHidden: boolean;
 }
+
+/** HTML whose content is no Markdown, by its start. It ends at `end`. */
+const HTML_BLOCKS: readonly { start: RegExp; end: RegExp }[] = [
+  { start: /^<!--/, end: /-->/ },
+  { start: /^<\?/, end: /\?>/ },
+  { start: /^<!\[CDATA\[/, end: /\]\]>/ },
+  { start: /^<![a-z]/i, end: />/ },
+  {
+    start: /^<(?:pre|script|style|textarea)(?:[\s>]|$)/i,
+    end: /<\/(?:pre|script|style|textarea)>/i,
+  },
+];
+
+/** Such HTML can start a line, and also the text of an entry in a list. */
+const LINE_START = /^\s*(?:(?:[-+*]|\d{1,9}[.)])\s+)*/;
 
 /**
  * The fenced `json` blocks, by the rules of Markdown. A line in a quote starts
  * with ">", so it opens none, and neither does a line inside another block. In
  * GitLab, everything between two lines with only ">>>" is a quote too.
+ *
+ * A block in an HTML comment is in the list, because its author may not know
+ * that nobody sees it.
  */
 function listJsonBlocks(body: string): JsonBlock[] {
   const blocks: JsonBlock[] = [];
   let open: { mark: string; isJson: boolean; lines: string[] } | null = null;
+  /** The end of the HTML around this line. */
+  let htmlEnd: RegExp | null = null;
   const close = (hasEnd: boolean) => {
-    if (open?.isJson) blocks.push({ text: open.lines.join("\n"), hasEnd });
+    if (open?.isJson)
+      blocks.push({
+        ...{ text: open.lines.join("\n"), hasEnd },
+        isHidden: htmlEnd !== null,
+      });
     open = null;
   };
   const lines = body.split(/\r\n|\n|\r/);
@@ -179,6 +205,16 @@ function listJsonBlocks(body: string): JsonBlock[] {
     if (!open && isQuoteMark(line))
       isQuoted = !isQuoted && index < lastQuoteMark;
     if (isQuoted) continue;
+    if (!open && htmlEnd === null) {
+      const text = line.slice(LINE_START.exec(line)?.[0].length ?? 0);
+      htmlEnd = HTML_BLOCKS.find(({ start }) => start.test(text))?.end ?? null;
+    }
+    // The end counts in a block too, because that block is only text there.
+    if (htmlEnd?.test(line)) {
+      close(false);
+      htmlEnd = null;
+      continue;
+    }
     const [, mark, rest = ""] = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line) ?? [];
     if (open) {
       const isEnd =
@@ -199,17 +235,30 @@ function listJsonBlocks(body: string): JsonBlock[] {
 
 const isQuoteMark = (line: string): boolean => /^ {0,3}>>>\s*$/.test(line);
 
-function readBlock({ text, hasEnd }: JsonBlock): ReadRecord {
+/** The key in JSON that nobody can parse: in quotes, before a colon, or cut off. */
+const BROKEN_KEY = new RegExp(
+  `(["'])${KEY}\\1|(?:^|[{,])\\s*${KEY}\\s*:|["']${KEY}\\s*$`,
+);
+
+const HIDDEN =
+  "Its block is in HTML that the page does not show, so nobody sees it.";
+
+function readBlock({ text, hasEnd, isHidden }: JsonBlock): ReadRecord {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    if (!text.includes(KEY)) return { kind: "none" };
+    const plain = text.replace(/\\u([0-9a-f]{4})/gi, (_, code: string) =>
+      String.fromCharCode(Number.parseInt(code, 16)),
+    );
+    if (!BROKEN_KEY.test(plain)) return { kind: "none" };
+    if (isHidden) return damaged(HIDDEN);
     return damaged(
       hasEnd ? "Its block is not valid JSON." : "Its block has no end.",
     );
   }
   if (!isRecord(value) || !Object.hasOwn(value, KEY)) return { kind: "none" };
+  if (isHidden) return damaged(HIDDEN);
   if (!hasEnd) return damaged("Its block has no end.");
   const repeated = findRepeatedKey(text);
   if (repeated !== null)
