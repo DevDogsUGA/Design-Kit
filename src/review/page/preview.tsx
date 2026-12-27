@@ -10,6 +10,7 @@ import type {
   TrackedElement,
 } from "../frame-messages";
 import { cls, useSize } from "../ui/ui";
+import type { PreviewState } from "./seen";
 
 /**
  * The preview runs the code of the pull request, on the same origin as this
@@ -48,7 +49,7 @@ export function Preview({
   isInspecting,
   onPick,
   onStop,
-  onShown,
+  onState,
 }: {
   /** Address of the folder with the built Storybook. */
   storybook: string;
@@ -63,7 +64,7 @@ export function Preview({
   onPick: (element: PickedElement) => void;
   /** The person pressed Escape in the preview. */
   onStop: () => void;
-  onShown: () => void;
+  onState: (state: Exclude<PreviewState, "loading">) => void;
 }) {
   const [host, { width: room }] = useSize();
   const frame = useRef<HTMLIFrameElement>(null);
@@ -74,6 +75,7 @@ export function Preview({
     if (theme) url.searchParams.set("globals", `theme:${theme}`);
     return url.href;
   });
+  const hasRendered = useRef(false);
   const [isShown, setShown] = useState(false);
   const [isSlow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,7 +117,11 @@ export function Preview({
         break;
     }
   }
-  /** Nothing that a preview says can mark an item. */
+  /**
+   * Nothing that a preview says can mark an item. "rendered" opens the Approve
+   * button of the item that the preview belongs to, and of no other one. A
+   * hostile preview can say it too early, and still only the person can press.
+   */
   function receive({ source, origin, data }: MessageEvent) {
     const node = frame.current;
     if (!node || source !== node.contentWindow || origin !== OPAQUE_ORIGIN)
@@ -127,12 +133,16 @@ export function Preview({
         break;
       case "rendered":
         setShown(true);
-        onShown();
+        // Storybook says it twice for a story with a play function, and a
+        // hostile preview without an end. Each one makes the page read files.
+        if (!hasRendered.current) onState("rendered");
+        hasRendered.current = true;
         ask({ type: "watch-content" });
         break;
       case "failed":
         setShown(true);
         setError(message.issue.text);
+        onState("failed");
         ask({ type: "watch-content" });
         break;
       case "content":
@@ -148,14 +158,18 @@ export function Preview({
         break;
     }
   }
-  const latest = useRef({ receive, askTools });
+  function giveUp() {
+    setSlow(true);
+    if (!isShown) onState("silent");
+  }
+  const latest = useRef({ receive, askTools, giveUp });
   useLayoutEffect(() => {
-    latest.current = { receive, askTools };
+    latest.current = { receive, askTools, giveUp };
   });
   useEffect(() => {
     const listen = (event: MessageEvent) => latest.current.receive(event);
     window.addEventListener("message", listen);
-    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    const timer = setTimeout(() => latest.current.giveUp(), SLOW_MS);
     return () => {
       window.removeEventListener("message", listen);
       clearTimeout(timer);

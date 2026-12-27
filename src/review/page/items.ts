@@ -60,10 +60,17 @@ const NO_BUNDLE: BundleState = {
 
 export function bundleStateOf(
   { change }: Pick<GateFile, "change">,
+  { folder }: Pick<GateApp, "folder">,
   reading: BundleReading,
 ): BundleState {
   if (reading.kind !== "read") return { kind: "none", reason: reading.error };
   const { bundle } = reading;
+  // `design-kit publish` refuses such a bundle too.
+  if (bundle.app.path !== (folder === "." ? "" : folder))
+    return {
+      kind: "none",
+      reason: "The previews in this place are of another app.",
+    };
   // Two local versions without a commit are the files of one working tree.
   if (bundle.head === change.head) return { kind: "current", bundle };
   const wanted =
@@ -152,6 +159,21 @@ function listAppItems(
         (a.story < b.story ? -1 : 1),
     );
 }
+
+/** After this nobody can approve anything on the page. */
+export const closeApprovals = (
+  items: readonly PageItem[],
+  reason: string,
+): PageItem[] =>
+  items.map((item) =>
+    item.approval.kind === "open"
+      ? { ...item, approval: { kind: "closed", reason } }
+      : item,
+  );
+
+/** The review hash of an item, or null when nobody can approve it. */
+export const hashOf = (item: GateItem | undefined): string | null =>
+  item?.state === "changed" || item?.state === "added" ? item.hash : null;
 
 function placeOf({ state }: GateItem): "review" | "other" | "removed" {
   switch (state) {

@@ -75,6 +75,11 @@ const bundle = (): ReviewBundle => ({
   ],
   problems: ["Storybook has no prop types for Intro."],
   storybook: { files: 94, bytes: 10_000_000 },
+  digests: {
+    file: "d".repeat(64),
+    storybook: "e".repeat(64),
+    images: "f".repeat(64),
+  },
 });
 
 const read = (value: unknown) => readBundle(JSON.stringify(value));
@@ -266,6 +271,11 @@ describe("readBundle", () => {
       "storyTests[0].result",
     ],
     ["a size below zero", { storybook: { files: -1, bytes: 0 } }, "files"],
+    [
+      "a digest that is none",
+      { digests: { ...bundle().digests, storybook: "" } },
+      "digests.storybook",
+    ],
     ["a problem as an object", { problems: [{}] }, "problems[0]"],
     ["a design file with errors", { design: { designs: [] } }, "design"],
     [

@@ -7,12 +7,21 @@ import { DEVICE_ICONS, Labelled, THEMES } from "../ui/bars";
 import { listNames } from "../ui/context";
 import { cls, Icon } from "../ui/ui";
 import { BeforeAfter } from "./before-after";
+import {
+  commentOf,
+  type Draft,
+  type DraftStore,
+  forgetElement,
+  moveDraft,
+  pickElement,
+  placeElsewhere,
+  writeDraft,
+} from "./drafts";
 import { imagesOf, type ImagesState } from "./images";
 import type { BundleState, PageItem } from "./items";
-import { imageFolderOf, storybookOf } from "./load";
+import { imageFolderOf, storybookOf, type VersionCheck } from "./load";
 import {
   addComment,
-  approve,
   describePin,
   LONGEST_COMMENT,
   type Mark,
@@ -20,8 +29,9 @@ import {
   removeComment,
   withdraw,
 } from "./marks";
-import { type PickedElement, Preview } from "./preview";
+import { Preview } from "./preview";
 import { placeLink } from "./place";
+import { NOTHING_SEEN, type PreviewState, reasonToWait, see } from "./seen";
 
 /** One name for each state, in the list and next to the name of the item. */
 const STATE_NAMES = {
@@ -136,9 +146,6 @@ function ItemLink({
 
 // ---- One item
 
-/** Comments that the person writes, by the key of the item. They outlive it. */
-type Drafts = Map<string, string>;
-
 interface Shown {
   story: string;
   device: Device;
@@ -154,6 +161,8 @@ export function ItemPanel({
   drafts,
   next,
   onChange,
+  onRendered,
+  onApprove,
 }: {
   item: PageItem;
   bundle: BundleState | null;
@@ -162,10 +171,14 @@ export function ItemPanel({
   /** The address of the page. */
   base: string;
   marks: Marks;
-  drafts: Drafts;
+  drafts: DraftStore;
   /** The next item without a mark. */
   next: PageItem | null;
   onChange: (marks: Marks) => void;
+  /** Looks for a newer version of the review. */
+  onRendered: () => Promise<VersionCheck>;
+  /** The same, and marks the item when there is none. */
+  onApprove: () => Promise<VersionCheck>;
 }) {
   const { story, approval, gate } = item;
   const mark = marks.get(story);
@@ -173,8 +186,38 @@ export function ItemPanel({
   const title = useRef<HTMLHeadingElement>(null);
   // The link of the list keeps the focus otherwise, which a phone hides.
   useEffect(() => title.current?.focus(), []);
+  const [seen, setSeen] = useState(NOTHING_SEEN);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [isAsking, setAsking] = useState(false);
+  /** Only the answer to the newest question counts. */
+  const questions = useRef(0);
+  async function ask(question: () => Promise<VersionCheck>) {
+    const own = (questions.current += 1);
+    const found = await question();
+    if (own === questions.current)
+      setProblem(found.kind === "failed" ? found.error : null);
+  }
+  async function pressApprove() {
+    if (isAsking) return;
+    setAsking(true);
+    await ask(onApprove);
+    setAsking(false);
+  }
   const isApproved = mark?.verdict === "approved";
-  const isBlocked = approval.kind === "closed" || mark?.verdict === "changes";
+  /** While this has a text, nobody can press the button. */
+  const wait =
+    approval.kind === "closed"
+      ? approval.reason
+      : mark?.verdict === "changes"
+        ? "You asked for a change. Remove your comments to approve the component."
+        : isApproved
+          ? null
+          : reasonToWait(seen);
+  const failed =
+    wait === null && !isApproved && problem !== null
+      ? `${problem} Press Approve to try again.`
+      : null;
+  const why = wait ?? failed;
   return (
     <article className="itemPanel" aria-labelledby="item-name">
       {/* It never scrolls and holds nothing of a preview, so no preview can move
@@ -221,9 +264,10 @@ export function ItemPanel({
               <button
                 type="button"
                 className="primary"
-                disabled={isBlocked}
-                aria-describedby={isBlocked ? "why-closed" : undefined}
-                onClick={() => onChange(approve(marks, item))}
+                disabled={wait !== null}
+                aria-busy={isAsking}
+                aria-describedby={why !== null ? "why-closed" : undefined}
+                onClick={() => void pressApprove()}
               >
                 <Check />
                 Approve
@@ -243,15 +287,14 @@ export function ItemPanel({
         </div>
       </header>
       <div className="scrollArea" tabIndex={-1}>
-        {approval.kind === "closed" && (
-          <p className="notice" id="why-closed">
-            {approval.reason}
-          </p>
-        )}
-        {approval.kind === "open" && mark?.verdict === "changes" && (
-          <p className="notice" id="why-closed">
-            You asked for a change. Remove your comments to approve the
-            component.
+        {why !== null && (
+          <p
+            key={failed === null ? "wait" : "failed"}
+            className="notice"
+            id="why-closed"
+            role={failed === null ? undefined : "alert"}
+          >
+            {why}
           </p>
         )}
         {item.because.length > 0 && (
@@ -268,6 +311,10 @@ export function ItemPanel({
         )}
         <Variations
           {...{ item, marks, drafts, onChange, field, images }}
+          onPreview={(state) => {
+            setSeen((before) => see(before, state));
+            if (state === "rendered") void ask(onRendered);
+          }}
           bundle={!bundle || bundle.kind === "none" ? null : bundle.bundle}
           storybook={storybookOf(item.app, base)}
           imageFolder={imageFolderOf(item.app, base)}
@@ -288,6 +335,7 @@ function Variations({
   drafts,
   field,
   onChange,
+  onPreview,
 }: {
   item: PageItem;
   bundle: ReviewBundle | null;
@@ -295,9 +343,10 @@ function Variations({
   imageFolder: string;
   storybook: string;
   marks: Marks;
-  drafts: Drafts;
+  drafts: DraftStore;
   field: RefObject<HTMLTextAreaElement | null>;
   onChange: (marks: Marks) => void;
+  onPreview: (state: PreviewState) => void;
 }) {
   const schemes = bundle?.colorSchemes ?? [];
   const stories = item.shown?.stories ?? [];
@@ -308,17 +357,25 @@ function Variations({
   });
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
   const [isInspecting, setInspecting] = useState(false);
-  const [picked, setPicked] = useState<PickedElement | null>(null);
+  const [draft, setDraft] = useState(() => drafts.get(item.story));
+  function changeDraft(next: Draft | null) {
+    setDraft(next);
+    drafts.set(item.story, next);
+  }
   const story = stories.find(({ slug }) => slug === shown.story);
-  const variation = story && `${story.slug}/${shown.device}/${shown.theme}`;
+  const variation = story
+    ? `${story.slug}/${shown.device}/${shown.theme}`
+    : null;
+  const picked = draft?.variation === variation ? draft?.element : null;
   const beforeAfter = story && imagesOf(images, item, story.slug, shown.theme);
   const mark = marks.get(item.story);
   const comments = mark?.verdict === "changes" ? mark.comments : [];
   function show(change: Partial<Shown>) {
-    setShown({ ...shown, ...change });
-    // The element of another preview would be a wrong place for the comment.
-    setPicked(null);
+    const next = { ...shown, ...change };
+    setShown(next);
     setInspecting(false);
+    // The same variation keeps its preview, and that one says nothing again.
+    if (JSON.stringify(next) !== JSON.stringify(shown)) onPreview("loading");
   }
   return (
     <>
@@ -415,12 +472,16 @@ function Variations({
                 : []),
             ]}
             onPick={(element) => {
-              setPicked(element);
+              changeDraft(pickElement(draft, element, variation));
               setInspecting(false);
               field.current?.focus();
             }}
             onStop={() => setInspecting(false)}
-            onShown={() => setSeen((before) => new Set(before).add(story.slug))}
+            onState={(state) => {
+              onPreview(state);
+              if (state === "rendered")
+                setSeen((before) => new Set(before).add(story.slug));
+            }}
           />
           {beforeAfter && (
             <BeforeAfter
@@ -433,9 +494,8 @@ function Variations({
       )}
       {item.canRequest && item.gate.state !== "removed" && (
         <Comments
-          {...{ item, marks, drafts, onChange, field, picked }}
-          variation={variation}
-          onForget={() => setPicked(null)}
+          {...{ item, marks, onChange, field, draft, variation }}
+          onDraft={changeDraft}
         />
       )}
     </>
@@ -445,43 +505,29 @@ function Variations({
 function Comments({
   item,
   marks,
-  drafts,
+  draft,
   variation,
-  picked,
   field,
-  onForget,
+  onDraft,
   onChange,
 }: {
   item: PageItem;
   marks: Marks;
-  drafts: Drafts;
+  draft: Draft | null;
   /** What the preview shows, such as "outline/phone/dark". */
-  variation: string | undefined;
-  picked: PickedElement | null;
+  variation: string | null;
   field: RefObject<HTMLTextAreaElement | null>;
-  onForget: () => void;
+  onDraft: (draft: Draft | null) => void;
   onChange: (marks: Marks) => void;
 }) {
-  const [text, write] = useState(() => drafts.get(item.story) ?? "");
-  function setText(next: string) {
-    write(next);
-    drafts.set(item.story, next);
-  }
   const mark = marks.get(item.story);
   const comments = mark?.verdict === "changes" ? mark.comments : [];
-  const place = picked && describePin(picked);
+  const comment = draft && commentOf(draft);
+  const elsewhere = placeElsewhere(draft, variation);
   function add() {
-    const words = text.trim();
-    if (!words) return;
-    onChange(
-      addComment(marks, item, {
-        text: place ? `${place}: ${words}` : words,
-        ...(variation !== undefined && { variation }),
-        ...(picked && { pin: { path: picked.path, name: picked.name } }),
-      }),
-    );
-    setText("");
-    onForget();
+    if (!comment) return;
+    onChange(addComment(marks, item, comment));
+    onDraft(null);
   }
   return (
     <section className="comments" aria-label="What needs a change">
@@ -509,10 +555,30 @@ function Comments({
           add();
         }}
       >
-        {place && (
+        {draft && elsewhere !== null && (
           <p className="row">
-            <span>{place}.</span>
-            <button type="button" className="link" onClick={onForget}>
+            <span>
+              This comment is about {elsewhere}, which is not on the screen.
+            </span>
+            {variation !== null && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => onDraft(moveDraft(draft, variation))}
+              >
+                Use the one on the screen
+              </button>
+            )}
+          </p>
+        )}
+        {draft?.element && (
+          <p className="row">
+            <span>{describePin(draft.element)}.</span>
+            <button
+              type="button"
+              className="link"
+              onClick={() => onDraft(forgetElement(draft))}
+            >
               Not about this element
             </button>
           </p>
@@ -523,11 +589,13 @@ function Comments({
           placeholder="What should change?"
           rows={3}
           maxLength={LONGEST_COMMENT}
-          value={text}
-          onChange={({ target }) => setText(target.value)}
+          value={draft?.text ?? ""}
+          onChange={({ target }) =>
+            onDraft(writeDraft(draft, target.value, variation))
+          }
         />
         <div className="row">
-          <button type="submit" disabled={!text.trim()}>
+          <button type="submit" disabled={!comment}>
             Ask for this change
           </button>
           {mark?.verdict === "approved" && (

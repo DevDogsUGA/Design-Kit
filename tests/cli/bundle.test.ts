@@ -374,6 +374,47 @@ for (const [name, size] of [["film.mp4", ${bytes + 1}], ["short.mp4", ${bytes}]]
       expect(readFileSync(join(out, "review.json"), "utf8")).toBe(before);
     });
 
+    it.each([
+      ["storybook/index.html", "manager", "MANAGER"],
+      ["review.json", '"name":"Button"', '"name":"BUTTON"'],
+    ])("is refused when %s has an edit of the same length", async (...edit) => {
+      const [path, from, to] = edit;
+      await bundle();
+      const text = readFileSync(join(out, path), "utf8").replace(from, to);
+      write(path, text, out);
+      expect(text).toContain(to);
+      expect(await bundle()).toMatchObject(refused);
+      expect(readFileSync(join(out, path), "utf8")).toBe(text);
+    });
+
+    it("keeps its bundle until the next one is complete", async () => {
+      await bundle("--head", HEAD);
+      writeStorybook({ program: "process.exit(1);" });
+      expect(await bundle()).toMatchObject({ code: 3 });
+      expect(written().head).toBe(HEAD);
+      expect(readdirSync(root).sort()).toEqual([".git", "apps", "out"]);
+      // The first run still knows its files.
+      writeStorybook();
+      expect(await bundle()).toMatchObject({ code: 0 });
+    });
+
+    it("is refused when someone changes it during the build", async () => {
+      await bundle();
+      const page = join(out, "storybook/index.html");
+      writeStorybook({
+        program: `writeFileSync(${JSON.stringify(page)}, "mine");`,
+      });
+      expect(await bundle()).toMatchObject({
+        code: 4,
+        result: {
+          created: [],
+          updated: [],
+          diagnostics: [{ id: "bundle.folder-not-empty" }],
+        },
+      });
+      expect(readFileSync(page, "utf8")).toBe("mine");
+    });
+
     it("is refused with a Storybook that nobody described", async () => {
       write("storybook/index.html", "mine", out);
       expect(await bundle()).toMatchObject(refused);
@@ -654,6 +695,7 @@ exports.chromium = {
   it.each([
     ["a new file in images", "images/notes.txt"],
     ["a changed images.json", "images.json"],
+    ["a changed image", "images/1-after.png"],
   ])("refuses a folder with %s", async (_, path) => {
     writePlaywright();
     await withImages();
@@ -787,6 +829,18 @@ exports.chromium = {
     });
     expect(existsSync(join(base, "review.json"))).toBe(true);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "finds that both folders are one through a link",
+    async () => {
+      symlinkSync(root, join(root, "link"));
+      out = join(root, "link/base/new");
+      expect(await withImages()).toMatchObject({
+        code: 2,
+        ...diagnostic("bundle.folders-overlap"),
+      });
+    },
+  );
 });
 
 describe("readTestReport", () => {

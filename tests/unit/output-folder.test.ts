@@ -1,0 +1,192 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, win32 } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  digestOfFiles,
+  hashFiles,
+  isInside,
+  measureFolder,
+  overlap,
+  replaceFolder,
+} from "../../src/bundle/output-folder";
+
+let root: string;
+const path = (name: string) => join(root, name);
+const read = (name: string) => readFileSync(path(name), "utf8");
+function write(name: string, text: string) {
+  mkdirSync(dirname(path(name)), { recursive: true });
+  writeFileSync(path(name), text);
+}
+
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-output-")));
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+const onUnix = it.skipIf(process.platform === "win32");
+
+describe("the files of a folder", () => {
+  it("have a digest over their paths and their content", () => {
+    write("a/one.txt", "1");
+    write("a/sub/two.txt", "2");
+    const before = digestOfFiles(hashFiles(path("a")));
+    expect(before).toMatch(/^[0-9a-f]{64}$/);
+    expect(digestOfFiles(hashFiles(path("a")))).toBe(before);
+    // The same number of bytes.
+    write("a/sub/two.txt", "3");
+    expect(digestOfFiles(hashFiles(path("a")))).not.toBe(before);
+    write("a/sub/two.txt", "2");
+    renameSync(path("a/one.txt"), path("a/uno.txt"));
+    expect(digestOfFiles(hashFiles(path("a")))).not.toBe(before);
+  });
+
+  onUnix("are never those behind a link", () => {
+    write("a/one.txt", "1");
+    write("a/sub/two.txt", "2");
+    symlinkSync(root, path("a/sub/up"));
+    symlinkSync("loop", path("a/loop"));
+    const files = hashFiles(path("a"));
+    expect([...files.keys()].sort()).toEqual([
+      ...["loop", "one.txt", "sub/two.txt", "sub/up"],
+    ]);
+    expect([files.get("loop"), files.get("sub/up")]).toEqual([null, null]);
+    expect(digestOfFiles(files)).toBeNull();
+    expect(measureFolder(path("a"))).toBeNull();
+  });
+});
+
+describe("where a folder is", () => {
+  it("is inside another one by whole names", () => {
+    expect(isInside("/a/b", "/a")).toBe(true);
+    expect(isInside("/a", "/a")).toBe(true);
+    expect(isInside("/a/..b", "/a")).toBe(true);
+    expect(isInside("/ab", "/a")).toBe(false);
+    expect(isInside("/a", "/a/b")).toBe(false);
+  });
+
+  it("ignores the case on Windows", () => {
+    expect(isInside("c:\\work\\Out\\x", "C:\\Work\\out", win32)).toBe(true);
+    expect(isInside("D:\\work", "C:\\work", win32)).toBe(false);
+  });
+
+  onUnix("follows a link, also when the end does not exist yet", () => {
+    mkdirSync(path("real/bundles"), { recursive: true });
+    symlinkSync(path("real"), path("link"));
+    expect(overlap(path("link/bundles/new/out"), path("real/bundles"))).toBe(
+      true,
+    );
+    expect(overlap(path("real/bundles"), path("link"))).toBe(true);
+    expect(overlap(path("link/other"), path("real/bundles"))).toBe(false);
+  });
+});
+
+describe("replaceFolder", () => {
+  const allow = () => null;
+  const put =
+    (text: string, problem: string | null = null) =>
+    (folder: string) => {
+      writeFileSync(join(folder, "a.txt"), text);
+      return Promise.resolve(problem);
+    };
+  /** What is in `root`. A leftover of a run would be there too. */
+  const names = () => readdirSync(root).sort();
+
+  it("writes next to the output, and leaves only the output", async () => {
+    write("out/old.txt", "old");
+    const answer = await replaceFolder({
+      out: path("out"),
+      refusal: allow,
+      write: async (folder) => {
+        expect(dirname(dirname(folder))).toBe(root);
+        expect(read("out/old.txt")).toBe("old");
+        return put("new")(folder);
+      },
+    });
+    expect(answer).toEqual({ kind: "written" });
+    expect(readdirSync(path("out"))).toEqual(["a.txt"]);
+    expect(names()).toEqual(["out"]);
+  });
+
+  it("creates the folders above a new output", async () => {
+    const out = path("x/y/out");
+    await replaceFolder({ out, refusal: allow, write: put("new") });
+    expect(read("x/y/out/a.txt")).toBe("new");
+  });
+
+  it("leaves the old output after a problem or an error", async () => {
+    write("out/old.txt", "old");
+    const out = path("out");
+    expect(
+      await replaceFolder({ out, refusal: allow, write: put("new", "No.") }),
+    ).toEqual({ kind: "failed", problem: "No." });
+    const failing = () => Promise.reject(new Error("The disk is full."));
+    await expect(
+      replaceFolder({ out, refusal: allow, write: failing }),
+    ).rejects.toThrow("full");
+    expect(readdirSync(out)).toEqual(["old.txt"]);
+    expect(names()).toEqual(["out"]);
+  });
+
+  it("checks the old output again before it replaces it", async () => {
+    write("out/old.txt", "old");
+    const answer = await replaceFolder({
+      out: path("out"),
+      refusal: () => (existsSync(path("out/mine.txt")) ? "Mine." : null),
+      write: async (folder) => {
+        write("out/mine.txt", "mine");
+        return put("new")(folder);
+      },
+    });
+    expect(answer).toEqual({ kind: "refused", reason: "Mine." });
+    expect(read("out/mine.txt")).toBe("mine");
+    expect(names()).toEqual(["out"]);
+  });
+
+  /** Fails from the second move on, `times` times. */
+  const failingRename = (times: number) => {
+    let moves = 0;
+    return (from: string, to: string) => {
+      moves += 1;
+      if (moves > 1 && moves <= 1 + times) throw new Error("It is locked.");
+      renameSync(from, to);
+    };
+  };
+
+  it("moves the old output back when the second move fails", async () => {
+    write("out/old.txt", "old");
+    await expect(
+      replaceFolder({
+        ...{ out: path("out"), refusal: allow, write: put("new") },
+        rename: failingRename(1),
+      }),
+    ).rejects.toThrow("locked");
+    expect(read("out/old.txt")).toBe("old");
+    expect(names()).toEqual(["out"]);
+  });
+
+  it("keeps the old output, and says where, when it cannot move it back", async () => {
+    write("out/old.txt", "old");
+    const error: unknown = await replaceFolder({
+      ...{ out: path("out"), refusal: allow, write: put("new") },
+      rename: failingRename(2),
+    }).catch((reason: unknown) => reason);
+    const [left = ""] = names();
+    expect(names()).toHaveLength(1);
+    expect(read(`${left}/old/old.txt`)).toBe("old");
+    expect(String(error)).toContain(join(root, left, "old"));
+  });
+});

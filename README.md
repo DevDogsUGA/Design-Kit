@@ -521,7 +521,7 @@ These diagnostics are errors of the command itself:
 npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit>
 ```
 
-The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own, and refuses a folder with other files. When it cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`. The warning `bundle.file-too-large` names a file over 100 MiB, because `design-kit publish` refuses a bundle with one.
+The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own when the new one is complete. It refuses a folder with other files, and one where someone changed a file since. When it cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`. The warning `bundle.file-too-large` names a file over 100 MiB, because `design-kit publish` refuses a bundle with one.
 
 - `--page-origin <origin>` names the one origin whose page can use Inspect in the previews, such as `https://review.example.com`. Without it, that is the origin of the bundle. The page must not have the referrer policy `no-referrer`.
 - `--story-tests <report>` adds the results of the story tests. The report comes from `vitest run --project storybook --reporter=json --outputFile=<report>`.
@@ -571,7 +571,7 @@ The first command exits with 1 while components wait for a review, and it still 
 
 - `--gate <file>` is the `gate.json` that `design-kit gate` writes. It names the changed components and their review hashes.
 - `--bundle <folder>` has the output of `design-kit bundle` for each app. The name of a subfolder is `root` for an app at the root of the repository, and otherwise the path of the app with `--` for each slash, such as `apps--web`. An app without a bundle gets no previews, and the others still work.
-- `--out <folder>` gets the page. The command replaces a page of its own, and refuses a folder with any other file.
+- `--out <folder>` gets the page. The command replaces a page of its own, and refuses a folder with any other file or with one that someone changed since.
 
 ![The Design step with the list of changed components, the preview of an event card, and a comment on one of its elements](docs/review-page.png)
 
@@ -583,30 +583,37 @@ The page works from any subfolder of a site. It has three steps:
 
 Your newest review replaces the older one completely. To keep what the older one says, paste it in the last step, or let the page look for it on GitHub. The page asks GitHub only when you press that button, without a token, so it works for public repositories.
 
-When the bundle has [images before and after](#images-before-and-after), the Design step shows them below the live preview, for the story and the theme that you chose. The page says when they are missing or failed. The code of the pull request made the images, so look at the live preview before you approve.
+When the bundle has [images before and after](#images-before-and-after), the Design step shows them below the live preview, for the story and the theme that you chose. The page says when they are missing or failed, and shows none when their base is another commit than the one that the check compared with. The code of the pull request made the images and the result of the comparison, so look at the live preview before you approve.
 
-You can approve a component only when the previews show the newest commit of the pull request. Until the next build is ready, you can still ask for a change.
+You can approve a component only when the previews show the newest commit of the pull request, and after at least one of its stories has rendered on the page. Until the next build is ready, you can still ask for a change. The path below the name is what you approve, and the preview is only what the build of the pull request says that it is.
 
-| Message                                     | What to do                                                                                                  |
-| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
-| The previews show the commit 0f3c1d2b.      | Wait for the build of the newest commit, then reload the page                                               |
-| There are no previews of this app yet.      | Look at the build of the pull request. It may still run, or have failed                                     |
-| Design-Kit cannot check this component.     | Read the reasons on the page. Nobody can approve the component before they are gone                         |
-| The preview did not start.                  | Let the web server send the header `Access-Control-Allow-Origin: *` with every file. GitHub Pages does that |
-| The build has no preview of this component. | Give the component a story that the build can render                                                        |
+The page looks for a newer version after each preview has rendered and when you press Approve. When it finds one, you cannot approve anything until you load the page again. Your comments, your drafts, and your approvals of components that did not change again stay in the tab.
 
-The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame and keep nothing. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
+A comment that you have not added yet keeps its story, size, theme and element while you look at another one.
+
+| Message                                                       | What to do                                                                                                  |
+| :------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
+| The previews show the commit 0f3c1d2b.                        | Wait for the build of the newest commit, then reload the page                                               |
+| There are no previews of this app yet.                        | Look at the build of the pull request. It may still run, or have failed                                     |
+| Design-Kit cannot check this component.                       | Read the reasons on the page. Nobody can approve the component before they are gone                         |
+| The preview did not start.                                    | Let the web server send the header `Access-Control-Allow-Origin: *` with every file. GitHub Pages does that |
+| The build has no preview of this component.                   | Give the component a story that the build can render                                                        |
+| The story reported an error.                                  | Look at another story of the component, or ask for a change                                                 |
+| There is a newer version of this review.                      | Press "Load the page again"                                                                                 |
+| The page could not find out whether there is a newer version. | Press Approve again when the server of the page answers                                                     |
+
+The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame when it opens, and the two storages keep their entries only until it closes. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks and drafts only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
 
 These diagnostics are errors and warnings of the command itself:
 
-| ID                             | Meaning                                                                         |
-| :----------------------------- | :------------------------------------------------------------------------------ |
-| `review-page.gate-invalid`     | Nobody can read the file for `--gate`, or it is damaged or from a newer version |
-| `review-page.folders-overlap`  | One of the folders for `--bundle` and `--out` is inside the other               |
-| `review-page.folder-not-empty` | The folder for `--out` has files that this command did not write                |
-| `review-page.no-bundle`        | A warning. An app has no bundle, so the page shows no previews of it            |
-| `review-page.bundle-refused`   | A warning. The bundle of an app lacks a file or has a link, so it is left out   |
-| `review-page.images-refused`   | A warning. An image or `images.json` is wrong, so it is left out                |
+| ID                             | Meaning                                                                                                               |
+| :----------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
+| `review-page.gate-invalid`     | Nobody can read the file for `--gate`, or it is damaged or from a newer version                                       |
+| `review-page.folders-overlap`  | One of the folders for `--bundle` and `--out` is inside the other                                                     |
+| `review-page.folder-not-empty` | The folder for `--out` has files that this command did not write, or that someone changed                             |
+| `review-page.no-bundle`        | A warning. An app has no bundle, so the page shows no previews of it                                                  |
+| `review-page.bundle-refused`   | A warning. The bundle of an app lacks a file, has a link, or has a `review.json` that is too large, so it is left out |
+| `review-page.images-refused`   | A warning. An image or `images.json` is wrong, so it is left out                                                      |
 
 ### Publish a design review
 

@@ -47,6 +47,18 @@ export interface ReviewBundle {
   problems: string[];
   /** The size of the folder `storybook`. */
   storybook: { files: number; bytes: number };
+  /**
+   * SHA-256 of what the command wrote. Its next run compares them, so that it
+   * replaces no file that someone changed. They prove nothing to anyone else.
+   */
+  digests: {
+    /** Of this file, with an empty text in the place of this digest. */
+    file: string;
+    /** Of the folder `storybook`. */
+    storybook: string;
+    /** Of `images.json` and the folder `images`. Null without them. */
+    images: string | null;
+  };
 }
 
 /** One story file or MDX page. Every path starts at the root of the repository. */
@@ -108,6 +120,12 @@ export type BundleReading =
   /** A later Design-Kit wrote it. */
   | { kind: "newer"; version: number; error: string }
   | { kind: "invalid"; error: string };
+
+/**
+ * More bytes than this are always more than `characters` in UTF-8, so nobody has
+ * to read the file to refuse it.
+ */
+export const longestInBytes = (characters: number): number => characters * 3;
 
 export function readBundle(text: string): BundleReading {
   if (text.length > BUNDLE_LIMITS.characters)
@@ -230,7 +248,7 @@ function readVersion1(value: Record<string, unknown>): ReviewBundle {
   const fields = readFields(value, "The file", [
     ...["designKitBundle", "kitVersion", "head", "base", "app"],
     ...["colorSchemes", "devices", "design", "items", "storyTests"],
-    ...["problems", "storybook"],
+    ...["problems", "storybook", "digests"],
   ]);
   const { items, storyIds } = readItems(fields.items);
   return {
@@ -254,6 +272,7 @@ function readVersion1(value: Record<string, unknown>): ReviewBundle {
       readText,
     ),
     storybook: readFolderSize(fields.storybook),
+    digests: readDigests(fields.digests),
   };
 }
 
@@ -484,6 +503,18 @@ export function readFolderSize(
   return {
     files: readCount(fields.files, `${where}.files`),
     bytes: readCount(fields.bytes, `${where}.bytes`),
+  };
+}
+
+function readDigests(value: unknown): ReviewBundle["digests"] {
+  const fields = readFields(value, "digests", ["file", "storybook", "images"]);
+  return {
+    file: readMatch(fields.file, "digests.file", HASH),
+    storybook: readMatch(fields.storybook, "digests.storybook", HASH),
+    images:
+      fields.images === null
+        ? null
+        : readMatch(fields.images, "digests.images", HASH),
   };
 }
 
