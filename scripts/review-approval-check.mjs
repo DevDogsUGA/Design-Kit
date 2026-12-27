@@ -1059,7 +1059,7 @@ try {
   await panel.getByText(/^The play function failed in th/).waitFor();
   await look("only-story-test", [1500, 375]);
   await page.goto(`${sidebarStep}/variations?story=plain`);
-  await settled(1);
+  await settled(perStory);
   check(
     "A preview says when only the story test passed",
     (await panel.getByText(/^The play function failed in th/).count()) === 0,

@@ -22,7 +22,7 @@ import {
   storyName,
   useScreenName,
 } from "./checks";
-import { count, FailureNote, listNames, useStudio } from "./context";
+import { count, FailureNote, useStudio } from "./context";
 import { rowsOf } from "./groups";
 import { waitsForComment } from "./status";
 import { tip } from "./tooltips";
@@ -154,10 +154,10 @@ export function Variations({
             <p className="warning">
               {shown.length === 1
                 ? "The play function failed in this preview"
-                : `The play function failed in the preview of ${listNames(shown.filter((variation) => variation.passedOnlyInTest).map(nameOf))}`}{" "}
-              and passed in its story test. The preview may show a state that
-              the story does not end in, for example when the play function
-              needs the keyboard focus. Open the story in Storybook to compare.
+                : 'The play function failed in the previews with "Story test passed"'}
+              . The story test runs in a page of its own, so its result counts.
+              The preview may show a state that the story does not end in. Open
+              the story in Storybook to compare.
             </p>
           )}
           <Findings item={item} review={review} variations={shown} />
@@ -185,7 +185,9 @@ function CheckResult({ variation }: { variation: Variation }) {
   return isUnchecked(variation) ? (
     <span>Not checked</span>
   ) : (
-    <span className="done">Checks passed</span>
+    <span className="done">
+      {variation.passedOnlyInTest ? "Story test passed" : "Checks passed"}
+    </span>
   );
 }
 

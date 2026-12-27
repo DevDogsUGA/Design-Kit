@@ -173,7 +173,7 @@ A move can change the Storybook id of a component. Approve then writes the new i
 
 ### Checks
 
-When a play function fails in a preview, the studio runs the story test of that story at the same size and in the same theme, and the result of the test counts. A story in the studio gets no keyboard focus from Chrome, and a story test has a page of its own. This needs `createStorybookTestProject()` from this version in the Vitest config. If the test cannot run, the failure stays and its text says why. When only the story test passes, the Variations step says so, because the preview then may show another state than the story ends in.
+When a play function fails in a preview, the studio runs the story test of that story at the same size and in the same theme, and the result of the test counts. A story in the studio gets no keyboard focus from Chrome, and a story test has a page of its own. This needs `createStorybookTestProject()` from this version in the Vitest config. If the test cannot run, the failure stays and its text says why. When only the story test passes, the Variations step shows "Story test passed", because the preview then may show another state than the story ends in.
 
 - A failed play function stays open until its story test passes or you run the checks again. A preview that you open later does not clear it.
 - Storybook runs a play function before `withThemeByClassName` sets the class, so a play function cannot tell the dark theme from the light one. Axe runs after it.
