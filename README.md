@@ -409,7 +409,7 @@ A review that waits never fails the status, because it waits for a person. When 
 
 A comment starts a check only when its author has write access. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
 
-The daily run checks each open pull request that has no status, or whose last check stopped more than 30 minutes ago. It looks at the 200 pull requests with the newest change, and a warning says when there are more.
+The daily run checks an open pull request when it has no status, when it changed after its last status, or when its last check stopped more than 30 minutes ago. It also checks one whose status waited for another pull request with the same commit, once only one is open. A finished check sets a new status, so the next daily run leaves that pull request alone until it changes again. The daily run looks at the 200 pull requests with the newest change, and a warning says when there are more.
 
 The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. When someone pushes or the merge base changes during the run, it fetches the new commits and starts again, at most twice. Right before a success, it reads the comments once more, and starts again when other reviews count by then. After that it leaves `pending` and exits with 0. With `--out <file>`, it writes `gate.json` before it sets the result, and sets none when that fails. Every error exits with 1 or 2.
 

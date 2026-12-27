@@ -20,8 +20,8 @@ on:
   issue_comment:
     types: [created, edited, deleted]
   # A pull request can change its own "Design build", and then nothing starts this
-  # workflow. This run looks for open pull requests without the status, and for
-  # those whose last run stopped before its end.
+  # workflow. This run looks for open pull requests without the status, for those
+  # that changed after it, and for those whose last run stopped before its end.
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
@@ -101,22 +101,35 @@ jobs:
               pulls=""
               list=""
               for page in 1 2 3; do
-                part="$(gh api "$open&sort=updated&direction=desc&page=$page" --jq '.[] | "\(.number) \(.head.sha)"')"
+                part="$(gh api "$open&sort=updated&direction=desc&page=$page" --jq '.[] | "\(.number) \(.head.sha) \(.updated_at)"')"
                 if [ -z "$part" ]; then break; fi
                 list+="$part"$'\n'
               done
               if [ "$(grep --count . <<< "$list" || true)" -gt 200 ]; then
                 echo "::warning::There are more than 200 open pull requests. This run looks at the 200 with the newest change."
               fi
-              # A run that stopped before its end left one of the three texts. No
-              # run takes 30 minutes.
-              while read -r number commit; do
+              # A status needs a new run in three cases:
+              # 1. The pull request changed after it. A comment is a change too,
+              #    and its run can have failed. A new status is newer than the
+              #    change, so the next day finds nothing to do.
+              # 2. Its run stopped before the end and left one of three texts. No
+              #    run takes 30 minutes.
+              # 3. It waits for the end of another pull request with this commit,
+              #    and that one is closed now.
+              while read -r number commit updated; do
                 if [ -z "$number" ]; then continue; fi
-                if ! found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | if .state == "pending" and (.description == "The check runs." or .description == "The check runs again." or .description == "The pull request, its reviews or its merge base changed during each try. Run the check again.") and (.updated_at | fromdateiso8601) < now - 1800 then "stopped" else "done" end')"; then
+                owners="$(grep --count " $commit " <<< "$list")"
+                if ! found="$(UPDATED="$updated" OWNERS="$owners" gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '
+                  .statuses[] | select(.context == "Design review") | (.description // "") as $text |
+                  if env.UPDATED >= .updated_at then "again"
+                  elif .state != "pending" then "done"
+                  elif ($text == "The check runs." or $text == "The check runs again." or $text == "The pull request, its reviews or its merge base changed during each try. Run the check again.") and (.updated_at | fromdateiso8601) < now - 1800 then "again"
+                  elif env.OWNERS == "1" and ($text | startswith("Close all but one of the pull requests ")) then "again"
+                  else "done" end')"; then
                   echo "::warning::GitHub did not say which status pull request $number has, so this run leaves it out."
                   continue
                 fi
-                if [ -z "$found" ] || [ "$found" = stopped ]; then pulls="$pulls $number"; fi
+                if [ -z "$found" ] || [ "$found" = again ]; then pulls="$pulls $number"; fi
               done < <(sed -n 1,200p <<< "$list")
               ;;
           esac

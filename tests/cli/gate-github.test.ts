@@ -25,7 +25,12 @@ import { runCli } from "../../src/cli/index";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import { type GateFile, readGateFile } from "../../src/gate/gate-file";
-import { RUNNING, RUNNING_AGAIN, TOO_MANY_CHANGES } from "../../src/gate/job";
+import {
+  describeShared,
+  RUNNING,
+  RUNNING_AGAIN,
+  TOO_MANY_CHANGES,
+} from "../../src/gate/job";
 import { formatRecord, type RecordItem } from "../../src/gate/record";
 import { recordOf } from "../../src/host/values";
 import {
@@ -1557,15 +1562,21 @@ esac`,
     });
   });
 
+  const CHANGED = { updated_at: "2026-12-26T08:00:00Z" };
   const PULLS = [
-    { number: 7, head: { sha: "a".repeat(40) } },
-    { number: 8, head: { sha: "b".repeat(40) } },
-    { number: 9, head: { sha: "a".repeat(40) } },
+    { number: 7, head: { sha: "a".repeat(40) }, ...CHANGED },
+    { number: 8, head: { sha: "b".repeat(40) }, ...CHANGED },
+    { number: 9, head: { sha: "a".repeat(40) }, ...CHANGED },
   ];
   const STATUSES: Record<string, { statuses: object[] }> = {
     ["a".repeat(40)]: { statuses: [{ context: "CI", state: "success" }] },
     ["b".repeat(40)]: {
-      statuses: [{ context: "Design review", state: "pending" }],
+      statuses: [
+        {
+          ...{ context: "Design review", state: "pending", description: null },
+          updated_at: "2026-12-26T08:00:01Z",
+        },
+      ],
     },
   };
   /** A commit without an entry in `statuses` makes the call fail. */
@@ -1612,18 +1623,47 @@ esac`,
       new Date(Date.now() - minutes * 60_000)
         .toISOString()
         .replace(/\.\d+Z$/, "Z");
-    const pending = (description: string, minutes: number) => ({
+    const statusOf = (state: string, description: string, minutes: number) => ({
       statuses: [
         {
-          ...{ context: "Design review", state: "pending", description },
+          ...{ context: "Design review", state, description },
           updated_at: minutesAgo(minutes),
         },
       ],
     });
-    const seven = (status: { statuses: object[] }) =>
-      find({ EVENT: "schedule" }, PULLS.slice(0, 1), {
-        ["a".repeat(40)]: status,
-      }).output;
+    const pending = (description: string, minutes: number) =>
+      statusOf("pending", description, minutes);
+    /** `changed` is the number of minutes since the pull request changed. */
+    const seven = (status: { statuses: object[] }, changed = 9000) =>
+      find(
+        { EVENT: "schedule" },
+        [{ ...PULLS[0], updated_at: minutesAgo(changed) }],
+        { ["a".repeat(40)]: status },
+      ).output;
+
+    it.each([
+      ["success", "1 component reviewed."],
+      ["pending", "1 of 1 component waits for a design review."],
+      ["failure", "Someone set this by hand."],
+    ])(
+      "takes a pull request that changed after the status %s, only once",
+      (state, text) => {
+        expect(seven(statusOf(state, text, 50), 40)).toBe("pulls=[7]\n");
+        // The run sets a newer status, so the next day finds nothing to do.
+        expect(seven(statusOf(state, text, 30), 40)).toBe("pulls=[]\n");
+      },
+    );
+
+    it("takes a shared commit again when only one pull request has it", () => {
+      const status = pending(describeShared([7, 9]), 50);
+      const both = [PULLS[0], PULLS[2]].map((pull) => ({
+        ...{ ...pull, updated_at: minutesAgo(9000) },
+      }));
+      const statuses = { ["a".repeat(40)]: status };
+      const run = { EVENT: "schedule" };
+      expect(find(run, both, statuses).output).toBe("pulls=[]\n");
+      expect(find(run, both.slice(0, 1), statuses).output).toBe("pulls=[7]\n");
+    });
 
     it.each([RUNNING, RUNNING_AGAIN, TOO_MANY_CHANGES])(
       "takes a commit with the text %j after 30 minutes",
