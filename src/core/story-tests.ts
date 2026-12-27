@@ -135,7 +135,7 @@ const OTHER_CSS_OPTIONS = ["devSourcemap", "preprocessorMaxWorkers"];
  * package may be a preset that does.
  */
 const OTHER_PLUGINS =
-  /^(@vitejs\/|@cloudflare\/vite-plugin$|@tanstack\/|@rolldown\/|@sentry\/|@mdx-js\/|vinext$|vite-tsconfig-paths$|vite-plugin-(pwa|svgr)$)/;
+  /^(@vitejs\/|@storybook\/addon-vitest\/|@cloudflare\/vite-plugin$|@tanstack\/|@rolldown\/|@sentry\/|@mdx-js\/|vinext$|vite-tsconfig-paths$|vite-plugin-(pwa|svgr)$)/;
 
 /** The answer that all of them give, or null when they differ. */
 function sameAnswer(answers: readonly (boolean | null)[]): boolean | null {
