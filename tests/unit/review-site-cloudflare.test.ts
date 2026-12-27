@@ -8,7 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { findRemoteBindings } from "../../src/review/site-cloudflare";
 
@@ -59,7 +60,7 @@ function run(
   { remoteBindings = false, plugins = "[]" } = {},
 ): { result: unknown; error: string | null } {
   write("config.mjs", config);
-  const source = resolve("src/review/site-cloudflare.ts");
+  const source = pathToFileURL("src/review/site-cloudflare.ts").href;
   write(
     "program.mjs",
     `import { wrapCloudflare } from ${JSON.stringify(source)};

@@ -94,6 +94,8 @@ ${isWrangler ? `const all = { ...real.default, ${name} };\nexport { all as defau
   return {
     check(plugins) {
       if (remoteBindings || isReached) return;
+      // A program or a thread that a plugin starts loads Cloudflare's tools
+      // without the wrapper, and nothing here shows whether one does.
       const found = findRemoteBindings(appDir);
       const isHidden = plugins.some(
         ({ name }) => name === "vite-plugin-cloudflare",
@@ -247,7 +249,7 @@ function messageFor(found: readonly RemoteBinding[]): string {
     lines.length > 0
       ? `The site preview did not start, because it cannot turn off these remote bindings:\n${[...new Set(lines)].join("\n")}`
       : "The site preview did not start, because it cannot reach the options of Cloudflare's Vite plugin and so cannot turn off remote bindings.";
-  return `${start}\nA remote binding reaches the real service, so a form in the preview could change real data. To allow that, set review.remoteBindings to true in design-kit.json.`;
+  return `${start}\nA remote binding reaches the real service, so a form in the preview could change real data. To allow that, set review.remoteBindings to true in design-kit.json. That is also right when the app's Vite server uses no binding.`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
