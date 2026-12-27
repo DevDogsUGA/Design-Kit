@@ -83,6 +83,8 @@ export async function readCommitFiles(options: {
       path,
     );
     if (copy) ownCopies.add(copy[0]);
+    // A link or a submodule can hold every package, or every one of a scope.
+    if (/[\\/]node_modules([\\/]@[^\\/]+)?$/i.test(path)) ownCopies.add(path);
   }
   const isNested = isInside(root, installed) && installed !== root;
   const kinds = new Map<string, Entry["kind"] | null>();
@@ -184,8 +186,11 @@ export async function readCommitFiles(options: {
     },
     hasOwnCopy(name, from) {
       if (ownCopies.size === 0) return false;
-      for (let at = dirname(from); isInside(root, at); at = dirname(at))
-        if (ownCopies.has(join(at, "node_modules", name))) return true;
+      for (let at = dirname(from); isInside(root, at); at = dirname(at)) {
+        const folder = join(at, "node_modules");
+        const own = [folder, join(folder, dirname(name)), join(folder, name)];
+        if (own.some((path) => ownCopies.has(path))) return true;
+      }
       return false;
     },
     nameOf,
