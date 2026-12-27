@@ -712,7 +712,7 @@ In an entry, `*` matches one or more characters. An entry also matches the class
 
 `createStorybookMain()` accepts `disableTelemetry: true`, which stops Storybook from sending usage data.
 
-Storybook takes its plugins and CSS options from your Vite config. A package of components without a `vite.config.ts` needs one with the plugin of Tailwind CSS. Without it, stories have no styles in the studio, although the story tests load Tailwind CSS by themselves.
+Storybook takes its plugins and CSS options from your Vite config. A package of components without a `vite.config.ts` needs one with the plugin of Tailwind CSS. Without it, stories have no styles in the studio, although the story tests load Tailwind CSS by themselves. The story tests do not read the CSS options, so pass the same `css` to their project: `{ ...createStorybookTestProject({ ... }), css: { ... } }`. `doctor` warns about both cases, unless only running the config would show them.
 
 `createStorybookPreview()` accepts `docsBackground` (for example `"#101010"`) to set the docs preview canvas color (`appContentBg`) while keeping your light or dark docs base theme.
 

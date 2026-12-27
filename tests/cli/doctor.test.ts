@@ -319,6 +319,20 @@ describe("Storybook", () => {
     expect((await doctor()).diagnostics).toEqual([]);
   });
 
+  it("warns when the story tests do not read a CSS option of Vite", async () => {
+    write(
+      "vitest.config.ts",
+      'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [createStorybookTestProject({ rootDir: "." })] } };\n',
+    );
+    write("vite.config.ts", "export default { css: { modules: {} } };\n");
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(warning("storybook.css-differs"));
+    expect(found).toMatchObject({
+      file: "vitest.config.ts",
+      message: expect.stringContaining("css.modules from vite.config.ts"),
+    });
+  });
+
   it("warns when the manager registers no badges", async () => {
     remove(".storybook/manager.ts");
     expect(await onlyDiagnostic()).toEqual(warning("storybook.badges"));

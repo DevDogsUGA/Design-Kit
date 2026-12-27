@@ -51,6 +51,7 @@ import {
   parseSource,
   withoutScriptExtension,
 } from "../core/stories";
+import { compareStoryCss } from "../core/story-css";
 import { readThemeCssFiles } from "../core/theme-files";
 import { kitDriftNotice } from "../core/version";
 import {
@@ -140,6 +141,12 @@ export async function runDoctor(
       await checkStorybookDoctor(appDir, run, diagnostics);
     }
     checkStorybookFiles(appDir, config, diagnostics);
+    for (const problem of compareStoryCss(appDir))
+      diagnostics.push({
+        id: "storybook.css-differs",
+        severity: "warning",
+        ...problem,
+      });
     await checkEslint(appDir, config, run, diagnostics);
     checkStories(appDir, config, packageManager, diagnostics);
     checkCnInstalled(appDir, config, packageManager, diagnostics);
