@@ -526,6 +526,8 @@ The first command exits with 1 while components wait for a review, and it still 
 - `--bundle <folder>` has the output of `design-kit bundle` for each app. The name of a subfolder is `root` for an app at the root of the repository, and otherwise the path of the app with `--` for each slash, such as `apps--web`. An app without a bundle gets no previews, and the others still work.
 - `--out <folder>` gets the page. The command replaces a page of its own, and refuses a folder with any other file.
 
+![The Design step with the list of changed components, the preview of an event card, and a comment on one of its elements](docs/review-page.png)
+
 The page works from any subfolder of a site. It has three steps:
 
 1. **Design.** Changed and new components come first. A component that uses a changed one counts as changed too, and the page names the one that it uses. You open each story in the sizes and themes of the app, approve the component, or write what has to change. A comment can name an element that you pick in the preview.
