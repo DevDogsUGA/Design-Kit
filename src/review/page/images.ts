@@ -3,11 +3,8 @@
  * request wrote them and `images.json`, so they are only for display. No mark and
  * no approval depends on them.
  */
-import {
-  type BundleImages,
-  IMAGE_LIMITS,
-  type ImageResult,
-} from "../../bundle/images-file";
+import { SAME_BELOW, SMALL_STEP } from "../../bundle/compare-images";
+import type { BundleImages, ImageResult } from "../../bundle/images-file";
 import type { ColorScheme } from "../../theme/types";
 import type { PageItem } from "./items";
 
@@ -24,6 +21,7 @@ export type ShownImages =
       /** Names of files. Null for a new variation. */
       before: string | null;
       after: string;
+      /** What the build says about them. Show it with `textOfLoaded`. */
       text: string;
       /** The size of the page in the images. */
       width: number;
@@ -45,8 +43,7 @@ export function imagesOf(
       ? note("The build took no images before and after.")
       : null;
   if (state.kind === "failed") return isChanged ? note(state.reason) : null;
-  const { images, leftOut } = state.images;
-  const image = images.find(
+  const image = state.images.images.find(
     (one) =>
       one.story === item.story &&
       one.variation === variation &&
@@ -63,16 +60,28 @@ export function imagesOf(
           width: image.width,
           height: image.height,
         };
-  if (!isChanged) return null;
-  return note(
-    leftOut > 0
-      ? `The build took no images of this story. It takes at most ${IMAGE_LIMITS.pairs} pairs, and left out ${leftOut}.`
-      : "The build found the same files for this component before and after, so it took no images.",
-  );
+  // The file does not say why, so the page does not either.
+  return isChanged
+    ? note("There are no images of this story in this theme.")
+    : null;
 }
 
+/**
+ * A result about two images helps nobody who cannot see both, and it could hide
+ * that one is damaged. So it waits until the browser has loaded them.
+ */
+export const textOfLoaded = (
+  { before, after, text }: ShownImages & { kind: "images" },
+  loaded: ReadonlySet<string>,
+): string | null =>
+  before === null || (loaded.has(before) && loaded.has(after)) ? text : null;
+
+const PART = `${SAME_BELOW * 100}% of the pixels`;
+/** What `compare-images.ts` leaves out. */
+const LEFT_OUT = `It does not count a pixel whose red, green, blue and opacity each differ by at most ${SMALL_STEP} of 255.`;
 const TEXTS = {
-  changed: "The two images differ.",
-  same: "Fewer than 0.1% of the pixels differ.",
-  added: "The story is new, so there is no image before.",
+  changed: `The build of the pull request measured that at least ${PART} differ. ${LEFT_OUT}`,
+  same: `The build of the pull request measured that fewer than ${PART} differ. ${LEFT_OUT}`,
+  added:
+    "The build of the pull request says that the story is new, so there is no image before.",
 } as const satisfies Record<Exclude<ImageResult["state"], "failed">, string>;

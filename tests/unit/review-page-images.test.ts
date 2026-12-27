@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { BundleImage } from "../../src/bundle/images-file";
-import { imagesOf, type ImagesState } from "../../src/review/page/images";
+import {
+  imagesOf,
+  type ImagesState,
+  textOfLoaded,
+} from "../../src/review/page/images";
 
 const place = {
   story: "a.tsx",
@@ -35,7 +39,8 @@ describe("imagesOf", () => {
     ]);
     expect(imagesOf(state, item, "plain", "light")).toEqual({
       ...{ kind: "images", before: "1-before.png", after: "1-after.png" },
-      ...{ text: "The two images differ.", width: 1280, height: 800 },
+      text: expect.stringContaining("at least 0.1% of the pixels differ"),
+      ...{ width: 1280, height: 800 },
     });
     expect(imagesOf(state, item, "plain", "dark")).toMatchObject({
       before: "2-before.png",
@@ -46,13 +51,27 @@ describe("imagesOf", () => {
     const state = read([{ ...place, state: "added", after: "1-after.png" }]);
     expect(imagesOf(state, item, "plain", "light")).toMatchObject({
       ...{ kind: "images", before: null },
-      text: "The story is new, so there is no image before.",
+      text: expect.stringContaining("the story is new"),
     });
   });
 
-  it("says how small a difference is that counts as none", () => {
+  it("says who measured the difference, and what counts as none", () => {
     expect(textOf(read([{ ...CHANGED, state: "same" }]))).toBe(
-      "Fewer than 0.1% of the pixels differ.",
+      "The build of the pull request measured that fewer than 0.1% of the pixels differ. It does not count a pixel whose red, green, blue and opacity each differ by at most 3 of 255.",
+    );
+  });
+
+  it("shows the result only when the browser has loaded both images", () => {
+    const shown = imagesOf(read([CHANGED]), item, "plain", "light");
+    if (shown?.kind !== "images") throw new Error("There are no images.");
+    expect(textOfLoaded(shown, new Set())).toBeNull();
+    expect(textOfLoaded(shown, new Set(["1-after.png"]))).toBeNull();
+    expect(textOfLoaded(shown, new Set(["1-after.png", "1-before.png"]))).toBe(
+      shown.text,
+    );
+    // One image has nothing to compare with.
+    expect(textOfLoaded({ ...shown, before: null }, new Set())).toBe(
+      shown.text,
     );
   });
 
@@ -66,10 +85,13 @@ describe("imagesOf", () => {
     expect(
       textOf(read([{ ...place, state: "failed", reason: "It broke." }])),
     ).toBe("The build could not take images of this story. It broke.");
-    expect(textOf(read([CHANGED], 7), "other")).toBe(
-      "The build took no images of this story. It takes at most 20 pairs, and left out 7.",
-    );
-    expect(textOf(read([]))).toContain("found the same files");
+  });
+
+  it("gives no reason that images.json does not name", () => {
+    for (const state of [read([CHANGED], 7), read([])])
+      expect(textOf(state, "other")).toBe(
+        "There are no images of this story in this theme.",
+      );
   });
 
   it("says nothing about a component that did not change", () => {

@@ -174,20 +174,18 @@ export async function runBundle(
 
   const stop = () => stopping.abort();
   for (const name of STOP_SIGNALS) process.on(name, stop);
-  try {
-    const replaced = await replaceFolder({
-      ...{ out, refusal: refusalOfFolder, write },
-    });
-    switch (replaced.kind) {
-      case "written":
-        return result;
-      case "failed":
-        return replaced.problem;
-      case "refused":
-        return refuseFolder(replaced.reason);
-    }
-  } finally {
+  const replaced = await replaceFolder({
+    ...{ out, refusal: refusalOfFolder, write },
+  }).finally(() => {
     for (const name of STOP_SIGNALS) process.off(name, stop);
+  });
+  switch (replaced.kind) {
+    case "written":
+      return result;
+    case "failed":
+      return replaced.problem;
+    case "refused":
+      return refuseFolder(replaced.reason);
   }
 }
 

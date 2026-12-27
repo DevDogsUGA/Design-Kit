@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadPage } from "../../src/review/page/load";
+import { checkVersion, loadPage } from "../../src/review/page/load";
 
 const BASE = "https://example.github.io/web/pr/12/";
 const HEAD = "1".repeat(40);
@@ -74,8 +74,8 @@ describe("the files of the page", () => {
 
   it("have the images of an app, or say what is wrong with them", async () => {
     const images = {
-      ...{ designKitImages: 1, head: HEAD, base: null, images: [], leftOut: 0 },
-      folder: { files: 0, bytes: 0 },
+      ...{ designKitImages: 1, head: HEAD, base: GATE.change.base.commit },
+      ...{ images: [], leftOut: 0, folder: { files: 0, bytes: 0 } },
     };
     const load = async (file: string | number) => {
       const { get } = serve({
@@ -97,7 +97,10 @@ describe("the files of the page", () => {
     });
     expect(await load(404)).toEqual({ kind: "none" });
     const other = JSON.stringify({ ...images, head: "9".repeat(40) });
+    const otherBase = JSON.stringify({ ...images, base: "9".repeat(40) });
     for (const [file, reason] of [
+      [otherBase, "commit 99999999 as Before, and the check compared with 222"],
+      [JSON.stringify({ ...images, base: null }), "do not name the commit"],
       ["{}", "Design-Kit did not write it."],
       [500, "The server answered with the status 500."],
       [other, "another commit"],
@@ -137,6 +140,76 @@ describe("the files of the page", () => {
     });
     expect(isCancelled).toBe(true);
     expect(chunks).toBeLessThan(25);
+  });
+
+  describe("read again", () => {
+    const STORY = "apps/web/a.tsx";
+    const OTHER = "9".repeat(40);
+    const gateWith = (hash: string, head = HEAD) => ({
+      ...GATE,
+      change: { ...GATE.change, head },
+      items: [
+        ...[{ story: STORY, app: "apps--web", state: "changed", files: [] }],
+      ].map((item) => ({ ...item, hash: hash.repeat(64) })),
+    });
+    const check = async (
+      gate: object | number,
+      bundle: object | number,
+    ): Promise<unknown> => {
+      const filesOf = (one: object | number, two: object | number) => ({
+        "gate.json": typeof one === "number" ? one : JSON.stringify(one),
+        "bundle/apps--web/review.json":
+          typeof two === "number" ? two : JSON.stringify(two),
+      });
+      const loading = await loadPage(
+        BASE,
+        serve(filesOf(gateWith("a"), BUNDLE)).get,
+      );
+      if (loading.kind !== "read") throw new Error(loading.error);
+      const { data } = loading;
+      const [app] = data.gate.apps;
+      if (!app) throw new Error("There is no app.");
+      const { get, asked } = serve(filesOf(gate, bundle));
+      const found = await checkVersion(data, { story: STORY, app }, BASE, get);
+      expect(asked).toHaveLength(2);
+      return found;
+    };
+
+    it("are the same", async () => {
+      expect(await check(gateWith("a"), BUNDLE)).toEqual({ kind: "same" });
+    });
+
+    it.each<[string, object | number, object | number]>([
+      ["a new commit in gate.json", gateWith("a", OTHER), BUNDLE],
+      ["a new hash of the item", gateWith("b"), BUNDLE],
+      ["no such item", { ...gateWith("a"), items: [] }, BUNDLE],
+      [
+        "a new commit in review.json",
+        gateWith("a"),
+        { ...BUNDLE, head: OTHER },
+      ],
+      ["a new commit next to a damaged file", gateWith("a", OTHER), 500],
+      ["a later version of the file", { designKitGate: 2 }, BUNDLE],
+    ])("say that there is a newer version: %s", async (_, gate, bundle) => {
+      expect(await check(gate, bundle)).toEqual({ kind: "newer" });
+    });
+
+    it.each<[string, object | number, object | number]>([
+      ["did not answer", 0, BUNDLE],
+      ["status 500", gateWith("a"), 500],
+      ["gate.json is gone", 404, BUNDLE],
+      ["previews are gone", gateWith("a"), 404],
+      [
+        "another app",
+        gateWith("a"),
+        { ...BUNDLE, app: { name: "x", path: "" } },
+      ],
+    ])("say what is wrong: %s", async (error, gate, bundle) => {
+      expect(await check(gate, bundle)).toEqual({
+        kind: "failed",
+        error: expect.stringContaining(error),
+      });
+    });
   });
 
   it.each([

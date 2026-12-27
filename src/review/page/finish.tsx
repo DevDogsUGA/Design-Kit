@@ -4,6 +4,7 @@ import type { GateFile } from "../../gate/gate-file";
 import { formatRecord, readRecord } from "../../gate/record";
 import { count, listNames } from "../ui/context";
 import { Icon } from "../ui/ui";
+import type { DraftStore } from "./drafts";
 import { type PageItem, pathText } from "./items";
 import { type Marks, mergeRecord, recordOf, withdraw } from "./marks";
 import {
@@ -37,14 +38,14 @@ export function Finish({
   items: readonly PageItem[];
   marks: Marks;
   /** Comments that the person wrote and did not add, by the key of the item. */
-  drafts: ReadonlyMap<string, string>;
+  drafts: DraftStore;
   onChange: (marks: Marks) => void;
 }) {
   const record = recordOf(gate, items, marks);
   const open = items.filter(
     ({ place, story }) => place === "review" && !marks.has(story),
   );
-  const written = items.filter(({ story }) => drafts.get(story)?.trim());
+  const written = items.filter(({ story }) => drafts.get(story)?.text.trim());
   return (
     <div className="finish scrollArea">
       <h2 tabIndex={-1}>Finish the review</h2>

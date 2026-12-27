@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ShownImages } from "./images";
+import { type ShownImages, textOfLoaded } from "./images";
 
 /** The images of one story, below its preview. */
 export function BeforeAfter({
@@ -13,6 +13,15 @@ export function BeforeAfter({
   /** Names the component, the story and the theme. */
   title: string;
 }) {
+  /** The names of the files. Each one is of one story and theme. */
+  const [loaded, setLoaded] = useState<ReadonlySet<string>>(new Set());
+  const imageOf = (name: "Before" | "After", file: string) => (
+    <BuiltImage
+      key={file}
+      {...{ name, title, src: new URL(file, folder).href }}
+      onLoad={() => setLoaded((before) => new Set(before).add(file))}
+    />
+  );
   return (
     <section className="beforeAfter" aria-label="Before and after">
       <h3>Before and after</h3>
@@ -20,20 +29,10 @@ export function BeforeAfter({
         <p>{shown.text}</p>
       ) : (
         <>
-          <p>{shown.text}</p>
+          <p role="status">{textOfLoaded(shown, loaded)}</p>
           <div className="pair">
-            {shown.before !== null && (
-              <BuiltImage
-                key={shown.before}
-                name="Before"
-                {...{ title, src: new URL(shown.before, folder).href }}
-              />
-            )}
-            <BuiltImage
-              key={shown.after}
-              name="After"
-              {...{ title, src: new URL(shown.after, folder).href }}
-            />
+            {shown.before !== null && imageOf("Before", shown.before)}
+            {imageOf("After", shown.after)}
           </div>
           <small>
             The build of the pull request took{" "}
@@ -51,10 +50,12 @@ function BuiltImage({
   name,
   title,
   src,
+  onLoad,
 }: {
   name: "Before" | "After";
   title: string;
   src: string;
+  onLoad: () => void;
 }) {
   const [isMissing, setMissing] = useState(false);
   return (
@@ -65,7 +66,7 @@ function BuiltImage({
       ) : (
         <a href={src} target="_blank" rel="noreferrer">
           <img
-            src={src}
+            {...{ src, onLoad }}
             alt={`${name}: ${title}`}
             onError={() => setMissing(true)}
           />

@@ -12,7 +12,7 @@ import {
   type ReviewRecord,
 } from "../../gate/record";
 import { isRecord } from "../../host/values";
-import type { PageItem } from "./items";
+import { hashOf, type PageItem } from "./items";
 
 export type Mark =
   /** `hash` is the one of `gate.json` when the person approved. */
@@ -141,17 +141,28 @@ const canApprove = (
 
 // ---- Storage
 
-export const storageKey = ({
-  host,
-  repository,
-  change,
-}: Pick<GateFile, "host" | "repository" | "change">): string =>
-  `design-kit.review-page ${JSON.stringify([host, repository, change.id, change.head])}`;
+/**
+ * The key has no commit, because marks and drafts have to outlive a new one. An
+ * approval has its hash, so it cannot count for another version.
+ */
+export const storageKey = (
+  {
+    host,
+    repository,
+    change,
+  }: Pick<GateFile, "host" | "repository" | "change">,
+  what: "marks" | "drafts",
+): string =>
+  `design-kit.review-page.${what} ${JSON.stringify([host, repository, change.id])}`;
 
 export const writeMarks = (marks: Marks): string =>
   JSON.stringify([...marks.entries()]);
 
-/** Leaves out each mark that the page itself would not have made. */
+/**
+ * Leaves out each mark that the page itself would not have made for this
+ * version. The build of a new commit can still run while `gate.json` has it
+ * already. So an approval stays when its hash is right, also without a preview.
+ */
 export function readMarks(
   text: string | null,
   items: readonly PageItem[],
@@ -202,7 +213,9 @@ const isPossible = (
   mark: Mark,
 ): boolean =>
   mark.verdict === "approved"
-    ? canApprove(items, story, mark.hash)
+    ? items.some(
+        (item) => item.story === story && hashOf(item.gate) === mark.hash,
+      )
     : formatRecord({ head: null, items: [{ story, ...mark }] }).kind !==
       "invalid";
 

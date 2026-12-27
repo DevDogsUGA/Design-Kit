@@ -574,19 +574,26 @@ The page works from any subfolder of a site. It has three steps:
 
 Your newest review replaces the older one completely. To keep what the older one says, paste it in the last step, or let the page look for it on GitHub. The page asks GitHub only when you press that button, without a token, so it works for public repositories.
 
-When the bundle has [images before and after](#images-before-and-after), the Design step shows them below the live preview, for the story and the theme that you chose. The page says when they are missing or failed. The code of the pull request made the images, so look at the live preview before you approve.
+When the bundle has [images before and after](#images-before-and-after), the Design step shows them below the live preview, for the story and the theme that you chose. The page says when they are missing or failed, and shows none when their base is another commit than the one that the check compared with. The code of the pull request made the images and the result of the comparison, so look at the live preview before you approve.
 
-You can approve a component only when the previews show the newest commit of the pull request. Until the next build is ready, you can still ask for a change.
+You can approve a component only when the previews show the newest commit of the pull request, and after at least one of its stories has rendered on the page. Until the next build is ready, you can still ask for a change. The path below the name is what you approve, and the preview is only what the build of the pull request says that it is.
 
-| Message                                     | What to do                                                                                                  |
-| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
-| The previews show the commit 0f3c1d2b.      | Wait for the build of the newest commit, then reload the page                                               |
-| There are no previews of this app yet.      | Look at the build of the pull request. It may still run, or have failed                                     |
-| Design-Kit cannot check this component.     | Read the reasons on the page. Nobody can approve the component before they are gone                         |
-| The preview did not start.                  | Let the web server send the header `Access-Control-Allow-Origin: *` with every file. GitHub Pages does that |
-| The build has no preview of this component. | Give the component a story that the build can render                                                        |
+The page looks for a newer version after each preview has rendered and when you press Approve. When it finds one, you cannot approve anything until you load the page again. Your comments, your drafts, and your approvals of components that did not change again stay in the tab.
 
-The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame and keep nothing. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
+A comment that you have not added yet keeps its story, size, theme and element while you look at another one.
+
+| Message                                                       | What to do                                                                                                  |
+| :------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
+| The previews show the commit 0f3c1d2b.                        | Wait for the build of the newest commit, then reload the page                                               |
+| There are no previews of this app yet.                        | Look at the build of the pull request. It may still run, or have failed                                     |
+| Design-Kit cannot check this component.                       | Read the reasons on the page. Nobody can approve the component before they are gone                         |
+| The preview did not start.                                    | Let the web server send the header `Access-Control-Allow-Origin: *` with every file. GitHub Pages does that |
+| The build has no preview of this component.                   | Give the component a story that the build can render                                                        |
+| The story reported an error.                                  | Look at another story of the component, or ask for a change                                                 |
+| There is a newer version of this review.                      | Press "Load the page again"                                                                                 |
+| The page could not find out whether there is a newer version. | Press Approve again when the server of the page answers                                                     |
+
+The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame when it opens, and the two storages keep their entries only until it closes. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks and drafts only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
 
 These diagnostics are errors and warnings of the command itself:
 

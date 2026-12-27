@@ -51,6 +51,7 @@ const work = mkdtempSync(join(tmpdir(), "design-kit-page-check-"));
 /** The commit with the change, after `commitChange`. */
 let HEAD = null;
 const NEWER = "b".repeat(40);
+const BASE = "c".repeat(40);
 const hash = (digit) => digit.repeat(64);
 const HOSTILE = "<img src=x onerror=window.pwned=1>";
 const file = (name) => `${folder}/${name}`;
@@ -238,7 +239,7 @@ function gateFile(change = {}, items = null) {
     ...{ designKitGate: 1, host: "github", repository: "acme/web" },
     change: {
       ...{ id: "12", url: "https://github.com/acme/web/pull/12", head: HEAD },
-      base: { branch: "main", commit: "c".repeat(40) },
+      base: { branch: "main", commit: BASE },
       author: { id: "7", name: "ada" },
     },
     ...{ createdAt: "2026-12-27T10:00:00.000Z", authorCanApprove: false },
@@ -323,7 +324,7 @@ function writeImages(bundle) {
   writeFileSync(
     join(bundle, "images.json"),
     JSON.stringify({
-      ...{ designKitImages: 1, head: HEAD, base: null },
+      ...{ designKitImages: 1, head: HEAD, base: BASE },
       ...{ images: named, leftOut: 0 },
       folder: {
         files: names.length,
@@ -528,8 +529,22 @@ try {
   await page.getByText('On the element h2 with the text "Hello".').waitFor();
   await page.keyboard.type("The title is too large.");
   await shoot(page, "comment");
-  await button("Ask for this change").click();
   const scheme = config.colorSchemes.length > 1 ? "dark" : "light";
+  await button("Desktop").click();
+  await page
+    .getByText(`This comment is about plain/phone/${scheme}, which is not`)
+    .waitFor();
+  check(
+    "A draft keeps its element and its variation when the device changes",
+    (await page
+      .getByText('On the element h2 with the text "Hello".')
+      .isVisible()) &&
+      (await button("Use the one on the screen").isVisible()) &&
+      (await page.locator(".annotationLayer .pickOutline").count()) === 0,
+  );
+  await shoot(page, "draft-elsewhere");
+  await button("Ask for this change").click();
+  await button("Phone").click();
   await page.locator(".annotationLayer .pickOutline").waitFor();
   check("The preview shows the element of a comment", true);
   check(
@@ -577,11 +592,12 @@ try {
   await frame().getByRole("heading", { name: "Hello" }).waitFor();
   const [firstTheme] = config.colorSchemes;
   const both = await imagesOf();
+  const measured = pair.getByText("The build of the pull request measured");
   check(
     "Before and After are below the live preview",
     both.join() ===
       `Before: Tile, Plain, ${firstTheme} 1200,After: Tile, Plain, ${firstTheme} 1200` &&
-      (await pair.getByText("The two images differ.").isVisible()) &&
+      (await measured.innerText()).includes("at least 0.1% of the pixels") &&
       (await frame().getByRole("heading", { name: "Hello" }).isVisible()),
     both.join(),
   );
@@ -599,12 +615,12 @@ try {
   await page.getByRole("button", { name: /^Long/ }).click();
   await pair.getByText("This image is missing or damaged.").waitFor();
   check(
-    "The page says that an image is missing, and shows the other one",
-    (await imagesOf()).length === 1,
+    "The page says that an image is missing, and shows the other one without a result",
+    (await imagesOf()).length === 1 && (await measured.count()) === 0,
     (await imagesOf()).join(),
   );
   await list().getByRole("link", { name: HOSTILE }).click();
-  await pair.getByText("The story is new, so there is no image").waitFor();
+  await pair.getByText("says that the story is new, so there is no").waitFor();
   const single = await imagesOf();
   check(
     "A new story has only an image after",
@@ -745,6 +761,56 @@ try {
     groups.join(),
   );
 
+  // ---- A newer version while the page is open
+  publish("16", gateFile());
+  await open("16");
+  await list().getByRole("link", { name: HOSTILE }).click();
+  await button("Approve").click();
+  await page.getByText("Undo the approval").waitFor();
+  await list().getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "Hello" }).waitFor();
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
+  await page.route("**/gate.json", (route) => route.abort());
+  await button("Approve").click();
+  await page.getByText("Press Approve to try again.").waitFor();
+  check(
+    "Without an answer of the server there is no approval, and a reason",
+    (await button("Approve").isEnabled()) &&
+      (await page.getByText("Undo the approval").count()) === 0,
+  );
+  await shoot(page, "no-answer");
+  await page.unroute("**/gate.json");
+  await page.getByRole("textbox", { name: "Comment" }).fill("Not yet added.");
+  const newer = gateFile();
+  newer.change.head = NEWER;
+  newer.items[0].hash = hash("7");
+  publish("16", newer);
+  await button("Approve").click();
+  const reload = button("Load the page again");
+  await reload.waitFor();
+  check(
+    "A newer version closes every approval on the open page",
+    (await button("Approve").count()) === 0 &&
+      (await page.getByText("Undo the approval").count()) === 0,
+  );
+  await shoot(page, "newer");
+  await reload.click();
+  await page
+    .getByText(`acme/web at ${NEWER.slice(0, 8)}`)
+    .waitFor({ state: "visible" });
+  const field = page.getByRole("textbox", { name: "Comment" });
+  await field.waitFor();
+  const draft = await field.inputValue();
+  await step("Finish");
+  const kept = (await record()).read.record?.items ?? [];
+  check(
+    "The draft, and an approval with the same hash, outlive the new version",
+    draft === "Not yet added." &&
+      kept.map(({ story, verdict }) => `${story} ${verdict}`).join() ===
+        `${file("hostile.stories.tsx")} approved`,
+    `${draft} ${JSON.stringify(kept)}`,
+  );
+
   // ---- From the check to the page, and back to the check
   await open("real");
   const found = await list().getByRole("link").allInnerTexts();
@@ -803,6 +869,8 @@ try {
   await frame().getByRole("heading", { name: "Hello" }).waitFor();
   wide.push(await overflow());
   await shoot(page, "phone-item");
+  // A disabled button takes no focus, and this one waits for the preview.
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
   for (let presses = 0; presses < 12; presses += 1) {
     await page.keyboard.press("Tab");
     const name = await page.evaluate(() =>
@@ -879,8 +947,18 @@ try {
   await page.goto(
     `${plain.origin}/pr/12/#/design/${encodeURIComponent(file("tile.stories.tsx"))}`,
   );
+  check(
+    "Approve waits for the preview, and says so",
+    (await button("Approve").isDisabled()) &&
+      (await page.locator("#why-closed").innerText()).includes("is loading"),
+  );
   await page.getByText("The preview did not start.").waitFor();
   check("The page says what a server without the header has to send", true);
+  check(
+    "Nobody can approve what never rendered",
+    (await button("Approve").isDisabled()) &&
+      (await page.locator("#why-closed").innerText()).includes("did not start"),
+  );
 
   check(
     "No error in the page",

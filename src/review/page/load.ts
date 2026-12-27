@@ -15,10 +15,17 @@ import {
   GATE_FILE_LIMITS,
   type GateApp,
   type GateFile,
+  type GateItem,
   readGateFile,
 } from "../../gate/gate-file";
 import type { ImagesState } from "./images";
-import { type BundleState, bundleStateOf } from "./items";
+import {
+  type BundleState,
+  bundleStateOf,
+  hashOf,
+  type PageItem,
+  shortCommit,
+} from "./items";
 
 export interface PageData {
   gate: GateFile;
@@ -53,7 +60,7 @@ export async function loadPage(base: string, get: Fetch): Promise<Loading> {
   const loaded = await Promise.all(
     gate.apps.map(async (app) => {
       const bundle = await loadBundle(gate, app, base, get);
-      const images = await loadImages(bundle, app, base, get);
+      const images = await loadImages(gate, bundle, app, base, get);
       return { id: app.id, bundle, images };
     }),
   );
@@ -68,6 +75,7 @@ export async function loadPage(base: string, get: Fetch): Promise<Loading> {
 }
 
 async function loadImages(
+  gate: GateFile,
   bundle: BundleState,
   app: GateApp,
   base: string,
@@ -87,9 +95,17 @@ async function loadImages(
   if (file.kind === "failed") return failed(file.error);
   const reading = readImages(file.text);
   if (reading.kind === "invalid") return failed(reading.error);
-  return reading.images.head === bundle.bundle.head
-    ? { kind: "read", images: reading.images }
-    : failed("They are of another commit than the previews.");
+  const { images } = reading;
+  if (images.head !== bundle.bundle.head)
+    return failed("They are of another commit than the previews.");
+  // The target branch can move on while the commit of the pull request stays.
+  return images.base === gate.change.base.commit
+    ? { kind: "read", images }
+    : failed(
+        images.base === null
+          ? "They do not name the commit that they show as Before."
+          : `They show the commit ${shortCommit(images.base)} as Before, and the check compared with ${shortCommit(gate.change.base.commit)}.`,
+      );
 }
 
 async function loadBundle(
@@ -101,7 +117,7 @@ async function loadBundle(
   const file = await fetchBundle(app, base, get);
   switch (file.kind) {
     case "text":
-      return bundleStateOf(gate, readBundle(file.text));
+      return bundleStateOf(gate, app, readBundle(file.text));
     case "absent":
       return {
         kind: "none",
@@ -115,6 +131,83 @@ async function loadBundle(
       };
   }
 }
+
+// ---- A newer version
+
+export type VersionCheck =
+  | { kind: "same" }
+  | { kind: "newer" }
+  /** `error` has whole sentences. */
+  | { kind: "failed"; error: string };
+
+/**
+ * Reads `gate.json` and the bundle of the item again. A new build goes to the
+ * same addresses, so a preview can show it while the page still has the older
+ * hash. One file that names another version is enough, also when the other one
+ * cannot be read.
+ */
+export async function checkVersion(
+  { gate, bundles }: Pick<PageData, "gate" | "bundles">,
+  { story, app }: Pick<PageItem, "story" | "app">,
+  base: string,
+  get: Fetch,
+): Promise<VersionCheck> {
+  const checks = await Promise.all([
+    checkGate(gate, story, base, get),
+    checkBundle(gate, bundles.get(app.id), app, base, get),
+  ]);
+  return (
+    checks.find(({ kind }) => kind === "newer") ??
+    checks.find(({ kind }) => kind === "failed") ?? { kind: "same" }
+  );
+}
+
+const unreadable = (error: string): VersionCheck => ({
+  kind: "failed",
+  error: `The page could not find out whether there is a newer version. ${error}`,
+});
+
+async function checkGate(
+  { change, items }: GateFile,
+  story: string,
+  base: string,
+  get: Fetch,
+): Promise<VersionCheck> {
+  const file = await fetchGate(base, get);
+  if (file.kind === "absent") return unreadable("gate.json is gone.");
+  if (file.kind === "failed") return unreadable(file.error);
+  const reading = readGateFile(file.text);
+  if (reading.kind === "newer") return { kind: "newer" };
+  if (reading.kind === "invalid") return unreadable(reading.error);
+  const { gate } = reading;
+  const hashIn = (all: readonly GateItem[]) =>
+    hashOf(all.find((item) => item.story === story));
+  return gate.change.head === change.head &&
+    hashIn(gate.items) === hashIn(items)
+    ? { kind: "same" }
+    : { kind: "newer" };
+}
+
+async function checkBundle(
+  gate: GateFile,
+  before: BundleState | undefined,
+  app: GateApp,
+  base: string,
+  get: Fetch,
+): Promise<VersionCheck> {
+  const file = await fetchBundle(app, base, get);
+  if (file.kind === "absent") return unreadable("The previews are gone.");
+  if (file.kind === "failed") return unreadable(file.error);
+  const state = bundleStateOf(gate, app, readBundle(file.text));
+  if (state.kind === "none") return unreadable(state.reason);
+  return before &&
+    before.kind !== "none" &&
+    before.bundle.head === state.bundle.head
+    ? { kind: "same" }
+    : { kind: "newer" };
+}
+
+// ---- Addresses
 
 /** The parser of `gate.json` allows no slash or dot at the start of an id. */
 const bundleFolder = ({ id }: GateApp, base: string): string =>
