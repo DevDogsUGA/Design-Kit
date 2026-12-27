@@ -58,15 +58,17 @@ The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
 When the app has no `components.json`, `init` looks at your CSS files first.
 
-- If one file imports Tailwind CSS and has your own variables or rules, `init` writes `components.json` with that file, the import alias of `tsconfig.json`, and the style `radix-nova`. It does not change your styles.
-- If that file only loads Tailwind CSS and no other file sets variables for the page, `init` runs `shadcn init` with the preset `nova`. That adds packages, writes the variables of the preset to the file, and can load its font in the root layout. Look at those files before you commit. To choose another preset, run `shadcn init` yourself before `init`.
-- In any other case, for example when two files import Tailwind CSS, `init` stops, says why, and changes nothing. Create `components.json` yourself then.
+- If `design-kit.json` already names the theme file, or one CSS file imports Tailwind CSS and has your own variables or rules, `init` writes `components.json` with that file, the first import alias of the source folder in `tsconfig.json`, and the style `radix-nova`. It does not change your styles.
+- If one CSS file only loads Tailwind CSS, and no other file sets variables or names that import, `init` runs `shadcn init` with the preset `nova`. That adds packages, writes the variables of the preset to the file, and can load its font in the root layout. Look at those files before you commit. To choose another preset, run `shadcn init` yourself before `init`.
+- In any other case `init` stops, says why, and changes nothing. Create `components.json` yourself then.
 
 In a repository with several apps, run each command in the folder of the app, or pass `--cwd <folder>`. Each app has its own `design-kit.json`, Storybook, and approvals. Unless you pass `--no-skills`, Storybook installs its skills once, usually in the root of the repository.
 
 In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.
 
 When `paths.theme` uses unconditional `@import` rules for local or package `.css` files, `init`, `doctor`, and the Vitest contrast checks follow those imports in cascade order. A file that the cascade applies twice counts twice, and the later copy wins. As in a browser, an `@import` after any rule other than `@charset`, another `@import`, or `@layer a, b;` does not count. An `@import` of a theme file with `layer` or `layer(name)` stops the check with an error, because Design-Kit cannot measure the precedence of cascade layers. List those files in `cssFiles` instead, or remove the `layer` modifier.
+
+The contrast checks find a dark theme only under the selector `.dark`. For another one, such as `:root.dark`, pass `scopes: { base: [":root"], dark: [":root", ":root.dark"] }` to `defineDesignKitTests()`. Without it, they measure the light theme only and can pass. `init` names the selector when it finds one.
 
 When `components.json` points `aliases.utils` at an existing local helper file that exports `cn` and does not import `cn`, and `package.json` does not declare `cn`, `init` skips installing the `cn` package. `add` and `update --apply-components` then rewrite bare `cn` imports in drafts, hooks, and downloaded registry stories to `aliases.utils`. Every name that a file imports from `cn` must be exported by the helper. Otherwise `add` rolls back with `add.unsupported-utils-import`, and `update` skips the component with `update.unsupported-utils-import`.
 
@@ -378,11 +380,13 @@ In an entry, `*` matches one or more characters. An entry also matches the class
 
 `createStorybookMain()` accepts `disableTelemetry: true`, which stops Storybook from sending usage data.
 
+Storybook takes its plugins and CSS options from your Vite config. A package of components without a `vite.config.ts` needs one with the plugin of Tailwind CSS. Without it, stories have no styles in the studio, although the story tests load Tailwind CSS by themselves.
+
 `createStorybookPreview()` accepts `docsBackground` (for example `"#101010"`) to set the docs preview canvas color (`appContentBg`) while keeping your light or dark docs base theme.
 
 The `ScaleSpecimens` and `ContrastMatrix` blocks accept a `fontFamily` prop.
 
-In a vinext app, `createStorybookMain()` removes the vinext plugins and lets Vite resolve the `paths` of `tsconfig.json`, as vinext does, unless your Vite config sets `resolve.tsconfigPaths`. Storybook's dev server cannot load the real `next/link` and `next/navigation` modules. The package has a stub for each one: `@devdogsuga/design-kit/storybook/next-link` and `@devdogsuga/design-kit/storybook/next-navigation`. `createNextStorybookAliases()` returns the aliases for both:
+In a vinext app, `createStorybookMain()` removes the vinext plugins and lets Vite resolve the `paths` of `tsconfig.json`, unless your Vite config sets `resolve.tsconfigPaths`. Storybook's dev server cannot load the real `next/link` and `next/navigation` modules. The package has a stub for each one: `@devdogsuga/design-kit/storybook/next-link` and `@devdogsuga/design-kit/storybook/next-navigation`. `createNextStorybookAliases()` returns the aliases for both:
 
 ```ts
 // .storybook/main.ts
@@ -457,7 +461,7 @@ To print it from the installed package instead, run `npx --no -- design-kit skil
 
 ## Upgrade from 0.4
 
-Install the new version, then run `npx --no -- design-kit update`. To add the script `review` to `package.json`, run `npx --no -- design-kit init --yes --components none`, or add it yourself. `init` also adds the update check to the `prepare` script, unless that script already runs `design-kit update` or you pass `--no-prepare`. These parts of the public API are new in 0.5.0:
+Install the new version, then run `npx --no -- design-kit update`. To add the script `review` to `package.json`, run `npx --no -- design-kit init --yes --components none`, or add it yourself. `init` also adds the update check to the `prepare` script, unless that script already contains `design-kit update` or you pass `--no-prepare`. These parts of the public API are new in 0.5.0:
 
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.

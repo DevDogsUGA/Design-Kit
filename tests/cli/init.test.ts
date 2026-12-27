@@ -2502,6 +2502,35 @@ describe("project detection", () => {
   });
 });
 
+describe("a dark theme under another selector than .dark", () => {
+  const nextSteps = async (css: string) => {
+    writeProject({ css });
+    return (await init()).nextSteps.join("\n");
+  };
+
+  it.each([
+    [":root.dark", ":root.dark"],
+    ["html.dark", "html.dark"],
+    ['[data-theme="dark"]', '[data-theme=\\"dark\\"]'],
+  ])("names %s and what the contrast test needs", async (selector, text) => {
+    const css = DARK_CSS.replace(".dark", selector);
+    expect(await nextSteps(css)).toContain(`dark: [":root", "${text}"]`);
+
+    write(
+      "src/design/design-kit.test.ts",
+      `${read("src/design/design-kit.test.ts")}// scopes\n`,
+    );
+    expect((await init()).nextSteps.join("\n")).not.toContain("scopes");
+  });
+
+  it.each([
+    DARK_CSS,
+    ':root { --background: #fff; }\n@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));\n',
+  ])("says nothing without one: %#", async (css) => {
+    expect(await nextSteps(css)).not.toContain("scopes");
+  });
+});
+
 describe("an app with its own styles and no components.json", () => {
   const OWN_CSS = `@import "tailwindcss";\n${DARK_CSS}`;
   const writeStyledProject = (
@@ -2644,6 +2673,27 @@ describe("an app with its own styles and no components.json", () => {
       "the variables are in src/styles/theme.css",
     ],
     [
+      "another file has a dark theme",
+      () => {
+        write("src/styles/app.css", BARE_CSS);
+        write("src/styles/dark.css", ".dark { --background: #111; }");
+      },
+      "the variables are in src/styles/dark.css",
+    ],
+    [
+      "shadcn does not find the import",
+      () => write("src/styles/app.css", '@import  "tailwindcss";\n'),
+      "shadcn does not find the import in src/styles/app.css",
+    ],
+    [
+      "the file is too deep for shadcn",
+      () => {
+        rmSync(join(app, "src/styles/app.css"));
+        write("src/a/b/c/d/app.css", BARE_CSS);
+      },
+      "shadcn does not find the import in src/a/b/c/d/app.css",
+    ],
+    [
       "no file imports Tailwind CSS",
       () => write("src/styles/app.css", DARK_CSS),
       "No CSS file of the app imports Tailwind CSS",
@@ -2686,6 +2736,32 @@ describe("an app with its own styles and no components.json", () => {
     expect(JSON.stringify(run.mock.calls)).not.toContain("shadcn@");
     expect(JSON.parse(read("components.json"))).toMatchObject({
       tailwind: { css: "src/styles/app.css" },
+    });
+  });
+
+  // Windows does not allow this name.
+  it.skipIf(process.platform === "win32")(
+    "reads a file with a backslash in its name",
+    async () => {
+      writeStyledProject({ css: BARE_CSS });
+      write("src/aaa/design.css", "");
+      write("src/aaa\\design.css", OWN_CSS);
+      const result = await init();
+      expect(result.exitCode).toBe(2);
+      expect(result.diagnostics[0]?.message).toContain(
+        "src/aaa\\design.css, src/styles/app.css",
+      );
+    },
+  );
+
+  it("uses the first alias of the source folder, as shadcn does", async () => {
+    writeStyledProject();
+    writeJson("tsconfig.json", {
+      compilerOptions: { paths: { "@/*": ["./*"], "~/*": ["./src/*"] } },
+    });
+    await init();
+    expect(JSON.parse(read("components.json"))).toMatchObject({
+      aliases: { ui: "@/components/ui" },
     });
   });
 

@@ -1,5 +1,5 @@
 import { globSync, readFileSync } from "node:fs";
-import { basename, join, posix } from "node:path";
+import { basename, join, normalize, sep } from "node:path";
 import postcss from "postcss";
 import type { Framework } from "./config";
 import {
@@ -39,7 +39,9 @@ export function planComponentsFile(
   const entries = files.filter((file) => file.isEntry);
   const [first, ...others] = entries;
   if (!configuredTheme && !first) {
-    return stop("No CSS file of the app imports Tailwind CSS.");
+    return stop(
+      "No CSS file of the app imports Tailwind CSS, which the components of shadcn need.",
+    );
   }
   if (!configuredTheme && others.length > 0) {
     return stop(
@@ -59,6 +61,11 @@ export function planComponentsFile(
     if (mention) {
       return stop(
         `${first.path} imports Tailwind CSS, but shadcn may change ${mention.path}, which has the same text.`,
+      );
+    }
+    if (!first.isFoundByShadcn) {
+      return stop(
+        `shadcn does not find the import in ${first.path}. It looks for the text @import "tailwindcss" in files at most four folders deep.`,
       );
     }
     kind = "shadcn";
@@ -113,13 +120,21 @@ interface StyleFile {
   isEntry: boolean;
   /** Its text has such an import, which can be in a comment. */
   namesTailwind: boolean;
+  /** It is where shadcn looks, and has the import as shadcn writes it. */
+  isFoundByShadcn: boolean;
   /** It has more than what a new project needs to load Tailwind CSS. */
   hasOwnStyles: boolean;
-  /** It sets variables for the whole page. */
+  /** It sets variables for more than one component. */
   hasTheme: boolean;
 }
 
 const TAILWIND_TEXT = /@import\s+(?:url\(\s*)?["']?tailwindcss|@tailwind\s/;
+/** What shadcn 4.24.1 looks for, in `@shadcn/registry`. */
+const SHADCN_TEXTS = [
+  '@import "tailwindcss"',
+  "@import 'tailwindcss'",
+  "@tailwind base",
+];
 const TAILWIND_IMPORT = /^(?:url\(\s*)?["']?tailwindcss(?=["'/\s)]|$)/;
 /** An import of a part, such as "tailwindcss/theme.css", is a choice. */
 const SETUP_IMPORT =
@@ -140,21 +155,30 @@ const BUILD_FOLDER =
   /(?:^|\/)(?:dist|build|out|public|coverage|storybook-static)\//;
 
 function findStyleFiles(appDir: string): StyleFile[] {
-  return globSync("**/*.{css,scss}", {
-    cwd: appDir,
-    // shadcn skips these three only in the folder of the app.
-    exclude: (path) =>
-      ["public", "dist", "build"].includes(posix.normalize(path)) ||
-      /^(?:node_modules$|\.[^.])/.test(basename(path)),
-  })
-    .map((path) => posix.normalize(path.replaceAll("\\", "/")))
-    .sort()
-    .map((path) => readStyleFile(appDir, path));
+  return (
+    globSync("**/*.{css,scss}", {
+      cwd: appDir,
+      // shadcn skips these three only in the folder of the app.
+      exclude: (path) =>
+        ["public", "dist", "build"].includes(normalize(path)) ||
+        /^(?:node_modules$|\.[^.])/.test(basename(path)),
+    })
+      // Elsewhere than on Windows, a file name can have a backslash.
+      .map((path) => normalize(path).split(sep).join("/"))
+      .sort()
+      .map((path) => readStyleFile(appDir, path))
+  );
 }
 
 function readStyleFile(appDir: string, path: string): StyleFile {
   const css = readFileSync(join(appDir, path), "utf8");
-  const namesTailwind = TAILWIND_TEXT.test(css);
+  const text = {
+    path,
+    namesTailwind: TAILWIND_TEXT.test(css),
+    isFoundByShadcn:
+      path.split("/").length <= 5 &&
+      SHADCN_TEXTS.some((part) => css.includes(part)),
+  };
   const isCss = path.endsWith(".css");
   let root: postcss.Root;
   try {
@@ -163,19 +187,17 @@ function readStyleFile(appDir: string, path: string): StyleFile {
     // Someone wrote this file. When it is the theme, a later step says why it
     // cannot be read.
     return {
-      path,
-      namesTailwind,
-      isEntry: isCss && namesTailwind,
+      ...text,
+      isEntry: isCss && text.namesTailwind,
       hasOwnStyles: true,
       hasTheme: false,
     };
   }
   return {
-    path,
-    namesTailwind,
+    ...text,
     isEntry: isCss && root.nodes.some(importsTailwind),
     hasOwnStyles: root.nodes.some(isDesign),
-    hasTheme: isCss && !BUILD_FOLDER.test(path) && setsPageVariables(root),
+    hasTheme: isCss && !BUILD_FOLDER.test(path) && setsVariables(root, path),
   };
 }
 
@@ -197,15 +219,14 @@ function isDesign(node: postcss.ChildNode): boolean {
   return !SETUP_RULES.has(node.name);
 }
 
-function setsPageVariables(root: postcss.Root): boolean {
+/** In a CSS module, a variable of a class belongs to one component. */
+function setsVariables(root: postcss.Root, path: string): boolean {
+  const isModule = path.endsWith(".module.css");
   let found = false;
   root.walkDecls(/^--/, ({ parent }) => {
     found ||=
-      parent instanceof postcss.Rule
-        ? /(?:^|,)\s*(?::root|:host|html|body|\*)(?![\w-])/.test(
-            parent.selector,
-          )
-        : parent instanceof postcss.AtRule && parent.name === "theme";
+      !isModule ||
+      (parent instanceof postcss.Rule && /:root|:global/.test(parent.selector));
   });
   return found;
 }
