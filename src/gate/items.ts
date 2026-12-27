@@ -14,6 +14,12 @@ export interface DecideItems {
   notes: string[];
 }
 
+/** With what the items come from, for the list of their changed files. */
+export interface ReadItems extends DecideItems {
+  before: ReviewHashes;
+  after: ReviewHashes;
+}
+
 export interface DecideItemsOptions extends Omit<ReviewHashOptions, "root"> {
   /** A checkout of the merge base, and one of the head. */
   base: string;
@@ -29,20 +35,35 @@ export async function readDecideItems({
   head,
   app,
   installed,
-}: DecideItemsOptions): Promise<DecideItems> {
+}: DecideItemsOptions): Promise<ReadItems> {
   const after = await readReviewHashes({ root: head, app, installed });
-  let before: ReviewHashes = {};
-  const notes: string[] = [];
+  const before = await readBaseHashes({ root: base, app, installed });
+  const { items, notes } = listDecideItems(before ?? {}, after);
+  return {
+    items,
+    notes: [
+      ...(before === null
+        ? [
+            "The default branch has no valid design-kit.json, so every component counts as new.",
+          ]
+        : []),
+      ...notes,
+    ],
+    before: before ?? {},
+    after,
+  };
+}
+
+/** Null when the commit has no valid design-kit.json. */
+export async function readBaseHashes(
+  options: ReviewHashOptions,
+): Promise<ReviewHashes | null> {
   try {
-    before = await readReviewHashes({ root: base, app, installed });
+    return await readReviewHashes(options);
   } catch (error) {
     if (!(error instanceof DesignKitConfigError)) throw error;
-    notes.push(
-      "The default branch has no valid design-kit.json, so every component counts as new.",
-    );
+    return null;
   }
-  const compared = listDecideItems(before, after);
-  return { items: compared.items, notes: [...notes, ...compared.notes] };
 }
 
 export function listDecideItems(

@@ -47,6 +47,11 @@ export interface Gatekeeper {
   getRole(person: Person): Promise<Role>;
   /** `head` is null only for uncommitted work, which only the local host has. */
   setGate(head: string | null, gate: Gate): Promise<void>;
+  /**
+   * The newest state with this name on a commit, or null when it has none. Only
+   * GitHub has it, because only its job needs it.
+   */
+  readGate?(head: string, name: string): Promise<Gate["state"] | null>;
 }
 
 export type Role = "none" | "read" | "write" | "admin";

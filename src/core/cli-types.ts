@@ -65,6 +65,8 @@ export interface GateReport extends Pick<
   /** The commits that it compared. */
   base: string;
   head: string;
+  /** The folders of the apps, from the root. "." is an app at the root. */
+  apps: string[];
   /**
    * The components that the change adds or changes. An approval needs the hash.
    * It is null for one that nobody can approve.

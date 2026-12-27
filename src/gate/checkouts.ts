@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import spawn from "cross-spawn";
 import { runCommand } from "../core/transaction";
+import { NO_REPOSITORY } from "./git";
 
 export interface Commits {
   base: string;
@@ -15,15 +16,6 @@ export interface Commits {
 }
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-
-/** A Git hook sets these, and they would name another repository or index. */
-const NO_REPOSITORY = {
-  GIT_DIR: undefined,
-  GIT_WORK_TREE: undefined,
-  GIT_INDEX_FILE: undefined,
-  GIT_COMMON_DIR: undefined,
-  GIT_PREFIX: undefined,
-};
 
 /**
  * `job` gets the folder of each commit. Both folders and Git's entries for them
