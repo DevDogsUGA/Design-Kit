@@ -95,6 +95,7 @@ When a lint rule fails, change the code to use a theme token or a scale class. I
 Run `npx --no -- design-kit update --json` after the Design-Kit package is upgraded, or when `doctor` reports `kit.update-available` or `skill.outdated`.
 
 - `update` rewrites only the generated files that nobody has edited. For an edited file it reports `update.template-modified`. Show the user that warning, and do not overwrite the file.
+- For `update.instructions-outdated`, `update.review-script-missing` and `update.not-ignored`, show the user the command in `fix`. Run it only when the user agrees, because `init` can change other files too.
 - To check installed shadcn components for upstream changes, run `npx --no -- design-kit update --check-components --json`.
 - Pass `--apply-components` only when the user asks. It updates components that have no local edits, which can change an `agreed` component.
 - For `update.component-upstream-changed`, both the upstream file and the local file changed. Port the upstream fix by hand and keep the local edits. Ask the user first if the component is `agreed`.

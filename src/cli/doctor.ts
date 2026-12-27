@@ -138,7 +138,7 @@ export async function runDoctor(
     }
     checkStorybookFiles(appDir, config, diagnostics);
     await checkEslint(appDir, config, run, diagnostics);
-    checkStories(appDir, config, diagnostics);
+    checkStories(appDir, config, packageManager, diagnostics);
     checkCnInstalled(appDir, config, packageManager, diagnostics);
     await checkCnTheme(appDir, config, packageManager, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
@@ -431,6 +431,7 @@ function parseEslintConfig(stdout: string): ComputedEslintConfig | null {
 function checkStories(
   appDir: string,
   config: DesignKitConfig,
+  packageManager: PackageManager,
   diagnostics: Diagnostic[],
 ): void {
   for (const { file, rule, message } of checkStoryCoverage({ rootDir: appDir })
@@ -452,6 +453,7 @@ function checkStories(
       severity: "warning",
       message: `storyCoverage.exclude lists ${count} ${count === 1 ? "component" : "components"} not yet agreed.`,
       file: CONFIG_FILE_NAME,
+      fix: `Review ${count === 1 ? "it" : "them"} with "${formatDesignKitCommand(appDir, "review", packageManager)}". Until then, "${formatDesignKitCommand(appDir, "doctor --strict --allow-baseline", packageManager)}" does not fail on this warning.`,
     });
   }
 }

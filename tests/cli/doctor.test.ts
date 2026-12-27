@@ -437,7 +437,10 @@ describe("stories", () => {
     for (const file of exclude) write(file, "export const A = () => null;\n");
     writeConfig({ storyCoverage: { exclude } });
     expect((await onlyDiagnostic()).message).toContain("2 components");
-    expect(await onlyDiagnostic()).toEqual(warning("stories.baseline"));
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(warning("stories.baseline"));
+    expect(found.fix).toContain("design-kit review");
+    expect(found.fix).toContain("design-kit doctor --strict --allow-baseline");
     expect(await doctor({ strict: true })).toMatchObject({
       ok: false,
       exitCode: 1,

@@ -21,6 +21,7 @@ import {
   sha256,
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
+import { addSkillPointer } from "../../src/cli/init";
 import {
   runUpdate,
   type UpdateDeps,
@@ -66,7 +67,11 @@ beforeEach(() => {
 
 /** The files of a small app in `app`. */
 function writeApp(): void {
-  writeJson("package.json", { devDependencies: { vite: "8.4.4" } });
+  writeJson("package.json", {
+    scripts: { review: "design-kit review" },
+    devDependencies: { vite: "8.4.4" },
+  });
+  write(".gitignore", ".design-kit\n");
   writeJson("components.json", {
     style: "new-york",
     tailwind: { css: paths.theme },
@@ -127,6 +132,77 @@ const update = (
 
 const updateDiagnostics = (result: Awaited<ReturnType<typeof runUpdate>>) =>
   result.diagnostics.filter(({ id }) => id.startsWith("update."));
+
+describe("what only init writes", () => {
+  const INIT = 'Run "npx --no -- design-kit init --yes --components none';
+  const block = (text: string) =>
+    `# Rules\n\n<!-- design-kit:start -->\n\n${text}\n\n<!-- design-kit:end -->\n`;
+  const messages = async () => {
+    const before = snapshot();
+    const result = await update();
+    const changed = [...result.created, ...result.updated];
+    expect(changed).toEqual([]);
+    expect(snapshot()).toEqual(before);
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    return updateDiagnostics(result);
+  };
+  beforeEach(() => writeConfig());
+
+  it.each(["AGENTS.md", "CLAUDE.md"])(
+    "says that the text in %s is from another version",
+    async (file) => {
+      write(file, block("For every UI change, use the skill."));
+      expect(await messages()).toEqual([
+        {
+          ...{ id: "update.instructions-outdated", severity: "info", file },
+          message: expect.stringContaining("older version"),
+          fix: expect.stringContaining(`${INIT} --no-prepare"`),
+        },
+      ]);
+      // An app without the text left the skills out.
+      write(file, "# Rules\n");
+      expect(await messages()).toEqual([]);
+    },
+  );
+
+  it("says nothing after init wrote the text, also with CRLF", async () => {
+    write("AGENTS.md", addSkillPointer("# Rules\n").replaceAll("\n", "\r\n"));
+    expect(await messages()).toEqual([]);
+  });
+
+  it("says that the script review is missing", async () => {
+    writeJson("package.json", {
+      scripts: { prepare: "design-kit update --on-prepare" },
+    });
+    expect(await messages()).toEqual([
+      {
+        ...{ id: "update.review-script-missing", severity: "info" },
+        file: "package.json",
+        message: expect.stringContaining('script "review"'),
+        fix: expect.stringContaining(`${INIT} --no-skills"`),
+      },
+    ]);
+    writeJson("package.json", { scripts: { review: "my-review" } });
+    expect(await messages()).toEqual([]);
+  });
+
+  it("says that .design-kit is not in .gitignore", async () => {
+    write(".gitignore", "node_modules\n");
+    expect(await messages()).toEqual([
+      {
+        ...{ id: "update.not-ignored", severity: "info", file: ".gitignore" },
+        message: expect.stringContaining(".design-kit"),
+        fix: expect.stringContaining(INIT),
+      },
+    ]);
+    for (const line of ["/.design-kit/", ".design-kit"]) {
+      write(".gitignore", `${line}\n`);
+      expect(await messages()).toEqual([]);
+    }
+    rmSync(join(app, ".gitignore"));
+    expect(await messages()).toHaveLength(1);
+  });
+});
 
 describe("--on-prepare", () => {
   it.each<[string, Partial<DesignKitConfig> | null, NodeJS.ProcessEnv]>([
@@ -1013,7 +1089,8 @@ describe("components", () => {
     app = join(repository, "apps", "site");
     const theme = "../../packages/theme/theme.css";
     mkdirSync(join(repository, "packages/theme"), { recursive: true });
-    write("package.json", "{}");
+    writeJson("package.json", { scripts: { review: "design-kit review" } });
+    write(".gitignore", ".design-kit\n");
     write(theme, "@theme {}\n");
     writeJson("components.json", {
       tailwind: { css: theme },

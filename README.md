@@ -456,7 +456,7 @@ To print it from the installed package instead, run `npx --no -- design-kit skil
 
 ## Upgrade from 0.4
 
-Install the new version, then run `npx --no -- design-kit update`. To add the script `review` to `package.json`, run `npx --no -- design-kit init --yes --components none`, or add it yourself. These parts of the public API are new in 0.5.0:
+Install the new version, then run `npx --no -- design-kit update`. It says when the Design-Kit text in `AGENTS.md` is from an older version, when the script `review` is missing in `package.json`, and when `.design-kit` is not in `.gitignore`. It changes none of them, and names the `init` command that does. These parts of the public API are new in 0.5.0:
 
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.
