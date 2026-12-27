@@ -1013,7 +1013,10 @@ describe("approve", () => {
     expect(await book.readLastEvent()).toBe(0);
     expect(
       await book.act(
-        { type: "withdraw", item: "button", approvedAt: file.approvedAt },
+        {
+          ...{ type: "withdraw", item: "button", plan: "p" },
+          approvedAt: file.approvedAt,
+        },
         reviewer,
       ),
     ).toMatchObject({
