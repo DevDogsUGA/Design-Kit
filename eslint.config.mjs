@@ -30,6 +30,8 @@ export default defineConfig([
       "src/storybook/**",
       "src/theme/**",
       "src/review/ui/**",
+      "src/review/design-check.ts",
+      "src/bundle/bundle-file.ts",
     ],
     rules: {
       "no-restricted-imports": [
