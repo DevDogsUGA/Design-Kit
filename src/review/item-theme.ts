@@ -73,7 +73,11 @@ export function createItemTheme({
    * together would go unseen. That leaves out documentation and what only it
    * imports, tests, and generated files.
    */
-  pages: Pick<OtherFiles, "isNamedIn"> & { files: ReadonlySet<string> };
+  pages: Pick<OtherFiles, "isNamedIn"> & {
+    files: ReadonlySet<string>;
+    /** True when any script of the app can set the name on `html` or `body`. */
+    isOnPage: (name: string, isSure?: boolean) => boolean;
+  };
   /** The files of `.storybook`, which wrap every story. */
   setup: ReadonlySet<string>;
   /**
@@ -91,15 +95,22 @@ export function createItemTheme({
   const loaded = theme.packages.map(scanner.read);
   const tracer = createThemeTracer({
     sheets: theme.sheets,
-    known: (name) => !ALWAYS_NAMED.includes(name) && isNamed(name),
+    // A theme switch is a component too, and what it sets is around the others.
+    known: (name) =>
+      !ALWAYS_NAMED.includes(name) &&
+      isNamed(name) &&
+      !pages.isOnPage(name, true),
     elsewhere: (name) =>
       !ALWAYS_NAMED.includes(name) &&
       !SET_BY_UNREAD_PACKAGES.includes(name) &&
-      pages.isNamedIn(name, pages.files),
+      pages.isNamedIn(name, pages.files) &&
+      !pages.isOnPage(name),
     knownAttribute: (name) =>
-      [...components].some((file) =>
+      ([...components].some((file) =>
         files.load(file)?.inCode.whole.has(name),
-      ) || pages.isNamedIn(name, pages.files),
+      ) ||
+        pages.isNamedIn(name, pages.files)) &&
+      !pages.isOnPage(name),
     global: {
       tokens: [
         ...loaded.flatMap(({ tokens }) => [...tokens]),

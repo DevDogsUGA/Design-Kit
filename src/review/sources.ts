@@ -349,6 +349,8 @@ export function createSourceReader({
           ),
         ),
         isNamedIn: pages.isNamedIn,
+        isOnPage: (name, isSure) =>
+          pages.isOnPageIn(name, pages.scripts, isSure),
       },
       setup,
       passedTo: (file) => importsOf(file).passed,

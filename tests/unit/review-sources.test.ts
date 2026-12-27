@@ -706,6 +706,7 @@ describe("the theme", () => {
       [":is(html, body).hero", ["card", "tabs"]],
       [":where(:root).hero", ["card", "tabs"]],
       [".body.hero, .hero.html-page", []],
+      [".hero:not(html, body)[data-kind=body]", []],
       // These style only an element of the page.
       [".card-box .hero", []],
       [".hero:has(.card-box)", []],
@@ -718,6 +719,62 @@ describe("the theme", () => {
     it("reads an attribute that the page sets with dataset", async () => {
       setPage('<main ref={(node) => { node.dataset.kind = "build"; }} />');
       expect(await edited(pair(), "[data-kind]")).toEqual([]);
+    });
+
+    it.each([
+      ["the layout", '<html className="hero" data-kind="build" />'],
+      [
+        "a script",
+        '(document.body.classList.add("hero"), (document.body.dataset.kind = "build"))',
+      ],
+      [
+        "a ref",
+        '<main ref={() => { document.body.dataset.kind = "build"; document.body.className = "hero"; }} />',
+      ],
+    ])(
+      "ends every approval for a name that %s sets on the page",
+      async (_, code) => {
+        setPage(code);
+        setPage(
+          '<main className="hero" data-kind="build" />',
+          "src/routes/b.tsx",
+        );
+        const items = [
+          ...pair(),
+          // A component that names it too makes no difference for an attribute.
+          component("menu", '<i data-kind="build" />;'),
+        ];
+        const all = items.map(({ id }) => id);
+        expect(await edited(items, ".hero")).toEqual(all);
+        expect(await edited(items, "[data-kind]")).toEqual(all);
+      },
+    );
+
+    it("ends every approval for an attribute that a component sets on the page", async () => {
+      const items = [
+        component(
+          "card",
+          'document.documentElement.setAttribute("data-kind", "a");',
+        ),
+        component("tabs"),
+      ];
+      expect(await edited(items, "[data-kind]")).toEqual(["card", "tabs"]);
+    });
+
+    it("ends every approval for a class that a theme switch sets on the page", async () => {
+      const items = [
+        component("card", 'document.body.classList.toggle("theme-b");'),
+        // This one only stops the page from scrolling.
+        component(
+          "tabs",
+          'const kind = "theme-c"; document.body.style.overflow = "hidden";',
+        ),
+      ];
+      expect(await edited(items, "body.theme-b")).toEqual(["card", "tabs"]);
+      expect(await edited(items, ".theme-b")).toEqual(["card", "tabs"]);
+      expect(await edited(items, ".theme-c")).toEqual(["tabs"]);
+      setPage('<html className="theme-c" />');
+      expect(await edited(items, ".theme-c")).toEqual(["card", "tabs"]);
     });
 
     it("ends the approval of what can render a tag inside", async () => {

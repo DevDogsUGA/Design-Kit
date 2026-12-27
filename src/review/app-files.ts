@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { MDX_FILE, SCRIPT_FILE } from "../core/imports";
 import { toPosixPath } from "../core/stories";
-import { settableNames } from "./code-names";
+import { type SetNames, settableNames } from "./code-names";
 import { stampOf } from "./stamp";
 import { namesIn } from "./theme-names";
 
@@ -83,7 +83,7 @@ interface PageFile {
   /** Every name in the text. */
   all: ReadonlySet<string>;
   /** Null until something asks about a name in `all`. */
-  set: ReadonlySet<string> | null;
+  set: SetNames | null;
 }
 
 export interface PageNames {
@@ -94,6 +94,12 @@ export interface PageNames {
    * animation. For `tab-` it is true for every name that starts so.
    */
   isNamedIn: (name: string, files: Iterable<string>) => boolean;
+  /** The same for `SetNames.onPage`, or for `onPageForSure`. */
+  isOnPageIn: (
+    name: string,
+    files: Iterable<string>,
+    isSure?: boolean,
+  ) => boolean;
 }
 
 /** The parser is slow, so it reads only a file that has a name of the theme. */
@@ -123,21 +129,29 @@ export function createPageNames(): PageNames {
       ? [...names].some((entry) => entry.startsWith(name))
       : names.has(name);
 
+  function isSetIn(
+    name: string,
+    files: Iterable<string>,
+    place: keyof SetNames,
+  ): boolean {
+    for (const file of files) {
+      const page = cache.get(file);
+      if (!page) continue;
+      // `dataset.kind` sets `data-kind`.
+      const isPossible =
+        has(page.all, name) ||
+        (name.startsWith("data-") && page.all.has("dataset"));
+      if (!isPossible) continue;
+      page.set ??= settableNames(page.text, file);
+      if (has(page.set[place], name)) return true;
+    }
+    return false;
+  }
+
   return {
     stampOf: (file) => load(file)?.stamp ?? null,
-    isNamedIn(name, files) {
-      for (const file of files) {
-        const page = cache.get(file);
-        if (!page) continue;
-        // `dataset.kind` sets `data-kind`.
-        const isPossible =
-          has(page.all, name) ||
-          (name.startsWith("data-") && page.all.has("dataset"));
-        if (!isPossible) continue;
-        page.set ??= settableNames(page.text, file);
-        if (has(page.set, name)) return true;
-      }
-      return false;
-    },
+    isNamedIn: (name, files) => isSetIn(name, files, "onElement"),
+    isOnPageIn: (name, files, isSure) =>
+      isSetIn(name, files, isSure ? "onPageForSure" : "onPage"),
   };
 }

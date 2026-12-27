@@ -102,40 +102,109 @@ const SET_NAME = /(?<![\w\u0080-\uffff.[#-])[\w\u0080-\uffff-]+/g;
 const FIRST_NAME = /^[\w\u0080-\uffff-]+/;
 const LAST_NAME = /[\w\u0080-\uffff-]+$/;
 
+export interface SetNames {
+  /** For an element of the page. */
+  onElement: ReadonlySet<string>;
+  /**
+   * What the file can set on `html` or `body`, or lets other code set. Every
+   * component is inside those, so such a name says nothing about one of them.
+   */
+  onPage: ReadonlySet<string>;
+  /**
+   * The classes of `onPage` that are no guess. Many a component only stops `body`
+   * from scrolling, and its own classes are not on the page.
+   */
+  onPageForSure: ReadonlySet<string>;
+}
+
+const PAGE_ELEMENT =
+  /\bdocumentElement\b|\bdocument\s*\??\.\s*body\b|\bbody\b[^{}]*\}\s*=\s*document\b/;
+const PAGE_TAG = /^(?:html|body)$/i;
+
 /**
  * The names in the strings of a script, and its `data-*` attributes. A word in a
  * comment, in the text of a page or in the path of an import sets nothing.
  */
-export function settableNames(
-  content: string,
-  fileName: string,
-): ReadonlySet<string> {
+export function settableNames(content: string, fileName: string): SetNames {
   const ts = loadTs();
-  const found = new Set<string>();
+  const onElement = new Set<string>();
+  const onPage = new Set<string>();
+  const onPageForSure = new Set<string>();
+  /** The element often has another name, as in `root.classList.add("brand")`. */
+  const usesPageElement = PAGE_ELEMENT.test(content);
+  const classesOnPage = usesPageElement ? readPageClasses(ts) : () => [];
+  let isSure = false;
+  /** True after `root.classList.add(theme)`, which can add any name of the file. */
+  let isAnySure = false;
+  let found = usesPageElement ? onPage : onElement;
+  const within = (names: Set<string>, visitAll: () => void) => {
+    const before = found;
+    found = names;
+    visitAll();
+    found = before;
+  };
+  const put = (name: string, names = found, isScript = false) => {
+    names.add(name);
+    if (names === onPage && (isSure || isScript)) onPageForSure.add(name);
+  };
   /** A piece of a longer name is not the name. */
-  const add = (text: string, isJoined = { before: false, after: false }) => {
-    let whole = text;
+  const add = (
+    node: TsMorph.ts.StringLiteralLike | TsMorph.ts.TemplateLiteralLikeNode,
+    isJoined: { before: boolean; after: boolean },
+  ) => {
+    let whole = node.text;
     if (isJoined.before) whole = whole.replace(FIRST_NAME, "");
     if (isJoined.after) whole = whole.replace(LAST_NAME, "");
-    for (const [name] of whole.matchAll(SET_NAME)) found.add(name);
+    // A script in a string, or `attribute="data-theme"` for a theme package.
+    const isScript = PAGE_ELEMENT.test(whole);
+    const isKey = ts.isPropertyAssignment(node.parent)
+      ? node.parent.name === node
+      : false;
+    for (const [name] of whole.matchAll(SET_NAME)) {
+      const isData = name.startsWith("data-") && !isKey;
+      put(name, isScript || isData ? onPage : found, isScript);
+    }
   };
   /** `hero` in `clsx({ hero: isWide })`. */
   const addKeys = (node: Node) => {
     if (!ts.isObjectLiteralExpression(node)) return;
     for (const { name } of node.properties)
-      if (name && ts.isIdentifier(name)) found.add(name.text);
+      if (name && ts.isIdentifier(name)) put(name.text);
   };
   const visit = (node: Node): void => {
     if (ts.isTypeNode(node) || isModulePath(ts, node)) return;
-    if (ts.isStringLiteralLike(node)) add(node.text, sidesOf(ts, node));
-    else if (ts.isTemplateHead(node))
-      add(node.text, { before: false, after: true });
+    if (ts.isJsxAttributes(node)) {
+      const isPage = PAGE_TAG.test(node.parent.tagName.getText());
+      within(isPage ? onPage : onElement, () => {
+        for (const attribute of node.properties) {
+          isSure =
+            isPage &&
+            ts.isJsxAttribute(attribute) &&
+            /^class(?:Name)?$/.test(attribute.name.getText());
+          visit(attribute);
+        }
+        isSure = false;
+      });
+      return;
+    }
+    for (const value of isSure ? [] : classesOnPage(node)) {
+      isAnySure ||= !isPlainText(ts, value);
+      isSure = true;
+      within(onPage, () => visit(value));
+      isSure = false;
+    }
+    // A handler or a `ref` in an attribute can also set `documentElement`.
+    if (usesPageElement && found !== onPage && ts.isFunctionLike(node)) {
+      within(onPage, () => ts.forEachChild(node, visit));
+      return;
+    }
+    if (ts.isStringLiteralLike(node)) add(node, sidesOf(ts, node));
+    else if (ts.isTemplateHead(node)) add(node, { before: false, after: true });
     else if (ts.isTemplateMiddle(node))
-      add(node.text, { before: true, after: true });
-    else if (ts.isTemplateTail(node))
-      add(node.text, { before: true, after: false });
+      add(node, { before: true, after: true });
+    else if (ts.isTemplateTail(node)) add(node, { before: true, after: false });
     else if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name)) {
-      if (node.name.text.startsWith("data-")) found.add(node.name.text);
+      if (node.name.text.startsWith("data-")) put(node.name.text);
     } else if (ts.isCallExpression(node) && isClassHelper(ts, node.expression))
       for (const argument of node.arguments) addKeys(argument);
     else if (
@@ -145,14 +214,91 @@ export function settableNames(
       ts.isPropertyAccessExpression(node.left.expression) &&
       node.left.expression.name.text === "dataset"
     )
-      found.add(
+      put(
         `data-${node.left.name.text.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
       );
     ts.forEachChild(node, visit);
   };
   visit(parseSource(ts, content, fileName));
-  return found;
+  return {
+    onElement,
+    onPage,
+    onPageForSure: isAnySure ? onPage : onPageForSure,
+  };
 }
+
+/**
+ * Gives the values in `document.body.classList.add(a, b)`, `className = a` and
+ * `setAttribute("class", a)`, also when `body` has another name in the file. It
+ * learns that name from the nodes that it gets, so they come in order.
+ */
+function readPageClasses(ts: Ts): (node: Node) => readonly Node[] {
+  const others = new Set<string>();
+  const isPage = (node: Node): boolean =>
+    ts.isIdentifier(node)
+      ? others.has(node.text)
+      : /\bdocument\s*\??\.\s*(?:documentElement|body)[\s)!]*$/.test(
+          node.getText(),
+        );
+  return (node) => {
+    if (
+      (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
+      node.initializer
+    ) {
+      if (ts.isIdentifier(node.name)) {
+        if (isPage(node.initializer)) others.add(node.name.text);
+      } else if (/\bdocument$/.test(node.initializer.getText()))
+        for (const element of node.name.elements)
+          if (
+            ts.isBindingElement(element) &&
+            ts.isIdentifier(element.name) &&
+            /^(?:documentElement|body)$/.test(
+              (element.propertyName ?? element.name).getText(),
+            )
+          )
+            others.add(element.name.text);
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      ts.isPropertyAccessExpression(node.left) &&
+      node.left.name.text === "className" &&
+      /^\+?=$/.test(node.operatorToken.getText())
+    )
+      return isPage(node.left.expression) ? [node.right] : [];
+    if (
+      !ts.isCallExpression(node) ||
+      !ts.isPropertyAccessExpression(node.expression)
+    )
+      return [];
+    const { expression: target, name } = node.expression;
+    const [first, ...rest] = node.arguments;
+    if (name.text === "setAttribute")
+      return first &&
+        ts.isStringLiteralLike(first) &&
+        first.text === "class" &&
+        isPage(target)
+        ? rest
+        : [];
+    if (
+      !first ||
+      !ts.isPropertyAccessExpression(target) ||
+      target.name.text !== "classList" ||
+      !isPage(target.expression)
+    )
+      return [];
+    if (name.text === "add") return node.arguments;
+    if (name.text === "replace") return rest;
+    return name.text === "toggle" ? [first] : [];
+  };
+}
+
+/** True for `"a"` and `isDark ? "a" : "b"`, where every value is in the code. */
+const isPlainText = (ts: Ts, node: Node): boolean =>
+  ts.isParenthesizedExpression(node)
+    ? isPlainText(ts, node.expression)
+    : ts.isConditionalExpression(node)
+      ? isPlainText(ts, node.whenTrue) && isPlainText(ts, node.whenFalse)
+      : ts.isStringLiteralLike(node);
 
 /** The usual names of `clsx` and the like. Other calls take other objects. */
 const isClassHelper = (ts: Ts, node: Node): boolean =>

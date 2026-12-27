@@ -129,6 +129,7 @@ export interface OtherFiles {
   scripts: readonly string[];
   docs: readonly string[];
   isNamedIn: PageNames["isNamedIn"];
+  isOnPageIn: PageNames["isOnPageIn"];
 }
 
 /** Settings that decide where an import leads. */
@@ -480,7 +481,7 @@ export function createSourceFiles(
         state: state.join("\n"),
         files,
         storybook,
-        pages: { scripts, docs, isNamedIn: pageNames.isNamedIn },
+        pages: { scripts, docs, ...pageNames },
       };
     },
   };

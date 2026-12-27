@@ -367,7 +367,10 @@ export function neededBy(selector: string): SelectorNeeds {
   const last = compounds.at(-1);
   // The whole page takes its colors and font sizes from these elements.
   const isPage =
-    !last || /(?<![\w.#-])(?:html|body)(?![\w-])|:root/i.test(last.text);
+    !last ||
+    /(?<![\w.#-])(?:html|body)(?![\w-])|:root/i.test(
+      last.text.replace(/\[[^\]]*\]|:(?:not|has)\([^)]*\)/gi, ""),
+    );
   const subject = isPage ? NO_NEEDS : needsOf([last]);
   const hasOnlyTag =
     subject.classes.length === 0 && subject.attributes.length === 0;

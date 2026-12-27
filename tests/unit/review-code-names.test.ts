@@ -56,9 +56,71 @@ describe("the names that a page can set", () => {
     ["node.dataset.kind = kind", "data-kind"],
     ["read(node.dataset.kind)", ""],
   ])("in %s are %s", (code, names) => {
-    const found = settableNames(code, "a.tsx");
+    const { onElement, onPage } = settableNames(code, "a.tsx");
     expect(
-      ["hero", "wide", "data-kind"].filter((name) => found.has(name)),
+      ["hero", "wide", "data-kind"].filter((name) => onElement.has(name)),
     ).toEqual(names.split(" ").filter(Boolean));
+    expect(onPage).toEqual(new Set());
+  });
+
+  it.each([
+    ['<html className="hero" data-kind="x"><p className="wide" /></html>'],
+    ['<body className={cn("hero", { "data-kind": 1 })}><p id="wide" /></body>'],
+    [
+      'const root = document.documentElement; root.classList.add("hero"); root.dataset.kind = "x"; <p className="wide" />',
+    ],
+    [
+      'document.body.setAttribute("data-kind", "hero"); <p className={cn("wide")} />',
+    ],
+    [
+      '<p className="wide" ref={() => { document.body.dataset.kind = "x"; root.className = "hero"; }} />',
+    ],
+    [
+      '<script dangerouslySetInnerHTML={{ __html: "document.documentElement.className = \'hero data-kind\'" }} />; "wide"',
+    ],
+  ])("on the whole page in %s are hero and data-kind", (code) => {
+    const { onPage } = settableNames(code, "a.tsx");
+    expect([...onPage]).toEqual(expect.arrayContaining(["hero", "data-kind"]));
+  });
+
+  it("leaves an attribute for a theme package to the whole page", () => {
+    const code = '<Themes attribute="data-kind" className="hero" />';
+    const { onElement, onPage } = settableNames(code, "a.tsx");
+    expect([...onElement]).toEqual(["hero"]);
+    expect([...onPage]).toEqual(["data-kind"]);
+  });
+
+  it.each([
+    ['document.body.classList.add("hero", `wide`)', "hero wide"],
+    ['document.body.classList.toggle("hero", kind === "wide")', "hero"],
+    ['document.body.classList.replace("wide", "hero")', "hero"],
+    [
+      'document.documentElement.className = isOn ? "hero" : "wide"',
+      "hero wide",
+    ],
+    ['document.body.setAttribute("class", "hero")', "hero"],
+    ['window.document.body!.className += " hero"', "hero"],
+    [
+      'const root = document.documentElement; root.classList.add("hero")',
+      "hero",
+    ],
+    ['const { body: b } = document; b.classList.add("hero")', "hero"],
+    ['(root = document.body) => root.classList.add("hero")', "hero"],
+    ['<p ref={() => document.body.classList.add("hero")} />', "hero"],
+    ['<html className={cn("hero", font)} title="wide" />', "hero"],
+    ["<script>{`document.body.className = 'hero'`}</script>", "hero"],
+    // The value can be any name of the file.
+    ['const all = ["hero"]; document.body.classList.add(...all)', "hero"],
+    // These change another element, or no class.
+    ['document.body.style.overflow = "hidden"; const a = "hero"', ""],
+    ['document.body.append(a); a.classList.add("hero")', ""],
+    ['document.body.classList.remove("hero")', ""],
+    ['document.body.setAttribute("title", "hero")', ""],
+    ['"hero"; <body style={{ alignItems: "wide" }} />', ""],
+  ])("are for sure on the whole page in %s: %s", (code, names) => {
+    const { onPageForSure } = settableNames(code, "a.tsx");
+    expect(["hero", "wide"].filter((name) => onPageForSure.has(name))).toEqual(
+      names.split(" ").filter(Boolean),
+    );
   });
 });
