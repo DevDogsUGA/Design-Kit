@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 import type { DesignKitConfig } from "../core/config";
 import { withoutQuery } from "../core/imports";
 import { sha256 } from "../core/transaction";
-import { createItemTheme } from "./item-theme";
+import { createItemTheme, type PassedImport } from "./item-theme";
 import type { ReviewItem } from "./items";
 import { createPackageScanner } from "./package-names";
 import { createPackageFinder } from "./packages";
@@ -67,6 +67,8 @@ interface Reached {
    */
   links: [through: string, line: string][];
   missing: MissingFile[];
+  /** What an index file passes on from a place that no approval covers. */
+  passed: PassedImport[];
   /** True when the file reads the text of a theme file, as with `?raw`. */
   showsTheme: boolean;
 }
@@ -204,10 +206,11 @@ export function createSourceReader({
       start: string,
       names: readonly string[] | undefined,
       ownersOf: (file: string) => Set<string> | undefined,
-    ): Pick<Reached, "files" | "links" | "missing"> {
+    ): Pick<Reached, "files" | "links" | "missing" | "passed"> {
       const found = new Set<string>();
       const links: Reached["links"] = [];
       const missing: MissingFile[] = [];
+      const passed: PassedImport[] = [];
       const seen = new Set<string>();
       const visit = (file: string, wanted?: readonly string[]) => {
         const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
@@ -232,8 +235,14 @@ export function createSourceReader({
               `${name ?? exported} ${next} ${target.kind === "file" ? pathInHash(target.file) + query : specifier}`,
             ]);
             if (target.kind === "missing") missing.push(target.missing);
-            if (target.kind === "file")
-              visit(target.file, next === null ? undefined : [next]);
+            const sources = next === null ? undefined : [next];
+            if (target.kind === "file") visit(target.file, sources);
+            else
+              passed.push({
+                text: specifier,
+                from: file,
+                ...(sources && { names: sources }),
+              });
           }
         }
 
@@ -249,7 +258,7 @@ export function createSourceReader({
         }
       };
       visit(start, names);
-      return { files: [...found], links, missing };
+      return { files: [...found], links, missing, passed };
     }
 
     function hasExport(
@@ -272,7 +281,13 @@ export function createSourceReader({
     function importsOf(file: string): Reached {
       let found = targets.get(file);
       if (found) return found;
-      found = { files: [], links: [], missing: [], showsTheme: false };
+      found = {
+        files: [],
+        links: [],
+        missing: [],
+        passed: [],
+        showsTheme: false,
+      };
       const reached = new Set<string>();
       const imports = load(file)?.imports ?? [];
       for (const [place, { text, names, isSearched }] of imports.entries()) {
@@ -295,6 +310,7 @@ export function createSourceReader({
         for (const entry of next.files) reached.add(entry);
         found.links.push(...next.links);
         found.missing.push(...next.missing);
+        found.passed.push(...next.passed);
       }
       found.files = [...reached];
       targets.set(file, found);
@@ -335,6 +351,7 @@ export function createSourceReader({
         isNamedIn: pages.isNamedIn,
       },
       setup,
+      passedTo: (file) => importsOf(file).passed,
       scanner,
     });
     const always = [

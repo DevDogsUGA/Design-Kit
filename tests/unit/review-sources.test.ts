@@ -829,6 +829,35 @@ describe("the theme", () => {
       expect(await edited(items, "[data-kind]")).toEqual(["card"]);
     });
 
+    it.each([
+      ["a file that Git ignores", 'export * from "../generated";'],
+      ["a file that is not there", 'export * from "virtual:classes";'],
+      ["a package that nobody read", 'export { a } from "motion";'],
+      ["a package that sets it", 'export { a } from "x";'],
+    ])("counts through an index file that exports %s", async (_, code) => {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      write(".gitignore", "src/generated.ts\nnode_modules\n");
+      write("src/generated.ts", 'export const a = "hero data-kind";\n');
+      write("node_modules/motion/package.json", '{ "name": "motion" }');
+      write("node_modules/motion/index.js", 'export const a = "hero";');
+      write("node_modules/x/package.json", '{ "name": "x" }');
+      write("node_modules/x/index.js", 'export const a = "hero data-kind";');
+      write("src/lib/index.ts", `${code}\nexport * from "./other";\n`);
+      write("src/lib/other.ts", "export const other = 1;\n");
+      setPage('<main className="hero" data-kind="build" />');
+      const items = [
+        component("card", 'import { a } from "../lib";'),
+        component("tabs"),
+        component("menu", 'import { other } from "../lib";'),
+      ];
+      const opened = await edited(items, "[data-kind]");
+      expect(opened).toContain("card");
+      expect(opened).not.toContain("tabs");
+      // Motion is known to set attributes, and no class of an app.
+      if (!code.includes("motion"))
+        expect(await edited(items, ".hero")).toContain("card");
+    });
+
     it("reads the names in a file that Git ignores", async () => {
       execFileSync("git", ["init", "-q"], { cwd: dir });
       write(".gitignore", "src/tables.ts\n");

@@ -54,6 +54,11 @@ export interface ItemNames {
   /** The same for an attribute of `theme.attributes`. */
   canSet?: (attribute: string) => boolean;
   packages: readonly PackageNames[];
+  /**
+   * Packages that an index file passes on. As with `canNameWithIgnored`, they
+   * decide only about names that 0.5.0-rc.2 counted for every item.
+   */
+  passedPackages?: readonly PackageNames[];
 }
 
 export interface TracedTheme {
@@ -293,14 +298,17 @@ export function createThemeTracer({
         classes: themeNames.filter((name) => entry.classes.has(name)),
         possible: {
           classes: [...classes].flatMap(([name, { words, isElsewhere }]) =>
-            isElsewhere && hasWords(entry, words) ? [name] : [],
+            isElsewhere && (entry.classes.has(name) || hasWords(entry, words))
+              ? [name]
+              : [],
           ),
           attributes: [...attributes].flatMap(([name, { words, isKnown }]) =>
             isKnown && canPackageSet(entry, name, words) ? [name] : [],
           ),
-          gates: [...pageGates].filter((index) =>
-            hasWords(entry, gates[index]!.words),
-          ),
+          gates: [...pageGates].filter((index) => {
+            const { gate, words } = gates[index]!;
+            return entry.classes.has(gate.name) || hasWords(entry, words);
+          }),
         },
       };
       found.set(entry, names);
@@ -315,6 +323,7 @@ export function createThemeTracer({
       canName,
       canNameWithIgnored = () => false,
       canSet,
+      passedPackages = [],
     }: ItemNames,
     isEarlier: boolean,
   ): Uint8Array {
@@ -326,13 +335,14 @@ export function createThemeTracer({
     const countedTokens = new Uint8Array(tokens.length);
     const openGates = new Uint8Array(gates.length);
     const inPackages = packages.map(readPackage);
+    const possible = [...inPackages, ...passedPackages.map(readPackage)].map(
+      (entry) => entry.possible,
+    );
     const setByPackages = new Set(inPackages.flatMap(({ classes }) => classes));
     const isSetByPackage = (name: string) => setByPackages.has(name);
     const inWords = {
-      classes: new Set(inPackages.flatMap((entry) => entry.possible.classes)),
-      attributes: new Set(
-        inPackages.flatMap((entry) => entry.possible.attributes),
-      ),
+      classes: new Set(possible.flatMap(({ classes }) => classes)),
+      attributes: new Set(possible.flatMap(({ attributes }) => attributes)),
     };
     const isClassPossible = remember((name) => {
       const entry = classes.get(name);
@@ -389,7 +399,7 @@ export function createThemeTracer({
         canNameWithIgnored(gates[index]!.gate.name)
       )
         openGate(index);
-    for (const entry of inPackages) entry.possible.gates.forEach(openGate);
+    for (const entry of possible) entry.gates.forEach(openGate);
     gates.forEach(({ gate, words: wanted }, index) => {
       if (isInFiles(gate.name, wanted) || isSetByPackage(gate.name))
         openGate(index);

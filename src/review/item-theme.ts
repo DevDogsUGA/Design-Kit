@@ -35,6 +35,14 @@ export interface ItemTrace {
   earlier: TracedTheme;
 }
 
+/** `export { names } from "text"` in the index file `from`. */
+export interface PassedImport {
+  text: string;
+  from: string;
+  /** Left out for all of them. */
+  names?: readonly string[];
+}
+
 export interface ItemTheme {
   /** The parts that these files of an item depend on. */
   trace: (files: Iterable<string>) => ItemTrace;
@@ -47,6 +55,7 @@ export function createItemTheme({
   components,
   pages,
   setup,
+  passedTo,
   scanner,
 }: {
   theme: ThemeSheets;
@@ -66,6 +75,11 @@ export function createItemTheme({
   pages: Pick<OtherFiles, "isNamedIn"> & { files: ReadonlySet<string> };
   /** The files of `.storybook`, which wrap every story. */
   setup: ReadonlySet<string>;
+  /**
+   * What index files pass on to a file from packages, and from files that no
+   * approval covers. An index file itself is no file of the item.
+   */
+  passedTo: (file: string) => readonly PassedImport[];
   scanner: PackageScanner;
 }): ItemTheme {
   if (theme.sheets.length === 0) {
@@ -141,23 +155,40 @@ export function createItemTheme({
     ),
   );
 
-  /** The files that Git ignores and that this file imports. */
+  const passedPackagesOf = cached((file) =>
+    passedTo(file).flatMap(({ text, from, names }): FoundNames[] =>
+      files.resolve(text, from).kind === "package"
+        ? [
+            scanner.read({
+              path: withoutQuery(text),
+              from,
+              isStyle: false,
+              ...(names && { names }),
+            }),
+          ]
+        : [],
+    ),
+  );
+  /** Where the imports of a file lead, also through index files. */
+  const targetsOf = cached((file) => [
+    ...(files.load(file)?.imports ?? []).map(({ text }) =>
+      files.resolve(text, file),
+    ),
+    ...passedTo(file).map(({ text, from }) => files.resolve(text, from)),
+  ]);
   const ignoredBy = cached((file) =>
-    (files.load(file)?.imports ?? []).flatMap(({ text }) => {
-      const target = files.resolve(text, file);
-      return target.kind === "ignored" ? [target.file] : [];
-    }),
+    targetsOf(file).flatMap((target) =>
+      target.kind === "ignored" ? [target.file] : [],
+    ),
   );
   /** True when code of the item can name something that nobody here has read. */
   const isUnread = cached((file) => {
-    const { hasOpenImports = false, imports = [] } = files.load(file) ?? {};
     if (NO_PREVIEW_FILE.test(file) || STYLE_FILE.test(file)) return false;
     return (
-      hasOpenImports ||
-      imports.some(({ text }) => {
-        const target = files.resolve(text, file);
-        return target.kind === "none" && target.isUnread;
-      }) ||
+      files.load(file)?.hasOpenImports ||
+      targetsOf(file).some(
+        (target) => target.kind === "none" && target.isUnread,
+      ) ||
       // Such a file is read only when it is all there is to read.
       ignoredBy(file).some((ignored) => {
         const source = files.load(ignored);
@@ -174,6 +205,7 @@ export function createItemTheme({
       const pieces = new Set<string>();
       let hasDataset = false;
       const packages = new Set<FoundNames>();
+      const passedPackages = new Set<FoundNames>();
       for (const file of [...own, ...setup]) {
         for (const word of wordsIn(file)) words.add(word);
         const found = namesOf(file);
@@ -182,6 +214,7 @@ export function createItemTheme({
         for (const piece of found.pieces) pieces.add(piece);
         hasDataset ||= found.hasDataset;
         for (const entry of packagesOf(file)) packages.add(entry);
+        for (const entry of passedPackagesOf(file)) passedPackages.add(entry);
       }
       const ignored = new Set([...own, ...setup].flatMap(ignoredBy));
       const wholeInIgnored = new Set<string>();
@@ -196,6 +229,7 @@ export function createItemTheme({
       const names = {
         words,
         packages: [...packages],
+        passedPackages: [...passedPackages],
         canName: (name: string) => whole.has(name) || canJoin(name, pieces),
         canNameWithIgnored: (name: string) =>
           wholeInIgnored.has(name) || canJoin(name, allPieces),
