@@ -235,6 +235,9 @@ async function readIndex(root: string): Promise<Map<string, Entry>> {
     const match = /^(\d+) ([0-9a-f]+) \d\t([^]+)$/.exec(line);
     if (!match) continue;
     const [, mode, id = "", path = ""] = match;
+    // The hashes use forward slashes, so "a\b" would pass for "a/b".
+    if (path.includes("\\"))
+      throw new Error(`A name with a backslash is not supported: "${path}"`);
     entries.set(
       join(root, path),
       mode === LINK_MODE
