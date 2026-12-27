@@ -32,6 +32,12 @@ const VITE_PLUGIN = "/node_modules/@cloudflare/vite-plugin/";
 const WRANGLER = "/node_modules/wrangler/";
 const WRANGLER_ENTRY = `${WRANGLER}wrangler-dist/cli.js`;
 const WRAPPER = "design-kit-site:";
+/**
+ * Wrangler sends each call of Cloudflare's API to the address in its variable,
+ * also in the programs that a plugin starts. Up to at least 4.40 it calls the
+ * API for `ai` with remote bindings off. Nothing connects to port 1.
+ */
+const NO_API = "http://127.0.0.1:1/remote-bindings-are-off";
 
 export function wrapCloudflare({
   appDir,
@@ -44,6 +50,7 @@ export function wrapCloudflare({
   /** True leaves the remote bindings as the app has them. */
   remoteBindings: boolean;
 }): CloudflareTools {
+  if (!remoteBindings) process.env.CLOUDFLARE_API_BASE_URL = NO_API;
   let isReached = false;
   function limit(options: Options): Options {
     isReached = true;
@@ -52,7 +59,14 @@ export function wrapCloudflare({
   const change = {
     cloudflare: (options: Options = {}) =>
       copyState(appDir, folder, limit(options)),
-    getPlatformProxy: (options: Options = {}) => limit(options),
+    wrangler: ({ getPlatformProxy, ...real }: Options): Options => ({
+      ...real,
+      ...(remoteBindings ? {} : withoutRemoteWorkers(real)),
+      ...(isCall(getPlatformProxy) && {
+        getPlatformProxy: (options: Options = {}) =>
+          getPlatformProxy(limit(options)),
+      }),
+    }),
   };
   Reflect.set(globalThis, Symbol.for(WRAPPER), change);
   registerHooks({
@@ -77,17 +91,22 @@ export function wrapCloudflare({
       if (!url.startsWith(WRAPPER)) return next(url, context);
       const found = decodeURIComponent(url.slice(WRAPPER.length));
       const real = JSON.stringify(found);
-      const isWrangler = found.endsWith(WRANGLER_ENTRY);
-      const name = isWrangler ? "getPlatformProxy" : "cloudflare";
+      const change = `globalThis[Symbol.for("${WRAPPER}")]`;
+      const names = ["getPlatformProxy", ...SESSIONS, ...STARTERS].join(", ");
       return {
         format: "module",
         shortCircuit: true,
         // Wrangler is CommonJS. A default import and `require` get one object.
         source: `import * as real from ${real};
 export * from ${real};
-export const ${name} = (options) =>
-  real.${name}(globalThis[Symbol.for("${WRAPPER}")].${name}(options));
-${isWrangler ? `const all = { ...real.default, ${name} };\nexport { all as default, all as "module.exports" };` : ""}`,
+${
+  found.endsWith(WRANGLER_ENTRY)
+    ? `const all = ${change}.wrangler(real.default);
+export const { ${names} } = all;
+export { all as default, all as "module.exports" };`
+    : `export const cloudflare = (options) =>
+  real.cloudflare(${change}.cloudflare(options));`
+}`,
       };
     },
   });
@@ -115,6 +134,85 @@ function withoutRemoteBindings(options: Options): Options {
     experimental: {
       ...(isRecord(experimental) ? experimental : {}),
       remoteBindings: false,
+    },
+  };
+}
+
+/** They connect to the real services, under their names in each version. */
+const SESSIONS = [
+  ...["startRemoteProxySession", "maybeStartOrUpdateRemoteProxySession"],
+  "experimental_startRemoteProxySession",
+  "experimental_maybeStartOrUpdateRemoteProxySession",
+  "experimental_startMixedModeSession",
+];
+/** They can start a Worker, some of them through a command of wrangler. */
+const STARTERS = [
+  ...["unstable_DevEnv", "unstable_startWorker", "unstable_dev"],
+  ...["createTestHarness", "runCfWranglerDev"],
+  "experimental_getWranglerCommands",
+];
+
+/**
+ * The functions of wrangler that reach a remote binding, without it. The config
+ * of a Worker can have any name, so nothing here reads it.
+ */
+function withoutRemoteWorkers(wrangler: Options): Options {
+  const refused = keepWorkersLocal(wrangler.unstable_DevEnv)
+    ? SESSIONS
+    : [...SESSIONS, ...STARTERS];
+  return Object.fromEntries(
+    refused
+      .filter((name) => isCall(wrangler[name]))
+      .map((name) => [
+        name,
+        // Wrangler answers the same when no binding is remote.
+        /maybeStart/i.test(name)
+          ? () => Promise.resolve(null)
+          : function refuse() {
+              throw new RemoteBindingsError(messageForStart(name));
+            },
+      ]),
+  );
+}
+
+/**
+ * Every way to start a Worker gives its options to one object of a `DevEnv`,
+ * also inside wrangler. This changes the class of that object. False means that
+ * this version of wrangler works in another way.
+ */
+function keepWorkersLocal(DevEnv: unknown): boolean {
+  if (!isCall(DevEnv)) return false;
+  let prototype: unknown;
+  try {
+    const { config }: Options = Reflect.construct(DevEnv, []);
+    prototype = isRecord(config) ? Object.getPrototypeOf(config) : null;
+  } catch {
+    return false;
+  }
+  if (!isRecord(prototype)) return false;
+  const { set, patch } = prototype;
+  if (!isCall(set) || !isCall(patch)) return false;
+  prototype.set = function (this: unknown, input: Options, ...rest: unknown[]) {
+    return Reflect.apply(set, this, [withLocalDev(input), ...rest]);
+  };
+  // It keeps the old `dev` unless the change has one.
+  prototype.patch = function (this: unknown, input: Options) {
+    return Reflect.apply(patch, this, [
+      "dev" in input ? withLocalDev(input) : input,
+    ]);
+  };
+  return true;
+}
+
+/** Old versions of wrangler have other names for the setting. */
+function withLocalDev(input: Options): Options {
+  return {
+    ...input,
+    dev: {
+      ...(isRecord(input.dev) ? input.dev : {}),
+      ...{ remote: false, experimentalRemoteBindings: false },
+      ...{ experimentalMixedMode: false, bindVectorizeToProd: false },
+      imagesLocalMode: true,
     },
   };
 }
@@ -249,7 +347,18 @@ function messageFor(found: readonly RemoteBinding[]): string {
     lines.length > 0
       ? `The site preview did not start, because it cannot turn off these remote bindings:\n${[...new Set(lines)].join("\n")}`
       : "The site preview did not start, because it cannot reach the options of Cloudflare's Vite plugin and so cannot turn off remote bindings.";
-  return `${start}\nA remote binding reaches the real service, so a form in the preview could change real data. To allow that, set review.remoteBindings to true in design-kit.json. That is also right when the app's Vite server uses no binding.`;
+  return `${start}\n${REASON} That is also right when the app's Vite server uses no binding.`;
+}
+
+const REASON =
+  "A remote binding reaches the real service, so a form in the preview could change real data. To allow that, set review.remoteBindings to true in design-kit.json.";
+
+function messageForStart(name: string): string {
+  return `The site preview did not start, because the app calls ${name} of wrangler, and the preview cannot turn off remote bindings there.\n${REASON}`;
+}
+
+function isCall(value: unknown): value is (...args: unknown[]) => unknown {
+  return typeof value === "function";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
