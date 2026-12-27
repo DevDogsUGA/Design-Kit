@@ -328,7 +328,7 @@ function Decision({
         <p className="warning">
           A change here opens{" "}
           {approved.length > 3
-            ? count(approved.length, "approved item")
+            ? count(approved.length, "item")
             : listNames(approved)}{" "}
           again.
         </p>

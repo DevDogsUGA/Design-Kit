@@ -14,6 +14,7 @@ import {
   type Approval,
   ApproveButton,
   ApproveStep,
+  PromotionNote,
   ReopenedNote,
   type SeenApproval,
 } from "./approve";
@@ -30,6 +31,8 @@ import {
   isCovered,
   isStepDone,
   nextDependency,
+  SHOWN_STATUSES,
+  shownStatus,
   STEP_NAMES,
 } from "./status";
 import { useLostDrafts } from "./strays";
@@ -71,7 +74,12 @@ export function ReviewPanel(props: ReviewPanelProps) {
   return (
     <>
       <div className="scroll steps">
-        {step !== "approve" && <ReopenedNote item={item} review={review} />}
+        {step !== "approve" && (
+          <>
+            <ReopenedNote item={item} review={review} />
+            <PromotionNote promoted={review.promoted} />
+          </>
+        )}
         {REVIEW_STEPS.map((id, index) => (
           <Step
             key={id}
@@ -232,7 +240,9 @@ function Meta({
       return open > 0 ? `${open} open` : "None open";
     }
     case "approve":
-      return review.status === "approved" && "Approved";
+      return (
+        review.status === "approved" && SHOWN_STATUSES[shownStatus(review)]
+      );
     default: {
       const _exhaustive: never = step;
       return _exhaustive;

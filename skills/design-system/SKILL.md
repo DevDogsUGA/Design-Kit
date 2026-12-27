@@ -23,7 +23,7 @@ Read `design-kit.json` in the app directory for the folder paths. Run every comm
 
 Each story file and Foundations page has one status tag.
 
-- `agreed`: a code owner approved it. Do not change its look or API unless the user asks for that change.
+- `agreed`: a person approved it. On a branch the tag is a part of the proposal, and it counts once it is on the default branch. Do not change its look or API unless the user asks for that change. When the user withdraws the approval in the studio, the tag is `proposed` again and the component is in `storyCoverage.exclude`. Keep both.
 - `proposed`: someone chose a default. You may change it.
 - `open`: nobody has decided. Ask the user. Do not pick a value.
 
@@ -68,7 +68,7 @@ An edit to an approved component, or to something that it uses, opens its approv
 
 When the user approves a draft in the studio, the studio also promotes it and writes its approval file. Do not promote it again. Remind the user to commit the moved files with the file in `design-approvals/`.
 
-Without the studio, run `npx --no -- design-kit promote <name> --json` only after the user says that the component is approved. Passing tests, a finished `ui-review` page, and silence are not approval.
+Without the studio, run `npx --no -- design-kit promote <name> --json` only after the user says that the component is approved. Passing tests, a finished `ui-review` page, and silence are not approval. The command writes a file in `design-approvals/` with `"reviewed": false`, because nobody reviewed the component in the studio. Commit it with the other files.
 
 If the command refuses, fix the cause it names. Do not move files by hand. Do not pass `--skip-checks` unless the user asks for it.
 
@@ -95,6 +95,7 @@ When a lint rule fails, change the code to use a theme token or a scale class. I
 Run `npx --no -- design-kit update --json` after the Design-Kit package is upgraded, or when `doctor` reports `kit.update-available` or `skill.outdated`.
 
 - `update` rewrites only the generated files that nobody has edited. For an edited file it reports `update.template-modified`. Show the user that warning, and do not overwrite the file.
+- For `update.instructions-outdated`, `update.review-script-missing` and `update.not-ignored`, show the user the command in `fix`. Run it only when the user agrees, because `init` can change other files too.
 - To check installed shadcn components for upstream changes, run `npx --no -- design-kit update --check-components --json`.
 - Pass `--apply-components` only when the user asks. It updates components that have no local edits, which can change an `agreed` component.
 - For `update.component-upstream-changed`, both the upstream file and the local file changed. Port the upstream fix by hand and keep the local edits. Ask the user first if the component is `agreed`.

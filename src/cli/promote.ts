@@ -3,7 +3,9 @@ import { basename, dirname, join, posix, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
+  applyEdits,
   type Node as JsonNode,
+  modify,
   parse,
   type ParseError,
   parseTree,
@@ -24,11 +26,14 @@ import {
   withoutQuery,
 } from "../core/imports";
 import {
+  addItem,
   findValue,
+  hasCommentAt,
   losesComment,
   removeBeforeComment,
   removeChild,
   removeValue,
+  setValue,
 } from "../core/json-edit";
 import {
   detectPackageManager,
@@ -81,6 +86,7 @@ import {
   idAfterMove,
   possibleDraftIds,
 } from "../review/design-ids";
+import { planPromotionFiles, writePromotionFiles } from "../review/promotions";
 import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
@@ -124,6 +130,11 @@ export interface PromoteDeps {
    * review studio adds a script to each preview, and the tests fail with it.
    */
   noAttach?: boolean;
+  /**
+   * Set by Approve, which writes the approval file itself. Without it, the
+   * command writes a file that says that nobody reviewed the component.
+   */
+  isReviewed?: boolean;
   /** Runs at the start of each step. */
   onStep?: (step: PromoteStep) => void;
   /** Runs before the first change. An error here changes nothing. */
@@ -179,7 +190,8 @@ const SKIPPED_FOLDERS = new Set([
  * already in the `ui` folder and in `storyCoverage.exclude` stays in its folder.
  * The command sets the `agreed` tag in its story and removes its entry from the
  * list. An approval of another item follows the files that move or get a new
- * import. A failure restores every file.
+ * import. A component without an approval gets an approval file that says that
+ * nobody reviewed it. A failure restores every file.
  */
 export async function runPromote(
   options: PromoteOptions,
@@ -277,9 +289,21 @@ async function promoteLocked(
       from: displayPath(paths, from),
       to: displayPath(paths, to),
     }));
-    result.updated = [...plan.updates.keys()]
-      .map((file) => displayPath(paths, file))
-      .sort();
+    const records = deps.isReviewed
+      ? []
+      : await planPromotionFiles(
+          paths.appDir,
+          listPromotedStories(selection, paths),
+        );
+    result.created = records
+      .filter(({ before }) => before === null)
+      .map(({ path }) => path);
+    result.updated = [
+      ...new Set([
+        ...[...plan.updates.keys()].map((file) => displayPath(paths, file)),
+        ...records.filter(({ before }) => before).map(({ path }) => path),
+      ]),
+    ].sort();
     const moved = [...selection.files.keys()];
     if (options.dryRun) {
       result.diagnostics.push(...checkDesignIds(moved, paths));
@@ -328,9 +352,20 @@ async function promoteLocked(
       });
     }
     result.nextSteps.push(
-      `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
+      [
+        `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
+        ...(records.length > 0
+          ? [
+              `${records.map(({ path }) => path).join(" and ")} ${records.length > 1 ? "say" : "says"} that nobody reviewed ${records.map(({ name }) => name).join(" and ")} in the studio. To review ${records.length > 1 ? "them" : "it"} there, run "${formatDesignKitCommand(paths.appDir, "review")}".`,
+            ]
+          : []),
+      ].join(" "),
     );
     await deps.beforeCommit?.(change);
+    await writePromotionFiles(records, {
+      ...{ appDir: paths.appDir, config: project.config },
+      ...{ transaction, run: deps.runCommand },
+    });
     const saved = plan.moves.filter(({ from }) => existsSync(from));
     if (saved.length > 0) {
       throw filesChanged(
@@ -412,6 +447,21 @@ interface Selection {
   /** Files in `ui` that a move would overwrite. */
   collisions: string[];
   diagnostics: Diagnostic[];
+}
+
+/** The story of each selected component, at its path after the move. */
+function listPromotedStories(
+  { files, inPlace }: Selection,
+  paths: ResolvedProjectPaths,
+): { name: string; storyFile: string }[] {
+  return [...files, ...inPlace].flatMap(([name, siblings]) => {
+    const story = siblings
+      .map((file) => basename(file))
+      .find((file) => file.replace(LOADED_STORY, "") === name);
+    return story === undefined
+      ? []
+      : [{ name, storyFile: displayPath(paths, join(paths.ui, story)) }];
+  });
 }
 
 /** Checks each component, and with `withDeps` each draft that those import. */
@@ -871,6 +921,36 @@ export function removeExcludes(
       if (!losesComment(result, without)) return without;
     }
     return joinShortArrays(result, ["storyCoverage", "exclude"]);
+  }
+}
+
+/**
+ * Adds a component to `storyCoverage.exclude` in the text of design-kit.json,
+ * unless it is there. Comments stay, and the list has the layout of Prettier.
+ */
+export function addExclude(text: string, file: string): string {
+  const path = ["storyCoverage", "exclude"] as const;
+  const root = parseTree(text, [], { allowTrailingComma: true });
+  const list = root && findValue(root, path);
+  const entries = (list?.children ?? []).map(({ value }) => String(value));
+  if (
+    entries.some(
+      (entry) => posix.normalize(entry.replaceAll("\\", "/")) === file,
+    )
+  )
+    return text;
+  const next = hasCommentAt(text, path)
+    ? addItem(text, path, file)
+    : setList(list ? text : setValue(text, path, []));
+  return joinShortArrays(next, [...path]);
+
+  // `modify` moves comments when it adds a key, and none when it sets one.
+  function setList(json: string): string {
+    const formattingOptions = { insertSpaces: true, tabSize: 2 };
+    return applyEdits(
+      json,
+      modify(json, [...path], [...entries, file], { formattingOptions }),
+    );
   }
 }
 

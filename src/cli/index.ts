@@ -303,6 +303,10 @@ export function createCli(
       "With --strict, do not exit 1 for the stories.baseline warning.",
     )
     .option("--skip-storybook", 'Do not run "storybook doctor".')
+    .option(
+      "--approvals",
+      "Check only design-kit.json and the files in design-approvals.",
+    )
     .addOption(cwd())
     .addOption(json())
     .action(
@@ -311,6 +315,7 @@ export function createCli(
           strict?: boolean;
           allowBaseline?: boolean;
           skipStorybook?: boolean;
+          approvals?: boolean;
         },
       ) => {
         const shared = readShared(flags);
@@ -321,6 +326,7 @@ export function createCli(
             strict: flags.strict ?? false,
             allowBaseline: flags.allowBaseline ?? false,
             skipStorybook: flags.skipStorybook ?? false,
+            approvalsOnly: flags.approvals ?? false,
           });
         });
       },
@@ -657,6 +663,7 @@ export function formatResult(result: CommandResult): string {
     ["Theme tokens added", result.themeTokensAdded],
     ["Errors", formatDiagnostics(result.diagnostics, "error")],
     ["Warnings", formatDiagnostics(result.diagnostics, "warning")],
+    ["Information", formatDiagnostics(result.diagnostics, "info")],
     ["Next steps", result.nextSteps],
   ];
   const text = sections

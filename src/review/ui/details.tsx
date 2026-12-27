@@ -1,7 +1,7 @@
 import { ChevronRight, ExternalLink, RotateCcw, Shapes } from "lucide-react";
 import type { MouseEvent } from "react";
 import type { SiteView } from "../address";
-import { ITEM_STATUSES, type ItemReview, type ReviewState } from "../contract";
+import type { ItemReview, ReviewState } from "../contract";
 import type { ReviewItem, ReviewStory } from "../items";
 import { unsentFeedback } from "../feedback";
 import { countOpenThreads, threadsOf } from "../places";
@@ -10,7 +10,7 @@ import { useLostDrafts } from "./strays";
 import { listFields, type PropField, type PropValue } from "../props";
 import type { Annotations } from "./annotations";
 import type { Prepared } from "./app";
-import { ApprovalNote } from "./approve";
+import { ApprovalNote, PromotionNote } from "./approve";
 import { Checks, CheckSummary } from "./checks";
 import type { CheckRun, Reports } from "./check-run";
 import { Comments } from "./comments";
@@ -21,16 +21,10 @@ import { type OnSent, SendFeedback } from "./feedback";
 import { Hierarchy } from "./hierarchy";
 import { PageComments } from "./page-comments";
 import { PagesOfItem } from "./site";
-import { isCovered } from "./status";
+import { isCovered, SHOWN_STATUSES, shownStatus, storyTagText } from "./status";
 import { Section, StudioLink } from "./ui";
 
 type Args = Record<string, PropValue>;
-
-const STATUS_NAMES = {
-  open: "Open question",
-  proposed: "Proposed",
-  agreed: "Agreed",
-} as const;
 
 export function Details({
   item,
@@ -81,7 +75,10 @@ export function Details({
   return (
     <div className="scroll">
       <section className="about">
-        {item.status && <strong>{STATUS_NAMES[item.status]}</strong>}
+        {/* The tag is no status of the review, and "proposed" is in both. */}
+        {item.status && (
+          <strong>{storyTagText(item.status, review?.promoted ?? null)}</strong>
+        )}
         <code>{item.file}</code>
         <a
           href={`${project.storybook}/?path=/${page}/${story.id}`}
@@ -92,6 +89,7 @@ export function Details({
           <ExternalLink />
         </a>
         {review && <ReviewStatus item={item} review={review} />}
+        {review && <PromotionNote promoted={review.promoted} />}
       </section>
       {item.kind === "component" && (
         <>
@@ -160,7 +158,7 @@ function ReviewStatus({
       {isApproved && review.approval ? (
         <ApprovalNote review={review} approval={review.approval} />
       ) : (
-        <strong>{ITEM_STATUSES[review.status]}</strong>
+        <strong>{SHOWN_STATUSES[shownStatus(review)]}</strong>
       )}
       <StudioLink
         className={isApproved ? "button" : "button primary"}

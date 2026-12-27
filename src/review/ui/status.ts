@@ -1,6 +1,7 @@
 /** How the studio lists items. The server decides every status itself. */
 import type { Comment } from "../comments";
 import {
+  ITEM_STATUSES,
   type ItemReview,
   type ItemStatus,
   type RequestedChange,
@@ -21,6 +22,30 @@ const SECTIONS = [
   ["building", "Waiting on changes"],
   ["waiting", "Waiting on dependencies"],
 ] as const satisfies readonly [Exclude<ItemStatus, "approved">, string][];
+
+/**
+ * The status that a person sees. The server counts an item with an approval as
+ * approved. It is only proposed until the default branch has the approval.
+ */
+export type ShownStatus = ItemStatus | "proposed";
+
+export const SHOWN_STATUSES = {
+  ...ITEM_STATUSES,
+  proposed: "Proposed",
+} as const satisfies Record<ShownStatus, string>;
+
+export const shownStatus = ({
+  status,
+  approval,
+}: Pick<ItemReview, "status" | "approval">): ShownStatus =>
+  status === "approved" && approval ? approval.standing : status;
+
+/** `promote` sets the tag `agreed` too, also when nobody approved anything. */
+export const storyTagText = (
+  tag: NonNullable<ReviewItem["status"]>,
+  promoted: ItemReview["promoted"],
+): string =>
+  `Story tag: ${tag}${tag === "agreed" && promoted ? ", promoted without a review" : ""}`;
 
 export const STEP_NAMES = {
   decisions: "Design decisions",
@@ -60,6 +85,16 @@ export function countOpen(state: ReviewState): number {
     ({ status }) => status !== "approved",
   ).length;
 }
+
+/** For the places that list open items, when there are none. */
+export const nothingOpenText = ({
+  items,
+}: {
+  items: Record<string, Pick<ItemReview, "status" | "approval">>;
+}): string =>
+  Object.values(items).some((review) => shownStatus(review) === "proposed")
+    ? "Every item is proposed or approved."
+    : "Every item is approved.";
 
 export function isStepDone(review: ItemReview, step: ReviewStep): boolean {
   if (step === "approve") return review.status === "approved";
@@ -125,12 +160,13 @@ export function firstOpenStep(review: ItemReview): ReviewStep {
 }
 
 /**
- * Approved items need nothing. A blocked item cannot be reviewed yet, so the
- * lists show it in gray.
+ * Proposed and approved items need nothing. A blocked item cannot be reviewed
+ * yet, so the lists show it in gray.
  */
 export type Emphasis = "approved" | "active" | "blocked";
-export function emphasisOf(status: ItemStatus): Emphasis {
+export function emphasisOf(status: ShownStatus): Emphasis {
   switch (status) {
+    case "proposed":
     case "approved":
       return "approved";
     case "feedback":

@@ -26,14 +26,14 @@ import {
   type SiteView,
   type View,
 } from "../address";
-import { ITEM_STATUSES, REVIEW_STEPS } from "../contract";
+import { REVIEW_STEPS } from "../contract";
 import { DEVICE_IDS, DEVICES } from "../project";
 import { pageAt } from "../site";
 import { DEVICE_ICONS, THEMES } from "./bars";
 import { fitPreviews } from "./canvas";
 import type { Studio } from "./context";
 import type { Command, PickEvent } from "./palette-search";
-import { STEP_NAMES } from "./status";
+import { SHOWN_STATUSES, shownStatus, STEP_NAMES } from "./status";
 import { navigate } from "./use-address";
 
 export interface Toggle {
@@ -101,14 +101,15 @@ export function listCommands({
     };
   };
   const items = project.items.map((other): Command => {
-    const status = state?.items[other.id]?.status;
+    const review = state?.items[other.id];
+    const status = review && shownStatus(review);
     return {
       id: `item ${other.id}`,
       kind: "item",
       group: "Items",
       name: other.name,
       icon: Component,
-      note: status && ITEM_STATUSES[status],
+      note: status && SHOWN_STATUSES[status],
       more: other.group,
       itemGroup: other.group,
       status,

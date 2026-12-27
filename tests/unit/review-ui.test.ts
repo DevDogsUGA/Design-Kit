@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Comment } from "../../src/review/comments";
 import type {
@@ -11,6 +13,11 @@ import type {
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import { createReview, EMPTY_REVIEW } from "../../src/review/rules";
+import {
+  ApprovalNote,
+  PromotionNote,
+  WithdrawalNote,
+} from "../../src/review/ui/approve";
 import { mcpSettings } from "../../src/review/ui/feedback";
 import {
   evenSplit,
@@ -33,6 +40,8 @@ import {
 } from "../../src/review/ui/previews";
 import { describeReopened } from "../../src/review/ui/settings";
 import {
+  countOpen,
+  emphasisOf,
   findAfterMove,
   firstOpenStep,
   firstToReview,
@@ -40,9 +49,13 @@ import {
   isStepDone,
   isWithAgents,
   nextDependency,
+  nothingOpenText,
   otherChanges,
   reopenedBy,
   reviewSections,
+  SHOWN_STATUSES,
+  shownStatus,
+  storyTagText,
   waitsForComment,
 } from "../../src/review/ui/status";
 
@@ -205,7 +218,12 @@ const review = (
   variations: [],
   missing: [],
   approval: null,
+  promoted: null,
   ...more,
+});
+const approvalOf = (standing: ApprovalState["standing"]): ApprovalState => ({
+  ...{ by: "Ada", at: "2026-12-25T10:00:00Z", standing },
+  ...{ outdated: [], reasons: [] },
 });
 const state = (items: Record<string, ItemReview>): ReviewState => ({
   revision: 1,
@@ -373,12 +391,7 @@ describe("the review list", () => {
     expect(firstOpenStep(suspended)).toBe("comments");
   });
   it("lets the reviewer change what an outdated approval no longer covers", () => {
-    const approval = {
-      by: "Ada",
-      at: "2026-12-25T10:00:00Z",
-      outdated: [],
-      reasons: [],
-    };
+    const approval = approvalOf("proposed");
     expect(isCovered(review("ready"))).toBe(false);
     expect(isCovered(review("approved", { approval }))).toBe(true);
     expect(isCovered(review("waiting", { approval }))).toBe(true);
@@ -547,6 +560,127 @@ describe("the review list", () => {
   });
 });
 
+describe("where an approval stands", () => {
+  const show = (
+    status: ItemStatus,
+    standing: ApprovalState["standing"],
+    more: Partial<ApprovalState> = {},
+  ) => {
+    const approval = { ...approvalOf(standing), ...more };
+    return renderToStaticMarkup(
+      createElement(ApprovalNote, {
+        review: review(status, { approval }),
+        approval,
+      }),
+    )
+      .replace(/<svg.*?<\/svg>/gs, "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  };
+  const standings = ["proposed", "approved"] as const;
+
+  it("shows Approved only for what the default branch has", () => {
+    const shown = standings.map((standing) =>
+      shownStatus(review("approved", { approval: approvalOf(standing) })),
+    );
+    expect(shown).toEqual(["proposed", "approved"]);
+    expect(shown.map((status) => SHOWN_STATUSES[status])).toEqual([
+      ...["Proposed", "Approved"],
+    ]);
+    expect(shown.map(emphasisOf)).toEqual(["approved", "approved"]);
+    // A change matters more than where the approval stands.
+    expect(
+      shownStatus(review("outdated", { approval: approvalOf("approved") })),
+    ).toBe("outdated");
+  });
+  it("needs nothing more from the reviewer for a proposed item", () => {
+    const proposed = review("approved", { approval: approvalOf("proposed") });
+    const approved = review("approved", { approval: approvalOf("approved") });
+    expect(countOpen(state({ a: proposed, b: approved }))).toBe(0);
+    expect(nothingOpenText(state({ a: proposed, b: approved }))).toBe(
+      "Every item is proposed or approved.",
+    );
+    expect(nothingOpenText(state({ b: approved }))).toBe(
+      "Every item is approved.",
+    );
+  });
+  it("says who proposed it and what is left", () => {
+    expect(show("approved", "proposed")).toMatch(
+      /^Proposed by Ada on Dec 25, 2026.*\. It is approved when this approval is on the default branch\.$/,
+    );
+    expect(show("approved", "approved")).toMatch(
+      /^Approved by Ada on Dec 25, 2026[^.]*\.$/,
+    );
+  });
+  it.each(standings)("keeps the word in the other notes: %s", (standing) => {
+    const other = standing === "proposed" ? /\bapproved\b/i : /\bproposed\b/i;
+    const notes = [
+      show("waiting", standing),
+      show("outdated", standing, { outdated: ["x"], reasons: ["missing"] }),
+      show("feedback", standing, { outdated: ["x"], reasons: ["checks"] }),
+      show("outdated", standing, { outdated: ["x"], reasons: ["files"] }),
+    ];
+    for (const note of notes) {
+      expect(note).toContain(`Ada ${standing} `);
+      expect(note).not.toMatch(other);
+    }
+  });
+  it("says that nobody reviewed a promoted component", () => {
+    const promoted = { by: "Grace", at: "2026-12-25T10:00:00Z" };
+    expect(
+      renderToStaticMarkup(createElement(PromotionNote, { promoted })),
+    ).toMatch(
+      /Promoted without a review on Dec 25, 2026.* by Grace\. Nobody has approved it yet\./,
+    );
+    expect(
+      renderToStaticMarkup(createElement(PromotionNote, { promoted: null })),
+    ).toBe("");
+  });
+  it("shows no agreed tag as an approval that nobody gave", () => {
+    const promoted = { by: "Grace", at: "2026-12-25T10:00:00Z" };
+    expect(storyTagText("agreed", promoted)).toBe(
+      "Story tag: agreed, promoted without a review",
+    );
+    expect(storyTagText("agreed", null)).toBe("Story tag: agreed");
+    expect(storyTagText("proposed", promoted)).toBe("Story tag: proposed");
+  });
+  it("says what a withdrawal changes, and what the default branch keeps", () => {
+    const file = "src/ui/button.stories.tsx";
+    const showPlan = (
+      standing: ApprovalState["standing"],
+      paths: string[],
+      problem: string | null = null,
+    ) =>
+      renderToStaticMarkup(
+        createElement(WithdrawalNote, {
+          item: { name: "Button", file },
+          standing,
+          plan: {
+            files: paths.map((path) => ({ path, change: "update" as const })),
+            problem,
+          },
+        }),
+      )
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ");
+    const all = showPlan("proposed", [file, "design-kit.json"]);
+    expect(all).toContain(`Changed ${file} Changed design-kit.json`);
+    expect(all).toContain("Button stays in its folder");
+    expect(all).toContain("The story gets the tag proposed again.");
+    expect(all).toContain("design-kit.json lists it as not approved yet.");
+    expect(all).not.toContain("default branch");
+
+    const merged = showPlan("approved", ["design-approvals/button.json"]);
+    expect(merged).toContain(
+      "The default branch keeps the approval until this change is merged.",
+    );
+    expect(merged).not.toContain("the tag proposed");
+    expect(merged).not.toContain("not approved yet");
+    expect(showPlan("approved", [], "It failed.").trim()).toBe("It failed.");
+  });
+});
+
 describe("the hierarchy graph", () => {
   const links = {
     icon: { uses: [], usedBy: ["button", "card"] },
@@ -606,7 +740,7 @@ describe("the command palette", () => {
   });
   const commands = [
     command("1", "item", "Button", { status: "ready", itemGroup: "Pages" }),
-    command("2", "item", "Icon button", { status: "approved" }),
+    command("2", "item", "Icon button", { status: "proposed" }),
     command("3", "command", "Show phone", { more: "device" }),
   ];
   const names = (
@@ -621,13 +755,13 @@ describe("the command palette", () => {
   });
   it("offers filters as results, and applies each kind once", () => {
     expect(names("", [])).toEqual([
-      ...["Ready for review", "Approved", "Items", "Commands"],
+      ...["Ready for review", "Proposed", "Items", "Commands"],
       ...["Button", "Icon button", "Show phone"],
     ]);
     const items = filterFor("@");
     expect(items?.name).toBe("Items");
     expect(names("", items ? [items] : [])).toEqual([
-      ...["Ready for review", "Approved", "Button", "Icon button"],
+      ...["Ready for review", "Proposed", "Button", "Icon button"],
     ]);
     // A group of the item list shows only when the text matches it.
     expect(names("pages", [])).toEqual(["Pages"]);
@@ -641,7 +775,7 @@ describe("the text about new preview sizes", () => {
       "Saving opens 1 approved variation again.",
     );
     expect(describeReopened({ variations: 6, items: 2 }, "Some.")).toBe(
-      "Saving opens 6 approved variations and 2 approved items again.",
+      "Saving opens 6 approved variations and 2 items again.",
     );
     expect(describeReopened({ variations: 0, items: 0 }, "Some.")).toBe(
       "Saving opens no approved variation again.",

@@ -285,6 +285,14 @@ export async function startReviewServer(
       sendJson(response, 200, plan);
       return;
     }
+    if (pathname === `${PRIVATE_FOLDER}/review/withdrawal`) {
+      const plan = await book.planWithdrawal(
+        url.searchParams.get("item") ?? "",
+      );
+      if (!plan) throw new HttpError(404, "There is no such item.");
+      sendJson(response, 200, plan);
+      return;
+    }
     if (pathname === SETTINGS_PATH) {
       sendJson(response, 200, readSettings(options.appDir));
       return;

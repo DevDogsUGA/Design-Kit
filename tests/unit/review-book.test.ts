@@ -120,10 +120,12 @@ const files: AppFiles = {
       // No item is approved yet.
     }
     const unread: string[] = [];
-    const approvals = names.flatMap((name): [string, ApprovalFile][] => {
+    const contents = new Map<string, Buffer>();
+    const all = names.flatMap((name): [string, ApprovalFile][] => {
       const id = name.replace(".json", "");
       try {
         const text = read(`design-approvals/${name}`);
+        contents.set(`design-approvals/${name}`, Buffer.from(text));
         return [[id, JSON.parse(text) as ApprovalFile]];
       } catch {
         unread.push(id);
@@ -131,7 +133,11 @@ const files: AppFiles = {
       }
     });
     return Promise.resolve({
-      ...{ approvals: Object.fromEntries(approvals), unread, problems: [] },
+      approvals: Object.fromEntries(
+        all.filter(([, { reviewed }]) => reviewed !== false),
+      ),
+      promoted: all.flatMap(([, one]) => (one.reviewed === false ? [one] : [])),
+      ...{ contents, unread, problems: [] },
     });
   },
   planApproval: (_, item) =>
@@ -140,9 +146,14 @@ const files: AppFiles = {
       problem: null,
     }),
   runApproval: (options) => approve(options),
-  removeApproval: async (_, { item }, beforeCommit) => {
+  planWithdrawal: (_, __, { item }) =>
+    Promise.resolve({
+      files: [{ path: `design-approvals/${item}.json`, change: "delete" }],
+      problem: null,
+    }),
+  removeApproval: async (_, __, { item }, beforeCommit) => {
     try {
-      await beforeCommit();
+      await beforeCommit([]);
     } catch (error) {
       return String(error);
     }
@@ -951,8 +962,72 @@ describe("approve", () => {
     expect(statusOf(result.state, "button")).toBe("approved");
     expect(await ask(book, { type: "approve", item: "button" })).toMatchObject({
       ok: false,
-      error: "Button is already approved.",
+      error: "Button already has an approval.",
     });
+  });
+  it("is proposed until the default branch has the same file", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=ada@example.invalid", ...args], {
+        cwd: app,
+      });
+    const book = open();
+    await finish(book, "button");
+    const { state } = await act(book, { type: "approve", item: "button" });
+    expect(state.items.button).toMatchObject({
+      status: "approved",
+      approval: { standing: "proposed" },
+    });
+    git("add", "--all");
+    git("commit", "-q", "--no-gpg-sign", "-m", "Approve the button");
+    expect((await book.readState()).revision).toBe(state.revision);
+
+    // Somebody merged it, and this clone fetched.
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const merged = await book.readState();
+    expect(merged.revision).toBeGreaterThan(state.revision);
+    expect(merged.items.button).toMatchObject({
+      status: "approved",
+      approval: { standing: "approved" },
+    });
+
+    const button = approvalOf("button");
+    write("design-approvals/button.json", JSON.stringify(button));
+    expect((await book.readState()).items.button?.approval).toMatchObject({
+      ...{ at: button.approvedAt, standing: "proposed" },
+    });
+  });
+  it("asks for a review after a promotion without one, and tells agents nothing", async () => {
+    const book = open();
+    const before = (await book.readState()).items.button;
+    const file: ApprovalFile = {
+      ...approvalOf("button"),
+      ...{ reviewed: false, variations: [], proposedBy: "Grace" },
+      storyFile: "src/ui/button.stories.tsx",
+    };
+    write("design-approvals/button.json", JSON.stringify(file));
+    const { items } = await book.readState();
+    expect(items.button).toEqual({
+      ...before,
+      promoted: { by: "Grace", at: file.approvedAt },
+    });
+    expect(await book.readLastEvent()).toBe(0);
+    expect(
+      await book.act(
+        { type: "withdraw", item: "button", approvedAt: file.approvedAt },
+        reviewer,
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: "Button has no approval to withdraw.",
+    });
+
+    await finish(book, "button");
+    const { state } = await act(book, { type: "approve", item: "button" });
+    expect(state.items.button).toMatchObject({
+      status: "approved",
+      promoted: null,
+    });
+    expect(read("design-approvals/button.json")).not.toContain("reviewed");
   });
   it("records the review, and the change needs a new one", async () => {
     const book = open();
@@ -1187,10 +1262,10 @@ describe("with the app's real files", () => {
     async function withdraw(meanwhile: () => void, atEnd = () => {}) {
       const book = open({
         ...real,
-        removeApproval: (appDir, approval, beforeCommit) => {
+        removeApproval: (options, item, approval, beforeCommit) => {
           meanwhile();
-          return real.removeApproval(appDir, approval, async () => {
-            await beforeCommit();
+          return real.removeApproval(options, item, approval, async (found) => {
+            await beforeCommit(found);
             atEnd();
           });
         },
@@ -1278,6 +1353,89 @@ describe("with the app's real files", () => {
       expect(result.ok).toBe(true);
       expect(statusOf(result.state, "button")).toBe("ready");
       expect(existsSync(join(app, file))).toBe(false);
+    });
+
+    describe("of an agreed story", () => {
+      const story = "src/components/button.stories.tsx";
+      beforeEach(() => {
+        write(
+          story,
+          read(story).replace("Button };", 'Button, tags: ["agreed"] };'),
+        );
+      });
+
+      it("keeps the marks, because only the tag changes", async () => {
+        const book = open(real);
+        await finish(book, "button");
+        await act(book, { type: "approve", item: "button" });
+        const { state } = await act(book, { type: "withdraw", item: "button" });
+        expect(read(story)).toContain('tags: ["proposed"]');
+        for (const each of [state, await book.readState()])
+          expect(each.items.button).toMatchObject({
+            ...{ status: "ready", approval: null, missing: [] },
+          });
+      });
+
+      it("works when the default branch has the approval", async () => {
+        const git = (...args: string[]) =>
+          execFileSync(
+            "git",
+            ["-c", "user.email=ada@example.invalid", ...args],
+            { cwd: app, encoding: "utf8" },
+          );
+        const book = open(real);
+        await finish(book, "button");
+        await act(book, { type: "approve", item: "button" });
+        git("add", "--all");
+        git("commit", "-q", "--no-gpg-sign", "-m", "Approve the button");
+        git("update-ref", "refs/remotes/origin/main", "HEAD");
+        const { items } = await book.readState();
+        expect(items.button?.approval?.standing).toBe("approved");
+
+        const { state } = await act(book, { type: "withdraw", item: "button" });
+        expect(state.items.button).toMatchObject({
+          ...{ status: "ready", approval: null },
+        });
+        expect(read(story)).toContain('tags: ["proposed"]');
+        expect(existsSync(join(app, file))).toBe(false);
+        // The default branch keeps both until someone merges the change.
+        expect(git("show", `origin/main:./${story}`)).toContain('["agreed"]');
+        expect(git("show", `origin/main:./${file}`)).toContain("Ada Lovelace");
+      });
+
+      it("keeps the marks of the approval in another checkout", async () => {
+        const { result } = await withdraw(() => {});
+        const { missing } = result.state.items.button!;
+        // An approval file has no results of checks.
+        expect(missing.map(({ step }) => step)).toEqual(["checks"]);
+      });
+
+      it("counts no mark for an edit that came during the request", async () => {
+        const { result } = await withdraw(() =>
+          write(story, `${read(story)}export const Other = {};\n`),
+        );
+        expect(result.ok).toBe(true);
+        expect(read(story)).toContain("Other");
+        expect(result.state.items.button?.missing).not.toEqual([]);
+      });
+
+      it("lists the files first", async () => {
+        const book = open(real);
+        expect(await book.planWithdrawal("gone")).toBeNull();
+        expect(await book.planWithdrawal("button")).toEqual({
+          files: [],
+          problem: "Button has no approval to withdraw.",
+        });
+        await finish(book, "button");
+        await act(book, { type: "approve", item: "button" });
+        expect(await book.planWithdrawal("button")).toEqual({
+          files: [
+            { path: story, change: "update" },
+            { path: file, change: "delete" },
+          ],
+          problem: null,
+        });
+      });
     });
   });
 

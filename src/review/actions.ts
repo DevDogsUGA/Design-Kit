@@ -704,7 +704,7 @@ export const changedText = ({ name }: { name: string }) =>
   `${name} changed after you opened it. Look at it again.`;
 
 const lockedText = ({ name }: ReviewItem) =>
-  `${name} is approved. Withdraw the approval before you change its review.`;
+  `${name} has an approval. Withdraw it before you change its review.`;
 
 /** A time that is later than the item's approval file. */
 function after({ facts }: Review, id: string, now: number): number {

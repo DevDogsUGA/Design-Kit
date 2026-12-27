@@ -67,13 +67,17 @@ const files: AppFiles = {
       ),
   }),
   readApprovals: () =>
-    Promise.resolve({ approvals: {}, unread: [], problems: [] }),
+    Promise.resolve({
+      ...{ approvals: {}, promoted: [], contents: new Map() },
+      ...{ unread: [], problems: [] },
+    }),
   planApproval: (_, { id }) =>
     Promise.resolve({
       files: [{ path: `design-approvals/${id}.json`, change: "create" }],
       problem: null,
     }),
   runApproval: () => Promise.resolve({ ok: false, error: "Not in this test." }),
+  planWithdrawal: () => Promise.reject(new Error("It must not run.")),
   removeApproval: () => Promise.resolve(null),
 };
 const options = (port: number) => ({
@@ -154,7 +158,8 @@ describe("the review server", () => {
     const visitors: Record<string, string>[] = [{}, { cookie: wrong }];
     for (const headers of visitors) {
       for (const path of [
-        ...["project", "review", "review/approval", "props"],
+        ...["project", "review", "review/approval", "review/withdrawal"],
+        "props",
         ...["settings", "settings/reopened", "site"],
       ]) {
         const closed = await get(`/_design-kit/${path}`, headers);
@@ -342,6 +347,15 @@ describe("the review server", () => {
     });
     expect((await get("/_design-kit/review/approval?item=x")).status).toBe(404);
     expect((await get("/_design-kit/review/approval")).status).toBe(404);
+  });
+  it("shows what a withdrawal would do", async () => {
+    const path = "/_design-kit/review/withdrawal";
+    expect(await (await get(`${path}?item=ui-button`)).json()).toEqual({
+      files: [],
+      problem: expect.stringContaining("has no approval to withdraw"),
+    });
+    expect((await get(`${path}?item=x`)).status).toBe(404);
+    expect((await get(path)).status).toBe(404);
   });
   describe("the settings", () => {
     const read = async () => {

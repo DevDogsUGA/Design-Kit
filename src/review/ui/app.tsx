@@ -69,7 +69,12 @@ import { type Site, useSite } from "./site-data";
 import { pageName } from "./site-pages";
 import { useSiteActions } from "./site-view";
 import { Stage } from "./stage";
-import { findAfterMove, firstOpenStep, firstToReview } from "./status";
+import {
+  findAfterMove,
+  firstOpenStep,
+  firstToReview,
+  nothingOpenText,
+} from "./status";
 import { useHeldKeys } from "./shortcuts";
 import { StrayComments, useStrayCount } from "./strays";
 import { Tooltips } from "./tooltips";
@@ -421,7 +426,8 @@ function Workspace({
     act,
     flush: reports.flush,
     onDone(approved, next, newId) {
-      say(`${approved.name} is approved.`);
+      const { standing = "proposed" } = next.items[newId]?.approval ?? {};
+      say(`${approved.name} is ${standing}.`);
       // The list can lose the draft's old id before this answer comes.
       if ((view.item?.id ?? view.requested) !== approved.id) return;
       if (isOnSite) return;
@@ -854,7 +860,7 @@ function NoItem({ view: { area, requested } }: { view: View }) {
       return `This project has no item named "${requested}". Its story file may have a new title.`;
     if (!first) return "Storybook has no stories yet.";
     if (area === "review")
-      return state ? "Every item is approved." : "Loading the review.";
+      return state ? nothingOpenText(state) : "Loading the review.";
     return "";
   }
   return (

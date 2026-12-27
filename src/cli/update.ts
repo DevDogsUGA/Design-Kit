@@ -77,7 +77,7 @@ import {
   SKILL_SHIMS,
   toAppPath,
 } from "./doctor";
-import { ProjectFiles } from "./init";
+import { describeOldSetup, ProjectFiles } from "./init";
 
 export interface UpdateOptions extends SharedCliOptions {
   /** The package.json `prepare` script passes this after each install. */
@@ -135,6 +135,7 @@ export async function runUpdate(
     await syncComponents(files, config, options, deps, result, stderr);
   }
   files.writeConfig(config);
+  result.diagnostics.push(...describeOldSetup(files));
 
   const doctor = await runDoctor(
     // `storybook doctor` is too slow to run as part of an install.
