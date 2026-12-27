@@ -103,11 +103,11 @@ const FIRST_NAME = /^[\w\u0080-\uffff-]+/;
 const LAST_NAME = /[\w\u0080-\uffff-]+$/;
 
 export interface SetNames {
-  /** For an element of the page. */
+  /** What markup sets on one element that is not `html` or `body`. */
   onElement: ReadonlySet<string>;
   /**
-   * What the file can set on `html` or `body`, or lets other code set. Every
-   * component is inside those, so such a name says nothing about one of them.
+   * Every other name. Code may set it on `html` or `body`. Every component is
+   * inside those, so such a name says nothing about one of them.
    */
   onPage: ReadonlySet<string>;
   /**
@@ -117,23 +117,11 @@ export interface SetNames {
   onPageForSure: ReadonlySet<string>;
 }
 
-/**
- * Code that changes the class or an attribute of any element, or that has `html`
- * or `body` and may give it to other code.
- */
-const CHANGES_PAGE = new RegExp(
-  [
-    /\bclassList\b|\b(?:add|toggle)Class\b|["'`]className["'`]\s*\]/,
-    /\.\s*className\s*(?:\+|\|\||\?\?|&&)?=(?!=)/,
-    /\b(?:set|toggle)Attribute(?:NS|Node)?\b|\bdataset\s*,/,
-    /\bdataset\s*(?:\??\.\s*\w+|\[[^\]]{0,100}\])\s*(?:\+|\|\||\?\?|&&)?=(?!=)/,
-    /\bdocumentElement\b|[dD]oc(?:ument)?(?:\([^()]{0,100}\))?\s*[?!]?\.\s*body\b/,
-    /\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]{0,200}>)?\(\s*["'`](?:html|body|:root)\b/,
-    /\b(?:html|body)(?:Attributes|Attrs|Props)\b/,
-  ]
-    .map(({ source }) => source)
-    .join("|"),
-);
+/** The attributes whose value stays on the element that has them. */
+const ELEMENT_ATTRIBUTE = /^(?:class|className|id|style|data-[\w-]+)$/;
+/** Code that can use the key of an object as a class or as a `data-*` name. */
+const CHANGES_ELEMENT =
+  /\b(?:classList|dataset)\b|\.\s*className\b|["'`]class(?:Name)?["'`]|[a-z]Class\(/;
 const PAGE_TAG = /^(?:html|body)$/i;
 const PAGE_PROPERTY = /^(?:documentElement|body)$/;
 /** Also `body:not(.dark)`, and not `body > p`. */
@@ -156,15 +144,16 @@ export function settableNames(content: string, fileName: string): SetNames {
   const classesOnPage = /\b(?:documentElement|body|html|root)\b/i.test(content)
     ? readPageClasses(ts, file)
     : () => [];
-  /**
-   * Code can reach `body` in too many ways to list. So any code that changes an
-   * element may change the page, and only the names in markup are for sure not.
-   */
-  const usesPageElement = CHANGES_PAGE.test(content);
+  const usesKeys = CHANGES_ELEMENT.test(content);
+  const usesDataset = /\bdataset\b/.test(content);
   let isSure = false;
   /** True after `root.classList.add(theme)`, which can add any name of the file. */
   let isAnySure = false;
-  let found = usesPageElement ? onPage : onElement;
+  /**
+   * Code can reach `body` in too many ways to list, also with a name that it gets
+   * from another file. Only the names in markup are for sure on one element.
+   */
+  let found = onPage;
   const within = (names: Set<string>, visitAll: () => void) => {
     const before = found;
     found = names;
@@ -183,18 +172,13 @@ export function settableNames(content: string, fileName: string): SetNames {
     let whole = node.text;
     if (isJoined.before) whole = whole.replace(FIRST_NAME, "");
     if (isJoined.after) whole = whole.replace(LAST_NAME, "");
-    // A script in a string, or `attribute="data-theme"` for a theme package.
-    const isScript = CHANGES_PAGE.test(whole);
-    const isLocal =
-      isAttributeRead(ts, node.parent) ||
-      (ts.isPropertyAssignment(node.parent) && node.parent.name === node);
-    for (const [name] of whole.matchAll(SET_NAME)) {
-      const isData = name.startsWith("data-") && !isLocal;
-      put(name, isScript || isData ? onPage : found);
-    }
-    if (isScript)
-      for (const name of settableNames(whole, "script.js").onPageForSure)
-        onPageForSure.add(name);
+    for (const [name] of whole.matchAll(SET_NAME)) put(name);
+    if (usesDataset && /^\w+$/.test(whole)) onPage.add(toDataName(whole));
+    // A script in a string.
+    if (!CHANGES_ELEMENT.test(whole)) return;
+    const script = settableNames(whole, "script.js");
+    for (const name of script.onPage) onPage.add(name);
+    for (const name of script.onPageForSure) onPageForSure.add(name);
   };
   /** `hero` in `clsx({ hero: isWide })`. */
   const addKeys = (node: Node) => {
@@ -214,17 +198,17 @@ export function settableNames(content: string, fileName: string): SetNames {
           /^attribute=\{?["']class["']\}?$/.test(attribute.getText()),
         );
       const isPage = isTheme || PAGE_TAG.test(tag);
-      within(isPage ? onPage : onElement, () => {
-        for (const attribute of node.properties) {
-          isSure =
-            isTheme ||
-            (isPage &&
-              ts.isJsxAttribute(attribute) &&
-              /^class(?:Name)?$/.test(attribute.name.getText()));
-          visit(attribute);
-        }
-        isSure = false;
-      });
+      for (const attribute of node.properties) {
+        const name = ts.isJsxAttribute(attribute)
+          ? attribute.name.getText()
+          : "";
+        isSure = isTheme || (isPage && /^class(?:Name)?$/.test(name));
+        within(
+          !isPage && ELEMENT_ATTRIBUTE.test(name) ? onElement : onPage,
+          () => visit(attribute),
+        );
+      }
+      isSure = false;
       return;
     }
     for (const value of isSure ? [] : classesOnPage(node)) {
@@ -233,11 +217,14 @@ export function settableNames(content: string, fileName: string): SetNames {
       within(onPage, () => visit(value));
       isSure = false;
     }
-    // A handler or a `ref` in an attribute is code too.
-    if (usesPageElement && found !== onPage && ts.isFunctionLike(node)) {
-      within(onPage, () => ts.forEachChild(node, visit));
+    if (ts.isIdentifier(node)) {
+      if (usesDataset) onPage.add(toDataName(node.text));
+      if (usesKeys && isKey(ts, node)) onPage.add(node.text);
       return;
     }
+    // Reading an attribute sets nothing.
+    if (ts.isStringLiteralLike(node) && isAttributeRead(ts, node.parent))
+      return;
     if (ts.isStringLiteralLike(node)) add(node, sidesOf(ts, node));
     else if (ts.isTemplateHead(node)) add(node, { before: false, after: true });
     else if (ts.isTemplateMiddle(node))
@@ -247,23 +234,6 @@ export function settableNames(content: string, fileName: string): SetNames {
       if (node.name.text.startsWith("data-")) put(node.name.text);
     } else if (ts.isCallExpression(node) && isClassHelper(ts, node.expression))
       for (const argument of node.arguments) addKeys(argument);
-    else if (
-      ts.isBinaryExpression(node) &&
-      SETS.test(node.operatorToken.getText()) &&
-      (ts.isPropertyAccessExpression(node.left) ||
-        ts.isElementAccessExpression(node.left)) &&
-      ts.isPropertyAccessExpression(node.left.expression) &&
-      node.left.expression.name.text === "dataset"
-    ) {
-      const { left } = node;
-      const key = ts.isPropertyAccessExpression(left)
-        ? left.name
-        : left.argumentExpression;
-      if (ts.isIdentifier(key) || ts.isStringLiteralLike(key))
-        put(
-          `data-${key.text.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
-        );
-    }
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -423,7 +393,16 @@ const isPlainText = (ts: Ts, node: Node): boolean =>
 const isAttributeRead = (ts: Ts, node: Node): boolean =>
   ts.isCallExpression(node) &&
   ts.isPropertyAccessExpression(node.expression) &&
-  /^(?:get|has|remove)Attribute$/.test(node.expression.name.text);
+  /^(?:get|has)Attribute$/.test(node.expression.name.text);
+
+/** `ocean` in `{ ocean: 1 }` and `{ ocean }`. */
+const isKey = (ts: Ts, node: Node): boolean =>
+  ts.isPropertyAssignment(node.parent) ||
+  ts.isShorthandPropertyAssignment(node.parent);
+
+/** The attribute that `dataset.colorScheme` sets. */
+const toDataName = (key: string): string =>
+  `data-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 
 /** The usual names of `clsx` and the like. Other calls take other objects. */
 const isClassHelper = (ts: Ts, node: Node): boolean =>

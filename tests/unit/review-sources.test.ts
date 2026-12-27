@@ -1067,16 +1067,26 @@ describe("the theme", () => {
         const items = [
           component("card", 'const a = "text-k3";'),
           component("tabs", '<i data-kind="build" className="text-k3" />;'),
-          component("menu", 'set({ dataset: { kind: "text-k3" } });'),
           component("list", 'const a = { [`data-${"kind"}`]: "text-k3" };'),
         ];
-        expect(await edited(items, KIND)).toEqual(["tabs", "menu", "list"]);
+        expect(await edited(items, KIND)).toEqual(["tabs", "list"]);
         // The first one gets the token when it is inside such an element.
         expect(await reopened(items, tokens("red"), tokens("blue"))).toEqual([
           "card",
           "tabs",
-          "menu",
           "list",
+        ]);
+      });
+
+      it("counts for every component when code can set it on the page", async () => {
+        setPage('<main data-kind="build" />');
+        const menu = component(
+          "menu",
+          'set({ dataset: { kind: "text-k3" } });',
+        );
+        expect(await edited([component("card"), menu], KIND)).toEqual([
+          "card",
+          "menu",
         ]);
       });
 

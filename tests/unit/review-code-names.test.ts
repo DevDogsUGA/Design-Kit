@@ -44,20 +44,23 @@ describe("a name that code joins", () => {
 describe("the names that a page can set", () => {
   it.each([
     ['<p className="hero md:wide" data-kind="x" />', "hero wide data-kind"],
-    ['cn(isOpen ? "hero" : `wide ${more}`)', "hero wide"],
-    ["`hero-${size}`; `${size}-hero`; `${a}hero${b}`", ""],
-    ['"hero" + size; "x " + (a + "hero"); "wide " + b', "wide"],
+    ['<p className={cn(isOpen ? "hero" : `wide ${more}`)} />', "hero wide"],
+    ["<p id={`hero-${size}`} className={`${size}-hero ${a}hero${b}`} />", ""],
+    [
+      '<p id={"hero" + size} className={"x " + (a + "hero")} style={"wide " + b} />',
+      "wide",
+    ],
     ['type A = "hero"; import "hero"; export * from "hero"', ""],
     ['".hero [data-kind] #wide"; // hero', ""],
     ["const hero = <p>hero</p>;", ""],
-    ['clsx("wide", { hero: isOpen })', "hero wide"],
-    ["cn({ hero, [wide]: 1 })", "hero"],
+    ['<p className={clsx("wide", { hero: isOpen })} />', "hero wide"],
+    ["<p className={cn({ hero, [wide]: 1 })} />", "hero"],
+    ['<A className={({ isActive }) => (isActive ? "hero" : "")} />', "hero"],
     ["save({ hero: 1 })", ""],
-    ["read(node.dataset.kind === kind)", ""],
-    ['const { body } = request; save(body, "hero")', "hero"],
     ['<A className="hero" title={a.className == b} />', "hero"],
-    ['read(event.currentTarget.getAttribute("data-kind"))', "data-kind"],
-  ])("in %s are %s", (code, names) => {
+    ['<A icon={<i className="hero" />} />', "hero"],
+    ['read(event.currentTarget.getAttribute("data-kind"))', ""],
+  ])("on one element in %s are %s", (code, names) => {
     const { onElement, onPage } = settableNames(code, "a.tsx");
     expect(
       ["hero", "wide", "data-kind"].filter((name) => onElement.has(name)),
@@ -88,6 +91,21 @@ describe("the names that a page can set", () => {
     [
       '<script dangerouslySetInnerHTML={{ __html: "document.documentElement.className = \'hero data-kind\'" }} />; "wide"',
     ],
+    // Whatever the code is, and also when another file changes the element.
+    [
+      'const a = "hero", b = "data-kind"; <body className={a} {...{ [b]: 1 }} />',
+    ],
+    ['Object.assign(body, { className: "hero" }, { "data-kind": "x" })'],
+    ['Object.assign(document.body.dataset, { kind: "hero" })'],
+    ['set(body.dataset, ["kind", "hero"])'],
+    ["<script>{\"Object.assign(b.dataset, { kind: 'hero' })\"}</script>"],
+    ['<Helmet bodyAttributes={{ class: "hero", "data-kind": "x" }} />'],
+    ['<button onClick={apply.bind(null, "hero", "data-kind")} />'],
+    ['<button onClick={() => apply("hero", "data-kind")} />'],
+    ['createElement("body", { className: "hero", "data-kind": 1 })'],
+    ['for (const a in { hero: 1 }) b.classList.add(a, "data-kind")'],
+    ['<Theme name="hero" attribute="data-kind" />'],
+    ['b.removeAttribute("data-kind"); "hero"'],
   ])("on the whole page in %s are hero and data-kind", (code) => {
     const { onPage } = settableNames(code, "a.tsx");
     expect([...onPage]).toEqual(expect.arrayContaining(["hero", "data-kind"]));
