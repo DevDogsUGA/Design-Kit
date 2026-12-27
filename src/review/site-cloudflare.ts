@@ -104,7 +104,7 @@ ${isWrangler ? `const all = { ...real.default, ${name} };\nexport { all as defau
   };
 }
 
-/** Versions of the Vite plugin before 1.13 read the option in `experimental`. */
+/** Old versions of both tools read the option in `experimental`. */
 function withoutRemoteBindings(options: Options): Options {
   const { experimental } = options;
   return {
