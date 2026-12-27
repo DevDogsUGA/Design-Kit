@@ -6,7 +6,7 @@
  * It does not notice these changes:
  * - The lockfile or a patch gives a package another version, and every range
  *   stays the same.
- * - A file in `.storybook`, such as a decorator that wraps every story.
+ * - The config of Vite, PostCSS or Tailwind is another one.
  * - A file that only `import.meta.glob`, an alias in the Vite config or a build
  *   script names. When an import leads to nothing because of that, all files of
  *   the app or the package count.

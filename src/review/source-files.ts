@@ -568,7 +568,8 @@ export function createSourceFiles(
       finder.refresh();
       const current = readSettings();
       const storybook = commit
-        ? commit.list(storybookFolder).filter(isStorybookFile)
+        ? // Storybook's record of its own commands changes no story.
+          commit.list(storybookFolder).filter((file) => !file.endsWith(".lock"))
         : listStorybookFiles(storybookFolder);
       const files = openFiles(current);
       const found = new Set([...entries, paths.theme, ...storybook]);

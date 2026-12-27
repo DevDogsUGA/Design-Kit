@@ -90,7 +90,9 @@ interface Reached {
  *
  * With `commit`, it reads the files of a commit that nobody trusts. Then every
  * import has to lead to something: a file of the commit, a package of the
- * trusted checkout, or a package whose built file the commit lacks.
+ * trusted checkout, or a package whose built file the commit lacks. The files of
+ * `.storybook` and what they import then count for every item, because a
+ * decorator or a font there changes how each story looks.
  */
 export function createSourceReader({
   appDir,
@@ -389,6 +391,10 @@ export function createSourceReader({
       ...theme.problems,
       ...theme.built.flatMap((target) => target.problems),
       ...[...setup].flatMap((file) => importsOf(file).problems),
+      ...storybook.flatMap((file) => {
+        const text = commit?.hiddenBy(file);
+        return text ? [{ text, isHidden: true }] : [];
+      }),
     ];
 
     return Object.fromEntries(
@@ -399,7 +405,12 @@ export function createSourceReader({
           kind === "docs" ||
           [...own].some((file) => importsOf(file).showsTheme);
         const traced = showsTheme ? itemTheme.all() : itemTheme.trace(own);
-        const all = new Set([...own, ...reach(traced.files), ...builtForTheme]);
+        const all = new Set([
+          ...own,
+          ...reach(traced.files),
+          ...builtForTheme,
+          ...(commit ? setup : []),
+        ]);
         const quiet = [
           ...theme.built.flatMap((target) => target.quiet),
           ...[...all].flatMap((file) => importsOf(file).quiet),

@@ -501,6 +501,46 @@ describe("a package that a build writes", () => {
   });
 });
 
+describe("the files of .storybook", () => {
+  const files = {
+    "apps/web/.storybook/preview.ts":
+      'import "../src/theme.css";\nimport { frame } from "../src/frame";\nexport default { decorators: [frame] };\n',
+    "apps/web/.storybook/preview-head.html": "<style></style>\n",
+    "apps/web/.storybook/logo.svg": "<svg />\n",
+    "apps/web/.storybook/storybook.lock": "{}\n",
+    "apps/web/src/frame.ts": "export const frame = 1;\n",
+  };
+  const changesOf = async (edit: Files) =>
+    new Set(
+      Object.values(
+        compareItems(
+          await read(checkout({ files })),
+          await read(checkout({ files: { ...files, ...edit } })),
+        ),
+      ),
+    );
+
+  it("count for every item, with what they import", async () => {
+    for (const path of Object.keys(files))
+      expect([path, await changesOf({ [path]: "// New\n" })]).toEqual([
+        path,
+        new Set([path.endsWith(".lock") ? "unchanged" : "changed"]),
+      ]);
+  });
+
+  it("make every item unknown when one is a link", async () => {
+    const { items } = await review({
+      links: { "apps/web/.storybook/preview.ts": "../src/frame.ts" },
+    });
+    for (const item of Object.values(items))
+      expect(item).toEqual({
+        kind: "unknown",
+        reasons: ["apps/web/.storybook/preview.ts is a link"],
+        files: null,
+      });
+  });
+});
+
 describe("the files of the commit", () => {
   it("count when .gitignore names them", async () => {
     const ignore = { ".gitignore": "dist\nnode_modules\nsize.ts\n*.tsx\n" };
@@ -558,6 +598,36 @@ describe("the files of the commit", () => {
       reasons: ["apps/web/src/ui/plain.stories.tsx is a link"],
       files: null,
     });
+  });
+
+  it("make an item unknown when the package.json of a package is a link", async () => {
+    const { item } = await review({
+      links: { "packages/sdk/package.json": "../shared/package.json" },
+    });
+    expect(item("badge")).toEqual({
+      kind: "unknown",
+      reasons: [
+        "packages/sdk/package.json is a link, and apps/web/src/ui/badge.tsx imports it",
+      ],
+      files: null,
+    });
+  });
+
+  it("never take settings from a package.json that is a link", async () => {
+    write(folder, "outside.json", json({ imports: { "#x": "./src/x.ts" } }));
+    const { item } = await review({
+      files: {
+        "apps/web/src/ui/plain.tsx":
+          'import "../../../../packages/shared/src/index";\n',
+        "packages/shared/src/index.ts": 'import "#x";\n',
+        "packages/shared/src/x.ts": "",
+      },
+      realLinks: { "packages/shared/package.json": "../../../outside.json" },
+    });
+    expect(item("plain")).toMatchObject({ kind: "unknown", files: null });
+    expect(reasonsOf(item("plain"))).toContain(
+      "packages/shared/package.json is a link that leads out of the repository",
+    );
   });
 
   it("make an item unknown when a built package has a link out of it", async () => {
