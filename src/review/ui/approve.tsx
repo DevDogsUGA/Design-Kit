@@ -213,8 +213,8 @@ function WithdrawDialog({
       {(close) => (
         <>
           <p>
-            This deletes the approval file. The component stays where it is, and
-            items that use it wait for a new approval.
+            This deletes the approval file. The component and the tags of its
+            stories stay as they are. Items that use it wait for a new approval.
           </p>
           <footer>
             <button type="button" onClick={close}>
