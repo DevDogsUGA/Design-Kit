@@ -160,8 +160,10 @@ export function settableNames(content: string, fileName: string): SetNames {
     const isKey = ts.isPropertyAssignment(node.parent)
       ? node.parent.name === node
       : false;
+    // The code has the element, as in `ref.current.setAttribute("data-kind", a)`.
+    const isLocal = isKey || isAttributeCall(ts, node.parent);
     for (const [name] of whole.matchAll(SET_NAME)) {
-      const isData = name.startsWith("data-") && !isKey;
+      const isData = name.startsWith("data-") && !isLocal;
       put(name, isScript || isData ? onPage : found, isScript);
     }
   };
@@ -174,13 +176,18 @@ export function settableNames(content: string, fileName: string): SetNames {
   const visit = (node: Node): void => {
     if (ts.isTypeNode(node) || isModulePath(ts, node)) return;
     if (ts.isJsxAttributes(node)) {
-      const isPage = PAGE_TAG.test(node.parent.tagName.getText());
+      // `<ThemeProvider attribute="class" themes={["ocean"]}>` of a theme package.
+      const isTheme = node.properties.some((attribute) =>
+        /^attribute=\{?["']class["']\}?$/.test(attribute.getText()),
+      );
+      const isPage = isTheme || PAGE_TAG.test(node.parent.tagName.getText());
       within(isPage ? onPage : onElement, () => {
         for (const attribute of node.properties) {
           isSure =
-            isPage &&
-            ts.isJsxAttribute(attribute) &&
-            /^class(?:Name)?$/.test(attribute.name.getText());
+            isTheme ||
+            (isPage &&
+              ts.isJsxAttribute(attribute) &&
+              /^class(?:Name)?$/.test(attribute.name.getText()));
           visit(attribute);
         }
         isSure = false;
@@ -229,42 +236,67 @@ export function settableNames(content: string, fileName: string): SetNames {
 
 /**
  * Gives the values in `document.body.classList.add(a, b)`, `className = a` and
- * `setAttribute("class", a)`, also when `body` has another name in the file. It
- * learns that name from the nodes that it gets, so they come in order.
+ * `setAttribute("class", a)`, also when `body` has another name there. It learns
+ * the names from the nodes that it gets, so they come in order.
  */
 function readPageClasses(ts: Ts): (node: Node) => readonly Node[] {
-  const others = new Set<string>();
-  const isPage = (node: Node): boolean =>
-    ts.isIdentifier(node)
-      ? others.has(node.text)
-      : /\bdocument\s*\??\.\s*(?:documentElement|body)[\s)!]*$/.test(
-          node.getText(),
-        );
+  /** For each part of the file that declares names, whether each is the page. */
+  const declared = new Map<Node, Map<string, boolean>>();
+  const isScope = (node: Node) =>
+    ts.isBlock(node) || ts.isFunctionLike(node) || ts.isSourceFile(node);
+  const declare = (node: Node, name: string, isPageElement: boolean) => {
+    let scope = node.parent;
+    while (!isScope(scope)) scope = scope.parent;
+    const names = declared.get(scope) ?? new Map<string, boolean>();
+    declared.set(scope, names.set(name, isPageElement));
+  };
+  const isPage = (node: Node): boolean => {
+    if (!ts.isIdentifier(node))
+      return /\bdocument\s*\??\.\s*(?:documentElement|body)[\s)!]*$/.test(
+        node.getText(),
+      );
+    for (let scope = node.parent; ; scope = scope.parent) {
+      const found = declared.get(scope)?.get(node.text);
+      if (found !== undefined) return found;
+      if (ts.isSourceFile(scope)) return false;
+    }
+  };
   return (node) => {
-    if (
-      (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
-      node.initializer
-    ) {
-      if (ts.isIdentifier(node.name)) {
-        if (isPage(node.initializer)) others.add(node.name.text);
-      } else if (/\bdocument$/.test(node.initializer.getText()))
-        for (const element of node.name.elements)
-          if (
-            ts.isBindingElement(element) &&
-            ts.isIdentifier(element.name) &&
-            /^(?:documentElement|body)$/.test(
-              (element.propertyName ?? element.name).getText(),
-            )
-          )
-            others.add(element.name.text);
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+      const { name, initializer } = node;
+      if (ts.isIdentifier(name))
+        declare(node, name.text, !!initializer && isPage(initializer));
+      else {
+        const isDocument =
+          !!initializer && /\bdocument$/.test(initializer.getText());
+        for (const element of name.elements)
+          if (ts.isBindingElement(element) && ts.isIdentifier(element.name))
+            declare(
+              node,
+              element.name.text,
+              isDocument &&
+                /^(?:documentElement|body)$/.test(
+                  (element.propertyName ?? element.name).getText(),
+                ),
+            );
+      }
     }
     if (
       ts.isBinaryExpression(node) &&
       ts.isPropertyAccessExpression(node.left) &&
-      node.left.name.text === "className" &&
       /^\+?=$/.test(node.operatorToken.getText())
-    )
-      return isPage(node.left.expression) ? [node.right] : [];
+    ) {
+      const { name, expression } = node.left;
+      const target =
+        name.text === "className"
+          ? expression
+          : name.text === "value" &&
+              ts.isPropertyAccessExpression(expression) &&
+              expression.name.text === "classList"
+            ? expression.expression
+            : null;
+      return target && isPage(target) ? [node.right] : [];
+    }
     if (
       !ts.isCallExpression(node) ||
       !ts.isPropertyAccessExpression(node.expression)
@@ -299,6 +331,12 @@ const isPlainText = (ts: Ts, node: Node): boolean =>
     : ts.isConditionalExpression(node)
       ? isPlainText(ts, node.whenTrue) && isPlainText(ts, node.whenFalse)
       : ts.isStringLiteralLike(node);
+
+/** `a.setAttribute(…)`, `a.getAttribute(…)` and the like. */
+const isAttributeCall = (ts: Ts, node: Node): boolean =>
+  ts.isCallExpression(node) &&
+  ts.isPropertyAccessExpression(node.expression) &&
+  /^(?:get|set|has|remove|toggle)Attribute$/.test(node.expression.name.text);
 
 /** The usual names of `clsx` and the like. Other calls take other objects. */
 const isClassHelper = (ts: Ts, node: Node): boolean =>

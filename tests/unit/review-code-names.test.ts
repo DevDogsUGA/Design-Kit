@@ -55,6 +55,8 @@ describe("the names that a page can set", () => {
     ["save({ hero: 1 })", ""],
     ["node.dataset.kind = kind", "data-kind"],
     ["read(node.dataset.kind)", ""],
+    ['ref.current.setAttribute("data-kind", "hero")', "hero data-kind"],
+    ['read(event.currentTarget.getAttribute("data-kind"))', "data-kind"],
   ])("in %s are %s", (code, names) => {
     const { onElement, onPage } = settableNames(code, "a.tsx");
     expect(
@@ -111,7 +113,21 @@ describe("the names that a page can set", () => {
     ["<script>{`document.body.className = 'hero'`}</script>", "hero"],
     // The value can be any name of the file.
     ['const all = ["hero"]; document.body.classList.add(...all)', "hero"],
+    ['document.documentElement.classList.value = "hero"', "hero"],
+    ['<Themes attribute="class" themes={["hero", "wide"]} />', "hero wide"],
+    [
+      'const root = document.body; const f = () => { root.className = "hero"; };',
+      "hero",
+    ],
     // These change another element, or no class.
+    [
+      'const f = () => { const root = document.body; root.className = "hero"; }; const g = () => { const root = ref.current; root.className = "wide"; };',
+      "hero",
+    ],
+    [
+      'const root = document.body; const f = (root) => root.classList.add("hero");',
+      "",
+    ],
     ['document.body.style.overflow = "hidden"; const a = "hero"', ""],
     ['document.body.append(a); a.classList.add("hero")', ""],
     ['document.body.classList.remove("hero")', ""],
