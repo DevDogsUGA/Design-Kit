@@ -8,6 +8,7 @@ import {
   imageName,
   readImages,
   refusalOfImage,
+  refusalOfImageBytes,
   sizeOfPng,
 } from "../../src/bundle/images-file";
 import { decodePng, encodePng, type Picture } from "../../src/bundle/png";
@@ -420,25 +421,41 @@ describe("readImages", () => {
 });
 
 describe("refusalOfImage", () => {
-  const headOf = (width: number, height: number) => {
+  const fileOf = (width: number, height: number) => {
     const file = encodePng(pictureOf(1, 1));
     file.writeUInt32BE(width, 16);
     file.writeUInt32BE(height, 20);
-    return file.subarray(0, 24);
+    return file;
   };
+  const whole = fileOf(10, 10);
+  const end = whole.length;
 
   it("takes a PNG up to the limits", () => {
-    expect(refusalOfImage(headOf(4000, 10_000), 2_000_000)).toBeNull();
+    expect(refusalOfImage(fileOf(4000, 10_000))).toBeNull();
+    expect(refusalOfImageBytes(2_000_000)).toBeNull();
   });
 
   it.each([
-    ["too many bytes", headOf(10, 10), 2_000_001, "2 MB"],
-    ["too wide", headOf(4001, 10), 100, "4,000 by 10,000"],
-    ["too high", headOf(10, 10_001), 100, "4,000 by 10,000"],
-    ["empty", headOf(0, 10), 100, "no PNG"],
-    ["cut", headOf(10, 10).subarray(0, 23), 23, "no PNG"],
-    ["HTML", Buffer.from("<script>alert(1)</script>".padEnd(30)), 30, "no PNG"],
-  ])("refuses one that is %s", (_, head, bytes, text) => {
-    expect(refusalOfImage(head, bytes)).toContain(text);
+    ["too large", Buffer.concat([whole, Buffer.alloc(2_000_000)]), "2 MB"],
+    ["too wide", fileOf(4001, 10), "4,000 by 10,000"],
+    ["too high", fileOf(10, 10_001), "4,000 by 10,000"],
+    ["empty", fileOf(0, 10), "no PNG"],
+    ["cut in its first part", whole.subarray(0, 23), "no PNG"],
+    ["cut after its size", whole.subarray(0, 24), "no complete PNG"],
+    ["cut before its end", whole.subarray(0, end - 12), "no complete PNG"],
+    ["cut in its end", whole.subarray(0, end - 1), "no complete PNG"],
+    [
+      "without a picture",
+      Buffer.concat([whole.subarray(0, 33), whole.subarray(end - 12)]),
+      "no complete PNG",
+    ],
+    [
+      "longer than its parts",
+      Buffer.concat([whole, Buffer.from("<script>")]),
+      "no complete PNG",
+    ],
+    ["HTML", Buffer.from("<script>alert(1)</script>".padEnd(30)), "no PNG"],
+  ])("refuses one that is %s", (_, file, text) => {
+    expect(refusalOfImage(file)).toContain(text);
   });
 });

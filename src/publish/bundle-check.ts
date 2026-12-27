@@ -4,8 +4,8 @@
  *
  * It refuses the whole bundle for a link, a special file, a hostile name, a size
  * over a limit, or a wrong review.json. It leaves out what it does not know, such
- * as `.assetsignore` from the public files of an app, and an image that is wrong.
- * It names each one.
+ * as `.assetsignore` from the public files of an app, and an image that is wrong,
+ * also when a link is in its place. It names each one.
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -59,10 +59,14 @@ const refused = (message: string): PublishError =>
     "Build the bundle again with design-kit bundle, and publish that one.",
   );
 
-/** `head` is the commit that the trusted job checked. */
+/** `head` is the commit that the trusted job checked, and `base` its merge base. */
 export function checkBundle(
   folder: string,
-  { apps, head }: { apps: readonly GateApp[]; head: string },
+  {
+    apps,
+    head,
+    base,
+  }: { apps: readonly GateApp[]; head: string; base: string },
   limits: PublishLimits,
 ): CheckedBundle {
   if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory())
@@ -85,7 +89,7 @@ export function checkBundle(
     [first = "", ...rest]: readonly string[],
   ): string | null => {
     const place = join(folder, id);
-    const list = imageLists.get(id) ?? readImageList(place, head);
+    const list = imageLists.get(id) ?? readImageList(place, { head, base });
     imageLists.set(id, list);
     if (list.kind === "none") return `there is no ${IMAGES_FILE_NAME}`;
     if (list.kind === "refused")
@@ -100,6 +104,7 @@ export function checkBundle(
   /** Why the entry is not published, or null. A folder takes its content along. */
   const reasonToLeaveOut = ({ path, kind }: Entry): string | null => {
     const [id = "", first, ...rest] = path.split("/");
+    if (kind === "other") return "it is no plain file";
     if (!ids.has(id) || (first === undefined && kind !== "folder"))
       return "gate.json has no app with this name";
     if (first === undefined) return null;
@@ -113,6 +118,13 @@ export function checkBundle(
       : null;
   };
 
+  const isImagePlace = (path: string): boolean => {
+    const [id = "", first] = path.split("/");
+    return (
+      ids.has(id) && (first === IMAGES_FILE_NAME || first === IMAGES_FOLDER)
+    );
+  };
+
   const skipped = new Set<string>();
   for (const entry of walk(folder, (path) => skipped.has(path))) {
     const { path, kind } = entry;
@@ -122,7 +134,8 @@ export function checkBundle(
       throw refused(`It has more than ${limits.files} files.`);
     if (isHostilePath(path))
       throw refused(`It has the name ${shownName(path)}.`);
-    if (kind === "other")
+    // The walk goes through no link, so a wrong image costs only itself.
+    if (kind === "other" && !isImagePlace(path))
       throw refused(`${shownName(path)} is a link, or no plain file.`);
     const reason = reasonToLeaveOut(entry);
     if (reason !== null) {

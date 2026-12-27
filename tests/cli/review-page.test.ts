@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index";
 import { runReviewPage } from "../../src/cli/review-page";
-import { reviewFile, writeImages } from "../unit/publish-samples";
+import { BASE, reviewFile, writeImages } from "../unit/publish-samples";
 
 const GATE = {
   designKitGate: 1,
@@ -22,7 +22,7 @@ const GATE = {
   repository: null,
   change: {
     ...{ id: "feat/card", url: null, head: "1".repeat(40), author: null },
-    base: { branch: "main", commit: "2".repeat(40) },
+    base: { branch: "main", commit: BASE },
   },
   createdAt: "2026-12-27T10:00:00.000Z",
   authorCanApprove: false,

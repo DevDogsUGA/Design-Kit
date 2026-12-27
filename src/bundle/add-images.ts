@@ -135,6 +135,8 @@ function readBase(folder: string, head: ReviewBundle): ReviewBundle | string {
   const { bundle } = reading;
   if (!existsSync(join(folder, STORYBOOK_FOLDER, "iframe.html")))
     return "The bundle of the base has no built Storybook.";
+  if (!measureFolder(join(folder, STORYBOOK_FOLDER)))
+    return "The Storybook of the base has a link in it.";
   if (bundle.app.path !== head.app.path)
     return "The bundle of the base is for another app.";
   return head.base !== null && bundle.head !== head.base

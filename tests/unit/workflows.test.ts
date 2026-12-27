@@ -208,13 +208,14 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
       Number(/^ +timeout-minutes: (\d+)$/m.exec(text)?.[1] ?? 0);
     for (const { text } of forImages)
       expect(text).toMatch(/^ {8}continue-on-error: true$/m);
-    // The images of one app take 5 minutes, and the previews keep 30.
+    // No app starts with its images after 15 minutes, and one takes 5 at most.
     const minutes = forImages.reduce(
       (sum, step) => sum + minutesOf(step.text),
-      0,
+      15 + 5,
     );
-    expect(minutes).toBe(25);
-    expect(minutesOf(job)).toBeGreaterThanOrEqual(minutes + 5 + 30);
+    expect(minutes).toBe(45);
+    // The previews keep the rest.
+    expect(minutesOf(job)).toBe(minutes + 45);
     const others = steps.filter((step) => !forImages.includes(step));
     for (const { text } of others) expect(text).not.toContain("continue-on-");
     const runOf = (name: string) =>
@@ -244,8 +245,13 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
 
 // The job runs on Linux, and Windows has no such script.
 const itOnUnix = it.skipIf(process.platform === "win32");
-itOnUnix("builds the other apps of the merge base when one fails", () => {
+const [HEAD, BASE] = ["a".repeat(40), "b".repeat(40)];
+
+/** Runs a step of the build in a repository with these apps, as GitHub does. */
+function runBuildStep(step: string, apps: string[], before = "") {
+  const temp = join(folder, "temp");
   const programs = join(folder, "programs");
+  mkdirSync(temp);
   mkdirSync(programs);
   // It stands for the package manager, and one app has no Storybook.
   writeFileSync(
@@ -253,31 +259,58 @@ itOnUnix("builds the other apps of the merge base when one fails", () => {
     `#!/bin/sh\necho "$PWD $*" >> "$RUNNER_TEMP/calls"\ncase "$PWD" in */broken) exit 1;; esac\n`,
     { mode: 0o755 },
   );
-  for (const app of ["broken", "web"]) {
+  for (const app of apps) {
     mkdirSync(join(folder, "apps", app), { recursive: true });
     writeFileSync(join(folder, "apps", app, "design-kit.json"), "{}");
   }
   execFileSync("git", ["-C", folder, "add", "apps"]);
   const script = stepsOf(jobsOf(render("npm").build.content).build ?? "").find(
-    ({ name }) => name === "Build the Storybook of the merge base",
+    ({ name }) => name === step,
   )?.run;
-  const { status, stdout } = spawnSync(
+  const { status, stdout, stderr } = spawnSync(
     "bash",
-    ["--noprofile", "--norc", "-eo", "pipefail", "-c", script ?? "exit 9"],
+    [
+      ...["--noprofile", "--norc", "-eo", "pipefail", "-c"],
+      `${before}\n${script ?? "exit 9"}`,
+    ],
     {
       ...{ cwd: folder, encoding: "utf8" },
       env: {
         ...process.env,
-        ...{ RUNNER_TEMP: folder, BASE: "b".repeat(40) },
+        ...{ RUNNER_TEMP: temp, HEAD, BASE },
         PATH: `${programs}:${process.env.PATH ?? ""}`,
       },
     },
   );
+  expect(stderr).toBe("");
+  const calls = readFileSync(join(temp, "calls"), "utf8");
+  return { status, stdout, calls, temp };
+}
+
+itOnUnix("builds the other apps of the merge base when one fails", () => {
+  const { status, stdout, calls, temp } = runBuildStep(
+    "Build the Storybook of the merge base",
+    ["broken", "web"],
+  );
   expect(status).toBe(0);
   expect(stdout).toContain("::warning::");
-  const calls = readFileSync(join(folder, "calls"), "utf8");
   expect(calls).toContain(
-    `/apps/web --no -- design-kit bundle --out ${folder}/base-bundle/apps--web --head ${"b".repeat(40)}\n`,
+    `/apps/web --no -- design-kit bundle --out ${temp}/base-bundle/apps--web --head ${BASE}\n`,
+  );
+});
+
+itOnUnix.each([
+  ["with images", 0, " --images --base-bundle TEMP/base-bundle/apps--web"],
+  ["without images after 15 minutes", 900, ""],
+])("builds the previews %s", (_, seconds, images) => {
+  const { status, calls, temp } = runBuildStep(
+    "Build the Storybook of each app",
+    ["web"],
+    `SECONDS=${seconds}`,
+  );
+  expect(status).toBe(0);
+  expect(calls).toBe(
+    `${folder}/apps/web --no -- design-kit bundle --out ${temp}/bundle/apps--web --head ${HEAD} --base ${BASE}${images.replace("TEMP", temp)}\n`,
   );
 });
 
