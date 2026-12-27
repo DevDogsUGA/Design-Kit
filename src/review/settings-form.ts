@@ -7,6 +7,8 @@
  *   POST /_design-kit/settings            SettingsRequest in, SettingsAnswer out
  *   GET  /_design-kit/settings/reopened?desktop=1280x800&tablet=...&phone=...
  *                                         { reopened: Reopened | null }
+ *                                         With &schemes=light,dark when the
+ *                                         color schemes change too.
  */
 import type { DesignKitPaths } from "../core/config";
 import type { PackageManager } from "../core/paths";
@@ -109,7 +111,7 @@ export interface UpdateHint {
   needsRestart: boolean;
 }
 
-/** What new preview sizes open again. */
+/** What new preview sizes and color schemes open again. */
 export interface Reopened {
   variations: number;
   items: number;

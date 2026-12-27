@@ -222,7 +222,7 @@ export function parseApproval(
     reason: `${key} must be ${rule}.`,
   });
   const { schemaVersion, name, proposedBy, approvedAt, storyFile } = value;
-  const { variations, waived, files, movedFrom, movedAt } = value;
+  const { variations, isThemed, waived, files, movedFrom, movedAt } = value;
   const decisions = readList(value.decisions, readDecision);
   const devices = readDevices(value.devices);
   if (schemaVersion !== 1) return wrong("schemaVersion", "1");
@@ -245,6 +245,9 @@ export function parseApproval(
   }
   if (!devices) {
     return wrong("devices", "a width and a height for each device");
+  }
+  if (isThemed !== undefined && typeof isThemed !== "boolean") {
+    return wrong("isThemed", "true or false");
   }
   if (!isListOf(waived, isWaiver)) {
     return wrong("waived", "a list of stories and rules");
@@ -278,6 +281,7 @@ export function parseApproval(
       decisions,
       variations,
       devices,
+      ...(isThemed !== undefined && { isThemed }),
       waived,
       ...(storyFile !== undefined && { storyFile }),
       ...(movedFrom !== undefined && { movedFrom }),

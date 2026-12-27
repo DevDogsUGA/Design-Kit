@@ -268,7 +268,7 @@ describe("an approval of a draft", () => {
           ...config,
           colorSchemes: ["light", "dark"],
         }),
-      "Approve 3 more variations.",
+      "Approve 6 more variations.",
     ],
     [
       "a phone gets another size",

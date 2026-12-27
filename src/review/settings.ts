@@ -34,8 +34,14 @@ import { toPosixPath } from "../core/stories";
 import { FileConflict, sha256, withFileTransaction } from "../core/transaction";
 import type { ColorScheme } from "../theme/types";
 import { checkStoryCoverage } from "../vitest/story-coverage";
+import type { VariationKey } from "./contract";
 import { DEVICE_IDS, type Device, DEVICES, type DeviceSize } from "./project";
-import { createReview, type Facts, type SavedReview } from "./rules";
+import {
+  createReview,
+  type Facts,
+  noteThemes,
+  type SavedReview,
+} from "./rules";
 import {
   type EditedSize,
   PATH_KEYS,
@@ -477,6 +483,24 @@ function describeUpdate(
   };
 }
 
+/** What the previews would show after a save. */
+export type Previews = Pick<Facts, "devices" | "colorSchemes">;
+
+/**
+ * Null for settings that design-kit.json cannot have. The query has the color
+ * schemes only when they change.
+ */
+export function readPreviews(
+  config: DesignKitConfig,
+  query: URLSearchParams,
+): Partial<Previews> | null {
+  const devices = readSizes(config, query);
+  const names = query.get("schemes");
+  if (names === null) return devices && { devices };
+  const colorSchemes = readList(names.split(","), readScheme);
+  return devices && colorSchemes && { devices, colorSchemes };
+}
+
 /** Null for sizes that design-kit.json cannot have. */
 export function readSizes(
   config: DesignKitConfig,
@@ -495,20 +519,27 @@ export function readSizes(
   return validateDesignKitConfig(candidate).ok ? sizes : null;
 }
 
-/** Asks the rules of the review what other preview sizes would open again. */
+/**
+ * Asks the rules of the review what other previews would open again. A variation
+ * in a color scheme that the app no longer has is gone, and not open.
+ */
 export function countReopened(
   facts: Facts,
-  saved: SavedReview,
-  devices: Record<Device, DeviceSize>,
+  given: SavedReview,
+  previews: Partial<Previews>,
 ): Reopened {
+  const saved = noteThemes(given, facts);
+  const next = { ...facts, ...previews };
   const before = createReview(facts, saved);
-  const after = createReview({ ...facts, devices }, saved);
+  const after = createReview(next, saved);
+  const isLeft = (key: VariationKey) =>
+    next.colorSchemes.some((scheme) => key.endsWith(`/${scheme}`));
   const count = { variations: 0, items: 0 };
   for (const { id } of facts.items) {
     const kept = after.approvedVariations(id);
     count.variations += before
       .approvedVariations(id)
-      .filter((key) => !kept.includes(key)).length;
+      .filter((key) => isLeft(key) && !kept.includes(key)).length;
     const isApproved = (review: typeof before) =>
       review.review(id).status === "approved";
     if (isApproved(before) && !isApproved(after)) count.items += 1;

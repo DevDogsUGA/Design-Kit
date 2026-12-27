@@ -47,7 +47,7 @@ import { recordEvents, seenNow } from "./events";
 import { changedFiles } from "./file-changes";
 import { listItems, type ReviewItem } from "./items";
 import { listPlayTests, saveAnswers } from "./play-answers";
-import { type Device, type DeviceSize, mergeDevices } from "./project";
+import { mergeDevices } from "./project";
 import {
   createAgentReview,
   createReview,
@@ -58,11 +58,12 @@ import {
   type DesignStory,
   listDesignFiles,
   listShownDesigns,
+  noteThemes,
   recordApproval,
   type Review,
   type SavedReview,
 } from "./rules";
-import { countReopened, saveSettings } from "./settings";
+import { countReopened, type Previews, saveSettings } from "./settings";
 import type {
   Reopened,
   SettingsAnswer,
@@ -119,10 +120,8 @@ export interface ReviewBook {
   planApproval: (item: string) => Promise<ApprovalPlan | null>;
   /** Writes design-kit.json, but not while an approval or a command runs. */
   saveSettings: (request: SettingsRequest) => Promise<SettingsAnswer>;
-  /** What other preview sizes open again. Null while nobody can say that. */
-  countReopened: (
-    devices: Record<Device, DeviceSize>,
-  ) => Promise<Reopened | null>;
+  /** What other previews open again. Null while nobody can say that. */
+  countReopened: (previews: Partial<Previews>) => Promise<Reopened | null>;
   /** The pages of the site, with the items that each one shows. */
   readSitePages: () => Promise<SitePage[]>;
   /** Refuses new requests, and waits for every one that it has. */
@@ -503,7 +502,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       isCurrent: true,
     };
     const note = (before: SavedReview) => {
-      const saved = followPromotions(before, facts);
+      const saved = noteThemes(followPromotions(before, facts), facts);
       return recordEvents(facts, saved, saved, cause, Date.now());
     };
     if (note(stored.saved) === stored.saved) return stored;
@@ -1081,11 +1080,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       }),
     saveSettings: (request) =>
       track(() => enqueue(() => writeSettings(request))),
-    countReopened: (devices) =>
+    countReopened: (previews) =>
       track(async () => {
         const { snapshot, stored, isVerified } = await readCurrent();
         return isVerified
-          ? countReopened(snapshot.facts, stored.saved, devices)
+          ? countReopened(snapshot.facts, stored.saved, previews)
           : null;
       }),
     readSitePages: () =>

@@ -162,6 +162,7 @@ const full: SavedReview = {
     button: {
       source: "s",
       devices: mergeDevices(),
+      isThemed: true,
       variations: ["default/phone/dark"],
       at: 2,
     },
@@ -261,6 +262,15 @@ describe("the review store", () => {
     const { saved, problems } = await createReviewStore(app).read();
     expect(problems).toEqual([]);
     expect(saved).toEqual({ ...full, checks: { card: full.checks.button } });
+  });
+  it("keeps the marks that do not say whether the app had two themes", async () => {
+    const { isThemed, ...old } = full.approved.button!;
+    expect(isThemed).toBe(true);
+    const approved = { button: old, card: { ...old, isThemed: false } };
+    put("review.json", JSON.stringify({ schemaVersion: 1, ...full, approved }));
+    const { saved, problems } = await createReviewStore(app).read();
+    expect(problems).toEqual([]);
+    expect(saved).toEqual({ ...full, approved });
   });
   it("copies a damaged file before the first change too", async () => {
     put("review.json", "broken");

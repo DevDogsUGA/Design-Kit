@@ -422,9 +422,16 @@ function readStamp(value: Record<string, unknown>): Stamp | null {
 
 function readApproved(value: unknown): SavedApprovals | null {
   if (!isRecord(value) || typeof value.at !== "number") return null;
+  const { isThemed } = value;
   const stamp = readStamp(value);
   const variations = readList(value.variations, readVariationKey);
-  return stamp && variations ? { ...stamp, variations, at: value.at } : null;
+  return stamp && variations
+    ? {
+        ...stamp,
+        ...(typeof isThemed === "boolean" && { isThemed }),
+        ...{ variations, at: value.at },
+      }
+    : null;
 }
 
 /**

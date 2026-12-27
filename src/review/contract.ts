@@ -236,8 +236,9 @@ export interface ApprovalState {
 
 /**
  * files: a file of the item changed. decision: a decision changed or is gone.
- * size: a preview size changed. variations: a story or theme is new. blocked: the
- * item has a problem in its files. checks: a check failed after the approval.
+ * size: a preview size changed. variations: a story or theme is new, or the app
+ * went from two color schemes to one or back. blocked: the item has a problem in
+ * its files. checks: a check failed after the approval.
  * missing: another package in the repository is not built.
  */
 export type OutdatedReason =
@@ -390,6 +391,11 @@ export interface ApprovalFile {
   variations: VariationKey[];
   /** The preview sizes that the variations had. */
   devices: Record<Device, DeviceSize>;
+  /**
+   * True when each preview got a theme, because the app had two color schemes.
+   * An older version did not write it.
+   */
+  isThemed?: boolean;
   waived: { story: string; rule: string }[];
   /**
    * `ReviewItem.file` at the time of the approval. `design-kit doctor` runs

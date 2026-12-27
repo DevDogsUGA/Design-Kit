@@ -185,6 +185,7 @@ These changes open an approved item again. `design-kit doctor` reports a changed
 - An edit to a file of another package in the same Git repository that the item, the theme or `.storybook` imports, also when Git ignores that file. When the file is missing, the studio says which package to build. Until then nobody can approve the item. The approval counts again after the build if nothing else changed.
 - An edit to `imports` or `exports` in a package.json that leads an import of the item to another file. Other edits of package.json open nothing.
 - Another size for a device in `design-kit.json`.
+- A change from two color schemes to one, or back. With one, the previews get no theme.
 - Another choice for one of its decisions. An edit to a design that the decision compares opens the item only when the item's own files import it.
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 

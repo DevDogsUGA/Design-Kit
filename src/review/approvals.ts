@@ -62,7 +62,7 @@ export interface ApprovalOptions {
 /** Everything in an approval file that the review knows before it runs. */
 export type ApprovalRecord = Pick<
   ApprovalFile,
-  "decisions" | "variations" | "devices" | "waived"
+  "decisions" | "variations" | "devices" | "isThemed" | "waived"
 >;
 
 export type ApprovalOutcome =

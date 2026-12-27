@@ -30,6 +30,7 @@ import {
   describeReview,
   EMPTY_REVIEW,
   type Facts,
+  noteThemes,
   recordApproval,
   type Review,
   type SavedReview,
@@ -295,6 +296,7 @@ describe("an item without decisions", () => {
     expect(texts(facts(), "button", done)).toEqual([]);
     expect(recordApproval(createReview(facts(), done), "button")).toEqual({
       decisions: [],
+      isThemed: true,
       variations: keys,
       devices: mergeDevices(),
       waived: [],
@@ -985,7 +987,117 @@ describe("a new story", () => {
       }),
       "button",
     );
-    expect(found?.outdated).toEqual(["The dark theme is new"]);
+    expect(found?.outdated).toEqual([
+      "The app has two color schemes now, so each preview gets a theme",
+      "The dark theme is new",
+    ]);
+  });
+});
+
+describe("the number of color schemes", () => {
+  const dark = keys.filter((key) => key.endsWith("dark"));
+  const two = facts();
+  const one = facts({ colorSchemes: ["dark"] });
+  const mark = (variations: VariationKey[]): AskedAction => ({
+    type: "mark-variations",
+    item: "button",
+    variations,
+    isApproved: true,
+  });
+  const marked = (given: Facts, saved: SavedReview) =>
+    createReview(given, saved).approvedVariations("button");
+  /** As an older version saved the marks. */
+  const withoutThemes = (saved: SavedReview): SavedReview => ({
+    ...saved,
+    approved: Object.fromEntries(
+      Object.entries(saved.approved).map(
+        ([id, { isThemed: _, ...entry }]) => [id, entry] as const,
+      ),
+    ),
+  });
+
+  it("opens each mark again when the previews get or lose their theme", () => {
+    const both = run(two, [mark(keys)]);
+    expect(marked(two, both)).toHaveLength(6);
+    expect(marked(one, both)).toEqual([]);
+    const alone = run(one, [mark(dark)]);
+    expect(marked(one, alone)).toEqual(dark);
+    expect(marked(two, alone)).toEqual([]);
+    // The previews of one scheme get no theme, whichever it is.
+    expect(marked(facts({ colorSchemes: ["dark"] }), alone)).toEqual(dark);
+  });
+
+  it("opens an approval again, and says why", () => {
+    const covers = (given: Facts, isThemed: boolean) => ({
+      ...given,
+      approvals: {
+        button: approval("button", {
+          isThemed,
+          variations: isThemed ? keys : dark,
+        }),
+      },
+    });
+    expect(show(covers(two, true), "button").status).toBe("approved");
+    expect(show(covers(one, false), "button").status).toBe("approved");
+    expect(show(covers(one, true), "button")).toMatchObject({
+      status: "outdated",
+      approval: {
+        outdated: [
+          "The app has one color scheme now, so the previews get no theme",
+        ],
+        reasons: ["variations"],
+      },
+    });
+    expect(texts(covers(one, true), "button")[0]).toBe(
+      "variations: Approve 3 more variations.",
+    );
+    expect(show(covers(two, false), "button").status).toBe("outdated");
+    expect(texts(covers(two, false), "button")[0]).toBe(
+      "variations: Approve 6 more variations.",
+    );
+  });
+
+  it("finds it in the variations of an approval that does not say it", () => {
+    const old = (given: Facts, variations: VariationKey[]) =>
+      show(
+        { ...given, approvals: { button: approval("button", { variations }) } },
+        "button",
+      ).status;
+    expect(old(two, keys)).toBe("approved");
+    expect(old(one, dark)).toBe("approved");
+    expect(old(one, keys)).toBe("outdated");
+    expect(old(two, dark)).toBe("outdated");
+  });
+
+  it("keeps old marks until the number changes", () => {
+    const old = withoutThemes(run(two, [mark(dark)]));
+    expect(marked(two, old)).toEqual(dark);
+    const noted = noteThemes(old, two);
+    expect(marked(two, noted)).toEqual(dark);
+    expect(marked(one, noted)).toEqual([]);
+    expect(noteThemes(noted, one)).toBe(noted);
+    // Marks in both themes tell it themselves.
+    const both = withoutThemes(run(two, [mark(keys)]));
+    expect(marked(one, noteThemes(both, one))).toEqual([]);
+  });
+
+  it("is in the approval file and in the marks after a withdrawal", () => {
+    const saved = run(one, [mark(dark)]);
+    const review = createReview(one, saved);
+    expect(recordApproval(review, "button").isThemed).toBe(false);
+    const kept = keepApproval(
+      createReview(
+        {
+          ...two,
+          approvals: { button: approval("button", { isThemed: true }) },
+        },
+        EMPTY_REVIEW,
+      ),
+      "button",
+      NOW,
+    );
+    expect(marked(two, kept)).toHaveLength(6);
+    expect(marked(one, kept)).toEqual([]);
   });
 });
 

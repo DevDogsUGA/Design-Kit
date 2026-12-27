@@ -12,11 +12,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withFilesLock } from "../../src/cli/recover";
 import {
   parseSettingsRequest,
+  readPreviews,
   readSettings,
   readSizes,
   saveSettings,
 } from "../../src/review/settings";
-import { DEVICES } from "../../src/review/project";
+import { DEVICES, mergeDevices } from "../../src/review/project";
 import {
   changesOf,
   countChanges,
@@ -374,6 +375,32 @@ describe("the theme of the studio", () => {
     expect(readThemeChoice(undefined, false)).toBe("light");
     expect(readThemeChoice("system", true)).toBe("system");
     expect(readThemeChoice("blue", "yes")).toBe("system");
+  });
+});
+
+describe("readPreviews", () => {
+  it("has the color schemes only when the query names them", () => {
+    const config = {
+      schemaVersion: 1,
+      kitVersion: "0.4.1",
+      framework: "vite",
+      paths: settingsNow().paths,
+    } as const;
+    const ask = (schemes: Record<string, string>) =>
+      readPreviews(
+        config,
+        new URLSearchParams({
+          ...{ desktop: "1280x800", tablet: "768x1024", phone: "375x812" },
+          ...schemes,
+        }),
+      );
+    expect(ask({})).toEqual({ devices: mergeDevices() });
+    expect(ask({ schemes: "light,dark" })).toEqual({
+      devices: mergeDevices(),
+      colorSchemes: ["light", "dark"],
+    });
+    expect(ask({ schemes: "" })).toBeNull();
+    expect(ask({ schemes: "blue" })).toBeNull();
   });
 });
 

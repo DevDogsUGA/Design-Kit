@@ -556,6 +556,7 @@ function markVariations(
       [id]: {
         source: own(review.facts.sources, id)?.source ?? "",
         devices: review.facts.devices,
+        isThemed: isThemed(review.facts),
         variations: [...approved],
         at: after(review, id, now),
       },
@@ -737,6 +738,7 @@ export function keepApproval(
       [id]: {
         source: own(review.facts.sources, id)?.source ?? "",
         devices: review.facts.devices,
+        isThemed: isThemed(review.facts),
         variations: review.approvedVariations(id),
         at: time,
       },
