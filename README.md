@@ -260,7 +260,10 @@ Site preview, in the top bar, shows the app's own pages at the size of each devi
   ```
 
 - See it on the site, in the panel of a component, lists the pages that import it and outlines it on the page. Two components in one file get their outlines together.
-- Inspect and comments work as in the Library. A comment belongs to the component that you choose, or to the page when the page is an item of the review. Its pin shows only on the device and theme where you wrote it.
+- Inspect and comments work as in the Library. A comment is about the page, unless you choose a component around the element in the box. When the page outlines a component, a comment inside the outline is about that component. A page with a story is an item of the review, so a comment on it goes to that item. The pin shows only on the device and theme where you wrote the comment.
+- A page has no approval, so a comment on it holds up nothing. You mark it as Must fix or Suggestion, and agents see which one it is. A blocking comment on a component holds up the approval of that component, and the box says so before you save.
+- The Details panel lists the comments on the pages on screen, and below them those on every other page. A click on the place of a comment opens its page. The item list has a button that leads there. Comments on `/events/1` and `/events/2` are in one list when one route opens both. When a page is gone, its comments stay in the panel, under the paths that the page selector does not have.
+- Send feedback in that panel sends the comments that it lists, and Send all feedback includes the comments on pages. Agents get the path, the route and the file of the page.
 - A link to another site does not open. The studio shows where it leads.
 - The site gets the environment of the command, so `with-env design-kit review` works. The preview does not sign in for you, and a form can change real data that the app reaches. With Cloudflare, it works on a copy of the local data from its start.
 - The theme sets `prefers-color-scheme` and the class or attribute that `.storybook/preview` sets. The studio reads that from the source, so `withThemeByClassName` or `withThemeByDataAttribute` needs its `themes` written out in the call. It does not change a theme that the app keeps in local storage.
