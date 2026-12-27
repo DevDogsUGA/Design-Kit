@@ -497,7 +497,7 @@ export function createSourceFiles(
       const reason = hiddenBy(manifest);
       if (reason) return hidden(reason);
       // An install of the pull request can take the package from elsewhere.
-      const change = finder.versions?.problemOf(name, from);
+      const change = finder.versions?.problemOf(name, from, true);
       if (change) return hidden(change);
       if (entry.target !== null && !isInside(commit!.root, entry.target))
         return hidden(

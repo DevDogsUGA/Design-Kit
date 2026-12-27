@@ -20,9 +20,11 @@ const SHARED_FILES = ["pnpm-workspace.yaml", ".yarnrc.yml", "package.json"];
 export interface PackageVersions {
   /**
    * Why the installed package can be another one than the commit gets. Null when
-   * both ask for the same range.
+   * both ask for the same range. For a package of the repository, only shared
+   * settings that name it count. Its files are in the hash, so an edit for
+   * another package must not open each item that uses it.
    */
-  problemOf: (name: string, from: string) => string | null;
+  problemOf: (name: string, from: string, isLocal?: boolean) => string | null;
   /** True when a package.json above `from` asks for the package. */
   isAsked: (name: string, from: string) => boolean;
   /**
@@ -91,7 +93,11 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
     }
   }
 
-  function compare(name: string, from: string): string | null {
+  function compare(
+    name: string,
+    from: string,
+    isLocal: boolean,
+  ): string | null {
     const [asked, there] = [root, installed].map((base) =>
       findRanges(base, name, from).join(" and "),
     );
@@ -99,23 +105,25 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       range ? `${name} ${range}` : `no version of ${name}`;
     if (asked !== there)
       return `The pull request asks for ${describe(asked)}, and the default branch asks for ${describe(there)}`;
-    const changed = SHARED_FILES.find(
-      (file) =>
-        linesAbout(name, readFrom(root, file), file) !==
-        linesAbout(name, readFrom(installed, file), file),
-    );
+    const changed = SHARED_FILES.find((file) => {
+      const [now = "", before = ""] = [root, installed].map((base) =>
+        linesAbout(name, readFrom(base, file), file),
+      );
+      const isNamed = now.includes(name) || before.includes(name);
+      return now !== before && (isNamed || !isLocal);
+    });
     return changed === undefined
       ? null
       : `${changed} can set another version of ${name} than on the default branch`;
   }
 
   return {
-    problemOf(name, from) {
+    problemOf(name, from, isLocal = false) {
       if (root === installed) return null;
-      const key = `${name}\n${dirname(from)}`;
+      const key = `${name} ${isLocal}\n${dirname(from)}`;
       let answer = answers.get(key);
       if (answer === undefined) {
-        answer = compare(name, from);
+        answer = compare(name, from, isLocal);
         answers.set(key, answer);
       }
       return answer;

@@ -329,6 +329,7 @@ describe("packages", () => {
       files: { "apps/web/src/ui/plain.tsx": plain },
     });
     expect(item("plain").kind).toBe("known");
+    expect(standInsOf(item("plain"))).toEqual([]);
   });
 
   it("make an item unknown when the commit asks for another range", async () => {
@@ -465,6 +466,10 @@ describe("a package that a build writes", () => {
     const files = {
       "packages/sdk/eslint.config.js": 'import "lint-rules";\n',
       "packages/sdk/src/index.test.ts": 'import "test-tools";\n',
+      "packages/sdk/package.json": json({
+        ...SDK,
+        devDependencies: { "lint-rules": "^1.0.0", "test-tools": "^1.0.0" },
+      }),
     };
     const { item, changes } = await review({ files });
     expect(item("badge").kind).toBe("known");
@@ -992,6 +997,25 @@ describe("a local package", () => {
       }),
     };
     const { after } = await between(files, override, linked(files));
+    expect(after[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
+  });
+
+  it("stays known when shared settings change for other packages", async () => {
+    for (const section of ["overrides", "catalogs"]) {
+      const edit = {
+        "pnpm-workspace.yaml": `${WORKSPACE}${section}:\n  other: ^2.0.0\n`,
+      };
+      const { item } = await review({ files: edit });
+      expect(item("badge").kind).toBe("known");
+    }
+    const files = { ...LOCAL, ...asks("link:../../packages/one") };
+    const { after } = await between(
+      files,
+      {
+        "pnpm-workspace.yaml": `${WORKSPACE}overrides: { "@acme/local": "link:packages/two" }\n`,
+      },
+      linked(files),
+    );
     expect(after[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
   });
 

@@ -339,9 +339,7 @@ export function createSourceReader({
      * change every item. So this leaves out what such a script does when it
      * loads, such as a class that it sets on the page.
      */
-    function stylesBehind(
-      start: string,
-    ): Pick<Reached, "files" | "problems"> {
+    function stylesBehind(start: string): Pick<Reached, "files" | "problems"> {
       let styles = stylesOf.get(start);
       if (styles) return styles;
       const found = new Set<string>();
