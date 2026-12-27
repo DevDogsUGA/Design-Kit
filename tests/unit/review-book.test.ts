@@ -1258,12 +1258,13 @@ describe("with the app's real files", () => {
     });
 
     it("waits for a command that changes the files", async () => {
-      let release = async () => {};
+      const lock = join(app, ".design-kit/files-lock");
       const { result } = await withdraw(() => {
-        const lock = takeLock(join(app, ".design-kit/files-lock"));
-        release = async () => (await lock)?.release();
+        // `takeLock` takes a moment, and the withdrawal could be first.
+        mkdirSync(lock);
+        writeFileSync(join(lock, `${process.ppid}-0a1b2c`), "");
       });
-      await release();
+      rmSync(lock, { recursive: true });
       expect(result).toMatchObject({
         ok: false,
         error: expect.stringContaining("files-lock"),

@@ -75,7 +75,8 @@ export async function readLock(
 
 async function findOwner(path: string): Promise<string | null> {
   try {
-    const names = await readdir(path);
+    // The owner may be deleting it at this moment.
+    const names = await retryBusy(() => readdir(path));
     return names.find((name) => OWNER_FILE.test(name)) ?? null;
   } catch (error) {
     if (hasCode(error, "ENOENT")) return null;
@@ -147,7 +148,7 @@ export async function retryBusy<T>(job: () => T | Promise<T>): Promise<T> {
 
 export async function readText(path: string): Promise<string | null> {
   try {
-    return await readFile(path, "utf8");
+    return await retryBusy(() => readFile(path, "utf8"));
   } catch (error) {
     if (hasCode(error, "ENOENT")) return null;
     throw error;
