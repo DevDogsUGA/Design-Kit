@@ -56,10 +56,26 @@ describe("the storage of a preview without access to its origin", () => {
     );
     expect(JSON.parse(String(text))).toEqual([
       ...["dark", "2", 3, "none", true, false, true],
-      ["theme", "size", "getItem"],
-      // The method wins over the entry with its name, and JSON has no functions.
+      // The method wins over the entry with its name, and hides it.
+      ["theme", "size"],
       { theme: "dark", size: "2" },
       ...["function", false, null, false, 2],
+    ]);
+  });
+
+  it("reaches an entry with the name of a method only through a method", () => {
+    const text = run(
+      SANDBOXED,
+      `const { localStorage: store } = window;
+       store.setItem("getItem", "mine");
+       delete store.getItem;
+       JSON.stringify([
+         Object.keys(store), Object.hasOwn(store, "getItem"),
+         store.getItem("getItem"), store.key("00"), store.key("x"), store.key(1),
+       ]);`,
+    );
+    expect(JSON.parse(String(text))).toEqual([
+      ...[[], false, "mine", "getItem", "getItem", null],
     ]);
   });
 
