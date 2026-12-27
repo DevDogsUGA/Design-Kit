@@ -32,6 +32,12 @@ const VITE_PLUGIN = "/node_modules/@cloudflare/vite-plugin/";
 const WRANGLER = "/node_modules/wrangler/";
 const WRANGLER_ENTRY = `${WRANGLER}wrangler-dist/cli.js`;
 const WRAPPER = "design-kit-site:";
+/**
+ * Wrangler sends each call of Cloudflare's API to the address in its variable,
+ * also in the programs that a plugin starts. Up to at least 4.40 it calls the
+ * API for `ai` with remote bindings off. Nothing connects to port 1.
+ */
+const NO_API = "http://127.0.0.1:1/remote-bindings-are-off";
 
 export function wrapCloudflare({
   appDir,
@@ -44,6 +50,7 @@ export function wrapCloudflare({
   /** True leaves the remote bindings as the app has them. */
   remoteBindings: boolean;
 }): CloudflareTools {
+  if (!remoteBindings) process.env.CLOUDFLARE_API_BASE_URL = NO_API;
   let isReached = false;
   function limit(options: Options): Options {
     isReached = true;
@@ -204,7 +211,8 @@ function withLocalDev(input: Options): Options {
     dev: {
       ...(isRecord(input.dev) ? input.dev : {}),
       ...{ remote: false, experimentalRemoteBindings: false },
-      experimentalMixedMode: false,
+      ...{ experimentalMixedMode: false, bindVectorizeToProd: false },
+      imagesLocalMode: true,
     },
   };
 }

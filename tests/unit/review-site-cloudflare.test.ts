@@ -180,7 +180,8 @@ export default [cloudflare({ persistState: false }).options, getPlatformProxy({ 
 describe("a Worker that the app starts with wrangler", () => {
   const LOCAL = {
     ...{ remote: false, experimentalRemoteBindings: false },
-    experimentalMixedMode: false,
+    ...{ experimentalMixedMode: false, bindVectorizeToProd: false },
+    imagesLocalMode: true,
   };
   const WORKER =
     '{ config: "other.jsonc", dev: { remote: "minimal", port: 1 } }';
@@ -309,6 +310,22 @@ export default [(await unstable_startWorker(${WORKER})).config.input, await star
       { config: "other.jsonc", dev: { remote: "minimal", port: 1 } },
       "session",
     ]);
+  });
+});
+
+describe("the address of Cloudflare's API", () => {
+  // Another program than this one, such as `wrangler dev`, gets it too.
+  const config = `import { execFileSync } from "node:child_process";
+export default execFileSync(process.execPath, ["-p", "process.env.CLOUDFLARE_API_BASE_URL"], { encoding: "utf8" }).trim();`;
+
+  it("leads nowhere, for the bindings that ignore the setting", async () => {
+    const { result } = run(config);
+    expect(result).toBe("http://127.0.0.1:1/remote-bindings-are-off");
+    await expect(fetch(String(result))).rejects.toThrow("fetch failed");
+  });
+
+  it("stays when the project allows remote bindings", () => {
+    expect(run(config, { remoteBindings: true }).result).toBe("undefined");
   });
 });
 
