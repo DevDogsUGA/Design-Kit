@@ -1042,6 +1042,48 @@ describe.runIf(canPlay)("several apps", () => {
     expect(gate?.notes.join()).toContain("apps/new has a design-kit.json");
   });
 
+  it("do not check new stories of an app that only the head has, inside another one", async () => {
+    writeApp("apps/web/src/ui/kit");
+    push();
+    const { gate } = await run();
+    expect(gate).toMatchObject({ state: "passed", items: [] });
+    expect(gate?.notes.join()).toContain(
+      "apps/web/src/ui/kit has a design-kit.json",
+    );
+  });
+
+  it("keep each story of the default branch when a new app is around it", async () => {
+    // Without this rule, one new file would take the card out of the check.
+    write("apps/web/src/ui/design-kit.json", configOf());
+    writeComponent("card", '"bg-card p-2"');
+    writeComponent("panel", '"p-4"');
+    rmSync(join(fork, BADGE));
+    push();
+    const out = join(folder, "gate.json");
+    const result = await run("--out", out);
+    expect(statesOf(result)).toEqual({ [CARD]: "waiting" });
+    expect(result.gate?.notes.join()).toContain(`${GONE}: ${BADGE}.`);
+    expect(result.gate?.notes.join()).toContain(
+      "apps/web/src/ui has a design-kit.json",
+    );
+    expect(readGate(out).items.map(({ story }) => story)).toEqual([
+      BADGE,
+      CARD,
+    ]);
+  });
+
+  it("keep a story that came to the default branch after the merge base", async () => {
+    writeComponent("late", '"p-1"');
+    write("apps/web/src/ui/design-kit.json", configOf());
+    push();
+    git(fork, "switch", "--quiet", "main");
+    writeComponent("late", '"p-2"');
+    merge();
+    expect(statesOf(await run())).toEqual({
+      "apps/web/src/ui/late.stories.tsx": "waiting",
+    });
+  });
+
   it("include one that is newer than the branch of the pull request", async () => {
     // The branch started before the default branch had the kit of this app.
     write("apps/late/src/ui/card.tsx", "export const card = 1;\n");

@@ -19,6 +19,11 @@ export interface AppsOptions {
   head: string;
   /** The checkout of the default branch, with its packages. */
   installed: string;
+  /**
+   * Checkouts that have a commit of the default branch. On a person's computer,
+   * `installed` can have another branch, so it is not one of them there.
+   */
+  defaultBranch: readonly string[];
   /** Folders from the root of the repository, from `listApps` or a person. */
   folders: readonly string[];
 }
@@ -87,6 +92,7 @@ export async function readApps({
   base,
   head,
   installed,
+  defaultBranch,
   folders,
 }: AppsOptions): Promise<AppsReading> {
   const apps = folders.map((folder) => ({ folder, id: idOfApp(folder) }));
@@ -96,11 +102,25 @@ export async function readApps({
     ...{ apps, items: [], notes: [], before: {}, after: {} },
     ...{ withoutApproval: [], broken: [] },
   };
+  const oldFiles = new Set<string>();
+  const oldApps = new Set(folders);
+  for (const root of defaultBranch) {
+    const old = await readCommitFiles({ root, installed: root });
+    for (const path of old.list(old.root)) oldFiles.add(old.nameOf(path));
+    for (const folder of listAppsOf(old)) oldApps.add(folder);
+  }
+  const newApps = listAppsOf(commit).filter((folder) => !oldApps.has(folder));
   for (const { folder, id } of apps) {
     const one = await readApp(commit, { base, head, installed, folder });
     if (one.errors) reading.broken.push({ folder, errors: one.errors });
     // An app can be in the folder of another one. Its items belong to it alone.
-    const isOwn = (path: string) => ownerOf(path, folders) === folder;
+    // A new app gets only new stories, so that no pull request can take a story
+    // of the default branch out of the check.
+    const isOwn = (story: string) =>
+      ownerOf(
+        story,
+        oldFiles.has(story) ? folders : [...folders, ...newApps],
+      ) === folder;
     const own = one.items.filter(({ story }) => isOwn(story));
     reading.items.push(...own.map((item) => ({ ...item, app: id })));
     const place = apps.length > 1 ? `${folder}: ` : "";
@@ -121,7 +141,8 @@ export async function readApps({
   }
   const others = listAppsOf(commit).filter(
     (folder) =>
-      !folders.includes(folder) && ownerOf(`${folder}/x`, folders) === null,
+      newApps.includes(folder) ||
+      (!folders.includes(folder) && ownerOf(`${folder}/x`, folders) === null),
   );
   reading.notes.push(
     ...others.map(
@@ -190,7 +211,7 @@ async function readApp(
     base,
     head,
     installed,
-  }: Omit<AppsOptions, "folders"> & { folder: string },
+  }: Omit<AppsOptions, "folders" | "defaultBranch"> & { folder: string },
 ): Promise<AppReading> {
   const app = folder === "." ? "" : folder;
   const isGone = commit.list(join(commit.root, app)).length === 0;

@@ -91,7 +91,10 @@ export async function runGitHubGate(
       options.apps.length > 0
         ? await checkNamedApps(options.apps, roots)
         : await listApps(roots);
-    const reading = await readApps({ base, head, installed, folders });
+    const reading = await readApps({
+      ...{ base, head, installed, folders },
+      defaultBranch: roots,
+    });
     const changes = await readChanges(
       head,
       { base: change.base.commit, head: change.head },
