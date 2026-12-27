@@ -26,7 +26,28 @@ const shared: UserConfig = {
   deps: { onlyBundle: [], onlyImport: declaredPackages },
 };
 
-export default defineConfig([
+/**
+ * Puts the name of its build in front of each shared file. tsdown names such a
+ * file after its source modules only, and all builds write to `dist`. Two
+ * builds that share the same modules but export different parts of them would
+ * otherwise write one file, and the last one would win.
+ */
+function inOwnChunks(build: UserConfig): UserConfig {
+  return {
+    ...build,
+    outputOptions: (options) => {
+      const { chunkFileNames } = options;
+      if (typeof chunkFileNames !== "function")
+        throw new Error("tsdown no longer names its shared files itself.");
+      return {
+        ...options,
+        chunkFileNames: (chunk) => `${build.name}-${chunkFileNames(chunk)}`,
+      };
+    },
+  };
+}
+
+const builds: UserConfig[] = [
   {
     ...shared,
     name: "node",
@@ -129,4 +150,6 @@ export default defineConfig([
       alwaysBundle: [/./],
     },
   },
-]);
+];
+
+export default defineConfig(builds.map(inOwnChunks));

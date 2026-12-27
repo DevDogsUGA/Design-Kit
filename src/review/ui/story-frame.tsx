@@ -118,6 +118,7 @@ export function StoryFrame({
   storyId,
   viewMode,
   theme,
+  hasThemes,
   device,
   title,
   args,
@@ -133,8 +134,9 @@ export function StoryFrame({
   storybook: string;
   storyId: string;
   viewMode: "story" | "docs";
-  /** Null when the app has one color scheme. */
-  theme: ColorScheme | null;
+  theme: ColorScheme;
+  /** The app has two color schemes, so Storybook has a theme switcher. */
+  hasThemes: boolean;
   device: Size;
   title: string;
   /** Props that the user changed. Null always shows the original ones. */
@@ -158,7 +160,7 @@ export function StoryFrame({
     const url = new URL("/iframe.html", storybook);
     url.searchParams.set("viewMode", viewMode);
     url.searchParams.set("id", storyId);
-    if (theme) url.searchParams.set("globals", `theme:${theme}`);
+    if (hasThemes) url.searchParams.set("globals", `theme:${theme}`);
     return url.href;
   }
   /** Each page is a new element, so it adds no entry to the history. */
@@ -465,6 +467,9 @@ export function StoryFrame({
           style={{
             ...sizeOf(one),
             transform: `translate(${-area.x}px, ${-area.y}px)`,
+            // `prefers-color-scheme` in the story follows this. Without it, the
+            // story would follow the theme of the studio.
+            colorScheme: theme,
           }}
         />
       ))}

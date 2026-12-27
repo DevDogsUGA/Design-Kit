@@ -173,7 +173,7 @@ export function Stage({
                   storybook={project.storybook}
                   storyId={story.id}
                   viewMode={item.kind === "docs" ? "docs" : "story"}
-                  theme={hasThemes ? theme : null}
+                  {...{ theme, hasThemes }}
                   device={project.devices[device]}
                   title={[
                     item.name,

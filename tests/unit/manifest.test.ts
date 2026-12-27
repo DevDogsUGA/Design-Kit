@@ -1,6 +1,7 @@
 import {
   cpSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -10,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { satisfies } from "semver";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pkg from "../../package.json";
 import {
@@ -149,6 +151,68 @@ describe("readKitDriftNotice", () => {
     record("0.0.1");
     vi.stubGlobal("process", undefined);
     expect(readKitDriftNotice(dir)).toBeNull();
+  });
+});
+
+describe("the built types", () => {
+  const dist = join(import.meta.dirname, "../../dist");
+  const parse = (file: string) =>
+    ts.createSourceFile(
+      file,
+      readFileSync(join(dist, file), "utf8"),
+      ts.ScriptTarget.Latest,
+    );
+
+  /** The bundler adds `$1` to a name that the file has already. */
+  const plain = (name: string | undefined) => name?.replace(/\$\d+$/, "");
+
+  /** What each shared file exports: the short name, and the name of the type. */
+  const exportsOf = (file: string) =>
+    new Map(
+      parse(file).statements.flatMap((statement) =>
+        ts.isExportDeclaration(statement) &&
+        statement.exportClause &&
+        ts.isNamedExports(statement.exportClause)
+          ? statement.exportClause.elements.map(
+              ({ name, propertyName }) =>
+                [name.text, (propertyName ?? name).text] as const,
+            )
+          : [],
+      ),
+    );
+
+  // Two builds once wrote the same shared file. Then `colorSchemes` of the
+  // Storybook preview had the type of a contrast row.
+  it("import the types that they name from each shared file", () => {
+    const imported = readdirSync(dist)
+      .filter((file) => file.endsWith(".d.ts"))
+      .flatMap((file) =>
+        parse(file).statements.flatMap((statement) => {
+          if (
+            !ts.isImportDeclaration(statement) ||
+            !ts.isStringLiteral(statement.moduleSpecifier) ||
+            !statement.moduleSpecifier.text.startsWith("./")
+          )
+            return [];
+          const names = statement.importClause?.namedBindings;
+          if (!names || !ts.isNamedImports(names)) return [];
+          const from = statement.moduleSpecifier.text.replace(
+            /^\.\/(.+)\.js$/,
+            "$1.d.ts",
+          );
+          // The other files are package entries, which keep their full names.
+          if (!/-[0-9a-f]{8}\.d\.ts$/.test(from)) return [];
+          const shared = exportsOf(from);
+          return names.elements.map(({ name, propertyName }) => ({
+            file,
+            from,
+            wants: plain(name.text),
+            gets: plain(shared.get((propertyName ?? name).text)),
+          }));
+        }),
+      );
+    expect(imported.length).toBeGreaterThan(0);
+    expect(imported.filter(({ wants, gets }) => wants !== gets)).toEqual([]);
   });
 });
 

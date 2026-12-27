@@ -523,6 +523,27 @@ describe("the theme", () => {
     ]);
   });
 
+  it("ends every approval after an edit of a Tailwind config", async () => {
+    const items = [
+      component("card", 'const box = "bg-brand";'),
+      component("tabs"),
+    ];
+    write(THEME, '@import "tailwindcss";\n@config "../tailwind.config.ts";\n');
+    write("tailwind.colors.ts", 'export const brand = "red";');
+    write(
+      "tailwind.config.ts",
+      'import { brand } from "./tailwind.colors";\nexport default { theme: { colors: { brand } } };',
+    );
+    const before = await reader.read(items);
+    write("tailwind.colors.ts", 'export const brand = "blue";');
+    const after = await reader.read(items);
+    for (const { id } of items) {
+      const [old, now] = [before[id]!.files, after[id]!.files];
+      expect(Object.keys(now)).toContain("tailwind.config.ts");
+      expect(now["tailwind.colors.ts"]).not.toBe(old["tailwind.colors.ts"]);
+    }
+  });
+
   it("ends no approval for a comment, a space, or a token without a use", async () => {
     const items = [
       component("card", 'const box = "bg-card";'),
