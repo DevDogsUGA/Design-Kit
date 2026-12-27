@@ -312,6 +312,13 @@ jobs:
           CHOSEN: ${{ inputs.pull }}
           REMOVE: ${{ inputs.remove-preview }}
         run: |
+          # A build can differ between two pull requests with the same commit, and
+          # nobody can tell here which one this build is for.
+          shared=0
+          if [ "$EVENT" = workflow_run ] && [ "$(jq length <<< "$PULLS")" -gt 1 ]; then
+            shared=1
+            echo "::notice::The open pull requests $(jq --raw-output 'join(", ")' <<< "$PULLS") have the same newest commit, so none of them gets this preview. Close all but one, and run the workflow Design build again."
+          fi
           # Names from the bundle are in the log. See the job "gate".
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"
@@ -324,7 +331,7 @@ jobs:
           }
           published=0
           failed=0
-          if [ "$EVENT" = workflow_run ] && [ -s "$RUNNER_TEMP/build.zip" ]; then
+          if [ "$EVENT" = workflow_run ] && [ "$shared" = 0 ] && [ -s "$RUNNER_TEMP/build.zip" ]; then
             while read -r pull; do
               gate="$RUNNER_TEMP/gate-$pull/gate.json"
               if [ ! -f "$gate" ]; then continue; fi

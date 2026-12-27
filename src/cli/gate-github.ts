@@ -24,6 +24,7 @@ import {
   readGitHubHead,
 } from "../host/github";
 import { HostError } from "../host/types";
+import { createGitHubPulls } from "../publish/pulls";
 import { findRepository } from "../review/repository";
 import { createResult, errorDiagnostic, refuse } from "./add";
 import { type GitHubGateOptions, reportOf } from "./gate";
@@ -124,6 +125,12 @@ export async function runGitHubGate(
     const job = await runGateJob<Files>({
       client: createGitHubClient(pull),
       readHead: () => readGitHubHead(pull),
+      listOthers: async (commit) =>
+        (await createGitHubPulls(host).listOpen())
+          .filter(
+            ({ number, head }) => head === commit && number !== options.pull,
+          )
+          .map(({ number }) => number),
       gatekeeper: createGitHubGatekeeper(host),
       url: options.pageUrl ?? runUrlOf(env),
       save,
@@ -141,8 +148,11 @@ export async function runGitHubGate(
         );
       },
     });
-    if (job.kind === "changed") {
-      const text = `The pull request or its merge base changed during each try, so the status of ${job.head} is pending. Run the check again.`;
+    if (job.kind !== "set") {
+      const text =
+        job.kind === "shared"
+          ? job.text
+          : `The pull request or its merge base changed during each try, so the status of ${job.head} is pending. Run the check again.`;
       return withSummary(env, `${text}\n`, { ...result, nextSteps: [text] });
     }
     isUnproven = false;

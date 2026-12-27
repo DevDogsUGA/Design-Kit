@@ -393,16 +393,17 @@ To set it up:
 
 A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the review page when you [publish one](#publish-a-design-review), and otherwise to the run. The summary of the run has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
 
-| Status    | When                                                   | Text                                                                             |
-| :-------- | :----------------------------------------------------- | :------------------------------------------------------------------------------- |
-| `success` | No component changed                                   | No component changed.                                                            |
-| `success` | Each changed component has an approval                 | 3 components reviewed.                                                           |
-| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                                      |
-| `pending` | Someone asked for a change                             | card needs a change, says ada.                                                   |
-| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited.            |
-| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                                    |
-| `pending` | A run is not at its end, or it failed                  | The check runs. / The check runs again.                                          |
-| `pending` | The pull request changed during each of three tries    | The pull request or its merge base changed during each try. Run the check again. |
+| Status    | When                                                   | Text                                                                                                         |
+| :-------- | :----------------------------------------------------- | :----------------------------------------------------------------------------------------------------------- |
+| `success` | No component changed                                   | No component changed.                                                                                        |
+| `success` | Each changed component has an approval                 | 3 components reviewed.                                                                                       |
+| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                                                                  |
+| `pending` | Someone asked for a change                             | card needs a change, says ada.                                                                               |
+| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited.                                        |
+| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                                                                |
+| `pending` | A run is not at its end, or it failed                  | The check runs. / The check runs again.                                                                      |
+| `pending` | The pull request changed during each of three tries    | The pull request or its merge base changed during each try. Run the check again.                             |
+| `pending` | Another open pull request has the same newest commit   | Close all but one of the pull requests 7 and 9, which have the same newest commit. Then run the check again. |
 
 A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. Its first step takes back an old success, before the install. So a later failure leaves `pending`, and a success that is right comes back at the end of the next run. The old status stays only when GitHub refuses the first requests. The job then fails with a message, and you run the workflow again.
 
@@ -439,7 +440,7 @@ The check prevents mistakes of people whom you trust. It does not stop a person 
 
 - Such a person can set any status by hand, and so can another workflow of the repository.
 - The name of a required check says nothing about who set it. A workflow that a pull request changes can report a job with the name "Design review". GitHub asks for both while the status of the trusted job exists. So look at a pull request that changes `.github/workflows/` before you merge it. This holds for forks too. A separate GitHub App for the status would close this, and it is not in this version.
-- Two pull requests with the same newest commit share the status and the preview.
+- GitHub keeps a status for a commit, and not for a pull request. So while two open pull requests have the same newest commit, neither one passes and neither one gets a preview. Close all but one. Then run the workflow "Design build" again, which also starts the check. The daily run starts only the check.
 
 On a private repository, GitHub needs a paid plan for required checks. A required check that never ran blocks the merge on GitHub. On GitLab a missing status does not block, and nobody has tested the GitLab part. The workflows are for GitHub only.
 

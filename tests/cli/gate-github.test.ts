@@ -87,6 +87,8 @@ class FakeGitHub {
     description: string;
     target_url?: string;
   }[] = [];
+  /** The other open pull requests. */
+  others: { number: number; head: string }[] = [];
   /** Runs before each answer. A result replaces the answer. */
   before: (request: FakeRequest, count: number) => FakeAnswer | undefined =
     () => undefined;
@@ -134,6 +136,15 @@ class FakeGitHub {
   private answer({ method, path, body }: FakeRequest): FakeAnswer {
     const [start = ""] = path.split("?");
     if (path === `${API}/pulls/7`) return { body: this.pull() };
+    if (start === `${API}/pulls`)
+      return {
+        body: [
+          { number: 7, state: "open", head: { sha: this.head } },
+          ...this.others.map(({ number, head }) => ({
+            ...{ number, state: "open", head: { sha: head } },
+          })),
+        ],
+      };
     if (start === `${API}/compare/main...${this.head}`)
       return { body: this.compare() };
     if (path === "/graphql") return { body: this.page() };
@@ -605,6 +616,55 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     });
   });
 
+  describe("when another open pull request has the same newest commit", () => {
+    const textFor = (names: string) =>
+      `Close all but one of the pull requests ${names}, which have the same newest commit. Then run the check again.`;
+
+    it("passes for none of them, and names them", async () => {
+      write("README.md", "# Hello\n");
+      const head = push();
+      github.others = [
+        { number: 12, head },
+        { number: 5, head: "e".repeat(40) },
+        { number: 9, head },
+      ];
+      const out = join(folder, "gate.json");
+      const result = await run("--out", out);
+      expect(result).toMatchObject({ ok: true, exitCode: 0, created: [] });
+      expect(github.statuses).toMatchObject([
+        { state: "pending", description: RUNNING },
+        { state: "pending", description: textFor("7, 9 and 12") },
+      ]);
+      expect(result.nextSteps).toEqual([textFor("7, 9 and 12")]);
+      expect(summary()).toContain("7, 9 and 12");
+      // The page must not show a result that no status stands for.
+      expect(existsSync(out)).toBe(false);
+
+      github.others = [];
+      await run();
+      expect(github.statesOf().at(-1)).toBe("success");
+    });
+
+    it("says so in place of a review that waits", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      github.others = [{ number: 9, head: push() }];
+      await run();
+      expect(github.statuses.at(-1)?.description).toBe(textFor("7 and 9"));
+    });
+
+    it("keeps the text short enough for GitHub with many of them", async () => {
+      write("README.md", "# Hello\n");
+      const head = push();
+      github.others = Array.from({ length: 40 }, (_, index) => ({
+        ...{ number: 1_000_000 + index, head },
+      }));
+      await run();
+      expect(github.statuses.at(-1)?.description).toBe(
+        textFor("7, 1000000, 1000001 and 38 others"),
+      );
+    });
+  });
+
   it("only warns when it cannot write the summary", async () => {
     vi.stubEnv("GITHUB_STEP_SUMMARY", join(folder, "missing", "summary.md"));
     write("README.md", "# Hello\n");
@@ -627,8 +687,8 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     const count = requests.length;
     // The newest commit, its status, "pending", the pull request with its merge
     // base, the comments, the role of Ada, the pull request with its merge base
-    // again, and the result.
-    expect(count).toBe(10);
+    // again, the open pull requests, and the result.
+    expect(count).toBe(11);
 
     // Only 404 has a meaning of its own here. host-github.test.ts has the others.
     for (const status of [404, 500])
@@ -1190,11 +1250,11 @@ describe.runIf(canPlay)("the other steps of the template", () => {
     );
     const lines = stdout
       .split("\n")
-      .filter((line) => /^(publish|--)/.test(line));
+      .filter((line) => /^(publish|--|::notice)/.test(line));
     return { status, lines };
   };
   const TARGET = `publish --host github --repository ${REPOSITORY}`;
-  const built = { EVENT: "workflow_run", PULLS: "[7,9]" };
+  const built = { EVENT: "workflow_run", PULLS: "[7]" };
   const gateFor = (head: string) => JSON.stringify({ change: { head } });
   const files = { "build.zip": "x", "gate-7/gate.json": gateFor(HEAD) };
 
@@ -1207,7 +1267,17 @@ describe.runIf(canPlay)("the other steps of the template", () => {
   });
   const ONE = `${TARGET} --run-head ${HEAD} --gate`;
 
-  it("publish each pull request that has a result, and then do not sweep", () => {
+  it("publish no build whose commit belongs to two pull requests, and say so", () => {
+    expect(publish({ ...built, PULLS: "[7,9]" }, files)).toEqual({
+      status: 0,
+      lines: [
+        "::notice::The open pull requests 7, 9 have the same newest commit, so none of them gets this preview. Close all but one, and run the workflow Design build again.",
+        `${TARGET} --sweep`,
+      ],
+    });
+  });
+
+  it("publish a pull request that has a result, and then do not sweep", () => {
     expect(publish(built, files)).toEqual({
       status: 0,
       lines: [

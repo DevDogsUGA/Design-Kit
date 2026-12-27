@@ -7,7 +7,9 @@
  * 3. It decides, and saves the result for the review page.
  * 4. It reads the newest commit and the merge base again. When one of them is
  *    another one now, it starts again from step 1.
- * 5. It sets the status on the commit that it read the files of.
+ * 5. It asks for the other open pull requests with this commit. They would share
+ *    the status, so with one of them it stays pending.
+ * 6. It sets the status on the commit that it read the files of.
  *
  * Each error ends the job. None of them becomes a result.
  */
@@ -29,6 +31,14 @@ export const RUNNING_AGAIN = "The check runs again.";
 export const TOO_MANY_CHANGES =
   "The pull request or its merge base changed during each try. Run the check again.";
 
+/** GitHub takes 140 characters, so the text names four pull requests at most. */
+export function describeShared(pulls: readonly number[]): string {
+  const all = [...pulls].sort((a, b) => a - b).map(String);
+  const named = all.length > 4 ? all.slice(0, 3) : all.slice(0, -1);
+  const last = all.length > 4 ? `${all.length - 3} others` : all.at(-1);
+  return `Close all but one of the pull requests ${named.join(", ")} and ${last}, which have the same newest commit. Then run the check again.`;
+}
+
 const TRIES = 3;
 
 export type ReadChange = Change & { head: string };
@@ -38,6 +48,8 @@ export interface GateJobOptions<Files> {
   client: Pick<ReviewClient, "getChange" | "listComments">;
   /** Reads only the newest commit, and no merge base. */
   readHead: () => Promise<string>;
+  /** Every other open pull request whose newest commit is `head`. */
+  listOthers: (head: string) => Promise<number[]>;
   gatekeeper: Gatekeeper;
   /** The link of the status. */
   url: string | undefined;
@@ -63,11 +75,14 @@ export interface GateJobDecision<Files> {
 export type GateJobResult<Files> =
   | ({ kind: "set" } & GateJobDecision<Files>)
   /** The change was another one after each try. The status is pending. */
-  | { kind: "changed"; head: string };
+  | { kind: "changed"; head: string }
+  /** Other pull requests have the same commit. The status is pending. */
+  | { kind: "shared"; text: string };
 
 export async function runGateJob<Files>({
   client,
   readHead,
+  listOthers,
   gatekeeper,
   url,
   withFiles,
@@ -105,6 +120,13 @@ export async function runGateJob<Files>({
 
     const last = await client.getChange();
     if (last.head !== head || last.base.commit !== read.base.commit) continue;
+    // Also before a result that waits, because its text would hide the reason.
+    const others = await listOthers(head);
+    if (others.length > 0) {
+      const text = describeShared([Number(read.id), ...others]);
+      await setPending(head, text);
+      return { kind: "shared", text };
+    }
     const { state, text } = result.decision;
     await gatekeeper.setGate(head, { name: GATE_NAME, state, text, ...link });
     return { kind: "set", ...result };
