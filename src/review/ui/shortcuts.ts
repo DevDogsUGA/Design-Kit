@@ -72,7 +72,8 @@ export function useHeldKeys() {
       }
       if (isTyping(event) || isWorkspaceCovered()) return;
       // A Mac sends no "keyup" for a key that goes up while Command is down.
-      if (name === COMPARE_KEY) setHeld(new Set([name]));
+      if (event.key === "Meta") setHeld(new Set([name]));
+      else if (name === COMPARE_KEY) setHeld(new Set([...held, name]));
       else if (!hasModifier(event)) setHeld(new Set([...held, name]));
     }
     function up(event: KeyboardEvent) {

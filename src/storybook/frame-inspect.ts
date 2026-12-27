@@ -30,7 +30,8 @@ export function startInspector(
   let lastPins = "";
   let loop = 0;
   let start: { x: number; y: number } | null = null;
-  /** Reading the source takes a moment, and only the last pick counts. */
+  /** Different in each page, because the studio shows several. */
+  const page = Math.random().toString(36).slice(2);
   let picks = 0;
   let isPaused = false;
   const animations = new Set<Animation>();
@@ -90,7 +91,11 @@ export function startInspector(
     reportHover();
   }
 
-  function pick(element: Element | null, at: { x: number; y: number } | null) {
+  function pick(
+    element: Element | null,
+    at: { x: number; y: number } | null,
+    { timeStamp }: Event,
+  ) {
     if (!element || element === document.documentElement) return;
     const { x, y, width, height } = rectOf(element);
     const within = (value: number, size: number) =>
@@ -101,16 +106,18 @@ export function startInspector(
     const parts = partsOf(element);
     const storyId = currentStory();
     picks += 1;
-    const number = picks;
+    const id = `${page} ${picks}`;
+    // Each page counts its own time from the moment that it opened.
+    const clicked = Date.now() - (performance.now() - timeStamp);
+    // Reading the source takes a moment, and the reviewer can click elsewhere.
+    send({ type: "click", pick: id, storyId, at: clicked });
     void describe(element).then((found) => {
-      // The reviewer can release the key of Inspect before this.
-      if (number !== picks) return;
       // Another story, or a new render of this one, took its place.
       if (!element.isConnected) return;
       hovered = null;
       reportHover();
       send({
-        type: "pick",
+        ...{ type: "pick", pick: id },
         ...{ storyId, element: found, parts, point, isKeyboard: !at },
       });
     });
@@ -131,13 +138,13 @@ export function startInspector(
       case "pointerup":
         // A disabled control gets no click, so this does not wait for one.
         if (start && Math.hypot(x - start.x, y - start.y) <= CLICK_PX)
-          pick(getElementAtPoint(x, y), { x, y });
+          pick(getElementAtPoint(x, y), { x, y }, event);
         start = null;
         break;
       case "click":
         // The space bar on a focused control. It has no place.
         if (event.detail === 0 && event.target instanceof Element)
-          pick(event.target, null);
+          pick(event.target, null, event);
         break;
     }
   }
@@ -148,7 +155,7 @@ export function startInspector(
     if (activeElement === document.body) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    pick(activeElement, null);
+    pick(activeElement, null, event);
   }
   /**
    * A dialog in the app uses Escape first. The comment box can be open while

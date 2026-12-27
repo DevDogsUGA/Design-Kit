@@ -27,6 +27,7 @@ import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { typedSince, type Written } from "./drafts";
 import { isWorkspaceCovered } from "./drawer";
+import { createPicks } from "./picks";
 import { INSPECT_KEY, isTyping, useIsHeld } from "./shortcuts";
 import { navigate, useAddress } from "./use-address";
 
@@ -62,6 +63,8 @@ export interface Annotations {
   picked: Picked | null;
   /** The place of the click on screen, for the box next to it. */
   anchor: RefObject<HTMLElement | null>;
+  /** The preview still reads the source of the element. */
+  click: (report: FrameReport & { type: "click" }) => void;
   pick: (
     report: FrameReport & { type: "pick" },
     place: CommentPlace,
@@ -113,28 +116,46 @@ function useInspect(area: View["area"] | "site") {
   const [isArmed, setArmed] = useState(false);
   const isHeld = useIsHeld(INSPECT_KEY);
   const press = useRef<{ at: number; wasOn: boolean } | null>(null);
+  const [picks] = useState(createPicks);
+  function arm(isOn: boolean) {
+    setArmed(isOn);
+    if (isOn) picks.start("once");
+  }
   useLayoutEffect(() => {
     if (isHeld) {
       press.current = { at: Date.now(), wasOn: isArmed };
+      picks.start("many");
       return;
     }
     const last = press.current;
     if (!last) return;
     press.current = null;
-    setArmed(!last.wasOn && Date.now() - last.at < TAP_MS);
+    arm(!last.wasOn && Date.now() - last.at < TAP_MS);
     // Only the key ends a press.
   }, [isHeld]);
-  useEffect(() => setArmed(false), [area]);
+  useEffect(() => {
+    picks.drop();
+    setArmed(false);
+  }, [area]);
   return {
     isArmed,
     isInspecting: isArmed || isHeld,
-    toggle: () => setArmed(!isArmed),
-    /** After a pick, or when the reviewer stops. */
-    disarm() {
-      setArmed(false);
-      if (press.current) press.current = { at: 0, wasOn: true };
+    toggle: () => arm(!isArmed),
+    disarm,
+    click(report: FrameReport & { type: "click" }) {
+      if (picks.accept(report)) disarm();
+    },
+    ...{ take: picks.take, drop: picks.drop },
+    /** Another view opened before the element came, so the next click picks. */
+    leave() {
+      if (picks.drop()) arm(true);
     },
   };
+  /** After a click that picks, or when the reviewer stops. */
+  function disarm() {
+    setArmed(false);
+    if (press.current) press.current = { at: 0, wasOn: true };
+  }
 }
 
 /** "Card · h2", or only the tag for an element without a component. */
@@ -189,13 +210,17 @@ export function useAnnotations({
 
   // Another view does not have the element. The text waits for the next one.
   const address = useAddress();
-  useEffect(() => setPicked(null), [address]);
+  useEffect(() => {
+    inspect.leave();
+    setPicked(null);
+  }, [address]);
 
   function close() {
     picked?.refocus?.();
     setPicked(null);
   }
   function escape() {
+    inspect.drop();
     if (inspect.isArmed) inspect.disarm();
     else if (picked) close();
   }
@@ -277,6 +302,7 @@ export function useAnnotations({
         event.target instanceof Element && event.target.closest(".commentBox");
       // Another field uses Escape itself.
       if (isTyping(event) && !isInBox) return;
+      inspect.drop();
       if (!picked && (!inspect.isArmed || isWorkspaceCovered())) return;
       event.preventDefault();
       escape();
@@ -297,9 +323,9 @@ export function useAnnotations({
     ...{ hasPins, setPins, revealing, takesFocus },
     open: (comment) => openThread(comment, true),
     canShow: (comment) => targetOf(comment) !== null,
+    click: inspect.click,
     pick(report, place, focus) {
-      inspect.disarm();
-      if (!state || isSaving) return;
+      if (!inspect.take(report.pick) || !state || isSaving) return;
       const { items } = project;
       let parts: Part[];
       if (place.view === "site") {

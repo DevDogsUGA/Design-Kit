@@ -123,8 +123,18 @@ export type FrameReport =
         rect: ReviewRect;
       } | null;
     }
+  /** Comes at once. The "pick" with the same id has the element of the click. */
+  | {
+      type: "click";
+      /** No other page of a preview uses this id. */
+      pick: string;
+      storyId: string | null;
+      /** When the reviewer clicked, as in `Date.now()`. */
+      at: number;
+    }
   | {
       type: "pick";
+      pick: string;
       /** The story that had the element. Null when the page cannot say it. */
       storyId: string | null;
       element: ReviewElement;

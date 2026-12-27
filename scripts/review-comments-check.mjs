@@ -442,6 +442,80 @@ try {
     isArmed && (await becomes(inspect, false)),
   );
 
+  // Two previews, and the first one needs longer to read the source.
+  const other = page.frameLocator(".frame iframe:not(.old)").nth(1);
+  const button = other.getByText(/^Clicked/);
+  const isBox = async (name) =>
+    (await box.locator("strong").first().innerText()) === `Board · ${name}`;
+  const slowDown = async () => {
+    await open("/library/comments-board?story=plain&screen=desktop,phone", 2);
+    await title.evaluate(() => {
+      const { fetch } = window;
+      const wait = new Promise((done) => (window.goOn = done));
+      window.fetch = (...request) => wait.then(() => fetch(...request));
+    });
+  };
+  /** Lets the first preview answer. The box has time to change after that. */
+  const goOn = async () => {
+    await title.evaluate(() => window.goOn());
+    await page.waitForTimeout(1500);
+  };
+  await slowDown();
+  await button.focus();
+  await page.keyboard.down("i");
+  await other.locator("#design-kit-review-inspecting").waitFor({
+    state: "attached",
+  });
+  await setInspect(true);
+  await page.waitForTimeout(300);
+  await title.click();
+  await button.click();
+  await page.keyboard.up("i");
+  await box.waitFor();
+  await field.fill("About the phone");
+  const isLast = await isBox("button");
+  await goOn();
+  check(
+    "A slow answer of an earlier click leaves the comment box alone",
+    isLast && (await isBox("button")),
+    await box.locator("strong").first().innerText(),
+  );
+  await box.getByRole("button", { name: "Cancel" }).click();
+
+  await slowDown();
+  await setInspect(true);
+  await other.locator("#design-kit-review-inspecting").waitFor({
+    state: "attached",
+  });
+  await title.click();
+  await button.click();
+  await page.waitForTimeout(1000);
+  const isNone = (await box.count()) === 0;
+  await goOn();
+  check(
+    "One click on Inspect picks one element, also with two previews",
+    isNone && (await isBox("h2")) && !(await isOn(inspect)),
+  );
+  await box.getByRole("button", { name: "Cancel" }).click();
+
+  await button.focus();
+  await page.keyboard.down("i");
+  await becomes(inspect, true);
+  await page.waitForTimeout(300);
+  await page.keyboard.down("Control");
+  await page.keyboard.up("Control");
+  await page.waitForTimeout(200);
+  const isStillOn = await isOn(inspect);
+  await button.click();
+  await box.waitFor();
+  await page.keyboard.up("i");
+  check(
+    "Inspect goes on after Ctrl while its key is down",
+    isStillOn && (await becomes(inspect, false)),
+  );
+  await box.getByRole("button", { name: "Cancel" }).click();
+  await open("/library/comments-board");
+
   await setInspect(true);
   await preview.getByText("One badge").click();
   await box.waitFor();
