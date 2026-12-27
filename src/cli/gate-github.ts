@@ -11,11 +11,7 @@ import {
 import { type Commits, fetchCommits, withCheckouts } from "../gate/checkouts";
 import type { GateSettings } from "../gate/decide";
 import { readGit } from "../gate/git";
-import {
-  type GateJobDecision,
-  type ReadChange,
-  runGateJob,
-} from "../gate/job";
+import { type GateJobDecision, type ReadChange, runGateJob } from "../gate/job";
 import { formatSummary } from "../gate/summary";
 import {
   type Changes,
