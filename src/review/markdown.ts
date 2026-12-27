@@ -1,6 +1,8 @@
 /** The feedback as text, for an agent that does not connect to the studio. */
 import type { Comment, CommentPlace } from "./comments";
 import type { RequestedChange, ReviewState } from "./contract";
+import { isOnPage, type PageComment } from "./places";
+import { pageKeyOf, type SitePage } from "./site";
 
 const longestRun = (text: string) =>
   Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
@@ -70,8 +72,11 @@ function describeComment(comment: Comment, state: ReviewState): string {
     addressed &&
       `${nameText(addressed.by)} addressed this: ${indent(addressed.text)}`,
   ].filter((fact) => fact !== null);
+  // No approval waits for a page.
+  const level =
+    isOnPage(comment) && severity === "blocking" ? "must fix" : severity;
   return [
-    `### Comment ${number}, ${severity}`,
+    `### Comment ${number}, ${level}`,
     quote(text),
     facts.map((fact) => `- ${fact}`).join("\n"),
     element ? block(element.html, "html") : "",
@@ -86,7 +91,11 @@ const describeChange = ({ name, steps }: RequestedChange) =>
   );
 
 /** The open comments and changes that the reviewer has sent. */
-export function feedbackMarkdown(state: ReviewState, project: string): string {
+export function feedbackMarkdown(
+  state: ReviewState,
+  project: string,
+  pages: readonly SitePage[],
+): string {
   const comments = state.comments.filter(
     ({ isSent, isResolved }) => isSent && !isResolved,
   );
@@ -112,8 +121,22 @@ export function feedbackMarkdown(state: ReviewState, project: string): string {
       ? [`## ${name}`, `Story file: ${code(file)}`, ...parts]
       : [];
   });
+  const onPages = comments.filter(isOnPage);
+  const keyOf = ({ place }: PageComment) => pageKeyOf(pages, place.path);
+  const pageSections = [...new Set(onPages.map(keyOf))].flatMap((key) => {
+    const page = pages.find(({ route }) => route === key);
+    return [
+      `## ${page ? "Route" : "Path"} ${code(key)}`,
+      page ? `Page file: ${code(page.file)}` : "No route file has this path.",
+      ...onPages
+        .filter((comment) => keyOf(comment) === key)
+        .map((comment) => describeComment(comment, state)),
+    ];
+  });
   const others = comments.filter(
-    ({ item }) => !state.project.items.some(({ id }) => id === item),
+    (comment) =>
+      !isOnPage(comment) &&
+      !state.project.items.some(({ id }) => id === comment.item),
   );
   return `${[
     `# Review of ${project}`,
@@ -122,6 +145,7 @@ export function feedbackMarkdown(state: ReviewState, project: string): string {
       ? ["The reviewer has sent no feedback that is still open."]
       : []),
     ...sections,
+    ...pageSections,
     ...(others.length > 0
       ? [
           "## Other comments",

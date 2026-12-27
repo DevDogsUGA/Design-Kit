@@ -73,7 +73,7 @@ export function ConnectDialog({
   sent: Feedback | null;
   onClose: () => void;
 }) {
-  const { state, project } = useStudio();
+  const { state, project, site } = useStudio();
   const settings = mcpSettings(project.mcpCommand);
   return (
     <Dialog title="Connect an agent" onClose={onClose}>
@@ -100,7 +100,9 @@ export function ConnectDialog({
           </p>
           <footer>
             <CopyButton
-              text={() => (state ? feedbackMarkdown(state, project.name) : "")}
+              text={() =>
+                state ? feedbackMarkdown(state, project.name, site.pages) : ""
+              }
             >
               Copy as Markdown
             </CopyButton>

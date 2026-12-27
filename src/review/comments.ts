@@ -9,7 +9,11 @@ import type { ColorScheme } from "../theme/types";
 import type { Device } from "./project";
 import type { PropValue } from "./props";
 
-/** Approval waits for a blocking comment. It does not wait for a suggestion. */
+/**
+ * Approval waits for a blocking comment. It does not wait for a suggestion. A
+ * page has no approval, so there it only says whether the reviewer wants the
+ * change or has an idea.
+ */
 export type Severity = "blocking" | "suggestion";
 
 /** Agents choose their own name. */

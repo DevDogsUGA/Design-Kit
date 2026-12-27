@@ -13,11 +13,17 @@ import type {
   ReviewRect,
   TrackedElement,
 } from "../frame-messages";
-import { isSamePlace, type LibraryPlace, type Pinned, pinsIn } from "../places";
+import {
+  isOnPage,
+  isSamePlace,
+  type LibraryPlace,
+  type Pinned,
+  pinsIn,
+} from "../places";
 import { type Annotations, labelOf } from "./annotations";
 import { revealOnCanvas } from "./canvas";
 import { useStudio } from "./context";
-import { SEVERITIES } from "./severity";
+import { severitiesOf } from "./severity";
 import { COMPARE_KEY, INSPECT_KEY, useIsHeld, useShortcuts } from "./shortcuts";
 import { type FrameTools, StoryFrame } from "./story-frame";
 import { cls, Icon, Tool } from "./ui";
@@ -79,9 +85,12 @@ export function useFrameTools({
   if (picked) {
     const { path, name } = picked.element;
     tracked.push({ id: PICKED, path, name });
-    const { part } = picked;
-    if (part && part.path !== null && part.name !== null)
-      tracked.push({ id: PART, path: part.path, name: part.name });
+    const { subject } = picked;
+    if (subject.kind === "item") {
+      const { path, name } = subject.part;
+      if (path !== null && name !== null)
+        tracked.push({ id: PART, path, name });
+    }
   }
 
   const ask = useRef<(request: FrameRequest) => void>(null);
@@ -208,7 +217,8 @@ function Pins({
 }) {
   /** Pins of one element are next to each other. */
   const counts = new Map<string, number>();
-  return pins.map(({ id, number, text, severity, addressed, element }) => {
+  return pins.map((comment) => {
+    const { id, number, text, severity, addressed, element } = comment;
     const spot = spots.get(id);
     // The frame has not looked for it yet, or a scroll box hides it.
     if (!spot || (spot.rect && !spot.shown)) return null;
@@ -238,7 +248,7 @@ function Pins({
         title={
           isLost ? `${text}\nThe element is no longer in this preview.` : text
         }
-        aria-label={`${SEVERITIES[severity][0]} comment ${number}${
+        aria-label={`${severitiesOf(isOnPage(comment))[severity][0]} comment ${number}${
           isLost ? ", element not found" : ""
         }`}
         onClick={() => tool.open(id)}

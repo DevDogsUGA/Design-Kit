@@ -1,7 +1,7 @@
 /** Text that the reviewer has written and that is not saved yet. */
 import type { Comment, Severity } from "../comments";
 import type { ReviewState } from "../contract";
-import { strayComments, threadsOf } from "../places";
+import { isOnPage, strayComments, threadsOf } from "../places";
 
 export interface Written {
   text: string;
@@ -72,22 +72,38 @@ export function draftAfterSave(
  * Drafts whose comment is gone, so no thread shows them. An edit counts when it
  * has a text of its own.
  */
-export const lostDrafts = (
+const lostIn = (
   drafts: ReadonlyMap<DraftKey, Draft>,
-  { comments, project }: Pick<ReviewState, "comments" | "project">,
-  /** Null for the comments that no item lists. */
-  item: string | null,
+  comments: readonly Comment[],
+  /** True for a comment that the asking panel would list. */
+  isListed: (comment: Comment) => boolean,
 ): [DraftKey, Draft][] =>
   [...drafts].filter(([key, { comment, text }]) => {
     const before = key.startsWith("edit") ? comment.text : "";
     if (text.trim() === before.trim() || text.trim() === "") return false;
     if (comments.some(({ id }) => id === comment.id)) return false;
+    return isListed(comment);
+  });
+
+export const lostDrafts = (
+  drafts: ReadonlyMap<DraftKey, Draft>,
+  { comments, project }: Pick<ReviewState, "comments" | "project">,
+  /** Null for the comments that no panel lists. */
+  item: string | null,
+): [DraftKey, Draft][] =>
+  lostIn(drafts, comments, (comment) => {
     const found =
       item === null
         ? strayComments(project.items, [comment])
         : threadsOf(item, [comment]);
     return found.length > 0;
   });
+
+/** Of the comments on every page of the site. */
+export const lostPageDrafts = (
+  drafts: ReadonlyMap<DraftKey, Draft>,
+  { comments }: Pick<ReviewState, "comments">,
+): [DraftKey, Draft][] => lostIn(drafts, comments, isOnPage);
 
 // ---- The drafts of this page. They outlive the editor that shows them.
 

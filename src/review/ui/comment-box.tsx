@@ -2,9 +2,9 @@ import { ArrowRight, Globe } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { ReviewState } from "../contract";
 import type { Area } from "../address";
-import type { Part } from "../places";
-import { pagesOf } from "../site";
-import type { Annotations, Picked } from "./annotations";
+import type { Subject } from "../places";
+import { pagesOf, type SitePage } from "../site";
+import { type Annotations, type Picked, subjectName } from "./annotations";
 import { count, FailureNote, useStudio } from "./context";
 import { SeverityChoice } from "./severity";
 import { reopenedBy } from "./status";
@@ -16,26 +16,40 @@ const EDGE = 8;
 /** The click is this far from the left side of the box. */
 const INDENT = 24;
 
-/** Where the comment goes, when that is not what the reviewer expects. */
+/**
+ * What the comment is about and what waits for it. In the other views, only when
+ * that is not what the reviewer expects.
+ */
 function noteOn(
-  { parts, part }: Picked,
+  { subjects, subject, place }: Picked,
   isBlocking: boolean,
   state: ReviewState,
+  pages: readonly SitePage[],
 ): string | null {
-  if (!part) return null;
-  const { id, name } = part.item;
+  const name = subjectName(subject, place, pages);
+  if (subject.kind === "page")
+    return `About the page ${name}. It holds up no approval.`;
+  const { id } = subject.part.item;
   const reopened = isBlocking ? reopenedBy([id], state) : [];
   const others = reopened.filter((other) => other !== id).length;
-  if (reopened.includes(id))
-    return others > 0
+  const reopens = !reopened.includes(id)
+    ? null
+    : others > 0
       ? `This reopens ${name} and ${count(others, "approved item")} that ${others === 1 ? "uses" : "use"} it.`
       : `This reopens ${name}.`;
-  return part === parts[0]
+  if (place.view === "site") {
+    const waits = isBlocking
+      ? "Its approval waits until you resolve the comment."
+      : "It holds up no approval.";
+    return [`About ${name}.`, waits, reopens].filter(Boolean).join(" ");
+  }
+  if (reopens) return reopens;
+  return subject === subjects[0]
     ? null
     : `The comment appears in the review of ${name}.`;
 }
 
-/** The one popover of Inspect: a comment on the element, and its component. */
+/** The one popover of Inspect: a comment on the element, and what it is about. */
 export function CommentBox({
   tool,
   picked,
@@ -48,7 +62,6 @@ export function CommentBox({
   const { state, links, site } = useStudio();
   const form = useRef<HTMLFormElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const closer = useRef<HTMLButtonElement>(null);
   const { anchor, draft, setDraft, isSaving } = tool;
 
   // The element moves with the page and with the canvas, and neither says so.
@@ -78,16 +91,18 @@ export function CommentBox({
     return () => cancelAnimationFrame(request);
   }, [anchor]);
   // A hidden field takes no focus, so this comes after the first placement.
-  useEffect(() => (field.current ?? closer.current)?.focus(), [picked.element]);
+  useEffect(() => field.current?.focus(), [picked.element]);
 
-  const [outer] = picked.parts;
-  const { part, next } = picked;
+  const { subject, next } = picked;
+  const part = subject.kind === "item" ? subject.part : null;
+  const isInner = subject !== picked.subjects[0];
   const isOnSite = picked.place.view === "site";
   const page =
     part && !isOnSite
       ? pagesOf(part.item.id, site.pages).find(({ path }) => path !== null)
       : null;
-  const note = state && noteOn(picked, draft.severity === "blocking", state);
+  const note =
+    state && noteOn(picked, draft.severity === "blocking", state, site.pages);
   return (
     <form
       ref={form}
@@ -108,12 +123,12 @@ export function CommentBox({
       ) : (
         <>
           <strong>{picked.label}</strong>
-          <PartPath {...{ picked, note, choose: tool.choosePart }} />
+          <SubjectPath {...{ picked, note, choose: tool.chooseSubject }} />
         </>
       )}
-      {part && !next && (part !== outer || isOnSite || page) && (
+      {part && !next && (isInner || isOnSite || page) && (
         <div className="partActions">
-          {(part !== outer || isOnSite) && (
+          {(isInner || isOnSite) && (
             <button
               type="button"
               onClick={() => navigate(links[area](part.item), "push")}
@@ -135,85 +150,68 @@ export function CommentBox({
           )}
         </div>
       )}
-      {part ? (
-        <>
-          <textarea
-            ref={field}
-            aria-label="Comment"
-            placeholder="What should change?"
-            rows={3}
-            value={draft.text}
-            onChange={({ target }) =>
-              setDraft({ ...draft, text: target.value })
-            }
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.shiftKey) return;
-              if (event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              tool.save();
-            }}
-          />
-          <SeverityChoice
-            value={draft.severity}
-            isDisabled={isSaving}
-            onChange={(severity) => setDraft({ ...draft, severity })}
-          />
-          <FailureNote failure={tool.failure} />
-          <div className="row">
-            <small>Shift+Enter for a new line</small>
-            <button type="button" onClick={tool.cancel}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={!draft.text.trim() || isSaving || next !== null}
-            >
-              Add
-            </button>
-          </div>
-        </>
-      ) : (
-        <>
-          <p>
-            This page is not an item of the library, and no item is around this
-            element. So it takes no comment.
-          </p>
-          <div className="row">
-            <button ref={closer} type="button" onClick={tool.escape}>
-              Close
-            </button>
-          </div>
-        </>
-      )}
+      <textarea
+        ref={field}
+        aria-label="Comment"
+        placeholder="What should change?"
+        rows={3}
+        value={draft.text}
+        onChange={({ target }) => setDraft({ ...draft, text: target.value })}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.shiftKey) return;
+          if (event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          tool.save();
+        }}
+      />
+      <SeverityChoice
+        value={draft.severity}
+        isOnPage={subject.kind === "page"}
+        isDisabled={isSaving}
+        onChange={(severity) => setDraft({ ...draft, severity })}
+      />
+      <FailureNote failure={tool.failure} />
+      <div className="row">
+        <small>Shift+Enter for a new line</small>
+        <button type="button" onClick={tool.cancel}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="primary"
+          disabled={!draft.text.trim() || isSaving || next !== null}
+        >
+          Add
+        </button>
+      </div>
     </form>
   );
 }
 
-/** The components around the element, from the item in the preview inward. */
-function PartPath({
+/** What the comment can be about, from the preview or the page inward. */
+function SubjectPath({
   picked,
   note,
   choose,
 }: {
   picked: Picked;
   note: string | null;
-  choose: (part: Part) => void;
+  choose: (subject: Subject) => void;
 }) {
-  const { parts, part } = picked;
-  if (parts.length < 2)
+  const { subjects, subject } = picked;
+  if (subjects.length < 2)
     return note && <small className="partNote">{note}</small>;
   return (
     <div className="partPath">
       <div role="group" aria-label="Comment on">
-        {parts.map((other) => (
+        {subjects.map((other) => (
           <button
-            key={other.item.id}
+            key={other.kind === "item" ? other.part.item.id : ""}
             type="button"
-            aria-pressed={other === part}
+            aria-pressed={other === subject}
             onClick={() => choose(other)}
           >
-            {other.item.name}
+            {other.kind === "item" ? other.part.item.name : "This page"}
           </button>
         ))}
       </div>

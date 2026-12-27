@@ -13,12 +13,15 @@ export function Library({
   area,
   current,
   strays,
+  onPages,
   onClose,
 }: {
   area: Area;
   current: ReviewItem | null;
   /** Comments whose item the list cannot have. */
   strays: { count: number; open: () => void };
+  /** Comments on pages of the site, which are no items. */
+  onPages: { count: number; open: () => void };
   /** Set when the list covers the workspace in a narrow window. */
   onClose?: () => void;
 }) {
@@ -90,6 +93,13 @@ export function Library({
         ))}
         {sections.length === 0 && <p>{emptyText()}</p>}
       </nav>
+      {onPages.count > 0 && (
+        <button type="button" className="strays" onClick={onPages.open}>
+          <MessageSquare />
+          <span>Comments on pages</span>
+          <b className="count">{onPages.count}</b>
+        </button>
+      )}
       {strays.count > 0 && (
         <button type="button" className="strays" onClick={strays.open}>
           <MessageSquare />

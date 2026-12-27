@@ -23,6 +23,7 @@ import {
   it,
 } from "vitest";
 import { takeLock } from "../../src/review/lock";
+import { sortPageComments, strayComments } from "../../src/review/places";
 import { mergeDevices } from "../../src/review/project";
 import { EMPTY_REVIEW, type SavedReview } from "../../src/review/rules";
 import { createReviewStore } from "../../src/review/store";
@@ -199,6 +200,18 @@ describe("the review store", () => {
     expect(readFileSync(path(".gitignore"), "utf8")).toBe("*\n");
     // No lock and no temporary file stays.
     expect(readdirSync(path("")).sort()).toEqual([".gitignore", "review.json"]);
+  });
+  it("shows what the last build saved on a page with that page", async () => {
+    await createReviewStore(app).update(() => full);
+    const { saved } = await createReviewStore(app).read();
+    const comments = saved.comments.map((one) => ({ ...one, version: "1" }));
+    const { here } = sortPageComments(comments, {
+      ...{ pages: [], shown: ["/about"] },
+    });
+    expect(here.map(({ number }) => number)).toEqual([3]);
+    expect(
+      strayComments([], comments).map(({ number }) => number),
+    ).not.toContain(3);
   });
   it.skipIf(process.platform === "win32")(
     "keeps the file private",

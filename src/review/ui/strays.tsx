@@ -10,6 +10,7 @@ import {
   type Draft,
   type DraftKey,
   lostDrafts,
+  lostPageDrafts,
   readDrafts,
   setDraft,
   watchDrafts,
@@ -23,8 +24,23 @@ export function useLostDrafts(item: string | null): [DraftKey, Draft][] {
   return state ? lostDrafts(drafts, state, item) : [];
 }
 
+/** Of the comments on every page of the site. */
+export function useLostPageDrafts(): [DraftKey, Draft][] {
+  const drafts = useSyncExternalStore(watchDrafts, readDrafts);
+  const { state } = useStudio();
+  return state ? lostPageDrafts(drafts, state) : [];
+}
+
 export function LostDrafts({ item }: { item: string | null }) {
-  return useLostDrafts(item).map(([key, draft]) => (
+  return <DraftList drafts={useLostDrafts(item)} />;
+}
+
+export function DraftList({
+  drafts,
+}: {
+  drafts: readonly (readonly [DraftKey, Draft])[];
+}) {
+  return drafts.map(([key, draft]) => (
     <LostDraft key={key} name={key} draft={draft} />
   ));
 }

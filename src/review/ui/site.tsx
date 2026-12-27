@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { SiteView } from "../address";
 import { arrangePages, bestColumns, type PageFrame } from "../arrange";
 import type { ReviewItem } from "../items";
-import { isSamePlace, type SitePlace } from "../places";
+import type { SitePlace } from "../places";
 import { DEVICES } from "../project";
 import { pageAt, type SitePage } from "../site";
 import {
@@ -18,9 +18,9 @@ import type { Annotations } from "./annotations";
 import { Labelled, ScreenChoices } from "./bars";
 import { Canvas } from "./canvas";
 import { CommentBox } from "./comment-box";
-import { List } from "./comments";
 import { useStudio } from "./context";
-import { CopyButton } from "./feedback";
+import { CopyButton, type OnSent } from "./feedback";
+import { PageComments } from "./page-comments";
 import { SiteFrame } from "./site-frame";
 import { PageSelect, pageName } from "./site-pages";
 import { exampleLine } from "./site-tree";
@@ -304,33 +304,22 @@ function PreviewedPage({
 export function PageDetails({
   site,
   tool,
+  onSent,
 }: {
   site: SiteView;
   tool: Annotations;
+  onSent: OnSent;
 }) {
-  const { state, site: known } = useStudio();
-  const [path] = site.pages;
-  const page = pageAt(known.pages, path);
-  const here = (state?.comments ?? []).filter(
-    ({ place }) =>
-      place?.view === "site" &&
-      isSamePlace(place, { ...place, view: "site", path }),
-  );
+  const { pages } = useStudio().site;
   return (
     <div className="scroll">
-      <section className="about">
-        <strong>{pageName(known.pages, path)}</strong>
-        {page ? <code>{page.file}</code> : <code>{path}</code>}
-      </section>
-      <section className="section open">
-        <p>
-          This page is not an item of the library. A comment on it belongs to a
-          component that you choose with Inspect.
-        </p>
-        {here.length > 0 && (
-          <List tool={tool} comments={here} title="Comments on this page" />
-        )}
-      </section>
+      {site.pages.map((path) => (
+        <section className="about" key={path}>
+          <strong>{pageName(pages, path)}</strong>
+          <code>{pageAt(pages, path)?.file ?? path}</code>
+        </section>
+      ))}
+      <PageComments {...{ site, tool, onSent }} hasItem={false} />
     </div>
   );
 }

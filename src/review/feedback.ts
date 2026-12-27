@@ -13,7 +13,8 @@ const isUnsent = ({ isSent, isResolved, by }: Comment) =>
 
 /**
  * Of what the item's panel lists. Without an item, of what the panels of all
- * items list, so that nobody sends a comment that they cannot find.
+ * items and of Site preview list, so that nobody sends a comment that they
+ * cannot find.
  */
 export function unsentFeedback(
   state: ReviewState,
@@ -37,11 +38,15 @@ export function unsentFeedback(
   };
 }
 
-/** Of the comments whose item is gone. */
-export const unsentStrays = ({ project, comments }: ReviewState): Feedback => ({
-  comments: strayComments(project.items, comments).filter(isUnsent),
+/** Of a list of comments that the reviewer sees. */
+export const unsentAmong = (comments: readonly Comment[]): Feedback => ({
+  comments: comments.filter(isUnsent),
   changes: [],
 });
+
+/** Of the comments whose item is gone. */
+export const unsentStrays = ({ project, comments }: ReviewState): Feedback =>
+  unsentAmong(strayComments(project.items, comments));
 
 export const countFeedback = ({ comments, changes }: Feedback): number =>
   comments.length + changes.length;
