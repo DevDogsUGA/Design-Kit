@@ -56,6 +56,8 @@ The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
 `init` adds the script `review`, which starts the review studio, unless `package.json` has a script with that name. It also adds `design-kit update --on-prepare` to the `prepare` script in `package.json`. After an install, that script offers to update the generated files when the package is newer than they are. Pass `--no-prepare` to leave the script out. Pass `--disable-telemetry` to persist `disableTelemetry: true` in `design-kit.json` so `.storybook/main.ts` stays managed by `design-kit update`.
 
+In a Git repository, an interactive `init` also asks whether to add the two workflows of [the check on GitHub](#the-check-on-github). Pass `--github-workflows` or `--no-github-workflows` to answer without the question. A run that is not interactive adds them only with the flag.
+
 In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.
 
 When `paths.theme` uses unconditional `@import` rules for local or package `.css` files, `init`, `doctor`, and the Vitest contrast checks follow those imports in cascade order. A file that the cascade applies twice counts twice, and the later copy wins. As in a browser, an `@import` after any rule other than `@charset`, another `@import`, or `@layer a, b;` does not count. An `@import` of a theme file with `layer` or `layer(name)` stops the check with an error, because Design-Kit cannot measure the precedence of cascade layers. List those files in `cssFiles` instead, or remove the `layer` modifier.
@@ -355,6 +357,59 @@ With `--json`, the field `gate` has the state, the text, and each changed compon
 
 `design-kit gate --host local --add <file>` saves a review from a file and does not run the check. The file has the text of a whole comment, or only its JSON.
 
+In the folder of an app, the command checks that app. At the root of the repository, it checks every app with a `design-kit.json` on the default branch. `--app <folder>` names one, and you can repeat it. Reviews are in the `.design-kit/reviews/` of the folder where you run the command, so run it in the same folder each time. `--out <file>` also writes `gate.json`, which has the result, every component and the diff of every changed file.
+
+#### The check on GitHub
+
+`npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff.
+
+| Workflow                              | Starts                                                                                                                | What it does                                                                                                   |
+| :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
+| `.github/workflows/design-build.yml`  | With each push to a pull request                                                                                      | Runs the code of the pull request to build its Storybook. Its token can only read                              |
+| `.github/workflows/design-review.yml` | After the build, after a comment with a review, after a deleted comment, once a day, and by hand from the Actions tab | Reads the pull request as data, runs nothing from it, and sets the status "Design review" on its newest commit |
+
+To set it up:
+
+1. Merge both files into the default branch. GitHub runs `design-review.yml` only from there.
+2. Open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". Until you do that, a pull request can merge without a review. Design-Kit changes no setting on GitHub. GitHub's list may lack the name before the first run.
+3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
+4. When your apps import built files of other packages, add their build to `design-build.yml`. Do not add a build to `design-review.yml`.
+
+A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the run. Its summary has a line for each component, the components without an approval file, and notes about changes that the check cannot see. A review that waits is `pending` and never a failed status. When GitHub or Design-Kit fails, the job fails. It takes back an old success before it reads the comments, so a later failure does not leave one. When it fails before that, for example during the install, the old status stays. Run the workflow again then.
+
+The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. It also exits with 0, and sets no status, when someone pushed during the run, because the new commit has a run of its own. Every error exits with 1 or 2.
+
+A pull request has one status and one record for all apps. The list of apps comes from the default branch:
+
+- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder.
+- An app without a valid `design-kit.json` in the pull request holds the status back while other files of the app are there. Delete the whole folder to remove the app. To remove Design-Kit from an app that stays, first stop requiring the status.
+- A pull request from before the app had Design-Kit waits in the same way. Merge the default branch into it.
+- The author's own approval counts only when each checked app has `review.authorCanApprove` on the default branch.
+
+#### What the check does not notice
+
+These changes hold nothing back. The notes in the summary name the first five:
+
+- The lockfile, a patch of a package, or the settings of the package manager.
+- The config of Vite, PostCSS or Tailwind.
+- Another version of a package in a `package.json`, when no changed component imports it.
+- A story that is gone while its component stays. Only a component with a story needs a review.
+- Stories that only the code of the Storybook config names, or that are outside the app.
+- A file that only `import.meta.glob`, an alias in the Vite config or a build script names.
+- A Git ignore rule that changes in which files Tailwind looks for classes.
+
+A change in `.storybook` counts for every component. When a component imports a file that another package of the repository builds, every file of that package counts. So an edit anywhere in that package asks for a new review of each component that uses its built files.
+
+#### How strong the check is
+
+The check prevents mistakes of people whom you trust. It does not stop a person with write access who wants to get around it:
+
+- Such a person can set any status by hand, and so can another workflow of the repository.
+- While the real status is missing, GitHub may accept a job with the name "Design review" in its place. When both are there, both have to pass.
+- Two pull requests with the same newest commit share one status.
+
+On a private repository, GitHub needs a paid plan for required checks. A required check that never ran blocks the merge on GitHub. On GitLab a missing status does not block, and nobody has tested the GitLab part. The workflows are for GitHub only.
+
 #### The record of a review
 
 One comment holds the whole design review of one person. It can start with any text, and has one fenced block with the language `json`:
@@ -411,15 +466,18 @@ One comment holds the whole design review of one person. It can start with any t
 
 These diagnostics are errors of the command itself:
 
-| ID                                           | Meaning                                                                                  |
-| :------------------------------------------- | :--------------------------------------------------------------------------------------- |
-| `config.invalid`                             | `design-kit.json` in the folder or in the last commit is missing or has a mistake        |
-| `gate.no-repository`                         | The app is in no Git repository                                                          |
-| `gate.no-change`                             | Git finds no commit, no default branch, or no commit that both share                     |
-| `gate.no-record`, `gate.file-unreadable`     | The file for `--add` has no review, or nobody can read it                                |
-| `gate.record-damaged`, `gate.record-version` | The review in that file has a mistake or another version, so the command did not save it |
-| `gate.uncommitted`                           | A warning. Some files are not committed, and the gate did not count them                 |
-| `gate.failed`                                | Another error, such as a damaged file in `.design-kit/reviews/`                          |
+| ID                                           | Meaning                                                                                                                          |
+| :------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
+| `config.invalid`                             | `design-kit.json` in the folder or in the last commit is missing or has a mistake                                                |
+| `gate.no-repository`                         | The app is in no Git repository                                                                                                  |
+| `gate.no-change`                             | Git finds no commit, no default branch, or no commit that both share                                                             |
+| `gate.no-record`, `gate.file-unreadable`     | The file for `--add` has no review, or nobody can read it                                                                        |
+| `gate.record-damaged`, `gate.record-version` | The review in that file has a mistake or another version, so the command did not save it                                         |
+| `gate.uncommitted`                           | A warning. Some files are not committed, and the gate did not count them                                                         |
+| `gate.no-app`                                | No folder on the default branch has a `design-kit.json`                                                                          |
+| `gate.no-token`                              | Only on GitHub. The variable `GITHUB_TOKEN` is not set                                                                           |
+| `gate.host-failed`                           | Only on GitHub. A request to GitHub failed, so the run set no result                                                             |
+| `gate.failed`                                | Another error, such as a damaged file in `.design-kit/reviews/`, or a wrong commit in the folder of `--head-dir` or `--base-dir` |
 
 ### After a killed command
 
