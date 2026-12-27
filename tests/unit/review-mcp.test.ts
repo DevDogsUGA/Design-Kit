@@ -517,7 +517,7 @@ describe("an agent with the MCP client", () => {
         ...{ type: "waive", item, source, story: "default", rule: "play" },
         isWaived: true,
       },
-      approve: { type: "approve", item, source },
+      approve: { type: "approve", item, source, plan: "p" },
       withdraw: { type: "withdraw", item, approvedAt: "x" },
       "add-comment": {
         ...{ type: "add-comment", item, source, element: null, text: "x" },

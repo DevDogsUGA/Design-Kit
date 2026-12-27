@@ -10,7 +10,12 @@ import { unsentFeedback } from "../feedback";
 import type { ReviewItem } from "../items";
 import { countOpenThreads, threadsOf } from "../places";
 import type { Annotations } from "./annotations";
-import { type Approval, ApproveButton, ApproveStep } from "./approve";
+import {
+  type Approval,
+  ApproveButton,
+  ApproveStep,
+  type SeenApproval,
+} from "./approve";
 import { changesOf, otherChangesOf, RequestedChanges } from "./changes";
 import type { CheckRun, Reports } from "./check-run";
 import { Checks, CheckSummary } from "./checks";
@@ -42,7 +47,7 @@ interface ReviewPanelProps {
   approval: Approval | null;
   tool: Annotations;
   onSent: OnSent;
-  onApprove: (source: string) => void;
+  onApprove: (seen: SeenApproval) => void;
 }
 
 export function ReviewPanel(props: ReviewPanelProps) {

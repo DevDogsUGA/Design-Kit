@@ -10,6 +10,7 @@ import {
 import { mergeDevices } from "../../src/review/project";
 import type { Outcome } from "../../src/review/ui/data";
 import { createReportQueue, issuesOf } from "../../src/review/ui/reports";
+import type { ColorScheme } from "../../src/theme/types";
 
 const phone = "plain/phone/light";
 const desktop = "plain/desktop/light";
@@ -20,6 +21,7 @@ const play: CheckIssue = { rule: "play", text: "Expected 1" };
 function start() {
   let code = "one";
   let decision = "a";
+  let colorSchemes: ColorScheme[] = ["light"];
   let revision = 0;
   let approving: ReviewState["approving"] = null;
   let isReachable = true;
@@ -28,7 +30,7 @@ function start() {
   const state = (): ReviewState => ({
     revision,
     reviewer: null,
-    project: { items: [], devices: mergeDevices(), colorSchemes: ["light"] },
+    project: { items: [], devices: mergeDevices(), colorSchemes },
     designs: [],
     decisions: [],
     changes: [],
@@ -75,8 +77,17 @@ function start() {
             return;
           }
           revision += 1;
+          const isGone = action.results.some(
+            ({ variation }) =>
+              !colorSchemes.some((scheme) => variation.endsWith(scheme)),
+          );
           const error =
-            refusal ?? (action.source === sourceNow() ? null : "Tag changed.");
+            refusal ??
+            (action.source !== sourceNow()
+              ? "Tag changed."
+              : isGone
+                ? "Tag has no such variation."
+                : null);
           if (error !== null || approving) {
             done({ ok: false, error: error ?? "Wait.", state: state() });
             return;
@@ -122,6 +133,11 @@ function start() {
     },
     decide(next: string) {
       decision = next;
+      revision += 1;
+    },
+    /** The settings of the app have other color schemes. */
+    color(next: ColorScheme[]) {
+      colorSchemes = next;
       revision += 1;
     },
     approve(isRunning: boolean) {
@@ -233,6 +249,28 @@ describe("the queue of check results", () => {
     expect(page.requests).toHaveLength(1);
     expect(page.failures).toEqual([null]);
     expect(page.rulesOf(phone)).toBeUndefined();
+  });
+  it("drops a result whose color scheme left the app", async () => {
+    const page = start();
+    page.add([]);
+    page.color(["dark"]);
+    page.read();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(page.requests).toEqual([]);
+    expect(await page.queue.flush()).toBeNull();
+    expect(page.again).toEqual([]);
+  });
+  it("lets an approval start when a color scheme left on the way", async () => {
+    const page = start();
+    await page.report([]);
+    page.add([], "plain/phone/dark");
+    // The page has not read the review again.
+    page.color(["dark"]);
+    await page.answer();
+    await page.answer();
+    expect(page.saved.has("plain/phone/dark")).toBe(true);
+    expect(page.failures).toEqual([null]);
+    expect(await page.queue.flush()).toBeNull();
   });
   it("runs a check again when the command that held it up has ended", async () => {
     const page = start();

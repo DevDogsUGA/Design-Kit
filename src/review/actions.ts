@@ -556,6 +556,7 @@ function markVariations(
       [id]: {
         source: own(review.facts.sources, id)?.source ?? "",
         devices: review.facts.devices,
+        isThemed: isThemed(review.facts),
         variations: [...approved],
         at: after(review, id, now),
       },
@@ -737,6 +738,7 @@ export function keepApproval(
       [id]: {
         source: own(review.facts.sources, id)?.source ?? "",
         devices: review.facts.devices,
+        isThemed: isThemed(review.facts),
         variations: review.approvedVariations(id),
         at: time,
       },
@@ -986,7 +988,12 @@ function readAction(body: unknown): StudioAction {
         isWaived: flag("isWaived"),
       };
     case "approve":
-      return { type: "approve", item: id("item"), source: source() };
+      return {
+        type: "approve",
+        item: id("item"),
+        source: source(),
+        plan: field("plan", readId, "the version of the list on screen"),
+      };
     case "withdraw":
       return {
         type: "withdraw",

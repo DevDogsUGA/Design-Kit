@@ -384,15 +384,15 @@ function readPart(value: unknown): FramePart | null {
 }
 
 /**
- * True for a pick in a story that the frame no longer shows. A pick can come
- * late, because the page first reads the source of the element.
+ * True for a click or its pick in a story that the frame no longer shows. A pick
+ * can come late, because the page first reads the source of the element.
  */
 export const isLatePick = (
   report: FrameReport,
   /** The story that the studio wants, and the one that has rendered. */
   { wanted, rendered }: { wanted: string; rendered: string | null },
 ): boolean =>
-  report.type === "pick" &&
+  (report.type === "click" || report.type === "pick") &&
   (rendered !== wanted ||
     (report.storyId !== null && report.storyId !== wanted));
 
@@ -417,8 +417,21 @@ function readReport(data: Record<string, unknown>): FrameReport | null {
         },
       };
     }
+    case "click": {
+      const { pick, storyId } = data;
+      if (typeof pick !== "string" || !hasNumbers(data, ["at"])) return null;
+      return {
+        ...{ type: "click", pick, at: data.at },
+        storyId: typeof storyId === "string" ? storyId : null,
+      };
+    }
+    case "lost": {
+      const { pick } = data;
+      return typeof pick === "string" ? { type: "lost", pick } : null;
+    }
     case "pick": {
-      const { element, point } = data;
+      const { pick, element, point } = data;
+      if (typeof pick !== "string") return null;
       if (!isRecord(element) || !isRecord(point)) return null;
       if (!hasTexts(element, ["name", "path", "text", "html"])) return null;
       if (!hasNumbers(point, ["x", "y"])) return null;
@@ -426,7 +439,7 @@ function readReport(data: Record<string, unknown>): FrameReport | null {
       if (!rect) return null;
       const { name, path, text, html } = element;
       return {
-        type: "pick",
+        ...{ type: "pick", pick },
         storyId: typeof data.storyId === "string" ? data.storyId : null,
         element: {
           ...{ name, path, text, html, rect },

@@ -7,6 +7,8 @@
  *   POST /_design-kit/settings            SettingsRequest in, SettingsAnswer out
  *   GET  /_design-kit/settings/reopened?desktop=1280x800&tablet=...&phone=...
  *                                         { reopened: Reopened | null }
+ *                                         With &schemes=light,dark when the
+ *                                         color schemes change too.
  */
 import type { DesignKitPaths } from "../core/config";
 import type { PackageManager } from "../core/paths";
@@ -44,7 +46,8 @@ export interface Settings {
 
 /** Only what the person changed. */
 export interface SettingsChanges {
-  colorSchemes?: ColorScheme[];
+  /** Null removes the key. */
+  colorSchemes?: ColorScheme[] | null;
   paths?: Partial<Record<PathKey, string>>;
   /** A default size leaves the file. */
   sizes?: Partial<Record<Device, EditedSize>>;
@@ -109,14 +112,20 @@ export interface UpdateHint {
   needsRestart: boolean;
 }
 
-/** What new preview sizes open again. */
+/** What new preview sizes and color schemes open again. */
 export interface Reopened {
   variations: number;
   items: number;
 }
 
-const isSameList = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((entry) => b.includes(entry));
+/** Null when the file leaves the list out. */
+const isSameList = (
+  a: readonly string[] | null,
+  b: readonly string[] | null,
+): boolean =>
+  a === null || b === null
+    ? a === b
+    : a.length === b.length && a.every((entry) => b.includes(entry));
 
 function changedEntries<K extends string, T>(
   keys: readonly K[],
@@ -139,10 +148,7 @@ export function changesOf(from: Settings, to: Settings): SettingsChanges {
   const sizes = changedEntries(DEVICE_IDS, from.sizes, to.sizes);
   const removed = from.exclude.filter((path) => !to.exclude.includes(path));
   return {
-    ...(colorSchemes &&
-      !(from.colorSchemes && isSameList(from.colorSchemes, colorSchemes)) && {
-        colorSchemes,
-      }),
+    ...(!isSameList(from.colorSchemes, colorSchemes) && { colorSchemes }),
     ...(paths && { paths }),
     ...(sizes && { sizes }),
     ...(disableTelemetry !== from.disableTelemetry && { disableTelemetry }),

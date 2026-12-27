@@ -147,6 +147,12 @@ export function useFrameTools({
         case "hover":
           setHovered(report.element);
           break;
+        case "click":
+          tool.click(report);
+          break;
+        case "lost":
+          tool.lose(report.pick);
+          break;
         case "pick":
           tool.pick(report, place, frame.focus);
           break;

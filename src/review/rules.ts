@@ -157,6 +157,8 @@ export interface Stamp {
 }
 
 export interface SavedApprovals extends Stamp {
+  /** As in `SavedChecks`. An older version did not save it. */
+  isThemed?: boolean;
   variations: VariationKey[];
   at: number;
 }
@@ -201,6 +203,45 @@ export const EMPTY_REVIEW: SavedReview = {
   lastEvent: 0,
   seen: null,
 };
+
+/**
+ * Whether the previews of an approval got a theme. An older version did not say
+ * it, but an approval covers every variation, and only an app with two color
+ * schemes has variations in both.
+ */
+const wasThemed = (
+  approval: Pick<ApprovalFile, "isThemed" | "variations">,
+): boolean => approval.isThemed ?? hasBothThemes(approval.variations);
+
+const hasBothThemes = (variations: readonly VariationKey[]): boolean =>
+  new Set(variations.map((key) => key.split("/")[2])).size > 1;
+
+/**
+ * Notes in the marks of an older version whether their previews got a theme.
+ * Marks in only one theme do not tell, so they count as made with the color
+ * schemes of now. Returns the same review when every mark says it already.
+ */
+export function noteThemes(
+  saved: SavedReview,
+  facts: Pick<Facts, "colorSchemes">,
+): SavedReview {
+  const entries = Object.entries(saved.approved);
+  if (entries.every(([, { isThemed }]) => isThemed !== undefined)) return saved;
+  return {
+    ...saved,
+    approved: Object.fromEntries(
+      entries.map(([id, entry]) => [
+        id,
+        {
+          ...entry,
+          isThemed:
+            entry.isThemed ??
+            (hasBothThemes(entry.variations) || isThemed(facts)),
+        },
+      ]),
+    ),
+  };
+}
 
 // ---- The review
 
@@ -388,6 +429,7 @@ function applyRules(
             [...blocked, ...shared].map((text) => text.replace(/\.$/, "")),
           ),
           ...because("size", changedSizes(approval, facts.devices)),
+          ...because("variations", changedTheming(approval, facts)),
           ...because("variations", newVariations(approval, keys, item.stories)),
         ];
     const isCovered = !!approval && uncovered.length === 0;
@@ -498,8 +540,14 @@ function applyRules(
     isUnchanged: boolean,
   ): Set<VariationKey> {
     const entry = own(saved.approved, id);
-    const inFile = approval && isUnchanged ? approval : undefined;
-    const isUsable = entry && entry.source === own(facts.sources, id)?.source;
+    const inFile =
+      approval && isUnchanged && wasThemed(approval) === isThemed(facts)
+        ? approval
+        : undefined;
+    const isUsable =
+      entry &&
+      entry.source === own(facts.sources, id)?.source &&
+      (entry.isThemed ?? isThemed(facts)) === isThemed(facts);
     const answer =
       isUsable && !(inFile && timeOf(inFile) > entry.at) ? entry : inFile;
     return new Set(
@@ -720,6 +768,7 @@ export function recordApproval(review: Review, id: string): ApprovalRecord {
     ),
     variations: variations.map(({ key }) => key),
     devices: review.facts.devices,
+    isThemed: isThemed(review.facts),
     waived: review.waivers(id).filter(({ story }) => stories.has(story)),
   };
 }
@@ -975,6 +1024,16 @@ function changedSizes(
     (device) =>
       `The ${device} size changed from ${text(before[device])} to ${text(after[device])}`,
   );
+}
+
+/** Without a theme, a preview shows what the app does on its own. */
+function changedTheming(approval: ApprovalFile, facts: Facts): string[] {
+  if (wasThemed(approval) === isThemed(facts)) return [];
+  return [
+    isThemed(facts)
+      ? "The app has two color schemes now, so each preview gets a theme"
+      : "The app has one color scheme now, so the previews get no theme",
+  ];
 }
 
 /** Says which story or theme the approval does not have. */

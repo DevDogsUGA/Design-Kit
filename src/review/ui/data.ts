@@ -148,7 +148,12 @@ export interface Failure {
 export type Outcome =
   | Extract<ActionResult, { ok: true }>
   /** No state when the server did not answer. */
-  | ({ ok: false; state?: ReviewState } & Failure);
+  | ({
+      ok: false;
+      state?: ReviewState;
+      /** As in `ActionResult`. */
+      hasOtherPlan?: boolean;
+    } & Failure);
 
 export type Act = (action: StudioAction) => Promise<Outcome>;
 
@@ -187,6 +192,10 @@ async function post(action: StudioAction): Promise<{
       ok: false,
       error: errorIn(body, status),
       ...details,
+      ...(isRecord(body) &&
+        body.hasOtherPlan === true && {
+          hasOtherPlan: true,
+        }),
       ...(state && { state }),
     },
     state,

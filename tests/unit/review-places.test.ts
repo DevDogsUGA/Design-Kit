@@ -240,7 +240,7 @@ describe("what a frame says about its elements", () => {
   it("reads a pick with the parts around the element", () => {
     const part = { component: null, file: "/src/a.tsx", path: "#a", name: "p" };
     const pick = {
-      ...{ type: "pick", storyId: "a--plain", element },
+      ...{ type: "pick", pick: "page 1", storyId: "a--plain", element },
       ...{ point: { x: 0.5, y: 1 }, isKeyboard: true },
       parts: [part, { file: 3 }, "no"],
     };
@@ -248,26 +248,39 @@ describe("what a frame says about its elements", () => {
       kind: "report",
       report: { ...pick, parts: [part] },
     });
+    expect(read({ ...pick, pick: undefined })).toBeNull();
     expect(read({ ...pick, point: null })).toBeNull();
     expect(read({ ...pick, element: { ...element, path: 3 } })).toBeNull();
     expect(read({ ...pick, element: { ...element, rect: {} } })).toBeNull();
   });
-  it("drops a pick that comes after its story", () => {
-    const pickIn = (storyId: string | null) => {
-      const point = { x: 0, y: 0 };
-      const message = read({ type: "pick", storyId, element, point });
-      if (message?.kind !== "report") throw new Error("Not a report");
-      return message.report;
-    };
-    const shown = { wanted: "a--plain", rendered: "a--plain" };
-    expect(isLatePick(pickIn("a--plain"), shown)).toBe(false);
-    expect(isLatePick(pickIn(null), shown)).toBe(false);
-    expect(isLatePick(pickIn("a--other"), shown)).toBe(true);
-    // The other story is still on the page while this one loads.
-    const loading = { wanted: "a--plain", rendered: "a--other" };
-    expect(isLatePick(pickIn("a--plain"), loading)).toBe(true);
-    expect(isLatePick({ type: "escape" }, loading)).toBe(false);
+  it("reads a click, which comes before its pick", () => {
+    const click = { type: "click", pick: "page 1", storyId: null, at: 5 };
+    expect(read(click)).toEqual({ kind: "report", report: click });
+    expect(read({ ...click, at: "5" })).toBeNull();
+    expect(read({ ...click, pick: 1 })).toBeNull();
+    const lost = { type: "lost", pick: "page 1" };
+    expect(read(lost)).toEqual({ kind: "report", report: lost });
+    expect(read({ type: "lost" })).toBeNull();
   });
+  it.each(["click", "pick"])(
+    "drops a %s that comes after its story",
+    (type) => {
+      const pickIn = (storyId: string | null) => {
+        const about = { pick: "page 1", at: 5, element, point: { x: 0, y: 0 } };
+        const message = read({ type, storyId, ...about });
+        if (message?.kind !== "report") throw new Error("Not a report");
+        return message.report;
+      };
+      const shown = { wanted: "a--plain", rendered: "a--plain" };
+      expect(isLatePick(pickIn("a--plain"), shown)).toBe(false);
+      expect(isLatePick(pickIn(null), shown)).toBe(false);
+      expect(isLatePick(pickIn("a--other"), shown)).toBe(true);
+      // The other story is still on the page while this one loads.
+      const loading = { wanted: "a--plain", rendered: "a--other" };
+      expect(isLatePick(pickIn("a--plain"), loading)).toBe(true);
+      expect(isLatePick({ type: "escape" }, loading)).toBe(false);
+    },
+  );
   it("reads where elements are, and which are gone", () => {
     const pins = [
       { id: "a", rect, shown: rect },

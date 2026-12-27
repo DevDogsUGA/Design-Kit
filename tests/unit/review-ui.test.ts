@@ -637,16 +637,16 @@ describe("the command palette", () => {
 
 describe("the text about new preview sizes", () => {
   it("has a number only when the server gave one", () => {
-    expect(describeReopened({ variations: 1, items: 0 })).toBe(
+    expect(describeReopened({ variations: 1, items: 0 }, "Some.")).toBe(
       "Saving opens 1 approved variation again.",
     );
-    expect(describeReopened({ variations: 6, items: 2 })).toBe(
+    expect(describeReopened({ variations: 6, items: 2 }, "Some.")).toBe(
       "Saving opens 6 approved variations and 2 approved items again.",
     );
-    expect(describeReopened({ variations: 0, items: 0 })).toBe(
+    expect(describeReopened({ variations: 0, items: 0 }, "Some.")).toBe(
       "Saving opens no approved variation again.",
     );
-    expect(describeReopened(null)).not.toMatch(/\d/);
+    expect(describeReopened(null, "Some.")).toBe("Some.");
   });
 });
 

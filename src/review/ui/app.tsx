@@ -39,7 +39,7 @@ import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
 import { pageAt } from "../site";
 import { useAnnotations } from "./annotations";
-import type { Approval } from "./approve";
+import type { Approval, SeenApproval } from "./approve";
 import { ViewBar } from "./bars";
 import { type Reports, useChecks } from "./check-run";
 import { listCommands, type Picks } from "./commands";
@@ -267,7 +267,7 @@ function useApproval({
   onDone: (item: ReviewItem, state: ReviewState, newId: string) => void;
 }): {
   approval: Approval | null;
-  approve: (item: ReviewItem, source: string) => void;
+  approve: (item: ReviewItem, seen: SeenApproval) => void;
 } {
   const { project, state } = useStudio();
   const [approval, setApproval] = useState<Approval | null>(null);
@@ -275,15 +275,18 @@ function useApproval({
   useLayoutEffect(() => {
     done.current = onDone;
   });
-  async function approve(item: ReviewItem, source: string) {
+  async function approve(item: ReviewItem, seen: SeenApproval) {
     setApproval({ item: item.id, isRunning: true, failure: null });
     // The server refuses the item when one of these results is a failure.
     const unsaved = await flush();
     const outcome = unsaved
       ? ({ ok: false, ...unsaved } as const)
-      : await act({ type: "approve", item: item.id, source });
+      : await act({ type: "approve", item: item.id, ...seen });
     if (!outcome.ok) {
-      setApproval({ item: item.id, isRunning: false, failure: outcome });
+      setApproval({
+        ...{ item: item.id, isRunning: false, failure: outcome },
+        hasOtherPlan: "hasOtherPlan" in outcome && outcome.hasOtherPlan,
+      });
       return;
     }
     setApproval(null);
@@ -310,7 +313,7 @@ function useApproval({
     if (now && state.items[now.id]?.status === "approved")
       done.current(ended.item, state, now.id);
   }, [state, project, approval]);
-  return { approval, approve: (item, source) => void approve(item, source) };
+  return { approval, approve: (item, seen) => void approve(item, seen) };
 }
 
 /** Calls `onNews` when an agent did something since the last state. */
@@ -628,7 +631,7 @@ function Workspace({
         {...{ item, step, review, state, checks, reports, approval, tool }}
         variations={current}
         onSent={onSent}
-        onApprove={(source) => approve(item, source)}
+        onApprove={(seen) => approve(item, seen)}
       />
     );
   }

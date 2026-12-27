@@ -15,7 +15,7 @@ import { PAGE_PATHS } from "./address";
 import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
 import { PRIVATE_FOLDER } from "./contract";
 import type { StudioProject } from "./project";
-import { parseSettingsRequest, readSettings, readSizes } from "./settings";
+import { parseSettingsRequest, readPreviews, readSettings } from "./settings";
 import type { SiteState } from "./site";
 import { createSiteProcess, type SiteProcess } from "./site-process";
 import { readThemeSwitch } from "./site-theme";
@@ -294,9 +294,9 @@ export async function startReviewServer(
       return;
     }
     if (pathname === `${SETTINGS_PATH}/reopened`) {
-      const sizes = readSizes(options.config, url.searchParams);
+      const previews = readPreviews(options.config, url.searchParams);
       sendJson(response, 200, {
-        reopened: sizes && (await book.countReopened(sizes)),
+        reopened: previews && (await book.countReopened(previews)),
       });
       return;
     }

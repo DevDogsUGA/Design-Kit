@@ -122,8 +122,12 @@ export function createReportQueue(
   let recent: (Report & { at: number })[] = [];
 
   const nameOf = ({ item, variation }: Report) => `${item.id} ${variation}`;
-  const isOther = (now: ReviewState, { item, result }: Report) =>
-    now.items[item.id]?.code !== result.code;
+  /** The variation has other code now, or its color scheme left the app. */
+  const isOther = (now: ReviewState, { item, variation, result }: Report) =>
+    now.items[item.id]?.code !== result.code ||
+    !now.project.colorSchemes.some((scheme) =>
+      variation.endsWith(`/${scheme}`),
+    );
 
   /** An answer to a request can be older than what the page has read since. */
   function take(next: ReviewState | undefined) {
@@ -190,9 +194,13 @@ export function createReportQueue(
           if (newer) waiting.set(nameOf(report), join(report, newer));
           else if (!(now && isOther(now, report))) lose(report);
         }
-        // A decision changed, or an approval began. The reviewer need not know.
+        // A decision or the color schemes changed, or an approval began. The
+        // reviewer need not know.
         const isKnown =
-          now && (now.approving || now.items[item]?.source !== review.source);
+          now &&
+          (now.approving ||
+            now.items[item]?.source !== review.source ||
+            batch.some((report) => isOther(now, report)));
         if (!isKnown) {
           failure = {
             error: outcome.error,

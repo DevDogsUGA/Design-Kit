@@ -202,18 +202,35 @@ function SizeFields({ saved, settings, edit, problemAt }: Form) {
           {text}
         </p>
       ))}
-      {!isSame(sizes, saved.sizes) && <ReopenedNotice sizes={sizes} />}
+      {!isSame(sizes, saved.sizes) && (
+        <ReopenedNotice
+          {...{ saved, settings }}
+          unknown="Saving opens the approved variations of each changed size again."
+        />
+      )}
     </section>
   );
 }
 
 const TYPING_MS = 300;
 
-/** The server counts with the rules of the review. */
-function ReopenedNotice({ sizes }: Pick<Settings, "sizes">) {
-  const query = DEVICE_IDS.map(
-    (device) => `${device}=${sizes[device].width}x${sizes[device].height}`,
-  ).join("&");
+/** The server counts with the rules of the review. One save has every edit. */
+function ReopenedNotice({
+  saved,
+  settings: { sizes, colorSchemes },
+  unknown,
+}: Pick<Form, "saved" | "settings"> & {
+  /** The text while nobody knows the number. */
+  unknown: string;
+}) {
+  const query = [
+    ...DEVICE_IDS.map(
+      (device) => `${device}=${sizes[device].width}x${sizes[device].height}`,
+    ),
+    ...(colorSchemes && !isSame(colorSchemes, saved.colorSchemes)
+      ? [`schemes=${colorSchemes.join(",")}`]
+      : []),
+  ].join("&");
   const [found, setFound] = useState<{
     query: string;
     reopened: Reopened | null;
@@ -234,15 +251,17 @@ function ReopenedNotice({ sizes }: Pick<Settings, "sizes">) {
   const isHarmless = reopened?.variations === 0 && reopened.items === 0;
   return (
     <p className={cls(!isHarmless && "noted")} role="status">
-      {describeReopened(reopened)}
+      {describeReopened(reopened, unknown)}
     </p>
   );
 }
 
-/** Null when nobody knows the number. */
-export function describeReopened(reopened: Reopened | null): string {
-  if (!reopened)
-    return "Saving opens the approved variations of each changed size again.";
+/** `unknown` is the text when nobody knows the number. */
+export function describeReopened(
+  reopened: Reopened | null,
+  unknown: string,
+): string {
+  if (!reopened) return unknown;
   const { variations, items } = reopened;
   const parts = [
     ...(variations > 0 ? [count(variations, "approved variation")] : []),
@@ -301,6 +320,14 @@ function SchemeFields({ saved, settings, edit, problemAt }: Form) {
           The {added.join(" and ")} color scheme needs approvals of its own.
         </p>
       )}
+      {colorSchemes &&
+        colorSchemes.length > 0 &&
+        !isSame(colorSchemes, saved.colorSchemes) && (
+          <ReopenedNotice
+            {...{ saved, settings }}
+            unknown="Saving may open approved variations again."
+          />
+        )}
       {problem && <p role="alert">{problem}</p>}
     </section>
   );

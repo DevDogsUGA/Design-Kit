@@ -36,6 +36,7 @@ const approval: ApprovalFile = {
   ],
   variations: ["default/desktop/light", "outline/phone/dark"],
   devices: mergeDevices(),
+  isThemed: true,
   waived: [{ story: "default", rule: "color-contrast" }],
   storyFile: "src/ui/button.stories.tsx",
   files: { "src/ui/button.tsx": "a".repeat(64) },
@@ -76,8 +77,8 @@ describe("parseApproval", () => {
       ...{ ok: true, approval: moved },
     });
   });
-  it("accepts a file without storyFile, and drops unknown keys", () => {
-    const { storyFile: _, ...rest } = approval;
+  it("accepts a file without storyFile and isThemed, and drops unknown keys", () => {
+    const { storyFile: _, isThemed: __, ...rest } = approval;
     expect(
       parseApproval(JSON.stringify({ ...rest, extra: 1 }), "ui-button"),
     ).toEqual({ ok: true, approval: rest });
@@ -117,6 +118,7 @@ describe("parseApproval", () => {
     ["devices", { ...mergeDevices(), phone: undefined }],
     ["devices", { ...mergeDevices(), phone: { width: 375, height: 0 } }],
     ["devices", { ...mergeDevices(), phone: { width: "375", height: 812 } }],
+    ["isThemed", "yes"],
     ["waived", [{ story: "a" }]],
     ["waived", [{ story: "a", rule: " " }]],
     ["movedFrom", "../chip"],

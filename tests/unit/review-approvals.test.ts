@@ -56,6 +56,11 @@ const record: ApprovalRecord = {
   devices: mergeDevices(),
   waived: [{ story: "default", rule: "color-contrast" }],
 };
+/** What the dialog listed for the draft before a file broke. */
+const MOVES = ["button.stories.tsx", "button.tsx"].map((name) => ({
+  ...{ path: `${DRAFT}/${name}`, to: `${UI}/${name}` },
+  change: "move" as const,
+}));
 
 /** The repository. */
 let root: string;
@@ -179,8 +184,12 @@ async function approve(
   more: Partial<Parameters<typeof runApproval>[0]> = {},
 ) {
   const steps: string[] = [];
+  const { files: planned } = await planApproval(options(), target, {
+    runCommand: runner(),
+  });
   return runApproval(
     {
+      planned,
       ...options(),
       item: target,
       record,
@@ -902,9 +911,9 @@ describe("design-review.json", () => {
     expect(
       (await planApproval(options(), draft, { runCommand: runner() })).problem,
     ).toContain("design-review.json cannot follow");
-    expect((await expectFailure(draft)).error).toContain(
-      "design-review.json cannot follow",
-    );
+    expect(
+      (await expectFailure(draft, undefined, {}, { planned: MOVES })).error,
+    ).toContain("design-review.json cannot follow");
     // A file that stays keeps its id.
     expect(
       (await approve(component("src/routes", "home"))).outcome,
@@ -984,7 +993,9 @@ describe("design-review.json", () => {
     expect(
       (await planApproval(options(), draft, { runCommand: runner() })).problem,
     ).toContain(text);
-    expect((await expectFailure(draft)).error).toContain(text);
+    expect(
+      (await expectFailure(draft, undefined, {}, { planned: MOVES })).error,
+    ).toContain(text);
   });
 });
 
@@ -1274,6 +1285,7 @@ describe("a listed ui component", () => {
     const outcome = await runApproval(
       {
         ...old,
+        planned: (await planApproval(old, button)).files,
         item: button,
         record,
         onStep: () => {},

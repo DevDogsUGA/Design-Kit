@@ -4,7 +4,6 @@ import {
   applyEdits,
   createScanner,
   type Edit,
-  findNodeAtLocation,
   getNodeValue,
   type Node as JsonNode,
   parseTree,
@@ -147,7 +146,7 @@ export function setValue(text: string, path: KeyPath, value: unknown): string {
 
 function replaceValue(text: string, path: KeyPath, value: unknown): string {
   const root = parseRoot(text);
-  const node = findNodeAtLocation(root, [...path]);
+  const node = findValue(root, path);
   if (node?.type === "object" && isRecord(value)) {
     return Object.entries(value).reduce(
       (result, [key, entry]) => replaceValue(result, [...path, key], entry),
@@ -162,7 +161,7 @@ function replaceValue(text: string, path: KeyPath, value: unknown): string {
   const [first, ...rest] = path.slice(0, -1);
   const key = path.at(-1) ?? path[0];
   if (first === undefined) return addProperty(text, root, key, value);
-  const parent = findNodeAtLocation(root, [first, ...rest]);
+  const parent = findValue(root, [first, ...rest]);
   return parent?.type === "object"
     ? addProperty(text, parent, key, value)
     : replaceValue(text, [first, ...rest], { [key]: value });
@@ -170,43 +169,105 @@ function replaceValue(text: string, path: KeyPath, value: unknown): string {
 
 /**
  * Deletes one property, and then each object above it that has nothing left. An
- * object with a comment in it stays.
+ * object stays when a comment is in it or behind it on its line.
  */
 export function removeValue(text: string, path: KeyPath): string {
-  const property = findNodeAtLocation(parseRoot(text), [...path])?.parent;
-  const siblings = property?.parent?.children;
-  if (!property || !siblings) return text;
-  const result = removeChild(text, siblings, siblings.indexOf(property));
-  const [first, ...rest] = path.slice(0, -1);
-  if (first === undefined) return result;
-  const parent = findNodeAtLocation(parseRoot(result), [first, ...rest]);
-  return parent && /^\{\s*\}$/.test(sourceOf(result, parent))
-    ? removeValue(result, [first, ...rest])
-    : result;
+  let result = removeProperty(text, path);
+  if (result === text) return text;
+  for (let length = path.length - 1; length > 0; length -= 1) {
+    const above = path.slice(0, length);
+    const parent = findValue(parseRoot(result), above);
+    if (!parent || !/^\{\s*\}$/.test(sourceOf(result, parent))) break;
+    // An object above it with the same key would count in its place.
+    if (countKeys(parent) > 1) break;
+    const without = removeProperty(result, above);
+    if (losesComment(result, without)) break;
+    result = without;
+  }
+  return result;
 }
 
-/** Deletes the items of an array that `isKept` refuses. */
+/**
+ * Deletes a key of the file for which no value says the same. A comment behind
+ * it on its line stays.
+ */
+export const removeKey = (text: string, key: string): string =>
+  removeProperty(text, [key], removeBeforeComment);
+
+/** Deletes every property with this key, because the last one hides the others. */
+function removeProperty(
+  text: string,
+  path: readonly string[],
+  remove = removeChild,
+): string {
+  const property = findValue(parseRoot(text), path)?.parent;
+  const siblings = property?.parent?.children;
+  if (!property || !siblings) return text;
+  const next = remove(text, siblings, siblings.indexOf(property));
+  return removeProperty(next, path, remove);
+}
+
+/** How many properties of the object around `value` have its key. */
+function countKeys({ parent: property }: JsonNode): number {
+  const siblings = property?.parent?.children ?? [];
+  return siblings.filter((one) => keyOf(one) === keyOf(property)).length;
+}
+
+/** Deletes the items of an array that `isKept` refuses, and no comment. */
 export function filterItems(
   text: string,
   path: KeyPath,
   isKept: (value: unknown) => boolean,
 ): string {
-  const items = findNodeAtLocation(parseRoot(text), [...path])?.children ?? [];
+  const items = findValue(parseRoot(text), path)?.children ?? [];
   const index = items.findIndex((item) => !isKept(getNodeValue(item)));
   return index < 0
     ? text
-    : filterItems(removeChild(text, items, index), path, isKept);
+    : filterItems(removeBeforeComment(text, items, index), path, isKept);
 }
+
+/** As `removeChild`, but a comment behind the child on its line stays. */
+function removeBeforeComment(
+  text: string,
+  children: readonly JsonNode[],
+  index: number,
+): string {
+  const removed = removeChild(text, children, index);
+  if (!losesComment(text, removed)) return removed;
+  const { offset, length, parent } = children[index]!;
+  const previous = children[index - 1];
+  const end = offset + length;
+  const comma =
+    readGap(text, end).comma ??
+    readGap(
+      text,
+      previous ? previous.offset + previous.length : parent!.offset + 1,
+      offset,
+    ).comma;
+  const edits: Edit[] = [{ offset, length, content: "" }];
+  if (comma) edits.push({ offset: comma.offset, length: 1, content: "" });
+  // The comment starts where the child was.
+  const from = comma?.offset === end ? end + 1 : end;
+  const spaces = /^[ \t]*/.exec(text.slice(from))![0].length;
+  edits.push({ offset: from, length: spaces, content: "" });
+  const cut = applyEdits(text, edits);
+  // A comment inside the child goes with it.
+  return losesComment(cut, removed) ? cut : removed;
+}
+
+/** True when an edit took a comment with it. */
+export const losesComment = (before: string, after: string): boolean =>
+  countComments(after) < countComments(before);
 
 /** True when the value at `path` has a comment in it. */
 export function hasCommentAt(text: string, path: KeyPath): boolean {
-  const node = findNodeAtLocation(parseRoot(text), [...path]);
+  const node = findValue(parseRoot(text), path);
   return node !== undefined && hasComment(sourceOf(text, node));
 }
 
 /** Adds a value at the end of an array. The array must exist. */
 export function addItem(text: string, path: KeyPath, value: unknown): string {
-  const list = findNodeAtLocation(parseRoot(text), [...path]);
+  const list = findValue(parseRoot(text), path);
   if (list?.type !== "array") throw new Error("There is no such array.");
   return addChild(text, list, () => printInline(value));
 }
@@ -304,7 +365,7 @@ function readLineEnd(
 function breakLongLine(text: string, path: KeyPath): string {
   const root = parseRoot(text);
   for (const [index] of path.entries()) {
-    const node = findNodeAtLocation(root, path.slice(0, index + 1));
+    const node = findValue(root, path.slice(0, index + 1));
     if (node?.type !== "object") return text;
     const source = sourceOf(text, node);
     if (source.includes("\n")) continue;
@@ -369,6 +430,25 @@ function parseRoot(text: string): JsonNode {
   return root;
 }
 
+const keyOf = (property: JsonNode | undefined): unknown =>
+  property?.children?.[0]?.value;
+
+/**
+ * The value at `path`. The last of two properties with one key counts, as in
+ * `JSON.parse`. `findNodeAtLocation` from jsonc-parser takes the first.
+ */
+export function findValue(
+  root: JsonNode,
+  path: readonly string[],
+): JsonNode | undefined {
+  let node: JsonNode | undefined = root;
+  for (const key of path) {
+    if (node?.type !== "object") return undefined;
+    node = node.children?.findLast((one) => keyOf(one) === key)?.children?.[1];
+  }
+  return node;
+}
+
 const sourceOf = (text: string, { offset, length }: JsonNode): string =>
   text.slice(offset, offset + length);
 
@@ -388,14 +468,16 @@ const stepBetween = (outer: string, inner: string): string =>
     ? inner.slice(outer.length)
     : STEP;
 
-function hasComment(source: string): boolean {
-  let isFound = false;
+const hasComment = (source: string): boolean => countComments(source) > 0;
+
+function countComments(source: string): number {
+  let count = 0;
   visit(source, {
     onComment: () => {
-      isFound = true;
+      count += 1;
     },
   });
-  return isFound;
+  return count;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

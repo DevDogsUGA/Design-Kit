@@ -44,7 +44,7 @@ import type { SavedReview } from "../../src/review/rules";
 import { readSettings } from "../../src/review/settings";
 import { createSourceReader } from "../../src/review/sources";
 import { createReviewStore, parseSaved } from "../../src/review/store";
-import { type Asked, withSeen } from "./review-asked";
+import { type Asked, withPlan, withSeen } from "./review-asked";
 
 const reviewer = { role: "reviewer" } as const;
 const config: DesignKitConfig = {
@@ -197,7 +197,9 @@ async function ask(
   action: Asked<BookAction>,
   actor: Actor = reviewer,
 ) {
-  return book.act(withSeen<BookAction>(action, await book.readState()), actor);
+  const state = await book.readState();
+  const asked = await withPlan(action, book);
+  return book.act(withSeen<BookAction>(asked, state), actor);
 }
 async function act(book: ReviewBook, action: Asked<BookAction>) {
   const result = await ask(book, action);
@@ -431,9 +433,9 @@ describe("the state", () => {
       "src/app.css",
       ":root { --background: #fff; }\n.dark { --background: #000; }",
     );
-    // Until now, no preview got a theme. So the old results say nothing.
+    // Until now, no preview got a theme. So the old marks and results say nothing.
     expect(textsOf(await book.readState(), "button")).toEqual([
-      "Approve 3 more variations.",
+      "Approve 6 more variations.",
       "Check 6 more variations.",
     ]);
     expect((await book.readState()).project.colorSchemes).toEqual([
@@ -800,7 +802,7 @@ describe("an answer about something that changed since then", () => {
         rule: "x",
         isWaived: true,
       },
-      { type: "approve", item: "button", source },
+      { type: "approve", item: "button", source, plan: "p" },
     ];
     for (const action of late)
       expect(await book.act(action, reviewer), action.type).toMatchObject({
@@ -1075,9 +1077,10 @@ describe("approve", () => {
     const book = open();
     await finish(book, "button");
     const source = (await book.readState()).items.button?.source ?? "";
+    const plan = (await book.planApproval("button"))?.version ?? "";
     const { begun, release } = holdApproval();
     const running = book.act(
-      { type: "approve", item: "button", source },
+      { type: "approve", item: "button", source, plan },
       reviewer,
     );
     let isClosed = false;
@@ -1286,6 +1289,7 @@ describe("with the app's real files", () => {
     expect(await book.planApproval("button")).toEqual({
       files: [{ path: "design-approvals/button.json", change: "create" }],
       problem: null,
+      version: expect.stringMatching(/./),
     });
     for (const id of ["button", "card"]) {
       await finish(book, id);
@@ -1630,9 +1634,11 @@ describe("the settings", () => {
       };
     };
     const before = await count();
-    const same = await book.countReopened(mergeDevices());
+    const same = await book.countReopened({ devices: mergeDevices() });
     expect(same).toEqual({ variations: 0, items: 0 });
-    const reopened = await book.countReopened(mergeDevices({ phone }));
+    const reopened = await book.countReopened({
+      devices: mergeDevices({ phone }),
+    });
     await save(book);
     const after = await count();
     expect(before.items).toBe(1);
@@ -1643,6 +1649,47 @@ describe("the settings", () => {
     expect(reopened?.items).toBe(1);
     expect(reopened?.variations).toBeGreaterThan(0);
   });
+
+  it.each([true, false])(
+    "say what another number of color schemes opens again, with marks that say it: %s",
+    async (isNew) => {
+      const book = open();
+      await finish(book, "button");
+      await act(book, { type: "approve", item: "button" });
+      await finish(book, "card");
+      if (!isNew)
+        for (const path of [
+          ".design-kit/review.json",
+          "design-approvals/button.json",
+        ])
+          write(path, read(path).replaceAll(/"isThemed":\s*false,?/g, ""));
+      const other = open();
+      const approved = async () => {
+        const { items } = await other.readState();
+        return Object.values(items).flatMap(({ variations }) =>
+          variations.filter(({ isApproved }) => isApproved),
+        ).length;
+      };
+      expect(await approved()).toBe(6);
+      expect(await other.countReopened({ colorSchemes: ["light"] })).toEqual({
+        ...{ variations: 0, items: 0 },
+      });
+      // These variations are gone, so nobody can open them.
+      expect(await other.countReopened({ colorSchemes: ["dark"] })).toEqual({
+        ...{ variations: 0, items: 1 },
+      });
+      expect(
+        await other.countReopened({ colorSchemes: ["light", "dark"] }),
+      ).toEqual({ variations: 6, items: 1 });
+      const answer = await other.saveSettings({
+        version: readSettings(app).version,
+        changes: { colorSchemes: ["light", "dark"] },
+      });
+      expect(answer.kind).toBe("saved");
+      expect(await approved()).toBe(0);
+      expect(statusOf(await other.readState(), "button")).toBe("outdated");
+    },
+  );
 });
 
 describe("withdraw", () => {

@@ -338,6 +338,7 @@ describe("the review server", () => {
     ).toEqual({
       files: [{ path: "design-approvals/ui-button.json", change: "create" }],
       problem: null,
+      version: expect.stringMatching(/./),
     });
     expect((await get("/_design-kit/review/approval?item=x")).status).toBe(404);
     expect((await get("/_design-kit/review/approval")).status).toBe(404);

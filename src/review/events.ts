@@ -48,7 +48,8 @@ export function recordEvents(
   now: number,
 ): SavedReview {
   const last = before.seen ?? seenNow(facts, before);
-  const { seen: found, comments, changes } = describe(facts, after, last);
+  const current = describe(facts, after, last);
+  const { seen: found, comments, changes, unknown } = current;
   // With the same facts, only the action makes a difference.
   const had = cause.isCurrent
     ? null
@@ -60,7 +61,7 @@ export function recordEvents(
     ...commentEvents(comments, last.comments, cause.by),
     ...changeEvents(
       changes.filter(({ decision }) => isNews(decision)),
-      filterKeys(last.changes, isNews),
+      filterKeys(last.changes, (id) => isNews(id) && !own(unknown, id)),
       cause,
     ),
     ...(cause.isCurrent
@@ -135,6 +136,19 @@ function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
       ],
     ];
   });
+  // An approval can have the only answer of a decision. While its file is
+  // damaged, the change stays as agents saw it last.
+  const unknown = filterKeys(
+    last?.changes ?? {},
+    (id) =>
+      !changes.some(({ decision }) => decision === id) &&
+      !own(saved.decisions, id) &&
+      facts.decisions.some(
+        (decision) =>
+          decision.id === id &&
+          decision.items.some((item) => facts.unreadApprovals?.includes(item)),
+      ),
+  );
   const seen: SeenReview = {
     comments: Object.fromEntries(
       comments.map((comment): [string, SeenComment] => [
@@ -147,17 +161,20 @@ function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
         },
       ]),
     ),
-    changes: Object.fromEntries(
-      changes.map(({ decision, state, addressed }) => [
-        decision,
-        { state, addressedAt: addressed?.at ?? null },
-      ]),
-    ),
+    changes: {
+      ...unknown,
+      ...Object.fromEntries(
+        changes.map(({ decision, state, addressed }) => [
+          decision,
+          { state, addressedAt: addressed?.at ?? null },
+        ]),
+      ),
+    },
     // Storybook can leave out an item for a moment, while someone edits it. That
     // item, and one with a damaged approval, stays as agents saw it last.
     items: { ...last?.items, ...Object.fromEntries(items) },
   };
-  return { seen, comments, changes };
+  return { seen, comments, changes, unknown };
 }
 
 function commentEvents(

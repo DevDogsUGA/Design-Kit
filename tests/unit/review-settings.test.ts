@@ -12,11 +12,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withFilesLock } from "../../src/cli/recover";
 import {
   parseSettingsRequest,
+  readPreviews,
   readSettings,
   readSizes,
   saveSettings,
 } from "../../src/review/settings";
-import { DEVICES } from "../../src/review/project";
+import { DEVICES, mergeDevices } from "../../src/review/project";
 import {
   changesOf,
   countChanges,
@@ -173,6 +174,36 @@ describe("saveSettings", () => {
     expect(readSettings(app).problems).toEqual([]);
   });
 
+  it.each([
+    ["in it", '{ "width": 375, /* the small phone */ "height": 850 }'],
+    ["behind it", '{ "width": 375, "height": 850 } // the small phone'],
+  ])("keeps a default size with a comment %s", async (_, size) => {
+    const [before, after] = TEXT.split(
+      '{ "width": 402, "height": 874 } // the club phone',
+    );
+    write("design-kit.json", `${before}${size}${after}`);
+    await save({ sizes: { phone: { width: 375, height: 812 } } });
+    expect(DEVICES.phone).toMatchObject({ width: 375, height: 812 });
+    expect(read()).toBe(`${before}${size.replace("850", "812")}${after}`);
+  });
+
+  it("keeps the comment behind a package manager that it removes", async () => {
+    const manager = '"packageManager": "yarn", // The lockfile counts on CI.';
+    const flag = '"disableTelemetry": true';
+    write("design-kit.json", TEXT.replace(flag, `${manager}\n  ${flag}`));
+    await save({ packageManager: null });
+    expect(read()).toBe(
+      TEXT.replace(flag, `// The lockfile counts on CI.\n  ${flag}`),
+    );
+  });
+
+  it("changes the last of two equal keys, which the kit reads", async () => {
+    const flag = '"disableTelemetry": true';
+    write("design-kit.json", TEXT.replace(flag, `${flag},\n  ${flag}`));
+    await save({ disableTelemetry: false });
+    expect(settingsNow().disableTelemetry).toBe(false);
+  });
+
   it("adds a size to the ones that are there", async () => {
     await save({ sizes: { tablet: { width: 800, height: 1100 } } });
     expect(read()).toContain(
@@ -190,6 +221,8 @@ describe("saveSettings", () => {
     );
     await save({ colorSchemes: ["light", "dark"] });
     expect(read()).toContain('[\n    "light", // day\n    "dark"\n  ]');
+    await save({ colorSchemes: ["dark"] });
+    expect(read()).toContain('[\n    // day\n    "dark"\n  ]');
   });
 
   it("refuses an invalid value and names its field", async () => {
@@ -321,6 +354,7 @@ describe("parseSettingsRequest", () => {
   it("accepts the known settings only", () => {
     expect(parse({})).toBe(true);
     expect(parse({ packageManager: null, removed: ["a"] })).toBe(true);
+    expect(parse({ colorSchemes: null })).toBe(true);
     expect(parse({ sizes: { phone: { width: 1, height: null } } })).toBe(true);
     expect(parse({ kitVersion: "9" })).toBe(false);
     expect(parse({ paths: { other: "a" } })).toBe(false);
@@ -334,6 +368,22 @@ describe("parseSettingsRequest", () => {
 });
 
 describe("the edits in the window", () => {
+  it("keep an undo that the person made while the save ran", async () => {
+    const without = TEXT.replace(/ {2}\/\/ The site.*\n.*\n/, "");
+    write("design-kit.json", without);
+    const from = settingsNow();
+    expect(from.colorSchemes).toBeNull();
+    const sent: Settings = { ...from, colorSchemes: ["light"] };
+    await save(changesOf(from, sent));
+    const next = settingsNow();
+    expect(next.colorSchemes).toEqual(["light"]);
+    // The person unchecked Light before the reply came.
+    const rest = changesOf(next, rebase(sent, from, next));
+    expect(rest).toEqual({ colorSchemes: null });
+    await save(rest);
+    expect(read()).toBe(without);
+  });
+
   it("are only what differs from the file", () => {
     const from = settingsNow();
     expect(changesOf(from, structuredClone(from))).toEqual({});
@@ -374,6 +424,32 @@ describe("the theme of the studio", () => {
     expect(readThemeChoice(undefined, false)).toBe("light");
     expect(readThemeChoice("system", true)).toBe("system");
     expect(readThemeChoice("blue", "yes")).toBe("system");
+  });
+});
+
+describe("readPreviews", () => {
+  it("has the color schemes only when the query names them", () => {
+    const config = {
+      schemaVersion: 1,
+      kitVersion: "0.4.1",
+      framework: "vite",
+      paths: settingsNow().paths,
+    } as const;
+    const ask = (schemes: Record<string, string>) =>
+      readPreviews(
+        config,
+        new URLSearchParams({
+          ...{ desktop: "1280x800", tablet: "768x1024", phone: "375x812" },
+          ...schemes,
+        }),
+      );
+    expect(ask({})).toEqual({ devices: mergeDevices() });
+    expect(ask({ schemes: "light,dark" })).toEqual({
+      devices: mergeDevices(),
+      colorSchemes: ["light", "dark"],
+    });
+    expect(ask({ schemes: "" })).toBeNull();
+    expect(ask({ schemes: "blue" })).toBeNull();
   });
 });
 

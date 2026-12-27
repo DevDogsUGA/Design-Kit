@@ -47,7 +47,7 @@ import { recordEvents, seenNow } from "./events";
 import { changedFiles } from "./file-changes";
 import { listItems, type ReviewItem } from "./items";
 import { listPlayTests, saveAnswers } from "./play-answers";
-import { type Device, type DeviceSize, mergeDevices } from "./project";
+import { mergeDevices } from "./project";
 import {
   createAgentReview,
   createReview,
@@ -58,11 +58,12 @@ import {
   type DesignStory,
   listDesignFiles,
   listShownDesigns,
+  noteThemes,
   recordApproval,
   type Review,
   type SavedReview,
 } from "./rules";
-import { countReopened, saveSettings } from "./settings";
+import { countReopened, type Previews, saveSettings } from "./settings";
 import type {
   Reopened,
   SettingsAnswer,
@@ -119,10 +120,8 @@ export interface ReviewBook {
   planApproval: (item: string) => Promise<ApprovalPlan | null>;
   /** Writes design-kit.json, but not while an approval or a command runs. */
   saveSettings: (request: SettingsRequest) => Promise<SettingsAnswer>;
-  /** What other preview sizes open again. Null while nobody can say that. */
-  countReopened: (
-    devices: Record<Device, DeviceSize>,
-  ) => Promise<Reopened | null>;
+  /** What other previews open again. Null while nobody can say that. */
+  countReopened: (previews: Partial<Previews>) => Promise<Reopened | null>;
   /** The pages of the site, with the items that each one shows. */
   readSitePages: () => Promise<SitePage[]>;
   /** Refuses new requests, and waits for every one that it has. */
@@ -503,7 +502,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       isCurrent: true,
     };
     const note = (before: SavedReview) => {
-      const saved = followPromotions(before, facts);
+      const saved = noteThemes(followPromotions(before, facts), facts);
       return recordEvents(facts, saved, saved, cause, Date.now());
     };
     if (note(stored.saved) === stored.saved) return stored;
@@ -596,7 +595,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     { state }: Current,
     error: string,
     details?: string,
-  ): ActionResult => ({
+  ): Extract<ActionResult, { ok: false }> => ({
     ok: false,
     error,
     ...(details !== undefined && { details }),
@@ -618,7 +617,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     if (refusal !== null) return answer(await readCurrent(), actor, refusal);
     switch (action.type) {
       case "approve":
-        return approve(action.item, action.source);
+        return approve(action);
       case "withdraw":
         return enqueue(() => withdraw(action.item, action.approvedAt));
       default:
@@ -691,10 +690,21 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     return `The approval of ${review.item(item)?.name ?? item} is running${approving ? "" : " in another studio"}. Only one approval can run at a time.${approving ? "" : " If no other studio runs, delete the folder .design-kit/approval-lock."}`;
   }
 
-  async function approve(id: string, source: string): Promise<ActionResult> {
-    const begun = await enqueue(() => beginApproval(id, source));
+  async function readPlan(
+    { config: current }: Snapshot,
+    item: ReviewItem,
+  ): Promise<ApprovalPlan> {
+    const plan = await files.planApproval({ appDir, config: current }, item);
+    return { ...plan, version: sha256(JSON.stringify(plan.files)) };
+  }
+
+  async function approve({
+    item: id,
+    ...seen
+  }: Extract<BookAction, { type: "approve" }>): Promise<ActionResult> {
+    const begun = await enqueue(() => beginApproval(id, seen));
     if ("result" in begun) return begun.result;
-    const { item, current, lock } = begun;
+    const { item, current, planned, lock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
     const record = recordApproval(current.review, id);
     const designs = listDesignFiles(current.review, id);
@@ -706,6 +716,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         items: facts.items,
         record,
         reviewed: facts.sources[id]?.files ?? {},
+        planned,
         confirm: async (approval, changes) => {
           const paths = designs.flatMap(({ file }) =>
             Object.keys(followChanges(filesOfDesign(facts, file), changes)),
@@ -887,12 +898,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
 
   async function beginApproval(
     id: string,
-    source: string,
+    seen: { source: string; plan: string },
   ): Promise<
     | { result: ActionResult }
     | {
         item: ReviewItem;
         current: Current;
+        planned: ApprovalPlan["files"];
         lock: ApprovalLock;
       }
   > {
@@ -923,14 +935,25 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       const found = review.review(id);
       if (found.status === "approved")
         return refused(current, `${item.name} is already approved.`);
-      if (found.source !== source) return refused(current, changedText(item));
+      if (found.source !== seen.source)
+        return refused(current, changedText(item));
       if (found.missing.length > 0)
         return refused(current, notReadyText(item, found.missing));
+      // The folders can change without a change of the item.
+      const plan = await readPlan(snapshot, item);
+      if (plan.problem !== null) return refused(current, plan.problem);
+      if (plan.version !== seen.plan)
+        return {
+          result: {
+            ...fail(current, otherPlanText(item)),
+            hasOtherPlan: true,
+          },
+        };
       approving = { item: id, step: "Starting" };
       frozen = snapshot;
       tester.update([]);
       hasBegun = true;
-      return { item, current, lock };
+      return { item, current, planned: plan.files, lock };
     } finally {
       if (!hasBegun) await lock.release();
     }
@@ -1070,22 +1093,20 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         const { review, snapshot, state } = current;
         const item = review.item(id);
         if (!item) return null;
-        if (state.approving)
-          return {
-            files: [],
-            problem: "An approval is running. Try again after it.",
-          };
-        const blocked = blockedText(current);
-        if (blocked !== null) return { files: [], problem: blocked };
-        return files.planApproval({ appDir, config: snapshot.config }, item);
+        const blocked = state.approving
+          ? "An approval is running. Try again after it."
+          : blockedText(current);
+        return blocked === null
+          ? readPlan(snapshot, item)
+          : { files: [], problem: blocked, version: "" };
       }),
     saveSettings: (request) =>
       track(() => enqueue(() => writeSettings(request))),
-    countReopened: (devices) =>
+    countReopened: (previews) =>
       track(async () => {
         const { snapshot, stored, isVerified } = await readCurrent();
         return isVerified
-          ? countReopened(snapshot.facts, stored.saved, devices)
+          ? countReopened(snapshot.facts, stored.saved, previews)
           : null;
       }),
     readSitePages: () =>
@@ -1128,6 +1149,9 @@ const notReadyText = (
   missing: readonly { text: string }[],
 ): string =>
   `${name} is not ready. ${missing.map(({ text }) => text).join(" ")}`;
+
+const otherPlanText = ({ name }: ReviewItem): string =>
+  changedText({ name: `The list of files that Approve changes for ${name}` });
 
 function viewOf({ snapshot, stored, state }: Current, actor: Actor) {
   if (actor.role === "reviewer") return state;
