@@ -81,6 +81,7 @@ import {
   resolvePackageCss,
   resolveThemeCssEntries,
 } from "../core/theme-files";
+import { FileConflict, withFileTransaction } from "../core/transaction";
 import { KIT_VERSION } from "../core/version";
 import { hasToken, parseTheme } from "../theme/parse";
 import { hasCode } from "../review/lock";
@@ -273,7 +274,7 @@ async function initialize(
   if (missingAliases.length > 0) {
     return failedResult(result, 2, {
       id: "components.invalid",
-      message: `${missingAliases.map(({ message }) => message).join(" ")} Add the entry to tsconfig.json or change the alias in components.json, and run init again.`,
+      message: `${missingAliases.map(({ message }) => message).join(" ")} Add the entry or change the alias in components.json, and run init again.`,
       file: "components.json",
     });
   }
@@ -527,16 +528,13 @@ async function initialize(
   }
 
   if (hasWorkflows) {
-    for (const workflow of workflows)
-      writeTemplate(files, config, workflow, result);
+    // A hash of an earlier run does not say what is in the file now.
+    const kept = workflows.filter(
+      (workflow) =>
+        writeTemplate(files, config, workflow, result) === "modified",
+    )[0];
     files.writeConfig(config);
     if (workflows.some(({ path }) => result.created.includes(path))) {
-      // A file with a hash is one of these two that a person edited.
-      const kept = workflows.find(
-        ({ path }) =>
-          !Object.hasOwn(config.templateHashes ?? {}, path) &&
-          result.skipped.some((entry) => entry.path === path),
-      );
       result.nextSteps.push(
         ...(kept
           ? [describeKeptWorkflow(kept.path)]
@@ -785,14 +783,33 @@ export class ProjectFiles {
   }
 
   /**
-   * Writes a file whose text was `compared` when someone decided about it. False
-   * when it has another text by now, which stays as it is.
+   * Replaces a file whose text was `compared` when someone decided about it.
+   * Returns the conflict when it has another text by the moment of the write.
+   * That text stays, at the path or in the `copy` of the conflict.
    */
-  replace(path: string, compared: string, content: string): boolean {
-    if (!this.dryRun && readText(join(this.appDir, path)) !== compared)
-      return false;
-    this.write(path, content);
-    return true;
+  async replace(
+    path: string,
+    compared: string,
+    content: string,
+  ): Promise<FileConflict | null> {
+    if (this.dryRun) {
+      this.write(path, content);
+      return null;
+    }
+    try {
+      await withFileTransaction([], (transaction) =>
+        transaction.write(
+          join(this.appDir, path),
+          content,
+          Buffer.from(compared),
+        ),
+      );
+    } catch (error) {
+      if (error instanceof FileConflict) return error;
+      throw error;
+    }
+    this.record(path, false);
+    return null;
   }
 
   /** Keeps the comments and formatting of an existing design-kit.json. */
@@ -833,13 +850,14 @@ function sortKeys(value: unknown): unknown {
 /**
  * Creates a generated file and records its hash. It never records the hash of
  * a file with other content, because `update` would then overwrite that file.
+ * Returns why it left such a file alone, or null when the template is in place.
  */
 function writeTemplate(
   files: ProjectFiles,
   config: DesignKitConfig,
   { path, content }: RenderedTemplate,
   result: CommandResult,
-): void {
+): "outdated" | "modified" | null {
   // .storybook/main.js and .storybook/main.ts must not both exist.
   const stem = path.startsWith(".storybook/") ? path.replace(/\.ts$/, "") : "";
   const other = stem ? findConfigFile(files.appDir, stem) : null;
@@ -850,17 +868,16 @@ function writeTemplate(
   const recorded = config.templateHashes?.[path];
   if (current !== null && !(target === path && hasHash(current, hash))) {
     const untouched = recorded !== undefined && hasHash(current, recorded);
-    result.skipped.push({
-      path: target,
-      reason: untouched ? "outdated" : "modified",
-    });
-    return;
+    const reason = untouched ? "outdated" : "modified";
+    result.skipped.push({ path: target, reason });
+    return reason;
   }
   if (current === null && !files.create(path, content)) {
     result.skipped.push({ path, reason: "modified" });
-    return;
+    return "modified";
   }
   config.templateHashes = { ...config.templateHashes, [path]: hash };
+  return null;
 }
 
 interface WantedPackage {

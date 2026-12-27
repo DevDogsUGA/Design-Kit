@@ -43,7 +43,7 @@ export function compareStoryCss(appDir: string): StoryCssProblem[] {
       storybook.tailwind
         ? {
             file: test,
-            message: `Storybook and its config ${vite} load Tailwind CSS, but the story tests in ${test} do not. Add tailwindcss() from @tailwindcss/vite to the plugins of that project. Otherwise the tests check stories without their styles.`,
+            message: `Storybook and its config ${vite} load Tailwind CSS, but the story tests in ${test} do not. Add tailwindcss() from @tailwindcss/vite to the plugins of the story tests. Otherwise the tests check stories without their styles.`,
           }
         : {
             file: vite ?? test,
@@ -58,7 +58,7 @@ export function compareStoryCss(appDir: string): StoryCssProblem[] {
   if (missing.length > 0) {
     problems.push({
       file: test,
-      message: `Storybook reads ${missing.map((key) => `css.${key}`).join(", ")} from ${vite}, but the story tests in ${test} do not. Give their project the same options, such as { ...createStorybookTestProject({ ... }), css: { ... } }.`,
+      message: `Storybook reads ${missing.map((key) => `css.${key}`).join(", ")} from ${vite}, but the story tests in ${test} do not. Give the story tests the same options, such as { ...createStorybookTestProject({ ... }), css: { ... } }.`,
     });
   }
   return problems;

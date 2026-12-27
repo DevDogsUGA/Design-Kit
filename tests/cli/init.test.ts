@@ -38,6 +38,7 @@ import {
   writeDesignKitConfig,
 } from "../../src/core/config";
 import { PromptCancelledError } from "../../src/core/notifier";
+import { FileTransaction } from "../../src/core/transaction";
 import { KIT_VERSION } from "../../src/core/version";
 import {
   withRunner,
@@ -2571,7 +2572,30 @@ describe("the workflows of the design review", () => {
       { run: createRun(), terminal, stderr: () => undefined },
     );
 
-  it("stops an update when someone edits the file during it", async () => {
+  /** Saves the file directly before Design-Kit writes it. */
+  const saveBeforeWrite = (path: string, text: string) => {
+    const change = FileTransaction.prototype.write;
+    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
+      this: FileTransaction,
+      ...args
+    ) {
+      if (args[0] === join(app, path)) write(path, text);
+      change.apply(this, args);
+    });
+    const plain = ProjectFiles.prototype.write;
+    vi.spyOn(ProjectFiles.prototype, "write").mockImplementation(function (
+      this: ProjectFiles,
+      ...args
+    ) {
+      if (args[0] === path) write(path, text);
+      plain.apply(this, args);
+    });
+  };
+
+  it.each([
+    ["after update read it", saveAfterRead],
+    ["directly before the write", saveBeforeWrite],
+  ])("stops an update when someone edits the file %s", async (_, save) => {
     createRepository();
     writeProject();
     await init({ githubWorkflows: true });
@@ -2583,9 +2607,14 @@ describe("the workflows of the design review", () => {
       kitVersion: "0.5.0",
       templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
     });
-    const reading = saveAfterRead(REVIEW, "name: Mine\n");
+    save(REVIEW, "name: Mine\n");
     const result = await update();
-    reading.mockRestore();
+    vi.restoreAllMocks();
+    expect(result.updated).not.toContain(REVIEW);
+    expect(readdirSync(dirname(join(app, REVIEW))).sort()).toEqual([
+      "design-build.yml",
+      "design-review.yml",
+    ]);
     expect(result).toMatchObject({
       ...{ ok: false, exitCode: 1 },
       diagnostics: [{ id: "update.file-changed", file: REVIEW }],
@@ -2594,6 +2623,47 @@ describe("the workflows of the design review", () => {
     expect(hashes()[REVIEW]).toBe(sha256(old));
     // So the next command still says that an update is due.
     expect(readDesignKitConfig(app).kitVersion).toBe("0.5.0");
+  });
+
+  it("names the file with an edit that could not stay at its path", async () => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    const old = "name: Older\n";
+    write(REVIEW, old);
+    writeDesignKitConfig(app, {
+      ...readDesignKitConfig(app),
+      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
+    });
+    const folder = dirname(REVIEW);
+    const others = () =>
+      readdirSync(join(app, folder))
+        .map((name) => `${folder}/${name}`)
+        .filter((path) => path !== REVIEW && path !== BUILD);
+    const change = FileTransaction.prototype.write;
+    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
+      this: FileTransaction,
+      ...args
+    ) {
+      change.apply(this, args);
+      // One program still has the old file open, and another saves the new one.
+      for (const path of others()) write(path, "name: Late\n");
+      write(REVIEW, "name: Mine\n");
+    });
+    const result = await update();
+    vi.restoreAllMocks();
+    const [copy, ...rest] = others();
+    expect(rest).toEqual([]);
+    expect([read(REVIEW), read(copy!)].sort()).toEqual([
+      "name: Late\n",
+      "name: Mine\n",
+    ]);
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostics: [
+        { id: "update.file-changed", message: expect.stringContaining(copy!) },
+      ],
+    });
   });
 
   it("adds none without the flag, and says nothing about them", async () => {
@@ -2647,6 +2717,39 @@ describe("the workflows of the design review", () => {
     expect(again.created).toEqual([own]);
     expect(again.nextSteps.join()).toContain("Settings, Rules");
     expect(again.nextSteps.join()).toContain("owns the branch");
+  });
+
+  it.each([
+    [REVIEW, BUILD],
+    [BUILD, REVIEW],
+  ])("says so too when an earlier run wrote %s", async (own, other) => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    write(own, "name: Mine\n");
+    rmSync(join(app, other));
+    const result = await init({ githubWorkflows: true });
+    expect(result.created).toEqual([other]);
+    expect(read(own)).toBe("name: Mine\n");
+    const steps = result.nextSteps.filter((step) => step.includes(".yml"));
+    expect(steps).toEqual([expect.stringContaining(`${own} was there`)]);
+    expect(result.nextSteps.join()).not.toContain("Settings, Rules");
+  });
+
+  it("gives the setup when the other file is one of an older version", async () => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    const old = "name: Older\n";
+    write(REVIEW, old);
+    writeDesignKitConfig(app, {
+      ...readDesignKitConfig(app),
+      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
+    });
+    rmSync(join(app, BUILD));
+    const result = await init({ githubWorkflows: true });
+    expect(result.created).toEqual([BUILD]);
+    expect(result.nextSteps.join()).toContain("Settings, Rules");
   });
 
   it("never replaces a file that appears during the run", async () => {
@@ -2852,6 +2955,45 @@ describe("an alias that tsconfig.json does not have", () => {
     });
     writeAliases({ utils: "@acme/ui/lib/utils" });
     expect((await init()).exitCode).toBe(0);
+  });
+
+  it.each([
+    { "#ui": "./src/parts/ui", "#hooks": "./src/parts/hooks" },
+    { "#ui/*": "./src/parts/ui/*", "#hooks/*": "./src/parts/hooks/*.ts" },
+    { "#*": { types: "./types/*", default: "./src/parts/*" } },
+  ])("takes the folders from the package imports %j", async (imports) => {
+    writeProject({ packageJson: { imports } });
+    writeAliases({ ui: "#ui", hooks: "#hooks" });
+    const { exitCode, diagnostics } = await init();
+    expect(exitCode).toBe(0);
+    expect(diagnostics.map(({ id }) => id)).not.toContain("components.invalid");
+    expect(JSON.parse(read("design-kit.json"))).toMatchObject({
+      paths: { ui: "src/parts/ui", hooks: "src/parts/hooks" },
+    });
+  });
+
+  it.each([
+    ["utils", "#lib/utlis"],
+    ["components", "#component"],
+    // Design-Kit cannot use a folder of another package.
+    ["ui", "#shared"],
+  ])("stops for %s with %s, which no import has", async (key, alias) => {
+    writeProject({
+      packageJson: {
+        imports: {
+          "#lib/utils": "./src/lib/utils.ts",
+          "#components/*": "./src/components/*",
+          "#shared/*": "@acme/ui/*",
+        },
+      },
+    });
+    writeAliases({ [key]: alias });
+    const before = snapshot();
+    const { exitCode, diagnostics } = await init();
+    expect(exitCode).toBe(2);
+    expect(diagnostics[0]?.message).toContain(`${key} alias "${alias}"`);
+    expect(diagnostics[0]?.message).toContain("imports in package.json");
+    expect(snapshot()).toEqual(before);
   });
 });
 

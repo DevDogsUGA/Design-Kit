@@ -96,7 +96,7 @@ export function renderWorkflows(
 
 /** For a run that added only one workflow. */
 export const describeKeptWorkflow = (path: string): string =>
-  `${path} was there already and is no file of Design-Kit, so init left it alone and added only the other workflow. The design review needs both. Give your file another name, and run "design-kit init --github-workflows" again.`;
+  `${path} was there already and differs from the file of Design-Kit, so init left it alone and added only the other workflow. The design review needs both. If the file is a workflow of your own, give it another name, and run "design-kit init --github-workflows" again. If it is the file of Design-Kit with your edits, check that it still does its part.`;
 
 /** What a person has to do on GitHub, because Design-Kit changes no setting. */
 export function listWorkflowSteps(
