@@ -152,25 +152,33 @@ function openGitLab(): World {
     created_at: at,
     updated_at: at,
   });
-  const answer = (path: string, method: string, body: unknown): FakeAnswer => {
+  const answer = (path: string, body: unknown): FakeAnswer => {
     if (isDamaged) return { body: { message: "ok" } };
-    if (path.includes("/notes")) {
-      if (method === "POST") {
-        const note = {
-          id: 301 + stored.length,
-          body: String(read(body, "body")),
-          at: timeAt(stored.length),
-        };
-        stored.push(note);
-        return { status: 201, body: noteOf(note) };
-      }
-      const query = new URLSearchParams(path.split("?")[1]);
-      // The default of GitLab is the newest first.
-      const sorted =
-        query.get("sort") === "asc" ? stored : [...stored].reverse();
-      const size = Number(query.get("per_page"));
-      const start = (Number(query.get("page")) - 1) * size;
-      return { body: sorted.slice(start, start + size).map(noteOf) };
+    if (path.endsWith("/graphql")) {
+      const start = Number(read(read(body, "variables"), "after") ?? 0);
+      const notes = {
+        pageInfo: {
+          hasNextPage: start + 100 < stored.length,
+          endCursor: String(start + 100),
+        },
+        nodes: stored.slice(start, start + 100).map((note) => ({
+          ...gitlab.graphNote.answer,
+          id: `gid://gitlab/Note/${note.id}`,
+          url: `${gitlab.mergeRequest.answer.web_url}#note_${note.id}`,
+          body: note.body,
+          createdAt: note.at,
+        })),
+      };
+      return { body: { data: { project: { mergeRequest: { notes } } } } };
+    }
+    if (path.endsWith("/notes")) {
+      const note = {
+        id: 301 + stored.length,
+        body: String(read(body, "body")),
+        at: timeAt(stored.length),
+      };
+      stored.push(note);
+      return { status: 201, body: noteOf(note) };
     }
     if (path.includes("/statuses/")) {
       last = read(body, "state");
@@ -183,9 +191,7 @@ function openGitLab(): World {
       return { body: gitlab.mergeRequest.answer };
     return { body: gitlab.project.answer };
   };
-  const { fetch } = fakeFetch(({ path, method, body }) =>
-    answer(path, method, body),
-  );
+  const { fetch } = fakeFetch(({ path, body }) => answer(path, body));
   const options = { project: "example/app", fetch, token: TOKEN };
   return {
     client: createGitLabClient({ ...options, number: 133 }),

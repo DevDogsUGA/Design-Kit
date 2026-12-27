@@ -1,5 +1,5 @@
 {
-  "about": "Sample answers from the documentation of GitLab 19.8, read on December 27, 2026. Only the fields that src/host/gitlab.ts reads are here, and the name of the author is changed. No answer is from a real GitLab.",
+  "about": "Sample answers from the documentation of GitLab 19.8, read on December 27, 2026. Only the fields that src/host/gitlab.ts reads are here, and the name of the author is changed. Only graphNote has the form of a real answer, from a public merge request on gitlab.com, with other values.",
   "mergeRequest": {
     "source": "https://docs.gitlab.com/api/merge_requests/#retrieve-a-merge-request",
     "answer": {
@@ -18,7 +18,10 @@
   },
   "project": {
     "source": "https://docs.gitlab.com/api/projects/#retrieve-a-project",
-    "answer": { "default_branch": "main" }
+    "answer": {
+      "default_branch": "main",
+      "path_with_namespace": "example/app"
+    }
   },
   "mergeBase": {
     "source": "https://docs.gitlab.com/api/repositories/#get-merge-base",
@@ -35,15 +38,21 @@
       "system": false
     }
   },
-  "systemNote": {
-    "source": "https://docs.gitlab.com/api/notes/#list-all-issue-notes",
+  "graphNote": {
+    "source": "https://docs.gitlab.com/api/graphql/reference/objects/#note",
     "answer": {
-      "id": 302,
-      "body": "closed",
-      "author": { "id": 1, "username": "pipin" },
-      "created_at": "2013-10-02T09:22:45Z",
-      "updated_at": "2013-10-02T10:22:45Z",
-      "system": true
+      "id": "gid://gitlab/Note/301",
+      "url": "https://gitlab.com/example/app/-/merge_requests/133#note_301",
+      "body": "Comment for MR",
+      "createdAt": "2013-10-02T08:57:14Z",
+      "lastEditedBy": null,
+      "system": false,
+      "position": null,
+      "author": {
+        "id": "gid://gitlab/User/1",
+        "username": "pipin",
+        "type": "HUMAN"
+      }
     }
   },
   "discussion": {

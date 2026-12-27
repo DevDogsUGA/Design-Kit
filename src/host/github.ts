@@ -71,12 +71,12 @@ export function createGitHubClient(options: GitHubOptions): ReviewClient {
   if (token === undefined)
     return {
       ...reader,
-      listComments: async () => {
-        const list = await listPages(send, comments, (value) =>
-          listOf(value, "list of comments"),
-        );
-        return sortComments(list.map(readRestComment));
-      },
+      listComments: async () =>
+        sortComments(
+          await listPages(send, comments, (value) =>
+            listOf(value, "list of comments").map(readRestComment),
+          ),
+        ),
     };
 
   return {
@@ -425,7 +425,7 @@ async function query(
   text: string,
   variables: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const { value, headers } = await send("POST", "/graphql", {
+  const { value, headers, clean } = await send("POST", "/graphql", {
     query: text,
     variables,
   });
@@ -433,7 +433,7 @@ async function query(
   if (errors === undefined) return recordOf(data, "result");
   const [first] = listOf(errors, "list of errors");
   const { type, message } = isRecord(first) ? first : {};
-  const reason = `GitHub refused the query: ${cutText(String(message), 300)}`;
+  const reason = `GitHub refused the query: ${cutText(clean(String(message)), 300)}`;
   switch (type) {
     case "NOT_FOUND":
       throw new HostError({ kind: "not-found" }, reason);

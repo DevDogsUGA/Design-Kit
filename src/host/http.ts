@@ -19,6 +19,11 @@ export interface Answer {
   /** Null for an answer without a body. */
   value: unknown;
   headers: Headers;
+  /**
+   * Removes the token from a text of the host. GraphQL reports its errors with
+   * status 200, so the caller has to use this for them. Cut the text after it.
+   */
+  clean: (text: string) => string;
 }
 
 export type Send = (
@@ -82,7 +87,7 @@ export function createSend(api: Api, options: HttpOptions): Send {
         throw invalid(
           `${api.name} answered "${method} ${clean(path)}" without JSON.`,
         );
-      return { value, headers: response.headers };
+      return { value, headers: response.headers, clean };
     }
     // A cut before `clean` could leave the first part of a token.
     const reason = clean(describe(value)).slice(0, LONGEST_REASON);
@@ -174,14 +179,35 @@ function readRetryTime(headers: Headers): number {
 }
 
 const PAGE_SIZE = 100;
+const LIST_TRIES = 4;
 
-/** Reads every page of a list. It fails as a whole when one page fails. */
-export async function listPages(
+/**
+ * Reads every page of a list. It fails as a whole when one page fails. When
+ * someone deletes an entry between two pages, the first one of the next page
+ * moves to a page that was read already. So a list with several pages counts
+ * only after two readings in a row had the same entries.
+ */
+export async function listPages<T extends { id: string }>(
   send: Send,
   path: string,
-  read: (value: unknown) => unknown[],
-): Promise<unknown[]> {
-  const entries: unknown[] = [];
+  read: (value: unknown) => T[],
+): Promise<T[]> {
+  let before: string | null = null;
+  for (let attempt = 1; attempt <= LIST_TRIES; attempt++) {
+    const entries = await readPages(send, path, read);
+    const ids = entries.map(({ id }) => id).join();
+    if (entries.length < PAGE_SIZE || ids === before) return entries;
+    before = ids;
+  }
+  throw invalid("The list changed during each reading. Try again.");
+}
+
+async function readPages<T>(
+  send: Send,
+  path: string,
+  read: (value: unknown) => T[],
+): Promise<T[]> {
+  const entries: T[] = [];
   for (let page = 1; ; page++) {
     const { value } = await send(
       "GET",

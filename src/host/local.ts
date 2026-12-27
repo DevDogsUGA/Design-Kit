@@ -67,7 +67,11 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
 
   async function readPlace(): Promise<{ branch: string | null; head: string }> {
     const branch = await git.readBranch();
-    const head = await git.readCommit("HEAD");
+    // Someone can switch the branch between two commands, so nothing after the
+    // first one reads HEAD again.
+    const head = await git.readCommit(
+      branch === null ? "HEAD" : `refs/heads/${branch}`,
+    );
     if (head === null)
       throw invalid("The repository has no commit, so there is no change yet.");
     // No branch has a space in its name.
@@ -96,7 +100,7 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
           id: branch ?? head,
           url: null,
           head: uncommitted ? null : head,
-          base: await git.readBase(options.defaultBranch),
+          base: await git.readBase(head, options.defaultBranch),
           author: null,
           fromFork: false,
         };
@@ -112,7 +116,10 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
         // Whoever can write here can write every comment, so all of them are one
         // person. The name is only shown.
         const name = (await git.readUserName()) ?? userInfo().username;
-        return file.add({ id: "local", name, isBot: false }, body);
+        // The wait for the lock can be long, so this looks at the branch again.
+        return file.add({ id: "local", name, isBot: false }, body, async () => {
+          await readPlace();
+        });
       }),
   };
 }
@@ -203,13 +210,16 @@ function createGit(cwd: string, run: RunCommand) {
         "",
       ) ?? null,
     readUserName: async () => (await read("config", "user.name")) || null,
-    readBase: async (named: string | undefined): Promise<Change["base"]> => {
+    readBase: async (
+      head: string,
+      named: string | undefined,
+    ): Promise<Change["base"]> => {
       for (const { branch, ref } of await listDefaults(named)) {
         if ((await readCommit(ref)) === null) continue;
-        const commit = await read("merge-base", ref, "HEAD");
+        const commit = await read("merge-base", ref, head);
         if (commit === null)
           throw invalid(
-            `HEAD and ${branch} share no commit. In a shallow clone, fetch the whole history.`,
+            `The commit ${head} and ${branch} share no commit. In a shallow clone, fetch the whole history.`,
           );
         return { branch, commit: commitOf(commit, "merge base") };
       }
@@ -248,26 +258,32 @@ function createCommentFile(appDir: string, change: string) {
   const lockPath = path.replace(/\.json$/, ".lock");
 
   async function read(): Promise<SavedComments> {
-    await refuseLinks(state, folder);
+    await refuseLinks(state, folder, path);
     const text = await readText(path);
     if (text === null) return EMPTY;
     try {
-      return parseComments(text);
+      return parseComments(text, change);
     } catch {
       // An empty list could hide a request for changes.
       throw invalid(
-        `${path} is damaged, so its comments cannot be read. Repair it or delete it.`,
+        `${path} is damaged or about another branch, so its comments cannot be read. Repair it or delete it.`,
       );
     }
   }
 
-  async function add(author: Person, body: string): Promise<HostComment> {
+  /** `check` runs while this holds the lock, and throws to save nothing. */
+  async function add(
+    author: Person,
+    body: string,
+    check: () => Promise<void>,
+  ): Promise<HostComment> {
     await refuseLinks(state, folder);
     // `promote` removes a state folder that holds nothing else. With this folder
     // in it, it stays, and then it gets the file that makes Git ignore it.
     await mkdir(folder, { recursive: true, mode: 0o700 });
     prepareStateFolder(appDir);
     return withLock(lockPath, async (lock) => {
+      await check();
       const { lastId, comments } = await read();
       // A clock can go back. The newest comment still has to be the last one.
       const now = new Date().toISOString();
@@ -299,7 +315,7 @@ function createCommentFile(appDir: string, change: string) {
   return { read, add };
 }
 
-/** A link can lead to the review of another app. */
+/** A link can lead to the review of another app or of another branch. */
 async function refuseLinks(...paths: string[]): Promise<void> {
   for (const path of paths) {
     const found = await lstat(path).catch((error: unknown) => {
@@ -307,7 +323,9 @@ async function refuseLinks(...paths: string[]): Promise<void> {
       throw error;
     });
     if (found?.isSymbolicLink())
-      throw invalid(`${path} is a link. Replace it with a folder.`);
+      throw invalid(
+        `${path} is a link, and Design-Kit follows none. Delete it.`,
+      );
   }
 }
 
@@ -357,9 +375,10 @@ async function replace(path: string, text: string, lock: Lock): Promise<void> {
   }
 }
 
-function parseComments(text: string): SavedComments {
+function parseComments(text: string, change: string): SavedComments {
   const saved = recordOf(JSON.parse(text), "review");
   if (saved.schemaVersion !== 1) throw invalid("Another version wrote it.");
+  if (saved.change !== change) throw invalid("It is about another branch.");
   const comments = listOf(saved.comments, "list of comments").map(readComment);
   return {
     lastId: Math.max(

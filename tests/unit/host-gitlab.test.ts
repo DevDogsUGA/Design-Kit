@@ -1,4 +1,4 @@
-/** Nobody has tested the adapter on a real GitLab. These answers are samples. */
+/** Nobody has tested a write on a real GitLab. These answers are samples. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createGitLabClient,
@@ -6,6 +6,7 @@ import {
 } from "../../src/host/gitlab";
 import {
   expectProblem,
+  failureOf,
   type FakeAnswer,
   type FakeRequest,
   fakeFetch,
@@ -28,10 +29,11 @@ function open(answer: Answer, options: { token?: string; url?: string } = {}) {
   return { client, requests };
 }
 
-function openGate(answer: Answer) {
+function openGate(answer: Answer, pipelineId?: number) {
   const { fetch, requests } = fakeFetch(answer);
   const gate = createGitLabGatekeeper({
     ...{ project: "example/app", fetch, token: TOKEN },
+    ...(pipelineId !== undefined && { pipelineId }),
   });
   return { gate, requests };
 }
@@ -92,16 +94,29 @@ describe("getChange", () => {
 });
 
 describe("listComments", () => {
-  const note = gitlab.note.answer;
+  const note = gitlab.graphNote.answer;
+  const pageOf = (nodes: unknown[], next: string | null = null) => ({
+    data: {
+      project: {
+        mergeRequest: {
+          notes: {
+            pageInfo: { hasNextPage: next !== null, endCursor: next },
+            nodes,
+          },
+        },
+      },
+    },
+  });
+  const openList = (...nodes: unknown[]) =>
+    open(() => ({ body: pageOf(nodes) }));
 
   it("leaves out system notes and notes on the diff", async () => {
-    const { client, requests } = open(() => ({
-      body: [
-        note,
-        gitlab.systemNote.answer,
-        { ...note, id: 303, type: "DiffNote" },
-      ],
-    }));
+    const { client, requests } = openList(
+      note,
+      { ...note, id: "gid://gitlab/Note/302", system: true },
+      { ...note, id: "gid://gitlab/DiffNote/303", position: {} },
+      { ...note, id: "gid://gitlab/LegacyDiffNote/304" },
+    );
     expect(await client.listComments()).toEqual([
       {
         id: "301",
@@ -112,34 +127,96 @@ describe("listComments", () => {
         isEdited: false,
       },
     ]);
-    expect(requests[0]?.path).toContain(
-      "activity_filter=only_comments&sort=asc",
+    expect(requests).toMatchObject([
+      {
+        path: "gitlab.com/api/graphql",
+        body: { variables: { project: "example/app", iid: "133" } },
+      },
+    ]);
+  });
+
+  it("keeps a comment that became a thread, and the replies to it", async () => {
+    const { client } = openList(
+      { ...note, id: "gid://gitlab/DiscussionNote/301" },
+      { ...note, id: "gid://gitlab/DiscussionNote/302" },
+    );
+    const comments = await client.listComments();
+    expect(comments.map(({ id }) => id)).toEqual(["301", "302"]);
+  });
+
+  it("asks who edited a comment, because other changes move its time", async () => {
+    const lastEditedAt = "2013-10-02T09:00:00Z";
+    const { client } = openList(
+      { ...note, lastEditedAt },
+      { ...note, lastEditedAt, lastEditedBy: { id: "gid://gitlab/User/2" } },
+    );
+    const comments = await client.listComments();
+    expect(comments.map(({ isEdited }) => isEdited)).toEqual([false, true]);
+  });
+
+  it("counts only an account of a person as a person", async () => {
+    const types = ["HUMAN", "SERVICE_ACCOUNT", "SERVICE_USER", "PROJECT_BOT"];
+    const { client } = openList(
+      ...types.map((type) => ({ ...note, author: { ...note.author, type } })),
+      { ...note, author: { ...note.author, type: "GHOST" } },
+      { ...note, author: null },
+    );
+    const comments = await client.listComments();
+    expect(comments.map(({ author }) => author?.isBot)).toEqual([
+      false,
+      true,
+      true,
+      true,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("reads every page, and fails when one is damaged", async () => {
+    const { client, requests } = open((_, count) => ({
+      body: count === 1 ? pageOf([note], "next") : pageOf([note]),
+    }));
+    expect(await client.listComments()).toHaveLength(2);
+    expect(requests[1]?.body).toMatchObject({ variables: { after: "next" } });
+
+    const damaged = [
+      pageOf([note], "same"),
+      pageOf([{ ...note, lastEditedBy: undefined }]),
+      pageOf([{ ...note, position: undefined }]),
+      pageOf([{ ...note, system: undefined }]),
+      pageOf([{ ...note, author: { ...note.author, type: undefined } }]),
+      pageOf([{ ...note, id: "301" }]),
+      { data: null },
+      { ...pageOf([note]), errors: [{ message: `No ${TOKEN}.` }] },
+    ];
+    for (const body of damaged) {
+      const { message, problem } = await failureOf(
+        open(() => ({ body })).client.listComments(),
+      );
+      expect(problem.kind).toBe("invalid");
+      expect(message).not.toContain(TOKEN);
+    }
+    await expectProblem(
+      open(() => ({
+        body: { data: { project: null } },
+      })).client.listComments(),
+      { kind: "not-found" },
     );
   });
 
-  it("takes a later change as an edit", async () => {
-    const updated_at = "2013-10-02T08:57:15Z";
-    const { client } = open(() => ({ body: [{ ...note, updated_at }] }));
-    expect(await client.listComments()).toMatchObject([{ isEdited: true }]);
-  });
-
-  it("knows the accounts of project and group tokens", async () => {
-    const authors = [
-      { id: 2, username: "project_123_bot_4ffca233d8298ea1" },
-      { id: 3, username: "group_123_bot_4ffca233d8298ea1" },
-      { id: 4, username: "helper", bot: true },
-      { id: 5, username: "project_bot_fan" },
-    ];
-    const { client } = open(() => ({
-      body: authors.map((author) => ({ ...note, author })),
+  it("asks for the path of a project that has only a number", async () => {
+    const { fetch, requests } = fakeFetch(({ path }) => ({
+      body: path.endsWith("/graphql") ? pageOf([]) : gitlab.project.answer,
     }));
-    const comments = await client.listComments();
-    expect(comments.map(({ author }) => author?.isBot)).toEqual([
-      true,
-      true,
-      true,
-      false,
+    const client = createGitLabClient({ project: "7", number: 1, fetch });
+    await client.listComments();
+    expect(requests.map(({ path }) => path)).toEqual([
+      "gitlab.com/api/v4/projects/7",
+      "gitlab.com/api/graphql",
     ]);
+    expect(requests[1]?.body).toMatchObject({
+      variables: { project: "example/app" },
+    });
   });
 
   it("only reads without a token", () => {
@@ -330,17 +407,26 @@ describe("setGate", () => {
     expect(always.requests).toHaveLength(3);
   });
 
-  it("accepts a state that the commit has already", async () => {
+  it("accepts a state that the same pipeline has already", async () => {
     const message =
       'Cannot transition status via :enqueue from :pending (Reason(s): Status cannot transition via "enqueue")';
-    const withState = (status: string) =>
-      openGate(({ method }) =>
-        method === "POST"
-          ? { status: 400, body: { message } }
-          : { body: [{ name: "Design review", status }] },
-      ).gate;
-    await withState("pending").setGate(HEAD, gate);
-    await expectProblem(withState("success").setGate(HEAD, gate), {
+    const withState = (status: string, pipelineId?: number) =>
+      openGate(
+        ({ method }) =>
+          method === "POST"
+            ? { status: 400, body: { message } }
+            : { body: [{ name: "Design review", status }] },
+        pipelineId,
+      );
+    const opened = withState("pending", 12);
+    await opened.gate.setGate(HEAD, gate);
+    expect(opened.requests[0]?.body).toMatchObject({ pipeline_id: 12 });
+    expect(opened.requests[1]?.path).toContain("pipeline_id=12");
+    await expectProblem(withState("success", 12).gate.setGate(HEAD, gate), {
+      kind: "invalid",
+    });
+    // Without a pipeline, the status that it finds can be from another one.
+    await expectProblem(withState("pending").gate.setGate(HEAD, gate), {
       kind: "invalid",
     });
   });
@@ -353,6 +439,7 @@ describe("The options", () => {
       createGitLabClient({ project: "a/b", number: 1, fetch, ...options });
     for (const options of [
       { url: "gitlab.com" },
+      { url: "http://git.example.com", token: TOKEN },
       { url: "https://gitlab.com?x=1" },
       { project: "app" },
       { project: "a/../b?c" },

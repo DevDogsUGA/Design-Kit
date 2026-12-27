@@ -22,6 +22,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { type RunCommand, runCommand } from "../../src/core/transaction";
 import {
   commentFileName,
   createLocalClient,
@@ -141,6 +142,57 @@ describe("The change", () => {
   });
 });
 
+describe("A switch of the branch during a call", () => {
+  /** Switches once, right before the first command that `when` accepts. */
+  const switchBefore = (when: (args: readonly string[]) => boolean) => {
+    let isDone = false;
+    const run: RunCommand = (command, args, options) => {
+      if (!isDone && when(args)) {
+        isDone = true;
+        git("switch", "other");
+      }
+      return runCommand(command, args, options);
+    };
+    return run;
+  };
+
+  it("never mixes the head and the base of two branches", async () => {
+    const base = commit("Start");
+    git("switch", "--create", "other");
+    commit("Other");
+    git("switch", "--create", "feat/card", "main");
+    const head = commit("Card");
+    // `main` moves to the other branch, so the two have different merge bases.
+    git("branch", "--force", "main", "other");
+    const calls: ((args: readonly string[]) => boolean)[] = [
+      (args) => args[0] === "rev-parse",
+      (args) => args[0] === "merge-base",
+    ];
+    for (const when of calls) {
+      git("switch", "feat/card");
+      const client = open({ runCommand: switchBefore(when) });
+      expect(await client.getChange()).toMatchObject({
+        id: "feat/card",
+        head,
+        base: { commit: base },
+      });
+    }
+  });
+
+  it("saves no comment after it", async () => {
+    commit("Start");
+    git("branch", "other");
+    const client = open({
+      runCommand: switchBefore((args) => args[0] === "config"),
+    });
+    await expectProblem(add(client, "For main."), {
+      kind: "invalid",
+      reason: "outdated",
+    });
+    expect(existsSync(fileOf("main"))).toBe(false);
+  });
+});
+
 describe("The comments", () => {
   it("are in a private file that Git ignores", async () => {
     commit("Start");
@@ -250,6 +302,22 @@ describe("The comments", () => {
     await expectProblem(open().listComments(), { kind: "invalid" });
     await expectProblem(add(open(), "One."), { kind: "invalid" });
     expect(readdirSync(other)).toEqual([]);
+  });
+
+  it("do not come from a file that is a link or is about another branch", async () => {
+    commit("Start");
+    await add(open(), "For main.");
+    git("switch", "--create", "feat/card");
+    const path = fileOf("feat/card");
+    writeFileSync(path, readFileSync(fileOf("main"), "utf8"));
+    await expectProblem(open().listComments(), { kind: "invalid" });
+    rmSync(path);
+    for (const target of [fileOf("main"), join(reviews(), "missing.json")]) {
+      symlinkSync(target, path);
+      await expectProblem(open().listComments(), { kind: "invalid" });
+      await expectProblem(add(open(), "One."), { kind: "invalid" });
+      rmSync(path);
+    }
   });
 
   it("offer no comments on lines, threads or code review", () => {

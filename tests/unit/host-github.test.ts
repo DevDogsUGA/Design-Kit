@@ -205,6 +205,14 @@ describe("listComments", () => {
 });
 
 describe("Without a token", () => {
+  const [comment] = github.restComments;
+  const listOf = (length: number) =>
+    Array.from({ length }, (_, index) => ({ ...comment, id: index + 1 }));
+  const rangeOf = (path: string): [number, number] => {
+    const page = Number(new URLSearchParams(path.split("?")[1]).get("page"));
+    return [(page - 1) * 100, page * 100];
+  };
+
   it("only reads, and takes a later change as an edit", async () => {
     const { client, requests } = open(
       () => ({ body: github.restComments }),
@@ -228,13 +236,33 @@ describe("Without a token", () => {
   });
 
   it("reads every page", async () => {
-    const [comment] = github.restComments;
-    const full = Array.from({ length: 100 }, () => comment);
+    const stored = listOf(201);
     const { client } = open(
-      (_, count) => ({ body: count < 3 ? full : [comment] }),
+      ({ path }) => ({ body: stored.slice(...rangeOf(path)) }),
       null,
     );
     expect(await client.listComments()).toHaveLength(201);
+  });
+
+  it("misses no comment when someone deletes another one", async () => {
+    const stored = listOf(101);
+    const { client } = open(({ path }, count) => {
+      // Comment 101 moves to the first page after that page was read.
+      if (count === 2) stored.shift();
+      return { body: stored.slice(...rangeOf(path)) };
+    }, null);
+    const comments = await client.listComments();
+    expect(comments).toHaveLength(100);
+    expect(comments.at(-1)?.id).toBe("101");
+  });
+
+  it("fails when the list never stays the same", async () => {
+    const stored = listOf(150);
+    const { client } = open(({ path }) => {
+      stored.shift();
+      return { body: stored.slice(...rangeOf(path)) };
+    }, null);
+    await expectProblem(client.listComments(), { kind: "invalid" });
   });
 
   it("says when the limit of the address is used up", async () => {
@@ -465,6 +493,16 @@ describe("Errors", () => {
       for (const text of texts(await failureOf(client.listComments())))
         expect(text ?? "").not.toMatch(/secret/);
     }
+    // GraphQL reports an error with status 200.
+    const { client } = open(() => ({
+      body: {
+        errors: [
+          { type: "FORBIDDEN", message: `${"x".repeat(292)}${TOKEN} is wrong` },
+        ],
+      },
+    }));
+    for (const text of texts(await failureOf(client.listComments())))
+      expect(text ?? "").not.toMatch(/secret/);
     const failing = createGitHubClient({
       ...{ ...place, number: 1, token: TOKEN },
       fetch: () => Promise.reject(new TypeError(`Bearer ${TOKEN} is wrong`)),
