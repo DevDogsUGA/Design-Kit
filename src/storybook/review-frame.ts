@@ -2,6 +2,7 @@
  * Runs inside a preview frame and answers the review studio, which is a page on
  * another port. The studio cannot read this document, so everything goes
  * through messages. Only the origin that the Vite plugin passes in is answered.
+ * In a bundle, the review page takes the place of the studio.
  */
 import {
   type Edit,
@@ -29,9 +30,12 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
     keepHistory();
     return;
   }
-  // "Open in Storybook" shows the same page inside Storybook's own one.
+  // "Open in Storybook" shows the same page inside Storybook's own one. In a
+  // bundle that page can have the origin of the review page, but it is always in
+  // the folder of this one.
   if (!document.referrer || new URL(document.referrer).origin !== origin)
     return;
+  if (folderOf(document.referrer) === folderOf(location.href)) return;
   keepHistory();
   // The studio has its own comments, so the Agentation decorator stays off.
   document.documentElement.dataset.designKitReview = "";
@@ -106,6 +110,8 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
   if (hot) watchEdits(hot, () => send({ type: "updated" }));
   send({ type: "ready" });
 }
+
+const folderOf = (address: string) => new URL(".", address).href;
 
 /** Calls `onEdit` when this page has the old code of a file. */
 function watchEdits(hot: Hot, onEdit: () => void) {

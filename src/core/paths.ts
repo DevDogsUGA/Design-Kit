@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
 import {
@@ -148,6 +148,12 @@ export function detectFramework(appDir: string): Framework | null {
   if ("vinext" in packages) return "vinext";
   if ("vite" in packages) return "vite";
   return null;
+}
+
+/** The name in package.json, or else the name of the folder. */
+export function readAppName(appDir: string): string {
+  const name = readJson(join(appDir, "package.json"))?.name;
+  return typeof name === "string" && name !== "" ? name : basename(appDir);
 }
 
 /**

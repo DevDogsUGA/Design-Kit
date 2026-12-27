@@ -1,0 +1,174 @@
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import {
+  BUNDLE_FILE_NAME,
+  readBundle,
+  STORYBOOK_FOLDER,
+} from "../bundle/bundle-file";
+import { buildStorybook } from "../bundle/build-storybook";
+import { describeBundle } from "../bundle/describe";
+import {
+  clearFolder,
+  refusalOfFolder,
+  writeBundleFile,
+} from "../bundle/output-folder";
+import { readTestReport, type TestReport } from "../bundle/test-report";
+import type { CommandResult, SharedCliOptions } from "../core/cli-types";
+import { toPosixPath } from "../core/stories";
+import { findStorybook } from "../review/storybook";
+import { OWN_ORIGIN } from "../storybook/review-plugin";
+import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
+import { canLock, withFilesLock } from "./recover";
+
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+export interface BundleOptions extends SharedCliOptions {
+  /** Paths are relative to the current directory of the shell. */
+  out: string;
+  /** Full commit ids. */
+  head: string | undefined;
+  base: string | undefined;
+  /** Origin of the review page. Without it, the bundle's own origin counts. */
+  pageOrigin: string | undefined;
+  /** A JSON report of Vitest. */
+  storyTests: string | undefined;
+}
+
+/**
+ * Builds the app's Storybook and writes `review.json` next to it. That file
+ * comes last, so a folder that has it is complete.
+ */
+export async function runBundle(
+  options: BundleOptions,
+): Promise<CommandResult> {
+  const { cwd: appDir } = options;
+  const result = createResult("bundle");
+  const out = resolve(options.out);
+  const storybook = join(out, STORYBOOK_FOLDER);
+  // Storybook must not build the files of a killed approval.
+  const recovery = canLock(appDir)
+    ? await withFilesLock(appDir, "bundle", async (found) => found)
+    : [];
+  if (recovery.some(({ severity }) => severity === "error"))
+    return refuse(result, 1, ...recovery);
+  result.diagnostics.push(...recovery);
+  const project = loadProject(appDir);
+  if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
+  const program = findStorybook(appDir);
+  if (!program)
+    return refuse(result, 2, {
+      ...errorDiagnostic(
+        "bundle.no-storybook",
+        "Storybook is not installed in this app.",
+      ),
+      fix: "Run design-kit init, or install the packages in package.json.",
+    });
+  const report =
+    options.storyTests === undefined
+      ? null
+      : readReport(resolve(options.storyTests), appDir);
+  if (report && !report.ok)
+    return refuse(result, 2, {
+      ...errorDiagnostic(
+        "bundle.story-tests-invalid",
+        `The report of the story tests cannot be read. ${report.error}`,
+      ),
+      fix: "Pass the file that vitest run --reporter=json --outputFile=<file> writes.",
+    });
+  const refusal = refusalOfFolder(out);
+  if (refusal !== null)
+    return refuse(result, 4, {
+      ...errorDiagnostic(
+        "bundle.folder-not-empty",
+        `The folder ${options.out} has files that this command did not write. ${refusal}`,
+      ),
+      fix: "Pass an empty or a new folder as --out, or delete this one yourself.",
+    });
+
+  const isUpdate = existsSync(join(out, BUNDLE_FILE_NAME));
+  const isNew = !existsSync(out);
+  const stopping = new AbortController();
+  const stop = () => stopping.abort();
+  for (const name of STOP_SIGNALS) process.on(name, stop);
+  let isComplete = false;
+  try {
+    clearFolder(out);
+    const build = await buildStorybook({
+      appDir,
+      program,
+      output: storybook,
+      origin: options.pageOrigin ?? OWN_ORIGIN,
+      signal: stopping.signal,
+    });
+    if (build.kind === "failed")
+      return refuse(
+        result,
+        3,
+        errorDiagnostic(
+          "bundle.storybook-failed",
+          `Storybook did not build.\n${build.output}`,
+        ),
+      );
+    const bundle =
+      build.kind === "built"
+        ? await describeBundle({
+            appDir,
+            config: project.config,
+            head: options.head ?? null,
+            base: options.base ?? null,
+            storyTests: report?.tests ?? null,
+            problems: report?.problems ?? [],
+            storybook,
+          })
+        : null;
+    if (!bundle || stopping.signal.aborted)
+      return refuse(
+        result,
+        1,
+        errorDiagnostic(
+          "bundle.stopped",
+          "The command was stopped, so there is no bundle.",
+        ),
+      );
+    const text = `${JSON.stringify(bundle)}\n`;
+    const reading = readBundle(text);
+    if (reading.kind !== "read")
+      return refuse(
+        result,
+        1,
+        errorDiagnostic("bundle.invalid", reading.error),
+      );
+    writeBundleFile(out, text);
+    isComplete = true;
+    const written = [BUNDLE_FILE_NAME, STORYBOOK_FOLDER].map((name) =>
+      toPosixPath(relative(appDir, join(out, name))),
+    );
+    result[isUpdate ? "updated" : "created"].push(...written);
+    result.diagnostics.push(
+      ...bundle.problems.map((message) => ({
+        id: "bundle.incomplete",
+        severity: "warning" as const,
+        message,
+      })),
+    );
+    return result;
+  } finally {
+    // Without review.json, the next run could not tell whose files these are.
+    if (!isComplete)
+      rmSync(isNew ? out : storybook, { recursive: true, force: true });
+    for (const name of STOP_SIGNALS) process.off(name, stop);
+  }
+}
+
+function readReport(file: string, appDir: string): TestReport {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  return readTestReport(text, appDir);
+}

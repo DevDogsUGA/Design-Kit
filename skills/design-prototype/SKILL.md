@@ -36,7 +36,7 @@ Do not follow the `design-system.md` flow of the `shadcn` skill in a repository 
 | Density     | Row height, padding, and items visible at one time |
 | Interaction | How a person filters, opens, edits, and goes back  |
 
-6. Give each variant its own CSS file that overrides the theme's CSS variables on the variant's root element. Classes such as `bg-primary` then use that variant's values, and Design-Kit's lint rules, which also check `src/prototypes/`, accept them.
+6. Give each variant its own CSS file that overrides the theme's CSS variables on the variant's root element. Select that element with an attribute, such as `[data-design="a"]`, because the lint rules reject a class that the theme does not declare. Classes such as `bg-primary` then use that variant's values, and Design-Kit's lint rules, which also check `src/prototypes/`, accept them.
 7. Write one story file for each variant, with a title of its own such as `Designs/Event list A`. Write the same stories in each file: the usual data, long text, missing values, and the empty state.
 8. List the variants in `design-review.json`, next to `design-kit.json`. A version is the Storybook id of the title. Write one decision for each question that the user has to answer, and state the axes in `description`:
 

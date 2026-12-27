@@ -40,15 +40,15 @@ You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Nod
 
 ## What the package contains
 
-| Part                               | Purpose                                                                    |
-| :--------------------------------- | :------------------------------------------------------------------------- |
-| `design-kit` command               | `init`, `add`, `review`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
-| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story     |
-| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                           |
-| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages      |
-| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side            |
-| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app             |
-| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from           |
+| Part                               | Purpose                                                                              |
+| :--------------------------------- | :----------------------------------------------------------------------------------- |
+| `design-kit` command               | `init`, `add`, `review`, `bundle`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
+| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story               |
+| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                                     |
+| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages                |
+| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side                      |
+| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app                       |
+| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from                     |
 
 The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
@@ -421,11 +421,29 @@ These diagnostics are errors of the command itself:
 | `gate.uncommitted`                           | A warning. Some files are not committed, and the gate did not count them                 |
 | `gate.failed`                                | Another error, such as a damaged file in `.design-kit/reviews/`                          |
 
+### Bundle a pull request
+
+`design-kit bundle` writes the review of an app as static files, so a web page can show a pull request without a server:
+
+```sh
+npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit>
+```
+
+The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own, and refuses a folder with other files. When it cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`.
+
+- `--page-origin <origin>` names the one origin whose page can use Inspect in the previews, such as `https://review.example.com`. Without it, that is the origin of the bundle. The page must not have the referrer policy `no-referrer`.
+- `--story-tests <report>` adds the results of the story tests. The report comes from `vitest run --project storybook --reporter=json --outputFile=<report>`.
+- `--head` and `--base` take full commit ids. The command does not compare them with Git.
+
+The previews run the code of the pull request, and `review.json` can say anything. Put bundles on an origin of their own, without cookies or logins, and name your page with `--page-origin`. Never let a bundle decide whether a pull request can merge. A page that shows the previews can also change props through Storybook's own messages, which every built Storybook takes from any origin.
+
+A build is a production build of React, so Inspect names the element, its text and its path, but not the component or the line of the source. A normal `storybook build` stays as it is.
+
 ### After a killed command
 
-If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`. Approve in a running studio also restores the files of a killed command.
+If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `bundle`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`. Approve in a running studio also restores the files of a killed command.
 
-While another command changes files, `review`, `promote`, `add` and Approve wait up to 2 seconds and then stop with `files.busy`. An open studio keeps its last review meanwhile, and takes no marks or checks until that command ends.
+While another command changes files, `review`, `bundle`, `promote`, `add` and Approve wait up to 2 seconds and then stop with `files.busy`. An open studio keeps its last review meanwhile, and takes no marks or checks until that command ends.
 
 A file that someone else edited in the meantime stays as it is, and a file that someone deleted after Design-Kit changed it stays deleted. Only `design-kit.json` comes back, because no command works without it. The command reports it as `recovery.file-kept`, and its original stays in `.design-kit/recovery`. If a program saves a file that it had open before Design-Kit changed it, the command stops and the file keeps that edit. If the path has another edit too, the message names the file with the first one. When a file cannot be restored, the command stops with `recovery.failed`.
 
@@ -549,7 +567,7 @@ To print it from the installed package instead, run `npx --no -- design-kit skil
 
 ## Upgrade from 0.4
 
-Install the new version, then run `npx --no -- design-kit update`. It says when the Design-Kit text in `AGENTS.md` is from an older version, when the script `review` is missing in `package.json`, and when `.design-kit` is not in `.gitignore`. It changes none of them, and names the `init` command that does. These parts of the public API are new in 0.5.0:
+Install the new version, then run `npx --no -- design-kit update`. It says when the Design-Kit text in `AGENTS.md` is from an older version, when the script `review` is missing in `package.json`, and when `.design-kit` is not in `.gitignore`. It changes none of them, and names the `init` command that does. `init` also adds a `prepare` script, unless you pass `--no-prepare`. These parts of the public API are new in 0.5.0:
 
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.
@@ -579,7 +597,7 @@ If a step fails, the command prints the folder and leaves it in place. Run one f
 
 `node scripts/browser-checks.mjs <fixture>` sets up a copy of a fixture with `init` and runs the browser checks of the studio in it, as CI does. It takes about seven minutes. Names of checks after the fixture, such as `studio frame`, run only those. Chromium comes from `pnpm exec playwright install --only-shell chromium`. To add a check, add its script to the list in that file.
 
-Each check is also a script of its own. They write files into the app and remove them at the end, so use a copy of an app. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. All five take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
+Each check is also a script of its own. They write files into the app and remove them at the end, so use a copy of an app. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. `node scripts/review-bundle-check.mjs <app>` builds a bundle and opens it from a subfolder. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. The bundle check takes it for its own server. All six take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 
