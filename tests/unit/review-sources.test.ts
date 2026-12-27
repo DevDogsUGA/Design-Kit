@@ -703,6 +703,9 @@ describe("the theme", () => {
       [".hero :is(h1, h2)", ["card", "tabs"]],
       ["html.hero", ["card", "tabs"]],
       ["html.hero h1", []],
+      [":is(html, body).hero", ["card", "tabs"]],
+      [":where(:root).hero", ["card", "tabs"]],
+      [".body.hero, .hero.html-page", []],
       // These style only an element of the page.
       [".card-box .hero", []],
       [".hero:has(.card-box)", []],
@@ -710,6 +713,11 @@ describe("the theme", () => {
     ])("ends the approval of what can be inside %s", async (selector, ids) => {
       setPage('<main className="hero" data-kind="build" />');
       expect(await edited(pair(), selector)).toEqual(ids);
+    });
+
+    it("reads an attribute that the page sets with dataset", async () => {
+      setPage('<main ref={(node) => { node.dataset.kind = "build"; }} />');
+      expect(await edited(pair(), "[data-kind]")).toEqual([]);
     });
 
     it("ends the approval of what can render a tag inside", async () => {
@@ -726,12 +734,13 @@ describe("the theme", () => {
         component("html", "const a = <i dangerouslySetInnerHTML={b} />;"),
         component("level", "const Tag = `h${level}`;"),
         component("open", 'import { a } from "gone";'),
+        component("as", 'const A = ({ as: Tag = "b" }) => <Tag />;'),
       ];
       expect(await edited(items, ".hero h1")).toEqual([
-        ...["card", "list", "html", "level", "open"],
+        ...["card", "list", "html", "level", "open", "as"],
       ]);
       expect(await edited(items, ".hero h2:hover")).toEqual([
-        ...["menu", "list", "html", "level", "open"],
+        ...["menu", "list", "html", "level", "open", "as"],
       ]);
       // The page has no part in these.
       expect(await edited(items, "h1")).toEqual(items.map(({ id }) => id));

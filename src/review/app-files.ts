@@ -128,7 +128,12 @@ export function createPageNames(): PageNames {
     isNamedIn(name, files) {
       for (const file of files) {
         const page = cache.get(file);
-        if (!page || !has(page.all, name)) continue;
+        if (!page) continue;
+        // `dataset.kind` sets `data-kind`.
+        const isPossible =
+          has(page.all, name) ||
+          (name.startsWith("data-") && page.all.has("dataset"));
+        if (!isPossible) continue;
         page.set ??= settableNames(page.text, file);
         if (has(page.set, name)) return true;
       }

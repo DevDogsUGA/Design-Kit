@@ -19,7 +19,8 @@ export const NAMED_TAGS: ReadonlySet<string> = new Set(
 
 /**
  * Those of `NAMED_TAGS` that the code of a file can render, and "h" when it puts
- * the number of a heading behind it. Code that sets HTML can render "any" tag.
+ * the number of a heading behind it. Code that sets HTML can render "any" tag, and
+ * so can code that gets the tag in a prop such as `as`.
  */
 export type TagNames = ReadonlySet<string> | "any";
 
@@ -27,7 +28,7 @@ export const canRenderTag = (tags: TagNames, tag: string): boolean =>
   tags === "any" || tags.has(tag) || (/^h\d$/.test(tag) && tags.has("h"));
 
 export function tagsIn(text: string): TagNames {
-  if (/\b(?:innerHTML|dangerouslySetInnerHTML)\b/.test(text)) return "any";
+  if (SETS_HTML.test(text) || TAKES_TAG.test(text)) return "any";
   const found = new Set<string>();
   for (const [, quoted, open, start] of text.matchAll(TAG)) {
     const tag = quoted ?? open ?? start ?? "";
@@ -38,6 +39,10 @@ export function tagsIn(text: string): TagNames {
   return found;
 }
 
+const SETS_HTML = /\b(?:innerHTML|dangerouslySetInnerHTML)\b/;
+/** `{ as: Tag = "h2" }`, `props.as`, `{ as, ...props }` and `tag: ElementType`. */
+const TAKES_TAG =
+  /(?<![\w$-])as\??\s*:|\.as\b|[{,]\s*as\s*[,}=]|\??:\s*(?:React\.)?(?:ElementType|keyof\s+(?:React\.)?(?:JSX\b|HTMLElementTagNameMap))/;
 /** `"h1"`, `<h1>`, and the start of `h${level}`. `"h" + level` has `"h"`. */
 const TAG = /["'`]([a-z][a-z\d]*)["'`]|<([a-z][a-z\d]*)(?=[\s/>])|`(h)\$\{/g;
 /** `<motion.p>`, `jsx(motion.p, {})` and `styled.p`. */

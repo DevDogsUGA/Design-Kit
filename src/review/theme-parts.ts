@@ -366,7 +366,8 @@ export function neededBy(selector: string): SelectorNeeds {
   const compounds = splitSelector(selector);
   const last = compounds.at(-1);
   // The whole page takes its colors and font sizes from these elements.
-  const isPage = !last || /^(?:html|body)(?![\w-])|:root/i.test(last.open);
+  const isPage =
+    !last || /(?<![\w.#-])(?:html|body)(?![\w-])|:root/i.test(last.text);
   const subject = isPage ? NO_NEEDS : needsOf([last]);
   const hasOnlyTag =
     subject.classes.length === 0 && subject.attributes.length === 0;
@@ -422,8 +423,10 @@ function gateAround(gate: Gate): Gate {
 const CLASS = /\.([\w\u0080-\uffff-]+)/g;
 const DATA_ATTRIBUTE = /^\s*(data-[\w\u0080-\uffff-]+)\s*(?:[~|^$*]?=|$)/i;
 
-/** What a selector says about one element, without what is in parentheses. */
+/** What a selector says about one element. */
 interface Compound {
+  text: string;
+  /** The text without what is in parentheses. */
   open: string;
   /** What each `[]` has in it. */
   brackets: string[];
@@ -435,7 +438,7 @@ function splitSelector(selector: string): Compound[] {
   if (selector.includes("\\")) return [];
   const outside = selector.replace(/"[^"]*"|'[^']*'/g, "").trim();
   let depth = 0;
-  let last: Compound = { open: "", brackets: [] };
+  let last: Compound = { text: "", open: "", brackets: [] };
   let bracket: string | null = null;
   const compounds = [last];
   for (const character of outside) {
@@ -451,9 +454,10 @@ function splitSelector(selector: string): Compound[] {
     } else if (depth > 0) {
       if (bracket !== null) bracket += character;
     } else if (/[\s>+~]/.test(character)) {
-      last = { open: "", brackets: [] };
+      last = { text: "", open: "", brackets: [] };
       compounds.push(last);
     } else last.open += character;
+    last.text += character;
     if (depth < 0) return [];
   }
   return depth === 0 ? compounds : [];

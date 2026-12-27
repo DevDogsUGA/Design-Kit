@@ -405,7 +405,7 @@ describe("the text of a part", () => {
 
 it.each([
   ['<h1 className="a">A</h1>; <li>', "h1 li"],
-  ['jsx("h1", {}), as = \'td\'; type Tag = "p"', "h1 p td"],
+  ['jsx("h1", {}), tag =\'td\'; type Tag = "p"', "h1 p td"],
   ['`h${level}`; "h" + level', "h"],
   [
     "<motion.p />; jsx(motion.li, {}); const A = motion.nav; b.h2",
@@ -417,9 +417,24 @@ it.each([
   expect([...tagsIn(code)].sort().join(" ")).toBe(tags);
 });
 
-it("takes code that sets HTML for any tag", () => {
-  expect(tagsIn("<p dangerouslySetInnerHTML={text} />")).toBe("any");
+it.each([
+  "<p dangerouslySetInnerHTML={text} />",
+  '({ as: Tag = "p", ...props }) => <Tag />',
+  "function Text({ size, as, ...props }: Props) {}",
+  "const Tag = props.as ?? 'p';",
+  "interface Props { as?: Tag }",
+  "interface Props { tag: React.ElementType }",
+  "interface Props { tag?: keyof JSX.IntrinsicElements }",
+])("%s can render any tag", (code) => {
+  expect(tagsIn(code)).toBe("any");
 });
+
+it.each(["import { a as b, c as d } from 'x'", "import * as a from 'x'"])(
+  "%s renders nothing",
+  (code) => {
+    expect(tagsIn(code)).toEqual(new Set());
+  },
+);
 
 it.each([
   [".a", ["a"], ["a"]],
