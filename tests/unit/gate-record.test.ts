@@ -177,6 +177,7 @@ describe("A comment without a record", () => {
     ["a fence of another language", `\`\`\`js\n${json}\n\`\`\``],
     ["a quote", `> \`\`\`json\n> ${json}\n> \`\`\`\n\nI agree.`],
     ["a quote whose later lines lost their mark", `> \`\`\`json\n${json}\n`],
+    ["a quote of GitLab", `>>>\n${fence(json)}\n>>>\n\nI agree.`],
     ["a block in a longer fence", `\`\`\`\`md\n${fence(json)}\n\`\`\`\``],
     ["a block in a fence of tildes", `~~~\n${fence(json)}\n~~~`],
     ["a block in an open fence", `\`\`\`text\n${"````json"}\n${json}`],
@@ -199,6 +200,17 @@ describe("A record", () => {
   it("can have other text and other blocks around it", () => {
     const body = `Hello\n\n${block({ a: 1 })}\n\n${block(withItems(approval))}\nBye`;
     expect(read(body).items).toEqual([approval]);
+  });
+
+  it("can follow a quote of GitLab, or a mark that opens none", () => {
+    const old = block({ designKitReview: 1, items: [] });
+    const own = block(withItems(approval));
+    for (const body of [
+      `>>>\n${old}\n>>>\n\n${own}`,
+      `${own}\n>>>`,
+      `>>>\n${own}`,
+    ])
+      expect(read(body).items).toEqual([approval]);
   });
 
   it("can have the line ends of Windows, a longer fence and tildes", () => {

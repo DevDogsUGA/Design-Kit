@@ -161,7 +161,8 @@ interface JsonBlock {
 
 /**
  * The fenced `json` blocks, by the rules of Markdown. A line in a quote starts
- * with ">", so it opens none, and neither does a line inside another block.
+ * with ">", so it opens none, and neither does a line inside another block. In
+ * GitLab, everything between two lines with only ">>>" is a quote too.
  */
 function listJsonBlocks(body: string): JsonBlock[] {
   const blocks: JsonBlock[] = [];
@@ -170,7 +171,14 @@ function listJsonBlocks(body: string): JsonBlock[] {
     if (open?.isJson) blocks.push({ text: open.lines.join("\n"), hasEnd });
     open = null;
   };
-  for (const line of body.split(/\r\n|\n|\r/)) {
+  const lines = body.split(/\r\n|\n|\r/);
+  const lastQuoteMark = lines.findLastIndex(isQuoteMark);
+  let isQuoted = false;
+  for (const [index, line] of lines.entries()) {
+    // The first mark of a pair counts only when a second one follows.
+    if (!open && isQuoteMark(line))
+      isQuoted = !isQuoted && index < lastQuoteMark;
+    if (isQuoted) continue;
     const [, mark, rest = ""] = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line) ?? [];
     if (open) {
       const isEnd =
@@ -188,6 +196,8 @@ function listJsonBlocks(body: string): JsonBlock[] {
   close(false);
   return blocks;
 }
+
+const isQuoteMark = (line: string): boolean => /^ {0,3}>>>\s*$/.test(line);
 
 function readBlock({ text, hasEnd }: JsonBlock): ReadRecord {
   let value: unknown;
