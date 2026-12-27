@@ -1,0 +1,204 @@
+/**
+ * The rules that keep a stranger out of the two workflows. The files are read as
+ * text, because a comment about a rule is no proof that the rule holds.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderWorkflows } from "../../src/cli/workflows";
+import type { PackageManager } from "../../src/core/paths";
+import { jobsOf, stepsOf, withoutComments } from "./workflow-text";
+
+let folder: string;
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), "design-kit-workflows-"));
+  execFileSync("git", ["init", "--quiet", folder]);
+});
+afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+const render = (packageManager: PackageManager, app = "") => {
+  const [build, gate] = renderWorkflows(join(folder, app), packageManager);
+  if (!build || !gate) throw new Error("A workflow is missing.");
+  return { build, gate };
+};
+
+/** Not every machine has it. */
+const hasActionlint = spawnSync("actionlint", ["-version"]).status === 0;
+const PACKAGE_MANAGERS = ["npm", "pnpm", "yarn", "bun"] as const;
+
+describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
+  const texts = () => {
+    const { build, gate } = render(packageManager);
+    return {
+      build: withoutComments(build.content),
+      gate: withoutComments(gate.content),
+    };
+  };
+
+  it.runIf(hasActionlint)("pass actionlint", () => {
+    for (const { path, content } of Object.values(render(packageManager))) {
+      const file = join(folder, path.replaceAll("/", "-"));
+      writeFileSync(file, content);
+      const { stdout } = spawnSync("actionlint", [file], { encoding: "utf8" });
+      expect(stdout).toBe("");
+    }
+  });
+
+  it("have no expression in a script, so no text becomes code", () => {
+    for (const text of Object.values(texts())) {
+      const scripts = Object.values(jobsOf(text)).flatMap((job) =>
+        stepsOf(job).flatMap(({ run }) => (run === null ? [] : [run])),
+      );
+      expect(scripts.length).toBeGreaterThan(2);
+      for (const script of scripts) expect(script).not.toContain("${{");
+    }
+  });
+
+  it("take only numbers, commits and names of the repository as expressions", () => {
+    const { build, gate } = texts();
+    const expressionsOf = (text: string) =>
+      [
+        ...new Set(
+          [...text.matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)].map((found) => found[1]),
+        ),
+      ].sort();
+    expect(expressionsOf(build)).toEqual([
+      "github.event.pull_request.head.sha",
+      "github.event.pull_request.number",
+      "github.event.repository.default_branch",
+      "github.token",
+      "runner.temp",
+      "steps.base.outputs.base",
+    ]);
+    expect(expressionsOf(gate)).toEqual([
+      "fromJSON(needs.find.outputs.pulls)",
+      "github.event.issue.number",
+      "github.event.repository.default_branch",
+      "github.event.workflow_run.head_sha",
+      "github.event_name",
+      "github.token",
+      "inputs.pull",
+      "matrix.pull",
+      "steps.find.outputs.pulls",
+    ]);
+  });
+
+  it("start only from events that run the right file", () => {
+    const { build, gate } = texts();
+    const eventsOf = (text: string) =>
+      [
+        ...(/^on:\n((?: .*\n|\n)+)/m.exec(text)?.[1] ?? "").matchAll(
+          /^ {2}(\w+):/gm,
+        ),
+      ].map((found) => found[1]);
+    expect(eventsOf(build)).toEqual(["pull_request"]);
+    expect(eventsOf(gate)).toEqual([
+      ...["workflow_run", "issue_comment", "schedule", "workflow_dispatch"],
+    ]);
+    // GitHub blocks it on public repositories.
+    expect(build + gate).not.toContain("pull_request_target");
+    const name = /^name: (.+)$/m.exec(build)?.[1];
+    expect(gate).toContain(`workflows: [${name}]`);
+  });
+
+  it("give each job a limit of time and only the rights that it needs", () => {
+    const { build, gate } = texts();
+    const rightsOf = (text: string) =>
+      Object.fromEntries(
+        [
+          ...(
+            /^ *permissions:\n((?: +[\w-]+: (?:read|write|none)\n)+)/m.exec(
+              text,
+            )?.[1] ?? ""
+          ).matchAll(/([\w-]+): (\w+)/g),
+        ].map((found) => [found[1], found[2]]),
+      );
+    expect(rightsOf(build)).toEqual({ contents: "read" });
+    expect(gate).toMatch(/^permissions: \{\}$/m);
+    const jobs = jobsOf(gate);
+    expect(Object.keys(jobs)).toEqual(["find", "gate"]);
+    expect(rightsOf(jobs.find ?? "")).toEqual({
+      "pull-requests": "read",
+      statuses: "read",
+    });
+    expect(rightsOf(jobs.gate ?? "")).toEqual({
+      contents: "read",
+      "pull-requests": "read",
+      statuses: "write",
+    });
+    for (const job of [...Object.values(jobs), ...Object.values(jobsOf(build))])
+      expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
+    expect(jobs.gate).toMatch(/^ {4}timeout-minutes: 15$/m);
+  });
+
+  it("use no cache, no stored token and only pinned actions", () => {
+    for (const text of Object.values(texts())) {
+      expect(text).not.toMatch(/actions\/cache|^\s*cache:/m);
+      const uses = [...text.matchAll(/\buses: (.+)$/gm)].map(
+        ([, name]) => name,
+      );
+      expect(uses.length).toBeGreaterThan(1);
+      for (const name of uses)
+        expect(name).toMatch(/^[\w-]+\/[\w-]+@[0-9a-f]{40} # v\d/);
+      for (const job of Object.values(jobsOf(text)))
+        for (const { text: step } of stepsOf(job)) {
+          if (step.includes("actions/checkout@"))
+            expect(step).toContain("persist-credentials: false");
+          if (step.includes("actions/setup-node@"))
+            expect(step).toContain("package-manager-cache: false");
+          if (step.includes("setup-bun@"))
+            expect(step).toContain("no-cache: true");
+        }
+    }
+  });
+
+  it("run no script of a package in the job that sets the status", () => {
+    const { gate, build } = texts();
+    const installs = [...gate.matchAll(/^ +run: (.*(?:install|ci).*)$/gm)].map(
+      (found) => found[1],
+    );
+    expect(installs).toHaveLength(1);
+    expect(installs[0]).toMatch(/--ignore-scripts|--mode=skip-build/);
+    expect(gate).not.toMatch(/design-kit bundle|download-artifact/);
+    expect(build).not.toMatch(/--ignore-scripts|skip-build/);
+  });
+
+  it("give the token only to steps that need it", () => {
+    const { gate, build } = texts();
+    const withToken = [gate, build].flatMap((text) =>
+      Object.values(jobsOf(text)).flatMap((job) =>
+        stepsOf(job)
+          .filter((step) => step.text.includes("github.token"))
+          .map((step) => step.name),
+      ),
+    );
+    expect(withToken).toEqual([
+      "Find the number",
+      "Fetch the files of the pull request as data",
+      "Check the design review",
+      "Find the merge base",
+    ]);
+  });
+});
+
+it("uses the program of the package manager", () => {
+  const gateWith = (packageManager: PackageManager) =>
+    render(packageManager).gate.content;
+  expect(gateWith("npm")).toContain("npx --no -- design-kit gate");
+  expect(gateWith("pnpm")).toContain("pnpm exec design-kit gate");
+  expect(gateWith("yarn")).toContain("--mode=skip-build");
+  expect(gateWith("bun")).toContain("bunx --no-install design-kit gate");
+  writeFileSync(join(folder, "yarn.lock"), "# yarn lockfile v1\n");
+  expect(gateWith("yarn")).toContain("--frozen-lockfile --ignore-scripts");
+});
+
+it("puts the files at the root of the repository", () => {
+  mkdirSync(join(folder, "apps/web"), { recursive: true });
+  expect(render("npm").gate.path).toBe(".github/workflows/design-review.yml");
+  const inApp = render("npm", "apps/web");
+  expect(inApp.build.path).toBe("../../.github/workflows/design-build.yml");
+  // Two apps share the file, so nothing in it is about one of them.
+  expect(inApp.gate.content).toBe(render("npm").gate.content);
+});

@@ -75,6 +75,7 @@ import {
 } from "../vitest/story-coverage";
 import { describeOpenRecoveries } from "./recover";
 import { renderSkillCommands } from "./skill";
+import { renderWorkflows } from "./workflows";
 
 export interface DoctorOptions extends SharedCliOptions {
   /** Also exit 1 when only warnings exist. */
@@ -1833,10 +1834,13 @@ export interface RenderedTemplate {
  */
 export function renderManagedTemplates(
   appDir: string,
-  config: Pick<DesignKitConfig, "paths" | "colorSchemes" | "disableTelemetry">,
+  config: Pick<
+    DesignKitConfig,
+    "paths" | "colorSchemes" | "disableTelemetry" | "templateHashes"
+  >,
   packageManager: PackageManager = detectPackageManager(appDir),
 ): RenderedTemplate[] {
-  const { paths } = config;
+  const { paths, templateHashes = {} } = config;
   const runner = localExecPrefix(packageManager, {
     yarnClassic: packageManager === "yarn" && isYarnClassic(appDir),
   });
@@ -1872,6 +1876,11 @@ export function renderManagedTemplates(
       path,
       content: renderSkillCommands(readTemplate(template), runner),
     })),
+    // Only for an app whose person chose them. Another file with this name is
+    // none of Design-Kit's.
+    ...renderWorkflows(appDir, packageManager).filter(({ path }) =>
+      Object.hasOwn(templateHashes, path),
+    ),
   ];
 }
 

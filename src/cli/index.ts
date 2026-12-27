@@ -139,6 +139,11 @@ export function createCli(
     .option("--no-skills", "Do not install the agent skills.")
     .option("--no-prepare", "Do not add the prepare update script.")
     .option(
+      "--github-workflows",
+      "Add the GitHub workflows that check the design review of a pull request.",
+    )
+    .option("--no-github-workflows", "Do not add them, and do not ask.")
+    .option(
       "--disable-telemetry",
       "Turn off Storybook telemetry. design-kit.json keeps the setting.",
     )
@@ -157,6 +162,7 @@ export function createCli(
           install: boolean;
           skills: boolean;
           prepare: boolean;
+          githubWorkflows?: boolean;
           disableTelemetry?: boolean;
         },
       ) => {
@@ -176,6 +182,7 @@ export function createCli(
             install,
             skills,
             prepare,
+            githubWorkflows: flags.githubWorkflows,
             disableTelemetry,
             runAdd: handlers.runAdd,
           });
