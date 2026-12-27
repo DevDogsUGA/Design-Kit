@@ -247,8 +247,11 @@ export function describeItem(
       .map((comment) => describeComment(work, comment)),
     approval: approval && {
       ...{ by: approval.by, at: approval.at },
+      // "proposed" until the default branch has the approval.
+      standing: approval.standing,
       noLongerCountsBecause: approval.outdated,
     },
+    promotedWithoutReview: review.promoted,
   };
 }
 

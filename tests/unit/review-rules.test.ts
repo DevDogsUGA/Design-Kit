@@ -316,6 +316,50 @@ describe("an item without decisions", () => {
     expect(show(approved, "button").variations[0]?.isApproved).toBe(true);
     expect(show(approved, "card").status).toBe("ready");
   });
+  it("says where an approval stands, and keeps the status", () => {
+    const approvals = {
+      button: approval("button"),
+      card: approval("card", { files: { "src/card.tsx": "old" } }),
+    };
+    const given = facts({ approvals, merged: ["card"] });
+    expect(show(given, "button")).toMatchObject({
+      status: "approved",
+      approval: { standing: "proposed" },
+      promoted: null,
+    });
+    expect(show(given, "card")).toMatchObject({
+      status: "outdated",
+      approval: { standing: "approved" },
+    });
+    expect(show(facts({ approvals }), "card").approval?.standing).toBe(
+      "proposed",
+    );
+  });
+  it("asks for a review of an item that was promoted without one", () => {
+    const promoted = [
+      approval("other-id", {
+        ...{ reviewed: false, variations: [], proposedBy: "Grace" },
+        storyFile: "src/button.stories.tsx",
+      }),
+    ];
+    const given = facts({ promoted });
+    expect(show(given, "button")).toMatchObject({
+      status: "ready",
+      approval: null,
+      promoted: { by: "Grace", at: "2026-01-10T10:00:00.000Z" },
+    });
+    expect(texts(given, "button")).toEqual(texts(facts(), "button"));
+    expect(show(given, "card")).toMatchObject({
+      status: "waiting",
+      promoted: null,
+    });
+    // A review is newer than the promotion, whatever the times say.
+    const approvals = { button: approval("button") };
+    expect(show(facts({ promoted, approvals }), "button")).toMatchObject({
+      status: "approved",
+      promoted: null,
+    });
+  });
   it("waits when an item further down has no approval", () => {
     const given = facts({
       approvals: { card: approval("card"), page: approval("page") },

@@ -47,6 +47,7 @@ function start() {
         variations: [],
         missing: [],
         approval: null,
+        promoted: null,
       } satisfies ItemReview,
     },
     approving,

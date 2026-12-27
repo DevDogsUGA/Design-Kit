@@ -67,7 +67,10 @@ const files: AppFiles = {
       ),
   }),
   readApprovals: () =>
-    Promise.resolve({ approvals: {}, unread: [], problems: [] }),
+    Promise.resolve({
+      ...{ approvals: {}, promoted: [], contents: new Map() },
+      ...{ unread: [], problems: [] },
+    }),
   planApproval: (_, { id }) =>
     Promise.resolve({
       files: [{ path: `design-approvals/${id}.json`, change: "create" }],

@@ -20,6 +20,7 @@ import {
 } from "./choices";
 import {
   type ApprovalFile,
+  type ApprovalStanding,
   type ApprovalState,
   canWaive,
   type CheckIssue,
@@ -88,8 +89,12 @@ export interface Facts {
    * draft that is only a design has no item, so `sources` does not have it.
    */
   designSources?: Record<string, DesignSource>;
-  /** By item id. */
+  /** By item id. Each one is from a review. */
   approvals: Record<string, ApprovalFile>;
+  /** Items whose approval the default branch has too. */
+  merged?: string[];
+  /** The files of components that `promote` moved without a review. */
+  promoted?: ApprovalFile[];
   /** By item id, as `ItemReview.earlierMoves`. Missing for most items. */
   earlierMoves?: Record<string, string[]>;
   /** Items whose approval file is damaged. */
@@ -692,7 +697,14 @@ function applyRules(
         .map(({ decision }) => decision),
       variations,
       missing: status === "approved" ? [] : missing,
-      approval: approval ? describeApproval(approval, outdated) : null,
+      approval: approval
+        ? describeApproval(
+            approval,
+            outdated,
+            facts.merged?.includes(item.id) ? "approved" : "proposed",
+          )
+        : null,
+      promoted: approval ? null : findPromotion(item, facts.promoted),
     };
 
     /** Approve moves one draft, and the other one would still import it. */
@@ -1081,13 +1093,27 @@ const because = (kind: OutdatedReason, texts: Iterable<string>): Reason[] =>
 function describeApproval(
   { proposedBy, approvedAt }: ApprovalFile,
   outdated: readonly Reason[],
+  standing: ApprovalStanding,
 ): ApprovalState {
   return {
     by: proposedBy,
     at: approvedAt,
+    standing,
     outdated: outdated.map(({ text }) => text),
     reasons: [...new Set(outdated.map(({ kind }) => kind))],
   };
+}
+
+/**
+ * `promote` runs without Storybook, so it cannot know the item's id. The story
+ * file says which item the promotion is about.
+ */
+function findPromotion(
+  { file }: ReviewItem,
+  promoted: Facts["promoted"] = [],
+): ItemReview["promoted"] {
+  const found = promoted.find(({ storyFile }) => storyFile === file);
+  return found ? { by: found.proposedBy, at: found.approvedAt } : null;
 }
 
 const count = (total: number) =>

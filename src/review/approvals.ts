@@ -37,6 +37,7 @@ import {
   followChanges,
   formatApproval,
   hashSource,
+  isReviewed,
   parseApproval,
   placeOf,
   readApprovalFiles,
@@ -99,15 +100,25 @@ const STEP_TEXTS = {
 
 /** Reads every approval file. A damaged one becomes a problem, not an error. */
 export async function readApprovals(appDir: string): Promise<{
-  /** By item id. */
+  /** By item id. Each one is from a review. */
   approvals: Record<string, ApprovalFile>;
+  /** The files of components that `promote` moved without a review. */
+  promoted: ApprovalFile[];
+  /** The bytes of every file, by path. */
+  contents: ReadonlyMap<string, Buffer>;
   /** Ids of the items whose approval file is damaged. */
   unread: string[];
   problems: string[];
 }> {
-  const { approvals, damaged } = await readApprovalFiles(appDir);
+  const { approvals, contents, damaged } = await readApprovalFiles(appDir);
   return {
-    approvals,
+    approvals: Object.fromEntries(
+      Object.entries(approvals).filter(([, approval]) => isReviewed(approval)),
+    ),
+    promoted: Object.values(approvals).filter(
+      (approval) => !isReviewed(approval),
+    ),
+    contents,
     unread: damaged.map(({ file }) => posix.basename(file, ".json")),
     problems: damaged.map(({ message }) => message),
   };

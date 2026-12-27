@@ -33,20 +33,22 @@ export interface ApprovalFiles {
 }
 
 /**
- * Hash of a file with LF line ends. Git on Windows may check a file out with
- * CRLF. Latin-1 maps each byte to one character, so an image also keeps every
- * byte that is not part of a line end.
+ * The content with LF line ends. Git on Windows may check a file out with CRLF.
+ * Latin-1 maps each byte to one character, so an image also keeps every byte
+ * that is not part of a line end.
  */
-export function hashSource(content: Buffer): string {
-  return sha256(
-    content.includes("\r\n")
-      ? Buffer.from(
-          content.toString("latin1").replaceAll("\r\n", "\n"),
-          "latin1",
-        )
-      : content,
-  );
-}
+export const withLf = (content: Buffer): Buffer =>
+  content.includes("\r\n")
+    ? Buffer.from(content.toString("latin1").replaceAll("\r\n", "\n"), "latin1")
+    : content;
+
+/** Hash of a file with LF line ends. */
+export const hashSource = (content: Buffer): string => sha256(withLf(content));
+
+/** False for the file of a component that `promote` moved without a review. */
+export const isReviewed = ({
+  reviewed,
+}: Pick<ApprovalFile, "reviewed">): boolean => reviewed !== false;
 
 /** What an approval or a promotion did to one file. */
 export interface FileChange {
@@ -223,6 +225,7 @@ export function parseApproval(
   });
   const { schemaVersion, name, proposedBy, approvedAt, storyFile } = value;
   const { variations, isThemed, waived, files, movedFrom, movedAt } = value;
+  const { reviewed } = value;
   const decisions = readList(value.decisions, readDecision);
   const devices = readDevices(value.devices);
   if (schemaVersion !== 1) return wrong("schemaVersion", "1");
@@ -233,6 +236,9 @@ export function parseApproval(
   if (!isText(proposedBy)) return wrong("proposedBy", "a name");
   if (!isTime(approvedAt)) {
     return wrong("approvedAt", "an ISO 8601 time");
+  }
+  if (reviewed !== undefined && reviewed !== false) {
+    return wrong("reviewed", "false, or not in the file");
   }
   if (!decisions) {
     return wrong(
@@ -278,6 +284,7 @@ export function parseApproval(
       name,
       proposedBy,
       approvedAt,
+      ...(reviewed !== undefined && { reviewed }),
       decisions,
       variations,
       devices,

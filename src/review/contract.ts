@@ -221,12 +221,25 @@ export interface ItemReview {
    */
   missing: { step: ReviewStep; text: string }[];
   approval: ApprovalState | null;
+  /**
+   * Who promoted the item without a review, and when. Null for every other item,
+   * and after an approval.
+   */
+  promoted: { by: string; at: string } | null;
 }
+
+/**
+ * approved: the default branch has the same approval file. proposed: it does
+ * not, or nobody knows the default branch. `ItemStatus` has the word "approved"
+ * for both.
+ */
+export type ApprovalStanding = "proposed" | "approved";
 
 export interface ApprovalState {
   by: string;
   /** ISO 8601. */
   at: string;
+  standing: ApprovalStanding;
   /**
    * Why it no longer counts, such as "src/ui/button.tsx changed". Empty while it
    * counts.
@@ -392,6 +405,12 @@ export interface ApprovalFile {
   proposedBy: string;
   /** ISO 8601. */
   approvedAt: string;
+  /**
+   * `design-kit promote` writes false, because nobody reviewed the component.
+   * Then `proposedBy` and `approvedAt` say who promoted it and when. The file has
+   * no variations, so 0.5.0 asks for a review too. Approve leaves the field out.
+   */
+  reviewed?: false;
   /**
    * With the texts that the reviewer read. The choice counts only for them. The
    * change counts as built only for the listed items.

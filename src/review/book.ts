@@ -23,7 +23,7 @@ import {
   renameItem,
   type SavedAction,
 } from "./actions";
-import { type FileChange, followChanges } from "./approval-file";
+import { approvalPath, type FileChange, followChanges } from "./approval-file";
 import {
   type ApprovalOutcome,
   type ApprovalRecord,
@@ -46,6 +46,7 @@ import { placeDesigns } from "./designs";
 import { recordEvents, seenNow } from "./events";
 import { changedFiles } from "./file-changes";
 import { listItems, type ReviewItem } from "./items";
+import { createMergedReader } from "./merged";
 import { listPlayTests, saveAnswers } from "./play-answers";
 import { mergeDevices } from "./project";
 import {
@@ -208,6 +209,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   const { appDir, readIndex, files = APP_FILES } = options;
   const store = createReviewStore(appDir);
   const readDesigns = createDesignFileReader(appDir);
+  const readMerged = createMergedReader(appDir, options.runCommand);
   const readReviewer = createReviewerReader(
     appDir,
     options.runCommand ?? runCommand,
@@ -333,6 +335,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       files.readApprovals(appDir),
       readReviewer(),
     ]);
+    const merged = await readMerged(found.contents);
     const read = await sources.read(placed.items);
     const compared = await readDesignSources(placed);
     const built = new Set(
@@ -367,6 +370,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       ),
       designSources: compared,
       approvals: found.approvals,
+      merged: Object.keys(found.approvals).filter((id) =>
+        merged.has(approvalPath(id) ?? ""),
+      ),
+      promoted: found.promoted,
       unreadApprovals: found.unread,
       earlierMoves: findEarlierMoves(
         placed.items,
@@ -484,8 +491,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   async function hasSameApprovals({ facts }: Snapshot): Promise<boolean> {
-    const { approvals } = await files.readApprovals(appDir);
-    return JSON.stringify(approvals) === JSON.stringify(facts.approvals);
+    const { approvals, promoted } = await files.readApprovals(appDir);
+    return (
+      JSON.stringify([approvals, promoted]) ===
+      JSON.stringify([facts.approvals, facts.promoted])
+    );
   }
 
   /**
@@ -765,6 +775,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
                       ...facts.approvals,
                       [outcome.item]: outcome.approval,
                     },
+                    // No branch can have the new approval yet.
+                    merged: facts.merged?.filter((id) => id !== outcome.item),
                   },
                 }
               : current.snapshot,
@@ -936,7 +948,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (!item) return refused(current, `There is no item "${id}".`);
       const found = review.review(id);
       if (found.status === "approved")
-        return refused(current, `${item.name} is already approved.`);
+        return refused(current, `${item.name} already has an approval.`);
       if (found.source !== seen.source)
         return refused(current, changedText(item));
       if (found.missing.length > 0)
