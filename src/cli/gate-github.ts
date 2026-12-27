@@ -152,7 +152,7 @@ export async function runGitHubGate(
       const text =
         job.kind === "shared"
           ? job.text
-          : `The pull request or its merge base changed during each try, so the status of ${job.head} is pending. Run the check again.`;
+          : `The pull request, its reviews or its merge base changed during each try, so the status of ${job.head} is pending. Run the check again.`;
       return withSummary(env, `${text}\n`, { ...result, nextSteps: [text] });
     }
     isUnproven = false;

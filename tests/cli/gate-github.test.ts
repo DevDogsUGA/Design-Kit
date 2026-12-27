@@ -687,8 +687,9 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     const count = requests.length;
     // The newest commit, its status, "pending", the pull request with its merge
     // base, the comments, the role of Ada, the pull request with its merge base
-    // again, the open pull requests, and the result.
-    expect(count).toBe(11);
+    // again, the open pull requests, the comments and the role of Ada again, and
+    // the result.
+    expect(count).toBe(13);
 
     // Only 404 has a meaning of its own here. host-github.test.ts has the others.
     for (const status of [404, 500])
@@ -706,12 +707,16 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
         const label = `${status} at request ${failing}`;
         // An account that is gone has no role, so its approval does not count.
         const isRole = status === 404 && failing === 7;
-        expect(result.exitCode, label).toBe(isRole ? 0 : 1);
-        if (!isRole)
+        // Without the role at the end, the job starts again, and then has it.
+        const isLateRole = status === 404 && failing === 12;
+        const isDone = isRole || isLateRole;
+        expect(result.exitCode, label).toBe(isDone ? 0 : 1);
+        if (!isDone)
           expect(result.diagnostics[0]?.id, label).toBe("gate.host-failed");
         // Only the first three can leave the old status.
+        const after = isRole ? ["pending"] : isLateRole ? ["success"] : [];
         expect(github.allStatesOf().slice(1), label).toEqual(
-          failing <= 3 ? [] : isRole ? ["pending", "pending"] : ["pending"],
+          failing <= 3 ? [] : ["pending", ...after],
         );
         expect(JSON.stringify(result), label).not.toContain(TOKEN);
       }
@@ -781,6 +786,81 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       expect(readGate(out).change.base.commit).toBe(between);
       expect(existsSync(marker)).toBe(false);
       expectNoFolders();
+    });
+
+    /** Runs `act` once the job asks for the open pull requests, its last step. */
+    const atTheEnd = (act: (time: number) => void) => {
+      let times = 0;
+      github.before = ({ path }) => {
+        if (path.startsWith(`${API}/pulls?`)) act(++times);
+        return undefined;
+      };
+    };
+
+    it("does not pass with an approval that someone deletes during the run", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      const out = join(folder, "gate.json");
+      github.start();
+      fetchFolders();
+      atTheEnd(() => (github.comments = []));
+      const result = await check("--out", out);
+      expect(result.gate?.state).toBe("pending");
+      expect(github.statesOf()).toEqual(["pending"]);
+      expect(readGate(out).items).toContainEqual(
+        expect.objectContaining({ story: CARD }),
+      );
+      expectNoFolders();
+    });
+
+    it("does not pass when an approver loses write access during the run", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      const guest: Commenter = { id: 8, login: "guest", permission: "write" };
+      await approve(guest);
+      github.start();
+      fetchFolders();
+      atTheEnd(() => (guest.permission = "read"));
+      await check();
+      expect(github.statesOf()).toEqual(["pending"]);
+    });
+
+    it("does not start again for a comment that changes no review", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      const requests = github.start();
+      fetchFolders();
+      atTheEnd(() => {
+        say(ADA, "Nice!");
+        review(STRANGER, { story: CARD, verdict: "changes", comments: [] });
+      });
+      await check();
+      expect(github.statesOf()).toEqual(["success"]);
+      expect(requests.filter(({ path }) => path === "/graphql")).toHaveLength(
+        2,
+      );
+    });
+
+    it("stops after three tries when the reviews change each time", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      const hash = await hashOf(CARD);
+      github.start();
+      fetchFolders();
+      atTheEnd((time) =>
+        review(
+          { id: 20 + time, login: `person-${time}`, permission: "write" },
+          { story: CARD, verdict: "approved", hash },
+        ),
+      );
+      await check();
+      expect(github.statuses).toMatchObject([
+        { state: "pending", description: RUNNING },
+        { state: "pending", description: TOO_MANY_CHANGES },
+      ]);
     });
 
     it("stops after three tries, and the status says so", async () => {

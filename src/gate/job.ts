@@ -9,10 +9,13 @@
  *    another one now, it starts again from step 1.
  * 5. It asks for the other open pull requests with this commit. They would share
  *    the status, so with one of them it stays pending.
- * 6. It sets the status on the commit that it read the files of.
+ * 6. Before a success it reads the comments and the roles again. When other
+ *    reviews count now, it starts again from step 1.
+ * 7. It sets the status on the commit that it read the files of.
  *
  * Each error ends the job. None of them becomes a result.
  */
+import { isDeepStrictEqual } from "node:util";
 import type { Change, Gatekeeper, ReviewClient } from "../host/types";
 import {
   decide,
@@ -29,7 +32,7 @@ export const GATE_NAME = "Design review";
 export const RUNNING = "The check runs.";
 export const RUNNING_AGAIN = "The check runs again.";
 export const TOO_MANY_CHANGES =
-  "The pull request or its merge base changed during each try. Run the check again.";
+  "The pull request, its reviews or its merge base changed during each try. Run the check again.";
 
 /** GitHub takes 140 characters, so the text names four pull requests at most. */
 export function describeShared(pulls: readonly number[]): string {
@@ -127,7 +130,17 @@ export async function runGateJob<Files>({
       await setPending(head, text);
       return { kind: "shared", text };
     }
-    const { state, text } = result.decision;
+    const { state, text, lines } = result.decision;
+    if (state === "passed") {
+      const comments = await client.listComments();
+      const now = decide({
+        ...{ comments, roles: await readRoles(gatekeeper, comments) },
+        ...{ items: result.files.items, settings: result.files.settings },
+        author: read.author,
+      });
+      // Each line names the people whose reviews count for it.
+      if (now.state !== state || !isDeepStrictEqual(now.lines, lines)) continue;
+    }
     await gatekeeper.setGate(head, { name: GATE_NAME, state, text, ...link });
     return { kind: "set", ...result };
   }

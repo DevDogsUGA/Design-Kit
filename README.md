@@ -402,7 +402,7 @@ A person then reviews with [a comment that has a record](#the-record-of-a-review
 | `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited.                                        |
 | `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                                                                |
 | `pending` | A run is not at its end, or it failed                  | The check runs. / The check runs again.                                                                      |
-| `pending` | The pull request changed during each of three tries    | The pull request or its merge base changed during each try. Run the check again.                             |
+| `pending` | Something changed during each of three tries           | The pull request, its reviews or its merge base changed during each try. Run the check again.                |
 | `pending` | Another open pull request has the same newest commit   | Close all but one of the pull requests 7 and 9, which have the same newest commit. Then run the check again. |
 
 A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. Its first step takes back an old success, before the install. So a later failure leaves `pending`, and a success that is right comes back at the end of the next run. The old status stays only when GitHub refuses the first requests. The job then fails with a message, and you run the workflow again.
@@ -411,7 +411,7 @@ A comment starts a check only when its author has write access. A commit takes a
 
 The daily run checks each open pull request that has no status, or whose last check stopped more than 30 minutes ago. It looks at the 200 pull requests with the newest change, and a warning says when there are more.
 
-The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. When someone pushes or the merge base changes during the run, it fetches the new commits and starts again, at most twice. After that it leaves `pending` and exits with 0. With `--out <file>`, it writes `gate.json` before it sets the result, and sets none when that fails. Every error exits with 1 or 2.
+The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. When someone pushes or the merge base changes during the run, it fetches the new commits and starts again, at most twice. Right before a success, it reads the comments once more, and starts again when other reviews count by then. After that it leaves `pending` and exits with 0. With `--out <file>`, it writes `gate.json` before it sets the result, and sets none when that fails. Every error exits with 1 or 2.
 
 A pull request has one status and one record for all apps. The list of apps comes from the default branch:
 

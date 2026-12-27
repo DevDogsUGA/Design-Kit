@@ -112,7 +112,7 @@ jobs:
               # run takes 30 minutes.
               while read -r number commit; do
                 if [ -z "$number" ]; then continue; fi
-                if ! found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | if .state == "pending" and (.description == "The check runs." or .description == "The check runs again." or .description == "The pull request or its merge base changed during each try. Run the check again.") and (.updated_at | fromdateiso8601) < now - 1800 then "stopped" else "done" end')"; then
+                if ! found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | if .state == "pending" and (.description == "The check runs." or .description == "The check runs again." or .description == "The pull request, its reviews or its merge base changed during each try. Run the check again.") and (.updated_at | fromdateiso8601) < now - 1800 then "stopped" else "done" end')"; then
                   echo "::warning::GitHub did not say which status pull request $number has, so this run leaves it out."
                   continue
                 fi
