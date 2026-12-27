@@ -3,7 +3,6 @@ import { basename, dirname, join, posix, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
-  findNodeAtLocation,
   type Node as JsonNode,
   parse,
   type ParseError,
@@ -24,7 +23,12 @@ import {
   STYLE_FILE,
   withoutQuery,
 } from "../core/imports";
-import { removeChild } from "../core/json-edit";
+import {
+  findValue,
+  losesComment,
+  removeChild,
+  removeValue,
+} from "../core/json-edit";
 import {
   detectPackageManager,
   formatDesignKitCommand,
@@ -836,8 +840,9 @@ function filesChanged(
 /**
  * Removes components from `storyCoverage.exclude` in the text of
  * design-kit.json, because the story coverage check fails for an entry that has
- * a story. An empty list goes away together with its key. A list without
- * comments goes on one line when it fits, as Prettier formats it.
+ * a story. An empty list goes away together with its key, unless a comment would
+ * go with it. A list without comments goes on one line when it fits, as Prettier
+ * formats it.
  */
 export function removeExcludes(text: string, files: readonly string[]): string {
   const isPromoted = ({ value }: JsonNode) =>
@@ -845,26 +850,20 @@ export function removeExcludes(text: string, files: readonly string[]): string {
   let result = text;
   for (;;) {
     const root = parseTree(result, [], { allowTrailingComma: true });
-    const list = root && findNodeAtLocation(root, ["storyCoverage", "exclude"]);
+    const list = root && findValue(root, ["storyCoverage", "exclude"]);
     const items = list?.children ?? [];
     const index = items.findIndex(isPromoted);
-    if (index === -1) {
-      return result === text
-        ? text
-        : joinShortArrays(result, ["storyCoverage", "exclude"]);
+    if (index !== -1) {
+      result = removeChild(result, items, index);
+      continue;
     }
-    if (items.every(isPromoted)) {
+    if (result === text) return text;
+    if (items.length === 0) {
       // `exclude` is the only key that the schema allows in `storyCoverage`.
-      const properties = root!.children!;
-      return removeChild(
-        result,
-        properties,
-        properties.findIndex(
-          ({ children }) => children?.[0]?.value === "storyCoverage",
-        ),
-      );
+      const without = removeValue(result, ["storyCoverage"]);
+      if (!losesComment(result, without)) return without;
     }
-    result = removeChild(result, items, index);
+    return joinShortArrays(result, ["storyCoverage", "exclude"]);
   }
 }
 

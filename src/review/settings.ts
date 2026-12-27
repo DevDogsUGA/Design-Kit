@@ -22,6 +22,8 @@ import {
   filterItems,
   hasCommentAt,
   type KeyPath,
+  losesComment,
+  removeKey,
   removeValue,
   setValue,
 } from "../core/json-edit";
@@ -251,8 +253,8 @@ function readChanges(value: unknown): SettingsChanges | null {
   for (const [key, entry] of Object.entries(value)) {
     switch (key) {
       case "colorSchemes": {
-        const schemes = readList(entry, readScheme);
-        if (!schemes) return null;
+        const schemes = entry === null ? null : readList(entry, readScheme);
+        if (!schemes && entry !== null) return null;
         changes.colorSchemes = schemes;
         break;
       }
@@ -416,7 +418,11 @@ export function editConfig(
   }: SettingsChanges,
 ): string {
   let next = text;
-  if (colorSchemes) next = editSchemes(next, colorSchemes);
+  if (colorSchemes !== undefined)
+    next =
+      colorSchemes === null
+        ? removeKey(next, "colorSchemes")
+        : editSchemes(next, colorSchemes);
   for (const key of PATH_KEYS) {
     const path = paths[key];
     if (path !== undefined) next = setValue(next, ["paths", key], path);
@@ -427,14 +433,19 @@ export function editConfig(
     const key: KeyPath = ["review", "breakpoints", device];
     const { width, height } = DEVICES[device];
     const isDefault = size.width === width && size.height === height;
-    next = isDefault ? removeValue(next, key) : setValue(next, key, size);
+    const without = isDefault ? removeValue(next, key) : null;
+    // A comment about the size stays, so the size does too.
+    next =
+      without !== null && !losesComment(next, without)
+        ? without
+        : setValue(next, key, size);
   }
   if (disableTelemetry !== undefined)
     next = setValue(next, ["disableTelemetry"], disableTelemetry);
   if (packageManager !== undefined)
     next =
       packageManager === null
-        ? removeValue(next, ["packageManager"])
+        ? removeKey(next, "packageManager")
         : setValue(next, ["packageManager"], packageManager);
   return removed.length > 0
     ? removeExcludes(next, removed.map(normalizeEntry))

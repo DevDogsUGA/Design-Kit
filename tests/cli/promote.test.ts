@@ -1586,13 +1586,28 @@ describe("storyCoverage.exclude", () => {
     }
   });
 
-  it("removes a key that has a comment before its comma", async () => {
+  it.each([
+    [
+      "before its comma",
+      `{ "exclude": ["${a}"] } /* baseline */`,
+      '{ "exclude": [] } /* baseline */',
+    ],
+    [
+      "above the list",
+      `{\n    // Each entry needs a ticket.\n    "exclude": [\n      "${a}"\n    ]\n  }`,
+      '{\n    // Each entry needs a ticket.\n    "exclude": []\n  }',
+    ],
+    [
+      "in the list",
+      `{\n    "exclude": [\n      // Each entry needs a ticket.\n      "${a}" // The button.\n    ]\n  }`,
+      '{\n    "exclude": [\n      // Each entry needs a ticket.\n    ]\n  }',
+    ],
+  ])("keeps an empty list with a comment %s", async (_, coverage, expected) => {
     draft("button");
-    const before = writeCoverage(`{ "exclude": ["${a}"] } /* baseline */`);
+    const before = writeCoverage(coverage);
     expect((await promote("button")).exitCode).toBe(0);
-    expect(read("design-kit.json")).toBe(
-      before.replace(/ {2}"storyCoverage".*\n/, ""),
-    );
+    expect(read("design-kit.json")).toBe(before.replace(coverage, expected));
+    expect(readDesignKitConfig(dir).storyCoverage).toEqual({ exclude: [] });
   });
 
   it("keeps the line break of a comment before the last key", async () => {

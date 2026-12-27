@@ -46,7 +46,8 @@ export interface Settings {
 
 /** Only what the person changed. */
 export interface SettingsChanges {
-  colorSchemes?: ColorScheme[];
+  /** Null removes the key. */
+  colorSchemes?: ColorScheme[] | null;
   paths?: Partial<Record<PathKey, string>>;
   /** A default size leaves the file. */
   sizes?: Partial<Record<Device, EditedSize>>;
@@ -117,8 +118,14 @@ export interface Reopened {
   items: number;
 }
 
-const isSameList = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((entry) => b.includes(entry));
+/** Null when the file leaves the list out. */
+const isSameList = (
+  a: readonly string[] | null,
+  b: readonly string[] | null,
+): boolean =>
+  a === null || b === null
+    ? a === b
+    : a.length === b.length && a.every((entry) => b.includes(entry));
 
 function changedEntries<K extends string, T>(
   keys: readonly K[],
@@ -141,10 +148,7 @@ export function changesOf(from: Settings, to: Settings): SettingsChanges {
   const sizes = changedEntries(DEVICE_IDS, from.sizes, to.sizes);
   const removed = from.exclude.filter((path) => !to.exclude.includes(path));
   return {
-    ...(colorSchemes &&
-      !(from.colorSchemes && isSameList(from.colorSchemes, colorSchemes)) && {
-        colorSchemes,
-      }),
+    ...(!isSameList(from.colorSchemes, colorSchemes) && { colorSchemes }),
     ...(paths && { paths }),
     ...(sizes && { sizes }),
     ...(disableTelemetry !== from.disableTelemetry && { disableTelemetry }),
