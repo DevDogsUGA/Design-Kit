@@ -17,14 +17,14 @@ import {
   readGateFile,
 } from "./gate-file";
 import type { ReviewHash } from "./hashes";
-import { describeUncovered } from "./uncovered";
+import { describeUncovered, listNames } from "./uncovered";
 
 /** The changed files, sorted into those of an item and the others. */
 export interface Changes {
   files: ChangedFile[];
   /** By item. Paths of `files`. */
   byItem: Map<string, string[]>;
-  /** Files that no hash covers. Whole sentences. */
+  /** What no hash covers. Whole sentences. */
   notes: string[];
 }
 
@@ -56,10 +56,26 @@ export async function readChanges(
       return [story, [...paths].sort()] as const;
     }),
   );
+  const renamed = new Set(
+    files.flatMap(({ oldPath, isRemoved }) =>
+      oldPath === null || isRemoved ? [] : [oldPath],
+    ),
+  );
+  const gone = items.flatMap(({ story, state }) =>
+    state === "removed" && !renamed.has(story) ? [story] : [],
+  );
   return {
     files,
     byItem,
-    notes: await describeUncovered(folder, files, covered),
+    notes: [
+      // Someone can delete a story and keep the component.
+      ...(gone.length > 0
+        ? [
+            `These stories are gone: ${listNames(gone)}. Only a component with a story needs a review, so look whether the component is gone too.`,
+          ]
+        : []),
+      ...(await describeUncovered(folder, files, covered)),
+    ],
   };
 }
 

@@ -70,7 +70,7 @@ export async function describeUncovered(
 
 const MOST_NAMES = 10;
 
-const listNames = (names: readonly string[]): string =>
+export const listNames = (names: readonly string[]): string =>
   names.length > MOST_NAMES
     ? `${names.slice(0, MOST_NAMES).join(", ")} and ${names.length - MOST_NAMES} more`
     : names.join(", ");
