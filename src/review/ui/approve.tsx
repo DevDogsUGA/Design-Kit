@@ -1,4 +1,10 @@
-import { Check, CheckCircle2, LoaderCircle, Undo2 } from "lucide-react";
+import {
+  Check,
+  CheckCircle2,
+  GitPullRequest,
+  LoaderCircle,
+  Undo2,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   type ApprovalPlan,
@@ -11,7 +17,7 @@ import type { ReviewItem } from "../items";
 import { count, FailureNote, useAction, useStudio } from "./context";
 import { type Failure, useApprovalPlan } from "./data";
 import { Dialog } from "./dialog";
-import { isCovered } from "./status";
+import { isCovered, SHOWN_STATUSES } from "./status";
 import { StudioLink } from "./ui";
 
 /** The last approval that this page started. It can run for a minute. */
@@ -41,10 +47,10 @@ function dateOf(text: string): string {
   return Number.isNaN(date.getTime()) ? text : dates.format(date);
 }
 
-/** Who approved the item, and why that no longer counts. */
+/** Who proposed or approved the item, and why that no longer counts. */
 export function ApprovalNote({
   review,
-  approval: { by, at, outdated, reasons },
+  approval: { by, at, standing, outdated, reasons },
 }: {
   review: ItemReview;
   approval: ApprovalState;
@@ -53,28 +59,30 @@ export function ApprovalNote({
   if (outdated.length === 0 && review.status !== "approved")
     return (
       <p className="notice">
-        {by} approved this version on {dateOf(at)}. The approval does not count
-        yet.
+        {by} {standing} this version on {dateOf(at)}. The approval does not
+        count yet.
       </p>
     );
   if (outdated.length === 0)
     return (
       <p className="approvalNote">
         <strong className="done">
-          <CheckCircle2 />
-          Approved
+          {standing === "approved" ? <CheckCircle2 /> : <GitPullRequest />}
+          {SHOWN_STATUSES[standing]}
         </strong>{" "}
         by {by} on {dateOf(at)}.
+        {standing === "proposed" &&
+          " It is approved when this approval is on the default branch."}
       </p>
     );
   return (
     <div className="notice">
       <p>
         {reasons.every((reason) => reason === "missing")
-          ? `${by} approved this item on ${dateOf(at)}. The approval does not count now:`
+          ? `${by} ${standing} this item on ${dateOf(at)}. The approval does not count now:`
           : isCovered(review)
-            ? `${by} approved this version on ${dateOf(at)}. The approval does not count while a check fails:`
-            : `${by} approved an earlier version on ${dateOf(at)}. The approval no longer counts:`}
+            ? `${by} ${standing} this version on ${dateOf(at)}. The approval does not count while a check fails:`
+            : `${by} ${standing} an earlier version on ${dateOf(at)}. The approval no longer counts:`}
       </p>
       <ul>
         {outdated.map((reason) => (
@@ -82,6 +90,17 @@ export function ApprovalNote({
         ))}
       </ul>
     </div>
+  );
+}
+
+/** For a component that `design-kit promote` moved and nobody reviewed. */
+export function PromotionNote({ promoted }: Pick<ItemReview, "promoted">) {
+  if (!promoted) return null;
+  return (
+    <p className="notice">
+      Promoted without a review on {dateOf(promoted.at)} by {promoted.by}.
+      Nobody has approved it yet.
+    </p>
   );
 }
 
@@ -132,6 +151,7 @@ export function ApproveStep({
       {review.approval && (
         <ApprovalNote review={review} approval={review.approval} />
       )}
+      <PromotionNote promoted={review.promoted} />
       {review.missing.length > 0 && (
         <>
           <p>
@@ -157,7 +177,8 @@ export function ApproveStep({
       {!isApproved && review.missing.length === 0 && !isRunning && (
         <p>
           Everything is reviewed. Approve writes the approval file. A draft also
-          moves to its final folder.
+          moves to its final folder. The item is then proposed, until the
+          approval is on the default branch.
         </p>
       )}
       {isRunning && (
