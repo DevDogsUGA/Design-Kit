@@ -6,10 +6,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { FileDiff, GateFile } from "../../gate/gate-file";
 import { count } from "../ui/context";
 import {
+  countLines,
   type DiffLine,
   fileLinks,
   hashOfPath,
   lineLink,
+  LONG_DIFF,
+  openAtFirst,
   parseDiff,
   visibleText,
 } from "./diff";
@@ -17,8 +20,7 @@ import { changeName } from "./finish";
 import type { PageItem } from "./items";
 import { placeLink } from "./place";
 
-/** A longer diff is closed at first, and shows this many lines at a time. */
-const LONG_DIFF = 400;
+/** A diff that someone opens shows this many lines at a time. */
 const LINES_AT_ONCE = 2000;
 
 const HOST_TITLES = {
@@ -43,6 +45,7 @@ export function Code({
   story: string | null;
 }) {
   const own = items.filter((item) => item.gate.files.length > 0);
+  const [open] = useState(() => openAtFirst(own, story));
   const title = HOST_TITLES[gate.host];
   return (
     <div className="code scrollArea">
@@ -59,7 +62,7 @@ export function Code({
       {own.map((item) => (
         <ItemFiles
           key={item.story}
-          {...{ gate, item }}
+          {...{ gate, item, open }}
           isWanted={item.story === story}
         />
       ))}
@@ -83,10 +86,13 @@ export function Code({
 function ItemFiles({
   gate,
   item,
+  open,
   isWanted,
 }: {
   gate: GateFile;
   item: PageItem;
+  /** The files that show their lines at once. */
+  open: ReadonlySet<FileDiff>;
   isWanted: boolean;
 }) {
   const title = useRef<HTMLHeadingElement>(null);
@@ -105,7 +111,11 @@ function ItemFiles({
         <a href={placeLink("design", item.story)}>Show the component</a>
       </p>
       {item.gate.files.map((file) => (
-        <ChangedFile key={file.path} {...{ gate, file }} opensAtOnce />
+        <ChangedFile
+          key={file.path}
+          {...{ gate, file }}
+          opensAtOnce={open.has(file)}
+        />
       ))}
     </section>
   );
@@ -128,11 +138,8 @@ function ChangedFile({
   file: FileDiff;
   opensAtOnce: boolean;
 }) {
-  const lines = useMemo(
-    () => (file.kind === "text" ? parseDiff(file.diff) : []),
-    [file],
-  );
-  const [isOpen, setOpen] = useState(opensAtOnce && lines.length <= LONG_DIFF);
+  const length = useMemo(() => countLines(file), [file]);
+  const [isOpen, setOpen] = useState(opensAtOnce);
   return (
     <details
       className="changedFile"
@@ -143,24 +150,20 @@ function ChangedFile({
         <span className="path">{visibleText(file.path)}</span>{" "}
         <small>
           {howItChanged(file)}
-          {lines.length > LONG_DIFF && `, ${count(lines.length, "line")}`}
+          {length > LONG_DIFF && `, ${count(length, "line")}`}
         </small>
       </summary>
       {/* A large pull request has too many lines to keep them all. */}
-      {isOpen && <FileLines {...{ gate, file, lines }} />}
+      {isOpen && <FileLines {...{ gate, file }} />}
     </details>
   );
 }
 
-function FileLines({
-  gate,
-  file,
-  lines,
-}: {
-  gate: GateFile;
-  file: FileDiff;
-  lines: readonly DiffLine[];
-}) {
+function FileLines({ gate, file }: { gate: GateFile; file: FileDiff }) {
+  const lines = useMemo(
+    () => (file.kind === "text" ? parseDiff(file.diff) : []),
+    [file],
+  );
   const [hash, setHash] = useState<string | null>(null);
   const [shown, setShown] = useState(LINES_AT_ONCE);
   useEffect(() => {

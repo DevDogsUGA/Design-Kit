@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { FileDiff } from "../../src/gate/gate-file";
 import {
   fileLinks,
   hashOfPath,
   lineLink,
+  openAtFirst,
   parseDiff,
   visibleText,
 } from "../../src/review/page/diff";
@@ -39,6 +41,51 @@ describe("the diff of a file", () => {
       { kind: "gap", text: "" },
       { kind: "removed", old: 1, text: "@@ -9 +9 @@" },
       { kind: "added", new: 1, text: "-- x" },
+    ]);
+  });
+
+  it("leaves out the line endings of Windows, but shows a change of them", () => {
+    expect(parseDiff("@@ -1,2 +1,2 @@\r\n a\r\n-b\r\n+c\r\n")).toEqual([
+      { kind: "gap", text: "" },
+      { kind: "same", old: 1, new: 1, text: "a" },
+      { kind: "removed", old: 2, text: "b" },
+      { kind: "added", new: 2, text: "c" },
+    ]);
+    expect(parseDiff("@@ -1 +1 @@\n-a\r\n+a\n")).toEqual([
+      { kind: "gap", text: "" },
+      { kind: "removed", old: 1, text: "a\r" },
+      { kind: "added", new: 1, text: "a" },
+    ]);
+  });
+
+  it("opens at first only as much as a browser shows quickly", () => {
+    const file = (path: string, lines: number): FileDiff => ({
+      ...{ path, oldPath: path, isRemoved: false, kind: "text" },
+      diff: `@@ -1 +1 @@\n${"+x\n".repeat(lines - 1)}`,
+    });
+    const item = (story: string, files: FileDiff[]) => ({
+      story,
+      gate: { files },
+    });
+    const items = [
+      item("long", [file("long.tsx", 401), file("short.tsx", 400)]),
+      item(
+        "many",
+        [1, 2, 3, 4].map((n) => file(`${n}.tsx`, 400)),
+      ),
+      item("wanted", [file("wanted.tsx", 400)]),
+    ];
+    const open = (story: string | null) =>
+      [...openAtFirst(items, story)].map(({ path }) => path);
+    expect(open(null)).toEqual([
+      "short.tsx",
+      "1.tsx",
+      "2.tsx",
+      "3.tsx",
+      "4.tsx",
+    ]);
+    expect(open("wanted")).toEqual([
+      ...["wanted.tsx", "short.tsx", "1.tsx", "2.tsx", "3.tsx"],
     ]);
   });
 

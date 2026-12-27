@@ -198,6 +198,10 @@ function gateFile(change = {}, items = null) {
         ...{ hash: hash("3"), files: [] },
       },
       {
+        ...{ ...own, story: file("alone.stories.tsx"), state: "unchanged" },
+        ...{ hash: hash("5"), files: [] },
+      },
+      {
         ...{ ...own, story: file("odd.stories.tsx"), state: "unknown" },
         ...{ reasons: ["A link hides a file."], files: [] },
       },
@@ -325,6 +329,19 @@ try {
       ["Tile", HOSTILE, "odd", "Panel", "gone"].join("|"),
     names.join(" | ").replaceAll("\n", " "),
   );
+  check(
+    "One app shows no name of an app",
+    (await list().getByRole("heading", { level: 3 }).count()) === 0,
+  );
+  const others = page.getByRole("checkbox", {
+    name: "Show the other components (1)",
+  });
+  const alone = list().getByRole("link", { name: "alone" });
+  await others.check();
+  await alone.waitFor();
+  await others.uncheck();
+  await alone.waitFor({ state: "detached" });
+  check("The other components are behind a switch", true);
   check(
     "The page says that the author's approval does not count",
     await page

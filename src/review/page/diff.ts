@@ -2,7 +2,7 @@
  * The diffs of `gate.json` for the screen, and the links to the same lines on
  * the host. Every line comes from the pull request, so the page shows it as text.
  */
-import type { GateFile } from "../../gate/gate-file";
+import type { FileDiff, GateFile } from "../../gate/gate-file";
 
 export type DiffLine =
   /** Lines that the diff leaves out. `text` is what Git found above them. */
@@ -17,9 +17,17 @@ export function parseDiff(diff: string): DiffLine[] {
   const lines = diff.split("\n");
   // The text ends with a line break, and nothing comes after it.
   if (lines.at(-1) === "") lines.pop();
+  // When only some lines have the line ending of Windows, it is a change to see.
+  const isWindows = lines.every(
+    (line, index) =>
+      /^[@\\]/.test(line) ||
+      line.endsWith("\r") ||
+      lines[index + 1]?.startsWith("\\"),
+  );
   let before = 0;
   let after = 0;
-  return lines.map((line): DiffLine => {
+  return lines.map((whole): DiffLine => {
+    const line = isWindows ? whole.replace(/\r$/, "") : whole;
     const text = line.slice(1);
     switch (line[0]) {
       // Each line of a file has a sign before it, so this is always a header.
@@ -41,6 +49,35 @@ export function parseDiff(diff: string): DiffLine[] {
         return { kind: "same", old: before++, new: after++, text };
     }
   });
+}
+
+/** A longer diff is closed at first. */
+export const LONG_DIFF = 400;
+const OPEN_LINES = 2000;
+
+export const countLines = (file: FileDiff): number =>
+  file.kind === "text" ? file.diff.split("\n").length - 1 : 0;
+
+/**
+ * The files whose lines show at once, until they have `OPEN_LINES` together. The
+ * component that the person asked for comes first.
+ */
+export function openAtFirst(
+  items: readonly { story: string; gate: { files: readonly FileDiff[] } }[],
+  wanted: string | null,
+): ReadonlySet<FileDiff> {
+  const first = items.filter(({ story }) => story === wanted);
+  const others = items.filter(({ story }) => story !== wanted);
+  const open = new Set<FileDiff>();
+  let total = 0;
+  for (const file of [...first, ...others].flatMap(({ gate }) => gate.files)) {
+    const lines = countLines(file);
+    if (lines > LONG_DIFF) continue;
+    total += lines;
+    if (total > OPEN_LINES) break;
+    open.add(file);
+  }
+  return open;
 }
 
 /**

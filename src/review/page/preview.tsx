@@ -9,7 +9,7 @@ import type {
   ReviewRect,
   TrackedElement,
 } from "../frame-messages";
-import { useSize } from "../ui/ui";
+import { cls, useSize } from "../ui/ui";
 
 /**
  * The preview runs the code of the pull request, on the same origin as this
@@ -223,7 +223,10 @@ export function Preview({
                 return (
                   rect && (
                     <div key={id} className="pickOutline" style={at(rect)}>
-                      <span className="inside">{label}</span>
+                      {/* Above the element, unless there is no room. */}
+                      <span className={cls(rect.y - area.y < 24 && "inside")}>
+                        {label}
+                      </span>
                     </div>
                   )
                 );
