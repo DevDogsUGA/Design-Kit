@@ -192,6 +192,13 @@ it.each<[string, string, string]>([
   expect(problems()).toEqual([]);
 });
 
+it("says nothing about Tailwind CSS before the packages are installed", () => {
+  rmSync(join(app, "node_modules"), { recursive: true });
+  expect(problems()).toEqual([]);
+  write("vite.config.ts", vite("plugins: [react()]"));
+  expect(problems()).toEqual([]);
+});
+
 it("says nothing without story tests", () => {
   write("vite.config.ts", vite("plugins: [react()]"));
   write("vitest.config.ts", vite("test: {}"));

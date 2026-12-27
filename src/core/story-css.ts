@@ -20,7 +20,7 @@ export interface StoryCssProblem {
 export function compareStoryCss(appDir: string): StoryCssProblem[] {
   const vitest = findVitestConfig(projectFolders(appDir));
   if (vitest === null || hasOwnViteFinal(appDir)) return [];
-  const tests = readStoryTestCss(vitest, hasTailwindPlugin(appDir));
+  const tests = readStoryTestCss(vitest, findTailwindPlugin(appDir));
   if (tests === null) return [];
 
   const vite = findFile(appDir, /^vite\.config\.[cm]?[jt]s$/);
@@ -68,13 +68,18 @@ function findFile(folder: string, name: RegExp): string | null {
   return readdirSync(folder).find((file) => name.test(file)) ?? null;
 }
 
-/** As `createStorybookTestProject`, which loads the plugin when it finds one. */
-function hasTailwindPlugin(appDir: string): boolean {
+/**
+ * As `createStorybookTestProject`, which loads the plugin when it finds one.
+ * Null when it finds none, because the packages may not be installed yet. A
+ * Vite config that loads the plugin needs the same package, so the answer
+ * false would never show a real difference.
+ */
+function findTailwindPlugin(appDir: string): true | null {
   try {
     createRequire(join(appDir, "package.json")).resolve("@tailwindcss/vite");
     return true;
   } catch {
-    return false;
+    return null;
   }
 }
 

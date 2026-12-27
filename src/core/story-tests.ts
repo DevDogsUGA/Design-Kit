@@ -117,12 +117,12 @@ export function readViteCss(file: string): CssSetup {
 
 /**
  * The CSS setup of the story tests in a Vitest config. Null when the config has
- * no project for them that this can find. `hasTailwind` says whether the app
- * has `@tailwindcss/vite`, which `createStorybookTestProject` then loads.
+ * no project for them that this can find. `hasTailwind` says whether
+ * `createStorybookTestProject` loads Tailwind CSS in this app.
  */
 export function readStoryTestCss(
   file: string,
-  hasTailwind: boolean,
+  hasTailwind: boolean | null,
 ): CssSetup | null {
   return new ConfigReader().storyTestCss(file, hasTailwind);
 }
@@ -226,7 +226,7 @@ class ConfigReader {
     return this.#sameCss(this.#exported(file, "default"));
   }
 
-  storyTestCss(file: string, hasTailwind: boolean): CssSetup | null {
+  storyTestCss(file: string, hasTailwind: boolean | null): CssSetup | null {
     const configs = this.#exported(file, "default");
     const projects: Node[] = [];
     for (const config of configs) {
@@ -282,7 +282,10 @@ class ConfigReader {
   }
 
   /** The setup of a config that has one form for each value. */
-  #sameCss(configs: readonly Value[], hasTailwind = false): CssSetup {
+  #sameCss(
+    configs: readonly Value[],
+    hasTailwind: boolean | null = false,
+  ): CssSetup {
     const setups = configs.map((config) => this.#cssOf(config, hasTailwind));
     const keys = setups.map(({ options }) => options?.toSorted().join());
     return {
@@ -291,7 +294,7 @@ class ConfigReader {
     };
   }
 
-  #cssOf(config: Value, hasTailwind: boolean): CssSetup {
+  #cssOf(config: Value, hasTailwind: boolean | null): CssSetup {
     const ts = this.#ts;
     const unknown: CssSetup = { tailwind: null, options: null };
     if (!isNode(config)) return unknown;
