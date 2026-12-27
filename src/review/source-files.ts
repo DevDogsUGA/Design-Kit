@@ -21,6 +21,8 @@ import {
 } from "../core/imports";
 import {
   CN_TABLES,
+  chooseAliasTarget,
+  createAliasFinder,
   readComponentsConfig,
   type ResolvedProjectPaths,
   resolveProjectPaths,
@@ -276,6 +278,7 @@ export function createSourceFiles(
     const found = new Map<string, string | null>();
     const outside = new Map<string, Target>();
     const built = new Map<string, Target>();
+    const aliases = new Map<string, (alias: string) => string[]>();
     const approvals = join(paths.appDir, APPROVALS_FOLDER);
 
     function load(file: string): SourceFile | null {
@@ -380,12 +383,13 @@ export function createSourceFiles(
 
     /** For a path into node_modules, in an import or behind an alias. */
     function resolveInstalledPath(
-      { root, installed }: CommitFiles,
+      commit: CommitFiles,
       wanted: string,
       path: string,
       from: string,
       isStyle: boolean,
     ): Target {
+      const { root, installed } = commit;
       // The same path in every checkout. The reader finds the package from it.
       const place = isInside(installed, wanted)
         ? join(root, relative(installed, wanted))
@@ -395,8 +399,9 @@ export function createSourceFiles(
         [];
       const target = describeInstalled(toPosixPath(name), from, isStyle);
       if (/^[./]/.test(path)) return target;
-      const chosen = `./${toPosixPath(relative(paths.appDir, place))}`;
-      return withChoice(join(paths.appDir, "tsconfig.json"), chosen, target);
+      const folder = findSettingsFolder(commit, from);
+      const chosen = `./${toPosixPath(relative(folder, place))}`;
+      return withChoice(join(folder, "tsconfig.json"), chosen, target);
     }
 
     function describeInstalled(
@@ -469,6 +474,8 @@ export function createSourceFiles(
         if (!PACKAGE_NAME.test(name)) return builtBeside(from);
         const types = `@types/${name.replace(/^@/, "").replace("/", "__")}`;
         if (finder.find(types, from, false)) return NO_TARGET;
+        // Nobody asks for such a package, so it is an alias in the Vite config.
+        if (!isAsked) return builtBeside(from);
         return {
           kind: "unknown",
           problem: {
@@ -545,13 +552,42 @@ export function createSourceFiles(
       if (!isInApp(from))
         return /^\.{1,2}(\/|$)/.test(path)
           ? resolvePath(dirname(from), path)
-          : (besideStyle(path, from, isFile) ??
+          : ((commit && findOutsideAlias(commit, path, from)) ??
+              besideStyle(path, from, isFile) ??
               (commit ? findRootFile(path) : null));
       return (
         imports.resolve(path, dirname(from)) ??
         besideStyle(path, from, isFile) ??
         findRootFile(path)
       );
+    }
+
+    /** The folder of the tsconfig.json whose aliases a file can use. */
+    function findSettingsFolder(commit: CommitFiles, from: string): string {
+      if (isInApp(from)) return paths.appDir;
+      let folder = dirname(from);
+      while (
+        folder !== commit.root &&
+        !commit.isFile(join(folder, "tsconfig.json"))
+      )
+        folder = dirname(folder);
+      return folder;
+    }
+
+    /** An alias in another package of the repository. */
+    function findOutsideAlias(
+      commit: CommitFiles,
+      path: string,
+      from: string,
+    ): string | null {
+      if (path.startsWith("/")) return null;
+      const folder = findSettingsFolder(commit, from);
+      let find = aliases.get(folder);
+      if (!find) {
+        find = createAliasFinder(folder, commit);
+        aliases.set(folder, find);
+      }
+      return chooseAliasTarget(find(path), commit);
     }
 
     /** In Vite, "/src/a.ts" starts at the app folder, and "/a.png" at `public`. */
