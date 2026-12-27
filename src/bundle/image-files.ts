@@ -48,8 +48,9 @@ export function readImageList(
   if (found.size > IMAGE_LIMITS.characters * 4)
     return { kind: "refused", reason: "it is too large" };
   const reading = readImages(readFileSync(file, "utf8"));
+  // The error can quote the file, and the reason goes into the log of a job.
   if (reading.kind === "invalid")
-    return { kind: "refused", reason: `it is wrong. ${reading.error}` };
+    return { kind: "refused", reason: "Design-Kit cannot read it" };
   return reading.images.head === head
     ? { kind: "read", names: new Set(reading.images.images.flatMap(namesOf)) }
     : { kind: "refused", reason: "it is for another commit" };

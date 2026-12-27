@@ -20,6 +20,7 @@ import type { Camera, View } from "./take-images";
 const IMAGE_TIME_MS = 20_000;
 /** A page that shows the same picture twice in this distance is ready. */
 const STILL_MS = 150;
+const MOST_TRIES = 20;
 const CLOSE_TIME_MS = 5000;
 const TIME = new Date("2026-01-01T12:00:00Z");
 
@@ -89,7 +90,8 @@ export async function openCamera({
     async take(side, view) {
       if (!browser.isConnected()) browser = await launch();
       shown = storybooks[side];
-      const context = await browser.newContext({
+      // Nothing of one image, such as its storage, reaches the next one.
+      const opened = browser.newContext({
         viewport: size,
         deviceScaleFactor: 1,
         reducedMotion: "reduce",
@@ -98,43 +100,27 @@ export async function openCamera({
         timezoneId: "UTC",
         acceptDownloads: false,
       });
-      const ending = new AbortController();
+      const take = async () => {
+        const context = await opened;
+        await context.clock.setFixedTime(TIME);
+        await context.addInitScript(makeRandomFixed);
+        return photograph(await context.newPage(), origin, view);
+      };
       try {
-        const late = sleep(imageTime, undefined, {
-          signal: ending.signal,
-        }).then(() => {
-          throw new Error(
-            `The story was not ready after ${imageTime / 1000} seconds.`,
-          );
-        });
-        const taking = (async () => {
-          await context.route(
-            ({ protocol, origin: asked }) =>
-              /^(https?|wss?):$/.test(protocol) && asked !== origin,
-            (route) => route.abort(),
-          );
-          await context.clock.setFixedTime(TIME);
-          await context.addInitScript(makeRandomFixed);
-          return photograph(
-            await context.newPage(),
-            origin,
-            view,
-            () => ending.signal.aborted,
-          );
-        })();
-        // The one that loses can fail later, and nobody waits for it then.
-        taking.catch(() => {});
-        late.catch(() => {});
-        return await Promise.race([taking, late]);
+        const file = await within(imageTime, take());
+        if (file) return file;
+        throw new Error(
+          `The story was not ready after ${imageTime / 1000} seconds.`,
+        );
       } finally {
-        ending.abort();
-        const isClosed = await Promise.race([
-          context.close().then(
+        const closing = opened.then((context) => context.close());
+        const isClosed = await within(
+          CLOSE_TIME_MS,
+          closing.then(
             () => true,
             () => false,
           ),
-          sleep(CLOSE_TIME_MS, false, { ref: false }),
-        ]);
+        );
         // The next image then starts another browser.
         if (!isClosed) await closeBrowser(browser);
       }
@@ -147,11 +133,26 @@ export async function openCamera({
   };
 }
 
-const closeBrowser = (browser: Browser): Promise<void> =>
-  Promise.race([
+/** A page can block a browser for ever. Playwright ends it with this process. */
+async function closeBrowser(browser: Browser): Promise<void> {
+  await within(
+    CLOSE_TIME_MS,
     browser.close().catch(() => {}),
-    sleep(CLOSE_TIME_MS, undefined, { ref: false }),
-  ]);
+  );
+}
+
+/** Null when the work takes longer. Its result, or its error, is then lost. */
+async function within<T>(time: number, work: Promise<T>): Promise<T | null> {
+  const timer = new AbortController();
+  try {
+    return await Promise.race([
+      work,
+      sleep(time, null, { signal: timer.signal }),
+    ]);
+  } finally {
+    timer.abort();
+  }
+}
 
 const firstLine = (error: unknown): string =>
   (error instanceof Error ? error.message : String(error))
@@ -164,7 +165,6 @@ async function photograph(
   page: Page,
   origin: string,
   { id, viewMode, theme }: View,
-  isOver: () => boolean,
 ): Promise<Buffer> {
   const url = new URL("/iframe.html", origin);
   url.searchParams.set("viewMode", viewMode);
@@ -188,8 +188,8 @@ async function photograph(
       ...{ type: "png", timeout: 0 },
     });
   let last = await shoot();
-  while (!isOver()) {
-    await page.waitForTimeout(STILL_MS);
+  for (let tries = 0; tries < MOST_TRIES; tries++) {
+    await sleep(STILL_MS);
     const next = await shoot();
     if (next.equals(last)) return next;
     last = next;
@@ -268,12 +268,16 @@ const TYPES: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-/** Serves only this computer. It is also the proxy of the browser. */
+/**
+ * Serves only this computer. It is also the proxy of the browser, which asks it
+ * for every address, also from a service worker. It answers only for its own.
+ */
 async function serve(
   root: () => string,
 ): Promise<{ server: Server; origin: string }> {
+  let origin = "";
   const server = createServer((request, response) => {
-    void answer(request.url ?? "", resolve(root())).then(
+    void answer(request.url ?? "", origin, resolve(root())).then(
       ({ type, content }) => {
         response.setHeader("content-type", type);
         response.end(content);
@@ -291,16 +295,18 @@ async function serve(
   const address = server.address();
   if (typeof address !== "object" || address === null)
     throw new CameraError("The system gave no free port.");
-  return { server, origin: `http://127.0.0.1:${address.port}` };
+  origin = `http://127.0.0.1:${address.port}`;
+  return { server, origin };
 }
 
 async function answer(
   asked: string,
+  origin: string,
   root: string,
 ): Promise<{ type: string; content: Buffer }> {
   // A request to a proxy has a whole address here.
-  if (!asked.startsWith("/")) throw new Error("It is for another server.");
-  const { pathname } = new URL(asked, "http://localhost");
+  const { pathname, origin: wanted } = new URL(asked, origin);
+  if (wanted !== origin) throw new Error("It is for another server.");
   const file = join(root, decodeURIComponent(pathname));
   if (!isInside(file, root)) throw new Error("It is outside of the folder.");
   return {

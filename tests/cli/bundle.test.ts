@@ -655,7 +655,11 @@ exports.chromium = {
       () => {
         // pnpm lets this process find the packages of the kit, so the app needs
         // its own ones, and those have no browser.
-        for (const name of ["playwright", "@playwright/test", "playwright-core"])
+        for (const name of [
+          "playwright",
+          "@playwright/test",
+          "playwright-core",
+        ])
           write(`node_modules/${name}/index.js`, "");
       },
       "has no Playwright",

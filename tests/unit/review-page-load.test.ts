@@ -71,6 +71,42 @@ describe("the files of the page", () => {
     expect(asked.every((address) => address.startsWith(BASE))).toBe(true);
   });
 
+  it("have the images of an app, or say what is wrong with them", async () => {
+    const images = {
+      ...{ designKitImages: 1, head: HEAD, base: null, images: [], leftOut: 0 },
+      folder: { files: 0, bytes: 0 },
+    };
+    const load = async (file: string | number) => {
+      const { get } = serve({
+        "gate.json": JSON.stringify(GATE),
+        "bundle/apps--web/review.json": JSON.stringify(BUNDLE),
+        "bundle/apps--web/images.json": file,
+        // The app has no bundle, so nobody asks for its images.
+        "bundle/apps--docs/images.json": JSON.stringify(images),
+      });
+      const loading = await loadPage(BASE, get);
+      if (loading.kind !== "read") throw new Error(loading.error);
+      expect(loading.data.bundles.get("apps--web")?.kind).toBe("current");
+      expect(loading.data.images.get("apps--docs")).toEqual({ kind: "none" });
+      return loading.data.images.get("apps--web");
+    };
+    expect(await load(JSON.stringify(images))).toEqual({
+      kind: "read",
+      images,
+    });
+    expect(await load(404)).toEqual({ kind: "none" });
+    const other = JSON.stringify({ ...images, head: "9".repeat(40) });
+    for (const [file, reason] of [
+      ["{}", "Design-Kit did not write it."],
+      [500, "The server answered with the status 500."],
+      [other, "another commit"],
+    ] as const)
+      expect(await load(file)).toEqual({
+        kind: "failed",
+        reason: expect.stringContaining(reason),
+      });
+  });
+
   it.each([
     [404, "There is no gate.json next to this page."],
     [500, "The server answered with the status 500."],

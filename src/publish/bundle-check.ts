@@ -4,7 +4,8 @@
  *
  * It refuses the whole bundle for a link, a special file, a hostile name, a size
  * over a limit, or a wrong review.json. It leaves out what it does not know, such
- * as `.assetsignore` from the public files of an app, and names it.
+ * as `.assetsignore` from the public files of an app, and an image that is wrong.
+ * It names each one.
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +14,12 @@ import {
   readBundle,
   STORYBOOK_FOLDER,
 } from "../bundle/bundle-file";
+import {
+  type ImageFiles,
+  readImageList,
+  refusalOfImageFile,
+} from "../bundle/image-files";
+import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "../bundle/images-file";
 import { plainText } from "../gate/decide";
 import type { GateApp } from "../gate/gate-file";
 import { PublishError, shownName } from "./errors";
@@ -41,6 +48,8 @@ export interface CheckedBundle {
 const KNOWN_ENTRIES = new Map<string, Entry["kind"]>([
   [BUNDLE_FILE_NAME, "file"],
   [STORYBOOK_FOLDER, "folder"],
+  [IMAGES_FILE_NAME, "file"],
+  [IMAGES_FOLDER, "folder"],
 ]);
 
 const refused = (message: string): PublishError =>
@@ -64,6 +73,29 @@ export function checkBundle(
   const leftOut: CheckedBundle["leftOut"] = [];
   let bytes = 0;
   let count = 0;
+  const imageLists = new Map<string, ImageFiles>();
+
+  /**
+   * A bundle without its images still shows every preview. So a wrong image is
+   * left out alone, and a wrong images.json takes only the images along. The walk
+   * has seen the folder of the app before this, so that one is no link.
+   */
+  const reasonToLeaveOutImage = (
+    id: string,
+    [first = "", ...rest]: readonly string[],
+  ): string | null => {
+    const place = join(folder, id);
+    const list = imageLists.get(id) ?? readImageList(place, head);
+    imageLists.set(id, list);
+    if (list.kind === "none") return `there is no ${IMAGES_FILE_NAME}`;
+    if (list.kind === "refused")
+      return first === IMAGES_FILE_NAME
+        ? list.reason
+        : `Design-Kit cannot use ${IMAGES_FILE_NAME}`;
+    return rest.length === 0
+      ? null
+      : refusalOfImageFile(place, rest.join("/"), list.names);
+  };
 
   /** Why the entry is not published, or null. A folder takes its content along. */
   const reasonToLeaveOut = ({ path, kind }: Entry): string | null => {
@@ -73,6 +105,8 @@ export function checkBundle(
     if (first === undefined) return null;
     if (rest.length === 0 && KNOWN_ENTRIES.get(first) !== kind)
       return "it is no part of a bundle";
+    if (first === IMAGES_FILE_NAME || first === IMAGES_FOLDER)
+      return reasonToLeaveOutImage(id, [first, ...rest]);
     if (path.split("/").at(-1)?.startsWith(".")) return "its name is hidden";
     return kind === "file" && !hasKnownEnding(path)
       ? "Design-Kit does not know its ending"

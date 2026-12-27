@@ -10,7 +10,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { BUNDLE_FILE_NAME, STORYBOOK_FOLDER } from "../bundle/bundle-file";
+import {
+  BUNDLE_FILE_NAME,
+  readBundle,
+  STORYBOOK_FOLDER,
+} from "../bundle/bundle-file";
+import { readImageList, refusalOfImageFile } from "../bundle/image-files";
+import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "../bundle/images-file";
 import { isInside, measureFolder } from "../bundle/output-folder";
 import type {
   CommandResult,
@@ -83,8 +89,10 @@ export async function runReviewPage(
       copyFileSync(join(assets, name), join(out, name));
     writeFileSync(join(out, GATE_FILE), gate.text);
     for (const { id, folder } of gate.file.apps) {
-      const problem = copyBundle(join(bundles, id), join(out, BUNDLES, id));
+      const [from, to] = [join(bundles, id), join(out, BUNDLES, id)];
+      const problem = copyBundle(from, to);
       if (problem) result.diagnostics.push(describe(problem, folder, id));
+      else result.diagnostics.push(...copyImages(from, to, folder));
     }
     const sizes = Object.fromEntries(listFiles(out));
     writeFileSync(join(out, LIST), `${JSON.stringify(sizes)}\n`);
@@ -145,12 +153,53 @@ function copyBundle(from: string, to: string): "absent" | "refused" | null {
   return null;
 }
 
+/** Copies the images before and after. A wrong one leaves out only itself. */
+function copyImages(from: string, to: string, folder: string): Diagnostic[] {
+  const reading = readBundle(
+    readFileSync(join(from, BUNDLE_FILE_NAME), "utf8"),
+  );
+  // The page says what is wrong with such a file.
+  if (reading.kind !== "read") return [];
+  const list = readImageList(from, reading.bundle.head);
+  if (list.kind === "none") return [];
+  if (list.kind === "refused")
+    return [
+      describeImages(
+        `The images of ${nameApp(folder)} are left out. About ${IMAGES_FILE_NAME}: ${list.reason}.`,
+      ),
+    ];
+  copyFileSync(join(from, IMAGES_FILE_NAME), join(to, IMAGES_FILE_NAME));
+  mkdirSync(join(to, IMAGES_FOLDER));
+  return [...list.names].flatMap((name) => {
+    const reason = refusalOfImageFile(from, name, list.names);
+    if (reason !== null)
+      return [
+        describeImages(
+          `The image ${name} of ${nameApp(folder)} is left out, because ${reason}.`,
+        ),
+      ];
+    const path = join(IMAGES_FOLDER, name);
+    copyFileSync(join(from, path), join(to, path));
+    return [];
+  });
+}
+
+const describeImages = (message: string): Diagnostic => ({
+  id: "review-page.images-refused",
+  severity: "warning",
+  message,
+  fix: "Build the bundle again with design-kit bundle --images.",
+});
+
+const nameApp = (folder: string): string =>
+  folder === "." ? "the app at the root" : `the app ${folder}`;
+
 function describe(
   problem: "absent" | "refused",
   folder: string,
   id: string,
 ): Diagnostic {
-  const app = folder === "." ? "the app at the root" : `the app ${folder}`;
+  const app = nameApp(folder);
   return problem === "absent"
     ? {
         id: "review-page.no-bundle",
