@@ -29,6 +29,9 @@ export interface SitePage {
   uses: string[];
 }
 
+/** What the router's files say about a page. */
+export type SiteRoute = Omit<SitePage, "item" | "uses">;
+
 export interface SiteState {
   status: "off" | "starting" | "ready" | "failed";
   /** Null until it is ready. */
@@ -98,6 +101,15 @@ export function pageAt<Page extends Pick<SitePage, "route" | "ignoresCase">>(
     }) ?? null
   );
 }
+
+/**
+ * Equal for two paths of one page. Its parameters, search and hash do not count.
+ * A path that no page has stands for itself.
+ */
+export const pageKeyOf = (
+  pages: readonly Pick<SitePage, "route" | "ignoresCase">[],
+  path: string,
+): string => pageAt(pages, path)?.route ?? path.replace(/[?#].*$/s, "");
 
 /**
  * An encoded slash is a part of a parameter, and both routers split the path

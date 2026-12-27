@@ -387,6 +387,56 @@ describe("an agent with the MCP client", () => {
     ]);
   });
 
+  it("works through a comment on a page, which blocks nothing", async () => {
+    const file = "src/routes/events.$id.tsx";
+    write(
+      file,
+      `import { createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("/events/$id")({ component: () => null });
+`,
+    );
+    const client = await connect();
+    interface Listed {
+      otherComments: { id: string; version: string; place: object }[];
+    }
+    const listed = async () =>
+      (await call<Listed>(client, "list_work")).otherComments;
+    const { items } = await readState();
+    const place = { view: "site", device: "phone", theme: "dark" } as const;
+    const about = { ...comment, item: null, source: null };
+    await review({ ...about, place: { ...place, path: "/events/7?tab=map" } });
+    await review({ ...about, place: { ...place, path: "/gone" } });
+    expect((await readState()).items).toEqual(items);
+    // They are private until the reviewer sends them.
+    expect(await listed()).toEqual([]);
+    await review({ type: "send-feedback" });
+    const [first, second] = await listed();
+    expect(first).toMatchObject({
+      ...{ item: null, severity: "blocking", text: "Too small." },
+      place: {
+        ...{ page: "/events/7?tab=map", route: "/events/$id", file },
+        open: `${server.origin}/site/events/7?query=%3Ftab%3Dmap&screen=phone`,
+      },
+    });
+    expect(second?.place).toMatchObject({
+      ...{ page: "/gone", route: null, file: null },
+    });
+    const id = first?.id ?? "";
+    expect(
+      await call(client, "reply_to_comment", { comment: id, text: "Which?" }),
+    ).toMatchObject({ place: { file }, replies: [{ text: "Which?" }] });
+    const done = { comment: id, summary: "Larger.", author: "Codex" };
+    const old = await callText(client, "mark_addressed", {
+      ...{ ...done, version: "old" },
+    });
+    expect(old).toMatchObject({ isError: true });
+    expect(old.text).toContain("Call list_work again.");
+    await call(client, "mark_addressed", {
+      ...{ ...done, version: first?.version },
+    });
+    expect((await readState()).comments[0]?.addressed?.by).toBe("Codex");
+  });
+
   it("works through a requested change", async () => {
     const client = await connect();
     await review({

@@ -13,7 +13,7 @@ const INSTRUCTIONS = `This is one design review of an app's components. A human 
 
 Start with list_work. Call get_item for an item before you edit it. It has the story file, the stories, the comments with their element and source line, the requested changes with their steps, the failed checks with their selector, and what still blocks the item.
 
-A comment asks for a change to the item. A blocking comment holds up approval and a suggestion does not. Make the change within the scope that the user gave you, test it, then call mark_addressed with the comment's version and one sentence about what you did. Call reply_to_comment for a question or a disagreement.
+A comment asks for a change to the item. A blocking comment holds up approval and a suggestion does not. A comment on a page of the app has no item. list_work has it in otherComments, with the path, the route and the file of the page. A page has no approval, so "blocking" there only means that the reviewer wants the change, and "suggestion" that it is an idea. An event with a comment and no item is about one of these, so call list_work again. Make the change within the scope that the user gave you, test it, then call mark_addressed with the comment's version and one sentence about what you did. Call reply_to_comment for a question or a disagreement.
 
 A requested change comes from a design decision. Do all of its steps once, also when it names several items. Then call mark_change_addressed with the version of the change. Stop work on a change after a change.withdrawn event.
 
@@ -33,7 +33,7 @@ const author = z
 const text = (max = MAX_COMMENT_LENGTH) => z.string().trim().min(1).max(max);
 const id = z.string().min(1).max(300);
 const version = id.describe(
-  "The version from get_item when you began. The studio refuses an old one, because the reviewer asks for something else now.",
+  "The version from get_item, or from otherComments in list_work, when you began. The studio refuses an old one, because the reviewer asks for something else now.",
 );
 const READS = { readOnlyHint: true, openWorldHint: false };
 const WRITES = {
@@ -47,7 +47,7 @@ export const MAX_WAIT_SECONDS = 50;
 export const TOOLS = {
   list_work: {
     description:
-      "List the items that need work from an agent, with their open comments, requested changes and failed checks, and the current event cursor. Call this first.",
+      "List the items that need work from an agent, with their open comments, requested changes and failed checks, and the current event cursor. otherComments has the comments on pages of the app, and those on items that are gone. The route and the file of a page are null when no route file has its path. Call this first.",
     input: z.object({
       all: z
         .boolean()

@@ -48,7 +48,11 @@ export async function startAgent(app) {
   }
   /** What an agent has read before it says that something is fixed. */
   async function versionOf({ comment, change }) {
-    const { items } = JSON.parse(await call("list_work", { all: true }));
+    const { items, otherComments } = JSON.parse(
+      await call("list_work", { all: true }),
+    );
+    const other = otherComments.find(({ id }) => id === comment);
+    if (other) return other.version;
     for (const { id: item } of items) {
       const { comments, requestedChanges } = JSON.parse(
         await call("get_item", { item }),
