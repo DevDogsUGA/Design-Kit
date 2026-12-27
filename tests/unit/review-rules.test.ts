@@ -808,34 +808,6 @@ describe("changed files", () => {
   });
 });
 
-describe("an approval with the hashes of 0.5.0-rc.2", () => {
-  const status = (files: Record<string, string>) =>
-    show(
-      facts({
-        items: [item("card", "Card")],
-        sources: {
-          card: {
-            uses: [],
-            files: { "src/theme.css": "new" },
-            earlier: { "src/theme.css": "old", "src/hero.png": "1" },
-            source: "2",
-          },
-        },
-        approvals: { card: { ...approval("card"), files } },
-      }),
-      "card",
-    ).approval?.outdated;
-
-  it("counts until something that it covers changes", () => {
-    expect(status({ "src/theme.css": "new" })).toEqual([]);
-    expect(status({ "src/theme.css": "old", "src/hero.png": "1" })).toEqual([]);
-    expect(status({ "src/theme.css": "old", "src/hero.png": "2" })).toEqual([
-      "src/hero.png is gone",
-      "src/theme.css changed",
-    ]);
-  });
-});
-
 describe("a file of another package that is missing", () => {
   const PALETTE = "../../packages/sdk/palette.css";
   const missing = [{ file: "packages/sdk/palette.css", package: "@acme/sdk" }];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { namesIn, tagsIn, wordsOf } from "../../src/review/theme-names";
-import { neededBy, splitTheme } from "../../src/review/theme-parts";
+import { namesIn, wordsOf } from "../../src/review/theme-names";
+import { neededClasses, splitTheme } from "../../src/review/theme-parts";
 import {
   createThemeTracer,
   type GlobalNames,
@@ -404,53 +404,13 @@ describe("the text of a part", () => {
 });
 
 it.each([
-  ['<h1 className="a">A</h1>; <li>', "h1 li"],
-  ['jsx("h1", {}), tag =\'td\'; type Tag = "p"', "h1 p td"],
-  ['`h${level}`; "h" + level', "h"],
-  [
-    "<motion.p />; jsx(motion.li, {}); const A = motion.nav; b.h2",
-    "h2 li nav p",
-  ],
-  ["const h = p.main; // the first li", ""],
-  ["<a /><div /><svg />", ""],
-])("%s can render %s", (code, tags) => {
-  expect([...tagsIn(code)].sort().join(" ")).toBe(tags);
-});
-
-it.each([
-  "<p dangerouslySetInnerHTML={text} />",
-  '({ as: Tag = "p", ...props }) => <Tag />',
-  "function Text({ size, as, ...props }: Props) {}",
-  "const Tag = props.as ?? 'p';",
-  "interface Props { as?: Tag }",
-  "interface Props { tag: React.ElementType }",
-  "interface Props { tag?: keyof JSX.IntrinsicElements }",
-])("%s can render any tag", (code) => {
-  expect(tagsIn(code)).toBe("any");
-});
-
-it.each(["import { a as b, c as d } from 'x'", "import * as a from 'x'"])(
-  "%s renders nothing",
-  (code) => {
-    expect(tagsIn(code)).toEqual(new Set());
-  },
-);
-
-it.each([
-  [".a", ["a"], ["a"]],
-  [".a:hover > .b::before", ["a", "b"], ["b"]],
-  [".a~.b.c", ["a", "b", "c"], ["b", "c"]],
-  [".a :is(.b > .c)", ["a"], []],
-  [".a:has(> .b) p", ["a"], []],
-  ["html.dark", ["dark"], []],
-  [":root.a", ["a"], []],
-  ["body-card.a", ["a"], ["a"]],
-  [":where(.a) .b", ["b"], ["b"]],
-  ["[class='.x y'] .b", ["b"], ["b"]],
-  [String.raw`.md\:flex .b`, [], []],
-  [".a)", [], []],
-])("%s needs %j, and its element %j", (selector, classes, own) => {
-  const needs = neededBy(selector);
-  expect(needs.classes).toEqual(classes);
-  expect(needs.subject.classes).toEqual(own);
+  [".a", ["a"]],
+  [".a:hover > .b::before", ["a", "b"]],
+  ["html.dark", ["dark"]],
+  [":where(.a) .b", ["b"]],
+  ["[class='.x'] .b", ["b"]],
+  [String.raw`.md\:flex .b`, []],
+  [".a)", []],
+])("%s needs %j", (selector, classes) => {
+  expect(neededClasses(selector)).toEqual(classes);
 });

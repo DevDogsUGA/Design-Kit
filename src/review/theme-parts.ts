@@ -1,6 +1,6 @@
 /** Splits a style sheet of the theme into the parts that an item can depend on. */
 import postcss, { type AtRule, type ChildNode, type Container } from "postcss";
-import { NAMED_TAGS, namesIn, wordsOf } from "./theme-names";
+import { namesIn, wordsOf } from "./theme-names";
 
 export interface ThemePart {
   /**
@@ -25,32 +25,10 @@ export interface ThemePart {
 }
 
 export type Gate =
-  /** What each selector of a rule needs. */
-  | { kind: "selectors"; needs: SelectorNeeds[] }
-  /** `isAround` is true when the part styles an element inside the utility's. */
-  | { kind: "utility"; name: string; isAround: boolean }
+  /** The classes that each selector of a rule needs. */
+  | { kind: "selectors"; needs: string[][] }
+  | { kind: "utility"; name: string }
   | { kind: "keyframes"; name: string };
-
-interface Needs {
-  classes: string[];
-  /**
-   * Only `data-*`, in lower case. A browser, React and a package can set any
-   * other attribute without its name in the code: `showModal()` sets `open`, and
-   * `htmlFor` sets `for`.
-   */
-  attributes: string[];
-}
-
-/** Without all of these, a selector matches nothing. */
-export interface SelectorNeeds extends Needs {
-  /**
-   * Those of the element that gets the style. In `.hero .card` that is `card`,
-   * and the element with `hero` can be in another file.
-   */
-  subject: Needs;
-  /** The tag of that element, when it is one of `NAMED_TAGS` and says the most. */
-  tag: string | null;
-}
 
 /** Blocks that only say when or in what order their content applies. */
 const WRAPPERS = new Set([
@@ -182,22 +160,16 @@ function visit(container: Container, around: Around, parts: ThemePart[]): void {
       case "rule": {
         flush();
         const selectors = node.selectors.map(tidySelector);
-        const needs = selectors.map(neededBy);
-        const outer = selectors.every(stylesParent)
-          ? around.gates
-          : around.gates.map(gateAround);
+        const needs = selectors.map(neededClasses);
         visit(
           node,
           {
             ...around,
             text: `${around.text}${selectors.join(",")}{`,
-            // A selector without either can match in every item.
-            gates: needs.every(
-              ({ classes, attributes }) =>
-                classes.length > 0 || attributes.length > 0,
-            )
-              ? [...outer, { kind: "selectors", needs }]
-              : outer,
+            // A selector without a class can match in every item.
+            gates: needs.every((classes) => classes.length > 0)
+              ? [...around.gates, { kind: "selectors", needs }]
+              : around.gates,
           },
           parts,
         );
@@ -234,14 +206,7 @@ function visit(container: Container, around: Around, parts: ThemePart[]): void {
           text: `${around.text}${head}{`,
           gates:
             name === "utility"
-              ? [
-                  ...around.gates,
-                  {
-                    kind: "utility",
-                    name: node.params.trim(),
-                    isAround: false,
-                  },
-                ]
+              ? [...around.gates, { kind: "utility", name: node.params.trim() }]
               : around.gates,
           reads: [...around.reads, ...reads],
           applies:
@@ -359,109 +324,23 @@ const tidySelector = (selector: string): string =>
   );
 
 /**
- * What is inside `:is()`, `:not()` and other parentheses says nothing for sure,
- * so it is left out.
+ * The classes without which a selector matches nothing. What is inside `:is()`,
+ * `:not()` and other parentheses says nothing for sure, so it is left out.
  */
-export function neededBy(selector: string): SelectorNeeds {
-  const compounds = splitSelector(selector);
-  const last = compounds.at(-1);
-  // The whole page takes its colors and font sizes from these elements.
-  const isPage =
-    !last ||
-    /(?<![\w.#-])(?:html|body)(?![\w-])|:root/i.test(
-      last.text.replace(/\[[^\]]*\]|:(?:not|has)\([^)]*\)/gi, ""),
-    );
-  const subject = isPage ? NO_NEEDS : needsOf([last]);
-  const hasOnlyTag =
-    subject.classes.length === 0 && subject.attributes.length === 0;
-  const tag = /^[a-z\d]+(?![\w-])/i.exec(last?.open ?? "")?.[0].toLowerCase();
-  return {
-    ...needsOf(compounds),
-    subject,
-    tag: tag && hasOnlyTag && NAMED_TAGS.has(tag) ? tag : null,
-  };
-}
-
-const NO_NEEDS: Needs = { classes: [], attributes: [] };
-
-const needsOf = (compounds: readonly Compound[]): Needs => ({
-  classes: compounds.flatMap(({ open }) =>
-    [...open.matchAll(CLASS)].map(([, name = ""]) => name),
-  ),
-  attributes: compounds.flatMap(({ brackets }) =>
-    brackets.flatMap((text) => {
-      const name = DATA_ATTRIBUTE.exec(text)?.[1];
-      return name === undefined ? [] : [name.toLowerCase()];
-    }),
-  ),
-});
-
-/** True for `&:hover` and `.dark &`, and false for `.title` and `& > a`. */
-const stylesParent = (selector: string): boolean =>
-  splitSelector(selector).at(-1)?.open.includes("&") ?? false;
-
-/** The gate of a block for a rule in it that styles another element. */
-function gateAround(gate: Gate): Gate {
-  switch (gate.kind) {
-    case "selectors":
-      return {
-        kind: "selectors",
-        needs: gate.needs.map((needs) => ({
-          ...needs,
-          subject: NO_NEEDS,
-          tag: null,
-        })),
-      };
-    case "utility":
-      return { ...gate, isAround: true };
-    case "keyframes":
-      return gate;
-    default: {
-      const _exhaustive: never = gate;
-      return _exhaustive;
-    }
-  }
-}
-
-const CLASS = /\.([\w\u0080-\uffff-]+)/g;
-const DATA_ATTRIBUTE = /^\s*(data-[\w\u0080-\uffff-]+)\s*(?:[~|^$*]?=|$)/i;
-
-/** What a selector says about one element. */
-interface Compound {
-  text: string;
-  /** The text without what is in parentheses. */
-  open: string;
-  /** What each `[]` has in it. */
-  brackets: string[];
-}
-
-/** The last one is for the element that gets the style. */
-function splitSelector(selector: string): Compound[] {
-  // An escape can stand for any character, so such a name is not looked up.
+export function neededClasses(selector: string): string[] {
+  // An escape can stand for any character, so such a class is not looked up.
   if (selector.includes("\\")) return [];
-  const outside = selector.replace(/"[^"]*"|'[^']*'/g, "").trim();
+  const outside = selector.replace(/"[^"]*"|'[^']*'/g, "");
   let depth = 0;
-  let last: Compound = { text: "", open: "", brackets: [] };
-  let bracket: string | null = null;
-  const compounds = [last];
+  let open = "";
   for (const character of outside) {
-    if (character === "(" || character === "[") {
-      if (depth === 0 && character === "[") bracket = "";
-      depth += 1;
-    } else if (character === ")" || character === "]") {
-      depth -= 1;
-      if (depth === 0 && bracket !== null) {
-        last.brackets.push(bracket);
-        bracket = null;
-      }
-    } else if (depth > 0) {
-      if (bracket !== null) bracket += character;
-    } else if (/[\s>+~]/.test(character)) {
-      last = { text: "", open: "", brackets: [] };
-      compounds.push(last);
-    } else last.open += character;
-    last.text += character;
+    if (character === "(" || character === "[") depth += 1;
+    else if (character === ")" || character === "]") depth -= 1;
+    else if (depth === 0) open += character;
     if (depth < 0) return [];
   }
-  return depth === 0 ? compounds : [];
+  if (depth !== 0) return [];
+  return [...open.matchAll(/\.([\w\u0080-\uffff-]+)/g)].map(
+    ([, name = ""]) => name,
+  );
 }

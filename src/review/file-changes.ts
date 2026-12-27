@@ -17,30 +17,21 @@ export function changedFiles(expected: Hashes, current: Hashes): string[] {
 /**
  * The changes that end an approval. While a file of another package is missing,
  * nobody knows what it leads to, or which tokens it gives to the theme. Then
- * only the app's own code says for sure that something changed. An approval from
- * before 0.5.0-rc.3 still counts when it has the hashes in `earlier`.
+ * only the app's own code says for sure that something changed.
  */
 export function listFileChanges(
   before: Hashes,
   {
     files: after,
-    earlier,
     missing,
-  }: {
-    files: Hashes;
-    earlier?: Hashes;
-    missing?: readonly MissingFile[];
-  },
+  }: { files: Hashes; missing?: readonly MissingFile[] },
 ): { path: string; kind: ChangeKind }[] {
-  const changesTo = (hashes: Hashes) =>
-    changedFiles(before, hashes).filter(
-      (path) => !missing?.length || isOwnCode(path),
-    );
-  if (earlier && changesTo(earlier).length === 0) return [];
-  return changesTo(after).map((path) => {
-    if (!Object.hasOwn(before, path)) return { path, kind: "new" };
-    return { path, kind: Object.hasOwn(after, path) ? "changed" : "gone" };
-  });
+  return changedFiles(before, after)
+    .filter((path) => !missing?.length || isOwnCode(path))
+    .map((path) => {
+      if (!Object.hasOwn(before, path)) return { path, kind: "new" };
+      return { path, kind: Object.hasOwn(after, path) ? "changed" : "gone" };
+    });
 }
 
 const isOwnCode = (path: string): boolean =>

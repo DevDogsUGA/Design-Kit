@@ -3,14 +3,14 @@ import { basename, dirname, join } from "node:path";
 import type { DesignKitConfig } from "../core/config";
 import { withoutQuery } from "../core/imports";
 import { sha256 } from "../core/transaction";
-import { createItemTheme, type PassedImport } from "./item-theme";
+import { createItemTheme } from "./item-theme";
 import type { ReviewItem } from "./items";
 import { createPackageScanner } from "./package-names";
 import { createPackageFinder } from "./packages";
 import type { MissingFile } from "./repository";
 import {
   createSourceFiles,
-  type SourceFiles,
+  type OpenFiles,
   STORY_SUFFIX,
 } from "./source-files";
 import { createThemeSheetReader } from "./theme-sheets";
@@ -19,11 +19,6 @@ import type { TracedTheme } from "./theme-trace";
 export interface ItemSources {
   /** As in `ApprovalFile.files`. */
   files: Record<string, string>;
-  /**
-   * The same by the rules of 0.5.0-rc.2, so that an approval from then still
-   * counts. It covers at least what `files` does. Left out when both are equal.
-   */
-  earlier?: Record<string, string>;
   /** Ids of the nearest other items whose files this one imports. */
   uses: string[];
   /**
@@ -67,8 +62,6 @@ interface Reached {
    */
   links: [through: string, line: string][];
   missing: MissingFile[];
-  /** What an index file passes on from a place that no approval covers. */
-  passed: PassedImport[];
   /** True when the file reads the text of a theme file, as with `?raw`. */
   showsTheme: boolean;
 }
@@ -101,7 +94,7 @@ export function createSourceReader({
   return {
     async read(items) {
       const entries = items.map(({ file }) => join(paths.appDir, file));
-      const opened = await sourceFiles.open(entries, { withPages: true });
+      const opened = await sourceFiles.open(entries);
       const state = [
         ...items.map(({ id, kind, file }) => `${id} ${kind} ${file}`),
         opened.state,
@@ -138,7 +131,7 @@ export function createSourceReader({
   function describeItems(
     items: readonly SourceItem[],
     entries: readonly string[],
-    { files, storybook, pages }: Awaited<ReturnType<SourceFiles["open"]>>,
+    { files, storybook }: { files: OpenFiles; storybook: string[] },
     /** Asks only about pages, so no item is described. */
     forPages?: (
       reach: (starts: Iterable<string>) => Set<string>,
@@ -206,11 +199,10 @@ export function createSourceReader({
       start: string,
       names: readonly string[] | undefined,
       ownersOf: (file: string) => Set<string> | undefined,
-    ): Pick<Reached, "files" | "links" | "missing" | "passed"> {
+    ): Pick<Reached, "files" | "links" | "missing"> {
       const found = new Set<string>();
       const links: Reached["links"] = [];
       const missing: MissingFile[] = [];
-      const passed: PassedImport[] = [];
       const seen = new Set<string>();
       const visit = (file: string, wanted?: readonly string[]) => {
         const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
@@ -235,14 +227,8 @@ export function createSourceReader({
               `${name ?? exported} ${next} ${target.kind === "file" ? pathInHash(target.file) + query : specifier}`,
             ]);
             if (target.kind === "missing") missing.push(target.missing);
-            const sources = next === null ? undefined : [next];
-            if (target.kind === "file") visit(target.file, sources);
-            else
-              passed.push({
-                text: specifier,
-                from: file,
-                ...(sources && { names: sources }),
-              });
+            if (target.kind === "file")
+              visit(target.file, next === null ? undefined : [next]);
           }
         }
 
@@ -258,7 +244,7 @@ export function createSourceReader({
         }
       };
       visit(start, names);
-      return { files: [...found], links, missing, passed };
+      return { files: [...found], links, missing };
     }
 
     function hasExport(
@@ -281,13 +267,7 @@ export function createSourceReader({
     function importsOf(file: string): Reached {
       let found = targets.get(file);
       if (found) return found;
-      found = {
-        files: [],
-        links: [],
-        missing: [],
-        passed: [],
-        showsTheme: false,
-      };
+      found = { files: [], links: [], missing: [], showsTheme: false };
       const reached = new Set<string>();
       const imports = load(file)?.imports ?? [];
       for (const [place, { text, names, isSearched }] of imports.entries()) {
@@ -310,7 +290,6 @@ export function createSourceReader({
         for (const entry of next.files) reached.add(entry);
         found.links.push(...next.links);
         found.missing.push(...next.missing);
-        found.passed.push(...next.passed);
       }
       found.files = [...reached];
       targets.set(file, found);
@@ -332,28 +311,15 @@ export function createSourceReader({
     }
     const reached = entries.map((entry) => reach([entry]));
     const setup = reach(storybook);
-    const components = new Set<string>();
-    const documentation = new Set(reach(pages.docs));
-    for (const [index, own] of reached.entries()) {
-      const target = items[index]!.kind === "docs" ? documentation : components;
-      for (const file of own) target.add(file);
-    }
     const itemTheme = createItemTheme({
       theme,
       files,
-      components,
-      pages: {
-        files: new Set(
-          pages.scripts.filter(
-            (file) => !components.has(file) && !documentation.has(file),
-          ),
+      components: new Set(
+        reached.flatMap((own, index) =>
+          items[index]!.kind === "docs" ? [] : [...own],
         ),
-        isNamedIn: pages.isNamedIn,
-        isOnPage: (name, isSure) =>
-          pages.isOnPageIn(name, pages.scripts, isSure),
-      },
+      ),
       setup,
-      passedTo: (file) => importsOf(file).passed,
       scanner,
     });
     const always = [
@@ -368,12 +334,8 @@ export function createSourceReader({
         const showsTheme =
           kind === "docs" ||
           [...own].some((file) => importsOf(file).showsTheme);
-        const { theme: traced, earlier } = showsTheme
-          ? itemTheme.all()
-          : itemTheme.trace(own);
-        const withTheme = (files: readonly string[]) =>
-          new Set([...own, ...reach(files)]);
-        const all = withTheme(traced.files);
+        const traced = showsTheme ? itemTheme.all() : itemTheme.trace(own);
+        const all = new Set([...own, ...reach(traced.files)]);
 
         const uses = new Set<string>();
         const mine = new Set([entry]);
@@ -392,9 +354,6 @@ export function createSourceReader({
           id,
           {
             files: hashes(all, traced),
-            ...(earlier !== traced && {
-              earlier: hashes(withTheme(earlier.files), earlier),
-            }),
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
           },

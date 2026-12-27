@@ -5,14 +5,13 @@
  * It follows the imports inside the packages, because reading whole folders
  * takes seconds. An icon package has an index file with thousands of icons, so
  * an index file leads only to the names that are imported. A name that a package
- * puts together from pieces is not among its classes, and `words` has the pieces.
+ * puts together from pieces stays unknown.
  */
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { findImportedFile } from "../core/paths";
-import { splitPackageSpecifier } from "../core/theme-files";
 import type { PackageFinder } from "./packages";
-import { namesIn, type TagNames, tagsIn, wordsOf } from "./theme-names";
+import { namesIn, wordsOf } from "./theme-names";
 import type { PackageNames } from "./theme-trace";
 
 export interface PackageImport {
@@ -36,16 +35,6 @@ export interface FoundNames extends PackageNames {
  */
 const PLAIN_PACKAGE =
   /^(react|react-dom|scheduler|next|vite|vitest|axe-core|storybook|@storybook\/.+|@devdogsuga\/design-kit|motion|framer-motion|tailwind-merge|tslib|postcss-selector-parser|@phosphor-icons\/.+|@floating-ui\/.+|@tanstack\/.+)$/;
-/** True for an import of one of them, also when it is not installed. */
-export const isPlainPackage = (path: string): boolean =>
-  PLAIN_PACKAGE.test(splitPackageSpecifier(path)?.name ?? "");
-
-/**
- * Those of them that set `data-*` attributes, such as `data-status` on a link
- * of TanStack Router and `data-nimg` on an image of Next.js.
- */
-const SETS_ATTRIBUTES =
-  /^(next|motion|framer-motion|@floating-ui\/react|@tanstack\/.*(router|start).*)$/;
 const SCANNED_FILE = /\.([cm]?[jt]sx?|css)$/;
 const SUFFIXES = [
   "",
@@ -63,20 +52,10 @@ interface ScannedFile {
   classes: string[];
   calls: ReadonlySet<string>[];
   names: ReadonlySet<string>;
-  /** Of a script. */
-  words: ReadonlySet<string>;
-  attributes: string[];
-  joinsAttributes: boolean;
-  tags: TagNames;
   imports: ScannedImport[];
   /** Set for a file that only passes on what it imports. */
   exports: Map<string, ScannedImport[]> | null;
 }
-
-type ScanTarget =
-  | { kind: "file"; file: string }
-  /** `setsAttributes` is true for a package that nobody reads. */
-  | { kind: "none"; setsAttributes: boolean };
 
 /** `names` is null for every name of the file. */
 interface ScannedImport {
@@ -91,7 +70,7 @@ export interface PackageScanner {
 
 export function createPackageScanner(finder: PackageFinder): PackageScanner {
   const files = new Map<string, ScannedFile>();
-  const targets = new Map<string, ScanTarget>();
+  const targets = new Map<string, string | null>();
   const answers = new Map<string, FoundNames>();
 
   function load(file: string): ScannedFile {
@@ -103,18 +82,13 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
     return found;
   }
 
-  function findTarget(
-    path: string,
-    from: string,
-    isStyle: boolean,
-  ): ScanTarget {
+  function findTarget(path: string, from: string, isStyle: boolean) {
     const isRelative = path.startsWith(".");
     const start = isRelative ? resolve(dirname(from), path) : null;
     const key = start ?? `${isStyle ? "css" : "js"}\n${path}\n${dirname(from)}`;
     let target = targets.get(key);
     if (target !== undefined) return target;
     let file = start;
-    let setsAttributes = false;
     if (file === null) {
       const found = finder.find(path, from, isStyle);
       const isPlain =
@@ -122,14 +96,9 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
         // The compiler names the first words of every token.
         (found?.name === "tailwindcss" && !isStyle);
       file = isPlain ? null : (found?.target ?? null);
-      setsAttributes = !isStyle && SETS_ATTRIBUTES.test(found?.name ?? "");
     }
-    const found =
-      file && findImportedFile(file, isStyle ? ["", ".css"] : SUFFIXES);
-    target =
-      found && SCANNED_FILE.test(found)
-        ? { kind: "file", file: found }
-        : { kind: "none", setsAttributes };
+    target = file && findImportedFile(file, isStyle ? ["", ".css"] : SUFFIXES);
+    if (target && !SCANNED_FILE.test(target)) target = null;
     targets.set(key, target);
     return target;
   }
@@ -137,12 +106,11 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
   return {
     read({ path, from, isStyle, names }) {
       const start = findTarget(path, from, isStyle);
-      if (start.kind === "none")
-        return start.setsAttributes ? NOT_READ : NOTHING;
-      const key = `${start.file}\n${names?.join(" ") ?? "*"}`;
+      if (start === null) return NOTHING;
+      const key = `${start}\n${names?.join(" ") ?? "*"}`;
       let answer = answers.get(key);
       if (!answer) {
-        answer = collect(start.file, names ?? null);
+        answer = collect(start, names ?? null);
         answers.set(key, answer);
       }
       return answer;
@@ -157,11 +125,6 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
     const classes = new Set<string>();
     const calls: ReadonlySet<string>[] = [];
     const all = new Set<string>();
-    const words: ReadonlySet<string>[] = [];
-    const attributes = new Set<string>();
-    let otherAttributes: FoundNames["otherAttributes"] = "none";
-    const tags = new Set<string>();
-    let setsHtml = false;
     const seen = new Set<string>();
     const queue: { file: string; names: readonly string[] | null }[] = [
       { file: start, names },
@@ -172,9 +135,7 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
       const isStyle = file.endsWith(".css");
       const follow = ({ path, names: taken }: ScannedImport) => {
         const target = findTarget(path, file, isStyle);
-        if (target.kind === "file")
-          queue.push({ file: target.file, names: taken });
-        else if (target.setsAttributes) otherAttributes = "any";
+        if (target) queue.push({ file: target, names: taken });
       };
       if (found.exports && wanted) {
         for (const name of wanted) {
@@ -199,18 +160,9 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
       for (const name of found.classes) classes.add(name);
       for (const name of found.names) all.add(name);
       calls.push(...found.calls);
-      words.push(found.words);
-      for (const name of found.attributes) attributes.add(name);
-      if (found.joinsAttributes && otherAttributes === "none")
-        otherAttributes = "joined";
-      if (found.tags === "any") setsHtml = true;
-      else for (const tag of found.tags) tags.add(tag);
       found.imports.forEach(follow);
     }
-    return {
-      ...{ tokens, classes, calls, names: all, words },
-      ...{ attributes, otherAttributes, tags: setsHtml ? "any" : tags },
-    };
+    return { tokens, classes, calls, names: all };
   }
 }
 
@@ -220,7 +172,6 @@ const NOTHING: FoundNames = {
   calls: [],
   names: new Set(),
 };
-const NOT_READ: FoundNames = { ...NOTHING, otherAttributes: "any" };
 
 function readText(file: string): string {
   try {
@@ -234,10 +185,6 @@ function readText(file: string): string {
 /** A style sheet declares many tokens, and reads only these. */
 const STYLE_TOKEN = /\b(?:var|theme)\(\s*(--[\w-]+)/g;
 const SCRIPT_TOKEN = /(?<![\w-])--[a-zA-Z][\w-]*/g;
-const ATTRIBUTE = /(?<![\w-])data-[a-zA-Z][\w-]*/g;
-/** `data-${key}`, `"data-" + key` and `dataset`. */
-const JOINED_ATTRIBUTE =
-  /(?<![\w-])data-(?![\w-])|(?<![\w-])data-[\w-]*(?:\$\{|-["'`])|\bdataset\b/;
 const THEME_CALL = /\btheme\(\s*["'`]([^"'`)]+)/g;
 const CLASS_LIST =
   /(?:\bclass(?:Name)?|\banimation(?:Name|-name)?)["']?\s*[:=]\s*["'`]?([^"'`;{}\n]+)|\bclassList\.\w+\(([^)]*)\)/g;
@@ -250,10 +197,6 @@ function scan(text: string, isStyle: boolean): ScannedFile {
       classes: [],
       calls: [],
       names: namesIn(text),
-      words: new Set(),
-      attributes: [],
-      joinsAttributes: false,
-      tags: new Set(),
       imports: [...text.matchAll(STYLE_IMPORT)].map(([, path = ""]) => ({
         path,
         names: null,
@@ -277,12 +220,6 @@ function scan(text: string, isStyle: boolean): ScannedFile {
         )
       : [],
     names: new Set(),
-    words: new Set([...namesIn(text)].flatMap(wordsOf)),
-    attributes: has("data-")
-      ? [...text.matchAll(ATTRIBUTE)].map(([name]) => name.toLowerCase())
-      : [],
-    joinsAttributes: JOINED_ATTRIBUTE.test(text),
-    tags: tagsIn(text),
     ...scanImports(text),
   };
 }

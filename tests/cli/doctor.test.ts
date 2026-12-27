@@ -541,11 +541,6 @@ describe("approvals", () => {
     });
   });
 
-  const approvalsOnly = async () =>
-    (await doctor()).diagnostics
-      .map(({ id }) => id)
-      .filter((id) => id.startsWith("approvals."));
-
   it("says nothing while every file is the approved one", async () => {
     write(component, code.replaceAll("\n", "\r\n"));
     write("design-approvals/README.md", "notes");
@@ -566,33 +561,6 @@ describe("approvals", () => {
       message: `Button is not the version that Ada approved: ${component} changed, src/lib/a.ts is gone.`,
       fix: 'Review it again with "npx --no -- design-kit review".',
     });
-  });
-
-  it("judges a class of a page as the studio does, also for an old approval", async () => {
-    const theme = readFileSync(join(app, paths.theme), "utf8");
-    const page = "src/routes/landing.tsx";
-    const css = (width: number) => `${theme}.zz-hero { width: ${width}px; }\n`;
-    write(paths.theme, css(1));
-    write(page, 'export const Page = () => <main className="zz-hero" />;\n');
-    const config = readDesignKitConfig(app);
-    const read = async () => {
-      const sources = await createSourceReader({ appDir: app, config }).read([
-        { id: "button", kind: "component", file: story },
-      ]);
-      return sources.button!;
-    };
-    const { files, earlier } = await read();
-    const outdated = ["approvals.outdated"];
-
-    writeJson(FILE, { ...approval, files: earlier });
-    expect(await approvalsOnly()).toEqual([]);
-    write(paths.theme, css(2));
-    expect(await approvalsOnly()).toEqual(outdated);
-
-    writeJson(FILE, { ...approval, files });
-    expect(await approvalsOnly()).toEqual([]);
-    remove(page);
-    expect(await approvalsOnly()).toEqual(outdated);
   });
 
   it("approvals.outdated finds a changed story file", async () => {
