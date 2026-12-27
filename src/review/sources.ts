@@ -62,6 +62,9 @@ export interface PageSourceReader {
   ) => Promise<PageSources[]>;
 }
 
+/** Ends the line of each target of `OpenFiles.resolveAll`. */
+const IN_BUILD = ["", " in a build"];
+
 /** What the imports of one file lead to. */
 interface Reached {
   files: string[];
@@ -167,13 +170,14 @@ export function createSourceReader({
     const { load } = files;
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
-    const targets = new Map<string, Reached>();
+    const reachedFrom = new Map<string, Reached>();
     const owners = findOwners();
 
-    /** The file behind an import, or null for anything else. */
-    function resolve(specifier: string, from: string): string | null {
-      const target = files.resolve(specifier, from);
-      return target.kind === "file" ? target.file : null;
+    /** The files that an import leads to. Empty for anything else. */
+    function filesBehind(specifier: string, from: string): string[] {
+      return files
+        .resolveAll(specifier, from)
+        .flatMap((target) => (target.kind === "file" ? [target.file] : []));
     }
 
     function findOwners() {
@@ -205,11 +209,11 @@ export function createSourceReader({
       // the component wins over it.
       const claimed = claims.flatMap(({ id, story }) => {
         const component = load(story)?.component;
-        const target = component && resolve(component.specifier, story);
-        if (!target) return [];
+        if (!component) return [];
         const names = component.name === null ? undefined : [component.name];
-        return behind(target, names, ownersOf)
-          .files.filter((file) => !ownersOf(file))
+        return filesBehind(component.specifier, story)
+          .flatMap((target) => behind(target, names, ownersOf).files)
+          .filter((file) => !ownersOf(file))
           .map((file) => ({ id, file }));
       });
       for (const { id, file } of claimed) add(byFile, file, id);
@@ -245,10 +249,11 @@ export function createSourceReader({
           const stars = reExports.filter((entry) => entry.name === null);
           // The answer is the same for a single one, whether it has the name.
           if (stars.length < 2) return stars;
-          const holders = stars.filter(({ specifier }) => {
-            const target = resolve(specifier, file);
-            return target !== null && hasExport(target, name);
-          });
+          const holders = stars.filter(({ specifier }) =>
+            filesBehind(specifier, file).some((target) =>
+              hasExport(target, name),
+            ),
+          );
           return holders.length > 0 ? holders : stars;
         };
         for (const name of wanted ?? [null]) {
@@ -259,20 +264,22 @@ export function createSourceReader({
           // A name that is gone needs a line too.
           if (holders.length === 0) links.push([file, `${name}`]);
           for (const { specifier, name: exported, source } of holders) {
-            const target = files.resolve(specifier, file);
             // `export *` passes the name on.
             const next = exported === null ? name : source;
             const query = specifier.slice(withoutQuery(specifier).length);
-            links.push([
-              file,
-              `${name ?? exported} ${next} ${target.kind === "file" ? pathInHash(target.file) + query : specifier}`,
-            ]);
-            for (const entry of note(target, more)) found.add(entry);
-            if (target.kind === "file")
-              queue.push({
-                file: target.file,
-                wanted: next === null ? undefined : [next],
-              });
+            const all = files.resolveAll(specifier, file);
+            for (const [place, target] of all.entries()) {
+              links.push([
+                file,
+                `${name ?? exported} ${next} ${target.kind === "file" ? pathInHash(target.file) + query : specifier}${IN_BUILD[place]}`,
+              ]);
+              for (const entry of note(target, more)) found.add(entry);
+              if (target.kind === "file")
+                queue.push({
+                  file: target.file,
+                  wanted: next === null ? undefined : [next],
+                });
+            }
           }
         }
       }
@@ -315,31 +322,35 @@ export function createSourceReader({
         if (exports?.names.has(name)) return true;
         for (const entry of exports?.reExports ?? []) {
           if (entry.name !== null) continue;
-          const target = resolve(entry.specifier, file);
-          if (target !== null) seen.add(target);
+          for (const target of filesBehind(entry.specifier, file))
+            seen.add(target);
         }
       }
       return false;
     }
 
     function importsOf(file: string): Reached {
-      let found = targets.get(file);
+      let found = reachedFrom.get(file);
       if (found) return found;
       found = { ...nothingReached(), showsTheme: false };
       const reached = new Set<string>();
-      const imports = load(file)?.imports ?? [];
-      for (const [place, specifier] of imports.entries()) {
-        const { text, names, isSearched, isType } = specifier;
-        if (isSearched) continue;
-        const target = files.resolve(text, file, isType);
+      const targets = (load(file)?.imports ?? []).flatMap(
+        ({ text, names, isSearched, isType }, place) =>
+          isSearched
+            ? []
+            : files.resolveAll(text, file, isType).map((target, index) => ({
+                ...{ target, text, names },
+                // A promotion can change the text of the import, but not its
+                // place.
+                line: (path: string) =>
+                  `${pathInHash(file)} ${place} ${path}${IN_BUILD[index]}`,
+              })),
+      );
+      for (const { target, text, names, line } of targets) {
         for (const entry of note(target, found)) reached.add(entry);
         if (target.kind !== "file") continue;
-        // A promotion can change the text of the import, but not its place.
         if (target.manifest)
-          found.links.push([
-            target.manifest,
-            `${pathInHash(file)} ${place} ${pathInHash(target.file)}`,
-          ]);
+          found.links.push([target.manifest, line(pathInHash(target.file))]);
         // The tracer covers the files of the theme.
         if (themeFiles.has(target.file)) {
           found.showsTheme ||= withoutQuery(text) !== text;
@@ -354,7 +365,7 @@ export function createSourceReader({
         found.problems.push(...next.problems);
       }
       found.files = [...reached];
-      targets.set(file, found);
+      reachedFrom.set(file, found);
       return found;
     }
 

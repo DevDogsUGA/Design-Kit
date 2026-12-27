@@ -31,6 +31,12 @@ const SCRIPT_CONDITIONS = [
 /** Vite looks for a style sheet with its own list, and without Storybook's. */
 const STYLE_CONDITIONS = ["style", "import", "development", "default"];
 
+/** The dev server and a build differ in one condition. */
+const conditionsOf = (isStyle: boolean, isProduction: boolean) =>
+  (isStyle ? STYLE_CONDITIONS : SCRIPT_CONDITIONS).map((name) =>
+    isProduction && name === "development" ? "production" : name,
+  );
+
 export interface FoundPackage {
   name: string;
   /** The real folder of the package. */
@@ -42,8 +48,16 @@ export interface FoundPackage {
 }
 
 export interface PackageFinder {
-  /** Null when the package is not installed. `path` has no query. */
-  find: (path: string, from: string, isStyle: boolean) => FoundPackage | null;
+  /**
+   * Null when the package is not installed. `path` has no query. The answer is
+   * the one of the dev server, or of a build with `isProduction`.
+   */
+  find: (
+    path: string,
+    from: string,
+    isStyle: boolean,
+    isProduction?: boolean,
+  ) => FoundPackage | null;
   /**
    * What an import such as "#lib/date" stands for: a path or a package, as seen
    * from `from`. Null when the nearest `package.json` does not have it.
@@ -52,6 +66,7 @@ export interface PackageFinder {
     path: string,
     from: string,
     isStyle: boolean,
+    isProduction?: boolean,
   ) => { target: string; from: string } | null;
   /** The folder and the name of the package that a file belongs to. */
   packageOf: (file: string) => { name: string; folder: string } | null;
@@ -140,6 +155,7 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
     folder: string,
     subpath: string,
     isStyle: boolean,
+    isProduction: boolean,
   ): Pick<FoundPackage, "target" | "isType"> {
     const manifest = readManifest(folder) ?? {};
     const { exports } = manifest;
@@ -147,7 +163,7 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
       const target = resolveExportsSubpath(
         exports,
         subpath,
-        isStyle ? STYLE_CONDITIONS : SCRIPT_CONDITIONS,
+        conditionsOf(isStyle, isProduction),
       );
       return target?.startsWith("./")
         ? { target: join(folder, target), isType: false }
@@ -166,9 +182,9 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
   }
 
   return {
-    find(path, from, isStyle) {
+    find(path, from, isStyle, isProduction = false) {
       const start = dirname(from);
-      const key = `${isStyle ? "css" : "js"}\n${path}\n${start}`;
+      const key = `${isStyle ? "css" : "js"} ${isProduction}\n${path}\n${start}`;
       let answer = answers.get(key);
       if (answer !== undefined) return answer;
       const parts = splitPackageSpecifier(path);
@@ -185,13 +201,13 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
           ? {
               name: parts.name,
               folder,
-              ...findTarget(folder, parts.subpath, isStyle),
+              ...findTarget(folder, parts.subpath, isStyle, isProduction),
             }
           : null;
       answers.set(key, answer);
       return answer;
     },
-    findImport(path, from, isStyle) {
+    findImport(path, from, isStyle, isProduction = false) {
       let folder = dirname(from);
       while (
         !readManifest(folder) &&
@@ -204,7 +220,7 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
         ? resolveImportsEntry(
             imports,
             path,
-            isStyle ? STYLE_CONDITIONS : SCRIPT_CONDITIONS,
+            conditionsOf(isStyle, isProduction),
           )
         : null;
       return target === null

@@ -52,7 +52,8 @@ export function createItemTheme({
   const packagesOf = cached((file) =>
     (files.load(file)?.imports ?? []).flatMap(
       ({ text, names, isSearched }): FoundNames[] =>
-        !isSearched && files.resolve(text, file).kind === "package"
+        !isSearched &&
+        files.resolveAll(text, file).some(({ kind }) => kind === "package")
           ? [
               scanner.read({
                 path: withoutQuery(text),

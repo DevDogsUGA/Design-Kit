@@ -114,8 +114,12 @@ export interface Problem {
 
 export interface OpenFiles {
   load: (file: string) => SourceFile | null;
-  /** `isType` is true for `import type`. */
-  resolve: (specifier: string, from: string, isType?: boolean) => Target;
+  /**
+   * `isType` is true for `import type`. For a commit, a second target is what a
+   * build loads, when a package.json has another one for it. The gate reads both,
+   * because the studio shows one and the published Storybook the other.
+   */
+  resolveAll: (specifier: string, from: string, isType?: boolean) => Target[];
   /** False for a file of the app that an approval does not cover. */
   isFollowed: (file: string) => boolean;
   /** Where a path of the config leads, such as `paths.theme`. */
@@ -272,8 +276,25 @@ export function createSourceFiles(
       return source;
     }
 
-    function resolve(specifier: string, from: string, isType = false): Target {
-      const target = resolveAny(specifier, from);
+    function resolveAll(
+      specifier: string,
+      from: string,
+      isType = false,
+    ): Target[] {
+      const target = resolve(specifier, from, isType);
+      // Only a package.json has another answer for a build.
+      if (!commit || /^[./]/.test(specifier)) return [target];
+      const inBuild = resolve(specifier, from, isType, true);
+      return isSameTarget(target, inBuild) ? [target] : [target, inBuild];
+    }
+
+    function resolve(
+      specifier: string,
+      from: string,
+      isType = false,
+      isProduction = false,
+    ): Target {
+      const target = resolveAny(specifier, from, isProduction);
       if (!commit) return target;
       // A build leaves the import of a type out, so its version is no problem.
       if (isType && target.kind !== "file") return NO_TARGET;
@@ -283,15 +304,19 @@ export function createSourceFiles(
       );
     }
 
-    function resolveAny(specifier: string, from: string): Target {
+    function resolveAny(
+      specifier: string,
+      from: string,
+      isProduction: boolean,
+    ): Target {
       const path = withoutQuery(specifier);
       const isStyle = STYLE_FILE.test(from);
       // Vite looks in package.json first. An alias in tsconfig.json with the same
       // name can be there for the types.
       const mapped = path.startsWith("#")
-        ? finder.findImport(path, from, isStyle)
+        ? finder.findImport(path, from, isStyle, isProduction)
         : null;
-      if (mapped) return resolveMapped(mapped, isStyle);
+      if (mapped) return resolveMapped(mapped, isStyle, isProduction);
       const wanted = findWanted(path, from);
       const file = wanted && findFile(wanted, isStyle);
       if (file !== null) return follow(file);
@@ -300,7 +325,8 @@ export function createSourceFiles(
         // In a style sheet, `url(#x)` is an element of the page.
         return commit && !isStyle ? builtBeside(from) : NO_TARGET;
       }
-      return resolveInPackage(path, from, isStyle, wanted);
+      const entry = finder.find(path, from, isStyle, isProduction);
+      return resolveInPackage(entry, path, from, isStyle, wanted);
     }
 
     /**
@@ -310,9 +336,15 @@ export function createSourceFiles(
     function resolveMapped(
       { target, from }: { target: string; from: string },
       isStyle: boolean,
+      isProduction: boolean,
     ): Target {
-      if (!/^\.{1,2}\//.test(target))
-        return chosenBy(from, resolveInPackage(target, from, isStyle, null));
+      if (!/^\.{1,2}\//.test(target)) {
+        const entry = finder.find(target, from, isStyle, isProduction);
+        return chosenBy(
+          from,
+          resolveInPackage(entry, target, from, isStyle, null),
+        );
+      }
       const wanted = join(dirname(from), target);
       const file = findFile(wanted, isStyle);
       return file === null
@@ -326,14 +358,16 @@ export function createSourceFiles(
         : target;
     }
 
+    /** `entry` is null when the package is not installed. */
     function resolveInPackage(
+      entry: FoundPackage | null,
       path: string,
       from: string,
       isStyle: boolean,
       wanted: string | null,
     ): Target {
-      const entry = finder.find(path, from, isStyle);
-      if (commit) return resolveInCommit(commit, entry, path, from, wanted);
+      if (commit)
+        return resolveInCommit(commit, entry, path, from, isStyle, wanted);
       if (!entry) return wanted ? describeMissing(wanted) : NO_TARGET;
       const manifest = join(entry.folder, "package.json");
       const target = entry.target && findFile(entry.target, isStyle);
@@ -355,16 +389,15 @@ export function createSourceFiles(
           };
     }
 
-    /** For the import of a package in a commit. `entry` is null without one. */
     function resolveInCommit(
       { isSource, isFile, hiddenBy, hasOwnCopy, nameOf }: CommitFiles,
       entry: FoundPackage | null,
       path: string,
       from: string,
+      isStyle: boolean,
       wanted: string | null,
     ): Target {
       const name = splitPackageSpecifier(path)?.name ?? path;
-      const isStyle = STYLE_FILE.test(from);
       const isPlain = isPlainPackage(name, isStyle);
       if (!entry) {
         const isAsked = finder.versions?.isAsked(name, from) ?? false;
@@ -562,7 +595,7 @@ export function createSourceFiles(
         return commit.isFile(path) ? follow(path) : describeMissing(path);
       return isFollowed(path) ? { kind: "file", file: path } : NO_TARGET;
     }
-    return { load, resolve, isFollowed, resolvePath: resolveConfigPath };
+    return { load, resolveAll, isFollowed, resolvePath: resolveConfigPath };
   }
 
   return {
@@ -584,8 +617,13 @@ export function createSourceFiles(
       for (const file of found) {
         const source = files.load(file);
         state.push(file, source?.stamp ?? "");
-        for (const { text, isSearched, isType } of source?.imports ?? []) {
-          const target = files.resolve(text, file, isType);
+        const targets = (source?.imports ?? []).flatMap(
+          ({ text, isSearched, isType }) =>
+            files
+              .resolveAll(text, file, isType)
+              .map((target) => ({ target, isSearched })),
+        );
+        for (const { target, isSearched } of targets) {
           switch (target.kind) {
             case "built":
               if (!isSearched)
@@ -631,6 +669,10 @@ export function createSourceFiles(
     },
   };
 }
+
+/** The target of one built package is always the same object. */
+const isSameTarget = (a: Target, b: Target): boolean =>
+  a === b || (a.kind === b.kind && JSON.stringify(a) === JSON.stringify(b));
 
 const NONE = { ui: null, components: null, hooks: null, utils: null } as const;
 const NO_NAMES: ReadonlySet<string> = new Set();

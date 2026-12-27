@@ -75,11 +75,15 @@ export interface PackageScanner {
 export const isPlainPackage = (name: string, isStyle: boolean): boolean =>
   PLAIN_PACKAGE.test(name) || (name === "tailwindcss" && !isStyle);
 
-/** `locate` gives the place of a file in the trusted checkout of a commit. */
+/**
+ * `locate` gives the place of a file in the trusted checkout of a commit. With
+ * it, the scanner also reads what a build loads from a package.
+ */
 export function createPackageScanner(
   finder: PackageFinder,
-  locate: (path: string) => string = (path) => path,
+  locate?: (path: string) => string,
 ): PackageScanner {
+  const modes = locate ? [false, true] : [false];
   const files = new Map<string, ScannedFile>();
   const targets = new Map<string, string | null>();
   const answers = new Map<string, FoundNames>();
@@ -93,15 +97,30 @@ export function createPackageScanner(
     return found;
   }
 
-  function findTarget(path: string, from: string, isStyle: boolean) {
-    const isRelative = path.startsWith(".");
-    const start = isRelative ? locate(resolve(dirname(from), path)) : null;
-    const key = start ?? `${isStyle ? "css" : "js"}\n${path}\n${dirname(from)}`;
+  const findTargets = (path: string, from: string, isStyle: boolean) => [
+    ...new Set(
+      modes.flatMap(
+        (isProduction) => findTarget(path, from, isStyle, isProduction) ?? [],
+      ),
+    ),
+  ];
+
+  function findTarget(
+    path: string,
+    from: string,
+    isStyle: boolean,
+    isProduction: boolean,
+  ) {
+    const wanted = path.startsWith(".") ? resolve(dirname(from), path) : null;
+    const start = wanted && locate ? locate(wanted) : wanted;
+    const key =
+      start ??
+      `${isStyle ? "css" : "js"} ${isProduction}\n${path}\n${dirname(from)}`;
     let target = targets.get(key);
     if (target !== undefined) return target;
     let file = start;
     if (file === null) {
-      const found = finder.find(path, from, isStyle);
+      const found = finder.find(path, from, isStyle, isProduction);
       file =
         found && !isPlainPackage(found.name, isStyle) ? found.target : null;
     }
@@ -113,12 +132,12 @@ export function createPackageScanner(
 
   return {
     read({ path, from, isStyle, names }) {
-      const start = findTarget(path, from, isStyle);
-      if (start === null) return NOTHING;
-      const key = `${start}\n${names?.join(" ") ?? "*"}`;
+      const starts = findTargets(path, from, isStyle);
+      if (starts.length === 0) return NOTHING;
+      const key = `${starts.join("\n")}\n${names?.join(" ") ?? "*"}`;
       let answer = answers.get(key);
       if (!answer) {
-        answer = collect(start, names ?? null);
+        answer = collect(starts, names ?? null);
         answers.set(key, answer);
       }
       return answer;
@@ -128,22 +147,23 @@ export function createPackageScanner(
     },
   };
 
-  function collect(start: string, names: readonly string[] | null): FoundNames {
+  function collect(
+    starts: readonly string[],
+    names: readonly string[] | null,
+  ): FoundNames {
     const tokens = new Set<string>();
     const classes = new Set<string>();
     const calls: ReadonlySet<string>[] = [];
     const all = new Set<string>();
     const seen = new Set<string>();
-    const queue: { file: string; names: readonly string[] | null }[] = [
-      { file: start, names },
-    ];
+    const queue = starts.map((file) => ({ file, names }));
     for (let next = queue.pop(); next; next = queue.pop()) {
       const { file, names: wanted } = next;
       const found = load(file);
       const isStyle = file.endsWith(".css");
       const follow = ({ path, names: taken }: ScannedImport) => {
-        const target = findTarget(path, file, isStyle);
-        if (target) queue.push({ file: target, names: taken });
+        for (const target of findTargets(path, file, isStyle))
+          queue.push({ file: target, names: taken });
       };
       if (found.exports && wanted) {
         for (const name of wanted) {
