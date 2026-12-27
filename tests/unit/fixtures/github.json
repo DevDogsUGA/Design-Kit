@@ -1,0 +1,152 @@
+{
+  "about": "Answers of api.github.com from December 27, 2026, for pull request 1 of a public test repository. Only the fields that src/host/github.ts reads are here. The names and the numbers of the accounts and repositories are changed.",
+  "pull": {
+    "number": 1,
+    "html_url": "https://github.com/example-owner/review-test/pull/1",
+    "user": { "login": "example-reviewer", "id": 1001, "type": "User" },
+    "head": {
+      "ref": "from-fork",
+      "sha": "7b7d19052bc372344a78acaca17ca89ad1c25d13",
+      "repo": { "id": 5002, "default_branch": "main" }
+    },
+    "base": {
+      "ref": "main",
+      "sha": "c0e425deba0499d4f81e39e64714ed0a05d62d52",
+      "repo": { "id": 5001, "default_branch": "main" }
+    }
+  },
+  "compare": {
+    "status": "ahead",
+    "merge_base_commit": { "sha": "c0e425deba0499d4f81e39e64714ed0a05d62d52" }
+  },
+  "graphComments": {
+    "data": {
+      "repository": {
+        "pullRequest": {
+          "comments": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpHPAAAAAeOaUEQ="
+            },
+            "nodes": [
+              {
+                "fullDatabaseId": "8113472608",
+                "url": "https://github.com/example-owner/review-test/pull/1#issuecomment-8113472608",
+                "body": "/test-approve",
+                "createdAt": "2026-12-27T06:05:41Z",
+                "lastEditedAt": null,
+                "author": {
+                  "__typename": "User",
+                  "login": "example-reviewer",
+                  "databaseId": 1001
+                }
+              },
+              {
+                "fullDatabaseId": "8113505316",
+                "url": "https://github.com/example-owner/review-test/pull/1#issuecomment-8113505316",
+                "body": "Design review\n\n```json\n{\n  \"designKitReview\": 1,\n  \"items\": [{ \"id\": \"ui-button\", \"verdict\": \"approved\" }]\n}\n```\n\nEdited.",
+                "createdAt": "2026-12-27T06:07:37Z",
+                "lastEditedAt": "2026-12-27T06:07:42Z",
+                "author": {
+                  "__typename": "User",
+                  "login": "example-reviewer",
+                  "databaseId": 1001
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "graphThreads": {
+    "data": {
+      "repository": {
+        "pullRequest": {
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0yN1QwNjowNzo0N1rOyUD6oQ=="
+            },
+            "nodes": [
+              {
+                "id": "PRRT_kwDOWjST087JQPqh",
+                "comments": { "nodes": [{ "fullDatabaseId": "5064815980" }] }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "graphNotFound": {
+    "data": { "repository": { "pullRequest": null } },
+    "errors": [
+      {
+        "type": "NOT_FOUND",
+        "path": ["repository", "pullRequest"],
+        "message": "Could not resolve to a PullRequest with the number of 99999."
+      }
+    ]
+  },
+  "restComments": [
+    {
+      "id": 8113472608,
+      "html_url": "https://github.com/example-owner/review-test/pull/1#issuecomment-8113472608",
+      "body": "/test-approve",
+      "created_at": "2026-12-27T06:05:41Z",
+      "updated_at": "2026-12-27T06:05:41Z",
+      "user": { "login": "example-reviewer", "id": 1001, "type": "User" }
+    },
+    {
+      "id": 8113505316,
+      "html_url": "https://github.com/example-owner/review-test/pull/1#issuecomment-8113505316",
+      "body": "Design review\n\nEdited.",
+      "created_at": "2026-12-27T06:07:37Z",
+      "updated_at": "2026-12-27T06:07:42Z",
+      "user": { "login": "example-reviewer", "id": 1001, "type": "User" }
+    }
+  ],
+  "inlineComment": {
+    "id": 5064815980,
+    "html_url": "https://github.com/example-owner/review-test/pull/1#discussion_r5064815980",
+    "body": "A file comment without a pending review.",
+    "created_at": "2026-12-27T06:07:47Z",
+    "updated_at": "2026-12-27T06:07:48Z",
+    "path": "src/button.ts",
+    "subject_type": "file",
+    "user": { "login": "example-reviewer", "id": 1001, "type": "User" }
+  },
+  "permission": {
+    "permission": "admin",
+    "role_name": "admin",
+    "user": { "id": 1001, "login": "example-reviewer", "type": "User" }
+  },
+  "unknownUser": {
+    "message": "no-such-user is not a user",
+    "documentation_url": "https://docs.github.com/rest/collaborators/collaborators#get-repository-permissions-for-a-user",
+    "status": "404"
+  },
+  "badCredentials": {
+    "message": "Bad credentials",
+    "documentation_url": "https://docs.github.com/rest",
+    "status": "401"
+  },
+  "limitWithoutToken": {
+    "message": "API rate limit exceeded for 192.0.2.1. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)",
+    "documentation_url": "https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting"
+  },
+  "pendingReview": {
+    "message": "Validation Failed",
+    "errors": [
+      {
+        "resource": "PullRequestReview",
+        "code": "custom",
+        "field": "user_id",
+        "message": "user_id can only have one pending review per pull request"
+      }
+    ],
+    "documentation_url": "https://docs.github.com/rest/pulls/comments#create-a-review-comment-for-a-pull-request",
+    "status": "422"
+  }
+}
