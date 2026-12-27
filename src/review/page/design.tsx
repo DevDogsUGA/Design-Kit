@@ -583,6 +583,21 @@ function Comments({
             </button>
           </p>
         )}
+        {draft?.lost !== undefined && (
+          <p className="row">
+            <span>
+              {draft.lost}, in another version of the previews. Pick the element
+              again.
+            </span>
+            <button
+              type="button"
+              className="link"
+              onClick={() => onDraft(forgetElement(draft))}
+            >
+              Not about an element
+            </button>
+          </p>
+        )}
         <textarea
           ref={field}
           aria-label="Comment"

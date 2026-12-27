@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -785,9 +786,12 @@ try {
   newer.change.head = NEWER;
   newer.items[0].hash = hash("7");
   publish("16", newer);
+  // Nobody ever answers for the other file, and gate.json alone is enough.
+  await page.route("**/review.json", () => {});
   await button("Approve").click();
   const reload = button("Load the page again");
   await reload.waitFor();
+  await page.unroute("**/review.json");
   check(
     "A newer version closes every approval on the open page",
     (await button("Approve").count()) === 0 &&
@@ -823,6 +827,37 @@ try {
         `${file("hostile.stories.tsx")} approved`,
     `${draft} ${JSON.stringify(kept)}`,
   );
+
+  // ---- Another build of the same commit
+  publish("17", gateFile());
+  await open("17");
+  await list().getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "Hello" }).waitFor();
+  await button("Pick an element").click();
+  await frame().getByRole("heading", { name: "Hello" }).click();
+  await page.getByText('On the element h2 with the text "Hello".').waitFor();
+  await page.keyboard.type("Too large.");
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
+  const second = join(work, "second-bundles");
+  cpSync(bundles, second, { recursive: true });
+  const secondFile = join(second, "root/review.json");
+  const other = JSON.parse(readFileSync(secondFile, "utf8"));
+  other.digests.storybook = hash("7");
+  writeFileSync(secondFile, JSON.stringify(other));
+  publish("17", gateFile(), second);
+  await button("Approve").click();
+  await button("Load the page again").click();
+  const lost = page.getByText("in another version of the previews.");
+  await lost.waitFor();
+  check(
+    "After another build a draft keeps its text, and asks for its element again",
+    (await page.getByRole("textbox", { name: "Comment" }).inputValue()) ===
+      "Too large." && (await page.locator(".pickOutline").count()) === 0,
+    await lost.innerText(),
+  );
+  await shoot(page, "draft-again");
+  await button("Not about an element").click();
+  await lost.waitFor({ state: "hidden" });
 
   // ---- A preview that opens another story, as its code can
   await open("12");
