@@ -67,7 +67,8 @@ import { fileAt } from "../review/repository";
 import type { ItemSources } from "../review/sources";
 import { readStorySources } from "../review/story-files";
 import { hasLinkedState } from "../review/studio-file";
-import { parseTheme } from "../theme/parse";
+import { describeMissingDarkTheme } from "../theme/contrast";
+import { hasRule, parseTheme } from "../theme/parse";
 import {
   checkStoryCoverage,
   findStories,
@@ -143,6 +144,7 @@ export async function runDoctor(
     checkStories(appDir, config, packageManager, diagnostics);
     checkCnInstalled(appDir, config, packageManager, diagnostics);
     await checkCnTheme(appDir, config, packageManager, diagnostics);
+    checkDarkTheme(appDir, config, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
     checkDeprecatedUses(appDir, packageManager, diagnostics);
   }
@@ -865,6 +867,75 @@ function resolveSourceFile(path: string | null): string | null {
       /\.[cm]?[jt]sx?$/.test(candidate) && readText(candidate) !== null,
   );
   return found ? resolve(found) : null;
+}
+
+/** The contrast test fails for the same reason and with the same text. */
+function findMissingDarkTheme(
+  appDir: string,
+  config: Pick<DesignKitConfig, "paths" | "colorSchemes">,
+): { file: string; message: string } | null {
+  const { foundations, theme } = config.paths;
+  const file = findConfigFile(
+    appDir,
+    posix.join(normalizePath(foundations), "design-kit.test"),
+  );
+  const test = file === null ? null : readText(join(appDir, file));
+  if (file === null || test === null || readText(join(appDir, theme)) === null)
+    return null;
+  if (!usesDefaultScopes(test, file)) return null;
+  const message = describeMissingDarkTheme(
+    readThemeCssFiles([theme], appDir),
+    config.colorSchemes,
+    file,
+  );
+  return message === null ? null : { file, message };
+}
+
+/**
+ * Reports whether a call of `defineDesignKitTests` passes no `scopes`. Returns
+ * false when only running the file would show it.
+ */
+function usesDefaultScopes(source: string, file: string): boolean {
+  const ts = loadTs();
+  let isDefault = false;
+  const visit = (node: TsMorph.ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      /\bdefineDesignKitTests$/.test(node.expression.getText())
+    ) {
+      const [options] = node.arguments;
+      isDefault ||=
+        options !== undefined &&
+        ts.isObjectLiteralExpression(options) &&
+        options.properties.every(
+          (property) =>
+            !ts.isSpreadAssignment(property) &&
+            property.name?.getText().replace(/["']/g, "") !== "scopes",
+        );
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parseSource(ts, source, file));
+  return isDefault;
+}
+
+function checkDarkTheme(
+  appDir: string,
+  config: DesignKitConfig,
+  diagnostics: Diagnostic[],
+): void {
+  try {
+    const found = findMissingDarkTheme(appDir, config);
+    if (found) {
+      diagnostics.push({
+        id: "theme.dark-scope",
+        severity: "warning",
+        ...found,
+      });
+    }
+  } catch {
+    // The check of the cn tables reports a theme file that cannot be parsed.
+  }
 }
 
 function checkSkillShims(
@@ -2045,7 +2116,8 @@ export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
   if (readText(join(appDir, theme)) === null) {
     return { hasDarkMode: false, customNames: { text: [], spacing: [] } };
   }
-  const { scopes, scales } = parseTheme(readThemeCssFiles([theme], appDir));
+  const css = readThemeCssFiles([theme], appDir);
+  const { scales } = parseTheme(css);
   const customNames = (scale: "text" | "spacing", stock: RegExp) =>
     scales
       .filter((token) => token.scale === scale && token.name !== "")
@@ -2053,7 +2125,9 @@ export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
       .map(({ name }) => name.replaceAll("\\", ""))
       .filter((name) => !stock.test(name));
   return {
-    hasDarkMode: "dark" in scopes,
+    // The theme switcher sets only this class. A review of an app without
+    // `colorSchemes` also depends on the answer.
+    hasDarkMode: hasRule(css, ".dark"),
     customNames: {
       text: customNames("text", STOCK_TEXT),
       spacing: customNames("spacing", STOCK_SPACING),

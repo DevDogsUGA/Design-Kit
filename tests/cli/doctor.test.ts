@@ -1029,7 +1029,62 @@ describe("cn.missing", () => {
   });
 });
 
+describe("theme.dark-scope", () => {
+  const TEST = `${paths.foundations}/design-kit.test.ts`;
+  const LIGHT = ":root { --a: #fff; }\n";
+  const writeTest = (options = "") =>
+    write(
+      TEST,
+      `import { defineDesignKitTests } from "@devdogsuga/design-kit/vitest";\n// scopes\ndefineDesignKitTests({ rootDir: ".", cssFiles: [], pairs: [], ${options} });\n`,
+    );
+
+  it("warns when the contrast test finds no dark theme", async () => {
+    writeConfig({ colorSchemes: ["light", "dark"] });
+    write(paths.theme, `${LIGHT}.night { --a: #000; }\n`);
+    writeTest();
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(warning("theme.dark-scope"));
+    expect(found).toMatchObject({
+      file: TEST,
+      message: expect.stringContaining("pass scopes"),
+    });
+
+    write(paths.theme, `${LIGHT}:root.dark { --a: #000; }\n`);
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it.each([
+    "scopes: { base: [':root'] }",
+    "scopes",
+    // Only running the file would show what these hold.
+    "...options",
+  ])("says nothing about a test with %s", async (options) => {
+    writeConfig({ colorSchemes: ["light", "dark"] });
+    write(paths.theme, LIGHT);
+    writeTest(options);
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it.each<[DesignKitConfig["colorSchemes"]]>([
+    [undefined],
+    [["light"]],
+    [["dark"]],
+  ])("says nothing with the color schemes %j", async (colorSchemes) => {
+    writeConfig({ colorSchemes });
+    write(paths.theme, LIGHT);
+    writeTest();
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+});
+
 describe("readThemeInfo", () => {
+  it("finds dark mode only under .dark, which the theme switcher sets", () => {
+    write(paths.theme, ":root.dark { --a: #000; }\n");
+    expect(readThemeInfo(app, paths.theme).hasDarkMode).toBe(false);
+    write(paths.theme, ".dark { color-scheme: dark; }\n");
+    expect(readThemeInfo(app, paths.theme).hasDarkMode).toBe(true);
+  });
+
   it("lists a custom name once when two files import the same tokens", () => {
     write("src/styles/tokens.css", "@theme {\n  --text-section: 2rem;\n}\n");
     write("src/styles/a.css", '@import "./tokens.css";\n');
