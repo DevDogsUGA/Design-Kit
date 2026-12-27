@@ -198,6 +198,64 @@ describe("replaceFolder", () => {
     expect(names()).toEqual(["out"]);
   });
 
+  describe("with an edit between the last look and the first move", () => {
+    const refusal = (folder: string) =>
+      readFileSync(join(folder, "old.txt"), "utf8") === "old" ? null : "Mine.";
+    /** Saves the edit right before the first move. Then `fails` moves fail. */
+    const editFirst = (fails: number) => {
+      let moves = 0;
+      return (from: string, to: string) => {
+        moves += 1;
+        if (moves === 1) write("out/old.txt", "mine");
+        else if (moves <= 1 + fails) throw new Error("It is locked.");
+        renameSync(from, to);
+      };
+    };
+    const replace = (rename: (from: string, to: string) => void) =>
+      replaceFolder({ out: path("out"), refusal, write: put("new"), rename });
+
+    it("moves the old output back and refuses", async () => {
+      write("out/old.txt", "old");
+      expect(await replace(editFirst(0))).toEqual({
+        ...{ kind: "refused", reason: "Mine." },
+      });
+      expect(readdirSync(path("out"))).toEqual(["old.txt"]);
+      expect(read("out/old.txt")).toBe("mine");
+      expect(names()).toEqual(["out"]);
+    });
+
+    it("keeps the old output, and says where, when it cannot move back", async () => {
+      write("out/old.txt", "old");
+      const error: unknown = await replace(editFirst(1)).catch(
+        (reason: unknown) => reason,
+      );
+      const [left = ""] = names();
+      expect(names()).toHaveLength(1);
+      expect(read(`${left}/old/old.txt`)).toBe("mine");
+      expect(String(error)).toContain(join(root, left, "old"));
+      expect(String(error)).toContain("Mine.");
+    });
+
+    it("moves the old output back when nobody can read it", async () => {
+      write("out/old.txt", "old");
+      let looks = 0;
+      const failing = () => {
+        looks += 1;
+        if (looks > 1) throw new Error("It is unreadable.");
+        return null;
+      };
+      await expect(
+        replaceFolder({
+          out: path("out"),
+          refusal: failing,
+          write: put("new"),
+        }),
+      ).rejects.toThrow("unreadable");
+      expect(read("out/old.txt")).toBe("old");
+      expect(names()).toEqual(["out"]);
+    });
+  });
+
   /** Fails from the second move on, `times` times. */
   const failingRename = (times: number) => {
     let moves = 0;

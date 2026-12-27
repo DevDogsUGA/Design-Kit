@@ -174,7 +174,8 @@ export type Replaced<Problem> =
 /**
  * Lets `write` fill a new folder next to `out`, and then puts that one in the
  * place of `out`. The old output stays as it is until then, so a run that stops
- * or fails changes nothing. `refusal` says why nobody may replace `out`.
+ * or fails changes nothing. `refusal` says why nobody may replace the folder that
+ * it gets. It looks at the old output before the move and again after it.
  */
 export async function replaceFolder<Problem>({
   out,
@@ -183,7 +184,7 @@ export async function replaceFolder<Problem>({
   rename = renameSync,
 }: {
   out: string;
-  refusal: (out: string) => string | null;
+  refusal: (folder: string) => string | null;
   /** Returns null when the folder is complete. */
   write: (folder: string) => Promise<Problem | null>;
   /** A test passes its own. */
@@ -202,13 +203,18 @@ export async function replaceFolder<Problem>({
     if (reason !== null) return { kind: "refused", reason };
     const hasOld = existsSync(out);
     if (hasOld) rename(out, old);
+    let late: string | null;
     try {
-      rename(next, out);
+      // Someone can save a file after the look above has read it.
+      late = hasOld ? refusal(old) : null;
+      if (late === null) rename(next, out);
     } catch (error) {
       if (hasOld) moveBack(error);
       throw error;
     }
-    return { kind: "written" };
+    if (late === null) return { kind: "written" };
+    moveBack(new Error(late));
+    return { kind: "refused", reason: late };
   } finally {
     // The files of the person are worth more than a clean folder.
     rmSync(isOldLost ? next : work, {
@@ -222,7 +228,7 @@ export async function replaceFolder<Problem>({
     } catch {
       isOldLost = true;
       throw new Error(
-        `Design-Kit could not replace ${out}. The files that were there are now in ${old}. Move them back yourself.`,
+        `Design-Kit could not replace ${out}. ${cause instanceof Error ? cause.message : String(cause)} The files that were there are now in ${old}. Move them back yourself.`,
         { cause },
       );
     }
