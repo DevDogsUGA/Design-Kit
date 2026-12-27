@@ -908,6 +908,14 @@ describe("the theme", () => {
     it("counts for a class that TanStack Router sets", async () => {
       setPage('<main className="active" />');
       expect(await edited(pair(), ".active")).toEqual(["card", "tabs"]);
+      // Another component names it too, as Tailwind's variant.
+      const items = [
+        component("card", "// The link to the active page."),
+        component("tabs", 'const a = { activeOptions: "x" };'),
+        component("menu", '<b className="active:top-1" />;'),
+        component("list"),
+      ];
+      expect(await edited(items, ".active")).toEqual(["card", "tabs", "menu"]);
     });
 
     describe("and a rule for an attribute", () => {

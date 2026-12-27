@@ -20,7 +20,8 @@ const ALWAYS_NAMED: readonly string[] = [
 
 /**
  * TanStack Router puts this class on a link to the open page, and
- * `package-names.ts` does not read the router.
+ * `package-names.ts` does not read the router. So a word such as `activeOptions`
+ * is enough for it.
  */
 const SET_BY_UNREAD_PACKAGES: readonly string[] = ["active"];
 /** Storybook loads these in Node and in its own page, and not with a story. */
@@ -230,7 +231,10 @@ export function createItemTheme({
         words,
         packages: [...packages],
         passedPackages: [...passedPackages],
-        canName: (name: string) => whole.has(name) || canJoin(name, pieces),
+        canName: (name: string) =>
+          whole.has(name) ||
+          canJoin(name, pieces) ||
+          (SET_BY_UNREAD_PACKAGES.includes(name) && words.has(name)),
         canNameWithIgnored: (name: string) =>
           wholeInIgnored.has(name) || canJoin(name, allPieces),
         canSet: (name: string) =>
