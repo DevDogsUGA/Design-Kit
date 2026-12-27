@@ -16,6 +16,7 @@ import {
   type ResolvedProjectPaths,
   chooseAliasTarget,
   createAliasFinder,
+  type FileHost,
   findImportedFile,
   SCRIPT_EXTENSION,
   withoutScriptExtension,
@@ -1326,6 +1327,8 @@ export interface ModuleSpecifier {
   names?: string[];
   /** Set for `@source`, whose files Tailwind only searches for class names. */
   isSearched?: true;
+  /** Set for `import type` and `export type`, which a build leaves out. */
+  isType?: true;
 }
 
 const MOCK_METHODS =
@@ -1344,23 +1347,28 @@ export function moduleSpecifiers(
   const ts = loadTs();
   const file = parseSource(ts, content, fileName);
   const found: ModuleSpecifier[] = [];
-  const add = (node: Node | undefined, names?: string[]) => {
+  const add = (node: Node | undefined, names?: string[], isType = false) => {
     if (node && ts.isStringLiteralLike(node)) {
       found.push({
         text: node.text,
         start: node.getStart(file) + 1,
         end: node.getEnd() - 1,
         ...(names && { names }),
+        ...(isType && { isType }),
       });
     }
   };
   const visit = (node: Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      add(node.moduleSpecifier, namesTaken(ts, node));
+      const isType = ts.isImportDeclaration(node)
+        ? node.importClause?.isTypeOnly
+        : node.isTypeOnly;
+      add(node.moduleSpecifier, namesTaken(ts, node), isType);
     } else if (ts.isExternalModuleReference(node)) {
       add(node.expression);
     } else if (ts.isImportTypeNode(node)) {
-      if (ts.isLiteralTypeNode(node.argument)) add(node.argument.literal);
+      if (ts.isLiteralTypeNode(node.argument))
+        add(node.argument.literal, undefined, true);
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (
@@ -1632,10 +1640,14 @@ export interface ProjectImports {
   specifier(folder: "ui" | "hooks", name: string, fromFolder: string): string;
 }
 
-/** Resolves import paths through tsconfig.json and components.json. */
+/**
+ * Resolves import paths through tsconfig.json and components.json. Without
+ * `host` it looks for files on the disk.
+ */
 export function createProjectImports(
   paths: ResolvedProjectPaths,
   components: Pick<ComponentsConfig, "aliases" | "resolved">,
+  host?: FileHost,
 ): ProjectImports {
   const { aliases, resolved } = components;
   const folders = (
@@ -1646,7 +1658,7 @@ export function createProjectImports(
     ] as const
   ).filter((entry): entry is [string, string] => entry[0] !== undefined);
   const cache = new Map<string, string[]>();
-  const findAliases = createAliasFinder(paths.appDir);
+  const findAliases = createAliasFinder(paths.appDir, host);
 
   const findTargets = (specifier: string): string[] => {
     const targets = findAliases(specifier);
@@ -1666,7 +1678,7 @@ export function createProjectImports(
         cache.set(specifier, targets);
       }
       // A new file can change which target wins, so the choice is not cached.
-      return chooseAliasTarget(targets);
+      return chooseAliasTarget(targets, host);
     },
     specifier(folder, name, fromFolder) {
       const alias = aliases[folder];

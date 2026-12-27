@@ -4,8 +4,10 @@ import type { PackageImport } from "./package-names";
 import type { MissingFile } from "./repository";
 import {
   type OpenFiles,
+  type Problem,
   replaceSpecifiers,
   type SourceFiles,
+  type Target,
 } from "./source-files";
 import { splitTheme, type ThemePart } from "./theme-parts";
 import type { ThemeSheet } from "./theme-trace";
@@ -15,6 +17,9 @@ export interface ThemeSheets {
   /** Packages in node_modules that the theme loads. */
   packages: PackageImport[];
   missing: MissingFile[];
+  /** Packages whose built files the theme loads. Only in a commit. */
+  built: Extract<Target, { kind: "built" }>[];
+  problems: Problem[];
   /**
    * True when Tailwind searches a package for classes. A class there can read
    * any token without its full name.
@@ -42,14 +47,23 @@ export function createThemeSheetReader({
   }
 
   return {
-    read(theme, { load, resolve, isFollowed }) {
+    read(theme, { load, resolve, resolvePath }) {
       const result: ThemeSheets = {
         sheets: [],
         packages: [],
         missing: [],
+        built: [],
+        problems: [],
         isPackageSearched: false,
       };
-      const queue = new Set(isFollowed(theme) ? [theme] : []);
+      const note = (target: Target) => {
+        if (target.kind === "built") result.built.push(target);
+        if ("problem" in target && target.problem)
+          result.problems.push(target.problem);
+      };
+      const start = resolvePath(theme);
+      note(start);
+      const queue = new Set(start.kind === "file" ? [start.file] : []);
       for (const file of queue) {
         const { css, imports = [] } = load(file) ?? {};
         if (typeof css !== "string") continue;
@@ -61,6 +75,7 @@ export function createThemeSheetReader({
         const text = replaceSpecifiers(css, imports, (specifier) => {
           const { text: path, isSearched } = specifier;
           const target = resolve(path, file);
+          if (!isSearched) note(target);
           if (isSearched) result.isPackageSearched ||= isInPackage(path);
           else if (target.kind === "missing")
             result.missing.push(target.missing);

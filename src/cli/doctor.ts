@@ -32,6 +32,7 @@ import {
 } from "../core/config";
 import { describeReplacement, findDeprecatedUses } from "../core/deprecations";
 import {
+  CN_TABLES,
   type ComponentsConfig,
   detectPackageManager,
   findGitRoot,
@@ -1119,7 +1120,7 @@ function frontmatter(text: string): string | null {
 // The rest of this file is shared with init.ts and update.ts.
 
 export const CN_MODULE = "src/lib/cn.ts";
-export const CN_TABLES = "src/lib/cn-tables.ts";
+export { CN_TABLES };
 
 type Ts = typeof TsMorph.ts;
 type Node = TsMorph.ts.Node;
