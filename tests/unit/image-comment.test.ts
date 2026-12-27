@@ -8,15 +8,24 @@ import {
 
 const PAGE = "https://acme.github.io/web/pr/12/";
 const place = {
-  ...{ story: "apps/web/card.stories.tsx", variation: "plain" },
-  ...{ device: "desktop", width: 1280, height: 800, theme: "light" },
+  story: "apps/web/card.stories.tsx",
+  variation: "plain",
+  device: "desktop",
+  width: 1280,
+  height: 800,
+  theme: "light",
 } as const;
-const changedAt = (index: number): BundleImage => ({
-  ...{ ...place, state: "changed" },
-  ...{ before: `${index}-before.png`, after: `${index}-after.png` },
-});
+const changedAt = (index: number, state: "changed" | "same" = "changed") =>
+  ({
+    ...place,
+    state,
+    before: `${index}-before.png`,
+    after: `${index}-after.png`,
+  }) satisfies BundleImage;
 const failedWith = (reason: string): BundleImage => ({
-  ...{ ...place, state: "failed", reason },
+  ...place,
+  state: "failed",
+  reason,
 });
 const appWith = (images: BundleImage[], leftOut = 0, id = "apps--web") => ({
   app: { id, folder: id.replaceAll("--", "/") },
@@ -33,7 +42,10 @@ const rowsOf = (text: string) =>
 describe("formatImageComment", () => {
   it("starts with its marker and links to the images", () => {
     const added: BundleImage = {
-      ...{ ...place, variation: "new", state: "added", after: "2-after.png" },
+      ...place,
+      variation: "new",
+      state: "added",
+      after: "2-after.png",
     };
     const text = format(appWith([changedAt(1), added]));
     expect(text.split("\n")[0]).toBe(IMAGE_COMMENT_MARKER);
@@ -48,7 +60,7 @@ describe("formatImageComment", () => {
 
   it("has at most 20 rows for all apps, and counts the others", () => {
     const many = Array.from({ length: 15 }, (_, index) => changedAt(index + 1));
-    const same: BundleImage = { ...changedAt(16), state: "same" };
+    const same = changedAt(16, "same");
     const text = format(
       appWith([...many, same], 3),
       appWith(many, 4, "apps--docs"),

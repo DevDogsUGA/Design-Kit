@@ -3,7 +3,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 
 export interface ZipPart {
   name: string | Buffer;
-  content?: string;
+  content?: string | Buffer;
   /** A Unix mode. Default: a plain file. */
   mode?: number;
   flags?: number;

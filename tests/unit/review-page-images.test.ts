@@ -3,13 +3,19 @@ import type { BundleImage } from "../../src/bundle/images-file";
 import { imagesOf, type ImagesState } from "../../src/review/page/images";
 
 const place = {
-  ...{ story: "a.tsx", variation: "plain", device: "desktop" },
-  ...{ width: 1280, height: 800, theme: "light" },
+  story: "a.tsx",
+  variation: "plain",
+  device: "desktop",
+  width: 1280,
+  height: 800,
+  theme: "light",
 } as const;
-const CHANGED: BundleImage = {
-  ...{ ...place, state: "changed" },
-  ...{ before: "1-before.png", after: "1-after.png" },
-};
+const CHANGED = {
+  ...place,
+  state: "changed",
+  before: "1-before.png",
+  after: "1-after.png",
+} as const satisfies BundleImage;
 const read = (images: BundleImage[], leftOut = 0): ImagesState => ({
   kind: "read",
   images: {

@@ -22,7 +22,7 @@ jobs:
     name: Build the previews
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
-    # The steps for the images may take 24 minutes of it.
+    # The steps for the images may take 25 minutes of it.
     timeout-minutes: 60
     steps:
       # The newest commit of the pull request, and not a merge with the default
@@ -96,14 +96,14 @@ jobs:
           done < "$RUNNER_TEMP/base-apps"
       - name: Install the browser for the images
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 4
         shell: bash
         run: |
           git ls-files -z -- design-kit.json '*/design-kit.json' > "$RUNNER_TEMP/browser-apps"
           while IFS= read -r -d '' file; do
             (
               cd "$(dirname "$file")" &&
-                npx --no -- playwright install --only-shell chromium < /dev/null
+                npx --no -- playwright install --with-deps --only-shell chromium < /dev/null
             ) || echo "::warning::An app has no Playwright, so it gets no images."
           done < "$RUNNER_TEMP/browser-apps"
 

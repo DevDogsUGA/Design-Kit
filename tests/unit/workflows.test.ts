@@ -213,7 +213,7 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
       (sum, step) => sum + minutesOf(step.text),
       0,
     );
-    expect(minutes).toBe(24);
+    expect(minutes).toBe(25);
     expect(minutesOf(job)).toBeGreaterThanOrEqual(minutes + 5 + 30);
     const others = steps.filter((step) => !forImages.includes(step));
     for (const { text } of others) expect(text).not.toContain("continue-on-");
@@ -242,7 +242,9 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
   });
 });
 
-it("builds the other apps of the merge base when one of them fails", () => {
+// The job runs on Linux, and Windows has no such script.
+const itOnUnix = it.skipIf(process.platform === "win32");
+itOnUnix("builds the other apps of the merge base when one fails", () => {
   const programs = join(folder, "programs");
   mkdirSync(programs);
   // It stands for the package manager, and one app has no Storybook.
