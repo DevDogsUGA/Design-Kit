@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { namesIn, wordsOf } from "../../src/review/theme-names";
-import { neededClasses, splitTheme } from "../../src/review/theme-parts";
+import { neededBy, splitTheme } from "../../src/review/theme-parts";
 import {
   createThemeTracer,
   type GlobalNames,
@@ -404,13 +404,20 @@ describe("the text of a part", () => {
 });
 
 it.each([
-  [".a", ["a"]],
-  [".a:hover > .b::before", ["a", "b"]],
-  ["html.dark", ["dark"]],
-  [":where(.a) .b", ["b"]],
-  ["[class='.x'] .b", ["b"]],
-  [String.raw`.md\:flex .b`, []],
-  [".a)", []],
-])("%s needs %j", (selector, classes) => {
-  expect(neededClasses(selector)).toEqual(classes);
+  [".a", ["a"], ["a"]],
+  [".a:hover > .b::before", ["a", "b"], ["b"]],
+  [".a~.b.c", ["a", "b", "c"], ["b", "c"]],
+  [".a :is(.b > .c)", ["a"], []],
+  [".a:has(> .b) p", ["a"], []],
+  ["html.dark", ["dark"], []],
+  [":root.a", ["a"], []],
+  ["body-card.a", ["a"], ["a"]],
+  [":where(.a) .b", ["b"], ["b"]],
+  ["[class='.x y'] .b", ["b"], ["b"]],
+  [String.raw`.md\:flex .b`, [], []],
+  [".a)", [], []],
+])("%s needs %j, and its element %j", (selector, classes, own) => {
+  const needs = neededBy(selector);
+  expect(needs.classes).toEqual(classes);
+  expect(needs.subject.classes).toEqual(own);
 });

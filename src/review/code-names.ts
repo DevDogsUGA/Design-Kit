@@ -119,6 +119,12 @@ export function settableNames(
     if (isJoined.after) whole = whole.replace(LAST_NAME, "");
     for (const [name] of whole.matchAll(SET_NAME)) found.add(name);
   };
+  /** `hero` in `clsx({ hero: isWide })`. */
+  const addKeys = (node: Node) => {
+    if (!ts.isObjectLiteralExpression(node)) return;
+    for (const { name } of node.properties)
+      if (name && ts.isIdentifier(name)) found.add(name.text);
+  };
   const visit = (node: Node): void => {
     if (ts.isTypeNode(node) || isModulePath(ts, node)) return;
     if (ts.isStringLiteralLike(node)) add(node.text, sidesOf(ts, node));
@@ -130,12 +136,27 @@ export function settableNames(
       add(node.text, { before: true, after: false });
     else if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name)) {
       if (node.name.text.startsWith("data-")) found.add(node.name.text);
-    }
+    } else if (ts.isCallExpression(node) && isClassHelper(ts, node.expression))
+      for (const argument of node.arguments) addKeys(argument);
+    else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) &&
+      ts.isPropertyAccessExpression(node.left.expression) &&
+      node.left.expression.name.text === "dataset"
+    )
+      found.add(
+        `data-${node.left.name.text.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
+      );
     ts.forEachChild(node, visit);
   };
   visit(parseSource(ts, content, fileName));
   return found;
 }
+
+/** The usual names of `clsx` and the like. Other calls take other objects. */
+const isClassHelper = (ts: Ts, node: Node): boolean =>
+  ts.isIdentifier(node) && /^(?:clsx|cn|cx|classnames)$/i.test(node.text);
 
 /** A string, or a part of a template. */
 const isText = (

@@ -134,8 +134,11 @@ function readFileRoutes(
   const pages = new Map<string, Found & { id: string }>();
   // The index page of a folder sorts after the layout, and replaces it.
   for (const id of [...byId.keys()].sort()) {
+    // The first file is the one that shows the page.
     const own = (byId.get(id) ?? []).sort(
-      (a, b) => Number(a.isLazy) - Number(b.isLazy),
+      (a, b) =>
+        Number(b.hasComponent) - Number(a.hasComponent) ||
+        Number(a.isLazy) - Number(b.isLazy),
     );
     const [first, ...others] = own.map(({ file }) => file);
     const last = id.split("/").at(-1) ?? "";

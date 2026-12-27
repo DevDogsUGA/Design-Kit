@@ -24,6 +24,11 @@ const ALWAYS_NAMED: readonly string[] = [
  * is enough for it.
  */
 const SET_BY_UNREAD_PACKAGES: readonly string[] = ["active"];
+/** With these, code can render any tag. The words of a package are lower case. */
+const SETS_HTML = ["dangerouslySetInnerHTML", "innerHTML"].flatMap((name) => [
+  name,
+  name.toLowerCase(),
+]);
 /** Storybook loads these in Node and in its own page, and not with a story. */
 const NO_PREVIEW_FILE = /[\\/]\.storybook[\\/](main|manager)\.[^\\/]+$/;
 
@@ -227,6 +232,14 @@ export function createItemTheme({
         for (const piece of found.pieces) allPieces.add(piece);
         hasDataset ||= found.hasDataset;
       }
+      const texts = [
+        ...[...own, ...setup, ...ignored].map(
+          (file) => files.load(file)?.names ?? new Set<string>(),
+        ),
+        ...[...packages, ...passedPackages].flatMap(
+          (entry) => entry.words ?? [],
+        ),
+      ];
       const names = {
         words,
         packages: [...packages],
@@ -242,6 +255,14 @@ export function createItemTheme({
           canJoin(name, allPieces) ||
           // `dataset.kind` sets `data-kind`.
           (hasDataset && canJoin(name.slice("data-".length), allPieces)),
+        canRender: cached((tag) => {
+          const wanted = [
+            ...[tag, ...SETS_HTML],
+            // `h${level}`
+            ...(/^h\d$/.test(tag) ? ["h"] : []),
+          ];
+          return texts.some((text) => wanted.some((name) => text.has(name)));
+        }),
       };
       const earlier = tracer.traceEarlier(names);
       return {

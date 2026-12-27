@@ -687,11 +687,84 @@ describe("the theme", () => {
       const items = pair();
       expect(await edited(items, ".hero")).toEqual([]);
       expect(await edited(items, ".card-box")).toEqual(["card"]);
-      expect(await edited(items, ".hero .card-box")).toEqual([]);
       // Two words of the name can still be joined in the component.
       expect(await edited(items, ".btn-shadow")).toEqual([]);
       component("tabs", 'const tab = `btn-${"shadow"}`;');
       expect(await edited(items, ".btn-shadow")).toEqual(["tabs"]);
+    });
+
+    it.each([
+      [".hero .card-box", ["card"]],
+      [".hero:has(input:checked) > .card-box", ["card"]],
+      ["html.hero .card-box", ["card"]],
+      ['[data-kind="build"] .card-box', ["card"]],
+      [".hero > *", ["card", "tabs"]],
+      [".hero a", ["card", "tabs"]],
+      [".hero :is(h1, h2)", ["card", "tabs"]],
+      ["html.hero", ["card", "tabs"]],
+      ["html.hero h1", []],
+      // These style only an element of the page.
+      [".card-box .hero", []],
+      [".hero:has(.card-box)", []],
+      [".hero[data-kind]:hover::before", []],
+    ])("ends the approval of what can be inside %s", async (selector, ids) => {
+      setPage('<main className="hero" data-kind="build" />');
+      expect(await edited(pair(), selector)).toEqual(ids);
+    });
+
+    it("ends the approval of what can render a tag inside", async () => {
+      setPage('<main className="hero" />');
+      write("node_modules/x/package.json", '{ "name": "x" }');
+      write("node_modules/x/index.js", 'export const X = () => jsx("h2");');
+      write("node_modules/y/package.json", '{ "name": "y" }');
+      write("node_modules/y/index.js", "export const Y = (n) => jsx(`h${n}`);");
+      const items = [
+        component("card", "const a = <h1>A</h1>;"),
+        component("tabs", "const a = <b>The first</b>;"),
+        component("menu", 'import { X } from "x";'),
+        component("list", 'import { Y } from "y";'),
+        component("html", "const a = <i dangerouslySetInnerHTML={b} />;"),
+        component("level", "const Tag = `h${level}`;"),
+        component("open", 'import { a } from "gone";'),
+      ];
+      expect(await edited(items, ".hero h1")).toEqual([
+        ...["card", "list", "html", "level", "open"],
+      ]);
+      expect(await edited(items, ".hero h2:hover")).toEqual([
+        ...["menu", "list", "html", "level", "open"],
+      ]);
+      // The page has no part in these.
+      expect(await edited(items, "h1")).toEqual(items.map(({ id }) => id));
+      expect(await edited(items, ".hero, h1")).toEqual(
+        items.map(({ id }) => id),
+      );
+    });
+
+    it.each([
+      [".hero { .card-box { X } }", ["card"]],
+      [".hero { & .card-box { X } }", ["card"]],
+      [".hero { @media print { > h1 { X } } }", ["card", "tabs"]],
+      ["@utility wrap { .card-box { X } }", ["card"]],
+      ["@utility wrap { &:hover { & > .card-box { X } } }", ["card"]],
+      [".card-box { .hero & { X } }", ["card"]],
+      [".hero { &:hover { X } }", []],
+      [".hero { .dark & { X } }", []],
+      ["@utility wrap { &:hover { X } }", []],
+      // The elements inside get the token too.
+      [".hero { --card-box: X }", ["card"]],
+      ["[data-kind] { --card-box: X }", ["card"]],
+      ["@utility wrap { --card-box: X }", ["card"]],
+      [".hero { --other: X }", []],
+    ])("follows the same rule for %s", async (css, ids) => {
+      setPage('<main className="hero wrap" data-kind="build" />');
+      const items = [
+        component("card", 'const box = "card-box var(--card-box)";'),
+        component("tabs"),
+      ];
+      const before = css.replace("X", "top: 0;").replace(": top: 0;", ": 0;");
+      expect(
+        await reopened(items, before, before.replace("0;", "1px;")),
+      ).toEqual(ids);
     });
 
     it("joins no name from a comment, a text or an import path", async () => {
@@ -931,7 +1004,9 @@ describe("the theme", () => {
           component("list", 'const a = { [`data-${"kind"}`]: "text-k3" };'),
         ];
         expect(await edited(items, KIND)).toEqual(["tabs", "menu", "list"]);
+        // The first one gets the token when it is inside such an element.
         expect(await reopened(items, tokens("red"), tokens("blue"))).toEqual([
+          "card",
           "tabs",
           "menu",
           "list",

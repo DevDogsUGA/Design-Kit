@@ -53,6 +53,8 @@ export interface ItemNames {
   canNameWithIgnored?: (name: string) => boolean;
   /** The same for an attribute of `theme.attributes`. */
   canSet?: (attribute: string) => boolean;
+  /** The same for a tag of `SelectorNeeds`, also through packages. */
+  canRender?: (tag: string) => boolean;
   packages: readonly PackageNames[];
   /**
    * Packages that an index file passes on. As with `canNameWithIgnored`, they
@@ -110,6 +112,12 @@ export interface GlobalNames {
  * can. When no file names it, a library or a decorator can still use it, so it
  * counts for every item. `knownAttribute` says whether any file of the app names
  * an attribute such as `data-kind`, and the same follows from it.
+ *
+ * A page can put a component inside an element with such a name. So the name
+ * only keeps out a part that styles the element itself: `.hero .card` counts for
+ * an item with `card`, `.hero h1` for one that can render `h1`, and `.hero > *`
+ * for every item. The elements inside also get the tokens that the element sets,
+ * so those count wherever they are read.
  */
 export function createThemeTracer({
   sheets,
@@ -167,6 +175,11 @@ export function createThemeTracer({
   named.forEach((numbers, index) => {
     for (const number of numbers) gates[number]!.parts.push(index);
   });
+  const utilitiesAround = parts.map(({ part }) =>
+    part.gates.flatMap((gate) =>
+      gate.kind === "utility" && gate.isAround ? [gateNumber(gate)] : [],
+    ),
+  );
   const keyframes = new Map(
     gates.flatMap(({ gate }, index) =>
       gate.kind === "keyframes" ? [[gate.name, index] as const] : [],
@@ -323,6 +336,7 @@ export function createThemeTracer({
       canName,
       canNameWithIgnored = () => false,
       canSet,
+      canRender = () => true,
       passedPackages = [],
     }: ItemNames,
     isEarlier: boolean,
@@ -369,13 +383,32 @@ export function createThemeTracer({
       if (counted[index]) return;
       const token = partTokens[index]!;
       if (token !== null && !countedTokens[token]) return;
-      if (!named[index]!.every((gate) => openGates[gate])) return;
+      const isOpen = named[index]!.every(
+        (gate) =>
+          openGates[gate] ||
+          (pageGates.has(gate) &&
+            (token !== null || utilitiesAround[index]!.includes(gate))),
+      );
+      if (!isOpen) return;
       const isReached = selectors[index]!.every((needs) =>
-        needs.some(
-          (list) =>
-            list.classes.every(isClassPossible) &&
-            list.attributes.every(isAttributePossible),
-        ),
+        needs.some(({ classes: wanted, attributes: set, subject, tag }) => {
+          const canBeAround = (name: string, own: readonly string[]) =>
+            token !== null ||
+            (!own.includes(name) && (tag === null || canRender(tag)));
+          return (
+            wanted.every(
+              (name) =>
+                isClassPossible(name) ||
+                (!classes.get(name)?.isKnown &&
+                  canBeAround(name, subject.classes)),
+            ) &&
+            set.every(
+              (name) =>
+                isAttributePossible(name) ||
+                canBeAround(name, subject.attributes),
+            )
+          );
+        }),
       );
       if (!isReached) return;
       counted[index] = 1;

@@ -50,6 +50,11 @@ describe("the names that a page can set", () => {
     ['type A = "hero"; import "hero"; export * from "hero"', ""],
     ['".hero [data-kind] #wide"; // hero', ""],
     ["const hero = <p>hero</p>;", ""],
+    ['clsx("wide", { hero: isOpen })', "hero wide"],
+    ["cn({ hero, [wide]: 1 })", "hero"],
+    ["save({ hero: 1 })", ""],
+    ["node.dataset.kind = kind", "data-kind"],
+    ["read(node.dataset.kind)", ""],
   ])("in %s are %s", (code, names) => {
     const found = settableNames(code, "a.tsx");
     expect(

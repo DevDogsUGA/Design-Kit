@@ -165,6 +165,20 @@ describe("the routes of TanStack Router", () => {
     ]);
   });
 
+  it("gives the file with the component first", () => {
+    write({
+      "src/routes/$id.tsx": route("/$id", "{ loader: () => load() }"),
+      "src/routes/$id.lazy.tsx": route("/$id").replaceAll(
+        "createFileRoute",
+        "createLazyFileRoute",
+      ),
+    });
+    expect(read("vite")[0]).toMatchObject({
+      file: "src/routes/$id.lazy.tsx",
+      files: ["src/routes/$id.lazy.tsx", "src/routes/$id.tsx"],
+    });
+  });
+
   it("opens a route with only optional parameters without them", () => {
     write({ "src/routes/{-$lang}/news.tsx": route("/{-$lang}/news") });
     expect(read("vite")[0]?.path).toBe("/news");
