@@ -84,10 +84,10 @@ export function renderWorkflows(
     ),
     content: readTemplate(`workflows/${name}`)
       .replace(
-        /^ {6}- name: Install the packages/m,
+        /^ {6}- name: Install the packages/gm,
         (line) => `${commands.setup ?? ""}${line}`,
       )
-      .replace(/(?<=^ {8}run: )npm ci( --ignore-scripts)?$/m, (_, flag) =>
+      .replace(/(?<=^ {8}run: )npm ci( --ignore-scripts)?$/gm, (_, flag) =>
         flag ? commands.installWithoutScripts : commands.install,
       )
       .replaceAll("npx --no --", runner),
@@ -106,6 +106,7 @@ export function listWorkflowSteps(
   return [
     "Merge .github/workflows/design-build.yml and .github/workflows/design-review.yml into the default branch. The design review starts with the next pull request.",
     'On GitHub, require the status "Design review" for the default branch: Settings, Rules, Rulesets, "Require status checks to pass". Until then a pull request can merge without a review. Design-Kit changes no setting on GitHub.',
+    'To publish a review page for each pull request, follow "Publish a design review" in the README. It is off until you set the variable DESIGN_REVIEW_PAGES on GitHub, because every preview is public, also the one of a fork.',
     ...(hasLockfile
       ? []
       : [

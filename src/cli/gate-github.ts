@@ -98,7 +98,7 @@ export async function runGitHubGate(
     const job = await runGateJob<Files>({
       client: createGitHubClient({ ...host, number: options.pull }),
       gatekeeper: createGitHubGatekeeper(host),
-      url: runUrlOf(env),
+      url: options.pageUrl ?? runUrlOf(env),
       readFiles,
     });
     if (job.kind === "outdated") {
