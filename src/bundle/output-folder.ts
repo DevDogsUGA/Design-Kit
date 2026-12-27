@@ -3,13 +3,17 @@
  * second run may replace the files of the first one, and nothing that anyone
  * changed or added since.
  */
+import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -48,13 +52,29 @@ export type FileHashes = ReadonlyMap<string, string | null>;
 
 export function hashFiles(folder: string): FileHashes {
   const hashes = new Map<string, string | null>();
+  const part = Buffer.allocUnsafe(1024 * 1024);
   for (const { path, kind } of walk(folder))
     if (kind !== "folder")
       hashes.set(
         path,
-        kind === "file" ? sha256(readFileSync(join(folder, path))) : null,
+        kind === "file" ? hashFile(join(folder, path), part) : null,
       );
   return hashes;
+}
+
+/** Reads the file in parts, because Node reads no file over 2 GiB at once. */
+function hashFile(path: string, part: Buffer): string {
+  const hash = createHash("sha256");
+  const file = openSync(path, "r");
+  try {
+    for (;;) {
+      const bytes = readSync(file, part);
+      if (bytes === 0) return hash.digest("hex");
+      hash.update(part.subarray(0, bytes));
+    }
+  } finally {
+    closeSync(file);
+  }
 }
 
 /** One digest over all paths and contents. Null when there is a link. */

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,6 +58,29 @@ describe("the files of a folder", () => {
     renameSync(path("a/one.txt"), path("a/uno.txt"));
     expect(digestOfFiles(hashFiles(path("a")))).not.toBe(before);
   });
+
+  it("have the usual SHA-256, also when they are read in parts", () => {
+    write("a/large.txt", "0123456789".repeat(300_000));
+    write("a/empty.txt", "");
+    const files = hashFiles(path("a"));
+    for (const name of ["large.txt", "empty.txt"])
+      expect(files.get(name)).toBe(
+        createHash("sha256")
+          .update(readFileSync(path(`a/${name}`)))
+          .digest("hex"),
+      );
+  });
+
+  // The file has a hole, so it needs no space on the disk. On Windows it does.
+  onUnix(
+    "can be larger than what Node reads at once",
+    { timeout: 60_000 },
+    () => {
+      write("a/film.mp4", "");
+      truncateSync(path("a/film.mp4"), 2 ** 31 + 1);
+      expect(hashFiles(path("a")).get("film.mp4")).toMatch(/^[0-9a-f]{64}$/);
+    },
+  );
 
   onUnix("are never those behind a link", () => {
     write("a/one.txt", "1");
