@@ -139,7 +139,7 @@ export function checkBundle(
       throw refused(`${shownName(path)} is a second name of another file.`);
     if (size > limits.fileBytes)
       throw refused(
-        `${shownName(path)} has ${formatSize(size)}, and GitHub takes no file over ${formatSize(limits.fileBytes)}.`,
+        `${shownName(path)} has ${formatSize(size)}, and GitHub takes no file over 100 MiB.`,
       );
     files.push({ path, bytes: size });
     bytes += size;

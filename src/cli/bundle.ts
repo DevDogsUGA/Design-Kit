@@ -205,7 +205,7 @@ function listTooLarge(storybook: string): Diagnostic[] {
           {
             id: "bundle.file-too-large",
             severity: "warning",
-            message: `${shownName(`${STORYBOOK_FOLDER}/${path}`)} has ${formatSize(size)}, and GitHub takes no file over ${formatSize(fileBytes)}. design-kit publish refuses this bundle.`,
+            message: `${shownName(`${STORYBOOK_FOLDER}/${path}`)} has ${formatSize(size)}, and GitHub takes no file over 100 MiB. design-kit publish refuses this bundle.`,
             fix: "Make the file smaller, or load it from another site.",
           },
         ];

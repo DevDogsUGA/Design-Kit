@@ -637,8 +637,8 @@ An empty list removes nothing and exits with 2. When no pull request is open, pa
 The job "publish" in `design-review.yml` does this after each build. It is off until you turn it on:
 
 1. Open Settings, Secrets and variables, Actions, Variables. Add the variable `DESIGN_REVIEW_PAGES` with the address that the site will have, such as `https://owner.github.io/name`.
-2. Push to a pull request. The job then makes the branch `design-review-pages`. This first job fails with `publish.build-not-requested`, because GitHub Pages is still off.
-3. Open Settings, Pages. Choose "Deploy from a branch", with that branch and its root folder. Then run the failed job again.
+2. Push to a pull request. The job then makes the branch `design-review-pages`. While GitHub Pages is off, this job and the daily run may fail with `publish.build-not-requested`.
+3. Open Settings, Pages. Choose "Deploy from a branch", with that branch and its root folder. When the job failed, run it again.
 
 The job owns the branch `design-review-pages` and replaces its history at each publish. Do not keep anything else there.
 

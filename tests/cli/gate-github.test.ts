@@ -703,7 +703,10 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     };
 
     it("starts again with the new merge base", async () => {
+      // The new folders must run nothing that the pull request names either.
+      write(".gitattributes", "* filter=ran diff=ran\n");
       const { between } = pushTwo();
+      rmSync(marker, { force: true });
       github.start();
       fetchFolders();
       github.before = ({ path }) => {
@@ -716,6 +719,7 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       expect(result.gate).toMatchObject({ state: "passed", base: between });
       expect(github.statesOf()).toEqual(["success"]);
       expect(readGate(out).change.base.commit).toBe(between);
+      expect(existsSync(marker)).toBe(false);
       expectNoFolders();
     });
 
