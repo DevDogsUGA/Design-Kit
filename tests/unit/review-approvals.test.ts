@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runDoctor } from "../../src/cli/doctor";
+import { runPromote } from "../../src/cli/promote";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { toPosixPath } from "../../src/core/stories";
 import {
@@ -29,7 +30,6 @@ import {
   type ApprovalRecord,
   planApproval,
   readApprovals,
-  readReviewer,
   removeApproval,
   runApproval,
 } from "../../src/review/approvals";
@@ -37,6 +37,7 @@ import { followChanges, hashSource } from "../../src/review/approval-file";
 import type { ApprovalFile } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
+import { readReviewer } from "../../src/review/reviewer";
 import { createSourceReader } from "../../src/review/sources";
 
 const { draft: DRAFT, ui: UI } = DEFAULT_PATHS;
@@ -1299,6 +1300,62 @@ describe("a listed ui component", () => {
     expect(outcome.ok && outcome.approval.files).toEqual({
       [`${UI}/button.stories.tsx`]: sha256(read(`${UI}/button.stories.tsx`)),
       [`${UI}/button.tsx`]: sha256("export const Button = () => 1;\n"),
+    });
+  });
+});
+
+describe("a component that was promoted without a review", () => {
+  const FILE = "design-approvals/components-ui-button.json";
+  const promoted = async (id = "ui-button") => {
+    component(DRAFT, "button");
+    const result = await runPromote(
+      {
+        ...{ cwd: dir, components: ["button"], yes: true, json: true },
+        ...{ dryRun: false, withDeps: false, skipChecks: false },
+      },
+      { runCommand: runner(), log: () => {} },
+    );
+    expect(result.created).toEqual([FILE]);
+    return item(`${UI}/button.stories.tsx`, id);
+  };
+
+  it("has no approval", async () => {
+    await promoted();
+    expect(await readApprovals(dir)).toMatchObject({
+      approvals: {},
+      promoted: [{ proposedBy: "Ada Lovelace", reviewed: false }],
+      problems: [],
+    });
+  });
+
+  it("gets an approval in the same file", async () => {
+    const button = await promoted("components-ui-button");
+    expect((await planApproval(options(), button)).files).toEqual([
+      { path: FILE, change: "update" },
+    ]);
+    const { outcome } = await approve(button);
+    expect(outcome.ok).toBe(true);
+    expect(read(FILE)).not.toContain("reviewed");
+    expect(Object.keys((await readApprovals(dir)).approvals)).toEqual([
+      "components-ui-button",
+    ]);
+  });
+
+  it("gets an approval under the id that Storybook has", async () => {
+    const button = await promoted();
+    expect((await planApproval(options(), button)).files).toEqual([
+      { path: "design-approvals/ui-button.json", change: "create" },
+      { path: FILE, change: "delete" },
+    ]);
+    await expectFailure(button, undefined, {}, { confirm: async () => "Stop" });
+    expect(exists(FILE)).toBe(true);
+
+    const { outcome } = await approve(button);
+    expect(outcome.ok).toBe(true);
+    expect(exists(FILE)).toBe(false);
+    expect(await readApprovals(dir)).toMatchObject({
+      approvals: { "ui-button": { storyFile: button.file } },
+      promoted: [],
     });
   });
 });

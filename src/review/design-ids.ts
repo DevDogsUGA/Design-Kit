@@ -45,6 +45,18 @@ export function possibleDraftIds(name: string, folders: Folders): string[] {
   );
 }
 
+/**
+ * An id for the story of a component, without Storybook. It is the one that
+ * Storybook gives to a story below `src` that sets no title and no id.
+ */
+export const idOfStory = (file: string): string =>
+  slug(
+    file
+      .replace(/^(\.\/)?(src\/)?/, "")
+      .replace(/\.stories\.\w+$/, "")
+      .split("/"),
+  ).replaceAll(/^-|-$/g, "");
+
 function differentParts({ draft, ui }: Folders) {
   const from = draft.split("/");
   const to = ui.split("/");

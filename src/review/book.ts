@@ -30,7 +30,6 @@ import {
   hashBytes,
   planApproval,
   readApprovals,
-  readReviewer as readGitReviewer,
   removeApproval,
   runApproval,
 } from "./approvals";
@@ -49,6 +48,7 @@ import { listItems, type ReviewItem } from "./items";
 import { createMergedReader } from "./merged";
 import { listPlayTests, saveAnswers } from "./play-answers";
 import { mergeDevices } from "./project";
+import { readReviewer as readGitReviewer } from "./reviewer";
 import {
   createAgentReview,
   createReview,

@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type * as JsoncParser from "jsonc-parser";
 import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ import {
   type RunCommand,
   sha256,
 } from "../../src/core/transaction";
+import { parseApproval } from "../../src/review/approval-file";
 import { mergeDevices } from "../../src/review/project";
 import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 import { readMetaTags } from "../../src/vitest/story-meta";
@@ -72,8 +73,11 @@ const REGISTERED_PROJECT =
   'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [createStorybookTestProject({ rootDir: "." })] } };\n';
 
 let dir: string;
+/** What `git config user.name` prints. */
+let gitName: CommandOutput;
 
 beforeEach(() => {
+  gitName = { ...OK, stdout: "Ada\n" };
   dir = mkdtempSync(join(tmpdir(), "design-kit-promote-"));
   write("package.json", {
     name: "app",
@@ -158,7 +162,15 @@ function promote(
       skipChecks: false,
       ...options,
     },
-    { log: () => {}, runCommand: () => OK, ...deps },
+    {
+      log: () => {},
+      ...deps,
+      // The tests look at the checks, so Git answers here.
+      runCommand: (command, args, given) =>
+        command === "git"
+          ? gitName
+          : (deps.runCommand?.(command, args, given) ?? OK),
+    },
   );
 }
 
@@ -1327,6 +1339,131 @@ import "${specifier}";
   });
 });
 
+describe("the approval file of a promotion without a review", () => {
+  const FILE = "design-approvals/components-ui-button.json";
+  const STORY = `${UI}/button.stories.tsx`;
+  const parse = (path = FILE) => {
+    const found = parseApproval(read(path), basename(path, ".json"));
+    if (!found.ok) throw new Error(found.reason);
+    return found.approval;
+  };
+
+  it("says that nobody reviewed it, and has the hashes of the files", async () => {
+    draft("button");
+    const result = await promote("button");
+    expect(result.created).toEqual([FILE]);
+    expect(result.nextSteps).toEqual([
+      `Open a pull request with this change. The move and its review are the approval record. ${FILE} says that nobody reviewed button in the studio. To review it there, run "pnpm exec design-kit review".`,
+    ]);
+    const { approvedAt, files, ...rest } = parse();
+    expect(rest).toEqual({
+      ...{ schemaVersion: 1, item: "components-ui-button", name: "button" },
+      ...{ proposedBy: "Ada", reviewed: false, storyFile: STORY },
+      ...{ decisions: [], variations: [], waived: [] },
+      devices: mergeDevices(),
+    });
+    expect(Math.abs(Date.now() - Date.parse(approvedAt))).toBeLessThan(60_000);
+    expect(files).toMatchObject({
+      [STORY]: sha256(read(STORY)),
+      [`${UI}/button.tsx`]: sha256(read(`${UI}/button.tsx`)),
+    });
+    expect(await check(read(FILE), { parser: "json" })).toBe(true);
+  });
+
+  it("writes one for each component", async () => {
+    draft("icon");
+    draft("button", 'import "./icon";\nexport const X = 1;\n');
+    const result = await promote("button", { withDeps: true });
+    expect(result.created).toEqual([
+      FILE,
+      "design-approvals/components-ui-icon.json",
+    ]);
+    expect(Object.keys(parse().files)).toContain(`${UI}/icon.tsx`);
+    expect(result.nextSteps[0]).toContain(
+      "say that nobody reviewed button and icon in the studio. To review them there,",
+    );
+  });
+
+  it.each([
+    ["without a name", { ...OK, status: 1 }],
+    ["with an email address", { ...OK, stdout: "ada@example.invalid\n" }],
+    ["without Git", { ...OK, status: null, error: new Error("ENOENT") }],
+  ])("still promotes %s", async (_, output) => {
+    gitName = output;
+    draft("button");
+    expect((await promote("button")).ok).toBe(true);
+    expect(parse().proposedBy).toBe("Unknown");
+  });
+
+  it("lists the file in a dry run, and writes nothing", async () => {
+    draft("button");
+    const before = readTree();
+    const result = await promote("button", { dryRun: true });
+    expect(result.created).toEqual([FILE]);
+    expect(readTree()).toEqual(before);
+  });
+
+  it("leaves a component that is in the folder already as it is", async () => {
+    write(`${UI}/button.tsx`, "");
+    expect((await promote("button")).created).toEqual([]);
+    expect(exists(FILE)).toBe(false);
+  });
+
+  it("keeps an approval, also under another id or without its story", async () => {
+    draft("button");
+    const approval = {
+      ...{ schemaVersion: 1, name: "Button", proposedBy: "Grace" },
+      approvedAt: "2026-12-26T00:00:00.000Z",
+      ...{ decisions: [], variations: [], waived: [] },
+      ...{ devices: mergeDevices(), files: { [STORY]: sha256("old") } },
+    };
+    const first = "design-approvals/ui-button.json";
+    for (const more of [{ storyFile: STORY }, {}]) {
+      const text = JSON.stringify({ ...approval, item: "ui-button", ...more });
+      write(first, text);
+      const result = await promote("button", { dryRun: true });
+      expect(result.created).toEqual([]);
+    }
+    const text = read(first);
+    expect(await promote("button")).toMatchObject({ ok: true, created: [] });
+    expect(read(first)).toBe(text);
+    expect(exists(FILE)).toBe(false);
+  });
+
+  it("keeps a damaged file with the same name", async () => {
+    draft("button");
+    write(FILE, "{");
+    expect(await promote("button")).toMatchObject({ ok: true, created: [] });
+    expect(read(FILE)).toBe("{");
+  });
+
+  it("writes the file of an earlier promotion again", async () => {
+    draft("button");
+    await promote("button");
+    const old = { ...parse(), item: "ui-button", proposedBy: "Grace" };
+    rmSync(join(dir, FILE));
+    write("design-approvals/ui-button.json", old);
+    // Somebody makes the component a draft again.
+    rmSync(join(dir, UI), { recursive: true });
+    draft("button", "export const X = 2;\n");
+    const result = await promote("button");
+    expect(result.created).toEqual([]);
+    expect(result.updated).toEqual(["design-approvals/ui-button.json"]);
+    expect(exists(FILE)).toBe(false);
+    const { proposedBy, files } = parse("design-approvals/ui-button.json");
+    expect(proposedBy).toBe("Ada");
+    expect(files[`${UI}/button.tsx`]).toBe(sha256(read(`${UI}/button.tsx`)));
+  });
+
+  it("leaves the file to Approve", async () => {
+    draft("button");
+    const result = await promote("button", {}, { isReviewed: true });
+    expect(result).toMatchObject({ ok: true, created: [] });
+    expect(result.nextSteps[0]).not.toContain("studio");
+    expect(exists("design-approvals")).toBe(false);
+  });
+});
+
 describe("design-review.json", () => {
   const designs = (id: string) => ({
     schemaVersion: 1,
@@ -1706,7 +1843,7 @@ describe("a ui component in storyCoverage.exclude", () => {
       ok: true,
       exitCode: 0,
       moved: [],
-      created: [],
+      created: ["design-approvals/components-ui-button.json"],
       deleted: [],
       skipped: [],
       updated: ["design-kit.json", STORY],
@@ -1722,8 +1859,11 @@ describe("a ui component in storyCoverage.exclude", () => {
     expect(readDesignKitConfig(dir).storyCoverage).toEqual({
       exclude: [`${UI}/tabs.tsx`],
     });
+    const record = "design-approvals/components-ui-button.json";
     expect(readTree()).toEqual({
       ...before,
+      [join(dir, "design-approvals")]: "",
+      [join(dir, record)]: read(record),
       [join(dir, "design-kit.json")]: read("design-kit.json"),
       [join(dir, STORY)]: story("button", '"autodocs", "agreed"'),
     });
@@ -2282,8 +2422,8 @@ describe("checks", () => {
         },
       );
       if (result.ok) {
-        // Two writes, two deletions, and two updated files.
-        expect(failAt).toBe(7);
+        // Two writes, two deletions, two updated files, and the approval file.
+        expect(failAt).toBe(8);
         break;
       }
       expect(result).toMatchObject({ exitCode: 1, moved: [], updated: [] });

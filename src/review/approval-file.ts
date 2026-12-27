@@ -50,6 +50,13 @@ export const isReviewed = ({
   reviewed,
 }: Pick<ApprovalFile, "reviewed">): boolean => reviewed !== false;
 
+/** An old approval names no story. Its hashes still list the story file. */
+export const isAbout = (
+  { storyFile, files }: Pick<ApprovalFile, "storyFile" | "files">,
+  story: string,
+): boolean =>
+  storyFile === undefined ? Object.hasOwn(files, story) : storyFile === story;
+
 /** What an approval or a promotion did to one file. */
 export interface FileChange {
   /** Paths as in `ApprovalFile.files`. They differ for a file that moved. */
