@@ -22,8 +22,8 @@ export interface Picks {
    * of Inspect, which then has picked nothing. An old click does not count.
    */
   drop: () => boolean;
-  /** As `drop`, when this is the last click. */
-  lose: (pick: string) => boolean;
+  /** True while this is the last click, and its element has not come. */
+  isWaitingFor: (pick: string) => boolean;
 }
 
 /**
@@ -44,6 +44,8 @@ export function createPicks(): Picks {
     start(next) {
       mode = next;
       last = 0;
+      // The reviewer has used Inspect again, so nothing turns it on for them.
+      if (waiting) waiting.isOnly = false;
     },
     accept({ pick, at }) {
       if (mode === "done" || at < last) return false;
@@ -58,6 +60,6 @@ export function createPicks(): Picks {
       return true;
     },
     drop,
-    lose: (pick) => pick === waiting?.pick && drop(),
+    isWaitingFor: (pick) => pick === waiting?.pick,
   };
 }

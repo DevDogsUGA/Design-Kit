@@ -483,6 +483,49 @@ try {
   await box.getByRole("button", { name: "Cancel" }).click();
 
   await slowDown();
+  await button.focus();
+  await page.keyboard.down("i");
+  await other.locator("#design-kit-review-inspecting").waitFor({
+    state: "attached",
+  });
+  await button.click();
+  await box.waitFor();
+  await title.click();
+  await page.keyboard.up("i");
+  await box.getByText("Loading the element that you clicked.").waitFor();
+  const before = (await readComments()).length;
+  await field.fill("About the title");
+  await field.press("Enter");
+  await page.waitForTimeout(500);
+  const isWaiting =
+    (await readComments()).length === before &&
+    (await box.getByRole("button", { name: "Add" }).isDisabled());
+  await goOn();
+  check(
+    "Enter saves nothing on the earlier element while the next one loads",
+    isWaiting &&
+      (await isBox("h2")) &&
+      (await field.inputValue()) === "About the title",
+    await box.innerText(),
+  );
+  await box.getByRole("button", { name: "Cancel" }).click();
+
+  // The reviewer turns Inspect on and off before the element is gone.
+  await slowDown();
+  await setInspect(true);
+  await title.click();
+  await becomes(inspect, false);
+  await setInspect(true);
+  await setInspect(false);
+  await title.evaluate((element) => element.remove());
+  await preview.locator("body").evaluate(() => window.goOn());
+  await page.waitForTimeout(1500);
+  check(
+    "Inspect stays off when an element is gone after the reviewer turned it off",
+    !(await isOn(inspect)) && (await box.count()) === 0,
+  );
+
+  await slowDown();
   await setInspect(true);
   await other.locator("#design-kit-review-inspecting").waitFor({
     state: "attached",

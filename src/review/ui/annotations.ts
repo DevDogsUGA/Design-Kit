@@ -50,6 +50,12 @@ export interface Picked {
   earlierMoves: Readonly<Record<string, readonly string[]>>;
   /** After a pick with the keyboard, the focus goes back to the preview. */
   refocus: (() => void) | null;
+  /**
+   * The reviewer has clicked another element since. The box stays open, because
+   * they may be writing, but it saves nothing on this one. "gone" when the
+   * preview no longer has the other element.
+   */
+  next: "loading" | "gone" | null;
 }
 
 const BLANK: Written = { text: "", severity: "blocking" };
@@ -144,16 +150,22 @@ function useInspect(area: View["area"] | "site") {
     isInspecting: isArmed || isHeld,
     toggle: () => arm(!isArmed),
     disarm,
-    click(report: FrameReport & { type: "click" }) {
-      if (picks.accept(report)) disarm();
+    /** True when this click picks. */
+    click(report: FrameReport & { type: "click" }): boolean {
+      const isPick = picks.accept(report);
+      if (isPick) disarm();
+      return isPick;
     },
     ...{ take: picks.take, drop: picks.drop },
     /** Another view opened before the element came, so the next click picks. */
     leave() {
       if (picks.drop()) arm(true);
     },
-    lose(pick: string) {
-      if (picks.lose(pick)) arm(true);
+    /** True when this was the last click. */
+    lose(pick: string): boolean {
+      if (!picks.isWaitingFor(pick)) return false;
+      if (picks.drop()) arm(true);
+      return true;
     },
   };
   /** After a click that picks, or when the reviewer stops. */
@@ -224,14 +236,17 @@ export function useAnnotations({
     picked?.refocus?.();
     setPicked(null);
   }
+  const setNext = (next: Picked["next"]) =>
+    setPicked((current) => current && { ...current, next });
   function escape() {
     inspect.drop();
+    setNext(null);
     if (inspect.isArmed) inspect.disarm();
     else if (picked) close();
   }
   async function save() {
     const text = draft.text.trim();
-    if (!picked?.part || !text || isSaving) return;
+    if (!picked?.part || picked.next || !text || isSaving) return;
     const { place, element, part, sources, earlierMoves } = picked;
     const outcome = await run({
       type: "add-comment",
@@ -328,9 +343,17 @@ export function useAnnotations({
     ...{ hasPins, setPins, revealing, takesFocus },
     open: (comment) => openThread(comment, true),
     canShow: (comment) => targetOf(comment) !== null,
-    ...{ click: inspect.click, lose: inspect.lose },
+    click(report) {
+      if (inspect.click(report)) setNext("loading");
+    },
+    lose(pick) {
+      if (inspect.lose(pick)) setNext("gone");
+    },
     pick(report, place, focus) {
-      if (!inspect.take(report.pick) || !state || isSaving) return;
+      if (!inspect.take(report.pick)) return;
+      // Until the box has the new element, below.
+      setNext("gone");
+      if (!state || isSaving) return;
       const { items } = project;
       let parts: Part[];
       if (place.view === "site") {
@@ -363,6 +386,7 @@ export function useAnnotations({
           ]),
         ),
         refocus: report.isKeyboard ? focus : null,
+        next: null,
       });
     },
     choosePart: (part) => setPicked(picked && { ...picked, part }),

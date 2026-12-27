@@ -70,12 +70,23 @@ it("goes on after the one click whose element is gone", () => {
   const picks = createPicks();
   picks.start("once");
   picks.accept(fast);
-  expect(picks.lose("slow")).toBe(false);
-  expect(picks.lose("fast")).toBe(true);
+  expect(picks.isWaitingFor("slow")).toBe(false);
+  expect(picks.isWaitingFor("fast")).toBe(true);
+  expect(picks.drop()).toBe(true);
   expect(picks.take("fast")).toBe(false);
   // The page of this click is gone, and never said so.
   picks.start("once");
   picks.accept({ pick: "old", at: now - 60_000 });
+  expect(picks.drop()).toBe(false);
+});
+
+it("does not turn Inspect on again after the reviewer used it", () => {
+  const picks = createPicks();
+  picks.start("once");
+  picks.accept(slow);
+  // They turned it on and off while the element was still loading.
+  picks.start("once");
+  expect(picks.isWaitingFor("slow")).toBe(true);
   expect(picks.drop()).toBe(false);
 });
 

@@ -81,7 +81,7 @@ export function CommentBox({
   useEffect(() => (field.current ?? closer.current)?.focus(), [picked.element]);
 
   const [outer] = picked.parts;
-  const { part } = picked;
+  const { part, next } = picked;
   const isOnSite = picked.place.view === "site";
   const page =
     part && !isOnSite
@@ -99,9 +99,19 @@ export function CommentBox({
         tool.save();
       }}
     >
-      <strong>{picked.label}</strong>
-      <PartPath {...{ picked, note, choose: tool.choosePart }} />
-      {part && (part !== outer || isOnSite || page) && (
+      {next ? (
+        <p role="status">
+          {next === "loading"
+            ? "Loading the element that you clicked."
+            : "The preview no longer has the element that you clicked. Pick one again."}
+        </p>
+      ) : (
+        <>
+          <strong>{picked.label}</strong>
+          <PartPath {...{ picked, note, choose: tool.choosePart }} />
+        </>
+      )}
+      {part && !next && (part !== outer || isOnSite || page) && (
         <div className="partActions">
           {(part !== outer || isOnSite) && (
             <button
@@ -157,7 +167,7 @@ export function CommentBox({
             <button
               type="submit"
               className="primary"
-              disabled={!draft.text.trim() || isSaving}
+              disabled={!draft.text.trim() || isSaving || next !== null}
             >
               Add
             </button>
