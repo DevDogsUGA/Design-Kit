@@ -7,7 +7,6 @@ import {
   getNodeValue,
   type Node as JsonNode,
   parseTree,
-  visit,
 } from "jsonc-parser";
 
 /**
@@ -226,8 +225,8 @@ export function filterItems(
     : filterItems(removeBeforeComment(text, items, index), path, isKept);
 }
 
-/** As `removeChild`, but a comment behind the child on its line stays. */
-function removeBeforeComment(
+/** As `removeChild`, but a comment in the child or behind it on its line stays. */
+export function removeBeforeComment(
   text: string,
   children: readonly JsonNode[],
   index: number,
@@ -244,15 +243,19 @@ function removeBeforeComment(
       previous ? previous.offset + previous.length : parent!.offset + 1,
       offset,
     ).comma;
-  const edits: Edit[] = [{ offset, length, content: "" }];
+  const edits: Edit[] = [];
   if (comma) edits.push({ offset: comma.offset, length: 1, content: "" });
   // The comment starts where the child was.
   const from = comma?.offset === end ? end + 1 : end;
   const spaces = /^[ \t]*/.exec(text.slice(from))![0].length;
   edits.push({ offset: from, length: spaces, content: "" });
-  const cut = applyEdits(text, edits);
-  // A comment inside the child goes with it.
-  return losesComment(cut, removed) ? cut : removed;
+  // The line break ends a `//` comment.
+  const inside = commentsIn(text.slice(offset, end))
+    .map((comment) => comment + (comment.startsWith("//") ? "\n" : " "))
+    .join("");
+  const endsLine = /^\r?(\n|$)/.test(text.slice(from + spaces));
+  edits.push({ offset, length, content: endsLine ? inside.trimEnd() : inside });
+  return applyEdits(text, edits);
 }
 
 /** True when an edit took a comment with it. */
@@ -470,14 +473,19 @@ const stepBetween = (outer: string, inner: string): string =>
 
 const hasComment = (source: string): boolean => countComments(source) > 0;
 
-function countComments(source: string): number {
-  let count = 0;
-  visit(source, {
-    onComment: () => {
-      count += 1;
-    },
-  });
-  return count;
+const countComments = (source: string): number => commentsIn(source).length;
+
+/** The source can be a part of a file, such as one property. */
+function commentsIn(source: string): string[] {
+  const scanner = createScanner(source, false);
+  const comments: string[] = [];
+  for (;;) {
+    scanner.scan();
+    const offset = scanner.getTokenOffset();
+    const token = source.slice(offset, offset + scanner.getTokenLength());
+    if (token === "") return comments;
+    if (/^\/[/*]/.test(token)) comments.push(token);
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

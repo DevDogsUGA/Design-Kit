@@ -26,6 +26,7 @@ import {
 import {
   findValue,
   losesComment,
+  removeBeforeComment,
   removeChild,
   removeValue,
 } from "../core/json-edit";
@@ -842,9 +843,15 @@ function filesChanged(
  * design-kit.json, because the story coverage check fails for an entry that has
  * a story. An empty list goes away together with its key, unless a comment would
  * go with it. A list without comments goes on one line when it fits, as Prettier
- * formats it.
+ * formats it. A comment behind an entry on its line goes with the entry, unless
+ * `keepsComments` is set.
  */
-export function removeExcludes(text: string, files: readonly string[]): string {
+export function removeExcludes(
+  text: string,
+  files: readonly string[],
+  { keepsComments = false } = {},
+): string {
+  const remove = keepsComments ? removeBeforeComment : removeChild;
   const isPromoted = ({ value }: JsonNode) =>
     files.includes(posix.normalize(String(value).replaceAll("\\", "/")));
   let result = text;
@@ -854,7 +861,7 @@ export function removeExcludes(text: string, files: readonly string[]): string {
     const items = list?.children ?? [];
     const index = items.findIndex(isPromoted);
     if (index !== -1) {
-      result = removeChild(result, items, index);
+      result = remove(result, items, index);
       continue;
     }
     if (result === text) return text;

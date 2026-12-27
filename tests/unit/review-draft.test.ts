@@ -265,6 +265,40 @@ describe("the events of a damaged approval file", () => {
   });
 });
 
+describe("the events of a damaged approval file with a newer choice", () => {
+  it("withdraw nothing for an older choice of the reviewer", async () => {
+    const item = component("ui/chip");
+    write("design-review.json", designs([item]));
+    const book = open();
+    await choose(book, "one");
+    await finish(book, item);
+    await act(book, { type: "approve", item });
+    await book.close();
+    const file = "design-approvals/ui-chip.json";
+    const approval: unknown = JSON.parse(readFileSync(join(app, file), "utf8"));
+    rmSync(join(app, ".design-kit"), { recursive: true });
+    rmSync(join(app, file));
+
+    const other = open();
+    await choose(other, "two");
+    const approvedAt = new Date(Date.now() + 1000).toISOString();
+    const text = JSON.stringify(Object.assign({}, approval, { approvedAt }));
+    write(file, text);
+    await other.readState();
+    const { cursor } = await other.waitForEvents({
+      ...{ after: null, milliseconds: 0 },
+    });
+    write(file, "{");
+    await other.readState();
+    write(file, text);
+    await other.readState();
+    const { events } = await other.waitForEvents({
+      ...{ after: cursor, milliseconds: 0 },
+    });
+    expect(events).toEqual([]);
+  });
+});
+
 describe("the list in the Approve dialog", () => {
   const save = (book: ReviewBook, paths: SettingsChanges["paths"]) =>
     book.saveSettings({

@@ -197,6 +197,16 @@ describe("saveSettings", () => {
     );
   });
 
+  it.each([
+    ['"packageManager": /* yarn on CI */ "yarn",', "/* yarn on CI */"],
+    ['"packageManager": // yarn on CI\n    "yarn",', "// yarn on CI"],
+  ])("keeps the comment in %s", async (manager, comment) => {
+    const flag = '"disableTelemetry": true';
+    write("design-kit.json", TEXT.replace(flag, `${manager}\n  ${flag}`));
+    await save({ packageManager: null });
+    expect(read()).toBe(TEXT.replace(flag, `${comment}\n  ${flag}`));
+  });
+
   it("changes the last of two equal keys, which the kit reads", async () => {
     const flag = '"disableTelemetry": true';
     write("design-kit.json", TEXT.replace(flag, `${flag},\n  ${flag}`));
@@ -345,6 +355,21 @@ describe("the components that are not approved yet", () => {
     await save({ removed: ["src/ui/card.tsx", "src/ui/gone.tsx"] });
     expect(settingsNow().exclude).toEqual(["src/ui/card.tsx"]);
   });
+
+  it.each(["// replace it", "/* replace it */"])(
+    "leave the list without their comment %s",
+    async (comment) => {
+      const flag = '"disableTelemetry": true';
+      const text = (entry: string) =>
+        TEXT.replace(
+          flag,
+          `"storyCoverage": {\n    "exclude": [\n      ${entry}\n    ]\n  }`,
+        );
+      write("design-kit.json", text(`"src/ui/gone.tsx", ${comment}`));
+      await save({ removed: ["src/ui/gone.tsx"] });
+      expect(read()).toBe(text(comment));
+    },
+  );
 });
 
 describe("parseSettingsRequest", () => {

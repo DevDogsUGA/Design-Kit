@@ -448,7 +448,7 @@ export function editConfig(
         ? removeKey(next, "packageManager")
         : setValue(next, ["packageManager"], packageManager);
   return removed.length > 0
-    ? removeExcludes(next, removed.map(normalizeEntry))
+    ? removeExcludes(next, removed.map(normalizeEntry), { keepsComments: true })
     : next;
 }
 

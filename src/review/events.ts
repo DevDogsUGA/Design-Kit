@@ -48,12 +48,12 @@ export function recordEvents(
   now: number,
 ): SavedReview {
   const last = before.seen ?? seenNow(facts, before);
-  const current = describe(facts, after, last);
+  const current = describe(facts, after, last, before.decisions);
   const { seen: found, comments, changes, unknown } = current;
   // With the same facts, only the action makes a difference.
   const had = cause.isCurrent
     ? null
-    : describe(facts, before, last).seen.changes;
+    : describe(facts, before, last, before.decisions).seen.changes;
   const isNews = (id: string) =>
     had === null ||
     JSON.stringify(own(had, id)) !== JSON.stringify(own(found.changes, id));
@@ -99,7 +99,7 @@ export function recordEvents(
 
 /** What agents see now. */
 export const seenNow = (facts: Facts, saved: SavedReview): SeenReview =>
-  describe(facts, saved, null).seen;
+  describe(facts, saved, null, {}).seen;
 
 type News = Omit<ReviewEvent, "id" | "at">;
 
@@ -116,7 +116,13 @@ function isEmpty({ comments, changes, items }: SeenReview): boolean {
   );
 }
 
-function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
+function describe(
+  facts: Facts,
+  saved: SavedReview,
+  last: SeenReview | null,
+  /** The choices before the action. */
+  decisions: SavedReview["decisions"],
+) {
   const review = createAgentReview(facts, saved);
   const { comments } = review.saved;
   const { changes } = review;
@@ -136,13 +142,15 @@ function describe(facts: Facts, saved: SavedReview, last: SeenReview | null) {
       ],
     ];
   });
-  // An approval can have the only answer of a decision. While its file is
-  // damaged, the change stays as agents saw it last.
+  // An approval can have the only answer of a decision, or a newer one than the
+  // reviewer's own. While its file is damaged, the change stays as agents saw it
+  // last, unless the reviewer decides now.
   const unknown = filterKeys(
     last?.changes ?? {},
     (id) =>
       !changes.some(({ decision }) => decision === id) &&
-      !own(saved.decisions, id) &&
+      JSON.stringify(own(saved.decisions, id)) ===
+        JSON.stringify(own(decisions, id)) &&
       facts.decisions.some(
         (decision) =>
           decision.id === id &&
