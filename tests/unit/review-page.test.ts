@@ -457,6 +457,8 @@ describe("the marks", () => {
     expect(current).toContain(hash("a"));
     expect(current).not.toContain("Load the page again");
     const outdated = show(true);
+    expect(current).toContain("You can post the review now");
+    expect(outdated).not.toContain("You can post the review now");
     expect(outdated).not.toContain("Copy the review");
     // The text of the review is not there to select either.
     expect(outdated).not.toContain(hash("a"));

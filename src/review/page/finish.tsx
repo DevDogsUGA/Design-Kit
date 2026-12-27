@@ -55,7 +55,7 @@ export function Finish({
     <div className="finish scrollArea">
       <h2 tabIndex={-1}>Finish the review</h2>
       <AuthorNote gate={gate} />
-      {open.length > 0 && (
+      {open.length > 0 && !isOutdated && (
         <p className="notice">
           {count(open.length, "changed component")} without a mark. You can post
           the review now and post a complete one later.{" "}
