@@ -375,7 +375,19 @@ To set it up:
 3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
 4. When your apps import built files of other packages, add their build to `design-build.yml`. Do not add a build to `design-review.yml`.
 
-A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the run. Its summary has a line for each component, the components without an approval file, and notes about changes that the check cannot see. A review that waits is `pending` and never a failed status. When GitHub or Design-Kit fails, the job fails. It takes back an old success before it reads the comments, so a later failure does not leave one. When it fails before that, for example during the install, the old status stays. Run the workflow again then.
+A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the run. Its summary has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
+
+| Status    | When                                                   | Text                                                                  |
+| :-------- | :----------------------------------------------------- | :-------------------------------------------------------------------- |
+| `success` | No component changed                                   | No component changed.                                                 |
+| `success` | Each changed component has an approval                 | 3 components reviewed.                                                |
+| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                           |
+| `pending` | Someone asked for a change                             | card needs a change, says ada.                                        |
+| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited. |
+| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                         |
+| `pending` | A run started and then failed after a success          | The design review is checked again.                                   |
+
+A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. It takes back an old success before it reads the comments, so a later failure does not leave one. When it fails before that, for example during the install, the old status stays. Run the workflow again then.
 
 The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. It also exits with 0, and sets no status, when someone pushed during the run, because the new commit has a run of its own. Every error exits with 1 or 2.
 
@@ -393,7 +405,7 @@ These changes hold nothing back. The notes in the summary name the first five:
 - The lockfile, a patch of a package, or the settings of the package manager.
 - The config of Vite, PostCSS or Tailwind.
 - Another version of a package in a `package.json`, when no changed component imports it.
-- A story that is gone while its component stays. Only a component with a story needs a review.
+- A story that is gone or renamed to something else while its component stays, and an app that moved to another folder. Only a component with a story in a checked app needs a review.
 - Stories that only the code of the Storybook config names, or that are outside the app.
 - A file that only `import.meta.glob`, an alias in the Vite config or a build script names.
 - A Git ignore rule that changes in which files Tailwind looks for classes.

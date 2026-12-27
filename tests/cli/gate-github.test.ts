@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -38,6 +39,7 @@ const BADGE = "apps/web/src/ui/badge.stories.tsx";
 const REPOSITORY = "acme/site";
 const API = `/repos/${REPOSITORY}`;
 const TOKEN = "token-of-the-job";
+const GONE = "These stories are gone or moved out of the check";
 
 const template = readFileSync(
   fileURLToPath(
@@ -797,8 +799,40 @@ describe.runIf(canPlay)("a pull request from a stranger", () => {
     push();
     const { gate } = await run();
     expect(gate?.state).toBe("passed");
-    expect(gate?.notes.join()).toContain(`These stories are gone: ${CARD}.`);
-    expect(summary()).toContain("These stories are gone");
+    expect(gate?.notes.join()).toContain(`${GONE}: ${CARD}.`);
+    expect(summary()).toContain(GONE);
+  });
+
+  it("gets the same note when it moves a story out of the check", async () => {
+    renameSync(join(fork, CARD), join(fork, `${CARD}.txt`));
+    writeComponent("badge", '"p-1"');
+    write("apps/web/src/ui/card.tsx", "export const card = () => 1;\n");
+    push();
+    const { gate } = await run();
+    expect(gate?.state).toBe("passed");
+    expect(gate?.notes.join()).toContain(`${GONE}: ${CARD}.`);
+  });
+
+  it.each([true, false])(
+    "gets the same note when it moves the app, with its design-kit.json: %s",
+    async (withConfig) => {
+      renameSync(join(fork, "apps/web"), join(fork, "apps/moved"));
+      if (!withConfig) rmSync(join(fork, "apps/moved/design-kit.json"));
+      write("apps/moved/src/ui/card.tsx", "export const card = () => 1;\n");
+      push();
+      const { gate } = await run();
+      expect(gate?.state).toBe("passed");
+      expect(gate?.notes.join()).toContain(`${GONE}: ${BADGE}, ${CARD}.`);
+    },
+  );
+
+  it("gets no such note for a story with another name", async () => {
+    const renamed = "apps/web/src/ui/panel.stories.tsx";
+    renameSync(join(fork, CARD), join(fork, renamed));
+    push();
+    const result = await run();
+    expect(statesOf(result)).toEqual({ [renamed]: "waiting" });
+    expect(result.gate?.notes.join()).not.toContain(GONE);
   });
 });
 
@@ -866,7 +900,7 @@ describe.runIf(canPlay)("several apps", () => {
     push();
     const { gate } = await run();
     expect(gate?.state).toBe("passed");
-    expect(gate?.notes.join()).toContain("These stories are gone");
+    expect(gate?.notes.join()).toContain(GONE);
   });
 });
 

@@ -56,9 +56,10 @@ export async function readChanges(
       return [story, [...paths].sort()] as const;
     }),
   );
+  // A story that has another name now, and that the check still covers.
   const renamed = new Set(
-    files.flatMap(({ oldPath, isRemoved }) =>
-      oldPath === null || isRemoved ? [] : [oldPath],
+    files.flatMap(({ path, oldPath }) =>
+      oldPath !== null && Object.hasOwn(after, path) ? [oldPath] : [],
     ),
   );
   const gone = items.flatMap(({ story, state }) =>
@@ -71,7 +72,7 @@ export async function readChanges(
       // Someone can delete a story and keep the component.
       ...(gone.length > 0
         ? [
-            `These stories are gone: ${listNames(gone)}. Only a component with a story needs a review, so look whether the component is gone too.`,
+            `These stories are gone or moved out of the check: ${listNames(gone)}. Only a component with a story in a checked app needs a review, so look whether the component is gone too.`,
           ]
         : []),
       ...(await describeUncovered(folder, files, covered)),
