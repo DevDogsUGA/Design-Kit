@@ -230,12 +230,27 @@ export function createSourceReader({
       const more = nothingReached();
       const { links } = more;
       const seen = new Set<string>();
-      const visit = (file: string, wanted?: readonly string[]) => {
+      // A loop and not a recursion, because a chain can have thousands of files.
+      const queue = [{ file: start, wanted: names }];
+      for (let step = queue.pop(); step; step = queue.pop()) {
+        const { file, wanted } = step;
         const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
         if (!isIndex || ownersOf(file)) {
           found.add(file);
-          return;
+          continue;
         }
+        const holdersOf = (name: string) => {
+          const named = reExports.find((entry) => entry.name === name);
+          if (named) return [named];
+          const stars = reExports.filter((entry) => entry.name === null);
+          // The answer is the same for a single one, whether it has the name.
+          if (stars.length < 2) return stars;
+          const holders = stars.filter(({ specifier }) => {
+            const target = resolve(specifier, file);
+            return target !== null && hasExport(target, name);
+          });
+          return holders.length > 0 ? holders : stars;
+        };
         for (const name of wanted ?? [null]) {
           const key = `${file}\n${name ?? ""}`;
           if (seen.has(key)) continue;
@@ -254,22 +269,13 @@ export function createSourceReader({
             ]);
             for (const entry of note(target, more)) found.add(entry);
             if (target.kind === "file")
-              visit(target.file, next === null ? undefined : [next]);
+              queue.push({
+                file: target.file,
+                wanted: next === null ? undefined : [next],
+              });
           }
         }
-
-        function holdersOf(name: string) {
-          const named = reExports.find((entry) => entry.name === name);
-          if (named) return [named];
-          const stars = reExports.filter((entry) => entry.name === null);
-          const holders = stars.filter(({ specifier }) => {
-            const target = resolve(specifier, file);
-            return target !== null && hasExport(target, name);
-          });
-          return holders.length > 0 ? holders : stars;
-        }
-      };
-      visit(start, names);
+      }
       return { ...more, files: [...found] };
     }
 
@@ -301,21 +307,19 @@ export function createSourceReader({
       }
     }
 
-    function hasExport(
-      file: string,
-      name: string,
-      seen = new Set<string>(),
-    ): boolean {
-      if (seen.has(file)) return false;
-      seen.add(file);
-      const source = load(file);
-      if (!source) return false;
-      if (source.exports.names.has(name)) return true;
-      return source.exports.reExports.some((entry) => {
-        if (entry.name !== null) return false;
-        const target = resolve(entry.specifier, file);
-        return target !== null && hasExport(target, name, seen);
-      });
+    function hasExport(start: string, name: string): boolean {
+      const seen = new Set([start]);
+      // A set also visits what the loop adds.
+      for (const file of seen) {
+        const exports = load(file)?.exports;
+        if (exports?.names.has(name)) return true;
+        for (const entry of exports?.reExports ?? []) {
+          if (entry.name !== null) continue;
+          const target = resolve(entry.specifier, file);
+          if (target !== null) seen.add(target);
+        }
+      }
+      return false;
     }
 
     function importsOf(file: string): Reached {
