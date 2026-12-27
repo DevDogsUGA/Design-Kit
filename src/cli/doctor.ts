@@ -36,6 +36,7 @@ import {
   type ComponentsConfig,
   detectPackageManager,
   findGitRoot,
+  findMissingAliases,
   formatDesignKitCommand,
   isYarnClassic,
   localExecPrefix,
@@ -258,11 +259,22 @@ function checkComponentsJson(
     return;
   }
   const { aliases, resolved, isRadixBase, style } = components.config;
-  if (resolved.ui === null) {
-    invalid(
-      `No compilerOptions.paths entry in tsconfig.json matches the ui alias "${aliases.ui}".`,
-    );
-  } else if (normalizePath(resolved.ui) !== normalizePath(config.paths.ui)) {
+  for (const { key, message } of findMissingAliases(
+    appDir,
+    components.config,
+  )) {
+    diagnostics.push({
+      id: "components.invalid",
+      // `add` and `promote` need the ui folder.
+      severity: key === "ui" ? "error" : "warning",
+      message,
+      file: "components.json",
+    });
+  }
+  if (
+    resolved.ui !== null &&
+    normalizePath(resolved.ui) !== normalizePath(config.paths.ui)
+  ) {
     invalid(
       `The ui alias "${aliases.ui}" resolves to ${resolved.ui}, but paths.ui in design-kit.json is ${config.paths.ui}.`,
     );

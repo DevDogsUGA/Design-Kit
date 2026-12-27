@@ -2723,6 +2723,75 @@ describe("a dark theme under another selector than .dark", () => {
   });
 });
 
+describe("an alias that tsconfig.json does not have", () => {
+  const writeAliases = (aliases: Record<string, string>) =>
+    writeJson("components.json", {
+      style: "new-york",
+      tailwind: { css: "src/styles/app.css" },
+      aliases: { ui: "~/components/ui", ...aliases },
+    });
+
+  it.each([
+    ["ui", "@/components/ui"],
+    ["hooks", "@/hooks"],
+    ["components", "@/components"],
+    ["utils", "@/lib/utils"],
+    ["hooks", "#hooks"],
+  ])("stops for %s with %s and changes nothing", async (key, alias) => {
+    writeProject();
+    writeAliases({ [key]: alias });
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      diagnostics: [{ id: "components.invalid", file: "components.json" }],
+    });
+    const { message } = result.diagnostics[0]!;
+    expect(message).toContain(`${key} alias "${alias}"`);
+    expect(message).toContain("components.json");
+    expect(message).toContain("tsconfig.json");
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("names every such alias at once, also in a dry run", async () => {
+    writeProject();
+    writeAliases({ ui: "@/ui", hooks: "@/hooks" });
+    const { diagnostics } = await init({ dryRun: true });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.message).toMatch(/"@\/ui".*"@\/hooks"/);
+  });
+
+  it("goes on when design-kit.json already names the folders", async () => {
+    writeProject();
+    await init();
+    writeAliases({ hooks: "@/hooks" });
+    const result = await init();
+    expect(result.exitCode).toBe(0);
+    // The doctor at the end of init names the alias.
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "components.invalid",
+        severity: "warning",
+        message: expect.stringContaining('hooks alias "@/hooks"'),
+      }),
+    );
+  });
+
+  it("accepts utils from a package that the app has", async () => {
+    writeProject({
+      packageJson: {
+        dependencies: { "@acme/ui": "workspace:*" },
+        devDependencies: { vite: "8.4.4" },
+      },
+    });
+    writeAliases({ utils: "@acme/ui/lib/utils" });
+    expect((await init()).exitCode).toBe(0);
+  });
+});
+
 describe("an app with its own styles and no components.json", () => {
   const OWN_CSS = `@import "tailwindcss";\n${DARK_CSS}`;
   const writeStyledProject = (

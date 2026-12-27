@@ -55,6 +55,7 @@ import {
   detectPackageManager,
   detectPackageManagerMetadata,
   findGitRoot,
+  findMissingAliases,
   formatDesignKitCommand,
   formatLocalCommand,
   type PackageManager,
@@ -259,6 +260,18 @@ async function initialize(
   );
 
   let components = readComponentsConfig(appDir);
+  // A new design-kit.json gets its folders from these aliases.
+  const missingAliases =
+    components.ok && !existingConfig
+      ? findMissingAliases(appDir, components.config)
+      : [];
+  if (missingAliases.length > 0) {
+    return failedResult(result, 2, {
+      id: "components.invalid",
+      message: `${missingAliases.map(({ message }) => message).join(" ")} Add the entry to tsconfig.json or change the alias in components.json, and run init again.`,
+      file: "components.json",
+    });
+  }
   const plan =
     !components.ok && components.reason === "missing"
       ? planComponentsFile(appDir, framework, existingConfig?.paths.theme)

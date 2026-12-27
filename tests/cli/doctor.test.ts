@@ -281,6 +281,46 @@ describe("components.json", () => {
     expect(await onlyDiagnostic()).toEqual(error("components.invalid"));
   });
 
+  it.each(["components", "hooks", "utils"])(
+    "warns about the alias %s that tsconfig.json does not have",
+    async (key) => {
+      writeJson("components.json", {
+        style: "new-york",
+        tailwind: { css: paths.theme },
+        aliases: { ui: "~/components/ui", [key]: "@unknown/folder" },
+      });
+      const found = await onlyDiagnostic();
+      expect(found).toEqual(warning("components.invalid"));
+      expect(found).toMatchObject({
+        file: "components.json",
+        message: expect.stringMatching(
+          new RegExp(
+            `components\\.json.*${key} alias "@unknown/folder".*tsconfig\\.json`,
+          ),
+        ),
+      });
+    },
+  );
+
+  it("accepts utils from a package that the app has", async () => {
+    writeJson("components.json", {
+      style: "new-york",
+      tailwind: { css: paths.theme },
+      aliases: {
+        ui: "~/components/ui",
+        utils: "@acme/ui/lib/utils",
+        components: "#components",
+      },
+    });
+    writeJson("package.json", {
+      type: "module",
+      imports: { "#components/*": "./src/components/*" },
+      dependencies: { cn: "0.5.2", "@acme/ui": "workspace:*" },
+      devDependencies: { vite: "8.4.4" },
+    });
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
   it("accepts a path with ./ and a trailing slash", async () => {
     writeConfig({ paths: { ...paths, ui: "./src/components/ui/" } });
     expect((await doctor()).diagnostics).toEqual([]);
