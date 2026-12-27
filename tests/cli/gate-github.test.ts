@@ -25,6 +25,7 @@ import { runCli } from "../../src/cli/index";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import { type GateFile, readGateFile } from "../../src/gate/gate-file";
+import { RUNNING, RUNNING_AGAIN, TOO_MANY_CHANGES } from "../../src/gate/job";
 import { formatRecord, type RecordItem } from "../../src/gate/record";
 import { recordOf } from "../../src/host/values";
 import {
@@ -1049,6 +1050,151 @@ esac`;
     expect(existsSync(join(temporary, "gate-7/gate.json"))).toBe(true);
   });
 
+  describe("end an old success before the install", () => {
+    const HEAD_NOW = "d".repeat(40);
+    /** `refused` is the part of the call that GitHub answers with an error. */
+    const end = (statuses: object[], refused = "nothing") => {
+      writeFileSync(join(folder, "calls"), "");
+      writeFileSync(join(folder, "status.json"), JSON.stringify({ statuses }));
+      const { status, stdout } = runStep(
+        "gate",
+        "End an old success",
+        {
+          gh: `
+case "$*" in *"$REFUSED"*) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;; esac
+case "$*" in
+  *"--method POST"*) printf '%s\\n' "$@" >> "$FAKE/calls" ;;
+  *"/pulls/7 "*) echo '{"head":{"sha":"${HEAD_NOW}"}}' | jq --raw-output "\${@: -1}" ;;
+  *"/commits/${HEAD_NOW}/status?"*) jq --raw-output "\${@: -1}" < "$FAKE/status.json" ;;
+  *) echo "No answer for $*" >&2; exit 1 ;;
+esac`,
+        },
+        { REFUSED: refused },
+      );
+      const sent = readFileSync(join(folder, "calls"), "utf8").split("\n");
+      return { status, stdout, sent: sent.filter((line) => line !== "") };
+    };
+    const own = (state: string) => ({ context: "Design review", state });
+
+    it("sets it to pending on the newest commit", () => {
+      const { status, sent } = end([
+        { context: "CI", state: "failure" },
+        own("success"),
+      ]);
+      expect(status).toBe(0);
+      expect(sent).toContain(`repos/${REPOSITORY}/statuses/${HEAD_NOW}`);
+      expect(sent).toEqual(
+        expect.arrayContaining([
+          "state=pending",
+          "context=Design review",
+          `description=${RUNNING_AGAIN}`,
+          `target_url=https://github.com/${REPOSITORY}/actions/runs/99`,
+        ]),
+      );
+    });
+
+    it.each([
+      [[]],
+      [[own("pending")]],
+      [[own("failure")]],
+      [[{ context: "CI", state: "success" }]],
+    ])("writes nothing for %j", (statuses) => {
+      expect(end(statuses)).toEqual({ status: 0, stdout: "", sent: [] });
+    });
+
+    it.each(["/pulls/7", "/status?", "--method POST"])(
+      "fails with a message when GitHub refuses %s",
+      (refused) => {
+        const { status, stdout, sent } = end([own("success")], refused);
+        expect(status).toBe(1);
+        expect(stdout).toMatch(/^::error::.+\.\n$/);
+        expect(sent).toEqual([]);
+      },
+    );
+
+    it("is the first step of the job", () => {
+      const [first] = stepsOf(jobsOf(template).gate ?? "");
+      expect(first?.name).toBe("End an old success");
+    });
+  });
+
+  describe("look at the author of a comment first", () => {
+    const comment = (
+      login: string | null,
+      answer: { body?: object; error?: string },
+    ) => {
+      const event = join(folder, "event.json");
+      const user = login === null ? null : { login };
+      writeFileSync(event, JSON.stringify({ comment: { user } }));
+      writeFileSync(
+        join(folder, "role.json"),
+        JSON.stringify(answer.body ?? {}),
+      );
+      const output = join(folder, "output");
+      writeFileSync(output, "");
+      const { status, stdout, stderr } = runStep(
+        "find",
+        "Find the number",
+        {
+          gh: `
+if [ -n "$ERROR" ]; then echo "gh: No (HTTP $ERROR)" >&2; exit 1; fi
+case "$2" in
+  repos/${REPOSITORY}/collaborators/${login === null ? "none" : encodeURIComponent(login)}/permission) jq --raw-output "$4" < "$FAKE/role.json" ;;
+  *) echo "No answer for $2" >&2; exit 1 ;;
+esac`,
+        },
+        {
+          ...{ EVENT: "issue_comment", COMMENTED: "12" },
+          ...{ GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output },
+          ERROR: answer.error ?? "",
+        },
+      );
+      expect(status, stderr).toBe(0);
+      return { pulls: readFileSync(output, "utf8"), stdout };
+    };
+    const NOTHING = "pulls=[]\n";
+    const GOES_ON = "pulls=[12]\n";
+    const LINE = "has no write access";
+
+    it.each([
+      [{ permission: "write", role_name: "write" }],
+      [{ permission: "write", role_name: "maintain" }],
+      [{ permission: "admin", role_name: "admin" }],
+      [{ permission: "write", role_name: "designer" }],
+    ])("goes on for %j", (body) => {
+      const { pulls, stdout } = comment("ada", { body });
+      expect(pulls).toBe(GOES_ON);
+      expect(stdout).not.toContain(LINE);
+    });
+
+    it.each([
+      [{ permission: "read", role_name: "read" }],
+      [{ permission: "read", role_name: "triage" }],
+      [{ permission: "none", role_name: "none" }],
+    ])("ends the run for %j", (body) => {
+      const { pulls, stdout } = comment("stranger", { body });
+      expect(pulls).toBe(NOTHING);
+      expect(stdout).toContain(LINE);
+    });
+
+    it("ends the run for an account that GitHub does not know", () => {
+      expect(comment("gone", { error: "404" }).pulls).toBe(NOTHING);
+    });
+
+    it.each(["403", "500"])("goes on after the error %s", (error) => {
+      expect(comment("ada", { error }).pulls).toBe(GOES_ON);
+    });
+
+    it("asks for the name as one part of the address", () => {
+      const body = { permission: "none", role_name: "none" };
+      expect(comment("helper[bot]", { body }).pulls).toBe(NOTHING);
+    });
+
+    it("goes on for a comment without an author", () => {
+      expect(comment(null, { error: "404" }).pulls).toBe(GOES_ON);
+    });
+  });
+
   const find = (variables: Record<string, string>) => {
     const pulls = [
       { number: 7, head: { sha: "a".repeat(40) } },
@@ -1083,7 +1229,6 @@ esac`,
   };
 
   it.each<[string, Record<string, string>, string]>([
-    ["a comment", { EVENT: "issue_comment", COMMENTED: "12" }, "[12]"],
     ["a person", { EVENT: "workflow_dispatch", CHOSEN: "31" }, "[31]"],
     ["a build", { EVENT: "workflow_run", BUILT: "a".repeat(40) }, "[7,9]"],
     ["a build of an old commit", { EVENT: "workflow_run", BUILT: "c" }, "[]"],

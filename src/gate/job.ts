@@ -20,6 +20,13 @@ import { readRoles } from "./roles";
 
 export const GATE_NAME = "Design review";
 
+// `design-review.yml` has these texts too. Its daily run looks for them, because
+// they stay when a run stops before its end.
+export const RUNNING = "The check runs.";
+export const RUNNING_AGAIN = "The check runs again.";
+export const TOO_MANY_CHANGES =
+  "The pull request or its merge base changed during each try. Run the check again.";
+
 export interface GateJobOptions<Files> {
   client: Pick<ReviewClient, "getChange" | "listComments">;
   gatekeeper: Gatekeeper;
