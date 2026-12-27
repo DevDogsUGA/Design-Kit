@@ -16,7 +16,7 @@ Design-Kit is one npm package with a CLI and four main importable entries (`/esl
 | `templates/`     | Files that `init` copies into a project                                                                                                                                                                                                                                                                      |
 | `skills/`        | Agent skills that `design-kit skill [name]` prints: `design-system/` and `design-prototype/`. `init` installs shims for both unless `--no-skills` is passed.                                                                                                                                                 |
 | `fixtures/`      | Two standalone apps, each with its own lockfile and package manager                                                                                                                                                                                                                                          |
-| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture, and six browser checks of `design-kit review`. `browser-checks.mjs` runs five of them in a fixture, as CI does. Both copy the fixture with `fixture-app.mjs`.                                                                          |
+| `scripts/`       | `fixture.mjs`, which tests the packed tarball in a copy of a fixture, and seven browser checks of `design-kit review` and `design-kit bundle`. `browser-checks.mjs` runs six of them in a fixture, as CI does. Both copy the fixture with `fixture-app.mjs`.                                                 |
 
 ## Rules
 
