@@ -13,6 +13,7 @@ import {
   type CommandName,
   type CommandResult,
   type Diagnostic,
+  type GateReport,
   type RunAddFn,
   type SharedCliOptions,
 } from "../core/cli-types";
@@ -30,6 +31,7 @@ import {
 } from "../core/notifier";
 import type { PackageManager } from "../core/paths";
 import { KIT_VERSION } from "../core/version";
+import { plainText } from "../gate/decide";
 import { BUNDLED_SKILLS, runSkill } from "./skill";
 
 export interface PromoteOptions extends SharedCliOptions {
@@ -54,6 +56,7 @@ const COMMAND_NAMES: readonly CommandName[] = [
   "doctor",
   "skill",
   "review",
+  "gate",
   "mcp",
 ];
 
@@ -343,6 +346,30 @@ export function createCli(
     });
 
   program
+    .command("gate")
+    .description(
+      "Say whether the design review of the last commit passed. Exits 1 when it did not.",
+    )
+    .addOption(
+      new Option("--host <name>", "Where the change and the reviews are.")
+        .choices(["local"])
+        .makeOptionMandatory(),
+    )
+    .option(
+      "--add <file>",
+      "Save the review that this file holds, and do not run the gate.",
+    )
+    .addOption(cwd())
+    .addOption(json())
+    .action(async (flags: SharedFlags & { host: "local"; add?: string }) => {
+      const shared = readShared(flags);
+      await execute("gate", shared, async () => {
+        const { runGate } = await import("./gate");
+        return runGate({ ...shared, host: flags.host, add: flags.add });
+      });
+    });
+
+  program
     .command("mcp")
     .description(
       "Connect an agent to the running review studio. The agent's program starts it.",
@@ -618,6 +645,7 @@ function isEmpty(result: CommandResult): boolean {
 /** The report for a person. */
 export function formatResult(result: CommandResult): string {
   const sections: [title: string, lines: string[]][] = [
+    ...(result.gate ? formatGate(result.gate) : []),
     ["Created", result.created],
     ["Updated", result.updated],
     ["Moved", result.moved.map(({ from, to }) => `${from} to ${to}`)],
@@ -642,6 +670,40 @@ export function formatResult(result: CommandResult): string {
   if (result.command === "review") return "The review studio stopped.\n";
   return result.command === "doctor" ? "No problems found.\n" : "No changes.\n";
 }
+
+/** Names of files and texts of people come from anyone, so no line has a code in it. */
+function formatGate({
+  text,
+  items,
+  problems,
+  notes,
+}: GateReport): [title: string, lines: string[]][] {
+  const clean = (line: string) => plainText(line, 1000);
+  return [
+    ["Result", [clean(text)]],
+    ["Reviews that nobody can use", problems.map(clean)],
+    [
+      "Components",
+      items.map(({ story, state, reasons, hash }) =>
+        [
+          `${clean(story)}: ${GATE_WORDS[state]}`,
+          ...reasons.map(clean),
+          ...(hash !== null && state !== "approved"
+            ? [`Review hash: ${hash}`]
+            : []),
+        ].join("\n"),
+      ),
+    ],
+    ["Notes", notes.map(clean)],
+  ];
+}
+
+const GATE_WORDS = {
+  approved: "approved",
+  waiting: "waits for a review",
+  "changes-requested": "needs a change",
+  unknown: "Design-Kit cannot check it",
+} as const satisfies Record<GateReport["items"][number]["state"], string>;
 
 function formatDiagnostics(
   diagnostics: Diagnostic[],
