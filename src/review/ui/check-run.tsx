@@ -194,7 +194,8 @@ function useCheckRun(
           <CheckLane
             key={`${item.id} ${lane}`}
             storybook={storybook}
-            theme={colorSchemes.length > 1 ? variation.theme : null}
+            theme={variation.theme}
+            hasThemes={colorSchemes.length > 1}
             device={devices[variation.device]}
             item={item}
             code={review?.code ?? null}
@@ -260,7 +261,8 @@ function CheckLane({
   ...frame
 }: {
   storybook: string;
-  theme: ColorScheme | null;
+  theme: ColorScheme;
+  hasThemes: boolean;
   device: DeviceSize;
   code: string | null;
   item: ReviewItem;
