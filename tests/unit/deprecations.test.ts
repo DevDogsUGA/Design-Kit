@@ -198,6 +198,11 @@ describe("PrototypeCanvas", () => {
     expect(find()).toEqual([]);
     write(
       "src/compare.mdx",
+      `import { Source } from "@storybook/addon-docs/blocks";\n\n<Source language="tsx" code={'${example}'} />\n`,
+    );
+    expect(find()).toEqual([]);
+    write(
+      "src/compare.mdx",
       `- \`\`\`ts\n  const a = 1;\n  \`\`\`\n\n${example}\n\nUse \`it\`.\n`,
     );
     expect(find()).toEqual(["prototype.canvas-deprecated src/compare.mdx"]);

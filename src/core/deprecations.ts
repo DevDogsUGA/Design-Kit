@@ -32,6 +32,7 @@ const CANVAS = {
   message: "PrototypeCanvas is deprecated.",
 };
 const CANVAS_MODULE = String.raw`["'\`]@devdogsuga\/design-kit\/prototype["'\`]`;
+const CANVAS_TEXT = new RegExp(`^${CANVAS_MODULE}$`);
 /** `import` or `export`, then "type" or nothing, and what stands before `from`. */
 const CANVAS_IMPORTS = new RegExp(
   String.raw`\b(?:import|export)\s+(type\s)?((?:(?!\b(?:import|export)\b)[^;"'\`])*?)\bfrom\s*${CANVAS_MODULE}`,
@@ -281,7 +282,11 @@ function usesCanvas(source: string): boolean {
   const code = withoutComments(source);
   const isNamed = /\bPrototypeCanvas\b/.test(withoutTexts(code));
   if (isNamed && CANVAS_ON_DEMAND.test(code)) return true;
-  return [...code.matchAll(CANVAS_IMPORTS)].some(([, type, names = ""]) => {
+  // A page can show an import as a text, for example in Storybook's Source.
+  const imports = code.replaceAll(TEXTS, (text) =>
+    CANVAS_TEXT.test(text) ? text : '""',
+  );
+  return [...imports.matchAll(CANVAS_IMPORTS)].some(([, type, names = ""]) => {
     if (type) return false;
     if (names.includes("*")) return /\.\s*PrototypeCanvas\b/.test(code);
     return names
