@@ -19,6 +19,7 @@ import {
   type Plugin,
   type PluginOption,
   type Rolldown,
+  type UserConfig,
 } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -411,8 +412,27 @@ describe("createStorybookViteConfig", () => {
       resolve: { alias: { "~": "/src" } },
     };
     const result = await createStorybookViteConfig()(config);
-    expect(result).toEqual({ ...config, plugins: [{ name: "vite:react" }] });
+    expect(result).toEqual({
+      ...config,
+      plugins: [{ name: "vite:react" }],
+      resolve: { alias: { "~": "/src" }, tsconfigPaths: true },
+    });
     expect(config.plugins).toHaveLength(2);
+  });
+
+  it("resolves the tsconfig paths itself only in place of vinext", async () => {
+    const resolveOf = async (name: string, resolve?: UserConfig["resolve"]) =>
+      (
+        await createStorybookViteConfig()({
+          plugins: [Promise.resolve([plugin(name)])],
+          resolve,
+        })
+      ).resolve;
+    expect(await resolveOf("vinext:config")).toEqual({ tsconfigPaths: true });
+    expect(await resolveOf("vinext", { tsconfigPaths: false })).toEqual({
+      tsconfigPaths: false,
+    });
+    expect(await resolveOf("vite:react")).toBeUndefined();
   });
 
   it("resolves options.alias next to the aliases of the project", async () => {
