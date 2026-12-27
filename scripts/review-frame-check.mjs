@@ -484,12 +484,20 @@ try {
   words.push(await wordOf(await openWord(late.url)));
   rmSync(takeOver);
   words.push(await wordOf(await openWord(late.url)));
+  // The watcher sees this edit at some point, and looks again 8 seconds later.
+  // So it does not look during the next edit.
+  writeFileSync(join(app, file), component.replace("Hack night", "Next night"));
+  await early.frame.getByText("Next night").waitFor({ timeout: 20_000 });
+  await sleep(300);
+  const known = await updates(early);
   writeFileSync(join(app, file), component.replace("Hack night", "Late night"));
   const after = await open(studio.origin, late.url, "spike--row");
   const title = await after.frame.getByRole("heading").innerText();
   const oldTitle = await early.frame.getByRole("heading").innerText();
-  await early.page.waitForFunction(() =>
-    window.messages.some(({ type }) => type === "updated"),
+  await early.page.waitForFunction(
+    (known) =>
+      window.messages.filter(({ type }) => type === "updated").length > known,
+    known,
   );
   await after.page.waitForFunction(() =>
     window.events.some(({ type }) => type === "storyHotUpdated"),
@@ -497,7 +505,7 @@ try {
   await sleep(300);
   check(
     "A new page has the new code before Vite's watcher sees the edit",
-    title === "Late night" && oldTitle === "Hack night",
+    title === "Late night" && oldTitle === "Next night",
     `${title}, while the old page has ${oldTitle}`,
   );
   check(

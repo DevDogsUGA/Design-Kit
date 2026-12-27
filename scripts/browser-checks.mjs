@@ -68,8 +68,11 @@ await withFixture(
       const [script, ...args] = checks[check];
       const start = Date.now();
       try {
+        // As `yarn design-kit review` does, this puts the package manager of
+        // the fixture first. An approval runs the app's checks with it, and the
+        // computer may have another Yarn, which refuses the project.
         run([
-          process.execPath,
+          ...[...packageManager, "exec", process.execPath],
           join(import.meta.dirname, script),
           appDir,
           ...args,

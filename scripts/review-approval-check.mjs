@@ -197,12 +197,14 @@ export const Broken = {
     throw new Error("Broken on purpose.");
   },
 };
-// Only the page of its story test has the focus of the browser.
+// It passes only in the page of its story test. Several previews can each have the
+// focus for a moment, so the focus alone does not make them fail.
 export const TakesFocus = {
   args: { children: <input aria-label="Name" /> },
   play: ({ canvasElement }: { canvasElement: HTMLElement }) => {
     canvasElement.querySelector("input")?.focus();
-    if (!document.hasFocus()) throw new Error("The page has no focus.");
+    if (location.search.includes("viewMode=story"))
+      throw new Error("The page has no focus.");
   },
 };
 export const SlowPlay = {
@@ -255,8 +257,9 @@ let exited;
 let browser;
 let page;
 let agent;
-/** Errors of the page, and every answer of the studio that refuses something. */
 const errors = [];
+/** Why the studio refused an action. Many steps want that. */
+const refusals = [];
 try {
   mkdirSync(join(app, folder));
   for (const [path, text] of Object.entries(files))
@@ -338,7 +341,13 @@ try {
       errors.push(message.text());
   });
   page.on("response", async (response) => {
-    if (response.status() < 400 || !response.url().startsWith(origin)) return;
+    if (!response.url().startsWith(origin)) return;
+    if (response.request().method() === "POST" && response.ok()) {
+      const answer = await response.json().catch(() => null);
+      if (answer?.ok === false)
+        refusals.push([answer.error, answer.details].join("\n"));
+    }
+    if (response.status() < 400) return;
     const text = await response.text().catch(() => "");
     errors.push(`${response.status()} ${response.url()} ${text}`);
   });
@@ -1979,6 +1988,8 @@ try {
   check("The check ran to the end", false, error.stack);
   if (shots) await page?.screenshot({ path: join(shots, "failure.png") });
   if (errors.length > 0) console.log(`Errors so far:\n${errors.join("\n")}`);
+  const last = refusals.at(-1);
+  if (last) console.log(`The last thing that the studio refused:\n${last}`);
   console.log(output);
 } finally {
   await browser?.close();
