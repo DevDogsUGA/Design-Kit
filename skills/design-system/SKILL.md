@@ -68,7 +68,7 @@ An edit to an approved component, or to something that it uses, opens its approv
 
 When the user approves a draft in the studio, the studio also promotes it and writes its approval file. Do not promote it again. Remind the user to commit the moved files with the file in `design-approvals/`.
 
-Without the studio, run `npx --no -- design-kit promote <name> --json` only after the user says that the component is approved. Passing tests, a finished `ui-review` page, and silence are not approval.
+Without the studio, run `npx --no -- design-kit promote <name> --json` only after the user says that the component is approved. Passing tests, a finished `ui-review` page, and silence are not approval. The command writes a file in `design-approvals/` with `"reviewed": false`, because nobody reviewed the component in the studio. Commit it with the other files.
 
 If the command refuses, fix the cause it names. Do not move files by hand. Do not pass `--skip-checks` unless the user asks for it.
 

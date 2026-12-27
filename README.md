@@ -101,20 +101,22 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
 
 ### Check the setup
 
-`npx --no -- design-kit doctor` checks the config and the generated files, and writes nothing. It exits with 1 for an error. With `--strict`, a warning counts too. These checks are about the review and the deprecated options, and need no running Storybook:
+`npx --no -- design-kit doctor` checks the config and the generated files, and writes nothing. It exits with 1 for an error. With `--strict`, a warning counts too. Information never counts. `--approvals` runs only the checks `approvals.*` and the one of `design-kit.json`, and starts no other program. These checks are about the review and the deprecated options, and need no running Storybook:
 
-| ID                                 | Severity | Meaning                                                                                                                                                                                                                                           |
-| :--------------------------------- | :------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `review.designs-invalid`           | Error    | `design-review.json` has a mistake, and the studio approves nothing until you fix it. One line for each. Doctor does not ask Storybook, so it cannot see an id that has no stories. The studio shows that, and `list_work` names it in `problems` |
-| `review.state-linked`              | Error    | `.design-kit` is a link, so `review` refuses to start                                                                                                                                                                                             |
-| `review.not-ignored`               | Warning  | Git has or would add a file in `.design-kit/`, which holds the private review and the token for agents                                                                                                                                            |
-| `approvals.outdated`               | Warning  | An approved component has changed                                                                                                                                                                                                                 |
-| `approvals.orphaned`               | Warning  | The component of an approval no longer exists                                                                                                                                                                                                     |
-| `approvals.unbuilt`                | Warning  | A generated file of another package is missing, so an approval cannot be checked                                                                                                                                                                  |
-| `approvals.invalid`                | Warning  | An approval file is damaged                                                                                                                                                                                                                       |
-| `recovery.open`                    | Warning  | [A killed command](#after-a-killed-command) left files half changed                                                                                                                                                                               |
-| `storybook.annotations-deprecated` | Warning  | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)                                                                                                                                                       |
-| `prototype.canvas-deprecated`      | Warning  | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                                                                                                                                                            |
+| ID                                 | Severity    | Meaning                                                                                                                                                                                                                                           |
+| :--------------------------------- | :---------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `review.designs-invalid`           | Error       | `design-review.json` has a mistake, and the studio approves nothing until you fix it. One line for each. Doctor does not ask Storybook, so it cannot see an id that has no stories. The studio shows that, and `list_work` names it in `problems` |
+| `review.state-linked`              | Error       | `.design-kit` is a link, so `review` refuses to start                                                                                                                                                                                             |
+| `review.not-ignored`               | Warning     | Git has or would add a file in `.design-kit/`, which holds the private review and the token for agents                                                                                                                                            |
+| `approvals.outdated`               | Warning     | An approved component has changed                                                                                                                                                                                                                 |
+| `approvals.orphaned`               | Warning     | The component of an approval no longer exists                                                                                                                                                                                                     |
+| `approvals.unbuilt`                | Warning     | A generated file of another package is missing, so an approval cannot be checked                                                                                                                                                                  |
+| `approvals.invalid`                | Warning     | An approval file is damaged                                                                                                                                                                                                                       |
+| `approvals.unreviewed`             | Information | `promote` moved the component without a review in the studio                                                                                                                                                                                      |
+| `approvals.absent`                 | Information | Components in the `ui` folder have a story and no approval file. One line has the count and the first five names. It does not show while an approval file is damaged                                                                              |
+| `recovery.open`                    | Warning     | [A killed command](#after-a-killed-command) left files half changed                                                                                                                                                                               |
+| `storybook.annotations-deprecated` | Warning     | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)                                                                                                                                                       |
+| `prototype.canvas-deprecated`      | Warning     | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                                                                                                                                                            |
 
 The last two read the source of the app and can miss a use, such as options that `.storybook/preview` imports from another file. They do not look for `createAgentationDecorator`, which is deprecated too.
 
@@ -124,7 +126,7 @@ A component that was in the `ui` folder before Design-Kit can stay there. While 
 
 1. Run `npx --no -- design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
 2. Edit the story to show the component's real states, and have a person review it.
-3. Approve it in the [review studio](#review-studio), or run `npx --no -- design-kit promote <name>` after the review. Both leave the component in place, change the story's tag to `agreed`, and remove the component from `storyCoverage.exclude`. Only the studio also writes an approval file, so only then does `doctor` report a later change of the component.
+3. Approve it in the [review studio](#review-studio), or run `npx --no -- design-kit promote <name>` after the review. Both leave the component in place, change the story's tag to `agreed`, and remove the component from `storyCoverage.exclude`. Only the studio writes an approval, so only then does `doctor` report a later change of the component. `promote` writes [a file that says that nobody reviewed it there](#proposed-and-approved).
 
 ## Review studio
 
@@ -149,7 +151,7 @@ The Settings button sets the theme of the studio in this browser, and edits `des
 
 ### Review and approve
 
-The Review tab lists every item that is not approved. An item goes through seven steps:
+The Review tab lists every item without an approval that counts. An item goes through seven steps:
 
 1. Design decisions. Choose one design, or keep several as a prop or an A/B test. [Designs to choose from](#designs-to-choose-from) says how to list them.
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
@@ -164,6 +166,12 @@ The variations of a story with a blocking comment get no approval until you reso
 Approve writes an approval file with your `user.name` from Git, in the field `proposedBy`. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file. The component stays in its folder.
 
 A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`, and to the approvals of other items that share a decision with it. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
+
+#### Proposed and approved
+
+After Approve, an item is Proposed. It is Approved when the default branch has the same approval file, so a merged pull request makes the difference. The studio compares the file on disk with the one at `origin/HEAD`, or at `origin/main` or `origin/master` when `origin/HEAD` is not set. It reads what the last `git fetch` brought and never fetches itself. Without a remote, every approval stays Proposed. An item that changed after its approval is "Changed since approval" in both cases. A proposed item holds up no other item. Agents still get the status `Approved` for both. `get_item` says which one it is in `approval.standing`.
+
+`design-kit promote` without the studio writes an approval file with `"reviewed": false` for each component that has no approval. The studio then says "Promoted without a review" and asks for one, and the file counts as no approval. Approve replaces it. `proposedBy` in that file names the person who ran `promote`, or "Unknown" when `user.name` in Git is empty or an email address. The file name comes from the path of the story, so it can differ from the id in Storybook.
 
 | Path                 | Contents                                                                                                       | Git                                                                                                                                                                                                   |
 | :------------------- | :------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -680,6 +680,100 @@ describe("approvals", () => {
     }
   });
 
+  describe("a component without a review", () => {
+    const promoted = {
+      ...{ ...approval, proposedBy: "Grace", reviewed: false },
+      ...{ variations: [], files: { [component]: sha256("old") } },
+    };
+    const info = {
+      id: "approvals.unreviewed",
+      severity: "info",
+      message: "Grace promoted Button without a review.",
+      file: FILE,
+      fix: 'Review it with "npx --no -- design-kit review".',
+    };
+
+    it("approvals.unreviewed never fails, also with --strict", async () => {
+      writeJson(FILE, promoted);
+      expect(await doctor({ strict: true })).toMatchObject({
+        ...{ ok: true, exitCode: 0, diagnostics: [info] },
+      });
+    });
+
+    it("approvals.orphaned still covers it when it is gone", async () => {
+      writeJson(FILE, promoted);
+      remove(component);
+      remove(story);
+      expect(await onlyDiagnostic()).toEqual(warning("approvals.orphaned"));
+    });
+
+    it("approvals.absent is one line with the first five names", async () => {
+      const names = ["f", "e", "d", "c", "b", "a"];
+      for (const name of names) {
+        write(`${paths.ui}/${name}.tsx`, "export const A = () => null;\n");
+        write(`${paths.ui}/${name}.stories.tsx`, storyCode);
+      }
+      const absent = {
+        id: "approvals.absent",
+        severity: "info",
+        message: `6 components in ${paths.ui} have no approval file: a, b, c, d, e, and 1 more.`,
+        file: paths.ui,
+        fix: 'Review them with "npx --no -- design-kit review".',
+      };
+      expect(await doctor({ strict: true })).toMatchObject({
+        ...{ ok: true, exitCode: 0, diagnostics: [absent] },
+      });
+      for (const name of names.slice(1)) remove(`${paths.ui}/${name}.tsx`);
+      for (const name of names.slice(1))
+        remove(`${paths.ui}/${name}.stories.tsx`);
+      expect((await onlyDiagnostic()).message).toBe(
+        `1 component in ${paths.ui} has no approval file: f.`,
+      );
+      // An approval under another id, from before the field storyFile.
+      const { storyFile: _, ...old } = approval;
+      const files = { [`${paths.ui}/f.stories.tsx`]: sha256(storyCode) };
+      writeJson("design-approvals/f.json", { ...old, item: "f", files });
+      expect((await doctor()).diagnostics).toEqual([]);
+    });
+
+    it("approvals.absent leaves out what another check reports", async () => {
+      remove(FILE);
+      writeConfig({ storyCoverage: { exclude: [component] } });
+      write(story, storyCode.replace("agreed", "proposed"));
+      write(`${paths.ui}/tabs.tsx`, "export const Tabs = () => null;\n");
+      expect((await doctor()).diagnostics.map(({ id }) => id)).toEqual([
+        ...["stories.coverage", "stories.baseline"],
+      ]);
+      // Nobody can tell whose approval this is.
+      writeConfig();
+      write(story, storyCode);
+      write(FILE, "{");
+      expect((await doctor()).diagnostics.map(({ id }) => id)).toEqual([
+        ...["stories.coverage", "approvals.invalid"],
+      ]);
+    });
+  });
+
+  it("checks only the approvals with approvalsOnly", async () => {
+    write("src/lib/a.ts", "// b\n");
+    // Each of these is a problem for the other checks.
+    remove("components.json");
+    write("design-review.json", "{");
+    const run = createRun();
+    const result = await doctor({ approvalsOnly: true, strict: true }, run);
+    expect(result.exitCode).toBe(1);
+    expect(result.diagnostics.map(({ id }) => id)).toEqual([
+      "approvals.outdated",
+    ]);
+    expect(run).not.toHaveBeenCalled();
+    remove("design-kit.json");
+    expect(
+      (await doctor({ approvalsOnly: true }, run)).diagnostics.map(
+        ({ id }) => id,
+      ),
+    ).toEqual(["config.invalid"]);
+  });
+
   it("does not need Storybook", async () => {
     write("src/lib/a.ts", "// b\n");
     const result = await doctor({ skipStorybook: true });
@@ -1668,6 +1762,16 @@ export const cn = () => { console.log("from cn"); return ""; };
     remove("design-kit.json");
     const { stdout } = await runDoctorCli();
     expect(stdout).toMatch(/^Errors:\n {2}config\.invalid: /);
+  });
+
+  it("prints information apart from the problems, with --approvals", async () => {
+    write(`${paths.ui}/button.tsx`, "export const Button = () => null;\n");
+    write(`${paths.ui}/button.stories.tsx`, "export default {};\n");
+    remove("components.json");
+    expect(await runDoctorCli("--approvals", "--strict")).toMatchObject({
+      exitCode: 0,
+      stdout: `Information:\n  approvals.absent: ${paths.ui}: 1 component in ${paths.ui} has no approval file: button.\n    Fix: Review it with "npx --no -- design-kit review".\n`,
+    });
   });
 
   it("exits 2 on an unknown flag", async () => {

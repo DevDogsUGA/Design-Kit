@@ -55,16 +55,23 @@ import { kitDriftNotice } from "../core/version";
 import {
   approvalPath,
   hashSource,
+  isAbout,
+  isReviewed,
   readApprovalFiles,
 } from "../review/approval-file";
 import { type ApprovalFile, DESIGN_FILE_NAME } from "../review/contract";
 import { parseDesignFile } from "../review/design-file";
 import { listFileChanges, missingTexts } from "../review/file-changes";
 import { fileAt } from "../review/repository";
-import { createSourceReader, type ItemSources } from "../review/sources";
+import type { ItemSources } from "../review/sources";
+import { readStorySources } from "../review/story-files";
 import { hasLinkedState } from "../review/studio-file";
 import { parseTheme } from "../theme/parse";
-import { checkStoryCoverage } from "../vitest/story-coverage";
+import {
+  checkStoryCoverage,
+  findStories,
+  LOADED_STORY,
+} from "../vitest/story-coverage";
 import { describeOpenRecoveries } from "./recover";
 import { renderSkillCommands } from "./skill";
 
@@ -77,6 +84,12 @@ export interface DoctorOptions extends SharedCliOptions {
    */
   allowBaseline?: boolean;
   skipStorybook: boolean;
+  /**
+   * Check only design-kit.json and the files in design-approvals. That runs no
+   * other program, so it also works before the packages are installed.
+   * Default: false.
+   */
+  approvalsOnly?: boolean;
   /**
    * The package manager that the commands in fixes and templates use. Default:
    * the detected one. `init --package-manager` passes its choice, so doctor
@@ -93,7 +106,8 @@ export interface DoctorDeps {
 /**
  * Runs every check and writes nothing. The exit code is 1 when a check reports
  * an error, and also when `strict` is set and a check reports a warning. With
- * `allowBaseline`, the `stories.baseline` warning does not count.
+ * `allowBaseline`, the `stories.baseline` warning does not count. A diagnostic
+ * with the severity `info` never counts.
  */
 export async function runDoctor(
   options: DoctorOptions,
@@ -105,16 +119,18 @@ export async function runDoctor(
   const run = deps.run ?? runCommand;
   const packageManager = options.packageManager ?? detectPackageManager(appDir);
 
-  diagnostics.push(
-    ...describeOpenRecoveries(
-      appDir,
-      `Run "${formatDesignKitCommand(appDir, "review", packageManager)}". It restores the files first, and so do "promote" and "add".`,
-    ),
-  );
-  await checkReviewFolder(appDir, run, diagnostics);
-  checkDesignFile(appDir, diagnostics);
+  if (!options.approvalsOnly) {
+    diagnostics.push(
+      ...describeOpenRecoveries(
+        appDir,
+        `Run "${formatDesignKitCommand(appDir, "review", packageManager)}". It restores the files first, and so do "promote" and "add".`,
+      ),
+    );
+    await checkReviewFolder(appDir, run, diagnostics);
+    checkDesignFile(appDir, diagnostics);
+  }
   const config = checkConfig(appDir, diagnostics);
-  if (config) {
+  if (config && !options.approvalsOnly) {
     checkKitVersion(appDir, config, packageManager, diagnostics);
     checkComponentsJson(appDir, config, diagnostics);
     if (!options.skipStorybook) {
@@ -127,13 +143,15 @@ export async function runDoctor(
     await checkCnTheme(appDir, config, packageManager, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
     checkDeprecatedUses(appDir, packageManager, diagnostics);
-    await checkApprovals(appDir, config, packageManager, diagnostics);
   }
+  if (config) await checkApprovals(appDir, config, packageManager, diagnostics);
 
   const failed = diagnostics.some(
     ({ id, severity }) =>
       severity === "error" ||
-      (options.strict && !(options.allowBaseline && id === "stories.baseline")),
+      (severity === "warning" &&
+        options.strict &&
+        !(options.allowBaseline && id === "stories.baseline")),
   );
   result.ok = !failed;
   result.exitCode = failed ? 1 : 0;
@@ -978,9 +996,13 @@ async function checkApprovals(
   for (const { file, message } of damaged) {
     warn("approvals.invalid", { message, file });
   }
-  if (Object.keys(approvals).length === 0) return;
-
   const command = formatDesignKitCommand(appDir, "review", packageManager);
+  const all = Object.values(approvals);
+  // A damaged file can be about any of the components without one.
+  if (damaged.length === 0)
+    reportAbsentApprovals(appDir, config, all, command, diagnostics);
+  if (all.length === 0) return;
+
   const hashes = new Map<string, string | null>();
   const hashOf = (path: string): string | null => {
     let hash = hashes.get(path);
@@ -1002,7 +1024,7 @@ async function checkApprovals(
     ),
   });
   const present: ApprovalFile[] = [];
-  for (const approval of Object.values(approvals)) {
+  for (const approval of all) {
     const { item, name, storyFile, files } = approval;
     const file = approvalPath(item) ?? undefined;
     try {
@@ -1028,8 +1050,26 @@ async function checkApprovals(
     }
   }
 
-  const reached = await readApprovedFiles(appDir, config, present);
-  for (const { item, name, proposedBy, storyFile, files } of present) {
+  // Nobody reviewed these, so it says nothing that their files changed.
+  for (const { item, name, proposedBy } of present.filter(
+    (approval) => !isReviewed(approval),
+  ))
+    diagnostics.push({
+      id: "approvals.unreviewed",
+      severity: "info",
+      message: `${proposedBy} promoted ${name} without a review.`,
+      file: approvalPath(item) ?? undefined,
+      fix: `Review it with "${command}".`,
+    });
+
+  const reviewed = present.filter(isReviewed);
+  if (reviewed.length === 0) return;
+  const reached = await readStorySources(
+    appDir,
+    config,
+    reviewed.flatMap(({ storyFile }) => storyFile ?? []),
+  );
+  for (const { item, name, proposedBy, storyFile, files } of reviewed) {
     // An old approval names no story. Only the bytes of its files say something.
     const now =
       (storyFile === undefined ? undefined : reached[storyFile]) ??
@@ -1056,54 +1096,47 @@ async function checkApprovals(
   }
 }
 
-/** The files behind each approved story now, by the path of the story. */
-function readApprovedFiles(
+/**
+ * Names the `ui` components that nobody approved and nobody promoted without a
+ * review, such as the ones from before the studio. A component without a story,
+ * or in `storyCoverage.exclude`, has a report of its own.
+ */
+function reportAbsentApprovals(
   appDir: string,
-  config: DesignKitConfig,
+  { paths, storyCoverage }: DesignKitConfig,
   approvals: readonly ApprovalFile[],
-): Promise<Record<string, ItemSources>> {
-  const stories = new Set([
-    ...listStoryFiles(appDir),
-    ...approvals.flatMap(({ storyFile }) => storyFile ?? []),
-  ]);
-  return createSourceReader({ appDir, config }).read(
-    [...stories].map((file) => ({
-      id: file,
-      file,
-      kind: file.endsWith(".mdx") ? "docs" : "component",
-    })),
+  command: string,
+  diagnostics: Diagnostic[],
+): void {
+  const ui = posix.normalize(paths.ui).replace(/\/$/, "");
+  const excluded = new Set(
+    storyCoverage?.exclude?.map((entry) =>
+      posix.normalize(entry.replaceAll("\\", "/")),
+    ),
   );
-}
-
-const FOLDERS_WITHOUT_STORIES = new Set([
-  "node_modules",
-  "dist",
-  "build",
-  "coverage",
-  "storybook-static",
-]);
-
-/** Paths relative to the app directory, with forward slashes. */
-function listStoryFiles(appDir: string): string[] {
-  const files: string[] = [];
-  const visit = (folder: string) => {
-    for (const entry of readdirSync(join(appDir, folder), {
-      withFileTypes: true,
-    })) {
-      const path = posix.join(folder, entry.name);
-      if (entry.isFile()) {
-        if (/\.stories\.[cm]?[jt]sx?$/.test(entry.name)) files.push(path);
-      } else if (
-        entry.isDirectory() &&
-        !entry.name.startsWith(".") &&
-        !FOLDERS_WITHOUT_STORIES.has(entry.name)
-      ) {
-        visit(path);
-      }
-    }
-  };
-  visit("");
-  return files;
+  if (!existsSync(join(appDir, ui))) return;
+  const names = readdirSync(join(appDir, ui))
+    .sort()
+    .flatMap((file) => {
+      const name = basename(file, ".tsx");
+      const path = `${ui}/${file}`;
+      if (name === file || LOADED_STORY.test(file) || excluded.has(path))
+        return [];
+      const [story] = findStories(join(appDir, path));
+      if (story === undefined) return [];
+      return approvals.some((one) => isAbout(one, `${ui}/${basename(story)}`))
+        ? []
+        : [name];
+    });
+  if (names.length === 0) return;
+  const isOne = names.length === 1;
+  diagnostics.push({
+    id: "approvals.absent",
+    severity: "info",
+    message: `${names.length} ${isOne ? "component" : "components"} in ${ui} ${isOne ? "has" : "have"} no approval file: ${nameFiles(names)}.`,
+    file: ui,
+    fix: `Review ${isOne ? "it" : "them"} with "${command}".`,
+  });
 }
 
 function isFile(file: string): boolean {

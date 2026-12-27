@@ -20,7 +20,8 @@ export const CANCELLED_EXIT_CODE = 130;
 export interface Diagnostic {
   /** Stable ID such as "promote.no-story". Renaming one is a breaking change. */
   id: string;
-  severity: "error" | "warning";
+  /** "info" is no problem, and changes no exit code. */
+  severity: "error" | "warning" | "info";
   message: string;
   file?: string;
   fix?: string;
