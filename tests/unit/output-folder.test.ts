@@ -13,12 +13,15 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ReviewBundle } from "../../src/bundle/bundle-file";
 import {
   digestOfFiles,
+  formatBundle,
   hashFiles,
   isInside,
   measureFolder,
   overlap,
+  refusalOfFolder,
   replaceFolder,
 } from "../../src/bundle/output-folder";
 
@@ -66,6 +69,45 @@ describe("the files of a folder", () => {
     expect([files.get("loop"), files.get("sub/up")]).toEqual([null, null]);
     expect(digestOfFiles(files)).toBeNull();
     expect(measureFolder(path("a"))).toBeNull();
+  });
+});
+
+describe("the folder of a bundle", () => {
+  const writeBundle = () => {
+    write("out/storybook/index.html", "<html>");
+    const bundle = {
+      ...{ designKitBundle: 1, kitVersion: "0.6.0", head: null, base: null },
+      ...{ app: { name: "web", path: "" }, colorSchemes: ["light" as const] },
+      devices: {
+        desktop: { width: 1280, height: 800 },
+        tablet: { width: 768, height: 1024 },
+        phone: { width: 390, height: 844 },
+      },
+      ...{ items: [], design: null, storyTests: null, problems: [] },
+      storybook: { files: 1, bytes: 6 },
+      digests: { file: "", storybook: "", images: null },
+    } satisfies ReviewBundle;
+    write("out/review.json", formatBundle(path("out"), bundle));
+  };
+
+  it("can be replaced as long as nobody changed it", () => {
+    writeBundle();
+    expect(refusalOfFolder(path("out"))).toBeNull();
+    write("out/images/mine.png", "mine");
+    expect(refusalOfFolder(path("out"))).toContain("Something changed");
+  });
+
+  onUnix("cannot when it has a link, also where the bundle had nothing", () => {
+    writeBundle();
+    write("out/images/mine.png", "mine");
+    symlinkSync("mine.png", path("out/images/link.png"));
+    expect(refusalOfFolder(path("out"))).toContain('"images/link.png"');
+    rmSync(path("out/images"), { recursive: true });
+    symlinkSync(root, path("out/images"));
+    expect(refusalOfFolder(path("out"))).toContain('"images"');
+    rmSync(path("out/images"));
+    symlinkSync("index.html", path("out/storybook/link.html"));
+    expect(refusalOfFolder(path("out"))).toContain('"storybook/link.html"');
   });
 });
 

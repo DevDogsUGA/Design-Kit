@@ -120,6 +120,10 @@ export function refusalOfFolder(folder: string): string | null {
   if (sha256(text.replace(digests.file, "")) !== digests.file)
     return changed(BUNDLE_FILE_NAME);
   const files = hashFiles(folder);
+  // Its digest is null, and so is the one of a part that the bundle never had.
+  const link = [...files].find(([, hash]) => hash === null);
+  if (link)
+    return `${JSON.stringify(link[0])} is a link or another special file, and Design-Kit writes none.`;
   if (digestOfPart(files, "storybook") !== digests.storybook)
     return changed(`the folder ${STORYBOOK_FOLDER}`);
   return digestOfPart(files, "images") === digests.images
