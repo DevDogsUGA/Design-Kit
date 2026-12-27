@@ -193,8 +193,15 @@ function createGit(cwd: string, run: RunCommand) {
 
   return {
     readCommit,
-    /** Null for a detached HEAD. */
-    readBranch: () => read("symbolic-ref", "--quiet", "--short", "HEAD"),
+    /**
+     * Null for a detached HEAD. The short form of Git is another one when a tag
+     * has the same name.
+     */
+    readBranch: async () =>
+      (await read("symbolic-ref", "--quiet", "HEAD"))?.replace(
+        /^refs\/heads\//,
+        "",
+      ) ?? null,
     readUserName: async () => (await read("config", "user.name")) || null,
     readBase: async (named: string | undefined): Promise<Change["base"]> => {
       for (const { branch, ref } of await listDefaults(named)) {

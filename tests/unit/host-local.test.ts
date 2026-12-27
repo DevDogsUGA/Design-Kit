@@ -189,6 +189,14 @@ describe("The comments", () => {
     expect(await open().listComments()).toEqual([]);
   });
 
+  it("stay in one file when a tag gets the name of the branch", async () => {
+    commit("Start");
+    await add(open(), "One.");
+    git("tag", "main");
+    expect((await open().getChange()).id).toBe("main");
+    expect(await open().listComments()).toHaveLength(1);
+  });
+
   it("keep their numbers when someone deletes one", async () => {
     commit("Start");
     await add(open(), "One.");
