@@ -30,9 +30,21 @@ const OPEN_FOLDERS = [
 /**
  * How a function uses a path. "tree" is a write that can also reach every file
  * below the path, and "remove" deletes them. "prefix" is the start of a name.
+ * "look" reads a link itself, and "create" makes one. "share" gives the file a
+ * second name, so a later write to that name changes this file too.
  */
 type Use =
-  "read" | "write" | "tree" | "make" | "delete" | "remove" | "open" | "prefix";
+  | "read"
+  | "look"
+  | "write"
+  | "create"
+  | "share"
+  | "tree"
+  | "make"
+  | "delete"
+  | "remove"
+  | "open"
+  | "prefix";
 /** Null for an argument that is no path of its own. */
 type Uses = readonly (Use | null)[];
 
@@ -40,11 +52,11 @@ type Uses = readonly (Use | null)[];
 const FUNCTIONS: Readonly<Record<string, Uses>> = {
   readFile: ["read"],
   stat: ["read"],
-  lstat: ["read"],
+  lstat: ["look"],
   access: ["read"],
   exists: ["read"],
   realpath: ["read"],
-  readlink: ["read"],
+  readlink: ["look"],
   writeFile: ["write"],
   appendFile: ["write"],
   truncate: ["write"],
@@ -54,8 +66,8 @@ const FUNCTIONS: Readonly<Record<string, Uses>> = {
   chown: ["write"],
   copyFile: ["read", "write"],
   cp: ["read", "tree"],
-  link: ["read", "write"],
-  symlink: [null, "write"],
+  link: ["share", "create"],
+  symlink: [null, "create"],
   rename: ["tree", "tree"],
   mkdir: ["make"],
   mkdtemp: ["prefix"],
@@ -66,6 +78,9 @@ const FUNCTIONS: Readonly<Record<string, Uses>> = {
 };
 /** These return a path, which has to be the one in the app. */
 const RETURN_PATH = ["realpath", "mkdir", "mkdtemp"];
+
+/** These reach the file behind a link, and the others the link itself. */
+const FOLLOWS: readonly Use[] = ["read", "write", "make", "open"];
 
 type Kind = "sync" | "callback" | "promise";
 
@@ -87,7 +102,7 @@ export function keepWritesOut({
 }): KeptWrites {
   const root = resolve(appDir);
   const { existsSync, mkdirSync, statSync, copyFileSync } = fs;
-  const { readdirSync, readlinkSync, symlinkSync } = fs;
+  const { lstatSync, readdirSync, readlinkSync, symlinkSync } = fs;
   fs.rmSync(folder, { recursive: true, force: true });
   mkdirSync(folder, { recursive: true });
   const [realRoot, realFolder] = [root, folder].map((path) =>
@@ -115,6 +130,33 @@ export function keepWritesOut({
     written.delete(path);
     return false;
   }
+  /**
+   * The path behind the private links in this one. A write through a link would
+   * reach the app's own file.
+   */
+  function follow(path: string, isWhole: boolean): string {
+    let current = path;
+    // As many links as Linux follows.
+    for (let count = 0; count < 40; count += 1) {
+      const names = relative(root, current).split(sep);
+      const depth = names.findIndex((_, index) => {
+        if (index === names.length - 1 && !isWhole) return false;
+        const at = join(root, ...names.slice(0, index + 1));
+        return hasPrivate(at) && isLink(privateOf(at));
+      });
+      if (depth === -1) return current;
+      const link = join(root, ...names.slice(0, depth + 1));
+      current = resolve(
+        dirname(link),
+        readlinkSync(privateOf(link)),
+        ...names.slice(depth + 1),
+      );
+      if (!isKept(current)) return current;
+    }
+    return current;
+  }
+  const isLink = (path: string) =>
+    lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
   /** Where the file is that a read of this path gets. */
   const placeOf = (path: string) => (hasPrivate(path) ? privateOf(path) : path);
 
@@ -197,6 +239,7 @@ export function keepWritesOut({
   function redirect(path: string, use: Use, flags: unknown): string {
     switch (use) {
       case "read":
+      case "look":
         return placeOf(path);
       case "open":
         return opensForWrite(flags) ? claim(path) : placeOf(path);
@@ -211,6 +254,8 @@ export function keepWritesOut({
       case "remove":
         return claimTree(path, false);
       case "write":
+      case "create":
+      case "share":
       case "delete":
         return claim(path);
     }
@@ -262,18 +307,23 @@ export function keepWritesOut({
           const next = [...args];
           const changed: { path: string; isTree: boolean }[] = [];
           for (const [index, use] of uses.entries()) {
-            const path = use && pathOf(args[index]);
-            if (!use || path === null || !isKept(path)) continue;
+            const given = use && pathOf(args[index]);
+            if (!use || given === null || !isKept(given)) continue;
+            const path = follow(given, FOLLOWS.includes(use));
+            if (!isKept(path)) {
+              next[index] = path;
+              continue;
+            }
             // `cp` reads a folder without `readdir`, so it needs all of it.
             const isSource = name.startsWith("cp") && index === 0;
             const place =
               isSource && isFolder(path) && existsSync(privateOf(path))
                 ? claimTree(path, true)
                 : redirect(path, use, args[1]);
-            if (place === path) continue;
+            if (place === given) continue;
             next[index] = place;
             const isTree = use === "tree" || use === "remove";
-            if (isTree || use === "write" || use === "delete")
+            if (isTree || ["write", "create", "delete"].includes(use))
               changed.push({ path, isTree });
           }
           function finish(result: unknown): unknown {
@@ -324,9 +374,10 @@ export function keepWritesOut({
       name,
       (original) =>
         function (value, ...rest) {
-          const path = pathOf(value);
-          if (path === null || (path !== root && !isKept(path)))
+          const given = pathOf(value);
+          if (given === null || (given !== root && !isKept(given)))
             return Reflect.apply(original, this, [value, ...rest]);
+          const path = follow(given, true);
           const place = placeOf(path);
           // Node reads the other ones, and knows the right error.
           if (!isFolder(place) || !existsSync(privateOf(path)))

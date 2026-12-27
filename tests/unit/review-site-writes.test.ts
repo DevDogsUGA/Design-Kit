@@ -203,6 +203,42 @@ describe("a write into the app", () => {
     expect(seen).toEqual([]);
   });
 
+  it("does not reach the app through a second name of its file", () => {
+    const [tree, output] = [join(app, "src/tree.ts"), join(app, "src/out.ts")];
+    fs.linkSync(tree, output);
+    writeFileSync(output, "changed");
+    expect(readFileSync(output, "utf8")).toBe("changed");
+    expect(real.read("src/tree.ts")).toBe("old");
+    expect(real.has("src/out.ts")).toBe(false);
+    // The two names are one file for the plugin.
+    expect(readFileSync(tree, "utf8")).toBe("changed");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not reach the app through a symbolic link",
+    async () => {
+      const link = join(app, "src/link.ts");
+      const folder = join(app, "linked");
+      fs.symlinkSync("tree.ts", link);
+      fs.symlinkSync(join(app, "src"), folder);
+      expect(readFileSync(link, "utf8")).toBe("old");
+      expect(fs.readlinkSync(link)).toBe("tree.ts");
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(await readdir(folder)).toContain("tree.ts");
+
+      writeFileSync(link, "changed");
+      await writeFile(join(folder, "new.ts"), "new");
+      expect(readFileSync(join(app, "src/tree.ts"), "utf8")).toBe("changed");
+      expect(readFileSync(join(app, "src/new.ts"), "utf8")).toBe("new");
+      expect(real.read("src/tree.ts")).toBe("old");
+      expect(real.has("src/new.ts")).toBe(false);
+
+      fs.unlinkSync(link);
+      expect(existsSync(link)).toBe(false);
+      expect(readFileSync(join(app, "src/tree.ts"), "utf8")).toBe("changed");
+    },
+  );
+
   it("finds a new file for an import without its extension", () => {
     writeFileSync(join(app, "src/names.gen.ts"), "");
     expect(writes.find("./names.gen", join(app, "src/main.tsx"))).toBe(

@@ -40,6 +40,45 @@ export const Route = createFileRoute(${JSON.stringify(id)})(${options});
 function Page() { return <main /> }
 `;
 
+describe("the page of an address", () => {
+  const names = ["about", "$id", "$"];
+  const pageOf = (path: string) =>
+    pageAt(read(isVite ? "vite" : "vinext"), path)?.route;
+  let isVite = true;
+
+  it("is the one that TanStack Router opens", () => {
+    isVite = true;
+    write(
+      Object.fromEntries(
+        names.map((name) => [
+          `src/routes/check.${name}.tsx`,
+          route(`/check/${name}`),
+        ]),
+      ),
+    );
+    expect(pageOf("/check/about")).toBe("/check/about");
+    expect(pageOf("/check/ABOUT?tab=1")).toBe("/check/about");
+    expect(pageOf("/check/7")).toBe("/check/$id");
+    expect(pageOf("/check/a%2Fb")).toBe("/check/$id");
+    expect(pageOf("/check/a/b")).toBe("/check/$");
+    expect(pageOf("/check/%E0")).toBe("/check/$id");
+  });
+
+  it("is the one that vinext opens", () => {
+    isVite = false;
+    const page = "export default function Page() { return <main /> }";
+    write({
+      "src/app/check/about/page.tsx": page,
+      "src/app/check/[id]/page.tsx": page,
+      "src/app/check/[...all]/page.tsx": page,
+    });
+    expect(pageOf("/check/about")).toBe("/check/about");
+    expect(pageOf("/check/ABOUT")).toBe("/check/[id]");
+    expect(pageOf("/check/a%2Fb")).toBe("/check/[id]");
+    expect(pageOf("/check/a/b")).toBe("/check/[...all]");
+  });
+});
+
 describe("the routes of TanStack Router", () => {
   it("has none without a routes folder", () => {
     expect(read("vite")).toEqual([]);
@@ -59,21 +98,25 @@ describe("the routes of TanStack Router", () => {
     expect(read("vite", { "/docs/$": "/docs/a/b" })).toEqual([
       {
         ...{ route: "/", name: "Home", path: "/" },
+        ignoresCase: true,
         file: "src/routes/index.tsx",
         files: ["src/routes/index.tsx", "src/routes/__root.tsx"],
       },
       {
         ...{ route: "/audit-log", name: "Audit log", path: "/audit-log" },
+        ignoresCase: true,
         file: "src/routes/audit-log.tsx",
         files: ["src/routes/audit-log.tsx", "src/routes/__root.tsx"],
       },
       {
         ...{ route: "/design/mybyte/$page", name: "$page", path: null },
+        ignoresCase: true,
         file: "src/routes/design/mybyte.$page.tsx",
         files: ["src/routes/design/mybyte.$page.tsx", "src/routes/__root.tsx"],
       },
       {
         ...{ route: "/docs/$", name: "$", path: "/docs/a/b" },
+        ignoresCase: true,
         file: "src/routes/docs/$.tsx",
         files: ["src/routes/docs/$.tsx", "src/routes/__root.tsx"],
       },

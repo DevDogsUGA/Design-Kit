@@ -11,7 +11,7 @@ type Ts = typeof TsMorph.ts;
 
 export interface PageFiles extends Pick<
   SitePage,
-  "route" | "name" | "file" | "path"
+  "route" | "ignoresCase" | "name" | "file" | "path"
 > {
   /** The page's file, then the layouts around it, from the inner one outward. */
   files: string[];
@@ -33,6 +33,8 @@ export function readPages(appDir: string, config: Config): PageFiles[] {
   return found
     .map(({ route, files }) => ({
       route,
+      // TanStack Router does, and vinext does not.
+      ...(config.framework === "vite" && { ignoresCase: true }),
       name: nameOf(route),
       file: files[0],
       path: config.review?.pages?.[route] ?? pathWithoutParameters(route),

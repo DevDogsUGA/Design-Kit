@@ -13,6 +13,8 @@ import type { ColorScheme } from "../theme/types";
 export interface SitePage {
   /** As the router writes it, such as "/events/$id" or "/events/[id]". */
   route: string;
+  /** True for a router that opens "/About" for the route "/about". */
+  ignoresCase?: boolean;
   name: string;
   /** Path of the page's file, relative to design-kit.json. */
   file: string;
@@ -82,23 +84,32 @@ function patternOf(segment: string): string {
 }
 
 /** The page that a path of the site opens. The first one that fits counts. */
-export function pageAt<Page extends Pick<SitePage, "route">>(
+export function pageAt<Page extends Pick<SitePage, "route" | "ignoresCase">>(
   pages: readonly Page[],
   path: string,
 ): Page | null {
   const [plain = "/"] = path.split(/[?#]/, 1);
-  let wanted = plain;
-  try {
-    wanted = decodeURIComponent(plain);
-  } catch {
-    // It stays as it is, and only a parameter can fit it.
-  }
+  const wanted = plain.split("/").map(decodeSegment).join("/");
   return (
-    pages.find(({ route }) => {
+    pages.find(({ route, ignoresCase }) => {
       const parts = route.split("/").filter(Boolean).map(patternOf);
-      return new RegExp(`^${parts.join("")}/?$`).test(wanted);
+      const flags = ignoresCase ? "is" : "s";
+      return new RegExp(`^${parts.join("")}/?$`, flags).test(wanted);
     }) ?? null
   );
+}
+
+/**
+ * An encoded slash is a part of a parameter, and both routers split the path
+ * before they decode it. No name of a route has the sign that takes its place.
+ */
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment).replaceAll("/", "\0");
+  } catch {
+    // It stays as it is, and only a parameter can fit it.
+    return segment;
+  }
 }
 
 /** A page that went on to another address soon after the studio opened it. */

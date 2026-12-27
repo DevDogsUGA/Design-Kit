@@ -445,6 +445,7 @@ describe("the review server", () => {
         pages: [
           {
             ...{ route: "/events/$id", name: "$id", path: null, item: null },
+            ignoresCase: true,
             file: "src/routes/events.$id.tsx",
             uses: ["ui-button"],
           },
