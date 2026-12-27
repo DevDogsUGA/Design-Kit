@@ -6,6 +6,12 @@ import { count, listNames } from "../ui/context";
 import { Icon } from "../ui/ui";
 import { type PageItem, pathText } from "./items";
 import { type Marks, mergeRecord, recordOf, withdraw } from "./marks";
+import {
+  type Found,
+  findReviews,
+  type PullRequest,
+  pullRequestOf,
+} from "./older";
 import { placeLink } from "./place";
 
 /** What a host calls the change. */
@@ -70,7 +76,7 @@ export function Finish({
           first.
         </p>
       )}
-      <Older {...{ items, marks, onChange }} />
+      <Older {...{ gate, items, marks, onChange }} />
     </div>
   );
 }
@@ -244,16 +250,19 @@ function NextSteps({ gate }: { gate: GateFile }) {
 
 /** The newest review replaces the older ones, so it has to repeat them. */
 function Older({
+  gate,
   items,
   marks,
   onChange,
 }: {
+  gate: GateFile;
   items: readonly PageItem[];
   marks: Marks;
   onChange: (marks: Marks) => void;
 }) {
   const [text, setText] = useState("");
   const [answer, setAnswer] = useState<string[]>([]);
+  const pull = pullRequestOf(gate);
   function take(body: string) {
     // People also paste the JSON alone.
     const block = body.trimStart().startsWith("{")
@@ -288,6 +297,7 @@ function Older({
         Your newest review replaces your older one completely. Paste the older
         comment here to keep what it says.
       </p>
+      {pull && <OnGitHub pull={pull} onTake={take} />}
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -312,6 +322,69 @@ function Older({
         ))}
       </div>
     </section>
+  );
+}
+
+/**
+ * The page asks GitHub only after a press. It does not know who the person is,
+ * so they have to find their own name.
+ */
+function OnGitHub({
+  pull,
+  onTake,
+}: {
+  pull: PullRequest;
+  onTake: (body: string) => void;
+}) {
+  const [found, setFound] = useState<Found | "asking" | null>(null);
+  async function look() {
+    setFound("asking");
+    setFound(await findReviews(pull, (...request) => fetch(...request)));
+  }
+  return (
+    <>
+      <div className="row">
+        <button
+          type="button"
+          disabled={found === "asking"}
+          onClick={() => void look()}
+        >
+          Look for it on GitHub
+        </button>
+        <span role="status">
+          {found === "asking" && "Reading the comments."}
+          {found !== "asking" &&
+            found?.kind === "found" &&
+            (found.reviews.length === 0
+              ? "No comment has a review."
+              : "Take only your own review.")}
+        </span>
+      </div>
+      {found !== "asking" && found?.kind === "failed" && (
+        <p role="alert">{found.error} You can still paste the comment.</p>
+      )}
+      {found !== "asking" && found?.kind === "found" && (
+        <ul className="decided">
+          {found.reviews.map(({ id, name, createdAt, isEdited, body }) => (
+            <li key={id}>
+              <span>
+                <strong>{pathText(name)}</strong>
+                <small>
+                  {new Date(createdAt).toLocaleString("en", {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  })}
+                  {isEdited && ", edited, so it does not count now"}
+                </small>
+              </span>
+              <button type="button" onClick={() => onTake(body)}>
+                Add the review of {pathText(name)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 

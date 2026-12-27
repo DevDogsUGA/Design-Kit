@@ -55,8 +55,11 @@ const files = {
   "tile.tsx": `import { useState } from "react";
 export function Tile({ title }: { title: string }) {
   const [sent, setSent] = useState(false);
+  // Many apps read their theme like this. The browser refuses it in the frame.
+  const size = window.localStorage.getItem("size") ?? "none";
   return (
     <form
+      data-size={size}
       style={{ width: 300, padding: 16 }}
       onSubmit={(event) => {
         event.preventDefault();
@@ -86,17 +89,27 @@ const attacks: Record<string, () => void> = {
   page: () => {
     for (const button of window.parent.document.querySelectorAll("button")) button.click();
   },
-  storage: () => {
-    for (const key of Object.keys(window.sessionStorage)) window.sessionStorage.removeItem(key);
-    window.sessionStorage.setItem("hostile", "1");
-  },
-  cookie: () => {
-    document.cookie = "hostile=1";
-  },
   top: () => {
     window.top!.location.href = "about:blank";
   },
 };
+/** These give no error. The check looks at the page itself. */
+const silent = [
+  () => {
+    window.sessionStorage.clear();
+    window.sessionStorage.setItem("hostile", "1");
+  },
+  () => {
+    document.cookie = "hostile=1";
+  },
+  () => {
+    const form = document.createElement("form");
+    form.action = "/hostile";
+    form.target = "_top";
+    document.body.append(form);
+    form.submit();
+  },
+];
 export function Hostile() {
   const [worked, setWorked] = useState<string[] | null>(null);
   useEffect(() => {
@@ -109,6 +122,7 @@ export function Hostile() {
         // The browser refused.
       }
     }
+    for (const attack of silent) attack();
     const say = (message: object) => window.parent.postMessage({ channel: "design-kit-review", ...message }, "*");
     for (const key of ["a", "Enter"]) say({ type: "key", event: "keydown", key });
     say({ type: "wheel", x: 1, y: 1, deltaX: 0, deltaY: 500 });
@@ -319,6 +333,7 @@ try {
   );
 
   // ---- A hostile preview
+  await page.evaluate(() => sessionStorage.setItem("own", "1"));
   await list().getByRole("link", { name: HOSTILE }).click();
   await frame().locator('[data-worked]:not([data-worked="waiting"])').waitFor();
   await page.waitForTimeout(500);
@@ -326,13 +341,14 @@ try {
   check(
     "A hostile preview reaches neither the page, the storage nor the tab",
     worked === "Attacks that worked: none" &&
-      page.url().startsWith(origin) &&
-      !(await stored()).includes("hostile"),
-    worked,
+      page.url().startsWith(`${origin}/pr/12/#`) &&
+      (await stored()) === '[["own","1"]]' &&
+      (await page.context().cookies()).length === 0,
+    `${worked} ${await stored()}`,
   );
   check(
     "Its messages mark nothing and write no comment",
-    (await stored()) === "[]" &&
+    (await stored()) === '[["own","1"]]' &&
       (await button("Approve").isVisible()) &&
       !(await page.getByText("forged").count()),
     await stored(),
@@ -349,7 +365,10 @@ try {
   await frame().getByRole("heading", { name: "Hello" }).waitFor();
   await frame().getByRole("button", { name: "Send" }).click();
   await frame().getByRole("button", { name: "Sent" }).waitFor();
-  check("A form in a preview runs the code of the app", true);
+  check(
+    "A form in a preview runs, and so does code that reads the storage",
+    (await frame().locator('form[data-size="none"]').count()) === 1,
+  );
   await button("Dark theme")
     .click({ timeout: 2000 })
     .catch(() => {});
@@ -571,6 +590,39 @@ try {
     "The page asks no other site",
     outside.length === 0,
     [...new Set(outside)].join(", "),
+  );
+
+  // ---- The comments on GitHub, only after a press
+  let comments = null;
+  await page.route("https://api.github.com/**", (route) =>
+    comments
+      ? route.fulfill({
+          headers: { "access-control-allow-origin": "*" },
+          json: comments,
+        })
+      : route.abort(),
+  );
+  await button("Look for it on GitHub").click();
+  await page.getByText("GitHub did not answer.").waitFor();
+  check(
+    "The page works when GitHub does not answer",
+    (await record()).read.kind === "record",
+  );
+  const time = "2026-12-27T10:00:00Z";
+  comments = [
+    {
+      ...{ id: 1, body: text, html_url: "https://github.com/acme/web/pull/12" },
+      user: { id: 9, login: "grace", type: "User" },
+      ...{ created_at: time, updated_at: time },
+    },
+  ];
+  await button("Look for it on GitHub").click();
+  await button("Add the review of grace").click();
+  await page.getByText("1 component added from the older review.").waitFor();
+  check(
+    "It takes over a review from GitHub, and keeps the newer mark",
+    (await record()).read.record?.items.map(({ verdict }) => verdict).join() ===
+      "approved,approved",
   );
 
   // ---- A server without the header

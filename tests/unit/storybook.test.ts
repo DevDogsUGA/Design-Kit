@@ -284,7 +284,9 @@ describe("createStorybookViteConfig", () => {
           `<meta name="design-kit-bundle" content="${origin}">`,
         );
         // React Grab fails on a hook without a value, so this comes before it.
+        // A script of the app can read the storage.
         const order = [
+          '["localStorage", "sessionStorage"]',
           "before()",
           "delete window.__REACT_DEVTOOLS_GLOBAL_HOOK__",
           '<script type="module"',
