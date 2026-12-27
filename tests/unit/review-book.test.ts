@@ -1375,6 +1375,33 @@ describe("with the app's real files", () => {
           });
       });
 
+      it("works when the default branch has the approval", async () => {
+        const git = (...args: string[]) =>
+          execFileSync(
+            "git",
+            ["-c", "user.email=ada@example.invalid", ...args],
+            { cwd: app, encoding: "utf8" },
+          );
+        const book = open(real);
+        await finish(book, "button");
+        await act(book, { type: "approve", item: "button" });
+        git("add", "--all");
+        git("commit", "-q", "--no-gpg-sign", "-m", "Approve the button");
+        git("update-ref", "refs/remotes/origin/main", "HEAD");
+        const { items } = await book.readState();
+        expect(items.button?.approval?.standing).toBe("approved");
+
+        const { state } = await act(book, { type: "withdraw", item: "button" });
+        expect(state.items.button).toMatchObject({
+          ...{ status: "ready", approval: null },
+        });
+        expect(read(story)).toContain('tags: ["proposed"]');
+        expect(existsSync(join(app, file))).toBe(false);
+        // The default branch keeps both until someone merges the change.
+        expect(git("show", `origin/main:./${story}`)).toContain('["agreed"]');
+        expect(git("show", `origin/main:./${file}`)).toContain("Ada Lovelace");
+      });
+
       it("keeps the marks of the approval in another checkout", async () => {
         const { result } = await withdraw(() => {});
         const { missing } = result.state.items.button!;
