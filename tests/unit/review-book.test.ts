@@ -146,9 +146,14 @@ const files: AppFiles = {
       problem: null,
     }),
   runApproval: (options) => approve(options),
-  removeApproval: async (_, { item }, beforeCommit) => {
+  planWithdrawal: (_, __, { item }) =>
+    Promise.resolve({
+      files: [{ path: `design-approvals/${item}.json`, change: "delete" }],
+      problem: null,
+    }),
+  removeApproval: async (_, __, { item }, beforeCommit) => {
     try {
-      await beforeCommit();
+      await beforeCommit([]);
     } catch (error) {
       return String(error);
     }
@@ -1257,10 +1262,10 @@ describe("with the app's real files", () => {
     async function withdraw(meanwhile: () => void, atEnd = () => {}) {
       const book = open({
         ...real,
-        removeApproval: (appDir, approval, beforeCommit) => {
+        removeApproval: (options, item, approval, beforeCommit) => {
           meanwhile();
-          return real.removeApproval(appDir, approval, async () => {
-            await beforeCommit();
+          return real.removeApproval(options, item, approval, async (found) => {
+            await beforeCommit(found);
             atEnd();
           });
         },
@@ -1347,6 +1352,62 @@ describe("with the app's real files", () => {
       expect(result.ok).toBe(true);
       expect(statusOf(result.state, "button")).toBe("ready");
       expect(existsSync(join(app, file))).toBe(false);
+    });
+
+    describe("of an agreed story", () => {
+      const story = "src/components/button.stories.tsx";
+      beforeEach(() => {
+        write(
+          story,
+          read(story).replace("Button };", 'Button, tags: ["agreed"] };'),
+        );
+      });
+
+      it("keeps the marks, because only the tag changes", async () => {
+        const book = open(real);
+        await finish(book, "button");
+        await act(book, { type: "approve", item: "button" });
+        const { state } = await act(book, { type: "withdraw", item: "button" });
+        expect(read(story)).toContain('tags: ["proposed"]');
+        for (const each of [state, await book.readState()])
+          expect(each.items.button).toMatchObject({
+            ...{ status: "ready", approval: null, missing: [] },
+          });
+      });
+
+      it("keeps the marks of the approval in another checkout", async () => {
+        const { result } = await withdraw(() => {});
+        const { missing } = result.state.items.button!;
+        // An approval file has no results of checks.
+        expect(missing.map(({ step }) => step)).toEqual(["checks"]);
+      });
+
+      it("counts no mark for an edit that came during the request", async () => {
+        const { result } = await withdraw(() =>
+          write(story, `${read(story)}export const Other = {};\n`),
+        );
+        expect(result.ok).toBe(true);
+        expect(read(story)).toContain("Other");
+        expect(result.state.items.button?.missing).not.toEqual([]);
+      });
+
+      it("lists the files first", async () => {
+        const book = open(real);
+        expect(await book.planWithdrawal("gone")).toBeNull();
+        expect(await book.planWithdrawal("button")).toEqual({
+          files: [],
+          problem: "Button has no approval to withdraw.",
+        });
+        await finish(book, "button");
+        await act(book, { type: "approve", item: "button" });
+        expect(await book.planWithdrawal("button")).toEqual({
+          files: [
+            { path: story, change: "update" },
+            { path: file, change: "delete" },
+          ],
+          problem: null,
+        });
+      });
     });
   });
 

@@ -13,7 +13,11 @@ import type {
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import { createReview, EMPTY_REVIEW } from "../../src/review/rules";
-import { ApprovalNote, PromotionNote } from "../../src/review/ui/approve";
+import {
+  ApprovalNote,
+  PromotionNote,
+  WithdrawalNote,
+} from "../../src/review/ui/approve";
 import { mcpSettings } from "../../src/review/ui/feedback";
 import {
   evenSplit,
@@ -51,6 +55,7 @@ import {
   reviewSections,
   SHOWN_STATUSES,
   shownStatus,
+  storyTagText,
   waitsForComment,
 } from "../../src/review/ui/status";
 
@@ -631,6 +636,48 @@ describe("where an approval stands", () => {
     expect(
       renderToStaticMarkup(createElement(PromotionNote, { promoted: null })),
     ).toBe("");
+  });
+  it("shows no agreed tag as an approval that nobody gave", () => {
+    const promoted = { by: "Grace", at: "2026-12-25T10:00:00Z" };
+    expect(storyTagText("agreed", promoted)).toBe(
+      "Story tag: agreed, promoted without a review",
+    );
+    expect(storyTagText("agreed", null)).toBe("Story tag: agreed");
+    expect(storyTagText("proposed", promoted)).toBe("Story tag: proposed");
+  });
+  it("says what a withdrawal changes, and what the default branch keeps", () => {
+    const file = "src/ui/button.stories.tsx";
+    const showPlan = (
+      standing: ApprovalState["standing"],
+      paths: string[],
+      problem: string | null = null,
+    ) =>
+      renderToStaticMarkup(
+        createElement(WithdrawalNote, {
+          item: { name: "Button", file },
+          standing,
+          plan: {
+            files: paths.map((path) => ({ path, change: "update" as const })),
+            problem,
+          },
+        }),
+      )
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ");
+    const all = showPlan("proposed", [file, "design-kit.json"]);
+    expect(all).toContain(`Changed ${file} Changed design-kit.json`);
+    expect(all).toContain("Button stays in its folder");
+    expect(all).toContain("The story gets the tag proposed again.");
+    expect(all).toContain("design-kit.json lists it as not approved yet.");
+    expect(all).not.toContain("default branch");
+
+    const merged = showPlan("approved", ["design-approvals/button.json"]);
+    expect(merged).toContain(
+      "The default branch keeps the approval until this change is merged.",
+    );
+    expect(merged).not.toContain("the tag proposed");
+    expect(merged).not.toContain("not approved yet");
+    expect(showPlan("approved", [], "It failed.").trim()).toBe("It failed.");
   });
 });
 

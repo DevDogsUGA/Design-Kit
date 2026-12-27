@@ -15,11 +15,14 @@ import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type * as JsoncParser from "jsonc-parser";
+import { parse as parseJsonc } from "jsonc-parser";
 import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addExclude,
   type PromoteDeps,
   type PromoteOptions,
+  removeExcludes,
   runPromote,
 } from "../../src/cli/promote";
 import { runAdd } from "../../src/cli/add";
@@ -1809,6 +1812,48 @@ describe("storyCoverage.exclude", () => {
       1,
       ["promote.checks-failed"],
     );
+  });
+});
+
+describe("addExclude", () => {
+  const file = "src/components/ui/button.tsx";
+  const long = ["a", "b"].map((name) => `src/components/ui/${name}-card.tsx`);
+  it.each<[string, string]>([
+    ["no list", '{\n  "schemaVersion": 1\n}\n'],
+    [
+      "an empty list",
+      '{\n  "storyCoverage": { "exclude": [] },\n  "schemaVersion": 1\n}\n',
+    ],
+    [
+      "a list on one line",
+      '{\n  "storyCoverage": {\n    "exclude": ["src/components/ui/a.tsx"]\n  }\n}\n',
+    ],
+    [
+      "a list that gets too long for one line",
+      `{\n  "storyCoverage": {\n    "exclude": ["${long[0]}"]\n  }\n}\n`,
+    ],
+    [
+      "a list with one entry on each line",
+      `{\n  "storyCoverage": {\n    "exclude": [\n      "${long[0]}",\n      "${long[1]}"\n    ]\n  }\n}\n`,
+    ],
+    [
+      "a list with a comment",
+      `{\n  "storyCoverage": {\n    "exclude": [\n      // From before the studio.\n      "${long[0]}" // Old\n    ]\n  }\n}\n`,
+    ],
+  ])("adds an entry to %s", async (_, text) => {
+    const listed = (json: string) =>
+      (
+        parseJsonc(json) as {
+          storyCoverage?: { exclude?: string[] };
+        }
+      ).storyCoverage?.exclude ?? [];
+    const next = addExclude(text, file);
+    expect(listed(next)).toEqual([...listed(text), file]);
+    expect(await check(next, { filepath: "design-kit.json" })).toBe(true);
+    for (const comment of text.match(/\/\/.*/g) ?? [])
+      expect(next).toContain(comment);
+    expect(addExclude(next, file)).toBe(next);
+    expect(listed(removeExcludes(next, [file]))).toEqual(listed(text));
   });
 });
 

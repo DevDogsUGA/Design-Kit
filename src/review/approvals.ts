@@ -56,6 +56,7 @@ import type { ReviewItem } from "./items";
 import { fileAt } from "./repository";
 import { readReviewer } from "./reviewer";
 import { createSourceReader, type ItemSources } from "./sources";
+import { planWithdrawalEdits } from "./withdrawals";
 
 export interface ApprovalOptions {
   appDir: string;
@@ -562,16 +563,44 @@ function assertSame(expected: Hashes, current: Hashes, when: string): void {
   );
 }
 
+/** What Withdraw would do to the app's files. Changes nothing. */
+export async function planWithdrawal(
+  options: ApprovalOptions,
+  item: Pick<ReviewItem, "file" | "kind">,
+  approval: ApprovalFile,
+): Promise<Omit<ApprovalPlan, "version">> {
+  const path = approvalPath(approval.item);
+  if (path === null) return { files: [], problem: badId(approval.item) };
+  try {
+    const { edits } = await planWithdrawalEdits(options, item, approval);
+    return {
+      files: [
+        ...edits.map((edit) => ({
+          path: edit.path,
+          change: "update" as const,
+        })),
+        { path, change: "delete" },
+      ],
+      problem: null,
+    };
+  } catch (error) {
+    return { files: [], problem: messageOf(error) };
+  }
+}
+
 /**
- * Deletes the approval file, unless it differs from `approval`. `beforeCommit`
- * saves the review that stays. When it fails, the file is back. Returns why
- * nothing was withdrawn, or null.
+ * Deletes the approval file, unless it differs from `approval`, and takes back
+ * the tag that belongs to it. `beforeCommit` saves the review that stays, and
+ * gets the changes of the item's own files. When it fails, every file is back.
+ * Returns why nothing was withdrawn, or null.
  */
 export async function removeApproval(
-  appDir: string,
+  options: ApprovalOptions,
+  item: Pick<ReviewItem, "file" | "kind">,
   approval: ApprovalFile,
-  beforeCommit: () => Promise<void>,
+  beforeCommit: (changes: readonly FileChange[]) => Promise<void>,
 ): Promise<string | null> {
+  const { appDir } = options;
   const path = approvalPath(approval.item);
   if (path === null) throw new Error(badId(approval.item));
   const file = join(appDir, path);
@@ -591,12 +620,19 @@ export async function removeApproval(
         !isDeepStrictEqual(found.approval, approval)
       )
         return changedText(appDir, new FileConflict(file), "withdrawn");
+      const { edits, changes } = await planWithdrawalEdits(
+        options,
+        item,
+        approval,
+      );
       await withFileTransaction(
         [],
         async (transaction) => {
+          for (const { path, before, text } of edits)
+            transaction.write(join(appDir, path), text, before);
           transaction.remove(file, bytes);
           transaction.assertReady();
-          await beforeCommit();
+          await beforeCommit(changes);
         },
         { journal: { appDir, command: "review" }, isHeld },
       );

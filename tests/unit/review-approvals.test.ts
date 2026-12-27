@@ -29,16 +29,22 @@ import {
   type ApprovalDeps,
   type ApprovalRecord,
   planApproval,
+  planWithdrawal,
   readApprovals,
   removeApproval,
   runApproval,
 } from "../../src/review/approvals";
-import { followChanges, hashSource } from "../../src/review/approval-file";
+import {
+  type FileChange,
+  followChanges,
+  hashSource,
+} from "../../src/review/approval-file";
 import type { ApprovalFile } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
 import { mergeDevices } from "../../src/review/project";
 import { readReviewer } from "../../src/review/reviewer";
 import { createSourceReader } from "../../src/review/sources";
+import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 
 const { draft: DRAFT, ui: UI } = DEFAULT_PATHS;
 const OK: CommandOutput = { status: 0, signal: null, stdout: "", stderr: "" };
@@ -1478,24 +1484,214 @@ it("stops when a program saves the open draft during the checks", async () => {
   expect(exists("design-approvals/ui-button.json")).toBe(false);
 });
 
+/** Withdraws the approval that the item has now. */
+async function withdraw(
+  target: ReviewItem,
+  beforeCommit: Parameters<typeof removeApproval>[3] = async () => {},
+) {
+  const { [target.id]: approval } = (await readApprovals(dir)).approvals;
+  return removeApproval(options(), target, approval!, beforeCommit);
+}
+
+describe("a withdrawal", () => {
+  const STORY = `${UI}/button.stories.tsx`;
+  const APPROVAL = "design-approvals/ui-button.json";
+  const button = item(STORY, "ui-button");
+  const approveDraft = async () => {
+    const { outcome } = await approve(component(DRAFT, "button"));
+    if (!outcome.ok) throw new Error(outcome.error);
+    return outcome.approval;
+  };
+  const plan = async (target: ReviewItem) => {
+    const { [target.id]: approval } = (await readApprovals(dir)).approvals;
+    return planWithdrawal(options(), target, approval!);
+  };
+
+  it("takes back the tag, and the component is not approved yet again", async () => {
+    await approveDraft();
+    const before = readTree();
+    const files = [
+      { path: STORY, change: "update" },
+      { path: "design-kit.json", change: "update" },
+      { path: APPROVAL, change: "delete" },
+    ];
+    expect(await plan(button)).toEqual({ files, problem: null });
+    expect(readTree()).toEqual(before);
+
+    let changes: readonly FileChange[] = [];
+    expect(
+      await withdraw(button, async (found) => void (changes = found)),
+    ).toBeNull();
+    expect(read(STORY)).toBe(before[STORY]!.replace("agreed", "proposed"));
+    expect(changes).toEqual([
+      {
+        ...{ from: STORY, to: STORY },
+        before: hashSource(Buffer.from(before[STORY]!)),
+        after: hashSource(Buffer.from(read(STORY))),
+      },
+    ]);
+    expect(exists(APPROVAL)).toBe(false);
+    expect(exists(`${UI}/button.tsx`)).toBe(true);
+    expect(checkStoryCoverage({ rootDir: dir })).toMatchObject({
+      excluded: [`${UI}/button.tsx`],
+      failures: [],
+    });
+  });
+
+  it("can be approved again, and the files are then as before", async () => {
+    await approveDraft();
+    const { [APPROVAL]: _, ...before } = readTree();
+    await withdraw(button);
+    const { outcome } = await approve(button, () => [button]);
+    expect(outcome.ok).toBe(true);
+    const { [APPROVAL]: again, ...after } = readTree();
+    expect(after).toEqual(before);
+    expect(again).toBeDefined();
+  });
+
+  it("changes only the tag outside the ui folder", async () => {
+    const page = component("src/routes", "home", { status: "agreed" });
+    await approve(page);
+    expect((await plan(page)).files).toEqual([
+      { path: "src/routes/home.stories.tsx", change: "update" },
+      { path: "design-approvals/routes-home.json", change: "delete" },
+    ]);
+    const config = read("design-kit.json");
+    expect(await withdraw(page)).toBeNull();
+    expect(read("src/routes/home.stories.tsx")).toContain('"proposed"');
+    expect(read("design-kit.json")).toBe(config);
+  });
+
+  it.each(["open", "proposed"])("leaves the tag %s as it is", async (tag) => {
+    const page = component("src/routes", "home", { status: tag });
+    await approve(page);
+    const text = read(page.file);
+    expect(await withdraw(page)).toBeNull();
+    expect(read(page.file)).toBe(text);
+  });
+
+  it("leaves an MDX page as it is", async () => {
+    write("src/design/Foundations.mdx", '<Meta tags={["agreed"]} />\n');
+    const page = item(
+      "src/design/Foundations.mdx",
+      "foundations--docs",
+      "docs",
+    );
+    await approve(page);
+    expect((await plan(page)).files).toEqual([
+      { path: "design-approvals/foundations--docs.json", change: "delete" },
+    ]);
+    expect(await withdraw(page)).toBeNull();
+    expect(read(page.file)).toContain("agreed");
+  });
+
+  it("lists a component only once", async () => {
+    await approveDraft();
+    configure([`./${UI}/button.tsx`]);
+    const config = read("design-kit.json");
+    expect(await withdraw(button)).toBeNull();
+    expect(read("design-kit.json")).toBe(config);
+  });
+
+  it("keeps the approval of an item that imports the story", async () => {
+    await approveDraft();
+    const page = component("src/routes", "home", {
+      code: 'import * as stories from "~/components/ui/button.stories";\nexport { stories };\n',
+    });
+    await approve(page);
+    const path = "design-approvals/routes-home.json";
+    expect((await plan(button)).files).toContainEqual({
+      path,
+      change: "update",
+    });
+    expect(await withdraw(button)).toBeNull();
+    const { "routes-home": home } = (await readApprovals(dir)).approvals;
+    expect(home?.files).toEqual(await reviewOf(page));
+  });
+
+  it("changes nothing when the review cannot be saved", async () => {
+    await approveDraft();
+    const before = readTree();
+    const text = await withdraw(button, async () => {
+      expect(read(STORY)).toContain('"proposed"');
+      throw new Error("The disk is full.");
+    });
+    expect(text).toContain("The disk is full.");
+    expect(readTree()).toEqual(before);
+  });
+
+  it.each([STORY, "design-kit.json"])(
+    "keeps an edit that a program saves in %s at the end",
+    async (path) => {
+      await approveDraft();
+      const { [path]: _, ...before } = readTree();
+      const save = openEarly(path);
+      expect(await withdraw(button, async () => save())).toContain(
+        `${path} changed`,
+      );
+      // The recovery folder keeps the text from before that edit.
+      rmSync(join(dir, ".design-kit"), { recursive: true });
+      const { [path]: edited, ...after } = readTree();
+      expect(edited).toMatch(/^\/\/ ed/);
+      expect(after).toEqual(before);
+    },
+  );
+
+  it("keeps what someone wrote in the story before", async () => {
+    await approveDraft();
+    write(STORY, `${read(STORY)}// A note.\n`);
+    expect(await withdraw(button)).toBeNull();
+    expect(read(STORY)).toContain('"proposed"');
+    expect(read(STORY)).toContain("// A note.");
+  });
+
+  const storyWith = (meta: string) => {
+    const page = component("src/routes", "home");
+    write(
+      page.file,
+      `import { Button } from "./home";\nconst base = { tags: ["agreed"] };\nexport default { ${meta}, component: Button };\nexport const Default = {};\n`,
+    );
+    return page;
+  };
+
+  it("says when it cannot change the tag, and changes nothing", async () => {
+    const page = storyWith("...base");
+    await approve(page);
+    const before = readTree();
+    const { files, problem } = await plan(page);
+    expect(files).toEqual([]);
+    expect(problem).toContain(`Set the tag in ${page.file} to "proposed"`);
+    expect(await withdraw(page)).toBe(problem);
+    expect(readTree()).toEqual(before);
+  });
+
+  it("leaves tags that nobody can read as they are", async () => {
+    const page = storyWith("tags: readTags()");
+    await approve(page);
+    const text = read(page.file);
+    expect(await withdraw(page)).toBeNull();
+    expect(read(page.file)).toBe(text);
+  });
+});
+
 describe("removeApproval", () => {
   it("keeps an approval that a program saves until the last step", async () => {
-    await approve(component("src/routes", "home"));
-    const { "routes-home": home } = (await readApprovals(dir)).approvals;
+    const page = component("src/routes", "home");
+    await approve(page);
     const file = "design-approvals/routes-home.json";
     const save = openEarly(file);
-    expect(await removeApproval(dir, home!, async () => save())).toContain(
+    expect(await withdraw(page, async () => save())).toContain(
       `${file} changed`,
     );
     expect(read(file)).toMatch(/^\/\/ ed/);
   });
 
   it("names the file with an edit that has no other place", async () => {
-    await approve(component("src/routes", "home"));
-    const { "routes-home": home } = (await readApprovals(dir)).approvals;
+    const page = component("src/routes", "home");
+    await approve(page);
     const file = "design-approvals/routes-home.json";
     const save = openEarly(file);
-    const text = await removeApproval(dir, home!, async () => {
+    const text = await withdraw(page, async () => {
       save();
       write(file, "saved");
     });
@@ -1505,12 +1701,13 @@ describe("removeApproval", () => {
   });
 
   it("deletes one file, and only in design-approvals", async () => {
-    await approve(component("src/routes", "home"));
+    const page = component("src/routes", "home");
+    await approve(page);
     await approve(component("src/routes", "about"));
     const { "routes-home": home } = (await readApprovals(dir)).approvals;
     const saved: string[] = [];
     const remove = (approval: ApprovalFile) =>
-      removeApproval(dir, approval, async () => {
+      removeApproval(options(), page, approval, async () => {
         expect(exists("design-approvals/routes-home.json")).toBe(false);
         saved.push(approval.item);
       });

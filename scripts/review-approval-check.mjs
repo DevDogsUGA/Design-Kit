@@ -1550,7 +1550,13 @@ try {
     ),
   );
   await button("Withdraw approval").click();
+  await dialog.getByRole("listitem").first().waitFor();
+  const willChange = await dialog.getByRole("listitem").allInnerTexts();
   await look("withdraw");
+  const { file: chipStory } = (await readState()).project.items.find(
+    ({ id }) => id === moved,
+  );
+  const wasAgreed = readFileSync(join(app, chipStory), "utf8");
   await dialog.getByRole("button", { name: "Withdraw approval" }).click();
   await dialog.waitFor({ state: "hidden" });
   await button("Withdraw approval").waitFor({ state: "detached" });
@@ -1558,9 +1564,23 @@ try {
     "An approval can be withdrawn",
     !existsSync(join(approvals, approvalFile)),
   );
+  const isProposed = readFileSync(join(app, chipStory), "utf8");
+  check(
+    "Withdraw also takes back the tag, and lists the files first",
+    wasAgreed.includes('"agreed"') &&
+      isProposed === wasAgreed.replace('"agreed"', '"proposed"') &&
+      readFileSync(join(app, "design-kit.json"), "utf8").includes(
+        chipStory.replace(".stories", ""),
+      ) &&
+      [chipStory, "design-kit.json", approvalFile].every((path) =>
+        willChange.some((text) => text.includes(path)),
+      ),
+    willChange.join(" ").replace(/\s+/g, " "),
+  );
 
   await page.goto(`${origin}/review/${tagNow}/approve`);
   await button("Withdraw approval").click();
+  await dialog.getByRole("listitem").first().waitFor();
   const hearApproval = await deafen();
   await send({
     type: "withdraw",

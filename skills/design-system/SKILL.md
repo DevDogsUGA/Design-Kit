@@ -23,7 +23,7 @@ Read `design-kit.json` in the app directory for the folder paths. Run every comm
 
 Each story file and Foundations page has one status tag.
 
-- `agreed`: a code owner approved it. Do not change its look or API unless the user asks for that change.
+- `agreed`: a person approved it. On a branch the tag is a part of the proposal, and it counts once it is on the default branch. Do not change its look or API unless the user asks for that change. When the user withdraws the approval in the studio, the tag is `proposed` again and the component is in `storyCoverage.exclude`. Keep both.
 - `proposed`: someone chose a default. You may change it.
 - `open`: nobody has decided. Ask the user. Do not pick a value.
 

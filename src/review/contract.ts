@@ -10,6 +10,7 @@
  *                                                current
  *   POST /_design-kit/review                     StudioAction in, ActionResult out
  *   GET  /_design-kit/review/approval?item=<id>  ApprovalPlan
+ *   GET  /_design-kit/review/withdrawal?item=<id>  WithdrawalPlan
  *
  * `settings-form.ts` has the addresses under /_design-kit/settings.
  *
@@ -347,7 +348,10 @@ export type ReviewAction =
     }
   /** Writes the approval file. A draft is also promoted. */
   | { type: "approve"; item: string; source: string; plan: string }
-  /** Deletes the approval file. It moves no component back. */
+  /**
+   * Deletes the approval file, and takes back the tag `agreed` of the story. It
+   * moves no component back.
+   */
   | { type: "withdraw"; item: string; approvedAt: string };
 
 /** Everything that the studio sends. */
@@ -385,6 +389,9 @@ export interface ApprovalPlan {
   /** Changes with `files`. */
   version: string;
 }
+
+/** What Withdraw will do. It moves no file. */
+export type WithdrawalPlan = Omit<ApprovalPlan, "version">;
 
 // ---- design-approvals/<item id>.json, which the server writes and people commit
 

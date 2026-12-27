@@ -95,6 +95,7 @@ const files: AppFiles = {
     }),
   planApproval: () => Promise.resolve({ files: [], problem: null }),
   runApproval: () => Promise.reject(new Error("It must not run.")),
+  planWithdrawal: () => Promise.reject(new Error("It must not run.")),
   removeApproval: () => Promise.reject(new Error("It must not run.")),
 };
 

@@ -21,7 +21,7 @@ import { type OnSent, SendFeedback } from "./feedback";
 import { Hierarchy } from "./hierarchy";
 import { PageComments } from "./page-comments";
 import { PagesOfItem } from "./site";
-import { isCovered, SHOWN_STATUSES, shownStatus } from "./status";
+import { isCovered, SHOWN_STATUSES, shownStatus, storyTagText } from "./status";
 import { Section, StudioLink } from "./ui";
 
 type Args = Record<string, PropValue>;
@@ -76,7 +76,9 @@ export function Details({
     <div className="scroll">
       <section className="about">
         {/* The tag is no status of the review, and "proposed" is in both. */}
-        {item.status && <strong>Story tag: {item.status}</strong>}
+        {item.status && (
+          <strong>{storyTagText(item.status, review?.promoted ?? null)}</strong>
+        )}
         <code>{item.file}</code>
         <a
           href={`${project.storybook}/?path=/${page}/${story.id}`}

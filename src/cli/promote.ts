@@ -3,7 +3,9 @@ import { basename, dirname, join, posix, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
+  applyEdits,
   type Node as JsonNode,
+  modify,
   parse,
   type ParseError,
   parseTree,
@@ -24,11 +26,14 @@ import {
   withoutQuery,
 } from "../core/imports";
 import {
+  addItem,
   findValue,
+  hasCommentAt,
   losesComment,
   removeBeforeComment,
   removeChild,
   removeValue,
+  setValue,
 } from "../core/json-edit";
 import {
   detectPackageManager,
@@ -916,6 +921,36 @@ export function removeExcludes(
       if (!losesComment(result, without)) return without;
     }
     return joinShortArrays(result, ["storyCoverage", "exclude"]);
+  }
+}
+
+/**
+ * Adds a component to `storyCoverage.exclude` in the text of design-kit.json,
+ * unless it is there. Comments stay, and the list has the layout of Prettier.
+ */
+export function addExclude(text: string, file: string): string {
+  const path = ["storyCoverage", "exclude"] as const;
+  const root = parseTree(text, [], { allowTrailingComma: true });
+  const list = root && findValue(root, path);
+  const entries = (list?.children ?? []).map(({ value }) => String(value));
+  if (
+    entries.some(
+      (entry) => posix.normalize(entry.replaceAll("\\", "/")) === file,
+    )
+  )
+    return text;
+  const next = hasCommentAt(text, path)
+    ? addItem(text, path, file)
+    : setList(list ? text : setValue(text, path, []));
+  return joinShortArrays(next, [...path]);
+
+  // `modify` moves comments when it adds a key, and none when it sets one.
+  function setList(json: string): string {
+    const formattingOptions = { insertSpaces: true, tabSize: 2 };
+    return applyEdits(
+      json,
+      modify(json, [...path], [...entries, file], { formattingOptions }),
+    );
   }
 }
 

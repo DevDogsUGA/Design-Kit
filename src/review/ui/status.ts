@@ -40,6 +40,13 @@ export const shownStatus = ({
 }: Pick<ItemReview, "status" | "approval">): ShownStatus =>
   status === "approved" && approval ? approval.standing : status;
 
+/** `promote` sets the tag `agreed` too, also when nobody approved anything. */
+export const storyTagText = (
+  tag: NonNullable<ReviewItem["status"]>,
+  promoted: ItemReview["promoted"],
+): string =>
+  `Story tag: ${tag}${tag === "agreed" && promoted ? ", promoted without a review" : ""}`;
+
 export const STEP_NAMES = {
   decisions: "Design decisions",
   changes: "Requested changes",

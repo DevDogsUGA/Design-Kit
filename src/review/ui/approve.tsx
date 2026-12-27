@@ -12,10 +12,11 @@ import {
   DESIGN_FILE_NAME,
   isReviewFile,
   type ItemReview,
+  type WithdrawalPlan,
 } from "../contract";
 import type { ReviewItem } from "../items";
 import { count, FailureNote, useAction, useStudio } from "./context";
-import { type Failure, useApprovalPlan } from "./data";
+import { type Failure, useApprovalPlan, useWithdrawalPlan } from "./data";
 import { Dialog } from "./dialog";
 import { isCovered, SHOWN_STATUSES } from "./status";
 import { StudioLink } from "./ui";
@@ -206,6 +207,7 @@ export function ApproveStep({
       {withdrawn !== null && (
         <WithdrawDialog
           item={item}
+          standing={review.approval?.standing ?? "proposed"}
           onClose={() => setWithdrawn(null)}
           onWithdraw={() =>
             void run({
@@ -220,23 +222,59 @@ export function ApproveStep({
   );
 }
 
+/** What Withdraw does. The dialog shows it first. */
+export function WithdrawalNote({
+  item: { name, file },
+  standing,
+  plan: { files, problem },
+}: {
+  item: Pick<ReviewItem, "name" | "file">;
+  standing: ApprovalState["standing"];
+  plan: WithdrawalPlan;
+}) {
+  if (problem !== null) return <p role="alert">{problem}</p>;
+  const changes = (path: string) => files.some((one) => one.path === path);
+  return (
+    <>
+      <p>
+        Withdraw changes these files. {name} stays in its folder, and items that
+        use it wait for a new approval.
+      </p>
+      <FileChanges files={files} />
+      {changes(file) && <p>The story gets the tag proposed again.</p>}
+      {changes("design-kit.json") && (
+        <p>design-kit.json lists it as not approved yet.</p>
+      )}
+      {standing === "approved" && (
+        <p>
+          The default branch keeps the approval until this change is merged.
+        </p>
+      )}
+    </>
+  );
+}
+
 function WithdrawDialog({
   item,
+  standing,
   onClose,
   onWithdraw,
 }: {
   item: ReviewItem;
+  standing: ApprovalState["standing"];
   onClose: () => void;
   onWithdraw: () => void;
 }) {
+  const plan = useWithdrawalPlan(item.id);
   return (
     <Dialog title={`Withdraw the approval of ${item.name}?`} onClose={onClose}>
       {(close) => (
         <>
-          <p>
-            This deletes the approval file. The component stays where it is, and
-            items that use it wait for a new approval.
-          </p>
+          {plan.status === "loading" && <p>Loading the file changes.</p>}
+          {plan.status === "failed" && <p role="alert">{plan.error}</p>}
+          {plan.status === "ready" && (
+            <WithdrawalNote {...{ item, standing }} plan={plan.value} />
+          )}
           <footer>
             <button type="button" onClick={close}>
               Cancel
@@ -244,6 +282,7 @@ function WithdrawDialog({
             <button
               type="button"
               className="danger"
+              disabled={plan.status !== "ready" || plan.value.problem !== null}
               onClick={() => {
                 // An error shows next to the approval that is there now.
                 close();
