@@ -320,6 +320,25 @@ A webhook can leave this computer. Its body has the ids and names of the item, c
 
 Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have. When the studio starts again after its saved review was damaged, the webhook can miss the first event.
 
+### Git hosts
+
+A design review of a pull request is one normal comment on it, and a status shows the result. You name the host, and Design-Kit never guesses it from an address. This table shows what each host can do:
+
+| Part                                    | GitHub                                                                  | GitLab, not tested                                | Local                                             | What happens without it                                                 |
+| :-------------------------------------- | :---------------------------------------------------------------------- | :------------------------------------------------ | :------------------------------------------------ | :---------------------------------------------------------------------- |
+| Read the change and its normal comments | Yes. A public repository needs no token                                 | Yes. A public project needs no token              | Yes, from Git and `.design-kit/reviews/`          | Every host has it                                                       |
+| Add a comment                           | With a token                                                            | With a token                                      | Yes                                               | You copy the text and paste it into the pull request                    |
+| Know that someone edited a comment      | Yes. Without a token, any later change of the comment counts as an edit | Any later change of the comment counts as an edit | No. Whoever can edit the file can write every one | The review counts as it is                                              |
+| Comment on a line or a file             | Lines in the diff, and whole files                                      | Added and removed lines, and whole files          | No                                                | The text goes into the comment of the design review, with the variation |
+| Reply to a thread and resolve it        | Yes                                                                     | Yes                                               | No                                                | A later comment says what is done                                       |
+| Submit the host's own code review       | Approve, request changes, comment                                       | Approve                                           | No                                                | You use the review page of the host                                     |
+| Know who may approve                    | Write access or more                                                    | The role Developer or higher                      | Everyone on this computer                         | Every host has it                                                       |
+| Show the result                         | A commit status                                                         | A commit status                                   | A text and an exit code                           | Every host has it                                                       |
+
+- **GitLab.** Nobody has tested this part on a real GitLab. It follows the API documentation of GitLab 19.8.
+- **A pending review on GitHub.** While you have a review there that you did not submit, GitHub refuses your comments on lines and files. A normal comment still works.
+- **Local.** Each branch has a file of its own in `.design-kit/reviews/`, and so has each commit without a branch. Git ignores the folder, so a review stays on this computer.
+
 ### After a killed command
 
 If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`. Approve in a running studio also restores the files of a killed command.
