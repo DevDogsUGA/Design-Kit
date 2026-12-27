@@ -121,20 +121,12 @@ export interface SetNames {
  * `document.body`, `doc.querySelector("html")` and the like. The document can
  * have any name, so a query for `body` in another document counts too.
  */
-const ONE_PAGE_ELEMENT =
-  /\bdocumentElement\b|doc(?:ument)?(?:\(\))?\s*[?!]?\.\s*body\b|\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]{0,200}>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)/i;
-/** With limits, because a line of 200 kB took seconds without them. */
-const TAKES_BODY =
-  /\bbody\b[^{}]{0,400}\}[\s}]{0,40}=[^;]{0,200}\bdoc(?:ument)?\b/i;
-const PAGE_ELEMENT = new RegExp(
-  `${ONE_PAGE_ELEMENT.source}|${TAKES_BODY.source}`,
-  "i",
-);
-const IS_PAGE_ELEMENT = new RegExp(
-  `(?:${ONE_PAGE_ELEMENT.source})(?:[\\s)!]|\\[0\\]|as\\s[\\w.]+)*$`,
-  "i",
-);
+const PAGE_ELEMENT =
+  /\bdocumentElement\b|doc(?:ument)?(?:\([^()]{0,100}\))?\s*[?!]?\.\s*body\b|\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]{0,200}>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)|\bbody\b[^{}]{0,60}\}\s*=\s*[\w.]{0,60}document\b/i;
 const PAGE_TAG = /^(?:html|body)$/i;
+const PAGE_PROPERTY = /^(?:documentElement|body)$/;
+const PAGE_QUERY = /^(?:html|body|:root)$/i;
+const FINDS_ELEMENT = /^(?:querySelector(?:All)?|getElementsByTagName)$/;
 
 /**
  * The names in the strings of a script, and its `data-*` attributes. A word in a
@@ -145,10 +137,17 @@ export function settableNames(content: string, fileName: string): SetNames {
   const onElement = new Set<string>();
   const onPage = new Set<string>();
   const onPageForSure = new Set<string>();
-  /** The element often has another name, as in `root.classList.add("brand")`. */
-  const usesPageElement = PAGE_ELEMENT.test(content);
   const file = parseSource(ts, content, fileName);
-  const classesOnPage = usesPageElement ? readPageClasses(ts, file) : () => [];
+  const page = /\b(?:documentElement|body|html|root)\b/i.test(content)
+    ? readPageClasses(ts, file)
+    : null;
+  /**
+   * The element often has another name, as in `root.classList.add("brand")`. A
+   * `{ body }` of a request says nothing.
+   */
+  const usesPageElement =
+    PAGE_ELEMENT.test(content) ||
+    (!!page?.hasNames && /document/i.test(content));
   let isSure = false;
   /** True after `root.classList.add(theme)`, which can add any name of the file. */
   let isAnySure = false;
@@ -214,7 +213,7 @@ export function settableNames(content: string, fileName: string): SetNames {
       });
       return;
     }
-    for (const value of isSure ? [] : classesOnPage(node)) {
+    for (const value of (!isSure && page?.classesIn(node)) || []) {
       isAnySure ||= !isPlainText(ts, value);
       isSure = true;
       within(onPage, () => visit(value));
@@ -263,63 +262,94 @@ export function settableNames(content: string, fileName: string): SetNames {
 function readPageClasses(
   ts: Ts,
   file: TsMorph.ts.SourceFile,
-): (node: Node) => readonly Node[] {
-  const others = new Set<string>();
-  const isPage = (node: Node): boolean => {
-    if (ts.isIdentifier(node)) return others.has(node.text);
+): { hasNames: boolean; classesIn: (node: Node) => readonly Node[] } {
+  const elements = new Set<string>();
+  const classLists = new Set<string>();
+  /** True when one of the values that the code can give passes. */
+  const some = (node: Node, test: (value: Node) => boolean): boolean => {
     if (
       ts.isParenthesizedExpression(node) ||
       ts.isNonNullExpression(node) ||
-      ts.isAsExpression(node)
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isElementAccessExpression(node)
     )
-      return isPage(node.expression);
+      return some(node.expression, test);
     if (ts.isConditionalExpression(node))
-      return isPage(node.whenTrue) || isPage(node.whenFalse);
+      return some(node.whenTrue, test) || some(node.whenFalse, test);
     if (ts.isBinaryExpression(node))
-      return isPage(node.left) || isPage(node.right);
-    return IS_PAGE_ELEMENT.test(node.getText());
+      return some(node.left, test) || some(node.right, test);
+    return test(node);
+  };
+  /** Any `body` counts, because only one of a document has classes. */
+  const isPage = (node: Node): boolean =>
+    some(node, (value) => {
+      if (ts.isIdentifier(value)) return elements.has(value.text);
+      if (ts.isPropertyAccessExpression(value))
+        return PAGE_PROPERTY.test(value.name.text);
+      if (!ts.isCallExpression(value)) return false;
+      const { expression, arguments: values } = value;
+      return (
+        ts.isPropertyAccessExpression(expression) &&
+        FINDS_ELEMENT.test(expression.name.text) &&
+        !!values[0] &&
+        ts.isStringLiteralLike(values[0]) &&
+        PAGE_QUERY.test(values[0].text.trim())
+      );
+    });
+  const isClassList = (node: Node): boolean =>
+    some(node, (value) =>
+      ts.isIdentifier(value)
+        ? classLists.has(value.text)
+        : ts.isPropertyAccessExpression(value) &&
+          value.name.text === "classList" &&
+          isPage(value.expression),
+    );
+  const learnName = (name: string, value: Node) => {
+    if (isPage(value)) elements.add(name);
+    if (isClassList(value)) classLists.add(name);
+  };
+  /** The names in `{ body: root } = document` and `{ classList } = body`. */
+  const learnPattern = (pattern: Node, isOfPage: boolean): void => {
+    if (!ts.isObjectBindingPattern(pattern)) return;
+    for (const { propertyName, name } of pattern.elements) {
+      const from = (propertyName ?? name).getText();
+      const isElement = PAGE_PROPERTY.test(from);
+      if (!ts.isIdentifier(name)) learnPattern(name, isElement);
+      else if (isElement) elements.add(name.text);
+      else if (isOfPage && from === "classList") classLists.add(name.text);
+    }
   };
   const learn = (node: Node): void => {
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const { name, initializer } = node;
-      if (initializer && ts.isIdentifier(name) && isPage(initializer))
-        others.add(name.text);
-    } else if (ts.isBindingElement(node) && ts.isIdentifier(node.name)) {
-      // The name in `{ body: root } = document` and in `{ documentElement }`.
-      const from = (node.propertyName ?? node.name).getText();
-      const isBody =
-        from === "body" && TAKES_BODY.test(node.parent.parent.getText());
-      if (isBody || from === "documentElement") others.add(node.name.text);
+      if (!ts.isIdentifier(name))
+        learnPattern(name, !!initializer && isPage(initializer));
+      else if (initializer) learnName(name.text, initializer);
     } else if (
       ts.isBinaryExpression(node) &&
       ts.isIdentifier(node.left) &&
-      /^(?:\?\?|\|\|)?=$/.test(node.operatorToken.getText()) &&
-      isPage(node.right)
+      /^(?:\?\?|\|\|)?=$/.test(node.operatorToken.getText())
     )
-      others.add(node.left.text);
+      learnName(node.left.text, node.right);
     ts.forEachChild(node, learn);
   };
   // One name can come from another that the file sets further down.
-  for (let count = -1; count < others.size;) {
-    count = others.size;
+  for (let count = -1; count < elements.size + classLists.size;) {
+    count = elements.size + classLists.size;
     learn(file);
   }
-  return (node) => {
+  const classesIn = (node: Node): readonly Node[] => {
     if (
       ts.isBinaryExpression(node) &&
       ts.isPropertyAccessExpression(node.left) &&
       /^\+?=$/.test(node.operatorToken.getText())
     ) {
       const { name, expression } = node.left;
-      const target =
-        name.text === "className"
-          ? expression
-          : name.text === "value" &&
-              ts.isPropertyAccessExpression(expression) &&
-              expression.name.text === "classList"
-            ? expression.expression
-            : null;
-      return target && isPage(target) ? [node.right] : [];
+      const isClass =
+        (name.text === "className" && isPage(expression)) ||
+        (name.text === "value" && isClassList(expression));
+      return isClass ? [node.right] : [];
     }
     if (
       !ts.isCallExpression(node) ||
@@ -335,17 +365,12 @@ function readPageClasses(
         isPage(target)
         ? rest
         : [];
-    if (
-      !first ||
-      !ts.isPropertyAccessExpression(target) ||
-      target.name.text !== "classList" ||
-      !isPage(target.expression)
-    )
-      return [];
+    if (!first || !isClassList(target)) return [];
     if (name.text === "add") return node.arguments;
     if (name.text === "replace") return rest;
     return name.text === "toggle" ? [first] : [];
   };
+  return { hasNames: elements.size + classLists.size > 0, classesIn };
 }
 
 /** True for `"a"` and `isDark ? "a" : "b"`, where every value is in the code. */

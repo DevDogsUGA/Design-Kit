@@ -55,6 +55,7 @@ describe("the names that a page can set", () => {
     ["save({ hero: 1 })", ""],
     ["node.dataset.kind = kind", "data-kind"],
     ["read(node.dataset.kind)", ""],
+    ['const { body } = request; save(body, "hero")', "hero"],
     ['ref.current.setAttribute("data-kind", "hero")', "hero data-kind"],
     ['read(event.currentTarget.getAttribute("data-kind"))', "data-kind"],
   ])("in %s are %s", (code, names) => {
@@ -150,6 +151,16 @@ describe("the names that a page can set", () => {
     ['const { body: $body } = document; $body.className = "hero"', "hero"],
     ['const { body: raíz } = document; raíz.className = "hero"', "hero"],
     ['({ body } = document) => { body.className = "hero"; }', "hero"],
+    [
+      'const { body: b }: Document = event.currentTarget.ownerDocument; b.className = "hero"',
+      "hero",
+    ],
+    [
+      'const { document: { body: { classList: c } } } = window; c.add("hero")',
+      "hero",
+    ],
+    ['const { classList } = document.body; classList.toggle("hero")', "hero"],
+    ['const list = getDocument(a).body.classList; list.add("hero")', "hero"],
     // One name for two elements counts for both, in the whole file.
     [
       'const f = () => { const root = document.body; root.className = "hero"; }; const g = () => { const root = ref.current; root.className = "wide"; };',
@@ -170,7 +181,8 @@ describe("the names that a page can set", () => {
     // These change another element, or no class.
     ['<Observer attribute="class" className="hero" />', ""],
     ['document.querySelector("body > p").className = "hero"', ""],
-    ['const { body: b } = await load(); b.className = "hero"', ""],
+    ['const { body: b } = await load(); save("hero", b.text)', ""],
+    ['request.body.kind = "hero"; send(request.body, "hero")', ""],
     ['document.body.style.overflow = "hidden"; const a = "hero"', ""],
     ['document.body.append(a); a.classList.add("hero")', ""],
     ['document.body.classList.remove("hero")', ""],
