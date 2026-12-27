@@ -434,9 +434,11 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     expect(summary()).toContain("### Components without an approval file");
 
     await approve(ADA);
-    const passed = await run();
+    const page = "https://example.github.io/web/pr/7/";
+    const passed = await run("--page-url", page);
     expect(statesOf(passed)).toEqual({ [CARD]: "approved" });
     expect(github.statesOf()).toEqual(["pending", "success"]);
+    expect(github.statuses.at(-1)?.target_url).toBe(page);
   });
 
   it("passes when no component changed", async () => {
@@ -920,8 +922,113 @@ describe.runIf(canPlay)("the other steps of the template", () => {
       ...["--pull", "7", "--repository", REPOSITORY],
       ...["--head-dir", join(temporary, "head")],
       ...["--base-dir", join(temporary, "base")],
+      ...["--out", join(temporary, "gate.json")],
       `::${stop}::`,
     ]);
+  });
+
+  it.each([
+    ["workflow_run success", "https://example.github.io/web/", true],
+    ["issue_comment ", "https://example.github.io/web", true],
+    // No page comes from these, or nobody turned the pages on.
+    ["workflow_run failure", "https://example.github.io/web", false],
+    ["schedule ", "https://example.github.io/web", false],
+    ["workflow_run success", "", false],
+  ])(
+    "link the status to the page after %j with %j: %s",
+    (CAUSE, PAGES, has) => {
+      const { status, stdout } = runStep(
+        "gate",
+        "Check the design review",
+        { npx: 'printf "%s\\n" "$@"' },
+        { CAUSE, PAGES },
+      );
+      expect(status).toBe(0);
+      const link = "--page-url\nhttps://example.github.io/web/pr/7/\n";
+      if (has) expect(stdout).toContain(link);
+      else expect(stdout).not.toContain("--page-url");
+    },
+  );
+
+  const HEAD = "a".repeat(40);
+  const publish = (
+    variables: Record<string, string>,
+    files: Record<string, string> = {},
+    npx = 'shift 3; echo "$@"',
+  ) => {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(temporary, name, ".."), { recursive: true });
+      writeFileSync(join(temporary, name), text);
+    }
+    const { status, stdout } = runStep(
+      "publish",
+      "Publish the previews, and remove those of closed pull requests",
+      { npx },
+      { BUILT: HEAD, PULLS: "[]", CHOSEN: "", REMOVE: "false", ...variables },
+    );
+    const lines = stdout
+      .split("\n")
+      .filter((line) => /^(publish|--)/.test(line));
+    return { status, lines };
+  };
+  const TARGET = `publish --host github --repository ${REPOSITORY}`;
+  const built = { EVENT: "workflow_run", PULLS: "[7,9]" };
+  const files = { "build.zip": "x", "gate-7/gate.json": "{}" };
+  const ONE = `${TARGET} --run-head ${HEAD} --gate`;
+
+  it("publish each pull request that has a result, and then do not sweep", () => {
+    expect(publish(built, files)).toEqual({
+      status: 0,
+      lines: [
+        `${ONE} ${join(temporary, "gate-7/gate.json")} --artifact ${join(temporary, "build.zip")}`,
+      ],
+    });
+  });
+
+  it("sweep after a failed publish, and still fail", () => {
+    const fails =
+      'shift 3; echo "$@"; case "$*" in *--sweep*) ;; *) exit 1 ;; esac';
+    const { status, lines } = publish(built, files, fails);
+    expect(status).toBe(1);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe(`${TARGET} --sweep`);
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    ["a build without files", { ...built }, "--sweep"],
+    ["the daily run", { EVENT: "schedule", PULLS: "[7]" }, "--sweep"],
+    ["a run by hand", { EVENT: "workflow_dispatch", CHOSEN: "7" }, "--sweep"],
+    [
+      "a person who removes a preview",
+      { EVENT: "workflow_dispatch", CHOSEN: "7", REMOVE: "true" },
+      "--sweep --remove 7",
+    ],
+  ])("only clean up after %s", (_, variables, flags) => {
+    expect(publish(variables)).toEqual({
+      status: 0,
+      lines: [`${TARGET} ${flags}`],
+    });
+  });
+
+  it("download the build and the result of each pull request", () => {
+    const gh = `
+case "$1 $2" in
+  "api repos/${REPOSITORY}/actions/runs/55/artifacts?name=design-build")
+    echo '{"artifacts":[{"id":1,"expired":true,"size_in_bytes":5},{"id":2,"expired":false,"size_in_bytes":5}]}' | jq --raw-output "$4" ;;
+  "api repos/${REPOSITORY}/actions/artifacts/2/zip") echo zip ;;
+  "run download") [ "$7" = gate-7 ] && mkdir -p "$9" && echo '{}' > "$9/gate.json" ;;
+  *) echo "No answer for $*" >&2; exit 1 ;;
+esac`;
+    const { status, stdout } = runStep(
+      "publish",
+      "Download the build and the results of the check",
+      { gh },
+      { BUILD_RUN: "55", PULLS: "[7,9]", GITHUB_RUN_ID: "99" },
+    );
+    expect(stdout).toContain("Pull request 9 has no result of the check.");
+    expect(status).toBe(0);
+    expect(readFileSync(join(temporary, "build.zip"), "utf8")).toBe("zip\n");
+    expect(existsSync(join(temporary, "gate-7/gate.json"))).toBe(true);
   });
 
   const find = (variables: Record<string, string>) => {

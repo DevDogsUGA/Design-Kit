@@ -52,6 +52,8 @@ export interface GitHubGateOptions extends SharedGateOptions {
   repository: string;
   headDir: string;
   baseDir: string;
+  /** Where the status links to. Without it, that is the run. */
+  pageUrl?: string;
 }
 
 /**

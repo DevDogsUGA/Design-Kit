@@ -375,7 +375,7 @@ To set it up:
 3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
 4. When your apps import built files of other packages, add their build to `design-build.yml`. Do not add a build to `design-review.yml`.
 
-A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the run. Its summary has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
+A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the review page when you [publish one](#publish-a-design-review), and otherwise to the run. The summary of the run has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
 
 | Status    | When                                                   | Text                                                                  |
 | :-------- | :----------------------------------------------------- | :-------------------------------------------------------------------- |
@@ -536,6 +536,16 @@ npx --no -- design-kit publish --site site --sweep --open 12,15
 An empty list removes nothing and exits with 2. When no pull request is open, pass `--open none`.
 
 #### As a trusted job on GitHub
+
+The job "publish" in `design-review.yml` does this after each build. It is off until you turn it on:
+
+1. Open Settings, Secrets and variables, Actions, Variables. Add the variable `DESIGN_REVIEW_PAGES` with the address that the site will have, such as `https://owner.github.io/name`.
+2. Push to a pull request. The job then makes the branch `design-review-pages`.
+3. Open Settings, Pages. Choose "Deploy from a branch", with that branch and its root folder.
+
+The page of a pull request is at `<address>/pr/<number>/`, and the status links to it. The link works as soon as GitHub has built the site, some minutes after the build of the previews.
+
+Nobody has run this job on GitHub yet. To remove the preview of an open pull request, run the workflow by hand from the Actions tab with its number and "Remove the published preview". A closed pull request loses its preview on its own, and a daily run removes what is left.
 
 With `--host github`, the command changes the branch `design-review-pages`, which GitHub Pages can show. It reads the token from `GITHUB_TOKEN`, which needs `contents: write`, `pull-requests: read` and `pages: write`. It never runs code of the pull request.
 

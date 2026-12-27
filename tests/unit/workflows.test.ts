@@ -76,12 +76,18 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
       "fromJSON(needs.find.outputs.pulls)",
       "github.event.issue.number",
       "github.event.repository.default_branch",
+      "github.event.workflow_run.conclusion",
       "github.event.workflow_run.head_sha",
+      "github.event.workflow_run.id",
       "github.event_name",
       "github.token",
       "inputs.pull",
+      "inputs.remove-preview",
       "matrix.pull",
+      "needs.find.outputs.pulls",
+      "runner.temp",
       "steps.find.outputs.pulls",
+      "vars.DESIGN_REVIEW_PAGES",
     ]);
   });
 
@@ -118,7 +124,15 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
     expect(rightsOf(build)).toEqual({ contents: "read" });
     expect(gate).toMatch(/^permissions: \{\}$/m);
     const jobs = jobsOf(gate);
-    expect(Object.keys(jobs)).toEqual(["find", "gate"]);
+    expect(Object.keys(jobs)).toEqual(["find", "gate", "publish"]);
+    // No job may both set a status and change a branch.
+    expect(rightsOf(jobs.publish ?? "")).toEqual({
+      actions: "read",
+      contents: "write",
+      pages: "write",
+      "pull-requests": "read",
+    });
+    expect(jobs.publish).toContain("vars.DESIGN_REVIEW_PAGES != ''");
     expect(rightsOf(jobs.find ?? "")).toEqual({
       "pull-requests": "read",
       statuses: "read",
@@ -154,13 +168,17 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
     }
   });
 
-  it("run no script of a package in the job that sets the status", () => {
+  it("run no script of a package in the jobs with rights", () => {
     const { gate, build } = texts();
     const installs = [...gate.matchAll(/^ +run: (.*(?:install|ci).*)$/gm)].map(
       (found) => found[1],
     );
-    expect(installs).toHaveLength(1);
-    expect(installs[0]).toMatch(/--ignore-scripts|--mode=skip-build/);
+    expect(installs).toHaveLength(2);
+    for (const install of installs)
+      expect(install).toMatch(/--ignore-scripts|--mode=skip-build/);
+    if (packageManager === "bun")
+      for (const name of ["gate", "publish"])
+        expect(jobsOf(gate)[name]).toContain("setup-bun@");
     expect(gate).not.toMatch(/design-kit bundle|download-artifact/);
     expect(build).not.toMatch(/--ignore-scripts|skip-build/);
   });
@@ -178,6 +196,8 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
       "Find the number",
       "Fetch the files of the pull request as data",
       "Check the design review",
+      "Download the build and the results of the check",
+      "Publish the previews, and remove those of closed pull requests",
       "Find the merge base",
     ]);
   });

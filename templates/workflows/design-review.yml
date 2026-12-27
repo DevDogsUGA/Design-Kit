@@ -7,6 +7,9 @@ name: Design review
 # It always runs from the default branch. The files of a pull request are only
 # data here. No step runs, installs or builds anything from them. Keep it so when
 # you change this file, because the job may set the status of every commit.
+#
+# The job "publish" puts the review page and the previews on GitHub Pages. It
+# copies the files of a build, and runs none of them.
 on:
   # After "Design build", also when that failed. A push to a pull request cannot
   # start this workflow itself.
@@ -26,6 +29,10 @@ on:
         description: The number of the pull request
         required: true
         type: string
+      remove-preview:
+        description: Remove the published preview of this pull request
+        type: boolean
+        default: false
 
 # Each job gets only what it names.
 permissions: {}
@@ -151,6 +158,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PULL: ${{ matrix.pull }}
+          PAGES: ${{ vars.DESIGN_REVIEW_PAGES }}
+          CAUSE: ${{ github.event_name }} ${{ github.event.workflow_run.conclusion }}
         run: |
           # Names of files and people are in the log. Without this, a line that
           # starts with two colons would be a command for the runner.
@@ -159,6 +168,124 @@ jobs:
           trap 'echo "::$stop::"' EXIT
           app="$(git ls-files -- design-kit.json '*/design-kit.json' | sed -n 1p)"
           cd "$(dirname "$app")"
+          # The status links to the review page when there is one, and otherwise
+          # to this run. The job "publish" puts it there a little later.
+          page=()
+          case "$CAUSE" in
+            "workflow_run success" | issue_comment*)
+              if [ -n "$PAGES" ]; then page=(--page-url "${PAGES%/}/pr/$PULL/"); fi
+              ;;
+          esac
           npx --no -- design-kit gate --host github \
             --pull "$PULL" --repository "$GITHUB_REPOSITORY" \
-            --head-dir "$RUNNER_TEMP/head" --base-dir "$RUNNER_TEMP/base"
+            --head-dir "$RUNNER_TEMP/head" --base-dir "$RUNNER_TEMP/base" \
+            --out "$RUNNER_TEMP/gate.json" "${page[@]}"
+      - name: Keep the result for the review page
+        if: github.event_name == 'workflow_run' && vars.DESIGN_REVIEW_PAGES != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gate-${{ matrix.pull }}
+          path: ${{ runner.temp }}/gate.json
+          # A run for an outdated commit writes no file.
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # Off until the variable DESIGN_REVIEW_PAGES has the address of the site, because
+  # a preview is public, also the one of a fork that nobody has read.
+  #
+  # It has no concurrency group. A group keeps one waiting run and cancels the
+  # others, so the preview of a third pull request would be lost. The command
+  # starts again when another job pushes first.
+  publish:
+    name: Publish the review pages
+    needs: [find, gate]
+    # Also when "gate" was skipped or failed, because the cleanup still has to run.
+    if: >-
+      always() &&
+      vars.DESIGN_REVIEW_PAGES != '' &&
+      needs.find.result == 'success' &&
+      github.event_name != 'issue_comment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      pull-requests: read
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # No cache here, because the build of a pull request could fill it.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install the packages of the default branch without their scripts
+        shell: bash
+        run: npm ci --ignore-scripts
+      # The archive of the build stays packed. design-kit checks every name in it
+      # before it unpacks one.
+      - name: Download the build and the results of the check
+        if: github.event_name == 'workflow_run'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          PULLS: ${{ needs.find.outputs.pulls }}
+        run: |
+          artifacts="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/artifacts?name=design-build"
+          id="$(gh api "$artifacts" --jq '[.artifacts[] | select(.expired | not) | select(.size_in_bytes < 160000000) | .id][0] // empty')"
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/build.zip"
+          fi
+          while read -r pull; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name "gate-$pull" --dir "$RUNNER_TEMP/gate-$pull" ||
+              echo "Pull request $pull has no result of the check."
+          done < <(jq '.[]' <<< "$PULLS")
+      - name: Publish the previews, and remove those of closed pull requests
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BUILT: ${{ github.event.workflow_run.head_sha }}
+          PULLS: ${{ needs.find.outputs.pulls }}
+          CHOSEN: ${{ inputs.pull }}
+          REMOVE: ${{ inputs.remove-preview }}
+        run: |
+          # Names from the bundle are in the log. See the job "gate".
+          stop="$(openssl rand -hex 16)"
+          echo "::stop-commands::$stop"
+          trap 'echo "::$stop::"' EXIT
+          app="$(git ls-files -- design-kit.json '*/design-kit.json' | sed -n 1p)"
+          cd "$(dirname "$app")"
+          publish() {
+            npx --no -- design-kit publish --host github \
+              --repository "$GITHUB_REPOSITORY" "$@"
+          }
+          published=0
+          failed=0
+          if [ "$EVENT" = workflow_run ] && [ -s "$RUNNER_TEMP/build.zip" ]; then
+            while read -r pull; do
+              gate="$RUNNER_TEMP/gate-$pull/gate.json"
+              if [ ! -f "$gate" ]; then continue; fi
+              if publish --run-head "$BUILT" --gate "$gate" \
+                --artifact "$RUNNER_TEMP/build.zip" < /dev/null; then
+                published=1
+              else
+                failed=1
+              fi
+            done < <(jq '.[]' <<< "$PULLS")
+          fi
+          # Each publish cleans up too, so this is for the runs without one.
+          if [ "$published" = 0 ]; then
+            if [ "$EVENT" = workflow_dispatch ] && [ "$REMOVE" = true ]; then
+              publish --sweep --remove "$CHOSEN"
+            else
+              publish --sweep
+            fi
+          fi
+          exit "$failed"

@@ -391,12 +391,17 @@ export function createCli(
     .option("--repository <name>", "GitHub: owner/name.", parseRepositoryName)
     .option("--head-dir <dir>", "GitHub: a checkout of the pull request.")
     .option("--base-dir <dir>", "GitHub: a checkout of the merge base.")
+    .option(
+      "--page-url <url>",
+      "GitHub: the address of the review page, for the link of the status.",
+      parsePageUrl,
+    )
     .addOption(cwd())
     .addOption(json())
     .action(async (flags: SharedFlags & GateFlags, command: Command) => {
       const shared = readShared(flags);
       const { host, add, out, app: apps = [] } = flags;
-      const { pull, repository, headDir, baseDir } = flags;
+      const { pull, repository, headDir, baseDir, pageUrl } = flags;
       const wrong = findWrongGateFlag(flags);
       if (wrong !== null) command.error(`error: ${wrong}`);
       await execute("gate", shared, async () => {
@@ -409,7 +414,7 @@ export function createCli(
         const { runGitHubGate } = await import("./gate-github");
         return runGitHubGate({
           ...{ ...shared, host, apps, out, pull },
-          ...{ repository, headDir, baseDir },
+          ...{ repository, headDir, baseDir, pageUrl },
         });
       });
     });
@@ -706,23 +711,28 @@ interface GateFlags {
   repository?: string;
   headDir?: string;
   baseDir?: string;
+  pageUrl?: string;
 }
 
 /** Each host has flags of its own. Null when they fit. */
 function findWrongGateFlag(flags: GateFlags): string | null {
-  const own = {
+  const required = {
     "--pull": flags.pull,
     "--repository": flags.repository,
     "--head-dir": flags.headDir,
     "--base-dir": flags.baseDir,
   };
-  const entries = Object.entries(own);
   if (flags.host === "github") {
     if (flags.add !== undefined) return "--add works only with --host local.";
-    const missing = entries.find(([, value]) => value === undefined);
+    const missing = Object.entries(required).find(
+      ([, value]) => value === undefined,
+    );
     return missing ? `--host github needs ${missing[0]}.` : null;
   }
-  const extra = entries.find(([, value]) => value !== undefined);
+  const extra = Object.entries({
+    ...required,
+    "--page-url": flags.pageUrl,
+  }).find(([, value]) => value !== undefined);
   return extra ? `${extra[0]} works only with --host github.` : null;
 }
 
@@ -739,6 +749,14 @@ function collectFolder(value: string, before: string[] = []): string[] {
       'Pass a folder from the root of the repository, such as "apps/web", or ".".',
     );
   return before.includes(folder) ? before : [...before, folder];
+}
+
+function parsePageUrl(value: string): string {
+  if (!URL.canParse(value) || new URL(value).protocol !== "https:")
+    throw new InvalidArgumentError(
+      "Pass an address that starts with https://.",
+    );
+  return new URL(value).href;
 }
 
 function parseRepositoryName(value: string): string {
