@@ -1486,42 +1486,63 @@ esac`,
   });
 
   describe("look at the author of a comment first", () => {
-    const comment = (
-      login: string | null,
-      answer: { body?: object; error?: string },
-    ) => {
-      const event = join(folder, "event.json");
-      const user = login === null ? null : { login };
-      writeFileSync(event, JSON.stringify({ comment: { user } }));
-      writeFileSync(
-        join(folder, "role.json"),
-        JSON.stringify(answer.body ?? {}),
-      );
+    /** Runs the step. `gh` is a script that answers the request for a role. */
+    const start = (event: object, gh: string, ERROR = "") => {
+      const file = join(folder, "event.json");
+      writeFileSync(file, JSON.stringify(event));
       const output = join(folder, "output");
       writeFileSync(output, "");
       const { status, stdout, stderr } = runStep(
         "find",
         "Find the number",
-        {
-          gh: `
-if [ -n "$ERROR" ]; then echo "gh: No (HTTP $ERROR)" >&2; exit 1; fi
-case "$2" in
-  repos/${REPOSITORY}/collaborators/${login === null ? "none" : encodeURIComponent(login)}/permission) jq --raw-output "$4" < "$FAKE/role.json" ;;
-  *) echo "No answer for $2" >&2; exit 1 ;;
-esac`,
-        },
+        { gh },
         {
           ...{ EVENT: "issue_comment", COMMENTED: "12" },
-          ...{ GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output },
-          ERROR: answer.error ?? "",
+          ...{ GITHUB_EVENT_PATH: file, GITHUB_OUTPUT: output, ERROR },
         },
       );
       expect(status, stderr).toBe(0);
       return { pulls: readFileSync(output, "utf8"), stdout };
     };
+    const comment = (
+      login: string | null,
+      answer: { body?: object; error?: string },
+    ) => {
+      const user = login === null ? null : { login };
+      writeFileSync(
+        join(folder, "role.json"),
+        JSON.stringify(answer.body ?? {}),
+      );
+      return start(
+        { action: "created", comment: { user }, sender: { login: "other" } },
+        `
+if [ -n "$ERROR" ]; then echo "gh: No (HTTP $ERROR)" >&2; exit 1; fi
+case "$2" in
+  repos/${REPOSITORY}/collaborators/${login === null ? "none" : encodeURIComponent(login)}/permission) jq --raw-output "$4" < "$FAKE/role.json" ;;
+  *) echo "No answer for $2" >&2; exit 1 ;;
+esac`,
+        answer.error,
+      );
+    };
+    /** Ada may write, Ben may not, and GitHub does not know Cem. */
+    const act = (action: string, author: string | null, sender: string) =>
+      start(
+        {
+          ...{ action, sender: { login: sender } },
+          comment: { user: author === null ? null : { login: author } },
+        },
+        `
+case "$2" in
+  */ada/permission) role=write ;;
+  */ben/permission) role=read ;;
+  */down/permission) echo "gh: No (HTTP 502)" >&2; exit 1 ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+echo "{\\"role_name\\":\\"$role\\",\\"permission\\":\\"$role\\"}" | jq --raw-output "$4"`,
+      );
     const NOTHING = "pulls=[]\n";
     const GOES_ON = "pulls=[12]\n";
-    const LINE = "has no write access";
+    const LINE = "has write access, so no check runs";
 
     it.each([
       [{ permission: "write", role_name: "write" }],
@@ -1556,6 +1577,30 @@ esac`,
       const body = { permission: "none", role_name: "none" };
       expect(comment("helper[bot]", { body }).pulls).toBe(NOTHING);
     });
+
+    it.each([
+      ["ben", "ada"],
+      ["cem", "ada"],
+      // The app of a bot, for example, has no role of its own.
+      ["ada", "cem"],
+      ["ben", "down"],
+    ])("goes on when %s wrote the comment and %s deleted it", (by, sender) => {
+      expect(act("deleted", by, sender).pulls).toBe(GOES_ON);
+    });
+
+    it("ends the run when neither the author nor who deleted it may write", () => {
+      const { pulls, stdout } = act("deleted", "ben", "cem");
+      expect(pulls).toBe(NOTHING);
+      expect(stdout).toContain(LINE);
+    });
+
+    it.each(["created", "edited"])(
+      "looks only at the author of a comment that is %s",
+      (action) => {
+        expect(act(action, "ben", "ada").pulls).toBe(NOTHING);
+        expect(act(action, "ada", "ben").pulls).toBe(GOES_ON);
+      },
+    );
 
     it("goes on for a comment without an author", () => {
       expect(comment(null, { error: "404" }).pulls).toBe(GOES_ON);

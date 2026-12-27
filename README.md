@@ -407,7 +407,7 @@ A person then reviews with [a comment that has a record](#the-record-of-a-review
 
 A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. Its first step takes back an old success, before the install. So a later failure leaves `pending`, and a success that is right comes back at the end of the next run. The old status stays only when GitHub refuses the first requests. The job then fails with a message, and you run the workflow again.
 
-A comment starts a check only when its author has write access. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
+A comment starts a check only when its author has write access. For a deleted comment, write access of the person who deleted it is enough too. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
 
 The daily run checks an open pull request when it has no status, when it changed after its last status, or when its last check stopped more than 30 minutes ago. It also checks one whose status waited for another pull request with the same commit, once only one is open. A finished check sets a new status, so the next daily run leaves that pull request alone until it changes again. The daily run looks at the 200 pull requests with the newest change, and a warning says when there are more.
 

@@ -75,21 +75,25 @@ jobs:
           open="repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100"
           case "$EVENT" in
             # Anyone can comment, and a commit takes only 1,000 statuses. A review
-            # must not get lost, so only a clear answer of GitHub ends the run.
+            # must not get lost, so only a clear answer of GitHub ends the run. The
+            # author of a deleted comment may have lost the access since then, so
+            # the person who deleted it is enough. A "?" is an account without a
+            # name.
             issue_comment)
-              pulls="$COMMENTED"
-              author="$(jq --raw-output '.comment.user.login // "" | @uri' < "$GITHUB_EVENT_PATH")"
-              if [ -n "$author" ]; then
-                if role="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$author/permission" --jq '[.role_name, .permission] | any(. == "write" or . == "maintain" or . == "admin")' 2> "$RUNNER_TEMP/role-error")"; then
-                  if [ "$role" != true ]; then pulls=""; fi
-                elif grep --quiet "HTTP 404" "$RUNNER_TEMP/role-error"; then
-                  pulls=""
-                else
-                  echo "GitHub did not say what the author of the comment may do, so the check runs."
+              pulls=""
+              people="$(jq --raw-output '[.comment.user.login, (select(.action == "deleted") | .sender.login)] | .[] | if . == null then "?" else @uri end' < "$GITHUB_EVENT_PATH")"
+              while read -r person; do
+                if [ "$person" = "?" ]; then
+                  pulls="$COMMENTED"
+                elif role="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$person/permission" --jq '[.role_name, .permission] | any(. == "write" or . == "maintain" or . == "admin")' 2> "$RUNNER_TEMP/role-error" < /dev/null)"; then
+                  if [ "$role" = true ]; then pulls="$COMMENTED"; fi
+                elif ! grep --quiet "HTTP 404" "$RUNNER_TEMP/role-error"; then
+                  echo "GitHub did not say what a person of this comment may do, so the check runs."
+                  pulls="$COMMENTED"
                 fi
-              fi
+              done <<< "$people"
               if [ -z "$pulls" ]; then
-                echo "The author of the comment has no write access, so no check runs."
+                echo "Nobody who wrote or deleted this comment has write access, so no check runs."
               fi
               ;;
             workflow_dispatch) pulls="$CHOSEN" ;;
