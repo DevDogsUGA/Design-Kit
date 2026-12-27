@@ -140,8 +140,8 @@ describe("pages that go on by themselves", () => {
   });
   it("may do it again later", () => {
     const old = ["a", "b", "a"].map((by, at) => ({ at, by }));
-    expect(addAnswer(old, { at: 6000, by: "b" })).toEqual({
-      answers: [{ at: 6000, by: "b" }],
+    expect(addAnswer(old, { at: 16_000, by: "b" })).toEqual({
+      answers: [{ at: 16_000, by: "b" }],
       isCircle: false,
     });
   });

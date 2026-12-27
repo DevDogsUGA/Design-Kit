@@ -702,6 +702,30 @@ try {
       (await addressOf(1)) === "/site-check?q=dogs",
     `${isScriptHeld}, ${await addressOf(0)}, ${await addressOf(1)}`,
   );
+  // The answer of the server takes long, and the open page still works.
+  await page.goto(`${url}/site/site-check?screen=desktop,phone`);
+  await Promise.all([ready(0), ready(1)]);
+  const slowPage = /\/site-check\/7/;
+  await page.route(slowPage, async (route) => {
+    await sleep(1500);
+    await route.continue().catch(() => {});
+  });
+  await frame(0).getByRole("link", { name: "Plain link" }).click();
+  await sleep(300);
+  await frame(0)
+    .locator("html")
+    .evaluate(() => {
+      location.hash = "part";
+    });
+  await sleep(5000);
+  check(
+    "A slow page does not undo a later link on the same page",
+    (await addressOf(0)) === "/site-check" &&
+      (await addressOf(1)) === "/site-check" &&
+      (await path()).startsWith("/site/site-check?"),
+    `${await addressOf(0)}, ${await addressOf(1)}, ${await path()}`,
+  );
+  await page.unroute(slowPage);
   await page.goto(`${url}/site/site-check?screen=desktop,phone`);
   await Promise.all([ready(0), ready(1)]);
   const slowLink = await holdScript(0);

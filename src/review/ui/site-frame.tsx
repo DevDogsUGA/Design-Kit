@@ -65,11 +65,11 @@ export function SiteFrame({
   const [page, setPage] = useState({ number: 0, src: origin + path });
   const at = useRef({ path, openedAt: Date.now() });
   /**
-   * The addresses that this frame should open and has not opened yet. A page
-   * that still loads hears nothing, so an older one of them can arrive after a
-   * newer one was sent. Before `until`, the frame gets no other address.
+   * The addresses that this frame got since a page last arrived. A page that
+   * still loads hears nothing, so an older one of them can arrive after a newer
+   * one was sent. Before `until`, the frame gets no other address.
    */
-  const visiting = useRef<{ paths: string[]; until: number } | null>({
+  const visiting = useRef<{ paths: readonly string[]; until: number }>({
     paths: [path],
     until: 0,
   });
@@ -83,15 +83,20 @@ export function SiteFrame({
   const ask = (request: FrameRequest) =>
     frame.current?.contentWindow?.postMessage(frameMessage(request), origin);
 
-  function visit() {
-    const isLoad = withoutHash(path) !== withoutHash(at.current.path);
-    at.current = { path, openedAt: Date.now() };
-    if (isLoad || visiting.current)
+  function send(to: string, from: string) {
+    const { paths } = visiting.current;
+    // Another hash loads nothing, but a page can be on its way already.
+    if (paths.length > 0 || withoutHash(to) !== withoutHash(from))
       visiting.current = {
-        paths: [...(visiting.current?.paths ?? []), path],
+        paths: [...paths, to],
         until: Date.now() + VISIT_MS,
       };
-    ask({ type: "visit", path });
+    ask({ type: "visit", path: to });
+  }
+  function visit() {
+    const from = at.current.path;
+    at.current = { path, openedAt: Date.now() };
+    send(path, from);
   }
   function askTools() {
     ask({ type: "inspect", active: tools.isInspecting });
@@ -119,23 +124,22 @@ export function SiteFrame({
     if (!node || event.source !== node.contentWindow) return;
     if (event.origin !== origin) return;
     const message = readMessage(event.data);
-    const visited = visiting.current;
+    const { paths, until } = visiting.current;
     switch (message?.kind) {
       case "arrived":
-        visiting.current = null;
+        visiting.current = { paths: [], until: 0 };
         hasSpoken.current = true;
         isRevealed.current = false;
         setConnected(true);
-        if (message.isRestored) restore(message.path);
         // The server can send the page on to another address. But when the
         // studio has asked for more than one, this can be an older one.
-        else if (
-          message.path === path ||
-          !visited ||
-          visited.paths.every((asked) => asked === path)
+        if (
+          !message.isRestored &&
+          (message.path === path ||
+            [...paths, at.current.path].every((asked) => asked === path))
         )
           move(message.path, "replace");
-        else visit();
+        else restore(message.path);
         ask({ type: "theme", theme });
         ask({ type: "find", file: wanted });
         askTools();
@@ -143,20 +147,17 @@ export function SiteFrame({
       case "navigated":
         if (message.how === "restore") restore(message.path);
         // The page that this frame is about to leave.
-        else if (visited && message.how === "replace" && !message.isWaiting)
+        else if (
+          Date.now() < until &&
+          message.how === "replace" &&
+          !message.isWaiting
+        )
           break;
         else {
-          const isLoad =
-            withoutHash(message.path) !== withoutHash(at.current.path);
+          const from = at.current.path;
           move(message.path, message.how);
           // Any other page is there already, and can be further on by now.
-          if (!message.isWaiting) break;
-          if (isLoad)
-            visiting.current = {
-              paths: [message.path],
-              until: Date.now() + VISIT_MS,
-            };
-          ask({ type: "visit", path: message.path });
+          if (message.isWaiting) send(message.path, from);
         }
         break;
       case "outside":
@@ -196,7 +197,7 @@ export function SiteFrame({
     let timer = setTimeout(follow, FOLLOW_MS);
     function follow() {
       if (path === at.current.path) return;
-      const rest = (visiting.current?.until ?? 0) - Date.now();
+      const rest = visiting.current.until - Date.now();
       if (rest > 0) timer = setTimeout(follow, rest);
       else if (isConnected) latest.current.visit();
       else {
@@ -238,7 +239,7 @@ export function SiteFrame({
             // The script comes with the page, and speaks before this. A page
             // that loads it later still connects then.
             if (!hasSpoken.current) {
-              if (visiting.current) visiting.current.until = 0;
+              visiting.current.until = 0;
               setConnected(false);
             }
             hasSpoken.current = false;

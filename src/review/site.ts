@@ -119,9 +119,10 @@ export interface PageAnswer {
   by: string;
 }
 
-/** More than this within a few seconds is a circle, and no redirect. */
+/** More than this in a short time is a circle, and no redirect. */
 const MOST_ANSWERS = 3;
-const CIRCLE_MS = 5000;
+/** A page of a development server can need seconds before it leads on. */
+const CIRCLE_MS = 15_000;
 
 /**
  * The answers with one more. In a circle, one frame leads another on and the

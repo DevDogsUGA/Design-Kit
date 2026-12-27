@@ -146,14 +146,21 @@ function followLinks(report: (message: SiteReport) => void) {
   const isWeb = ({ protocol }: URL) => /^https?:$/.test(protocol);
 
   const replaceState = history.replaceState.bind(history);
-  history.pushState = (...entry) => {
+  /**
+   * A page that is about to leave can save something under its old address. The
+   * studio knows by then where the page goes, and must not hear the old one.
+   */
+  function change(
+    entry: Parameters<History["replaceState"]>,
+    how: () => PageChange,
+  ) {
+    const before = currentPath();
     replaceState(...entry);
-    tell(currentPath(), isClicked() ? "push" : "replace");
-  };
-  history.replaceState = (...entry) => {
-    replaceState(...entry);
-    tell(currentPath(), "replace");
-  };
+    if (currentPath() !== before) tell(currentPath(), how());
+  }
+  history.pushState = (...entry) =>
+    change(entry, () => (isClicked() ? "push" : "replace"));
+  history.replaceState = (...entry) => change(entry, () => "replace");
   window.addEventListener("hashchange", () =>
     tell(currentPath(), isClicked() ? "push" : "replace"),
   );
