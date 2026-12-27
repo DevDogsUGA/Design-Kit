@@ -25,6 +25,7 @@ import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import { type GateFile, readGateFile } from "../../src/gate/gate-file";
 import { formatRecord, type RecordItem } from "../../src/gate/record";
+import { recordOf } from "../../src/host/values";
 import {
   type FakeAnswer,
   type FakeRequest,
@@ -138,9 +139,11 @@ class FakeGitHub {
         },
       };
     if (commit && method === "POST") {
+      const { context, state, description, target_url } = recordOf(body, "");
       this.statuses.push({
-        commit,
-        ...(body as Omit<FakeGitHub["statuses"][number], "commit">),
+        ...{ commit, context: String(context), state: String(state) },
+        description: String(description),
+        ...(target_url !== undefined && { target_url: String(target_url) }),
       });
       return { status: 201, body: {} };
     }
@@ -539,7 +542,8 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     // the role of Ada and the new status.
     expect(count).toBe(8);
 
-    for (const status of [401, 403, 404, 429, 500])
+    // Only 404 has a meaning of its own here. host-github.test.ts has the others.
+    for (const status of [404, 500])
       for (let failing = 1; failing <= count + 1; failing++) {
         github.statuses = [
           {
