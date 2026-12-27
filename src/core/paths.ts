@@ -238,6 +238,29 @@ export function createAliasFinder(
   };
 }
 
+/**
+ * The alias of the source folder, such as "~" for `"~/*": ["./src/*"]`. As in
+ * shadcn, the first alias of `src`, `app` or the project folder wins. Returns
+ * null when tsconfig.json has none of them.
+ */
+export function findAliasPrefix(appDir: string): string | null {
+  const root = resolve(appDir);
+  const folders = [root, join(root, "src"), join(root, "app")];
+  for (const { base, paths } of readTsconfigPaths(
+    join(root, "tsconfig.json"),
+  )) {
+    for (const [key, targets] of Object.entries(paths)) {
+      const isFolder = targets.some(
+        (target) =>
+          target.endsWith("/*") &&
+          folders.includes(resolve(base, target, "..")),
+      );
+      if (key.endsWith("/*") && isFolder) return key.slice(0, -2);
+    }
+  }
+  return null;
+}
+
 export const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
 
 export function withoutScriptExtension(path: string): string {
@@ -462,8 +485,19 @@ export function readComponentsConfig(
     };
   }
 
-  const parseErrors: ParseError[] = [];
   const text = host ? (host.readText(file) ?? "") : readFileSync(file, "utf8");
+  return parseComponentsConfig(root, text, host);
+}
+
+/** As `readComponentsConfig`, for the text of a file that may not exist yet. */
+export function parseComponentsConfig(
+  appDir: string,
+  text: string,
+  host?: FileHost,
+): ComponentsConfigResult {
+  const root = resolve(appDir);
+  const file = join(root, "components.json");
+  const parseErrors: ParseError[] = [];
   const raw: unknown = parse(text, parseErrors, { allowTrailingComma: true });
   if (
     parseErrors.length > 0 ||

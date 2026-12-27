@@ -91,6 +91,10 @@ const DARK_CSS =
 const CUSTOM_CSS =
   "@theme {\n  --text-sm: 0.8rem;\n  --text-section: 2rem;\n  --text-section--line-height: 1.1;\n}\n:root { --background: #111; --foreground: #fff; }\n";
 
+/** Loads Tailwind CSS and holds no design. */
+const BARE_CSS =
+  '@import "tailwindcss";\n@import "tw-animate-css";\n@source "../";\n@custom-variant dark (&:is(.dark *));\n@layer theme, base;\n';
+
 /** A project like the ones that the specification names. */
 function writeProject(
   changes: {
@@ -872,7 +876,7 @@ export default createStorybookPreview(${argument});
   it.each([true, false])(
     "writes nothing after a cancelled prompt with components.json: %s",
     async (hasComponents) => {
-      writeProject();
+      writeProject(hasComponents ? {} : { css: BARE_CSS });
       if (!hasComponents) rmSync(join(app, "components.json"));
       const before = snapshot();
       const run = createRun();
@@ -1284,7 +1288,7 @@ export default defineConfig({
     });
 
     it("installs cn when shadcn init writes the helper in the same run", async () => {
-      writeProject();
+      writeProject({ css: BARE_CSS });
       const components = read("components.json");
       rmSync(join(app, "components.json"));
       const run = createRun();
@@ -2315,6 +2319,28 @@ describe("agent instructions", () => {
     expect(readPackage().scripts).toEqual({ ...others, review });
   });
 
+  it("says when Storybook installs its skills for the whole repository", async () => {
+    const repository = app;
+    mkdirSync(join(repository, ".git"));
+    app = join(repository, "apps", "site");
+    try {
+      writeProject();
+      const run = createRun();
+      const base = run.getMockImplementation()!;
+      run.mockImplementation(async (command, args, options) => {
+        if (args.includes("automigrate"))
+          write("../../.agents/skills/write-stories/SKILL.md", "");
+        return base(command, args, options);
+      });
+      const steps = (await init({}, { run })).nextSteps.join("\n");
+      expect(steps).toContain("in the root of the repository");
+      const again = (await init({}, { run })).nextSteps.join("\n");
+      expect(again).not.toContain("in the root of the repository");
+    } finally {
+      app = repository;
+    }
+  });
+
   it("skips all of it with --no-skills", async () => {
     writeProject();
     await init({ skills: false });
@@ -2477,8 +2503,8 @@ describe("project detection", () => {
     expect(snapshot()).toEqual(before);
   });
 
-  it("runs the pinned shadcn init when components.json is missing", async () => {
-    writeProject();
+  it("runs the pinned shadcn init in an app without styles of its own", async () => {
+    writeProject({ css: BARE_CSS });
     const components = read("components.json");
     rmSync(join(app, "components.json"));
     const run = createRun();
@@ -2499,6 +2525,8 @@ describe("project detection", () => {
         "radix",
         "--css-variables",
         "--no-monorepo",
+        "--preset",
+        "nova",
       ],
       { cwd: app, echo: true },
     ]);
@@ -2506,7 +2534,7 @@ describe("project detection", () => {
   });
 
   it("checks the disk after shadcn init", async () => {
-    writeProject();
+    writeProject({ css: BARE_CSS });
     rmSync(join(app, "components.json"));
     expect(await init()).toMatchObject({ exitCode: 3 });
     expect(await init({ install: false })).toMatchObject({ exitCode: 2 });
@@ -2647,6 +2675,294 @@ describe("the workflows of the design review", () => {
   });
 });
 
+describe("a dark theme under another selector than .dark", () => {
+  const nextSteps = async (css: string) => {
+    writeProject({ css });
+    return (await init()).nextSteps.join("\n");
+  };
+
+  it.each([
+    [":root.dark", ":root.dark"],
+    ["html.dark", "html.dark"],
+    ['[data-theme="dark"]', '[data-theme=\\"dark\\"]'],
+  ])("names %s and what the contrast test needs", async (selector, text) => {
+    const css = DARK_CSS.replace(".dark", selector);
+    expect(await nextSteps(css)).toContain(`dark: [":root", "${text}"]`);
+
+    write(
+      "src/design/design-kit.test.ts",
+      `${read("src/design/design-kit.test.ts")}// scopes\n`,
+    );
+    expect((await init()).nextSteps.join("\n")).not.toContain("scopes");
+  });
+
+  it.each([
+    DARK_CSS,
+    ':root { --background: #fff; }\n@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));\n',
+  ])("says nothing without one: %#", async (css) => {
+    expect(await nextSteps(css)).not.toContain("scopes");
+  });
+});
+
+describe("an app with its own styles and no components.json", () => {
+  const OWN_CSS = `@import "tailwindcss";\n${DARK_CSS}`;
+  const writeStyledProject = (
+    changes: Parameters<typeof writeProject>[0] = {},
+  ) => {
+    writeProject({ css: OWN_CSS, ...changes });
+    rmSync(join(app, "components.json"));
+  };
+
+  it("writes components.json and leaves the styles alone", async () => {
+    writeStyledProject();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(JSON.stringify(run.mock.calls)).not.toContain("shadcn@");
+    expect(read("src/styles/app.css")).toBe(OWN_CSS);
+    expect(JSON.parse(read("components.json"))).toEqual({
+      $schema: "https://ui.shadcn.com/schema.json",
+      style: "radix-nova",
+      rsc: false,
+      tsx: true,
+      tailwind: {
+        config: "",
+        css: "src/styles/app.css",
+        baseColor: "neutral",
+        cssVariables: true,
+      },
+      iconLibrary: "lucide",
+      aliases: {
+        components: "~/components",
+        ui: "~/components/ui",
+        lib: "~/lib",
+        utils: "~/lib/utils",
+        hooks: "~/hooks",
+      },
+    });
+    expect(readDesignKitConfig(app)).toMatchObject({
+      colorSchemes: ["light", "dark"],
+      paths: { theme: "src/styles/app.css", ui: "src/components/ui" },
+    });
+    expect(result.nextSteps.join("\n")).toContain(
+      "Check components.json. init used the CSS file src/styles/app.css",
+    );
+  });
+
+  it("plans the same files in a dry run", async () => {
+    writeStyledProject();
+    const before = snapshot();
+    const plan = await init({ dryRun: true });
+    expect(snapshot()).toEqual(before);
+    const result = await init();
+    expect(plan.created).toContain("components.json");
+    expect(plan.created).toEqual(result.created);
+  });
+
+  it("needs no download", async () => {
+    writeStyledProject();
+    expect(await init({ install: false })).toMatchObject({ exitCode: 0 });
+    expect(exists("components.json")).toBe(true);
+  });
+
+  it("uses a cn helper that exists, server components, and a root alias", async () => {
+    writeStyledProject({
+      packageJson: { devDependencies: { vinext: "1.0.1" } },
+    });
+    writeJson("tsconfig.json", {
+      compilerOptions: {
+        paths: { "#ui/*": ["../ui/*"], "@/*": ["./*"] },
+      },
+    });
+    write("lib/cn.ts", "export const cn = () => '';\n");
+    await init();
+    expect(JSON.parse(read("components.json"))).toMatchObject({
+      rsc: true,
+      aliases: { ui: "@/components/ui", utils: "@/lib/cn" },
+    });
+  });
+
+  it("counts a theme in an imported file as its own", async () => {
+    writeStyledProject({
+      css: '@import "tailwindcss";\n@import "./theme.css";\n',
+    });
+    write("src/styles/theme.css", DARK_CSS);
+    const run = createRun();
+    expect(await init({}, { run })).toMatchObject({ exitCode: 0 });
+    expect(JSON.stringify(run.mock.calls)).not.toContain("shadcn@");
+  });
+
+  it("ignores packages, built files, and rules of one component", async () => {
+    writeStyledProject({ css: BARE_CSS });
+    write("node_modules/theme/index.css", OWN_CSS);
+    write("dist/app.css", OWN_CSS);
+    write(".vinext/app.css", OWN_CSS);
+    write("out/app.css", DARK_CSS);
+    write("src/card.module.css", ".card { --pad: 4px; padding: var(--pad); }");
+    const run = createRun();
+    await init({}, { run });
+    expect(run.mock.calls[0]?.[1]).toContain("shadcn@4.24.1");
+  });
+
+  it.each([
+    [
+      "several files import Tailwind CSS",
+      () => write("src/admin.css", OWN_CSS),
+      "src/admin.css, src/styles/app.css",
+    ],
+    [
+      "several files import Tailwind CSS and hold no design",
+      () => {
+        write("src/styles/app.css", BARE_CSS);
+        write("src/admin.css", BARE_CSS);
+      },
+      "src/admin.css, src/styles/app.css",
+    ],
+    [
+      "a CSS module imports it too",
+      () => {
+        write("src/styles/app.css", BARE_CSS);
+        write(
+          "src/App.module.css",
+          '@import "tailwindcss";\n.app { margin: 0 }',
+        );
+      },
+      "src/App.module.css, src/styles/app.css",
+    ],
+    [
+      "shadcn could choose a file with the import in a comment",
+      () => {
+        write("src/styles/app.css", BARE_CSS);
+        write("src/admin.scss", '/* @import "tailwindcss"; */\n$a: 1px;');
+      },
+      "shadcn may change src/admin.scss",
+    ],
+    [
+      "the variables are in a file that the entry does not import",
+      () => {
+        write("src/styles/app.css", BARE_CSS);
+        write("src/styles/theme.css", DARK_CSS);
+      },
+      "the variables are in src/styles/theme.css",
+    ],
+    [
+      "another file has a dark theme",
+      () => {
+        write("src/styles/app.css", BARE_CSS);
+        write("src/styles/dark.css", ".dark { --background: #111; }");
+      },
+      "the variables are in src/styles/dark.css",
+    ],
+    [
+      "shadcn does not find the import",
+      () => write("src/styles/app.css", '@import  "tailwindcss";\n'),
+      "shadcn does not find the import in src/styles/app.css",
+    ],
+    [
+      "the file is too deep for shadcn",
+      () => {
+        rmSync(join(app, "src/styles/app.css"));
+        write("src/a/b/c/d/app.css", BARE_CSS);
+      },
+      "shadcn does not find the import in src/a/b/c/d/app.css",
+    ],
+    [
+      "no file imports Tailwind CSS",
+      () => write("src/styles/app.css", DARK_CSS),
+      "No CSS file of the app imports Tailwind CSS",
+    ],
+    [
+      "tsconfig.json has no alias",
+      () => writeJson("tsconfig.json", {}),
+      "tsconfig.json has no import alias",
+    ],
+  ])("changes nothing when %s", async (_name, change, message) => {
+    writeStyledProject();
+    change();
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]?.message).toContain(message);
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it.each([
+    [
+      "the import in a comment of another file",
+      () => write("src/admin.css", '/* @import "tailwindcss"; */\n'),
+    ],
+    [
+      "imports of parts of Tailwind CSS",
+      () =>
+        write(
+          "src/styles/app.css",
+          '@import "tailwindcss/theme.css" layer(theme);\n@import "tailwindcss/utilities.css";\n',
+        ),
+    ],
+  ])("writes components.json with %s", async (_name, change) => {
+    writeStyledProject();
+    change();
+    const run = createRun();
+    expect(await init({}, { run })).toMatchObject({ ok: true });
+    expect(JSON.stringify(run.mock.calls)).not.toContain("shadcn@");
+    expect(JSON.parse(read("components.json"))).toMatchObject({
+      tailwind: { css: "src/styles/app.css" },
+    });
+  });
+
+  // Windows does not allow this name.
+  it.skipIf(process.platform === "win32")(
+    "reads a file with a backslash in its name",
+    async () => {
+      writeStyledProject({ css: BARE_CSS });
+      write("src/aaa/design.css", "");
+      write("src/aaa\\design.css", OWN_CSS);
+      const result = await init();
+      expect(result.exitCode).toBe(2);
+      expect(result.diagnostics[0]?.message).toContain(
+        "src/aaa\\design.css, src/styles/app.css",
+      );
+    },
+  );
+
+  it("uses the first alias of the source folder, as shadcn does", async () => {
+    writeStyledProject();
+    writeJson("tsconfig.json", {
+      compilerOptions: { paths: { "@/*": ["./*"], "~/*": ["./src/*"] } },
+    });
+    await init();
+    expect(JSON.parse(read("components.json"))).toMatchObject({
+      aliases: { ui: "@/components/ui" },
+    });
+  });
+
+  it("uses the theme file of an existing design-kit.json", async () => {
+    writeStyledProject({ css: BARE_CSS });
+    write("src/admin.css", BARE_CSS);
+    writeJson("components.json", {
+      tailwind: { css: "src/styles/app.css" },
+      aliases: { ui: "~/components/ui" },
+    });
+    await init();
+    rmSync(join(app, "components.json"));
+    const run = createRun();
+    expect(await init({}, { run })).toMatchObject({ ok: true });
+    expect(JSON.stringify(run.mock.calls)).not.toContain("shadcn@");
+    expect(JSON.parse(read("components.json"))).toMatchObject({
+      tailwind: { css: "src/styles/app.css" },
+    });
+  });
+
+  it("writes nothing when the theme file cannot be parsed", async () => {
+    writeStyledProject({ css: '@import "tailwindcss";\n:root {' });
+    const before = snapshot();
+    expect(await init()).toMatchObject({ exitCode: 2 });
+    expect(snapshot()).toEqual(before);
+  });
+});
+
 describe("--dry-run", () => {
   it("lists the changes of a real run and writes nothing", async () => {
     writeProject({ css: CUSTOM_CSS });
@@ -2661,13 +2977,20 @@ describe("--dry-run", () => {
     expect([...plan.updated].sort()).toEqual([...result.updated].sort());
   });
 
-  it("works before shadcn init", async () => {
-    writeProject();
+  it("uses the paths that shadcn init would write", async () => {
+    writeProject({ css: BARE_CSS });
     rmSync(join(app, "components.json"));
+    writeJson("tsconfig.json", {
+      compilerOptions: { paths: { "@/*": ["./*"] } },
+    });
     const before = snapshot();
     const plan = await init({ dryRun: true });
     expect(plan.exitCode).toBe(0);
     expect(plan.created).toContain("components.json");
+    expect(plan.created).toContain("components/ui/.gitkeep");
+    expect(plan.nextSteps.join("\n")).toContain(
+      'A real run starts "shadcn init" with the preset nova.',
+    );
     expect(snapshot()).toEqual(before);
   });
 });

@@ -44,13 +44,20 @@ export async function filterCloudflarePlugins(
 
 /**
  * Returns a `viteFinal` function that filters the plugins, applies
- * `options.alias`, and keeps every other key.
+ * `options.alias`, and keeps every other key. In a vinext app it also turns on
+ * `resolve.tsconfigPaths`, unless the config sets it.
  */
 export function createStorybookViteConfig(
   options: FilterPluginsOptions = {},
 ): (config: InlineConfig) => Promise<InlineConfig> {
   return async (config) => {
-    const plugins = await filterCloudflarePlugins(config.plugins, options);
+    const all = await flattenPlugins(config.plugins);
+    const plugins = await filterCloudflarePlugins(all, options);
+    // vinext resolves the paths of tsconfig.json, such as `~/*`. Without it,
+    // the dev server would not find what a component imports through them.
+    const resolve = all.some(({ name }) => /^vinext(:|-|$)/.test(name))
+      ? { resolve: { tsconfigPaths: true, ...config.resolve } }
+      : {};
     if (options.alias) plugins.push(aliasPlugin(options.alias));
     const reviewOrigin = process.env[REVIEW_ORIGIN_VARIABLE];
     // Story tests can start from the studio's Storybook, and they need its
@@ -60,7 +67,7 @@ export function createStorybookViteConfig(
     const bundleOrigin = process.env[BUNDLE_ORIGIN_VARIABLE];
     if (bundleOrigin && !process.env.VITEST)
       plugins.push(bundleFramePlugin(bundleOrigin));
-    return { ...config, plugins };
+    return { ...config, ...resolve, plugins };
   };
 }
 

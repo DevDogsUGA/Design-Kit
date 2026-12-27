@@ -1,4 +1,4 @@
-/* global document, fetch, history, innerWidth, location, WheelEvent */
+/* global document, fetch, history, innerWidth, location, matchMedia, WheelEvent */
 // Runs "design-kit review" in a real app and checks the studio in a browser:
 //
 //   node scripts/review-check.mjs <app directory> [--screenshots <folder>]
@@ -118,7 +118,8 @@ export function Tall() {
 );
 writeFileSync(
   stories,
-  `import { Links, Notice, Tall } from "./review-check";
+  // The dev server has to know the paths of tsconfig.json, also without vinext.
+  `import { Links, Notice, Tall } from "${config.paths.components.replace(/^src\//, "~/")}/review-check";
 export default { title: "Check/Notice", component: Notice, tags: ["proposed"] };
 export const Plain = { args: { title: "Hello" } };
 export const Loud = { args: { title: "Watch out", tone: "loud", count: 3 } };
@@ -412,6 +413,19 @@ try {
       !(await isDark(0)) && (await isDark(1)),
       await path(),
     );
+    // Playwright sets one color scheme for all frames, unless it is null.
+    await page.emulateMedia({ colorScheme: null });
+    const prefersDark = (index) =>
+      preview(index)
+        .locator("html")
+        .evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
+    const prefers = [await prefersDark(0), await prefersDark(1)];
+    check(
+      "The media query in each preview follows its theme",
+      !prefers[0] && prefers[1],
+      prefers.join(),
+    );
+    await page.emulateMedia({ colorScheme: "light" });
     await page.getByRole("button", { name: "Light", exact: true }).click();
     await settled(1);
   }

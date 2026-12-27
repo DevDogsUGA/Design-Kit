@@ -229,7 +229,7 @@ export const TakesFocus = {
   args: { children: <input aria-label="Name" /> },
   play: ({ canvasElement }: { canvasElement: HTMLElement }) => {
     canvasElement.querySelector("input")?.focus();
-    if (location.search.includes("viewMode=story"))
+    if (location.search.includes("viewMode=story") || !document.hasFocus())
       throw new Error("The page has no focus.");
   },
 };

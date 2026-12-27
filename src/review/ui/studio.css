@@ -972,6 +972,8 @@ body {
     left: 0;
     top: 0;
     border: 0;
+    /* White or black behind a story that sets no background, by its theme. */
+    background: Canvas;
     transition: opacity 0.13s;
   }
   .preview[data-loading] iframe:not(.old) {

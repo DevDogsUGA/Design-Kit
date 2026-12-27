@@ -27,6 +27,7 @@ import type {
   RunAddFn,
   SharedCliOptions,
 } from "../core/cli-types";
+import { planComponentsFile } from "../core/components-file";
 import {
   COLOR_SCHEMES,
   type ColorScheme,
@@ -258,8 +259,22 @@ async function initialize(
   );
 
   let components = readComponentsConfig(appDir);
-  const needsShadcn =
-    !components.ok && components.reason === "missing" && options.install;
+  const plan =
+    !components.ok && components.reason === "missing"
+      ? planComponentsFile(appDir, framework, existingConfig?.paths.theme)
+      : null;
+  if (plan?.kind === "stop") {
+    return failedResult(result, 2, {
+      id: "components.invalid",
+      message: plan.message,
+      file: "components.json",
+    });
+  }
+  const needsShadcn = plan?.kind === "shadcn" && options.install;
+  // A dry run cannot read the file that shadcn would write.
+  if (plan?.kind === "write" || (plan && needsShadcn && dryRun)) {
+    components = plan.components;
+  }
   const readThemePath = () =>
     existingConfig?.paths.theme ??
     themePath(components.ok ? components.config : undefined);
@@ -281,12 +296,12 @@ async function initialize(
     );
   }
 
-  // 2. Run shadcn init.
+  // 2. Run shadcn init in an app without styles of its own.
   if (needsShadcn) {
     if (dryRun) {
       result.created.push("components.json");
       result.nextSteps.push(
-        "This plan uses default paths, because components.json does not exist yet.",
+        `A real run starts "shadcn init" with the preset nova. It also adds packages, writes variables to the global CSS file, and can load a font in the root layout.`,
       );
     } else {
       const { command, args } = downloadCommand(
@@ -300,6 +315,9 @@ async function initialize(
           "radix",
           "--css-variables",
           "--no-monorepo",
+          // Without a preset, shadcn asks for one, and nobody can answer here.
+          "--preset",
+          "nova",
         ],
       );
       const output = await run(command, args, { cwd: appDir, echo: true });
@@ -312,13 +330,12 @@ async function initialize(
       }
       result.created.push("components.json");
       result.nextSteps.push(
-        "Review the theme file that shadcn init edited before you commit.",
+        "Before you commit, review what shadcn init changed: package.json, the global CSS file, and the root layout, where it can load a font.",
       );
       components = readComponentsConfig(appDir);
     }
   }
-  const isPlanned = result.created.includes("components.json") && dryRun;
-  if (!components.ok && !isPlanned) {
+  if (!components.ok) {
     return failedResult(result, 2, {
       id: "components.invalid",
       message: components.message,
@@ -326,7 +343,7 @@ async function initialize(
     });
   }
 
-  // 3. Write design-kit.json.
+  // 3. Write design-kit.json, and components.json when shadcn did not.
   let theme: ThemeInfo;
   try {
     theme = readThemeInfo(appDir, readThemePath());
@@ -337,18 +354,17 @@ async function initialize(
       file: readThemePath(),
     });
   }
+  // The preset has both schemes.
+  if (needsShadcn && dryRun && !existingConfig) {
+    chosenSchemes ??= [...COLOR_SCHEMES];
+  }
   const colorSchemes = chosenSchemes
     ? COLOR_SCHEMES.filter((scheme) => chosenSchemes.includes(scheme))
     : (existingConfig?.colorSchemes ??
       detectColorSchemes(appDir, readThemePath()));
   const { packageManager: _, ...baseConfig } = existingConfig
     ? { ...existingConfig, colorSchemes }
-    : createConfig(
-        appDir,
-        framework,
-        components.ok ? components.config : undefined,
-        colorSchemes,
-      );
+    : createConfig(appDir, framework, components.config, colorSchemes);
   // Without a lockfile or a packageManager field, design-kit.json keeps the
   // choice, so that doctor, update, and skill name the same runner as the
   // files that init writes. Once the project has one, the key goes away.
@@ -363,6 +379,12 @@ async function initialize(
       ? { packageManager: recordedPackageManager }
       : {}),
   };
+  if (plan?.kind === "write") {
+    files.write("components.json", plan.text);
+    result.nextSteps.push(
+      `Check components.json. init used the CSS file ${readThemePath()}, the import alias of tsconfig.json, and the default style radix-nova. It did not run "shadcn init", which can change the styles of an app.`,
+    );
+  }
   files.writeConfig(config);
 
   // A project with its own cn helper at aliases.utils needs no cn package.
@@ -432,6 +454,7 @@ async function initialize(
     path.startsWith(`${normalizePath(config.paths.foundations)}/`),
   );
   await checkContrastExports(files, config, result);
+  if (!theme.hasDarkMode) checkDarkSelector(files, config, result);
 
   // 10. Create both component folders. createConfig did step 11.
   for (const folder of [config.paths.ui, config.paths.draft]) {
@@ -2408,6 +2431,24 @@ function writeDesignFiles(
   );
 }
 
+const OTHER_DARK_SELECTOR =
+  /((?::root|html)\.dark|(?::root|html)?\[data-[\w-]+=["']?dark["']?\])\s*\{/;
+
+/** Without `scopes`, the contrast test finds a dark theme only under `.dark`. */
+function checkDarkSelector(
+  files: ProjectFiles,
+  { paths }: DesignKitConfig,
+  result: CommandResult,
+): void {
+  const css = readThemeCss(files, paths.theme)?.join("\n") ?? "";
+  const selector = OTHER_DARK_SELECTOR.exec(css)?.[1];
+  const test = posix.join(paths.foundations, "design-kit.test.ts");
+  if (!selector || files.read(test)?.includes("scopes")) return;
+  result.nextSteps.push(
+    `The contrast test does not measure the dark theme, because its selector is ${selector} and not .dark. In ${test}, pass scopes: { base: [":root"], dark: [":root", ${JSON.stringify(selector)}] } to defineDesignKitTests().`,
+  );
+}
+
 /**
  * The theme file and the files that it imports, in cascade order. Null when the
  * theme file does not exist, as in a dry run before shadcn init.
@@ -2654,12 +2695,12 @@ async function installStorybookSkills(
   result: CommandResult,
 ): Promise<string[]> {
   const { appDir } = files;
-  const hasSkills = [appDir, findGitRoot(appDir) ?? appDir].some((folder) =>
+  const root = findGitRoot(appDir) ?? appDir;
+  const hasSkills = (folder: string) =>
     [".agents", ".claude"].some((agent) =>
       existsSync(join(folder, agent, "skills", "write-stories", "SKILL.md")),
-    ),
-  );
-  if (hasSkills || !run) return [];
+    );
+  if (hasSkills(appDir) || hasSkills(root) || !run) return [];
 
   // Storybook adds a section of about 14 lines to these files. The block from
   // addSkillPointer replaces that section.
@@ -2688,6 +2729,11 @@ async function installStorybookSkills(
         "automigrate skills --yes",
         packageManager,
       ),
+    );
+  }
+  if (!hasSkills(appDir) && hasSkills(root)) {
+    result.nextSteps.push(
+      "Storybook installed its skills in the root of the repository, for every app in it. Before you commit, check the skill folders there and the section that Storybook adds to AGENTS.md or CLAUDE.md.",
     );
   }
   return changed;
