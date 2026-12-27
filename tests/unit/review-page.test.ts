@@ -1,0 +1,435 @@
+import { describe, expect, it } from "vitest";
+import type { BundleItem, ReviewBundle } from "../../src/bundle/bundle-file";
+import type { GateFile, GateItem } from "../../src/gate/gate-file";
+import { formatRecord, readRecord } from "../../src/gate/record";
+import {
+  type BundleState,
+  bundleStateOf,
+  listPageItems,
+  type PageItem,
+} from "../../src/review/page/items";
+import {
+  addComment,
+  approve,
+  describePin,
+  type Marks,
+  mergeRecord,
+  readMarks,
+  recordOf,
+  removeComment,
+  storageKey,
+  withdraw,
+  writeMarks,
+} from "../../src/review/page/marks";
+
+const HEAD = "1".repeat(40);
+const OLD = "3".repeat(40);
+const hash = (digit: string) => digit.repeat(64);
+
+const gate = (items: GateItem[], change: Partial<GateFile> = {}): GateFile => ({
+  designKitGate: 1,
+  host: "github",
+  repository: "acme/web",
+  change: {
+    id: "12",
+    url: "https://github.com/acme/web/pull/12",
+    head: HEAD,
+    base: { branch: "main", commit: "2".repeat(40) },
+    author: { id: "7", name: "ada" },
+  },
+  createdAt: "2026-12-27T10:00:00.000Z",
+  authorCanApprove: false,
+  apps: [{ folder: ".", id: "root" }],
+  items,
+  otherFiles: [],
+  notes: [],
+  ...change,
+});
+const gateItem = (
+  story: string,
+  state: "changed" | "added" | "unchanged",
+  app = "root",
+): GateItem => ({ story, app, state, hash: hash("a"), files: [] });
+
+const item = (
+  story: string,
+  uses: string[] = [],
+  name = story,
+): BundleItem => ({
+  ...{ story, name, uses, id: `x-${story}`, group: "Components" },
+  ...{ kind: "component", status: null, props: null, files: {} },
+  stories: [{ id: `x-${story}--plain`, slug: "plain", name: "Plain" }],
+});
+const bundle = (
+  items: BundleItem[],
+  head: string | null = HEAD,
+): ReviewBundle => ({
+  ...{ designKitBundle: 1, kitVersion: "0.6.0", head, base: null, items },
+  app: { name: "web", path: "" },
+  colorSchemes: ["light", "dark"],
+  devices: {
+    desktop: { width: 1280, height: 800 },
+    tablet: { width: 768, height: 1024 },
+    phone: { width: 390, height: 844 },
+  },
+  ...{ design: null, storyTests: null, problems: [] },
+  storybook: { files: 1, bytes: 1 },
+});
+const bundles = (
+  file: GateFile,
+  entries: Record<string, ReviewBundle>,
+): Map<string, BundleState> =>
+  new Map(
+    Object.entries(entries).map(([app, one]) => [
+      app,
+      bundleStateOf(file, { kind: "read", bundle: one }),
+    ]),
+  );
+const namesOf = (items: readonly PageItem[]) =>
+  items.map(({ place, story }) => `${place} ${story}`);
+const find = (items: readonly PageItem[], story: string): PageItem => {
+  const found = items.find((one) => one.story === story);
+  if (!found) throw new Error(`There is no ${story}.`);
+  return found;
+};
+
+describe("listPageItems", () => {
+  it("puts changed, new and unknown items first, then their users, then the rest", () => {
+    const file = gate([
+      gateItem("rest.tsx", "unchanged"),
+      gateItem("page.tsx", "unchanged"),
+      gateItem("card.tsx", "unchanged"),
+      {
+        story: "odd.tsx",
+        app: "root",
+        state: "unknown",
+        reasons: ["No."],
+        files: [],
+      },
+      { story: "gone.tsx", app: "root", state: "removed", files: [] },
+      gateItem("new.tsx", "added"),
+      gateItem("button.tsx", "changed"),
+    ]);
+    const items = listPageItems(
+      file,
+      bundles(file, {
+        root: bundle([
+          item("rest.tsx"),
+          item("page.tsx", ["card.tsx"]),
+          item("card.tsx", ["button.tsx"], "Card"),
+          item("button.tsx", [], "Button"),
+          item("odd.tsx"),
+          item("new.tsx"),
+        ]),
+      }),
+    );
+    expect(namesOf(items)).toEqual([
+      "review button.tsx",
+      "review new.tsx",
+      "review odd.tsx",
+      "user card.tsx",
+      "user page.tsx",
+      "other rest.tsx",
+      "removed gone.tsx",
+    ]);
+    expect(find(items, "card.tsx").because).toEqual(["Button"]);
+    // Page uses Button only through Card.
+    expect(find(items, "page.tsx").because).toEqual(["Card"]);
+    expect(find(items, "button.tsx").because).toEqual([]);
+  });
+
+  it("names the changed items that a changed item uses, and keeps its place", () => {
+    // A hash covers every import, so the gate says "changed" for both.
+    const file = gate([
+      gateItem("card.tsx", "changed"),
+      gateItem("button.tsx", "changed"),
+    ]);
+    const items = listPageItems(
+      file,
+      bundles(file, {
+        root: bundle([
+          item("card.tsx", ["button.tsx"], "Card"),
+          item("button.tsx", [], "Button"),
+        ]),
+      }),
+    );
+    expect(find(items, "card.tsx")).toMatchObject({
+      place: "review",
+      because: ["Button"],
+      approval: { kind: "open" },
+    });
+    expect(find(items, "button.tsx").because).toEqual([]);
+  });
+
+  it("keeps the items of each app together, in the order of the file", () => {
+    const file = gate(
+      [
+        gateItem("b/one.tsx", "changed", "b"),
+        gateItem("a/two.tsx", "changed", "a"),
+        gateItem("b/three.tsx", "added", "b"),
+      ],
+      {
+        apps: [
+          { folder: "a", id: "a" },
+          { folder: "b", id: "b" },
+        ],
+      },
+    );
+    expect(namesOf(listPageItems(file, new Map()))).toEqual([
+      "review a/two.tsx",
+      "review b/one.tsx",
+      "review b/three.tsx",
+    ]);
+  });
+
+  it("offers Approve only for a known item that the current bundle shows", () => {
+    const file = gate([
+      gateItem("ok.tsx", "changed"),
+      gateItem("absent.tsx", "changed"),
+      gateItem("same.tsx", "unchanged"),
+      {
+        story: "odd.tsx",
+        app: "root",
+        state: "unknown",
+        reasons: ["A link."],
+        files: [],
+      },
+    ]);
+    const items = listPageItems(
+      file,
+      bundles(file, {
+        root: bundle([item("ok.tsx"), item("same.tsx"), item("odd.tsx")]),
+      }),
+    );
+    expect(find(items, "ok.tsx").approval).toEqual({
+      kind: "open",
+      hash: hash("a"),
+    });
+    for (const [story, reason] of [
+      ["absent.tsx", "no preview"],
+      ["same.tsx", "does not change"],
+      ["odd.tsx", "A link."],
+    ] as const)
+      expect(find(items, story).approval).toEqual({
+        kind: "closed",
+        reason: expect.stringContaining(reason),
+      });
+  });
+
+  it("offers no Approve for a bundle of another commit, and names the commit", () => {
+    const file = gate([gateItem("a.tsx", "changed")]);
+    for (const head of [OLD, null]) {
+      const [only] = listPageItems(
+        file,
+        bundles(file, { root: bundle([item("a.tsx")], head) }),
+      );
+      expect(only?.shown?.story).toBe("a.tsx");
+      expect(only?.approval).toEqual({
+        kind: "closed",
+        reason: expect.stringContaining(head ? "33333333" : "no commit"),
+      });
+    }
+  });
+
+  it("shows the other apps when one has no bundle", () => {
+    const file = gate(
+      [
+        gateItem("a/x.tsx", "changed", "a"),
+        gateItem("b/y.tsx", "changed", "b"),
+      ],
+      {
+        apps: [
+          { folder: "a", id: "a" },
+          { folder: "b", id: "b" },
+        ],
+      },
+    );
+    const items = listPageItems(
+      file,
+      bundles(file, { b: bundle([item("b/y.tsx")]) }),
+    );
+    expect(find(items, "a/x.tsx")).toMatchObject({
+      shown: null,
+      approval: { kind: "closed" },
+      canRequest: true,
+    });
+    expect(find(items, "b/y.tsx").approval.kind).toBe("open");
+  });
+
+  it("names an item after its file when no bundle does", () => {
+    const file = gate([gateItem("src/ui/nav-link.stories.tsx", "changed")]);
+    expect(listPageItems(file, new Map())[0]?.name).toBe("nav-link");
+  });
+
+  it("lets nobody mark an item whose path no record can hold", () => {
+    const story = "a\n<img src=x>.tsx";
+    const file = gate([
+      gateItem(story, "changed"),
+      gateItem("b.tsx", "changed"),
+    ]);
+    const items = listPageItems(
+      file,
+      bundles(file, { root: bundle([item("b.tsx")]) }),
+    );
+    expect(find(items, story)).toMatchObject({
+      canRequest: false,
+      approval: { kind: "closed", reason: expect.stringContaining("path") },
+    });
+    // The path on screen has no line break and no hidden character.
+    expect(find(items, story).path).toBe("a <img src=x>.tsx");
+  });
+});
+
+describe("the marks", () => {
+  const file = gate([
+    gateItem("b.tsx", "changed"),
+    gateItem("a.tsx", "changed"),
+    gateItem("same.tsx", "unchanged"),
+  ]);
+  const items = listPageItems(
+    file,
+    bundles(file, {
+      root: bundle([item("a.tsx"), item("b.tsx"), item("same.tsx")]),
+    }),
+  );
+  const [a, b] = [find(items, "a.tsx"), find(items, "b.tsx")];
+  const none: Marks = new Map();
+
+  it("become a record with the hash of gate.json", () => {
+    const marks = addComment(approve(none, a), b, {
+      text: "The border is too light.",
+      variation: "plain/phone/dark",
+    });
+    const text = formatRecord(recordOf(file, items, marks));
+    expect(text.kind).toBe("text");
+    expect(readRecord(text.kind === "text" ? text.text : "")).toEqual({
+      kind: "record",
+      record: {
+        head: HEAD,
+        items: [
+          { story: "a.tsx", verdict: "approved", hash: hash("a") },
+          {
+            story: "b.tsx",
+            verdict: "changes",
+            comments: [
+              {
+                text: "The border is too light.",
+                variation: "plain/phone/dark",
+              },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  it("have one verdict for each item", () => {
+    const asked = addComment(approve(none, a), a, { text: "No." });
+    expect(asked.get("a.tsx")?.verdict).toBe("changes");
+    // An approval would throw the comment away.
+    expect(approve(asked, a)).toBe(asked);
+    expect(removeComment(asked, "a.tsx", 0).size).toBe(0);
+    expect(withdraw(approve(none, a), "a.tsx").size).toBe(0);
+  });
+
+  it("hold no approval of an item that nobody can approve", () => {
+    expect(approve(none, find(items, "same.tsx")).size).toBe(0);
+  });
+
+  it("come back from the storage of the tab", () => {
+    const marks = addComment(approve(none, a), b, {
+      text: "Why?",
+      variation: "plain/phone/dark",
+      pin: { path: "main > h2", name: "h2" },
+    });
+    expect(readMarks(writeMarks(marks), items)).toEqual(marks);
+  });
+
+  it("drop what the storage must not say", () => {
+    const stored = (value: unknown) => readMarks(JSON.stringify(value), items);
+    expect(readMarks("{", items).size).toBe(0);
+    expect(readMarks(null, items).size).toBe(0);
+    for (const mark of [
+      ["a.tsx", { verdict: "approved", hash: hash("b") }],
+      ["same.tsx", { verdict: "approved", hash: hash("a") }],
+      ["other.tsx", { verdict: "approved", hash: hash("a") }],
+      ["a.tsx", { verdict: "approved" }],
+      ["a.tsx", { verdict: "changes", comments: [] }],
+      ["a.tsx", { verdict: "changes", comments: [{ text: 1 }] }],
+      ["../a.tsx", { verdict: "changes", comments: [{ text: "x" }] }],
+      ["a.tsx", null],
+      "a.tsx",
+    ])
+      expect(stored([mark]).size).toBe(0);
+    expect(
+      stored([["a.tsx", { verdict: "approved", hash: hash("a") }]]).size,
+    ).toBe(1);
+  });
+
+  it("belong to one commit of one pull request", () => {
+    const keys = [
+      storageKey(file),
+      storageKey({ ...file, repository: "acme/other" }),
+      storageKey({ ...file, change: { ...file.change, id: "13" } }),
+      storageKey({ ...file, change: { ...file.change, head: OLD } }),
+    ];
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("take over an older review, and keep the new marks", () => {
+    const result = mergeRecord(approve(none, a), items, {
+      head: OLD,
+      items: [
+        { story: "a.tsx", verdict: "changes", comments: [{ text: "Old." }] },
+        { story: "b.tsx", verdict: "approved", hash: hash("a") },
+        { story: "gone.tsx", verdict: "changes", comments: [{ text: "Hm." }] },
+        { story: "same.tsx", verdict: "changes", comments: [] },
+      ],
+    });
+    expect([...result.marks]).toEqual([
+      ["a.tsx", { verdict: "approved", hash: hash("a") }],
+      ["b.tsx", { verdict: "approved", hash: hash("a") }],
+      ["gone.tsx", { verdict: "changes", comments: [{ text: "Hm." }] }],
+      // The person asked for a change without a text. It still counts.
+      ["same.tsx", { verdict: "changes", comments: [{ text: "No text." }] }],
+    ]);
+    expect(result).toMatchObject({ added: 3, kept: ["a.tsx"], dropped: [] });
+  });
+
+  it("leave out an older approval of another version, and name it", () => {
+    const result = mergeRecord(none, items, {
+      head: OLD,
+      items: [{ story: "b.tsx", verdict: "approved", hash: hash("c") }],
+    });
+    expect(result.marks.size).toBe(0);
+    expect(result.dropped).toEqual(["b.tsx"]);
+  });
+
+  it("keep a request for a component that is gone in the record", () => {
+    const { marks } = mergeRecord(none, items, {
+      head: null,
+      items: [
+        { story: "gone.tsx", verdict: "changes", comments: [{ text: "Hm." }] },
+      ],
+    });
+    expect(recordOf(file, items, marks).items).toHaveLength(1);
+  });
+});
+
+describe("describePin", () => {
+  it("names the element in words", () => {
+    expect(describePin({ name: "h2", text: " Hello\n world " })).toBe(
+      'On the element h2 with the text "Hello world"',
+    );
+    expect(describePin({ name: "img", text: "" })).toBe("On the element img");
+  });
+
+  it("takes no long text and no hidden character from a preview", () => {
+    const words = describePin({
+      name: `b\u202e${"x".repeat(500)}`,
+      text: `${"y".repeat(5000)}\u0000`,
+    });
+    expect(words.length).toBeLessThan(200);
+    expect(words).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+  });
+});

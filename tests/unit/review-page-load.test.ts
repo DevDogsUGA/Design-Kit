@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { loadPage } from "../../src/review/page/load";
+
+const BASE = "https://example.github.io/web/pr/12/";
+const HEAD = "1".repeat(40);
+const GATE = {
+  ...{ designKitGate: 1, host: "github", repository: "acme/web" },
+  change: {
+    ...{ id: "12", url: null, head: HEAD, author: null },
+    base: { branch: "main", commit: "2".repeat(40) },
+  },
+  ...{ createdAt: "2026-12-27T10:00:00.000Z", authorCanApprove: false },
+  apps: [
+    { folder: "apps/web", id: "apps--web" },
+    { folder: "apps/docs", id: "apps--docs" },
+    { folder: "apps/admin", id: "apps--admin" },
+    { folder: "apps/kiosk", id: "apps--kiosk" },
+  ],
+  ...{ items: [], otherFiles: [], notes: [] },
+};
+const BUNDLE = {
+  ...{ designKitBundle: 1, kitVersion: "0.6.0", head: HEAD, base: null },
+  ...{ app: { name: "web", path: "apps/web" }, colorSchemes: ["light"] },
+  devices: {
+    desktop: { width: 1280, height: 800 },
+    tablet: { width: 768, height: 1024 },
+    phone: { width: 390, height: 844 },
+  },
+  ...{ items: [], design: null, storyTests: null, problems: [] },
+  storybook: { files: 1, bytes: 1 },
+};
+
+const serve = (files: Record<string, string | number>) => {
+  const asked: string[] = [];
+  const get = (address: string): Promise<Response> => {
+    asked.push(address);
+    const file = files[address.replace(BASE, "")] ?? 404;
+    if (file === 0) return Promise.reject(new TypeError("Failed to fetch"));
+    return Promise.resolve(
+      typeof file === "number"
+        ? new Response("", { status: file })
+        : new Response(file),
+    );
+  };
+  return { asked, get };
+};
+
+describe("the files of the page", () => {
+  it("still show the other apps when the bundle of one is missing", async () => {
+    const { asked, get } = serve({
+      "gate.json": JSON.stringify(GATE),
+      "bundle/apps--web/review.json": JSON.stringify(BUNDLE),
+      "bundle/apps--admin/review.json": "<html>",
+      "bundle/apps--kiosk/review.json": 0,
+    });
+    const loading = await loadPage(`${BASE}index.html`, get);
+    if (loading.kind !== "read") throw new Error(loading.error);
+    const { bundles } = loading.data;
+    expect([...bundles].map(([id, { kind }]) => [id, kind])).toEqual([
+      ["apps--web", "current"],
+      ["apps--docs", "none"],
+      ["apps--admin", "none"],
+      ["apps--kiosk", "none"],
+    ]);
+    expect(bundles.get("apps--docs")).toMatchObject({
+      reason: expect.stringContaining("There are no previews of this app yet."),
+    });
+    expect(bundles.get("apps--kiosk")).toMatchObject({
+      reason: expect.stringContaining("The server did not answer."),
+    });
+    expect(asked.every((address) => address.startsWith(BASE))).toBe(true);
+  });
+
+  it.each([
+    [404, "There is no gate.json next to this page."],
+    [500, "The server answered with the status 500."],
+    [0, "The server did not answer."],
+    ["{}", "This gate.json cannot be used."],
+  ])("say what is wrong with gate.json: %s", async (file, error) => {
+    const { asked, get } = serve({ "gate.json": file });
+    expect(await loadPage(BASE, get)).toEqual({
+      kind: "failed",
+      error: expect.stringContaining(error),
+    });
+    expect(asked).toHaveLength(1);
+  });
+});

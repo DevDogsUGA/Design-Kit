@@ -26,6 +26,7 @@ const checks = {
   comments: ["review-comments-check.mjs"],
   site: ["review-site-check.mjs"],
   bundle: ["review-bundle-check.mjs"],
+  page: ["review-page-check.mjs"],
 };
 
 const names = Object.keys(checks);

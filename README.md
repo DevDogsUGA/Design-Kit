@@ -40,15 +40,15 @@ You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Nod
 
 ## What the package contains
 
-| Part                               | Purpose                                                                              |
-| :--------------------------------- | :----------------------------------------------------------------------------------- |
-| `design-kit` command               | `init`, `add`, `review`, `bundle`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
-| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story               |
-| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                                     |
-| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages                |
-| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side                      |
-| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app                       |
-| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from                     |
+| Part                               | Purpose                                                                                                     |
+| :--------------------------------- | :---------------------------------------------------------------------------------------------------------- |
+| `design-kit` command               | `init`, `add`, `review`, `bundle`, `review-page`, `gate`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
+| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story                                      |
+| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                                                            |
+| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages                                       |
+| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side                                             |
+| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app                                              |
+| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from                                            |
 
 The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
@@ -505,9 +505,58 @@ The folder gets a full build of Storybook in `storybook/`, and `review.json` wit
 - `--story-tests <report>` adds the results of the story tests. The report comes from `vitest run --project storybook --reporter=json --outputFile=<report>`.
 - `--head` and `--base` take full commit ids. The command does not compare them with Git.
 
-The previews run the code of the pull request, and `review.json` can say anything. Put bundles on an origin of their own, without cookies or logins, and name your page with `--page-origin`. Never let a bundle decide whether a pull request can merge. A page that shows the previews can also change props through Storybook's own messages, which every built Storybook takes from any origin.
+The previews run the code of the pull request, and `review.json` can say anything. Put bundles on an origin without cookies or logins. If your own page with a login shows them, give them another origin and name your page with `--page-origin`. Never let a bundle decide whether a pull request can merge. A page that shows the previews can also change props through Storybook's own messages, which every built Storybook takes from any origin.
 
 A build is a production build of React, so Inspect names the element, its text and its path, but not the component or the line of the source. A normal `storybook build` stays as it is.
+
+### Review page of a pull request
+
+`design-kit review-page` puts a static page together, on which a person reviews the changed components of a pull request. To try it with the last commit of an app at the root of its repository:
+
+```sh
+npx --no -- design-kit gate --host local --out ../gate.json
+npx --no -- design-kit bundle --out ../bundles/root --head "$(git rev-parse HEAD)"
+npx --no -- design-kit review-page --gate ../gate.json --bundle ../bundles --out ../review-page
+npx http-server ../review-page --cors -a 127.0.0.1 -c-1
+```
+
+The first command exits with 1 while components wait for a review, and it still writes the file.
+
+- `--gate <file>` is the `gate.json` that `design-kit gate` writes. It names the changed components and their review hashes.
+- `--bundle <folder>` has the output of `design-kit bundle` for each app. The name of a subfolder is `root` for an app at the root of the repository, and otherwise the path of the app with `--` for each slash, such as `apps--web`. An app without a bundle gets no previews, and the others still work.
+- `--out <folder>` gets the page. The command replaces a page of its own, and refuses a folder with any other file.
+
+![The Design step with the list of changed components, the preview of an event card, and a comment on one of its elements](docs/review-page.png)
+
+The page works from any subfolder of a site. It has three steps:
+
+1. **Design.** Changed and new components come first. A component that uses a changed one counts as changed too, and the page names the one that it uses. You open each story in the sizes and themes of the app, approve the component, or write what has to change. A comment can name an element that you pick in the preview.
+2. **Code.** This step shows the changed files of each component, and the files that belong to none. On GitHub, each line number links to that line of the pull request, where you can comment on it.
+3. **Finish.** The page lists every component that you approve or want changed, and writes the text of your review. You post it as a new comment on the pull request. An edited comment does not count, so post a new one to change your mind.
+
+Your newest review replaces the older one completely. To keep what the older one says, paste it in the last step, or let the page look for it on GitHub. The page asks GitHub only when you press that button, without a token, so it works for public repositories.
+
+You can approve a component only when the previews show the newest commit of the pull request. Until the next build is ready, you can still ask for a change.
+
+| Message                                     | What to do                                                                                                  |
+| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
+| The previews show the commit 0f3c1d2b.      | Wait for the build of the newest commit, then reload the page                                               |
+| There are no previews of this app yet.      | Look at the build of the pull request. It may still run, or have failed                                     |
+| Design-Kit cannot check this component.     | Read the reasons on the page. Nobody can approve the component before they are gone                         |
+| The preview did not start.                  | Let the web server send the header `Access-Control-Allow-Origin: *` with every file. GitHub Pages does that |
+| The build has no preview of this component. | Give the component a story that the build can render                                                        |
+
+The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame and keep nothing. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
+
+These diagnostics are errors and warnings of the command itself:
+
+| ID                             | Meaning                                                                         |
+| :----------------------------- | :------------------------------------------------------------------------------ |
+| `review-page.gate-invalid`     | Nobody can read the file for `--gate`, or it is damaged or from a newer version |
+| `review-page.folders-overlap`  | One of the folders for `--bundle` and `--out` is inside the other               |
+| `review-page.folder-not-empty` | The folder for `--out` has files that this command did not write                |
+| `review-page.no-bundle`        | A warning. An app has no bundle, so the page shows no previews of it            |
+| `review-page.bundle-refused`   | A warning. The bundle of an app lacks a file or has a link, so it is left out   |
 
 ### Publish a design review
 
@@ -730,7 +779,7 @@ If a step fails, the command prints the folder and leaves it in place. Run one f
 
 `node scripts/browser-checks.mjs <fixture>` sets up a copy of a fixture with `init` and runs the browser checks of the studio in it, as CI does. It takes about seven minutes. Names of checks after the fixture, such as `studio frame`, run only those. Chromium comes from `pnpm exec playwright install --only-shell chromium`. To add a check, add its script to the list in that file.
 
-Each check is also a script of its own. They write files into the app and remove them at the end, so use a copy of an app. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. `node scripts/review-bundle-check.mjs <app>` builds a bundle and opens it from a subfolder. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. The bundle check takes it for its own server. All six take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
+Each check is also a script of its own. They write files into the app and remove them at the end, so use a copy of an app. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. `node scripts/review-bundle-check.mjs <app>` builds a bundle and opens it from a subfolder. `node scripts/review-page-check.mjs <app>` reviews a pull request on the static page, with a hostile preview among the others. The scripts that start the studio take `--port` for its port, so all of these except `review-frame-check.mjs`. The bundle check and the page check take it for their own server. All seven take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 

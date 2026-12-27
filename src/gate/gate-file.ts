@@ -47,8 +47,8 @@ export interface GateApp {
 
 /**
  * Every item of the head, and every removed one. An item that only uses a
- * changed one is "unchanged" here. The page finds those with `uses` from the
- * bundle, because they inform and never decide.
+ * changed one is "changed" too, because its hash covers the files it imports.
+ * The page names the changed component that it uses.
  */
 export type GateItem = {
   /**
