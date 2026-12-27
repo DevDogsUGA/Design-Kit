@@ -122,8 +122,10 @@ export interface SetNames {
  * have any name, so a query for `body` in another document counts too.
  */
 const ONE_PAGE_ELEMENT =
-  /\bdocumentElement\b|doc(?:ument)?(?:\(\))?\s*[?!]?\.\s*body\b|\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]*>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)/i;
-const TAKES_BODY = /\bbody\b[^{}]*\}[\s}]*=[^;]*\bdoc(?:ument)?\b/i;
+  /\bdocumentElement\b|doc(?:ument)?(?:\(\))?\s*[?!]?\.\s*body\b|\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]{0,200}>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)/i;
+/** With limits, because a line of 200 kB took seconds without them. */
+const TAKES_BODY =
+  /\bbody\b[^{}]{0,400}\}[\s}]{0,40}=[^;]{0,200}\bdoc(?:ument)?\b/i;
 const PAGE_ELEMENT = new RegExp(
   `${ONE_PAGE_ELEMENT.source}|${TAKES_BODY.source}`,
   "i",
