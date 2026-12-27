@@ -330,6 +330,29 @@ describe("components.json", () => {
     writeComponents("base-nova");
     expect(await onlyDiagnostic()).toEqual(warning("components.base"));
   });
+
+  it("only informs about Base UI when no component uses Radix", async () => {
+    const component = (name: string) =>
+      `import { X } from "${name}";\nexport const Part = () => <X />;\n`;
+    writeConfig({
+      storyCoverage: {
+        exclude: ["dialog", "label"].map((name) => `${paths.ui}/${name}.tsx`),
+      },
+    });
+    writeComponents("base-nova");
+    write(`${paths.ui}/dialog.tsx`, component("@base-ui/react/dialog"));
+    write(`${paths.ui}/label.tsx`, component("react"));
+    const isBase = ({ id }: { id: string }) => id === "components.base";
+    const strict = await doctor({ strict: true, allowBaseline: true });
+    expect(strict.diagnostics.find(isBase)?.severity).toBe("info");
+    expect(strict.exitCode).toBe(0);
+
+    for (const name of ["radix-ui", "@radix-ui/react-label"]) {
+      write(`${paths.ui}/label.tsx`, component(name));
+      const { diagnostics } = await doctor();
+      expect(diagnostics.find(isBase)?.severity).toBe("warning");
+    }
+  });
 });
 
 describe("Storybook", () => {

@@ -282,11 +282,31 @@ function checkComponentsJson(
   if (!isRadixBase) {
     diagnostics.push({
       id: "components.base",
-      severity: "warning",
+      // An app that chose Base UI has nothing to fix.
+      severity: usesOnlyBaseUi(appDir, config.paths) ? "info" : "warning",
       message: `The shadcn style "${style}" is not based on Radix, so "add" writes the fallback story instead of a registry story.`,
       file: "components.json",
     });
   }
+}
+
+/** Reports whether components import Base UI, and none imports Radix. */
+function usesOnlyBaseUi(
+  appDir: string,
+  { ui, draft, components }: DesignKitPaths,
+): boolean {
+  let hasBaseUi = false;
+  for (const folder of new Set([ui, draft, components])) {
+    for (const file of listFiles(join(appDir, folder))) {
+      if (!/\.[jt]sx$/.test(file)) continue;
+      const path = join(appDir, folder, file);
+      for (const { text } of moduleSpecifiers(readText(path) ?? "", path)) {
+        if (/^(@radix-ui\/|radix-ui(\/|$))/.test(text)) return false;
+        hasBaseUi ||= /^@base-ui(-components)?\/react(\/|$)/.test(text);
+      }
+    }
+  }
+  return hasBaseUi;
 }
 
 async function checkStorybookDoctor(
