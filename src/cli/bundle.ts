@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { addImages } from "../bundle/add-images";
 import {
@@ -16,8 +16,14 @@ import {
   writeBundleFile,
 } from "../bundle/output-folder";
 import { readTestReport, type TestReport } from "../bundle/test-report";
-import type { CommandResult, SharedCliOptions } from "../core/cli-types";
+import type {
+  CommandResult,
+  Diagnostic,
+  SharedCliOptions,
+} from "../core/cli-types";
 import { toPosixPath } from "../core/stories";
+import { shownName } from "../publish/errors";
+import { formatSize, PUBLISH_LIMITS, walk } from "../publish/files";
 import { findStorybook } from "../review/storybook";
 import { OWN_ORIGIN } from "../storybook/review-plugin";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
@@ -174,6 +180,7 @@ export async function runBundle(
         message,
       })),
       ...(images?.diagnostics ?? []),
+      ...listTooLarge(storybook),
     );
     return result;
   } finally {
@@ -184,6 +191,25 @@ export async function runBundle(
     }
     for (const name of STOP_SIGNALS) process.off(name, stop);
   }
+}
+
+/** The bundle works in another place, so such a file is only a warning here. */
+function listTooLarge(storybook: string): Diagnostic[] {
+  const { fileBytes } = PUBLISH_LIMITS;
+  return [...walk(storybook)].flatMap(({ path, kind }): Diagnostic[] => {
+    if (kind !== "file") return [];
+    const { size } = lstatSync(join(storybook, path));
+    return size <= fileBytes
+      ? []
+      : [
+          {
+            id: "bundle.file-too-large",
+            severity: "warning",
+            message: `${shownName(`${STORYBOOK_FOLDER}/${path}`)} has ${formatSize(size)}, and GitHub takes no file over 100 MiB. design-kit publish refuses this bundle.`,
+            fix: "Make the file smaller, or load it from another site.",
+          },
+        ];
+  });
 }
 
 function readReport(file: string, appDir: string): TestReport {

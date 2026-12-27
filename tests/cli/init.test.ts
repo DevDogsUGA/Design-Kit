@@ -22,7 +22,12 @@ import {
   sha256,
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
-import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
+import {
+  type InitDeps,
+  type InitOptions,
+  ProjectFiles,
+  runInit,
+} from "../../src/cli/init";
 import { runSkill } from "../../src/cli/skill";
 import { runUpdate } from "../../src/cli/update";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
@@ -2549,6 +2554,47 @@ describe("the workflows of the design review", () => {
   const createRepository = (folder = app) =>
     spawnSync("git", ["init", "--quiet", folder]);
   const hashes = () => readDesignKitConfig(app).templateHashes ?? {};
+  /** An editor saves the file right after the command read it. */
+  const saveAfterRead = (path: string, text: string) =>
+    vi.spyOn(ProjectFiles.prototype, "read").mockImplementation((name) => {
+      const before = exists(name) ? read(name) : null;
+      if (name === path) write(path, text);
+      return before;
+    });
+  const update = () =>
+    runUpdate(
+      {
+        ...{ cwd: app, yes: true, json: false, dryRun: false },
+        ...{ onPrepare: false, checkComponents: false },
+        applyComponents: false,
+      },
+      { run: createRun(), terminal, stderr: () => undefined },
+    );
+
+  it("stops an update when someone edits the file during it", async () => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    const old = "name: Older\n";
+    write(REVIEW, old);
+    const config = readDesignKitConfig(app);
+    writeDesignKitConfig(app, {
+      ...config,
+      kitVersion: "0.5.0",
+      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
+    });
+    const reading = saveAfterRead(REVIEW, "name: Mine\n");
+    const result = await update();
+    reading.mockRestore();
+    expect(result).toMatchObject({
+      ...{ ok: false, exitCode: 1 },
+      diagnostics: [{ id: "update.file-changed", file: REVIEW }],
+    });
+    expect(read(REVIEW)).toBe("name: Mine\n");
+    expect(hashes()[REVIEW]).toBe(sha256(old));
+    // So the next command still says that an update is due.
+    expect(readDesignKitConfig(app).kitVersion).toBe("0.5.0");
+  });
 
   it("adds none without the flag, and says nothing about them", async () => {
     createRepository();
@@ -2579,13 +2625,39 @@ describe("the workflows of the design review", () => {
     expect(again.nextSteps.join()).not.toContain("Design review");
   });
 
-  it("keeps a file of the project with the same name", async () => {
+  it.each([
+    [REVIEW, BUILD],
+    [BUILD, REVIEW],
+  ])("keeps %s of the project, and says that both are needed", async (own) => {
     createRepository();
     writeProject();
-    write(REVIEW, "name: Mine\n");
+    write(own, "name: Mine\n");
     const result = await init({ githubWorkflows: true });
+    expect(read(own)).toBe("name: Mine\n");
+    expect(result.skipped).toContainEqual({ path: own, reason: "modified" });
+    expect(Object.keys(hashes())).not.toContain(own);
+    const steps = result.nextSteps.filter((step) => step.includes(".yml"));
+    expect(steps).toEqual([expect.stringContaining(`${own} was there`)]);
+    expect(steps[0]).toContain("needs both");
+    expect(result.nextSteps.join()).not.toContain("Settings, Rules");
+
+    // With both in place, the steps follow.
+    rmSync(join(app, own));
+    const again = await init({ githubWorkflows: true });
+    expect(again.created).toEqual([own]);
+    expect(again.nextSteps.join()).toContain("Settings, Rules");
+    expect(again.nextSteps.join()).toContain("owns the branch");
+  });
+
+  it("never replaces a file that appears during the run", async () => {
+    createRepository();
+    writeProject();
+    const reading = saveAfterRead(REVIEW, "name: Mine\n");
+    const result = await init({ githubWorkflows: true });
+    reading.mockRestore();
     expect(read(REVIEW)).toBe("name: Mine\n");
     expect(result.skipped).toContainEqual({ path: REVIEW, reason: "modified" });
+    expect(result.created).not.toContain(REVIEW);
     expect(Object.keys(hashes())).not.toContain(REVIEW);
   });
 
@@ -2645,15 +2717,6 @@ describe("the workflows of the design review", () => {
       expect(result.nextSteps.join()).toContain("has no lockfile of pnpm");
       const current = readFileSync(file, "utf8");
 
-      const update = () =>
-        runUpdate(
-          {
-            ...{ cwd: app, yes: true, json: false, dryRun: false },
-            ...{ onPrepare: false, checkComponents: false },
-            applyComponents: false,
-          },
-          { run: createRun(), terminal, stderr: () => undefined },
-        );
       const old = "name: Older\n";
       writeFileSync(file, old);
       writeDesignKitConfig(app, {

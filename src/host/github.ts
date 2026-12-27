@@ -130,6 +130,17 @@ export function createGitHubClient(options: GitHubOptions): ReviewClient {
   };
 }
 
+/**
+ * The newest commit of a pull request. `getChange` also asks for the merge base,
+ * and the trusted job needs the commit before a failure of that request.
+ */
+export async function readGitHubHead(options: GitHubOptions): Promise<string> {
+  const { send, path } = connect(options);
+  const { value } = await send("GET", `${path}/pulls/${options.number}`);
+  const { head } = recordOf(value, "pull request");
+  return commitOf(recordOf(head, "head").sha, "head commit");
+}
+
 export function createGitHubGatekeeper(options: GitHubGateOptions): Gatekeeper {
   const { send, path } = connect(options);
   return {

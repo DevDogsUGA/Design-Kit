@@ -341,6 +341,21 @@ describe("design-kit gate --host local", () => {
       expect(all.gate?.text).toContain("2 of 2 components wait");
     });
 
+    it("does not check new stories of a new app inside another one", async () => {
+      write("apps/web/src/ui/design-kit.json", "{}");
+      write("apps/web/src/ui/panel.tsx", "export const panel = () => 1;\n");
+      write(
+        "apps/web/src/ui/panel.stories.tsx",
+        'import { panel } from "./panel";\nexport default { component: panel };\n',
+      );
+      commit("A new app");
+      const result = await runJson();
+      expect(storiesOf(result)).toEqual([CARD]);
+      expect(result.gate?.notes.join()).toContain(
+        "apps/web/src/ui has a design-kit.json",
+      );
+    });
+
     it("takes one review for all, and writes one gate.json", async () => {
       app = root;
       await save(

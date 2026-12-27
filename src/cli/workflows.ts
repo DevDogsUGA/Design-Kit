@@ -94,6 +94,10 @@ export function renderWorkflows(
   }));
 }
 
+/** For a run that added only one workflow. */
+export const describeKeptWorkflow = (path: string): string =>
+  `${path} was there already and is no file of Design-Kit, so init left it alone and added only the other workflow. The design review needs both. Give your file another name, and run "design-kit init --github-workflows" again.`;
+
 /** What a person has to do on GitHub, because Design-Kit changes no setting. */
 export function listWorkflowSteps(
   appDir: string,
@@ -106,7 +110,7 @@ export function listWorkflowSteps(
   return [
     "Merge .github/workflows/design-build.yml and .github/workflows/design-review.yml into the default branch. The design review starts with the next pull request.",
     'On GitHub, require the status "Design review" for the default branch: Settings, Rules, Rulesets, "Require status checks to pass". Until then a pull request can merge without a review. Design-Kit changes no setting on GitHub.',
-    'To publish a review page for each pull request, follow "Publish a design review" in the README. It is off until you set the variable DESIGN_REVIEW_PAGES on GitHub, because every preview is public, also the one of a fork.',
+    'To publish a review page for each pull request, follow "Publish a design review" in the README. It is off until you set the variable DESIGN_REVIEW_PAGES on GitHub, because every preview is public, also the one of a fork. The job then owns the branch design-review-pages and replaces its history at each publish, so keep nothing else there.',
     ...(hasLockfile
       ? []
       : [

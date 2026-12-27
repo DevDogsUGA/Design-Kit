@@ -7,6 +7,8 @@ export interface PublishLimits {
   /** Of one bundle, with every app in it. */
   files: number;
   bytes: number;
+  /** Of one file. GitHub refuses a push with a larger one than 100 MiB. */
+  fileBytes: number;
   /** GitHub Pages takes 1 GB. */
   siteBytes: number;
 }
@@ -14,6 +16,7 @@ export interface PublishLimits {
 export const PUBLISH_LIMITS: PublishLimits = {
   files: 5000,
   bytes: 150_000_000,
+  fileBytes: 100 * 1024 * 1024,
   siteBytes: 900_000_000,
 };
 

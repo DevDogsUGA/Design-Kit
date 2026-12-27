@@ -83,6 +83,7 @@ import {
 } from "../core/theme-files";
 import { KIT_VERSION } from "../core/version";
 import { hasToken, parseTheme } from "../theme/parse";
+import { hasCode } from "../review/lock";
 import { findStories } from "../vitest/story-coverage";
 import {
   CN_MODULE,
@@ -118,7 +119,11 @@ import {
   type ThemeInfo,
   toAppPath,
 } from "./doctor";
-import { listWorkflowSteps, renderWorkflows } from "./workflows";
+import {
+  describeKeptWorkflow,
+  listWorkflowSteps,
+  renderWorkflows,
+} from "./workflows";
 
 export interface InitOptions extends SharedCliOptions {
   /** Starter components. Without it, an interactive run shows a checklist. */
@@ -525,8 +530,19 @@ async function initialize(
     for (const workflow of workflows)
       writeTemplate(files, config, workflow, result);
     files.writeConfig(config);
-    if (workflows.some(({ path }) => result.created.includes(path)))
-      result.nextSteps.push(...listWorkflowSteps(appDir, packageManager));
+    if (workflows.some(({ path }) => result.created.includes(path))) {
+      // A file with a hash is one of these two that a person edited.
+      const kept = workflows.find(
+        ({ path }) =>
+          !Object.hasOwn(config.templateHashes ?? {}, path) &&
+          result.skipped.some((entry) => entry.path === path),
+      );
+      result.nextSteps.push(
+        ...(kept
+          ? [describeKeptWorkflow(kept.path)]
+          : listWorkflowSteps(appDir, packageManager)),
+      );
+    }
   }
 
   if (readManifest(appDir).devDependencies?.prettier && !dryRun) {
@@ -749,6 +765,36 @@ export class ProjectFiles {
     writeFileSync(file, content);
   }
 
+  /** Creates a file. False when one is there by now, which stays as it is. */
+  create(path: string, content: string): boolean {
+    if (this.dryRun) {
+      if (this.exists(path)) return false;
+      this.planned.set(path, content);
+    } else {
+      const file = join(this.appDir, path);
+      mkdirSync(dirname(file), { recursive: true });
+      try {
+        writeFileSync(file, content, { flag: "wx" });
+      } catch (error) {
+        if (hasCode(error, "EEXIST")) return false;
+        throw error;
+      }
+    }
+    this.record(path, true);
+    return true;
+  }
+
+  /**
+   * Writes a file whose text was `compared` when someone decided about it. False
+   * when it has another text by now, which stays as it is.
+   */
+  replace(path: string, compared: string, content: string): boolean {
+    if (!this.dryRun && readText(join(this.appDir, path)) !== compared)
+      return false;
+    this.write(path, content);
+    return true;
+  }
+
   /** Keeps the comments and formatting of an existing design-kit.json. */
   writeConfig(config: DesignKitConfig): void {
     const before = this.read(CONFIG_FILE_NAME);
@@ -810,7 +856,10 @@ function writeTemplate(
     });
     return;
   }
-  if (current === null) files.write(path, content);
+  if (current === null && !files.create(path, content)) {
+    result.skipped.push({ path, reason: "modified" });
+    return;
+  }
   config.templateHashes = { ...config.templateHashes, [path]: hash };
 }
 

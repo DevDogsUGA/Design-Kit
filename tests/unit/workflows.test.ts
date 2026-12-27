@@ -234,6 +234,7 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
     );
     expect(withToken).toEqual([
       "Find the number",
+      "End an old success",
       "Fetch the files of the pull request as data",
       "Check the design review",
       "Download the build and the results of the check",
