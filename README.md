@@ -385,7 +385,7 @@ In the folder of an app, the command checks that app. At the root of the reposit
 To set it up:
 
 1. Merge both files into the default branch. GitHub runs `design-review.yml` only from there.
-2. Open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". Until you do that, a pull request can merge without a review. Design-Kit changes no setting on GitHub. GitHub's list may lack the name before the first run.
+2. Decide whether to require the status. It is a help for reviewers and no protection. A person with write access can fake it, and a workflow in a pull request can make a check with the same name. Require it only when you trust everybody with write access. To do that, open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". GitHub's list may lack the name before the first run. Without the rule, a pull request can merge without a review. Design-Kit changes no setting on GitHub. With or without the rule, look at the first run of `design-review.yml` for a pull request before you merge it. [How strong the check is](#how-strong-the-check-is) has the details.
 3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
 4. When your apps import built files of other packages, add their build to `design-build.yml`, for the pull request and for the merge base. Do not add a build to `design-review.yml`.
 
@@ -439,7 +439,7 @@ A change in `.storybook` counts for every component. When a component imports a 
 The check prevents mistakes of people whom you trust. It does not stop a person with write access who wants to get around it:
 
 - Such a person can set any status by hand, and so can another workflow of the repository.
-- The name of a required check says nothing about who set it. A workflow that a pull request changes can report a job with the name "Design review". GitHub asks for both while the status of the trusted job exists. So look at a pull request that changes `.github/workflows/` before you merge it. This holds for forks too. A separate GitHub App for the status would close this, and it is not in this version.
+- The name of a required check says nothing about who set it. A workflow that a pull request changes can report a job with the name "Design review". GitHub asks for both while the status of the trusted job exists. Before the first run of the trusted workflow, that job alone is enough for the rule. So look at that run, and at each change to `.github/workflows/`, before you merge a pull request. This holds for forks too. A separate GitHub App for the status would close this, and it is not in this version.
 - GitHub keeps a status for a commit, and not for a pull request. So while two open pull requests have the same newest commit, neither one passes and neither one gets a preview. Close all but one. Then run the workflow "Design build" again, which also starts the check. The daily run starts only the check.
 
 On a private repository, GitHub needs a paid plan for required checks. A required check that never ran blocks the merge on GitHub. On GitLab a missing status does not block, and nobody has tested the GitLab part. The workflows are for GitHub only.

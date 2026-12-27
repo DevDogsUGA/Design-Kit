@@ -1,8 +1,12 @@
 name: Design review
 
 # This workflow decides whether the design review of a pull request passed, and
-# sets the status "Design review" on its newest commit. Require that status in the
-# rules of the default branch.
+# sets the status "Design review" on its newest commit.
+#
+# The status is a help for reviewers. A person with write access can fake it, and
+# a workflow in a pull request can make a check with the same name. Require it in
+# the rules of the default branch only when you trust everybody with write access.
+# Before a merge, look at the first run of this workflow for the pull request.
 #
 # It always runs from the default branch. The files of a pull request are only
 # data here. No step runs, installs or builds anything from them. Keep it so when
@@ -152,7 +156,7 @@ jobs:
           echo "Pull requests: $pulls"
           echo "pulls=$pulls" >> "$GITHUB_OUTPUT"
 
-  # The required status has the name "Design review", so this job has another one.
+  # The status has the name "Design review", so this job has another one.
   gate:
     name: Check pull request ${{ matrix.pull }}
     needs: find

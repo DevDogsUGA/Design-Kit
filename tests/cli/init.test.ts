@@ -2617,6 +2617,14 @@ describe("the workflows of the design review", () => {
     });
     const steps = result.nextSteps.join("\n");
     expect(steps).toContain('require the status "Design review"');
+    // It is no protection against a person with write access.
+    for (const text of [steps, read(REVIEW).replace(/\n# ?/g, " ")]) {
+      expect(text).toContain("is a help for reviewers");
+      expect(text).toContain("A person with write access can fake it");
+      expect(text).toContain("a check with the same name");
+      expect(text).toContain("only when you trust everybody with write access");
+      expect(text).toMatch(/Before a merge, look at the first run of/);
+    }
     expect(steps).toContain("Design-Kit changes no setting on GitHub.");
     expect(steps).not.toContain("has no lockfile");
     // A second run has nothing to add.
