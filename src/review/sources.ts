@@ -10,6 +10,7 @@ import { createPackageScanner } from "./package-names";
 import { createPackageFinder } from "./packages";
 import type { MissingFile } from "./repository";
 import {
+  type Choice,
   createSourceFiles,
   type OpenFiles,
   type Problem,
@@ -269,9 +270,13 @@ export function createSourceReader({
             const query = specifier.slice(withoutQuery(specifier).length);
             const all = files.resolveAll(specifier, file);
             for (const [place, target] of all.entries()) {
+              const path =
+                target.kind === "file"
+                  ? pathInHash(target.file) + query
+                  : (choiceOf(target)?.path ?? specifier);
               links.push([
                 file,
-                `${name ?? exported} ${next} ${target.kind === "file" ? pathInHash(target.file) + query : specifier}${IN_BUILD[place]}`,
+                `${name ?? exported} ${next} ${path}${IN_BUILD[place]}`,
               ]);
               for (const entry of note(target, more)) found.add(entry);
               if (target.kind === "file")
@@ -284,6 +289,15 @@ export function createSourceReader({
         }
       }
       return { ...more, files: [...found] };
+    }
+
+    /** The settings file that decided where an import leads. */
+    function choiceOf(target: Target): Choice | undefined {
+      if (target.kind === "missing") return undefined;
+      if (target.kind !== "file") return target.chosen;
+      return target.manifest === undefined
+        ? undefined
+        : { by: target.manifest, path: pathInHash(target.file) };
     }
 
     /** Keeps what a target says about the item, and gives the files behind it. */
@@ -348,9 +362,9 @@ export function createSourceReader({
       );
       for (const { target, text, names, line } of targets) {
         for (const entry of note(target, found)) reached.add(entry);
+        const choice = choiceOf(target);
+        if (choice) found.links.push([choice.by, line(choice.path)]);
         if (target.kind !== "file") continue;
-        if (target.manifest)
-          found.links.push([target.manifest, line(pathInHash(target.file))]);
         // The tracer covers the files of the theme.
         if (themeFiles.has(target.file)) {
           found.showsTheme ||= withoutQuery(text) !== text;

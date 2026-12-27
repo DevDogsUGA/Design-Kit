@@ -83,7 +83,7 @@ export type Target =
   /** The repository has the package, and the package does not have the file. */
   | { kind: "missing"; missing: MissingFile }
   /** A package in node_modules. */
-  | { kind: "package"; problem?: Problem }
+  | { kind: "package"; problem?: Problem; chosen?: Choice }
   /**
    * Only in a commit. It does not have the file, so a build of the package
    * writes it. `files` and `quiet` are everything that the commit has of the
@@ -95,11 +95,22 @@ export type Target =
       files: string[];
       quiet: string[];
       problems: Problem[];
+      chosen?: Choice;
     }
   /** Only in a commit. */
-  | { kind: "unknown"; problem: Problem }
+  | { kind: "unknown"; problem: Problem; chosen?: Choice }
   /** Nothing that an approval covers. */
-  | { kind: "none" };
+  | { kind: "none"; chosen?: Choice };
+
+/**
+ * Only in a commit. The settings file that says what an alias stands for, and
+ * what it says. The importing file stays the same when the settings change.
+ */
+export interface Choice {
+  by: string;
+  /** A package, or a path from the folder of `by`. */
+  path: string;
+}
 
 /** Why the files of an item do not say everything about it. */
 export interface Problem {
@@ -319,7 +330,12 @@ export function createSourceFiles(
       if (mapped) return resolveMapped(mapped, isStyle, isProduction);
       const wanted = findWanted(path, from);
       const file = wanted && findFile(wanted, isStyle);
-      if (file !== null) return follow(file);
+      if (wanted !== null && file !== null) {
+        const target = follow(file);
+        return commit && target.kind === "package"
+          ? resolveInstalledPath(commit, wanted, path, from, isStyle)
+          : target;
+      }
       if (/^[./#]/.test(path)) {
         if (wanted !== null) return describeMissing(wanted);
         // In a style sheet, `url(#x)` is an element of the page.
@@ -340,22 +356,63 @@ export function createSourceFiles(
     ): Target {
       if (!/^\.{1,2}\//.test(target)) {
         const entry = finder.find(target, from, isStyle, isProduction);
-        return chosenBy(
-          from,
-          resolveInPackage(entry, target, from, isStyle, null),
-        );
+        const found = resolveInPackage(entry, target, from, isStyle, null);
+        return withChoice(from, target, found);
       }
       const wanted = join(dirname(from), target);
       const file = findFile(wanted, isStyle);
-      return file === null
-        ? describeMissing(wanted)
-        : chosenBy(from, follow(file));
+      const found = file === null ? describeMissing(wanted) : follow(file);
+      return withChoice(from, target, found);
+    }
+
+    function withChoice(by: string, path: string, target: Target): Target {
+      if (target.kind === "file") return chosenBy(by, target);
+      return commit && target.kind !== "missing"
+        ? { ...target, chosen: { by, path } }
+        : target;
     }
 
     function chosenBy(manifest: string, target: Target): Target {
       return target.kind === "file" && isFollowed(manifest)
         ? { ...target, manifest }
         : target;
+    }
+
+    /** For a path into node_modules, in an import or behind an alias. */
+    function resolveInstalledPath(
+      { root, installed }: CommitFiles,
+      wanted: string,
+      path: string,
+      from: string,
+      isStyle: boolean,
+    ): Target {
+      // The same path in every checkout. The reader finds the package from it.
+      const place = isInside(installed, wanted)
+        ? join(root, relative(installed, wanted))
+        : wanted;
+      const [, name = ""] =
+        /^.*[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i.exec(place) ??
+        [];
+      const target = describeInstalled(toPosixPath(name), from, isStyle);
+      if (/^[./]/.test(path)) return target;
+      const chosen = `./${toPosixPath(relative(paths.appDir, place))}`;
+      return withChoice(join(paths.appDir, "tsconfig.json"), chosen, target);
+    }
+
+    function describeInstalled(
+      name: string,
+      from: string,
+      isStyle: boolean,
+    ): Target {
+      if (commit!.hasOwnCopy(name, from))
+        return hidden(`The commit has its own copy of ${name} in node_modules`);
+      const text = isPlainPackage(name, isStyle)
+        ? null
+        : finder.versions?.problemOf(name, from);
+      return {
+        kind: "package",
+        ...(text && { problem: { text, isHidden: false } }),
+      };
     }
 
     /** `entry` is null when the package is not installed. */
@@ -416,13 +473,8 @@ export function createSourceFiles(
       }
       if (hasOwnCopy(name, from))
         return hidden(`The commit has its own copy of ${name} in node_modules`);
-      if (!isSource(entry.folder)) {
-        const text = isPlain ? null : finder.versions?.problemOf(name, from);
-        return {
-          kind: "package",
-          ...(text && { problem: { text, isHidden: false } }),
-        };
-      }
+      if (!isSource(entry.folder))
+        return describeInstalled(name, from, isStyle);
       const manifest = join(entry.folder, "package.json");
       if (!isFile(manifest))
         return hidden(

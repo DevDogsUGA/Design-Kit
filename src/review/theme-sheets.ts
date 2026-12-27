@@ -81,17 +81,22 @@ export function createThemeSheetReader({
             if (target.kind === "missing") result.missing.push(target.missing);
             else if (target.kind === "package")
               result.packages.push({
-                path: withoutQuery(path),
-                from: file,
+                path: target.chosen?.path ?? withoutQuery(path),
+                from: target.chosen?.by ?? file,
                 isStyle: true,
               });
           }
           const found = all.flatMap((target) =>
             target.kind === "file" ? [target.file] : [],
           );
-          if (found.length === 0) return path;
+          // Settings can give an alias another package, and the sheet stays.
+          const chosen = all.flatMap((target) =>
+            "chosen" in target && target.chosen ? [target.chosen.path] : [],
+          );
+          if (found.length + chosen.length === 0) return path;
           const query = path.slice(withoutQuery(path).length);
-          const key = quotable(found.map(pathInHash).join("|")) + query;
+          const names = [...found.map(pathInHash), ...chosen];
+          const key = quotable(names.join("|")) + query;
           if (!isSearched) targets.set(key, found);
           return key;
         });
