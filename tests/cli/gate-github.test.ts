@@ -1149,7 +1149,16 @@ describe.runIf(canPlay)("the other steps of the template", () => {
   };
   const TARGET = `publish --host github --repository ${REPOSITORY}`;
   const built = { EVENT: "workflow_run", PULLS: "[7,9]" };
-  const files = { "build.zip": "x", "gate-7/gate.json": "{}" };
+  const gateFor = (head: string) => JSON.stringify({ change: { head } });
+  const files = { "build.zip": "x", "gate-7/gate.json": gateFor(HEAD) };
+
+  it("leave out a result for a newer commit than the build", () => {
+    const newer = { ...files, "gate-7/gate.json": gateFor("b".repeat(40)) };
+    expect(publish(built, newer)).toEqual({
+      status: 0,
+      lines: [`${TARGET} --sweep`],
+    });
+  });
   const ONE = `${TARGET} --run-head ${HEAD} --gate`;
 
   it("publish each pull request that has a result, and then do not sweep", () => {
@@ -1352,18 +1361,24 @@ esac`,
     });
   });
 
-  const find = (variables: Record<string, string>) => {
-    const pulls = [
-      { number: 7, head: { sha: "a".repeat(40) } },
-      { number: 8, head: { sha: "b".repeat(40) } },
-      { number: 9, head: { sha: "a".repeat(40) } },
-    ];
-    const statuses = {
-      ["a".repeat(40)]: { statuses: [{ context: "CI", state: "success" }] },
-      ["b".repeat(40)]: {
-        statuses: [{ context: "Design review", state: "pending" }],
-      },
-    };
+  const PULLS = [
+    { number: 7, head: { sha: "a".repeat(40) } },
+    { number: 8, head: { sha: "b".repeat(40) } },
+    { number: 9, head: { sha: "a".repeat(40) } },
+  ];
+  const STATUSES: Record<string, { statuses: object[] }> = {
+    ["a".repeat(40)]: { statuses: [{ context: "CI", state: "success" }] },
+    ["b".repeat(40)]: {
+      statuses: [{ context: "Design review", state: "pending" }],
+    },
+  };
+  /** A commit without an entry in `statuses` makes the call fail. */
+  const find = (
+    variables: Record<string, string>,
+    pulls: object[] = PULLS,
+    statuses = STATUSES,
+  ) => {
+    writeFileSync(join(folder, "calls"), "");
     writeFileSync(join(folder, "pulls.json"), JSON.stringify(pulls));
     for (const [sha, body] of Object.entries(statuses))
       writeFileSync(join(folder, `${sha}.json`), JSON.stringify(body));
@@ -1374,16 +1389,88 @@ esac`,
       "Find the number",
       {
         gh: `
-case "$3" in
-  *"/pulls?"*) jq --raw-output "$5" < "$FAKE/pulls.json" ;;
-  *"/status?"*) name="\${3#*/commits/}"; jq --raw-output "$5" < "$FAKE/\${name%%/*}.json" ;;
-  *) echo "No answer for $3" >&2; exit 1 ;;
+query="\${@: -1}"
+for part in "$@"; do case "$part" in repos/*) url="$part" ;; esac; done
+echo "$url" >> "$FAKE/calls"
+page=1
+case "$url" in *"&page="*) page="\${url##*&page=}" ;; esac
+case "$url" in
+  *"/pulls?"*) jq ".[$((page * 100 - 100)):$((page * 100))]" < "$FAKE/pulls.json" | jq --raw-output "$query" ;;
+  *"/status?"*)
+    if [ -n "$ALL_DONE" ]; then echo done; exit; fi
+    name="\${url#*/commits/}"; jq --raw-output "$query" < "$FAKE/\${name%%/*}.json" ;;
+  *) echo "No answer for $url" >&2; exit 1 ;;
 esac`,
       },
-      { GITHUB_OUTPUT: output, ...variables },
+      { GITHUB_OUTPUT: output, ALL_DONE: "", ...variables },
     );
-    return { status, output: readFileSync(output, "utf8"), stdout, stderr };
+    const calls = readFileSync(join(folder, "calls"), "utf8").split("\n");
+    return {
+      ...{ status, stdout, stderr, calls },
+      output: readFileSync(output, "utf8"),
+    };
   };
+
+  describe("find what the last run left, once a day", () => {
+    const minutesAgo = (minutes: number) =>
+      new Date(Date.now() - minutes * 60_000)
+        .toISOString()
+        .replace(/\.\d+Z$/, "Z");
+    const pending = (description: string, minutes: number) => ({
+      statuses: [
+        {
+          ...{ context: "Design review", state: "pending", description },
+          updated_at: minutesAgo(minutes),
+        },
+      ],
+    });
+    const seven = (status: { statuses: object[] }) =>
+      find({ EVENT: "schedule" }, PULLS.slice(0, 1), {
+        ["a".repeat(40)]: status,
+      }).output;
+
+    it.each([RUNNING, RUNNING_AGAIN, TOO_MANY_CHANGES])(
+      "takes a commit with the text %j after 30 minutes",
+      (text) => {
+        expect(seven(pending(text, 31))).toBe("pulls=[7]\n");
+        expect(seven(pending(text, 29))).toBe("pulls=[]\n");
+      },
+    );
+
+    it("leaves a review alone that waits for a person", () => {
+      const text = "1 of 1 component waits for a design review.";
+      expect(seven(pending(text, 5000))).toBe("pulls=[]\n");
+    });
+
+    it("goes on after a failed call for one pull request", () => {
+      const { status, output, stdout } = find({ EVENT: "schedule" }, [
+        { number: 6, head: { sha: "c".repeat(40) } },
+        ...PULLS,
+      ]);
+      expect({ status, output }).toEqual({
+        status: 0,
+        output: "pulls=[7,9]\n",
+      });
+      expect(stdout).toMatch(/^::warning::.*pull request 6 /m);
+    });
+
+    it("looks at 200 at most, the newest change first, and says so", () => {
+      const many = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          number: index + 1,
+          head: { sha: String(index + 1).padStart(40, "0") },
+        }));
+      const run = { EVENT: "schedule", ALL_DONE: "1" };
+      const { status, stdout, calls } = find(run, many(201));
+      expect(status).toBe(0);
+      expect(stdout).toContain("::warning::There are more than 200");
+      expect(calls[0]).toContain("sort=updated&direction=desc");
+      const asked = calls.filter((url) => url.includes("/status?"));
+      expect(asked).toHaveLength(200);
+      expect(asked.at(-1)).toContain(String(200).padStart(40, "0"));
+      expect(find(run, many(200)).stdout).not.toContain("::warning::");
+    });
+  });
 
   it.each<[string, Record<string, string>, string]>([
     ["a person", { EVENT: "workflow_dispatch", CHOSEN: "31" }, "[31]"],

@@ -20,7 +20,8 @@ on:
   issue_comment:
     types: [created, edited, deleted]
   # A pull request can change its own "Design build", and then nothing starts this
-  # workflow. This run looks for open pull requests without the status.
+  # workflow. This run looks for open pull requests without the status, and for
+  # those whose last run stopped before its end.
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
@@ -98,12 +99,25 @@ jobs:
               ;;
             schedule)
               pulls=""
-              list="$(gh api --paginate "$open" --jq '.[] | "\(.number) \(.head.sha)"')"
+              list=""
+              for page in 1 2 3; do
+                part="$(gh api "$open&sort=updated&direction=desc&page=$page" --jq '.[] | "\(.number) \(.head.sha)"')"
+                if [ -z "$part" ]; then break; fi
+                list+="$part"$'\n'
+              done
+              if [ "$(grep --count . <<< "$list" || true)" -gt 200 ]; then
+                echo "::warning::There are more than 200 open pull requests. This run looks at the 200 with the newest change."
+              fi
+              # A run that stopped before its end left one of the three texts. No
+              # run takes 30 minutes.
               while read -r number commit; do
                 if [ -z "$number" ]; then continue; fi
-                found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | .state')"
-                if [ -z "$found" ]; then pulls="$pulls $number"; fi
-              done <<< "$list"
+                if ! found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | if .state == "pending" and (.description == "The check runs." or .description == "The check runs again." or .description == "The pull request or its merge base changed during each try. Run the check again.") and (.updated_at | fromdateiso8601) < now - 1800 then "stopped" else "done" end')"; then
+                  echo "::warning::GitHub did not say which status pull request $number has, so this run leaves it out."
+                  continue
+                fi
+                if [ -z "$found" ] || [ "$found" = stopped ]; then pulls="$pulls $number"; fi
+              done < <(sed -n 1,200p <<< "$list")
               ;;
           esac
           if [[ ! "$pulls" =~ ^[0-9[:space:]]*$ ]]; then
@@ -228,7 +242,7 @@ jobs:
         with:
           name: gate-${{ matrix.pull }}
           path: ${{ runner.temp }}/gate.json
-          # A run for an outdated commit writes no file.
+          # A run without a result leaves no file.
           if-no-files-found: ignore
           retention-days: 1
 
@@ -314,6 +328,11 @@ jobs:
             while read -r pull; do
               gate="$RUNNER_TEMP/gate-$pull/gate.json"
               if [ ! -f "$gate" ]; then continue; fi
+              # Someone pushed after this build, and the check read the new commit.
+              if [ "$(jq --raw-output '.change.head' < "$gate")" != "$BUILT" ]; then
+                echo "Pull request $pull has a newer commit, and its own build publishes that one."
+                continue
+              fi
               if publish --run-head "$BUILT" --gate "$gate" \
                 --artifact "$RUNNER_TEMP/build.zip" < /dev/null; then
                 published=1
