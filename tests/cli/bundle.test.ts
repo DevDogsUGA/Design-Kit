@@ -756,7 +756,8 @@ exports.chromium = {
       "the base has a link",
       () => {
         writePlaywright();
-        symlinkSync(app, join(base, "storybook/link"));
+        // It leads to the folder that has the link, so nobody may follow it.
+        symlinkSync(root, join(base, "storybook/link"));
       },
       "has a link in it",
     ],
