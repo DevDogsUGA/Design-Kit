@@ -1540,9 +1540,7 @@ try {
   };
   await page.route(reviewActions, holdResults);
   edit("Three");
-  // Playwright's own click takes longer. A preview that reloads before it would
-  // make it wait for a result that waits for this click.
-  await one.evaluate((node) => node.click());
+  await one.click();
   await strip.getByText("changed after you opened it").waitFor();
   sendResults();
   await page.unroute(reviewActions, holdResults);
