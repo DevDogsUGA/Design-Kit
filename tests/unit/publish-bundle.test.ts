@@ -1,0 +1,209 @@
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { checkBundle } from "../../src/publish/bundle-check";
+import { PublishError, shownName } from "../../src/publish/errors";
+import { PUBLISH_LIMITS } from "../../src/publish/files";
+import {
+  gateFile,
+  HEAD,
+  reviewFile,
+  write,
+  writeBundle,
+} from "./publish-samples";
+
+let root: string;
+let folder: string;
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-publish-")));
+  folder = join(root, "bundle");
+  writeBundle(folder);
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+const check = (limits = {}, folders = ["."]) =>
+  checkBundle(
+    folder,
+    { apps: gateFile(12, folders).apps, head: HEAD },
+    { ...PUBLISH_LIMITS, ...limits },
+  );
+function errorOf(run: () => unknown): PublishError {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof PublishError) return error;
+    throw error;
+  }
+  throw new Error("It took the bundle.");
+}
+const pathsOf = ({ files }: ReturnType<typeof check>) =>
+  files.map(({ path }) => path).sort();
+
+describe("checkBundle", () => {
+  it("has the limits of the spec", () => {
+    expect(PUBLISH_LIMITS).toEqual({
+      files: 5000,
+      bytes: 150_000_000,
+      siteBytes: 900_000_000,
+    });
+  });
+
+  it("lists the files of each app in gate.json", () => {
+    writeBundle(folder, { app: "apps/web" });
+    const checked = check({}, [".", "apps/web", "apps/new"]);
+    expect(pathsOf(checked)).toEqual([
+      "apps--web/review.json",
+      "apps--web/storybook/iframe.html",
+      "root/review.json",
+      "root/storybook/iframe.html",
+    ]);
+    expect(checked.missing).toEqual(["apps--new"]);
+    expect(checked.leftOut).toEqual([]);
+    const sizes = checked.files.map(({ bytes }) => bytes);
+    expect(checked.bytes).toBe(sizes.reduce((sum, size) => sum + size, 0));
+  });
+
+  it("leaves out what is no part of a bundle that gate.json names", () => {
+    write(folder, "index.html", "evil");
+    write(folder, "gate.json", "{}");
+    write(folder, "13/index.html", "evil");
+    write(folder, "root/index.html", "evil");
+    write(folder, "root/gate.json", "{}");
+    write(folder, "root/images/a.png", "x");
+    write(folder, "root/storybook/.assetsignore", "x");
+    write(folder, "root/storybook/.hidden/a.js", "x");
+    write(folder, "root/storybook/.git/config", "x");
+    write(folder, "root/storybook/assets/.gitattributes", "x");
+    write(folder, "root/storybook/setup.exe", "x");
+    write(folder, "root/storybook/_redirects", "x");
+    write(folder, "root/storybook/LOGO.SVG", "x");
+    const checked = check();
+    expect(pathsOf(checked)).toEqual([
+      "root/review.json",
+      "root/storybook/LOGO.SVG",
+      "root/storybook/iframe.html",
+    ]);
+    expect(checked.leftOut.map(({ path }) => path).sort()).toEqual([
+      "13",
+      "gate.json",
+      "index.html",
+      "root/gate.json",
+      "root/images",
+      "root/index.html",
+      "root/storybook/.assetsignore",
+      "root/storybook/.git",
+      "root/storybook/.hidden",
+      "root/storybook/_redirects",
+      "root/storybook/assets/.gitattributes",
+      "root/storybook/setup.exe",
+    ]);
+  });
+
+  it("needs review.json to be a file and storybook to be a folder", () => {
+    rmSync(join(folder, "root"), { recursive: true });
+    write(folder, "root/storybook", "a file");
+    write(folder, "root/review.json/a.js", "a folder");
+    expect(errorOf(check).message).toContain("no root/review.json");
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    ["to a file", "/etc/passwd", "root/storybook/a.txt"],
+    ["to a folder", "/etc", "root/storybook/etc"],
+    ["to nothing", "missing", "root/storybook/a.js"],
+    ["in the place of an app", "/etc", "apps--web"],
+    ["next to the apps", "/etc", "other"],
+  ])("refuses a link %s", (_, target, path) => {
+    symlinkSync(target, join(folder, path));
+    const { problem, message } = errorOf(() => check({}, [".", "apps/web"]));
+    expect(problem).toBe("bundle-refused");
+    expect(message).toContain("is a link");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a bundle folder that is a link",
+    () => {
+      symlinkSync(folder, join(root, "link"));
+      folder = join(root, "link");
+      expect(errorOf(check).problem).toBe("bundle-refused");
+    },
+  );
+
+  it("refuses a second name of a file from somewhere else", () => {
+    writeFileSync(join(root, "secret.txt"), "secret");
+    linkSync(join(root, "secret.txt"), join(folder, "root/storybook/a.txt"));
+    expect(errorOf(check).message).toContain("another file");
+  });
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      "git~1/config",
+      "GIT~2",
+      "a\nb.js",
+      "a\\..\\b.js",
+      'a"b.js',
+      "a:b.js",
+      "a\u202ejs.txt",
+      "a\u200bb.js",
+    ])("refuses the name %j", (name) => {
+    write(folder, `root/storybook/${name}`, "x");
+    const { problem, message } = errorOf(check);
+    expect(problem).toBe("bundle-refused");
+    expect(message).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "refuses a name that is no text",
+    () => {
+      const parent = Buffer.from(join(folder, "root/storybook/"));
+      const file = Buffer.concat([parent, Buffer.from([0x61, 0xff, 0x2e])]);
+      writeFileSync(file, "x");
+      expect(errorOf(check).problem).toBe("bundle-refused");
+    },
+  );
+
+  it("refuses too many files, too many folders and too many bytes", () => {
+    expect(pathsOf(check({ files: 2 }))).toHaveLength(2);
+    expect(errorOf(() => check({ files: 1 })).message).toContain("1 files");
+    const { bytes } = check();
+    expect(check({ bytes }).bytes).toBe(bytes);
+    expect(errorOf(() => check({ bytes: bytes - 1 })).message).toContain("MB");
+    for (const name of ["a", "b", "c", "d"])
+      mkdirSync(join(folder, "root/storybook", name));
+    expect(errorOf(() => check({ files: 2 })).message).toContain("2 files");
+  });
+
+  it.each([
+    ["no JSON", "{", "not valid JSON"],
+    ["another file", "{}", "did not write it"],
+    ["an unknown key", { ...reviewFile(), "a\n::error::b": 1 }, "unknown key"],
+    ["another app", reviewFile("apps/web"), "another app"],
+    ["another commit", reviewFile("", "c".repeat(40)), "ccc"],
+    ["no commit", reviewFile("", null), "no commit"],
+  ])("refuses a review.json with %s", (_, value, text) => {
+    const json = typeof value === "string" ? value : JSON.stringify(value);
+    write(folder, "root/review.json", json);
+    const { message } = errorOf(check);
+    expect(message).toContain(text);
+    expect(message).not.toContain("\n");
+  });
+});
+
+describe("shownName", () => {
+  it("cannot give a command to the log of GitHub", () => {
+    expect(shownName("::error::x")).toBe('"::error::x"');
+    expect(shownName("a\n::error::x")).toBe('"a ::error::x"');
+    expect(shownName("a##[add-mask]x")).not.toContain("##[");
+  });
+});

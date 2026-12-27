@@ -509,6 +509,59 @@ The previews run the code of the pull request, and `review.json` can say anythin
 
 A build is a production build of React, so Inspect names the element, its text and its path, but not the component or the line of the source. A normal `storybook build` stays as it is.
 
+### Publish a design review
+
+`design-kit publish` puts the review page, `gate.json` and the bundles of a pull request into the folder of a static site:
+
+```sh
+npx --no -- design-kit publish --site site --pull 12 --gate gate.json --bundle bundle
+```
+
+It writes `site/pr/12/` and replaces that folder as a whole. `--bundle` has one folder for each app in `gate.json`, with the id of the app as its name. `--page <folder>` names another built review page than the one in the package.
+
+The code of the pull request wrote the bundle, so the command checks all of it before it copies a file:
+
+- It refuses the whole bundle for a link, a special file, a name with a control character, a quote, a colon or a backslash, more than 5,000 files or 150 MB, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
+- It leaves out other files and names them: a folder that is no app in `gate.json`, a hidden name such as `.assetsignore` or `.git`, and a file with an ending that Design-Kit does not know.
+- It stops before the site has more than 900 MB, and names the largest pull requests.
+
+`--artifact <file>` takes the zip file of a GitHub artifact in the place of `--bundle`, and checks every entry before it unpacks one.
+
+Remove the folders of closed pull requests with the numbers of those that are open:
+
+```sh
+npx --no -- design-kit publish --site site --sweep --open 12,15
+```
+
+An empty list removes nothing and exits with 2. When no pull request is open, pass `--open none`.
+
+#### As a trusted job on GitHub
+
+With `--host github`, the command changes the branch `design-review-pages`, which GitHub Pages can show. It reads the token from `GITHUB_TOKEN`, which needs `contents: write`, `pull-requests: read` and `pages: write`. It never runs code of the pull request.
+
+```sh
+npx --no -- design-kit publish --host github --repository owner/name --run-head <commit> --gate gate.json --artifact bundle.zip
+npx --no -- design-kit publish --host github --repository owner/name --sweep
+```
+
+- `--run-head` is the commit of the build, from the event of the workflow. The command publishes only when GitHub names an open pull request with the number in `gate.json` and this commit as its newest one. Otherwise it says why and exits with 0.
+- Each run also removes the folder of every pull request that GitHub calls closed. `--sweep` does only that. `--sweep --remove 12` also removes the preview of pull request 12 while it is open, and its next build publishes it again.
+- Each push replaces the branch with one commit without a parent. The branch belongs to the job, but other files in it, such as `CNAME`, stay. When another job pushes first, the command starts again from the new branch, at most three times.
+- After a push, it asks GitHub to build the site. When GitHub refuses, you get the warning `publish.build-not-requested`.
+
+A preview is public as soon as the job ends, also for a fork whose code nobody has read. All previews and pages share one origin, so a script in one preview can read and change the pages of the others. Never put a token or a login into a page there.
+
+| ID                                                               | Meaning                                                                        |
+| :--------------------------------------------------------------- | :----------------------------------------------------------------------------- |
+| `publish.bundle-refused`                                         | The bundle has something that Design-Kit does not publish                      |
+| `publish.wrong-pull`, `publish.wrong-head`                       | The files are for another pull request or commit                               |
+| `publish.gate-invalid`, `publish.page-invalid`                   | `gate.json` or the review page is missing or damaged                           |
+| `publish.site-invalid`                                           | The folder or the branch of the site has something that Design-Kit cannot keep |
+| `publish.site-full`                                              | The site would have more than 900 MB                                           |
+| `publish.no-token`, `publish.host-failed`, `publish.push-failed` | The token is missing, or GitHub or Git failed                                  |
+| `publish.no-bundle`, `publish.unknown-pull`                      | Warnings. An app has no bundle, or GitHub does not know the number of a folder |
+| `publish.build-not-requested`                                    | A warning. The files are on the branch, and GitHub took no request for a build |
+
 ### After a killed command
 
 If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `bundle`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`. Approve in a running studio also restores the files of a killed command.
