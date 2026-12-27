@@ -111,7 +111,7 @@ function preview(pull: number, text = "story", runHead = HEAD): NewPreview {
   const { apps, change } = gate;
   const bundle = checkBundle(
     join(folder, "bundle"),
-    { apps, head: change.head },
+    { apps, head: change.head, base: change.base.commit },
     PUBLISH_LIMITS,
   );
   const page = readPage(join(root, "page"));

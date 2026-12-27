@@ -47,7 +47,7 @@ function publish(pull = 12, limits = {}) {
   const { apps, change } = gate;
   const bundle = checkBundle(
     join(root, "bundle"),
-    { apps, head: change.head },
+    { apps, head: change.head, base: change.base.commit },
     all,
   );
   const page = readPage(join(root, "page"));
@@ -146,7 +146,7 @@ describe("readGate and readPage", () => {
     const page = readPage(join(root, "page"));
     const bundle = checkBundle(
       join(root, "bundle"),
-      { apps: gate.apps, head: HEAD },
+      { apps: gate.apps, head: HEAD, base: gate.change.base.commit },
       PUBLISH_LIMITS,
     );
     expect(() =>

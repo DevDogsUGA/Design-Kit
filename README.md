@@ -386,7 +386,7 @@ To set it up:
 3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
 4. When your apps import built files of other packages, add their build to `design-build.yml`, for the pull request and for the merge base. Do not add a build to `design-review.yml`.
 
-`design-build.yml` also builds the Storybook of the merge base and installs a browser, for the [images before and after](#images-before-and-after). When one of these steps fails, the previews still work and only the images are missing. The job stops after 60 minutes.
+`design-build.yml` also builds the Storybook of the merge base and installs a browser, for the [images before and after](#images-before-and-after). When one of these steps fails, the previews still work and only the images are missing. In a repository with many apps, the ones that the job builds after 15 minutes get no images. The job stops after 90 minutes.
 
 A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the review page when you [publish one](#publish-a-design-review), and otherwise to the run. The summary of the run has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
 
@@ -613,7 +613,7 @@ The code of the pull request wrote the bundle, so the command checks all of it b
 
 - It refuses the whole bundle for a link, a special file, a name with a control character, a quote, a colon or a backslash, more than 5,000 files or 150 MB, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
 - It leaves out other files and names them: a folder that is no app in `gate.json`, a hidden name such as `.assetsignore` or `.git`, and a file with an ending that Design-Kit does not know.
-- It leaves out an image that is no PNG file, has more than 2 MB or more than 4,000 by 10,000 pixels, or is not in `images.json`. A wrong `images.json` leaves out all images of the app.
+- It leaves out an image that is no complete PNG file, is a link, has more than 2 MB or more than 4,000 by 10,000 pixels, or is not in `images.json`. A wrong `images.json`, or one that compares other commits than `gate.json`, leaves out all images of the app.
 - It stops before the site has more than 900 MB, and names the largest pull requests.
 
 `--artifact <file>` takes the zip file of a GitHub artifact in the place of `--bundle`, and checks every entry before it unpacks one.

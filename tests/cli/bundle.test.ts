@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readBundle, type ReviewBundle } from "../../src/bundle/bundle-file";
+import { findPlaywright, openCamera } from "../../src/bundle/camera";
 import { readImages } from "../../src/bundle/images-file";
 import { encodePng } from "../../src/bundle/png";
 import { readTestReport } from "../../src/bundle/test-report";
@@ -684,6 +685,14 @@ exports.chromium = {
       () => rmSync(join(base, "storybook"), { recursive: true }),
       "no built Storybook",
     ],
+    [
+      "the base has a link",
+      () => {
+        writePlaywright();
+        symlinkSync(app, join(base, "storybook/link"));
+      },
+      "has a link in it",
+    ],
   ])("still writes the bundle when %s", async (_, prepare, message) => {
     prepare();
     expect(await withImages()).toMatchObject({
@@ -691,6 +700,43 @@ exports.chromium = {
       ...diagnostic("bundle.no-images", message),
     });
     expect(readdirSync(out).sort()).toEqual(["review.json", "storybook"]);
+  });
+
+  describe("the camera", () => {
+    const view = { viewMode: "story", theme: "light" } as const;
+    async function open(launch = "") {
+      writePlaywright(launch);
+      const chromium = findPlaywright(app);
+      if (!chromium) throw new Error("There is no Playwright.");
+      const storybook = join(base, "storybook");
+      return openCamera({
+        ...{ chromium, storybooks: { base: storybook, head: storybook } },
+        ...{ size: { width: 100, height: 100 }, closeTime: 20 },
+      });
+    }
+
+    it("reads no file through a link", async () => {
+      write("secret.png", "secret", root);
+      symlinkSync(root, join(base, "storybook/link"));
+      const camera = await open();
+      const take = (id: string) => camera.take("base", { ...view, id });
+      await expect(take("ui-button--plain")).resolves.toBeDefined();
+      await expect(take("link/secret")).rejects.toThrow("No picture.");
+      await camera.close();
+    });
+
+    it("uses a browser no more that did not stop", async () => {
+      const camera = await open(`
+        const never = () => new Promise(() => {});
+        context.close = never;
+        return { isConnected: () => true, newContext: async () => context, close: never };
+      `);
+      const take = () =>
+        camera.take("head", { ...view, id: "ui-button--plain" });
+      await expect(take()).resolves.toBeDefined();
+      await expect(take()).rejects.toThrow("did not stop");
+      await camera.close();
+    });
   });
 
   it("takes no images of another commit than --base", async () => {

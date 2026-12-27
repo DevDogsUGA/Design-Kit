@@ -201,28 +201,55 @@ function readImage(value: unknown, where: string): BundleImage {
 const PNG_START = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 /** The first part has 13 bytes and the name IHDR. */
 const HEADER_START = [0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52];
-/** So many bytes of a file are enough for `refusalOfImage`. */
-export const IMAGE_HEAD_BYTES = 24;
+const HEADER_BYTES = 24;
+
+const viewOf = ({ buffer, byteOffset, byteLength }: Uint8Array) =>
+  new DataView(buffer, byteOffset, byteLength);
 
 /** From the first bytes of a PNG file. Null for any other file. */
 export function sizeOfPng(
-  head: Uint8Array,
+  file: Uint8Array,
 ): { width: number; height: number } | null {
   const start = [...PNG_START, ...HEADER_START];
-  if (head.length < IMAGE_HEAD_BYTES) return null;
-  if (start.some((byte, index) => head[index] !== byte)) return null;
-  const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  if (file.length < HEADER_BYTES) return null;
+  if (start.some((byte, index) => file[index] !== byte)) return null;
+  const view = viewOf(file);
   const [width, height] = [view.getUint32(16), view.getUint32(20)];
   return width > 0 && height > 0 ? { width, height } : null;
 }
 
-/** Why nobody may publish the image, as a part of a sentence, or null. */
-export function refusalOfImage(head: Uint8Array, bytes: number): string | null {
-  if (bytes > IMAGE_LIMITS.bytes)
-    return `it has more than ${IMAGE_LIMITS.bytes / 1_000_000} MB`;
-  const size = sizeOfPng(head);
-  if (!size) return "it is no PNG image";
-  return size.width > IMAGE_LIMITS.width || size.height > IMAGE_LIMITS.height
-    ? `it has more than ${IMAGE_LIMITS.width.toLocaleString("en")} by ${IMAGE_LIMITS.height.toLocaleString("en")} pixels`
+/**
+ * True when the parts of a PNG file follow each other up to its last byte. Each
+ * part has its length, a name of 4 letters, its content and 4 bytes of checksum.
+ */
+function isWholePng(file: Uint8Array): boolean {
+  const view = viewOf(file);
+  let start = PNG_START.length;
+  let hasPicture = false;
+  while (start + 12 <= file.length) {
+    const length = view.getUint32(start);
+    const name = String.fromCharCode(...file.subarray(start + 4, start + 8));
+    start += 12 + length;
+    if (name === "IDAT") hasPicture = true;
+    if (name === "IEND")
+      return hasPicture && length === 0 && start === file.length;
+  }
+  return false;
+}
+
+/** Whether a file with so many bytes is too large to read, or null. */
+export const refusalOfImageBytes = (bytes: number): string | null =>
+  bytes > IMAGE_LIMITS.bytes
+    ? `it has more than ${IMAGE_LIMITS.bytes / 1_000_000} MB`
     : null;
+
+/** Why nobody may publish the image, as a part of a sentence, or null. */
+export function refusalOfImage(file: Uint8Array): string | null {
+  const tooLarge = refusalOfImageBytes(file.length);
+  if (tooLarge !== null) return tooLarge;
+  const size = sizeOfPng(file);
+  if (!size) return "it is no PNG image";
+  if (size.width > IMAGE_LIMITS.width || size.height > IMAGE_LIMITS.height)
+    return `it has more than ${IMAGE_LIMITS.width.toLocaleString("en")} by ${IMAGE_LIMITS.height.toLocaleString("en")} pixels`;
+  return isWholePng(file) ? null : "it is no complete PNG image";
 }

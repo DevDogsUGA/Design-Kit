@@ -92,7 +92,10 @@ export async function runReviewPage(
       const [from, to] = [join(bundles, id), join(out, BUNDLES, id)];
       const problem = copyBundle(from, to);
       if (problem) result.diagnostics.push(describe(problem, folder, id));
-      else result.diagnostics.push(...copyImages(from, to, folder));
+      else {
+        const { commit } = gate.file.change.base;
+        result.diagnostics.push(...copyImages(from, to, folder, commit));
+      }
     }
     const sizes = Object.fromEntries(listFiles(out));
     writeFileSync(join(out, LIST), `${JSON.stringify(sizes)}\n`);
@@ -154,13 +157,19 @@ function copyBundle(from: string, to: string): "absent" | "refused" | null {
 }
 
 /** Copies the images before and after. A wrong one leaves out only itself. */
-function copyImages(from: string, to: string, folder: string): Diagnostic[] {
+function copyImages(
+  from: string,
+  to: string,
+  folder: string,
+  /** The commit that the check compared with. */
+  base: string,
+): Diagnostic[] {
   const reading = readBundle(
     readFileSync(join(from, BUNDLE_FILE_NAME), "utf8"),
   );
   // The page says what is wrong with such a file.
   if (reading.kind !== "read") return [];
-  const list = readImageList(from, reading.bundle.head);
+  const list = readImageList(from, { head: reading.bundle.head, base });
   if (list.kind === "none") return [];
   if (list.kind === "refused")
     return [

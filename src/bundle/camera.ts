@@ -5,7 +5,7 @@
  * the build.
  */
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import { extname, join, resolve } from "node:path";
@@ -59,12 +59,14 @@ export async function openCamera({
   storybooks,
   size,
   imageTime = IMAGE_TIME_MS,
+  closeTime = CLOSE_TIME_MS,
 }: {
   chromium: BrowserType;
   /** Folders with a built Storybook. */
   storybooks: Record<"base" | "head", string>;
   size: { width: number; height: number };
   imageTime?: number;
+  closeTime?: number;
 }): Promise<OpenCamera> {
   let shown = storybooks.head;
   // Both builds have the same address, because a story can show its own.
@@ -77,6 +79,8 @@ export async function openCamera({
       ...{ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false },
     });
   let browser: Browser;
+  /** It may still show a story, so nothing else can use the server. */
+  let isStuck = false;
   try {
     browser = await launch();
   } catch (error) {
@@ -88,6 +92,10 @@ export async function openCamera({
   }
   return {
     async take(side, view) {
+      if (isStuck)
+        throw new CameraError(
+          "An earlier story blocked the browser, and it did not stop.",
+        );
       if (!browser.isConnected()) browser = await launch();
       shown = storybooks[side];
       // Nothing of one image, such as its storage, reaches the next one.
@@ -115,30 +123,34 @@ export async function openCamera({
       } finally {
         const closing = opened.then((context) => context.close());
         const isClosed = await within(
-          CLOSE_TIME_MS,
+          closeTime,
           closing.then(
             () => true,
             () => false,
           ),
         );
         // The next image then starts another browser.
-        if (!isClosed) await closeBrowser(browser);
+        if (!isClosed) isStuck = !(await closeBrowser(browser, closeTime));
       }
     },
     async close() {
-      await closeBrowser(browser);
+      if (!isStuck) await closeBrowser(browser, closeTime);
       server.closeAllConnections();
       server.close();
     },
   };
 }
 
-/** A page can block a browser for ever. Playwright ends it with this process. */
-async function closeBrowser(browser: Browser): Promise<void> {
+/**
+ * False when it still runs. A page can block a browser for ever, and Playwright
+ * then ends it with this process.
+ */
+async function closeBrowser(browser: Browser, time: number): Promise<boolean> {
   await within(
-    CLOSE_TIME_MS,
+    time,
     browser.close().catch(() => {}),
   );
+  return !browser.isConnected();
 }
 
 /** Null when the work takes longer. Its result, or its error, is then lost. */
@@ -307,8 +319,12 @@ async function answer(
   // A request to a proxy has a whole address here.
   const { pathname, origin: wanted } = new URL(asked, origin);
   if (wanted !== origin) throw new Error("It is for another server.");
-  const file = join(root, decodeURIComponent(pathname));
-  if (!isInside(file, root)) throw new Error("It is outside of the folder.");
+  // A link in a build could lead to any file of this computer.
+  const [folder, file] = await Promise.all([
+    realpath(root),
+    realpath(join(root, decodeURIComponent(pathname))),
+  ]);
+  if (!isInside(file, folder)) throw new Error("It is outside of the folder.");
   return {
     type: TYPES[extname(file).toLowerCase()] ?? "application/octet-stream",
     content: await readFile(file),

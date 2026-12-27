@@ -16,6 +16,7 @@ import { PublishError, shownName } from "../../src/publish/errors";
 import { PUBLISH_LIMITS } from "../../src/publish/files";
 import { pictureOf } from "./image-samples";
 import {
+  BASE,
   gateFile,
   HEAD,
   imagesFile,
@@ -39,7 +40,7 @@ afterEach(() => {
 const check = (limits = {}, folders = ["."]) =>
   checkBundle(
     folder,
-    { apps: gateFile(12, folders).apps, head: HEAD },
+    { apps: gateFile(12, folders).apps, head: HEAD, base: BASE },
     { ...PUBLISH_LIMITS, ...limits },
   );
 function errorOf(run: () => unknown): PublishError {
@@ -144,6 +145,11 @@ describe("checkBundle", () => {
         },
         "it has more than 4,000 by 10,000 pixels",
       ],
+      [
+        "only its first bytes",
+        () => encodePng(pictureOf(2, 2)).subarray(0, 40),
+        "it is no complete PNG image",
+      ],
     ])("leave out only the one with %s", (_, content, reason) => {
       writeImages(folder);
       write(folder, "root/images/1-before.png", content());
@@ -169,6 +175,16 @@ describe("checkBundle", () => {
         JSON.stringify(imagesFile("c".repeat(40))),
         "it is for another commit",
       ],
+      [
+        "compares with another commit",
+        JSON.stringify({ ...imagesFile(), base: "c".repeat(40) }),
+        "it compares with another commit",
+      ],
+      [
+        "names no base",
+        JSON.stringify({ ...imagesFile(), base: null }),
+        "it names no commit to compare with",
+      ],
       ["is very large", " ".repeat(900_000), "it is too large"],
     ])("are all left out when images.json %s", (_, text, reason) => {
       writeImages(folder);
@@ -183,15 +199,28 @@ describe("checkBundle", () => {
     });
 
     it.skipIf(process.platform === "win32")(
-      "refuse the bundle for a link in the place of one",
+      "leave out a link in the place of one, and keep the previews",
       () => {
         writeImages(folder);
-        rmSync(join(folder, "root/images/1-after.png"));
-        symlinkSync("/etc/passwd", join(folder, "root/images/1-after.png"));
-        expect(errorOf(check).message).toContain("is a link");
-        rmSync(join(folder, "root/images"), { recursive: true });
-        symlinkSync("/etc", join(folder, "root/images"));
-        expect(errorOf(check).message).toContain("is a link");
+        const place = (path: string, target: string) => {
+          rmSync(join(folder, path), { recursive: true });
+          symlinkSync(target, join(folder, path));
+          const checked = check();
+          expect(pathsOf(checked)).toContain("root/storybook/iframe.html");
+          return { images: imagesIn(checked), reasons: reasonsOf(checked) };
+        };
+        expect(place("root/images/1-after.png", "/etc/passwd")).toEqual({
+          images: ["root/images.json", BOTH[1]],
+          reasons: [`${BOTH[0]}: it is no plain file`],
+        });
+        // Nothing behind the link is on the list.
+        const { images, reasons } = place("root/images", "/etc");
+        expect(images).toEqual([]);
+        expect(reasons.sort()).toEqual([
+          "root/images.json: there is no folder with the images",
+          "root/images: it is no plain file",
+        ]);
+        expect(place("root/images.json", "/etc/passwd").images).toEqual([]);
       },
     );
   });

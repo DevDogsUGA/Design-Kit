@@ -22,8 +22,9 @@ jobs:
     name: Build the previews
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
-    # The steps for the images may take 25 minutes of it.
-    timeout-minutes: 60
+    # The images may take 45 minutes of it: 25 for the steps before the previews,
+    # and 20 in the step that builds the previews.
+    timeout-minutes: 90
     steps:
       # The newest commit of the pull request, and not a merge with the default
       # branch. The review is for the files of that commit.
@@ -118,11 +119,16 @@ jobs:
             app="$(dirname "$file")"
             id="${app//\//--}"
             if [ "$app" = . ]; then id=root; fi
+            # One app takes images for at most 5 minutes. After 15 minutes the
+            # other apps get only previews, so that these are ready in time.
+            images=()
+            if [ "$SECONDS" -lt 900 ]; then
+              images=(--images --base-bundle "$RUNNER_TEMP/base-bundle/$id")
+            fi
             (
               cd "$app"
               npx --no -- design-kit bundle --out "$RUNNER_TEMP/bundle/$id" \
-                --head "$HEAD" --base "$BASE" \
-                --images --base-bundle "$RUNNER_TEMP/base-bundle/$id" < /dev/null
+                --head "$HEAD" --base "$BASE" "${images[@]}" < /dev/null
             )
           done < "$RUNNER_TEMP/apps"
       - name: Keep the previews for the review page

@@ -172,7 +172,7 @@ function readFiles(
     ),
     bundle: checkBundle(
       bundleFolder,
-      { apps, head: change.head },
+      { apps, head: change.head, base: change.base.commit },
       PUBLISH_LIMITS,
     ),
   };
