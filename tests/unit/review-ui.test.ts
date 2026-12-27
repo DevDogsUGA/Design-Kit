@@ -658,7 +658,7 @@ describe("where an approval stands", () => {
           standing,
           plan: {
             files: paths.map((path) => ({ path, change: "update" as const })),
-            problem,
+            ...{ problem, version: "p" },
           },
         }),
       )

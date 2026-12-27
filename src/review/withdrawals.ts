@@ -31,8 +31,8 @@ export interface FileEdit {
 }
 
 /**
- * Lists the edits and makes none. Throws when the story has the tag `agreed` in
- * a place where Design-Kit cannot change it.
+ * Lists the edits and makes none. Throws when Design-Kit cannot read the tags of
+ * the story, or cannot change its tag `agreed`.
  */
 export async function planWithdrawalEdits(
   { appDir, config }: { appDir: string; config: DesignKitConfig },
@@ -44,7 +44,7 @@ export async function planWithdrawalEdits(
     return { edits: [], changes: [] };
   const before = readFileSync(join(appDir, file));
   const content = before.toString("utf8");
-  const tags = readTags(content, file);
+  const tags = readTags(content, file, approval.item);
   const isAgreed = tags.has("agreed");
   const text = isAgreed ? propose(content, file) : content;
   const listed =
@@ -68,13 +68,20 @@ export async function planWithdrawalEdits(
   };
 }
 
-/** Nobody can say that a story is agreed when its tags cannot be read. */
-function readTags(content: string, file: string): ReadonlySet<string> {
+/** A story can compute the tag `agreed`, and that one would stay. */
+function readTags(
+  content: string,
+  file: string,
+  item: string,
+): ReadonlySet<string> {
   try {
     return readMetaTags(content, file);
   } catch (error) {
-    if (error instanceof StoryMetaError) return new Set();
-    throw error;
+    if (!(error instanceof StoryMetaError)) throw error;
+    throw new Error(
+      `Design-Kit cannot read the tags of the story, so it cannot say whether "agreed" is one of them. Nothing was withdrawn. ${error.message} Correct the tags in ${file} and try again, or delete ${approvalPath(item)} yourself.`,
+      { cause: error },
+    );
   }
 }
 

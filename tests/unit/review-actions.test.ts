@@ -43,7 +43,10 @@ const actions: StudioAction[] = [
     isWaived: true,
   },
   { type: "approve", item: "button", source: "s", plan: "p" },
-  { type: "withdraw", item: "button", approvedAt: "2026-01-10T10:00:00.000Z" },
+  {
+    ...{ type: "withdraw", item: "button", plan: "p" },
+    approvedAt: "2026-01-10T10:00:00.000Z",
+  },
 ];
 
 describe("parseAction", () => {
