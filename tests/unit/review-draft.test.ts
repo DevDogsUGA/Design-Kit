@@ -230,6 +230,41 @@ afterEach(async () => {
   rmSync(app, { recursive: true, force: true, maxRetries: 5 });
 });
 
+describe("the events of a damaged approval file", () => {
+  it("withdraw no change that only this file has", async () => {
+    const item = component("ui/chip");
+    write("design-review.json", designs([item]));
+    const book = open();
+    await choose(book, "one");
+    await finish(book, item);
+    await act(book, { type: "approve", item });
+    await book.close();
+    // As in a fresh clone.
+    rmSync(join(app, ".design-kit"), { recursive: true });
+    const clone = open();
+    const { cursor } = await clone.waitForEvents({
+      ...{ after: null, milliseconds: 0 },
+    });
+    const eventsNow = async () => {
+      const after = { after: cursor, milliseconds: 0 };
+      const { events } = await clone.waitForEvents(after);
+      return events.map(({ type }) => type);
+    };
+    const file = "design-approvals/ui-chip.json";
+    const text = readFileSync(join(app, file), "utf8");
+    write(file, "{");
+    await clone.readState();
+    expect(await eventsNow()).toEqual([]);
+    write(file, text);
+    expect((await clone.readState()).items[item]?.status).toBe("approved");
+    expect(await eventsNow()).toEqual([]);
+    // A file that is gone says nothing any more.
+    rmSync(join(app, file));
+    await clone.readState();
+    expect(await eventsNow()).toContain("change.withdrawn");
+  });
+});
+
 describe("the list in the Approve dialog", () => {
   const save = (book: ReviewBook, paths: SettingsChanges["paths"]) =>
     book.saveSettings({
