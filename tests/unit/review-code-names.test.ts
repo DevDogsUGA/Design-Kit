@@ -141,6 +141,15 @@ describe("the names that a page can set", () => {
       'import { ThemeProvider as P } from "x"; <P attribute="class" value="hero" />',
       "hero",
     ],
+    [
+      'const doc = ref.current.ownerDocument; doc.querySelector("body").className = "hero"',
+      "hero",
+    ],
+    ['getDocument()?.querySelector(":root").classList.add("hero")', "hero"],
+    ['const doc = document; doc.body.className = "hero"', "hero"],
+    ['const { body: $body } = document; $body.className = "hero"', "hero"],
+    ['const { body: raíz } = document; raíz.className = "hero"', "hero"],
+    ['({ body } = document) => { body.className = "hero"; }', "hero"],
     // One name for two elements counts for both, in the whole file.
     [
       'const f = () => { const root = document.body; root.className = "hero"; }; const g = () => { const root = ref.current; root.className = "wide"; };',
@@ -161,7 +170,7 @@ describe("the names that a page can set", () => {
     // These change another element, or no class.
     ['<Observer attribute="class" className="hero" />', ""],
     ['document.querySelector("body > p").className = "hero"', ""],
-    ['parsed.querySelector("body").className = "hero"; document.body', ""],
+    ['const { body: b } = await load(); b.className = "hero"', ""],
     ['document.body.style.overflow = "hidden"; const a = "hero"', ""],
     ['document.body.append(a); a.classList.add("hero")', ""],
     ['document.body.classList.remove("hero")', ""],

@@ -117,11 +117,15 @@ export interface SetNames {
   onPageForSure: ReadonlySet<string>;
 }
 
-/** `document.body`, `document.querySelector("html")` and the like. */
+/**
+ * `document.body`, `doc.querySelector("html")` and the like. The document can
+ * have any name, so a query for `body` in another document counts too.
+ */
 const ONE_PAGE_ELEMENT =
-  /\bdocumentElement\b|document\s*\??\.\s*body\b|document\s*\??\.\s*(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]*>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)/i;
+  /\bdocumentElement\b|doc(?:ument)?(?:\(\))?\s*[?!]?\.\s*body\b|\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]*>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)/i;
+const TAKES_BODY = /\bbody\b[^{}]*\}[\s}]*=[^;]*\bdoc(?:ument)?\b/i;
 const PAGE_ELEMENT = new RegExp(
-  `${ONE_PAGE_ELEMENT.source}|\\bbody\\b[^{}]*\\}\\s*=\\s*\\w*document\\b`,
+  `${ONE_PAGE_ELEMENT.source}|${TAKES_BODY.source}`,
   "i",
 );
 const IS_PAGE_ELEMENT = new RegExp(
@@ -276,13 +280,14 @@ function readPageClasses(
   const learn = (node: Node): void => {
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const { name, initializer } = node;
-      if (initializer && ts.isIdentifier(name)) {
-        if (isPage(initializer)) others.add(name.text);
-      } else if (initializer && /\bdocument$/i.test(initializer.getText()))
-        for (const [, body, other = body] of name
-          .getText()
-          .matchAll(/\b(documentElement|body)\b(?:\s*:\s*(\w+))?/g))
-          if (other) others.add(other);
+      if (initializer && ts.isIdentifier(name) && isPage(initializer))
+        others.add(name.text);
+    } else if (ts.isBindingElement(node) && ts.isIdentifier(node.name)) {
+      // The name in `{ body: root } = document` and in `{ documentElement }`.
+      const from = (node.propertyName ?? node.name).getText();
+      const isBody =
+        from === "body" && TAKES_BODY.test(node.parent.parent.getText());
+      if (isBody || from === "documentElement") others.add(node.name.text);
     } else if (
       ts.isBinaryExpression(node) &&
       ts.isIdentifier(node.left) &&
