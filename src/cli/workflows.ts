@@ -1,0 +1,115 @@
+/**
+ * The two workflows of the design review on GitHub. They belong to the whole
+ * repository, so they are at its root, and `design-kit.json` of each app keeps
+ * their hashes by their path from the app.
+ */
+import { existsSync } from "node:fs";
+import { join, posix, relative } from "node:path";
+import {
+  detectPackageManager,
+  findGitRoot,
+  isYarnClassic,
+  localExecPrefix,
+  type PackageManager,
+} from "../core/paths";
+import { toPosixPath } from "../core/stories";
+import { readTemplate, type RenderedTemplate } from "./doctor";
+
+const NAMES = ["design-build.yml", "design-review.yml"];
+
+interface Commands {
+  /** Runs the scripts of packages. Only the job without rights uses it. */
+  install: string;
+  /** Runs no code of a package. */
+  installWithoutScripts: string;
+  /** Lines of a step that has to come first. */
+  setup?: string;
+}
+
+const LOCKFILES: Record<PackageManager, readonly string[]> = {
+  npm: ["package-lock.json", "npm-shrinkwrap.json"],
+  pnpm: ["pnpm-lock.yaml"],
+  yarn: ["yarn.lock"],
+  bun: ["bun.lock", "bun.lockb"],
+};
+
+function commandsOf(
+  packageManager: PackageManager,
+  isClassic: boolean,
+): Commands {
+  switch (packageManager) {
+    case "npm":
+      return {
+        install: "npm ci",
+        installWithoutScripts: "npm ci --ignore-scripts",
+      };
+    case "pnpm": {
+      const install = "corepack enable && pnpm install --frozen-lockfile";
+      return { install, installWithoutScripts: `${install} --ignore-scripts` };
+    }
+    case "yarn": {
+      const install = `corepack enable && yarn install ${isClassic ? "--frozen-lockfile" : "--immutable"}`;
+      return {
+        install,
+        installWithoutScripts: `${install} ${isClassic ? "--ignore-scripts" : "--mode=skip-build"}`,
+      };
+    }
+    case "bun":
+      return {
+        install: "bun install --frozen-lockfile",
+        installWithoutScripts: "bun install --frozen-lockfile --ignore-scripts",
+        setup: `      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          no-cache: true
+`,
+      };
+  }
+}
+
+/** Empty outside a Git repository. Paths start at the app. */
+export function renderWorkflows(
+  appDir: string,
+  packageManager: PackageManager = detectPackageManager(appDir),
+): RenderedTemplate[] {
+  const root = findGitRoot(appDir);
+  if (root === null) return [];
+  const yarnClassic = packageManager === "yarn" && isYarnClassic(appDir);
+  const commands = commandsOf(packageManager, yarnClassic);
+  const runner = localExecPrefix(packageManager, { yarnClassic });
+  return NAMES.map((name) => ({
+    path: posix.join(
+      toPosixPath(relative(appDir, root)),
+      ".github/workflows",
+      name,
+    ),
+    content: readTemplate(`workflows/${name}`)
+      .replace(
+        /^ {6}- name: Install the packages/m,
+        (line) => `${commands.setup ?? ""}${line}`,
+      )
+      .replace(/(?<=^ {8}run: )npm ci( --ignore-scripts)?$/m, (_, flag) =>
+        flag ? commands.installWithoutScripts : commands.install,
+      )
+      .replaceAll("npx --no --", runner),
+  }));
+}
+
+/** What a person has to do on GitHub, because Design-Kit changes no setting. */
+export function listWorkflowSteps(
+  appDir: string,
+  packageManager: PackageManager,
+): string[] {
+  const root = findGitRoot(appDir) ?? appDir;
+  const hasLockfile = LOCKFILES[packageManager].some((name) =>
+    existsSync(join(root, name)),
+  );
+  return [
+    "Merge .github/workflows/design-build.yml and .github/workflows/design-review.yml into the default branch. The design review starts with the next pull request.",
+    'On GitHub, require the status "Design review" for the default branch: Settings, Rules, Rulesets, "Require status checks to pass". Until then a pull request can merge without a review. Design-Kit changes no setting on GitHub.',
+    ...(hasLockfile
+      ? []
+      : [
+          `The root of the repository has no lockfile of ${packageManager}. Change the line under "Install the packages" in both workflows to the folder that has one.`,
+        ]),
+  ];
+}

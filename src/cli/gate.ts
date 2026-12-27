@@ -1,45 +1,78 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type {
   CommandResult,
   Diagnostic,
+  GateReport,
   SharedCliOptions,
 } from "../core/cli-types";
-import { DesignKitConfigError, readDesignKitConfig } from "../core/config";
+import {
+  CONFIG_FILE_NAME,
+  DesignKitConfigError,
+  readDesignKitConfig,
+} from "../core/config";
 import { formatDesignKitCommand } from "../core/paths";
 import { runCommand } from "../core/transaction";
+import {
+  type AppsReading,
+  checkNamedApps,
+  listApps,
+  readApps,
+  readAppsSettings,
+} from "../gate/apps";
 import { withCheckouts } from "../gate/checkouts";
-import { decide, type DecideItem, type Decision } from "../gate/decide";
-import { readDecideItems, readGateSettings } from "../gate/items";
+import { decide, type Decision } from "../gate/decide";
+import { GATE_NAME } from "../gate/job";
 import { readRecord } from "../gate/record";
 import { readRoles } from "../gate/roles";
+import { readChanges, writeGateFile } from "../gate/write-gate-file";
 import { createLocalClient, createLocalGatekeeper } from "../host/local";
 import { type Change, HostError, type ReviewClient } from "../host/types";
 import { findRepository } from "../review/repository";
 import { createResult, errorDiagnostic, refuse } from "./add";
 
-const GATE_NAME = "Design review";
+interface SharedGateOptions extends SharedCliOptions {
+  /** Folders from the root of the repository. Empty for every app. */
+  apps: readonly string[];
+  /** Where to write `gate.json`. */
+  out: string | undefined;
+}
 
-export interface GateOptions extends SharedCliOptions {
+export interface LocalGateOptions extends SharedGateOptions {
   host: "local";
   /** A file with a record. The command saves it and does not run the gate. */
   add: string | undefined;
 }
 
+export interface GitHubGateOptions extends SharedGateOptions {
+  host: "github";
+  /** The number of the pull request. */
+  pull: number;
+  /** "owner/name". */
+  repository: string;
+  headDir: string;
+  baseDir: string;
+}
+
 /**
  * Compares the last commit with its merge base with the default branch, and says
- * whether the design review of the difference passed.
+ * whether the design review of the difference passed. In the folder of an app it
+ * checks that one, and at the root of the repository it checks every app.
  */
-export async function runGate(options: GateOptions): Promise<CommandResult> {
+export async function runLocalGate(
+  options: LocalGateOptions,
+): Promise<CommandResult> {
   const { cwd } = options;
   const result = createResult("gate");
-  try {
-    readDesignKitConfig(cwd);
-  } catch (error) {
-    if (!(error instanceof DesignKitConfigError)) throw error;
-    return refuse(result, 2, configDiagnostic(error.message));
-  }
   const repository = findRepository(cwd);
+  const isRoot = repository?.place === "";
+  if (!isRoot || existsSync(join(cwd, CONFIG_FILE_NAME)))
+    try {
+      readDesignKitConfig(cwd);
+    } catch (error) {
+      if (!(error instanceof DesignKitConfigError)) throw error;
+      return refuse(result, 2, configDiagnostic(error.message));
+    }
   if (repository === null)
     return refuse(result, 2, {
       ...errorDiagnostic(
@@ -67,27 +100,42 @@ export async function runGate(options: GateOptions): Promise<CommandResult> {
   if (head === null) throw new Error("The change has no commit.");
 
   const { root, place } = repository;
-  let read: Awaited<ReturnType<typeof readDecideItems>>;
-  let settings: ReturnType<typeof readGateSettings>;
-  try {
-    [read, settings] = await withCheckouts(
-      root,
-      { base: base.commit, head },
-      async (folders) => [
-        await readDecideItems({ ...folders, app: place, installed: root }),
+  const commits = { base: base.commit, head };
+  const { reading, settings } = await withCheckouts(
+    root,
+    commits,
+    async (roots) => {
+      const folders =
+        options.apps.length > 0
+          ? await checkNamedApps(options.apps, [roots.base, roots.head])
+          : await chooseApps(cwd, isRoot, place, roots.base);
+      return {
+        reading: await readApps({ ...roots, installed: root, folders }),
         // The merge base is a commit of the default branch.
-        readGateSettings(join(folders.base, place)),
-      ],
-    );
-  } catch (error) {
-    if (!(error instanceof DesignKitConfigError)) throw error;
+        settings: readAppsSettings(roots.base, folders),
+      };
+    },
+  );
+  if (reading.apps.length === 0)
     return refuse(result, 2, {
-      ...configDiagnostic(
-        `The last commit has no valid design-kit.json. ${error.errors.join(" ")}`,
+      ...errorDiagnostic(
+        "gate.no-app",
+        "The default branch has no app with a design-kit.json, so there is nothing to check.",
       ),
-      fix: "Commit a valid design-kit.json. The gate does not read files that are not committed.",
+      fix: "Run the command in the folder of an app, or name one with --app.",
     });
-  }
+  if (reading.broken.length > 0)
+    return refuse(
+      result,
+      2,
+      ...reading.broken.map(({ folder, errors }) => ({
+        ...configDiagnostic(
+          `The last commit has no valid design-kit.json in ${folder === "." ? "the root" : folder}. ${errors.join(" ")}`,
+        ),
+        fix: "Commit a valid design-kit.json. The gate does not read files that are not committed.",
+      })),
+    );
+  const changes = await readChanges(root, commits, reading);
 
   const comments = await client.listComments();
   let exitCode: 0 | 1 = 1;
@@ -95,45 +143,79 @@ export async function runGate(options: GateOptions): Promise<CommandResult> {
     exitCode = report.exitCode;
   });
   const decision = decide({
-    items: read.items,
+    items: reading.items,
     comments,
     roles: await readRoles(gatekeeper, comments),
     author,
     settings,
   });
   await gatekeeper.setGate(head, { name: GATE_NAME, ...decision });
+  if (options.out !== undefined)
+    writeFileSync(
+      resolve(options.out),
+      await writeGateFile(root, {
+        ...{ host: "local", repository: null, change },
+        ...{ reading, changes, decision, createdAt: new Date() },
+        authorCanApprove: settings.authorCanApprove,
+      }),
+    );
 
   const warning = await findUncommitted(root);
   return {
     ...result,
     ok: decision.state === "passed",
     exitCode,
+    created: options.out === undefined ? [] : [options.out],
     diagnostics: warning ? [warning] : [],
     nextSteps: listNextSteps(cwd, decision),
-    gate: {
-      state: decision.state,
-      text: decision.text,
-      base: base.commit,
-      head,
-      items: decision.lines.map((line) => ({
-        ...line,
-        hash: hashOf(read.items, line.story),
-      })),
-      problems: decision.problems,
-      notes: [...read.notes, ...decision.notes],
-    },
+    gate: reportOf(base.commit, head, decision, reading, [
+      ...changes.notes,
+      ...reading.notes,
+    ]),
   };
+}
+
+/** What `--json` prints for both hosts. */
+export function reportOf(
+  base: string,
+  head: string,
+  decision: Decision,
+  { apps, items }: Pick<AppsReading, "apps" | "items">,
+  notes: readonly string[],
+): GateReport {
+  const byStory = new Map(items.map((item) => [item.story, item]));
+  const { state, text, problems, lines } = decision;
+  return {
+    ...{ state, text, base, head },
+    apps: apps.map(({ folder }) => folder),
+    items: lines.map((line) => {
+      const item = byStory.get(line.story);
+      return { ...line, hash: item && "hash" in item ? item.hash : null };
+    }),
+    problems,
+    notes: [...notes, ...decision.notes],
+  };
+}
+
+/** Which apps the local gate checks. The merge base has the list. */
+async function chooseApps(
+  cwd: string,
+  isRoot: boolean,
+  place: string,
+  base: string,
+): Promise<readonly string[]> {
+  if (!isRoot) return [place];
+  const found = await listApps([base]);
+  // A new kit at the root counts too, as it does in every other folder.
+  return found.includes(".") || !existsSync(join(cwd, CONFIG_FILE_NAME))
+    ? found
+    : [".", ...found];
 }
 
 const configDiagnostic = (message: string): Diagnostic => ({
   ...errorDiagnostic("config.invalid", message),
   file: "design-kit.json",
 });
-
-function hashOf(items: readonly DecideItem[], story: string): string | null {
-  const item = items.find((entry) => entry.story === story);
-  return item && "hash" in item ? item.hash : null;
-}
 
 /** The gate reads commits, so a person can wonder why an edit changes nothing. */
 async function findUncommitted(root: string): Promise<Diagnostic | null> {

@@ -1,0 +1,73 @@
+name: Design build
+
+# This workflow builds the Storybook of each app for the review page. It runs the
+# code of the pull request, so it has no secret and may only read. Its artifact is
+# data that nobody trusts. The workflow "Design review" starts after it, and finds
+# it by the name above.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: design-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the previews
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The newest commit of the pull request, and not a merge with the default
+      # branch. The review is for the files of that commit.
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Find the merge base
+        id: base
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          branch="$(jq --null-input --raw-output 'env.BRANCH | @uri')"
+          base="$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$HEAD?per_page=1&page=2" --jq '.merge_base_commit.sha')"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: Install the packages
+        shell: bash
+        run: npm ci
+      # When your apps import built files of other packages, build those here.
+      - name: Build the Storybook of each app
+        shell: bash
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ steps.base.outputs.base }}
+        run: |
+          git ls-files -z -- design-kit.json '*/design-kit.json' > "$RUNNER_TEMP/apps"
+          while IFS= read -r -d '' file; do
+            app="$(dirname "$file")"
+            id="${app//\//--}"
+            if [ "$app" = . ]; then id=root; fi
+            (
+              cd "$app"
+              npx --no -- design-kit bundle --out "$RUNNER_TEMP/bundle/$id" \
+                --head "$HEAD" --base "$BASE" < /dev/null
+            )
+          done < "$RUNNER_TEMP/apps"
+      - name: Keep the previews for the review page
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: design-build
+          path: ${{ runner.temp }}/bundle
+          if-no-files-found: error
+          retention-days: 7

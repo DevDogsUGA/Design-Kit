@@ -1,7 +1,7 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
 import { basename, dirname, join } from "node:path";
 import type { DesignKitConfig } from "../core/config";
-import { withoutQuery } from "../core/imports";
+import { STYLE_FILE, withoutQuery } from "../core/imports";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
 import { createItemTheme } from "./item-theme";
@@ -10,6 +10,7 @@ import { createPackageScanner } from "./package-names";
 import { createPackageFinder } from "./packages";
 import type { MissingFile } from "./repository";
 import {
+  type Choice,
   createSourceFiles,
   type OpenFiles,
   type Problem,
@@ -62,6 +63,9 @@ export interface PageSourceReader {
   ) => Promise<PageSources[]>;
 }
 
+/** Ends the line of each target of `OpenFiles.resolveAll`. */
+const IN_BUILD = ["", " in a build"];
+
 /** What the imports of one file lead to. */
 interface Reached {
   files: string[];
@@ -92,16 +96,19 @@ interface Reached {
  * import has to lead to something: a file of the commit, a package of the
  * trusted checkout, or a package whose built file the commit lacks. The files of
  * `.storybook` and what they import then count for every item, because a
- * decorator or a font there changes how each story looks.
+ * decorator or a font there changes how each story looks. The files of `preview`
+ * count for every item too, and what they import does not.
  */
 export function createSourceReader({
   appDir,
   config,
   commit,
+  preview = [],
 }: {
   appDir: string;
   config: DesignKitConfig;
   commit?: CommitFiles;
+  preview?: readonly string[];
 }): SourceReader & PageSourceReader {
   const finder = createPackageFinder(commit);
   const scanner = createPackageScanner(finder, commit?.locate);
@@ -167,13 +174,15 @@ export function createSourceReader({
     const { load } = files;
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
-    const targets = new Map<string, Reached>();
+    const reachedFrom = new Map<string, Reached>();
+    const stylesOf = new Map<string, Pick<Reached, "files" | "problems">>();
     const owners = findOwners();
 
-    /** The file behind an import, or null for anything else. */
-    function resolve(specifier: string, from: string): string | null {
-      const target = files.resolve(specifier, from);
-      return target.kind === "file" ? target.file : null;
+    /** The files that an import leads to. Empty for anything else. */
+    function filesBehind(specifier: string, from: string): string[] {
+      return files
+        .resolveAll(specifier, from)
+        .flatMap((target) => (target.kind === "file" ? [target.file] : []));
     }
 
     function findOwners() {
@@ -205,11 +214,11 @@ export function createSourceReader({
       // the component wins over it.
       const claimed = claims.flatMap(({ id, story }) => {
         const component = load(story)?.component;
-        const target = component && resolve(component.specifier, story);
-        if (!target) return [];
+        if (!component) return [];
         const names = component.name === null ? undefined : [component.name];
-        return behind(target, names, ownersOf)
-          .files.filter((file) => !ownersOf(file))
+        return filesBehind(component.specifier, story)
+          .flatMap((target) => behind(target, names, ownersOf).files)
+          .filter((file) => !ownersOf(file))
           .map((file) => ({ id, file }));
       });
       for (const { id, file } of claimed) add(byFile, file, id);
@@ -230,12 +239,28 @@ export function createSourceReader({
       const more = nothingReached();
       const { links } = more;
       const seen = new Set<string>();
-      const visit = (file: string, wanted?: readonly string[]) => {
+      // A loop and not a recursion, because a chain can have thousands of files.
+      const queue = [{ file: start, wanted: names }];
+      for (let step = queue.pop(); step; step = queue.pop()) {
+        const { file, wanted } = step;
         const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
         if (!isIndex || ownersOf(file)) {
           found.add(file);
-          return;
+          continue;
         }
+        const holdersOf = (name: string) => {
+          const named = reExports.find((entry) => entry.name === name);
+          if (named) return [named];
+          const stars = reExports.filter((entry) => entry.name === null);
+          // The answer is the same for a single one, whether it has the name.
+          if (stars.length < 2) return stars;
+          const holders = stars.filter(({ specifier }) =>
+            filesBehind(specifier, file).some((target) =>
+              hasExport(target, name),
+            ),
+          );
+          return holders.length > 0 ? holders : stars;
+        };
         for (const name of wanted ?? [null]) {
           const key = `${file}\n${name ?? ""}`;
           if (seen.has(key)) continue;
@@ -244,33 +269,39 @@ export function createSourceReader({
           // A name that is gone needs a line too.
           if (holders.length === 0) links.push([file, `${name}`]);
           for (const { specifier, name: exported, source } of holders) {
-            const target = files.resolve(specifier, file);
             // `export *` passes the name on.
             const next = exported === null ? name : source;
             const query = specifier.slice(withoutQuery(specifier).length);
-            links.push([
-              file,
-              `${name ?? exported} ${next} ${target.kind === "file" ? pathInHash(target.file) + query : specifier}`,
-            ]);
-            for (const entry of note(target, more)) found.add(entry);
-            if (target.kind === "file")
-              visit(target.file, next === null ? undefined : [next]);
+            const all = files.resolveAll(specifier, file);
+            for (const [place, target] of all.entries()) {
+              const path =
+                target.kind === "file"
+                  ? pathInHash(target.file) + query
+                  : (choiceOf(target)?.path ?? specifier);
+              links.push([
+                file,
+                `${name ?? exported} ${next} ${path}${IN_BUILD[place]}`,
+              ]);
+              for (const entry of note(target, more)) found.add(entry);
+              if (target.kind === "file")
+                queue.push({
+                  file: target.file,
+                  wanted: next === null ? undefined : [next],
+                });
+            }
           }
         }
-
-        function holdersOf(name: string) {
-          const named = reExports.find((entry) => entry.name === name);
-          if (named) return [named];
-          const stars = reExports.filter((entry) => entry.name === null);
-          const holders = stars.filter(({ specifier }) => {
-            const target = resolve(specifier, file);
-            return target !== null && hasExport(target, name);
-          });
-          return holders.length > 0 ? holders : stars;
-        }
-      };
-      visit(start, names);
+      }
       return { ...more, files: [...found] };
+    }
+
+    /** The settings file that decided where an import leads. */
+    function choiceOf(target: Target): Choice | undefined {
+      if (target.kind === "missing") return undefined;
+      if (target.kind !== "file") return target.chosen;
+      return target.manifest === undefined
+        ? undefined
+        : { by: target.manifest, path: pathInHash(target.file) };
     }
 
     /** Keeps what a target says about the item, and gives the files behind it. */
@@ -301,41 +332,78 @@ export function createSourceReader({
       }
     }
 
-    function hasExport(
-      file: string,
-      name: string,
-      seen = new Set<string>(),
-    ): boolean {
-      if (seen.has(file)) return false;
-      seen.add(file);
-      const source = load(file);
-      if (!source) return false;
-      if (source.exports.names.has(name)) return true;
-      return source.exports.reExports.some((entry) => {
-        if (entry.name !== null) return false;
-        const target = resolve(entry.specifier, file);
-        return target !== null && hasExport(target, name, seen);
-      });
+    /**
+     * The style sheets behind an index file, also through exports that the item
+     * does not use. The browser loads those files too, and a sheet changes the
+     * whole page. The scripts there do not count, or one new component would
+     * change every item. So this leaves out what such a script does when it
+     * loads, such as a class that it sets on the page.
+     */
+    function stylesBehind(start: string): Pick<Reached, "files" | "problems"> {
+      let styles = stylesOf.get(start);
+      if (styles) return styles;
+      const found = new Set<string>();
+      const problems: Problem[] = [];
+      const seen = new Set([start]);
+      // A set also visits what the loop adds.
+      for (const file of seen) {
+        for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
+          if (isSearched) continue;
+          for (const target of files.resolveAll(text, file, isType)) {
+            const more = nothingReached();
+            const behindIt =
+              target.kind === "file" ? [target.file] : note(target, more);
+            problems.push(...more.problems.filter((entry) => entry.isHidden));
+            for (const entry of behindIt) {
+              if (STYLE_FILE.test(entry)) {
+                if (!themeFiles.has(entry)) found.add(entry);
+              } else if (target.kind === "file") seen.add(entry);
+            }
+          }
+        }
+      }
+      styles = { files: [...found], problems };
+      stylesOf.set(start, styles);
+      return styles;
+    }
+
+    function hasExport(start: string, name: string): boolean {
+      const seen = new Set([start]);
+      // A set also visits what the loop adds.
+      for (const file of seen) {
+        const exports = load(file)?.exports;
+        if (exports?.names.has(name)) return true;
+        for (const entry of exports?.reExports ?? []) {
+          if (entry.name !== null) continue;
+          for (const target of filesBehind(entry.specifier, file))
+            seen.add(target);
+        }
+      }
+      return false;
     }
 
     function importsOf(file: string): Reached {
-      let found = targets.get(file);
+      let found = reachedFrom.get(file);
       if (found) return found;
       found = { ...nothingReached(), showsTheme: false };
       const reached = new Set<string>();
-      const imports = load(file)?.imports ?? [];
-      for (const [place, specifier] of imports.entries()) {
-        const { text, names, isSearched, isType } = specifier;
-        if (isSearched) continue;
-        const target = files.resolve(text, file, isType);
+      const targets = (load(file)?.imports ?? []).flatMap(
+        ({ text, names, isSearched, isType }, place) =>
+          isSearched
+            ? []
+            : files.resolveAll(text, file, isType).map((target, index) => ({
+                ...{ target, text, names },
+                // A promotion can change the text of the import, but not its
+                // place.
+                line: (path: string) =>
+                  `${pathInHash(file)} ${place} ${path}${IN_BUILD[index]}`,
+              })),
+      );
+      for (const { target, text, names, line } of targets) {
         for (const entry of note(target, found)) reached.add(entry);
+        const choice = choiceOf(target);
+        if (choice) found.links.push([choice.by, line(choice.path)]);
         if (target.kind !== "file") continue;
-        // A promotion can change the text of the import, but not its place.
-        if (target.manifest)
-          found.links.push([
-            target.manifest,
-            `${pathInHash(file)} ${place} ${pathInHash(target.file)}`,
-          ]);
         // The tracer covers the files of the theme.
         if (themeFiles.has(target.file)) {
           found.showsTheme ||= withoutQuery(text) !== text;
@@ -343,6 +411,11 @@ export function createSourceReader({
         }
         const next = behind(target.file, names, owners);
         for (const entry of next.files) reached.add(entry);
+        if (commit && !next.files.includes(target.file)) {
+          const styles = stylesBehind(target.file);
+          for (const entry of styles.files) reached.add(entry);
+          found.problems.push(...styles.problems);
+        }
         found.links.push(...next.links);
         found.missing.push(...next.missing);
         found.standIns.push(...next.standIns);
@@ -350,7 +423,7 @@ export function createSourceReader({
         found.problems.push(...next.problems);
       }
       found.files = [...reached];
-      targets.set(file, found);
+      reachedFrom.set(file, found);
       return found;
     }
 
@@ -391,7 +464,7 @@ export function createSourceReader({
       ...theme.problems,
       ...theme.built.flatMap((target) => target.problems),
       ...[...setup].flatMap((file) => importsOf(file).problems),
-      ...storybook.flatMap((file) => {
+      ...[...storybook, ...preview].flatMap((file) => {
         const text = commit?.hiddenBy(file);
         return text ? [{ text, isHidden: true }] : [];
       }),
@@ -412,6 +485,7 @@ export function createSourceReader({
           ...(commit ? setup : []),
         ]);
         const quiet = [
+          ...preview,
           ...theme.built.flatMap((target) => target.quiet),
           ...[...all].flatMap((file) => importsOf(file).quiet),
         ].filter((file) => !all.has(file));

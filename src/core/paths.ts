@@ -1,6 +1,14 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
 import {
@@ -63,6 +71,8 @@ export interface FileHost {
   readText: (path: string) => string | undefined;
   /** The path behind a link in node_modules. */
   realPath: (path: string) => string;
+  /** Throws when a config file may not refer to this path. */
+  checkReference: (path: string, from: string) => void;
 }
 
 const isFileOnDisk = (path: string): boolean =>
@@ -150,6 +160,12 @@ export function detectFramework(appDir: string): Framework | null {
   return null;
 }
 
+/** The name in package.json, or else the name of the folder. */
+export function readAppName(appDir: string): string {
+  const name = readJson(join(appDir, "package.json"))?.name;
+  return typeof name === "string" && name !== "" ? name : basename(appDir);
+}
+
 /**
  * Returns the closest folder at or above `startDir` that has a `.git` entry, or
  * null outside a repository. In a git worktree `.git` is a file.
@@ -174,8 +190,9 @@ export function findGitRoot(startDir: string): string | null {
 export function resolveTsconfigAlias(
   appDir: string,
   alias: string,
+  host?: FileHost,
 ): string | null {
-  return chooseAliasTarget(findAliasTargets(appDir, alias));
+  return chooseAliasTarget(createAliasFinder(appDir, host)(alias), host);
 }
 
 /**
@@ -308,12 +325,19 @@ function readTsconfigPaths(
   // this module never need it.
   const { ts } = createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
   const folder = dirname(file);
+  const references: [path: string, from: string][] = [];
   const sys = {
     ...ts.sys,
     ...(host && {
       fileExists: host.isFile,
       directoryExists: host.isFolder,
-      readFile: host.readText,
+      readFile(path: string) {
+        const text = host.readText(path);
+        if (text !== undefined && basename(path) !== "package.json")
+          for (const reference of configReferences(ts, path, text))
+            references.push([reference, path]);
+        return text;
+      },
       realpath: host.realPath,
     }),
     // Only compilerOptions matter here, so skip the search for source files.
@@ -326,6 +350,8 @@ function readTsconfigPaths(
     undefined,
     file,
   );
+  // TypeScript catches an error of `readFile`, so this comes after it.
+  for (const [path, from] of references) host?.checkReference(path, from);
   const { baseUrl, paths, pathsBasePath } = parsed.options;
   const own: TsconfigPaths[] = paths
     ? [
@@ -345,6 +371,35 @@ function readTsconfigPaths(
       ),
     ),
   ];
+}
+
+/** The paths in `extends` and `references`. The name of a package is no path. */
+function configReferences(
+  ts: typeof TsMorph.ts,
+  file: string,
+  text: string,
+): string[] {
+  const config: unknown = ts.parseConfigFileTextToJson(file, text).config;
+  if (typeof config !== "object" || config === null) return [];
+  const bases: unknown[] = "extends" in config ? [config.extends].flat() : [];
+  const projects: unknown[] =
+    "references" in config && Array.isArray(config.references)
+      ? config.references.map((entry: unknown) =>
+          typeof entry === "object" && entry !== null && "path" in entry
+            ? entry.path
+            : null,
+        )
+      : [];
+  return [
+    ...bases.filter(
+      (path) =>
+        typeof path === "string" &&
+        (isAbsolute(path) || /^\.{1,2}([\\/]|$)/.test(path)),
+    ),
+    ...projects,
+  ]
+    .filter((path) => typeof path === "string")
+    .map((path) => resolve(dirname(file), path));
 }
 
 /** Applies TypeScript's rule: an exact key wins, then the longest prefix. */
@@ -413,12 +468,15 @@ export type ComponentsConfigResult =
 /**
  * Shared reader for shadcn's `components.json` so ESLint, init, add, and doctor
  * agree on missing files, missing `tailwind.css`, missing `aliases.ui`, and
- * unresolved tsconfig aliases.
+ * unresolved tsconfig aliases. Without `host` it reads from the disk.
  */
-export function readComponentsConfig(appDir: string): ComponentsConfigResult {
+export function readComponentsConfig(
+  appDir: string,
+  host?: FileHost,
+): ComponentsConfigResult {
   const root = resolve(appDir);
   const file = join(root, "components.json");
-  if (!existsSync(file)) {
+  if (!(host?.isFile ?? existsSync)(file)) {
     return {
       ok: false,
       file,
@@ -427,20 +485,20 @@ export function readComponentsConfig(appDir: string): ComponentsConfigResult {
     };
   }
 
-  return parseComponentsConfig(root, readFileSync(file, "utf8"));
+  const text = host ? (host.readText(file) ?? "") : readFileSync(file, "utf8");
+  return parseComponentsConfig(root, text, host);
 }
 
 /** As `readComponentsConfig`, for the text of a file that may not exist yet. */
 export function parseComponentsConfig(
   appDir: string,
   text: string,
+  host?: FileHost,
 ): ComponentsConfigResult {
   const root = resolve(appDir);
   const file = join(root, "components.json");
   const parseErrors: ParseError[] = [];
-  const raw: unknown = parse(text, parseErrors, {
-    allowTrailingComma: true,
-  });
+  const raw: unknown = parse(text, parseErrors, { allowTrailingComma: true });
   if (
     parseErrors.length > 0 ||
     typeof raw !== "object" ||
@@ -500,7 +558,7 @@ export function parseComponentsConfig(
   const resolveAliasRel = (key: keyof ComponentsJsonAliases): string | null => {
     const specifier = aliases[key];
     if (!specifier) return null;
-    const absolute = resolveTsconfigAlias(root, specifier);
+    const absolute = resolveTsconfigAlias(root, specifier, host);
     if (!absolute) {
       unresolvedAliases.push(key);
       return null;

@@ -31,7 +31,9 @@ import {
 } from "../core/notifier";
 import type { PackageManager } from "../core/paths";
 import { KIT_VERSION } from "../core/version";
+import { COMMIT_ID } from "../bundle/bundle-file";
 import { plainText } from "../gate/decide";
+import { isPageOrigin } from "../storybook/review-plugin";
 import { BUNDLED_SKILLS, runSkill } from "./skill";
 
 export interface PromoteOptions extends SharedCliOptions {
@@ -57,6 +59,7 @@ const COMMAND_NAMES: readonly CommandName[] = [
   "skill",
   "review",
   "gate",
+  "bundle",
   "mcp",
 ];
 
@@ -139,6 +142,11 @@ export function createCli(
     .option("--no-skills", "Do not install the agent skills.")
     .option("--no-prepare", "Do not add the prepare update script.")
     .option(
+      "--github-workflows",
+      "Add the GitHub workflows that check the design review of a pull request.",
+    )
+    .option("--no-github-workflows", "Do not add them, and do not ask.")
+    .option(
       "--disable-telemetry",
       "Turn off Storybook telemetry. design-kit.json keeps the setting.",
     )
@@ -157,6 +165,7 @@ export function createCli(
           install: boolean;
           skills: boolean;
           prepare: boolean;
+          githubWorkflows?: boolean;
           disableTelemetry?: boolean;
         },
       ) => {
@@ -176,6 +185,7 @@ export function createCli(
             install,
             skills,
             prepare,
+            githubWorkflows: flags.githubWorkflows,
             disableTelemetry,
             runAdd: handlers.runAdd,
           });
@@ -354,26 +364,109 @@ export function createCli(
   program
     .command("gate")
     .description(
-      "Say whether the design review of the last commit passed. Exits 1 when it did not.",
+      "Say whether the design review of a change passed. With --host local it exits 1 when it did not. With --host github it sets the status of the pull request.",
     )
     .addOption(
       new Option("--host <name>", "Where the change and the reviews are.")
-        .choices(["local"])
+        .choices(["local", "github"])
         .makeOptionMandatory(),
     )
     .option(
       "--add <file>",
-      "Save the review that this file holds, and do not run the gate.",
+      "Local: save the review that this file holds, and do not run the gate.",
+    )
+    .option(
+      "--app <folder>",
+      "Check only this app, from the root of the repository. Repeat it for more.",
+      collectFolder,
+    )
+    .option("--out <file>", "Write gate.json for the review page.")
+    .option(
+      "--pull <number>",
+      "GitHub: the number of the pull request.",
+      parsePull,
+    )
+    .option("--repository <name>", "GitHub: owner/name.", parseRepository)
+    .option("--head-dir <dir>", "GitHub: a checkout of the pull request.")
+    .option("--base-dir <dir>", "GitHub: a checkout of the merge base.")
+    .addOption(cwd())
+    .addOption(json())
+    .action(async (flags: SharedFlags & GateFlags, command: Command) => {
+      const shared = readShared(flags);
+      const { host, add, out, app: apps = [] } = flags;
+      const { pull, repository, headDir, baseDir } = flags;
+      const wrong = findWrongGateFlag(flags);
+      if (wrong !== null) command.error(`error: ${wrong}`);
+      await execute("gate", shared, async () => {
+        if (host === "local") {
+          const { runLocalGate } = await import("./gate");
+          return runLocalGate({ ...shared, host, add, apps, out });
+        }
+        if (!pull || !repository || !headDir || !baseDir)
+          throw new Error("A flag is missing.");
+        const { runGitHubGate } = await import("./gate-github");
+        return runGitHubGate({
+          ...{ ...shared, host, apps, out, pull },
+          ...{ repository, headDir, baseDir },
+        });
+      });
+    });
+
+  program
+    .command("bundle")
+    .description(
+      "Build the Storybook of a pull request as static files for a review page.",
+    )
+    .requiredOption(
+      "--out <folder>",
+      "Folder for the files. It must be new, empty, or from an earlier run.",
+    )
+    .option(
+      "--head <commit>",
+      "Full id of the commit that the files show.",
+      parseCommit,
+    )
+    .option(
+      "--base <commit>",
+      "Full id of the commit that the pull request starts from.",
+      parseCommit,
+    )
+    .option(
+      "--page-origin <origin>",
+      "Origin of the review page, such as https://example.com. Default: the origin of the files themselves.",
+      parseOrigin,
+    )
+    .option(
+      "--story-tests <report>",
+      "JSON report of the story tests, from vitest run --reporter=json.",
     )
     .addOption(cwd())
     .addOption(json())
-    .action(async (flags: SharedFlags & { host: "local"; add?: string }) => {
-      const shared = readShared(flags);
-      await execute("gate", shared, async () => {
-        const { runGate } = await import("./gate");
-        return runGate({ ...shared, host: flags.host, add: flags.add });
-      });
-    });
+    .action(
+      async (
+        flags: SharedFlags & {
+          out: string;
+          head?: string;
+          base?: string;
+          pageOrigin?: string;
+          storyTests?: string;
+        },
+      ) => {
+        const { out, head, base, pageOrigin, storyTests } = flags;
+        const shared = readShared(flags);
+        await execute("bundle", shared, async () => {
+          const { runBundle } = await import("./bundle");
+          return runBundle({
+            ...shared,
+            out,
+            head,
+            base,
+            pageOrigin,
+            storyTests,
+          });
+        });
+      },
+    );
 
   program
     .command("mcp")
@@ -519,6 +612,83 @@ function parsePort(value: string): number {
     throw new InvalidArgumentError("Pass a number from 1 to 65535.");
   }
   return port;
+}
+
+function parseCommit(value: string): string {
+  if (!COMMIT_ID.test(value))
+    throw new InvalidArgumentError(
+      "Pass the full id of a commit, as git rev-parse prints it.",
+    );
+  return value;
+}
+
+function parseOrigin(value: string): string {
+  if (!isPageOrigin(value))
+    throw new InvalidArgumentError(
+      "Pass one origin without a path, such as https://example.com.",
+    );
+  return value;
+}
+
+interface GateFlags {
+  host: "local" | "github";
+  add?: string;
+  app?: string[];
+  out?: string;
+  pull?: number;
+  repository?: string;
+  headDir?: string;
+  baseDir?: string;
+}
+
+/** Each host has flags of its own. Null when they fit. */
+function findWrongGateFlag(flags: GateFlags): string | null {
+  const own = {
+    "--pull": flags.pull,
+    "--repository": flags.repository,
+    "--head-dir": flags.headDir,
+    "--base-dir": flags.baseDir,
+  };
+  const entries = Object.entries(own);
+  if (flags.host === "github") {
+    if (flags.add !== undefined) return "--add works only with --host local.";
+    const missing = entries.find(([, value]) => value === undefined);
+    return missing ? `--host github needs ${missing[0]}.` : null;
+  }
+  const extra = entries.find(([, value]) => value !== undefined);
+  return extra ? `${extra[0]} works only with --host github.` : null;
+}
+
+/** A folder from the root of the repository, in the form that Git uses. */
+function collectFolder(value: string, before: string[] = []): string[] {
+  const folder = value.replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, "");
+  const parts = folder.split("/");
+  if (
+    folder !== "." &&
+    (/[\\\p{Cc}]/u.test(folder) ||
+      parts.some((part) => part === "" || part === "." || part === ".."))
+  )
+    throw new InvalidArgumentError(
+      'Pass a folder from the root of the repository, such as "apps/web", or ".".',
+    );
+  return before.includes(folder) ? before : [...before, folder];
+}
+
+function parsePull(value: string): number {
+  const number = Number(value);
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(number))
+    throw new InvalidArgumentError("Pass a positive whole number.");
+  return number;
+}
+
+function parseRepository(value: string): string {
+  const parts = value.split("/");
+  if (
+    parts.length !== 2 ||
+    parts.some((part) => !/^[\w.-]+$/.test(part) || /^\.+$/.test(part))
+  )
+    throw new InvalidArgumentError("Pass owner/name.");
+  return value;
 }
 
 function requireHandler<Handler>(

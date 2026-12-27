@@ -38,7 +38,11 @@ import {
 import pkg from "../../package.json";
 import Link, { type LinkProps } from "../../src/storybook/next-link";
 import * as navigation from "../../src/storybook/next-navigation";
-import { reviewFramePlugin } from "../../src/storybook/review-plugin";
+import {
+  bundleFramePlugin,
+  isPageOrigin,
+  reviewFramePlugin,
+} from "../../src/storybook/review-plugin";
 import { toViteAlias } from "../../src/storybook/vite";
 import { measureContrast } from "../../src/theme/contrast";
 import { parseTheme, resolveToken } from "../../src/theme/parse";
@@ -202,6 +206,98 @@ describe("createStorybookViteConfig", () => {
       vi.unstubAllEnvs();
     }
   });
+  it("adds the script of a bundle only when the bundle command builds", async () => {
+    const plugins = async () =>
+      (await createStorybookViteConfig()({ plugins: [] })).plugins;
+    expect(await plugins()).toEqual([]);
+    vi.stubEnv("DESIGN_KIT_BUNDLE_ORIGIN", "own");
+    try {
+      // Vitest sets this for story tests, and also for this test.
+      expect(await plugins()).toEqual([]);
+      vi.stubEnv("VITEST", "");
+      expect(await plugins()).toMatchObject([
+        { name: "design-kit:bundle-frame", apply: "build" },
+      ]);
+      vi.stubEnv("DESIGN_KIT_BUNDLE_ORIGIN", "*");
+      await expect(plugins()).rejects.toThrow("must be");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it.each([
+    ["*", false],
+    ["null", false],
+    ["https://example.com/", false],
+    ["https://example.com/pr/12", false],
+    ["https://user@example.com", false],
+    ["HTTPS://example.com", false],
+    ["https://*.example.com", false],
+    ["file:///x", false],
+    ["javascript:alert(1)", false],
+    ["https://a.com,https://b.com", false],
+    ["https://example.com", true],
+    ["http://127.0.0.1:4500", true],
+  ])("takes %s as the origin of a page: %s", (origin, expected) => {
+    expect(isPageOrigin(origin)).toBe(expected);
+    if (!expected) expect(() => bundleFramePlugin(origin)).toThrow("must be");
+  });
+  it.each([
+    ["own", "startReviewFrame(location.origin)"],
+    [
+      "https://example.com",
+      /startReviewFrame\([`"']https:\/\/example\.com[`"']\)/,
+    ],
+  ])(
+    "puts the script into the page of a build for %s",
+    async (origin, call) => {
+      const root = mkdtempSync(join(tmpdir(), "design-kit-bundle-"));
+      try {
+        writeFileSync(
+          join(root, "index.html"),
+          "<html><head><script>before()</script></head><body></body></html>",
+        );
+        writeFileSync(
+          join(root, "frame.js"),
+          "export const startReviewFrame = (...all) => console.log(all);",
+        );
+        const result = await build({
+          root,
+          configFile: false,
+          logLevel: "silent",
+          build: { write: false, minify: false, modulePreload: false },
+          resolve: {
+            alias: {
+              "@devdogsuga/design-kit/storybook/review-frame": join(
+                root,
+                "frame.js",
+              ),
+            },
+          },
+          plugins: [bundleFramePlugin(origin)],
+        });
+        const [output] = Array.isArray(result) ? result : [result];
+        if (!output || !("output" in output)) throw new Error("No output.");
+        const texts = output.output.map((file) =>
+          file.type === "chunk" ? file.code : String(file.source),
+        );
+        const page = texts.find((text) => text.includes("<html>")) ?? "";
+        expect(page).toContain(
+          `<meta name="design-kit-bundle" content="${origin}">`,
+        );
+        // React Grab fails on a hook without a value, so this comes before it.
+        const order = [
+          "before()",
+          "delete window.__REACT_DEVTOOLS_GLOBAL_HOOK__",
+          '<script type="module"',
+        ].map((part) => page.indexOf(part));
+        expect(order).not.toContain(-1);
+        expect(order).toEqual(order.toSorted((a, b) => a - b));
+        expect(texts.join("\n")).toMatch(call);
+      } finally {
+        rmSync(root, { recursive: true });
+      }
+    },
+  );
   it("does not watch the files that the studio writes", async () => {
     const root = mkdtempSync(join(tmpdir(), "design-kit-watch-"));
     const server = await createServer({

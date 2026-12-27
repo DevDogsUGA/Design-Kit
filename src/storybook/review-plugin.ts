@@ -11,6 +11,14 @@ import {
 export const REVIEW_ORIGIN_VARIABLE = "DESIGN_KIT_REVIEW_ORIGIN";
 /** The process id of `design-kit review`. */
 export const REVIEW_PROCESS_VARIABLE = "DESIGN_KIT_REVIEW_PROCESS";
+/**
+ * `design-kit bundle` sets this variable when it builds Storybook. It holds the
+ * origin of the review page, or `OWN_ORIGIN`.
+ */
+export const BUNDLE_ORIGIN_VARIABLE = "DESIGN_KIT_BUNDLE_ORIGIN";
+export const OWN_ORIGIN = "own";
+/** The name of the `meta` tag in the preview page of a bundle. */
+export const BUNDLE_META = "design-kit-bundle";
 const PROCESS_CHECK_MS = 2000;
 
 /**
@@ -41,6 +49,7 @@ export const REVIEW_FILES = [
   `**/${DESIGN_FILE_NAME}`,
 ];
 const MODULE = "virtual:design-kit-review";
+const REACT_HOOK = "__REACT_DEVTOOLS_GLOBAL_HOOK__";
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
 
 /**
@@ -98,6 +107,64 @@ export function reviewFramePlugin(origin: string): Plugin {
         injectTo: "head",
       },
     ],
+  };
+}
+
+/**
+ * True for the origin of a web page, without a path or a slash at the end. A
+ * star would match no page, because the script compares the whole text.
+ */
+export function isPageOrigin(value: string): boolean {
+  if (!/^https?:\/\/[^*]+$/.test(value) || !URL.canParse(value)) return false;
+  return new URL(value).origin === value;
+}
+
+/**
+ * Adds the review script to the preview page of a build, for a review page that
+ * `origin` names. `OWN_ORIGIN` stands for the origin that the preview itself is
+ * on, which nobody knows during the build. A build has no server, so the script
+ * gets no hot updates. The `meta` tag shows `design-kit bundle` that the app's
+ * Storybook config used this plugin.
+ */
+export function bundleFramePlugin(origin: string): Plugin {
+  if (origin !== OWN_ORIGIN && !isPageOrigin(origin))
+    throw new Error(
+      `${BUNDLE_ORIGIN_VARIABLE} must be "${OWN_ORIGIN}" or an origin, such as https://example.com. It is "${origin}".`,
+    );
+  const accepted =
+    origin === OWN_ORIGIN ? "location.origin" : JSON.stringify(origin);
+  return {
+    name: "design-kit:bundle-frame",
+    apply: "build",
+    resolveId: (id) => (id === MODULE ? `\0${MODULE}` : undefined),
+    load: (id) =>
+      id === `\0${MODULE}`
+        ? `import { startReviewFrame } from ${JSON.stringify(ENTRY)};\nstartReviewFrame(${accepted});`
+        : undefined,
+    transformIndexHtml: {
+      // Vite looks for scripts to bundle after this step.
+      order: "pre",
+      handler: () => [
+        {
+          tag: "meta",
+          attrs: { name: BUNDLE_META, content: origin },
+          injectTo: "head",
+        },
+        {
+          // In a frame, Storybook copies this variable from the top page, also
+          // when that page has none. React Grab then finds the name without a
+          // value and stops the whole preview with an error.
+          tag: "script",
+          children: `if (!window.${REACT_HOOK}) delete window.${REACT_HOOK};`,
+          injectTo: "head",
+        },
+        {
+          tag: "script",
+          attrs: { type: "module", src: MODULE },
+          injectTo: "head",
+        },
+      ],
+    },
   };
 }
 

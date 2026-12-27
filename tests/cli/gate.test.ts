@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -14,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS } from "../../src/core/config";
+import { readGateFile } from "../../src/gate/gate-file";
 import type { RecordItem } from "../../src/gate/record";
 
 /** The app is in a folder of the repository, as in a monorepo. */
@@ -229,6 +231,10 @@ describe("design-kit gate --host local", () => {
       `${APP}/src/ui/card.tsx`,
       'import { ghost } from "ghost";\nexport const card = ghost;\n',
     );
+    write(
+      `${APP}/package.json`,
+      '{ "name": "web", "dependencies": { "ghost": "1.0.0" } }',
+    );
     commit("Ghost");
     const { exitCode, text } = await run();
     expect(exitCode).toBe(1);
@@ -268,7 +274,7 @@ describe("design-kit gate --host local", () => {
   });
 
   it("refuses a folder without a config, and one without a repository", async () => {
-    app = root;
+    app = join(root, "apps");
     expect(idsOf(await runJson())).toEqual(["config.invalid"]);
     app = join(folder, "alone");
     mkdirSync(app);
@@ -284,6 +290,126 @@ describe("design-kit gate --host local", () => {
     const result = await runJson();
     expect(result.exitCode).toBe(2);
     expect(idsOf(result)).toEqual(["gate.no-repository"]);
+  });
+
+  describe("with several apps", () => {
+    const SITE_CARD = "apps/site/src/ui/card.stories.tsx";
+    const writeSite = (code: string) => {
+      write("apps/site/package.json", '{ "name": "site" }');
+      write("apps/site/src/theme.css", "@theme { --color-card: white; }\n");
+      write(
+        "apps/site/design-kit.json",
+        JSON.stringify({
+          schemaVersion: 1,
+          kitVersion: "0.5.0",
+          framework: "vite",
+          paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/theme.css" },
+        }),
+      );
+      write(
+        "apps/site/src/ui/card.tsx",
+        `export const card = () => ${code};\n`,
+      );
+      write(
+        SITE_CARD,
+        'import { card } from "./card";\nexport default { component: card };\n',
+      );
+    };
+    const storiesOf = ({ gate }: CommandResult) =>
+      gate?.items.map(({ story }) => story);
+
+    beforeEach(() => {
+      git("switch", "main");
+      writeSite('"p-1"');
+      commit("Site");
+      git("switch", "feat/card");
+      git("merge", "--ff-only", "main");
+      writeComponent("card", '"bg-card p-2"');
+      writeSite('"p-2"');
+      commit("Both cards");
+    });
+
+    it("checks all of them at the root, and one in its folder", async () => {
+      expect(storiesOf(await runJson())).toEqual([CARD]);
+      expect(storiesOf(await runJson("--app", "apps/site"))).toEqual([
+        SITE_CARD,
+      ]);
+      app = root;
+      const all = await runJson();
+      expect(storiesOf(all)).toEqual([SITE_CARD, CARD]);
+      expect(all.gate?.apps).toEqual(["apps/site", "apps/web"]);
+      expect(all.gate?.text).toContain("2 of 2 components wait");
+    });
+
+    it("takes one review for all, and writes one gate.json", async () => {
+      app = root;
+      await save(
+        {
+          ...{ story: SITE_CARD, verdict: "approved" },
+          hash: await hashOf(SITE_CARD),
+        },
+        { story: CARD, verdict: "approved", hash: await hashOf(CARD) },
+      );
+      const out = join(folder, "gate.json");
+      const result = await runJson("--out", out);
+      expect(result.exitCode).toBe(0);
+      expect(result.created).toEqual([out]);
+      const read = readGateFile(readFileSync(out, "utf8"));
+      if (read.kind !== "read") throw new Error(read.error);
+      expect(read.gate).toMatchObject({
+        host: "local",
+        repository: null,
+        apps: [
+          { folder: "apps/site", id: "apps--site" },
+          { folder: "apps/web", id: "apps--web" },
+        ],
+      });
+      expect(
+        read.gate.items.map(({ story, app: id, state }) => [story, id, state]),
+      ).toEqual([
+        [SITE_CARD, "apps--site", "changed"],
+        [BADGE, "apps--web", "unchanged"],
+        [CARD, "apps--web", "changed"],
+      ]);
+    });
+
+    it("refuses a name that is no app", async () => {
+      const result = await runJson("--app", "apps/wbe");
+      expect(result.exitCode).toBe(1);
+      expect(result.diagnostics[0]?.message).toContain("apps/wbe");
+      for (const name of ["", "..", "/apps", "apps//web"])
+        expect((await runJson("--app", name)).exitCode).toBe(2);
+    });
+
+    it("says that the root has no app when none is there", async () => {
+      git("switch", "main");
+      for (const name of ["web", "site"])
+        rmSync(join(root, "apps", name, "design-kit.json"));
+      commit("No kit");
+      git("switch", "--create", "feat/other");
+      write("a.txt", "a");
+      commit("A");
+      app = root;
+      expect(idsOf(await runJson())).toEqual(["gate.no-app"]);
+    });
+  });
+
+  it("takes only the flags of its host", async () => {
+    for (const args of [
+      ["--host", "local", "--pull", "1"],
+      ["--host", "local", "--head-dir", "x"],
+      ["--host", "github", "--pull", "1"],
+      ["--host", "github", "--add", "x"],
+      [
+        ...["--host", "github", "--pull", "0", "--repository", "a/b"],
+        ...["--head-dir", "x", "--base-dir", "y"],
+      ],
+      [
+        ...["--host", "github", "--pull", "1", "--repository", "a/b/c"],
+        ...["--head-dir", "x", "--base-dir", "y"],
+      ],
+    ])
+      expect(await runCli(["gate", "--json", "--cwd", app, ...args])).toBe(2);
   });
 
   it("says what to do when Git knows no default branch", async () => {
