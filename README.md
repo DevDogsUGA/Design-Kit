@@ -64,7 +64,7 @@ When `components.json` points `aliases.utils` at an existing local helper file t
 
 ### Package managers
 
-The `design-kit` commands in this README use npm. Replace `npx --no --` with the start for your package manager. The first `init` needs a command that downloads the package, and every later command runs the one that the app installed. `init`, `update`, and `design-kit skill` write the commands in the skills with the runner of the project.
+The commands in this README use npm. Replace `npx --no --` with the start for your package manager, and `npm run` with `pnpm run`, `yarn run` or `bun run`. Corepack stops `npm` and `npx` in a project whose `packageManager` field names another one. The first `init` needs a command that downloads the package, and every later command runs the one that the app installed. `init`, `update`, and `design-kit skill` write the commands in the skills with the runner of the project.
 
 | Project          | First install                          | Start of each later command |
 | :--------------- | :------------------------------------- | :-------------------------- |

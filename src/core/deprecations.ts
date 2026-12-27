@@ -67,6 +67,7 @@ export function findDeprecatedUses(
     } catch {
       return [];
     }
+    if (file.endsWith(".mdx")) text = withoutCodeExamples(text);
     return [
       ...(PREVIEW_FILE.test(file) && usesAnnotations(text)
         ? [{ ...ANNOTATIONS, file }]
@@ -154,7 +155,10 @@ function listScripts({ fs, path }: DeprecationHost, appDir: string): string[] {
   return files.sort();
 }
 
-const ANNOTATIONS_KEY = /(?<![\w$.])annotations\s*(?:,|\}|:(?!\s*false\b))/;
+/** The key of an option that is on, or a short form of it. */
+const ANNOTATIONS_KEY = /^annotations\s*(?:$|:(?!\s*false\b))/;
+/** The same, anywhere in a piece of code. */
+const ANNOTATIONS_INSIDE = /(?<![\w$.])annotations\s*(?:,|\}|:(?!\s*false\b))/;
 
 function usesAnnotations(source: string): boolean {
   if (!source.includes("annotations")) return false;
@@ -165,26 +169,65 @@ function usesAnnotations(source: string): boolean {
       "annotations",
     ),
   );
-  if (!/\bcreateStorybookPreview\b/.test(code)) return false;
-  const [, options] =
-    /\bcreateStorybookPreview\s*\(\s*(\{[^]*)/.exec(code) ?? [];
-  const own = options === undefined ? null : ownKeysOf(options);
-  // The options can come from an object that the file has somewhere else.
-  return ANNOTATIONS_KEY.test(own === null || own.includes("...") ? code : own);
+  const call = /\bcreateStorybookPreview\s*(?=\()/.exec(code);
+  if (!call) return false;
+  const [options = ""] = listEntries(code.slice(call.index + call[0].length));
+  return hasAnnotations(options, code);
 }
 
-/** The text of the first object in the code, without what is nested in it. */
-function ownKeysOf(code: string): string {
-  let depth = 0;
-  let own = "";
-  for (const sign of code) {
-    if ("{[(".includes(sign)) depth += 1;
-    if (depth === 1) own += sign;
-    if ("}])".includes(sign)) depth -= 1;
-    if (depth === 0) break;
-  }
-  return own;
+/** Whether the value of an expression has the option. */
+function hasAnnotations(
+  expression: string,
+  code: string,
+  /** Names that this search has followed. */
+  followed: readonly string[] = [],
+): boolean {
+  const value = expression.trim();
+  if (value.startsWith("{"))
+    return listEntries(value).some((entry) =>
+      entry.startsWith("...")
+        ? hasAnnotations(entry.slice(3), code, followed)
+        : ANNOTATIONS_KEY.test(entry),
+    );
+  const name = /^([\w$]+)(?:\s+(?:as|satisfies)\b[^]*)?$/.exec(value)?.[1];
+  // Such as `...(isDev && { annotations: true })`.
+  if (name === undefined) return ANNOTATIONS_INSIDE.test(value);
+  if (followed.includes(name)) return false;
+  const declaration = new RegExp(
+    String.raw`\b(?:const|let|var)\s+${name.replaceAll("$", String.raw`\$`)}(?![\w$])[^=;]*=\s*(?=[\w$]+|\{)`,
+  ).exec(code);
+  // Another file can have it, and nothing here says what is in it.
+  if (!declaration) return false;
+  const rest = code.slice(declaration.index + declaration[0].length);
+  const assigned = rest.startsWith("{") ? rest : /^[\w$]+/.exec(rest)?.[0];
+  return hasAnnotations(assigned ?? "", code, [...followed, name]);
 }
+
+/** What stands between the commas of the first pair of brackets. */
+function listEntries(code: string): string[] {
+  const entries: string[] = [];
+  let depth = 0;
+  let entry = "";
+  for (const sign of code) {
+    if ("}])".includes(sign)) depth -= 1;
+    if (depth === 0 && "}])".includes(sign)) break;
+    if (depth === 1 && sign === ",") {
+      entries.push(entry.trim());
+      entry = "";
+    } else if (depth > 0) entry += sign;
+    if ("{[(".includes(sign)) depth += 1;
+  }
+  return [...entries, entry.trim()].filter(Boolean);
+}
+
+/** MDX shows the code in fences and between backticks, and runs none of it. */
+const withoutCodeExamples = (text: string): string =>
+  text
+    .replaceAll(
+      /^([ \t>]*)(`{3,}|~{3,})[^]*?(?:^[ \t>]*\2[`~]*[ \t]*$|$(?![^]))/gm,
+      "",
+    )
+    .replaceAll(/(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g, "");
 
 function usesCanvas(source: string): boolean {
   if (!source.includes("PrototypeCanvas")) return false;
