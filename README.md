@@ -56,6 +56,13 @@ The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
 `init` adds the script `review`, which starts the review studio, unless `package.json` has a script with that name. It also adds `design-kit update --on-prepare` to the `prepare` script in `package.json`. After an install, that script offers to update the generated files when the package is newer than they are. Pass `--no-prepare` to leave the script out. Pass `--disable-telemetry` to persist `disableTelemetry: true` in `design-kit.json` so `.storybook/main.ts` stays managed by `design-kit update`.
 
+When the app has no `components.json`, `init` looks at your CSS files first.
+
+- If they hold your own variables or rules, `init` writes `components.json` from the import alias in `tsconfig.json` and the file that imports Tailwind CSS. It does not change your styles. If it cannot tell which file or alias to use, it stops and changes nothing.
+- If the app only imports Tailwind CSS, `init` runs `shadcn init` with the preset `nova`. That adds packages, writes the variables of the preset to the global CSS file, and can load its font in the root layout. Look at those files before you commit. To choose another preset, run `shadcn init` yourself before `init`.
+
+In a repository with several apps, run each command in the folder of the app, or pass `--cwd <folder>`. Each app has its own `design-kit.json`, Storybook, and approvals. Storybook installs its skills once in the root of the repository.
+
 In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.
 
 When `paths.theme` uses unconditional `@import` rules for local or package `.css` files, `init`, `doctor`, and the Vitest contrast checks follow those imports in cascade order. A file that the cascade applies twice counts twice, and the later copy wins. As in a browser, an `@import` after any rule other than `@charset`, another `@import`, or `@layer a, b;` does not count. An `@import` of a theme file with `layer` or `layer(name)` stops the check with an error, because Design-Kit cannot measure the precedence of cascade layers. List those files in `cssFiles` instead, or remove the `layer` modifier.
@@ -176,6 +183,7 @@ A move can change the Storybook id of a component. Approve then writes the new i
 When a play function fails in a preview, the studio runs the story test of that story at the same size and in the same theme, and the result of the test counts. A story in the studio gets no keyboard focus from Chrome, and a story test has a page of its own. This needs `createStorybookTestProject()` from this version in the Vitest config. If the test cannot run, the failure stays and its text says why. When only the story test passes, the Variations step shows "Story test passed", because the preview then may show another state than the story ends in.
 
 - A failed play function stays open until its story test passes or you run the checks again. A preview that you open later does not clear it.
+- In a preview, `prefers-color-scheme` follows the theme of that preview. In a story test it is light, unless `contextOptions` sets `colorScheme`.
 - Storybook runs a play function before `withThemeByClassName` sets the class, so a play function cannot tell the dark theme from the light one. Axe runs after it.
 - When the app has `@storybook/addon-a11y`, a story that sends no axe result stays open, unless it turns axe off. Without the addon, a finished story counts, and the panel says that axe is not installed. A later run without an axe result opens the check again.
 - Check results that an earlier version saved do not say which theme they had, so those checks run again.
@@ -373,7 +381,7 @@ In an entry, `*` matches one or more characters. An entry also matches the class
 
 The `ScaleSpecimens` and `ContrastMatrix` blocks accept a `fontFamily` prop.
 
-In a vinext app, Storybook's dev server cannot load the real `next/link` and `next/navigation` modules. The package has a stub for each one: `@devdogsuga/design-kit/storybook/next-link` and `@devdogsuga/design-kit/storybook/next-navigation`. `createNextStorybookAliases()` returns the aliases for both:
+In a vinext app, `createStorybookMain()` removes the vinext plugins and lets Vite resolve the `paths` of `tsconfig.json`. Storybook's dev server cannot load the real `next/link` and `next/navigation` modules. The package has a stub for each one: `@devdogsuga/design-kit/storybook/next-link` and `@devdogsuga/design-kit/storybook/next-navigation`. `createNextStorybookAliases()` returns the aliases for both:
 
 ```ts
 // .storybook/main.ts

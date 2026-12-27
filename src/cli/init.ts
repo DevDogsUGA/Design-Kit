@@ -26,6 +26,7 @@ import type {
   RunAddFn,
   SharedCliOptions,
 } from "../core/cli-types";
+import { planComponentsFile } from "../core/components-file";
 import {
   COLOR_SCHEMES,
   type ColorScheme,
@@ -235,8 +236,19 @@ async function initialize(
   }
 
   let components = readComponentsConfig(appDir);
-  const needsShadcn =
-    !components.ok && components.reason === "missing" && options.install;
+  const plan =
+    !components.ok && components.reason === "missing"
+      ? planComponentsFile(appDir, framework, existingConfig?.paths.theme)
+      : null;
+  if (plan?.kind === "stop") {
+    return failedResult(result, 2, {
+      id: "components.invalid",
+      message: plan.message,
+      file: "components.json",
+    });
+  }
+  if (plan?.kind === "write") components = plan.components;
+  const needsShadcn = plan?.kind === "shadcn" && options.install;
   const readThemePath = () =>
     existingConfig?.paths.theme ??
     themePath(components.ok ? components.config : undefined);
@@ -258,12 +270,13 @@ async function initialize(
     );
   }
 
-  // 2. Run shadcn init.
+  // 2. Run shadcn init in an app without styles of its own.
   if (needsShadcn) {
     if (dryRun) {
       result.created.push("components.json");
       result.nextSteps.push(
         "This plan uses default paths, because components.json does not exist yet.",
+        `A real run starts "shadcn init" with the preset nova. It also adds packages, writes variables to the global CSS file, and can load a font in the root layout.`,
       );
     } else {
       const { command, args } = downloadCommand(
@@ -277,6 +290,9 @@ async function initialize(
           "radix",
           "--css-variables",
           "--no-monorepo",
+          // Without a preset, shadcn asks for one, and nobody can answer here.
+          "--preset",
+          "nova",
         ],
       );
       const output = await run(command, args, { cwd: appDir, echo: true });
@@ -289,7 +305,7 @@ async function initialize(
       }
       result.created.push("components.json");
       result.nextSteps.push(
-        "Review the theme file that shadcn init edited before you commit.",
+        "Before you commit, review what shadcn init changed: package.json, the global CSS file, and the root layout, where it can load a font.",
       );
       components = readComponentsConfig(appDir);
     }
@@ -303,7 +319,7 @@ async function initialize(
     });
   }
 
-  // 3. Write design-kit.json.
+  // 3. Write design-kit.json, and components.json when shadcn did not.
   let theme: ThemeInfo;
   try {
     theme = readThemeInfo(appDir, readThemePath());
@@ -340,6 +356,12 @@ async function initialize(
       ? { packageManager: recordedPackageManager }
       : {}),
   };
+  if (plan?.kind === "write") {
+    files.write("components.json", plan.text);
+    result.nextSteps.push(
+      `Check the style and the aliases in components.json. They come from tsconfig.json and ${readThemePath()}. init does not run "shadcn init" here, because that changes the styles of an app.`,
+    );
+  }
   files.writeConfig(config);
 
   // A project with its own cn helper at aliases.utils needs no cn package.
@@ -2590,12 +2612,12 @@ async function installStorybookSkills(
   result: CommandResult,
 ): Promise<string[]> {
   const { appDir } = files;
-  const hasSkills = [appDir, findGitRoot(appDir) ?? appDir].some((folder) =>
+  const root = findGitRoot(appDir) ?? appDir;
+  const hasSkills = (folder: string) =>
     [".agents", ".claude"].some((agent) =>
       existsSync(join(folder, agent, "skills", "write-stories", "SKILL.md")),
-    ),
-  );
-  if (hasSkills || !run) return [];
+    );
+  if (hasSkills(appDir) || hasSkills(root) || !run) return [];
 
   // Storybook adds a section of about 14 lines to these files. The block from
   // addSkillPointer replaces that section.
@@ -2624,6 +2646,11 @@ async function installStorybookSkills(
         "automigrate skills --yes",
         packageManager,
       ),
+    );
+  }
+  if (!hasSkills(appDir) && hasSkills(root)) {
+    result.nextSteps.push(
+      "Storybook installed its skills in the root of the repository, for every app in it. Before you commit, check the skill folders there and the section that Storybook adds to AGENTS.md or CLAUDE.md.",
     );
   }
   return changed;
