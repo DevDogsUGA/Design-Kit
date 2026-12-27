@@ -34,6 +34,7 @@ import { KIT_VERSION } from "../core/version";
 import { COMMIT_ID } from "../bundle/bundle-file";
 import { plainText } from "../gate/decide";
 import { isPageOrigin } from "../storybook/review-plugin";
+import type { PreviewSource, PublishWork, Repository } from "./publish";
 import { BUNDLED_SKILLS, runSkill } from "./skill";
 
 export interface PromoteOptions extends SharedCliOptions {
@@ -60,6 +61,7 @@ const COMMAND_NAMES: readonly CommandName[] = [
   "review",
   "gate",
   "bundle",
+  "publish",
   "mcp",
 ];
 
@@ -435,6 +437,71 @@ export function createCli(
     );
 
   program
+    .command("publish")
+    .description(
+      "Put the review page and the bundle of a pull request into a site, or remove them.",
+    )
+    .option("--site <folder>", "Folder of the site. Only this folder changes.")
+    .addOption(
+      new Option(
+        "--host <name>",
+        "Change the published site of a repository, as a trusted job.",
+      )
+        .choices(["github"])
+        .conflicts(["site", "pull", "open"]),
+    )
+    .option(
+      "--repository <owner/name>",
+      "Repository on GitHub, for --host.",
+      parseRepository,
+    )
+    .option("--pull <number>", "Number of the pull request.", parsePull)
+    .option(
+      "--run-head <commit>",
+      "Full id of the commit of the build, from the event. For --host.",
+      parseCommit,
+    )
+    .option("--gate <file>", "gate.json, from design-kit gate --out.")
+    .option("--bundle <folder>", "Folder with the bundle of each app.")
+    .addOption(
+      new Option(
+        "--artifact <file>",
+        "Zip file with the content of that folder, in the place of --bundle.",
+      ).conflicts("bundle"),
+    )
+    .option(
+      "--page <folder>",
+      "Built review page. Default: the one in this package.",
+    )
+    .addOption(
+      new Option(
+        "--sweep",
+        "Remove the folder of each pull request that is not open.",
+      ).conflicts(["gate", "bundle", "artifact", "page", "pull", "runHead"]),
+    )
+    .option(
+      "--open <numbers>",
+      'Open pull requests, separated by commas, or "none". For --sweep with --site.',
+      parsePulls,
+    )
+    .option(
+      "--remove <number>",
+      "Also remove the folder of this open pull request. For --sweep with --host.",
+      parsePull,
+    )
+    .addOption(json())
+    .action(async (flags: SharedFlags & PublishFlags, command: Command) => {
+      const work = readPublishWork(flags);
+      // Commander prints the message, and runCli returns 2 for its errors.
+      if (typeof work === "string") command.error(`error: ${work}`);
+      const shared = readShared(flags);
+      await execute("publish", shared, async () => {
+        const { runPublish } = await import("./publish");
+        return runPublish({ ...shared, work });
+      });
+    });
+
+  program
     .command("mcp")
     .description(
       "Connect an agent to the running review studio. The agent's program starts it.",
@@ -594,6 +661,89 @@ function parseOrigin(value: string): string {
       "Pass one origin without a path, such as https://example.com.",
     );
   return value;
+}
+
+interface PublishFlags {
+  site?: string;
+  host?: "github";
+  repository?: Repository;
+  pull?: number;
+  runHead?: string;
+  gate?: string;
+  bundle?: string;
+  artifact?: string;
+  page?: string;
+  sweep?: boolean;
+  open?: number[];
+  remove?: number;
+}
+
+/** What the flags ask for, or a sentence about what is wrong with them. */
+function readPublishWork(flags: PublishFlags): PublishWork | string {
+  const { site, repository, pull, runHead, gate, page, open } = flags;
+  if (flags.host === undefined && site === undefined)
+    return "pass --site <folder>, or --host github";
+  if (flags.host !== undefined && repository === undefined)
+    return "--host needs --repository <owner/name>";
+  if (flags.host === undefined && (repository || runHead !== undefined))
+    return "--repository and --run-head need --host github";
+  if (flags.remove !== undefined && !(flags.sweep && repository))
+    return "--remove needs --sweep and --host github";
+  if (flags.sweep) {
+    if (repository)
+      return {
+        kind: "sweep-github",
+        repository,
+        remove: flags.remove ?? null,
+      };
+    // A job that got no list must not remove every preview.
+    if (site === undefined || open === undefined)
+      return "--sweep needs --open <numbers>, or --open none when no pull request is open";
+    return { kind: "sweep-folder", site, open };
+  }
+  if (open !== undefined) return "--open needs --sweep";
+  const path = flags.artifact ?? flags.bundle;
+  if (gate === undefined || path === undefined)
+    return "pass --gate <file>, and --bundle <folder> or --artifact <file>";
+  const source: PreviewSource = {
+    gate,
+    bundle: { kind: flags.artifact === undefined ? "folder" : "archive", path },
+    page,
+  };
+  if (repository)
+    return runHead === undefined
+      ? "--host needs --run-head <commit>"
+      : { kind: "github", repository, runHead, ...source };
+  return site === undefined || pull === undefined
+    ? "--site needs --pull <number>"
+    : { kind: "folder", site, pull, ...source };
+}
+
+function parsePull(value: string): number {
+  if (!/^[1-9]\d{0,9}$/.test(value))
+    throw new InvalidArgumentError("Pass the number of a pull request.");
+  return Number(value);
+}
+
+function parsePulls(value: string): number[] {
+  if (value.trim() === "none") return [];
+  const numbers = value.split(/[\s,]+/).filter(Boolean);
+  if (numbers.length === 0)
+    throw new InvalidArgumentError(
+      'The list is empty, so nothing is removed. Pass "none" when no pull request is open.',
+    );
+  return numbers.map(parsePull);
+}
+
+function parseRepository(value: string): Repository {
+  const [owner = "", repo = "", ...rest] = value.split("/");
+  const isName = (name: string) =>
+    /^[\w.-]+$/.test(name) && !/^\.+$/.test(name);
+  if (!isName(owner) || !isName(repo) || rest.length > 0)
+    throw new InvalidArgumentError(
+      "Pass the owner and the name, as owner/name.",
+    );
+  return { owner, repo };
 }
 
 function requireHandler<Handler>(

@@ -10,6 +10,7 @@ export type CommandName =
   | "review"
   | "gate"
   | "bundle"
+  | "publish"
   | "mcp";
 
 /**
