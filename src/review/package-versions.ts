@@ -26,10 +26,12 @@ export interface PackageVersions {
   /** True when a package.json above `from` asks for the package. */
   isAsked: (name: string, from: string) => boolean;
   /**
-   * The folder of a package of the repository that the package manager copies
-   * into node_modules, where it is no link. Null for every other package.
+   * The folders with this package name, when a package.json asks for a package
+   * of the repository. The package manager can copy such a package into
+   * node_modules, where it is no link. Null for every other package, and for an
+   * archive such as "file:vendor/a.tgz", because nothing here unpacks one.
    */
-  folderOfCopy: (name: string, from: string) => string | null;
+  foldersOf: (name: string, from: string) => readonly string[] | null;
 }
 
 export function createPackageVersions(commit: CommitFiles): PackageVersions {
@@ -37,7 +39,7 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
   const manifests = new Map<string, Record<string, unknown> | null>();
   const texts = new Map<string, string>();
   const answers = new Map<string, string | null>();
-  let folders: Map<string, string> | null = null;
+  let folders: Map<string, string[]> | null = null;
 
   /** The text of a file in the commit or in the trusted checkout. */
   function readFrom(base: string, path: string): string {
@@ -58,6 +60,19 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       manifests.set(file, manifest);
     }
     return manifest;
+  }
+
+  /** Every folder of the commit with a package.json, by the name in it. */
+  function findFolders(): Map<string, string[]> {
+    const found = new Map<string, string[]>();
+    for (const file of commit.list(root)) {
+      if (basename(file) !== "package.json" || !commit.isSource(file)) continue;
+      const folder = dirname(file);
+      const name = readManifest(root, relative(root, folder))?.name;
+      if (typeof name === "string")
+        found.set(name, [...(found.get(name) ?? []), folder]);
+    }
+    return found;
   }
 
   /** What the nearest package.json that names the package asks for. */
@@ -106,21 +121,13 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       return answer;
     },
     isAsked: (name, from) => findRanges(root, name, from).length > 0,
-    folderOfCopy(name, from) {
+    foldersOf(name, from) {
       const isLocal = findRanges(root, name, from).some((range) =>
-        /^(workspace|file|link|portal):/.test(range),
+        /^(workspace|file|link|portal):(?!.*\.(tgz|tar|tar\.gz)$)/.test(range),
       );
       if (!isLocal) return null;
-      folders ??= new Map(
-        commit.list(root).flatMap((file) => {
-          if (basename(file) !== "package.json" || !commit.isSource(file))
-            return [];
-          const folder = dirname(file);
-          const found = readManifest(root, relative(root, folder))?.name;
-          return typeof found === "string" ? [[found, folder] as const] : [];
-        }),
-      );
-      return folders.get(name) ?? null;
+      folders ??= findFolders();
+      return folders.get(name) ?? [];
     },
   };
 }

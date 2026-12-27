@@ -194,8 +194,16 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
         own?.name === parts?.name
           ? own?.folder
           : parts && findFolder(parts.name, start);
-      if (parts && folder && commit?.isSource(from) && !commit.isSource(folder))
-        folder = versions?.folderOfCopy(parts.name, from) ?? folder;
+      if (
+        parts &&
+        folder &&
+        commit?.isSource(from) &&
+        !commit.isSource(folder)
+      ) {
+        const [first, ...others] = versions?.foldersOf(parts.name, from) ?? [];
+        // With two of them, only an install can say which one it is.
+        if (first !== undefined && others.length === 0) folder = first;
+      }
       answer =
         parts && folder
           ? {

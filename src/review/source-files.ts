@@ -406,9 +406,15 @@ export function createSourceFiles(
     ): Target {
       if (commit!.hasOwnCopy(name, from))
         return hidden(`The commit has its own copy of ${name} in node_modules`);
-      const text = isPlainPackage(name, isStyle)
-        ? null
-        : finder.versions?.problemOf(name, from);
+      const isPlain = isPlainPackage(name, isStyle);
+      const folders = isPlain ? null : finder.versions?.foldersOf(name, from);
+      if (folders)
+        return hidden(
+          folders.length > 1
+            ? `${folders.length} folders have a package with the name ${name}`
+            : `No folder of the pull request has a package with the name ${name}`,
+        );
+      const text = isPlain ? null : finder.versions?.problemOf(name, from);
       return {
         kind: "package",
         ...(text && { problem: { text, isHidden: false } }),
@@ -467,7 +473,8 @@ export function createSourceFiles(
           kind: "unknown",
           problem: {
             text: `${name} is not installed on the default branch`,
-            isHidden: false,
+            // The files of a package of the repository belong into the hash.
+            isHidden: finder.versions?.foldersOf(name, from) != null,
           },
         };
       }
@@ -482,6 +489,9 @@ export function createSourceFiles(
         );
       const reason = hiddenBy(manifest);
       if (reason) return hidden(reason);
+      // An install of the pull request can take the package from elsewhere.
+      const change = finder.versions?.problemOf(name, from);
+      if (change) return hidden(change);
       if (entry.target !== null && !isInside(commit!.root, entry.target))
         return hidden(
           `${nameOf(manifest)} names a file outside the repository`,
