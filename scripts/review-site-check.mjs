@@ -639,6 +639,88 @@ try {
     `${await addressOf(0)}, ${await addressOf(1)}`,
   );
   await page.unroute(scripts);
+
+  // A link to a place on the same page loads nothing.
+  await page.goto(`${url}/site/site-check?screen=desktop,phone`);
+  await Promise.all([ready(0), ready(1)]);
+  await frame(0)
+    .locator("html")
+    .evaluate(() => {
+      location.hash = "part";
+    });
+  await sleep(500);
+  await frame(0).getByLabel("Search").pressSequentially("cat", { delay: 200 });
+  await sleep(2000);
+  check(
+    "A search after a link on the same page reaches the other device",
+    (await addressOf(0)) === "/site-check?q=cat" &&
+      (await addressOf(1)) === "/site-check?q=cat",
+    `${await addressOf(0)}, ${await addressOf(1)}`,
+  );
+
+  /** Holds the script of the next page on one device, until the answer runs. */
+  async function holdScript(index) {
+    const element = await page
+      .locator(".sitePage iframe")
+      .nth(index)
+      .elementHandle();
+    const held = await element.contentFrame();
+    let release;
+    const gate = new Promise((done) => (release = done));
+    let isHeld = false;
+    await page.route(scripts, async (route) => {
+      if (!isHeld && route.request().frame() === held) {
+        isHeld = true;
+        await gate;
+      }
+      await route.continue().catch(() => {});
+    });
+    return {
+      wait: async () => {
+        for (let i = 0; i < 200 && !isHeld; i += 1) await sleep(50);
+        return isHeld;
+      },
+      release: async () => {
+        release();
+        await sleep(2000);
+        await page.unroute(scripts);
+      },
+    };
+  }
+  await page.goto(`${url}/site/site-check?screen=desktop,phone`);
+  await Promise.all([ready(0), ready(1)]);
+  const slowScript = await holdScript(1);
+  await frame(0).getByLabel("Search").pressSequentially("dogs", { delay: 200 });
+  const isScriptHeld = await slowScript.wait();
+  // The studio sends the newest address by then, and nothing hears it.
+  await sleep(4000);
+  await slowScript.release();
+  check(
+    "A script that needs seconds takes no letter of a search away",
+    isScriptHeld &&
+      (await addressOf(0)) === "/site-check?q=dogs" &&
+      (await addressOf(1)) === "/site-check?q=dogs",
+    `${isScriptHeld}, ${await addressOf(0)}, ${await addressOf(1)}`,
+  );
+  await page.goto(`${url}/site/site-check?screen=desktop,phone`);
+  await Promise.all([ready(0), ready(1)]);
+  const slowLink = await holdScript(0);
+  await frame(0).getByRole("link", { name: "New tab" }).click();
+  const isLinkHeld = await slowLink.wait();
+  await shows("Check about", 1);
+  await ready(1);
+  await frame(1).getByRole("link", { name: "Plain link" }).click();
+  await shows("Check item 7", 1);
+  // The studio sends that address by then, and nothing hears it.
+  await sleep(500);
+  await slowLink.release();
+  check(
+    "A page that opens late does not undo a link on the other device",
+    isLinkHeld &&
+      (await addressOf(0)) === "/site-check/7?tab=map" &&
+      (await addressOf(1)) === "/site-check/7?tab=map",
+    `${isLinkHeld}, ${await addressOf(0)}, ${await addressOf(1)}`,
+  );
   await page.goto(`${url}/site/site-check?screen=desktop,phone`);
   await Promise.all([ready(0), ready(1)]);
   await frame(0).getByRole("button", { name: "Two steps" }).click();

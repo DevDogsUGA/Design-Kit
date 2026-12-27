@@ -65,10 +65,14 @@ export function SiteFrame({
   const [page, setPage] = useState({ number: 0, src: origin + path });
   const at = useRef({ path, openedAt: Date.now() });
   /**
-   * The page that the studio has asked for and that has not opened yet. Until
-   * then the frame may hear nothing, so it gets no other address.
+   * The addresses that this frame should open and has not opened yet. A page
+   * that still loads hears nothing, so an older one of them can arrive after a
+   * newer one was sent. Before `until`, the frame gets no other address.
    */
-  const visiting = useRef<{ path: string; until: number } | null>(null);
+  const visiting = useRef<{ paths: string[]; until: number } | null>({
+    paths: [path],
+    until: 0,
+  });
   /** The page in the frame has the script. */
   const [isConnected, setConnected] = useState(false);
   /** The script spoke since the last load. */
@@ -82,7 +86,11 @@ export function SiteFrame({
   function visit() {
     const isLoad = withoutHash(path) !== withoutHash(at.current.path);
     at.current = { path, openedAt: Date.now() };
-    visiting.current = isLoad ? { path, until: Date.now() + VISIT_MS } : null;
+    if (isLoad || visiting.current)
+      visiting.current = {
+        paths: [...(visiting.current?.paths ?? []), path],
+        until: Date.now() + VISIT_MS,
+      };
     ask({ type: "visit", path });
   }
   function askTools() {
@@ -104,9 +112,7 @@ export function SiteFrame({
   /** The studio's address is right, and the browser's memory can be old. */
   function restore(to: string) {
     at.current = { path: to, openedAt: Date.now() };
-    if (to === path) return;
-    at.current.path = path;
-    ask({ type: "visit", path });
+    if (to !== path) visit();
   }
   function receive(event: MessageEvent) {
     const node = frame.current;
@@ -121,11 +127,15 @@ export function SiteFrame({
         isRevealed.current = false;
         setConnected(true);
         if (message.isRestored) restore(message.path);
-        // Another device has moved on since, so this page is no news.
-        else if (visited && ![visited.path, message.path].includes(path))
-          visit();
-        // The server can send the page on to another address.
-        else move(message.path, "replace");
+        // The server can send the page on to another address. But when the
+        // studio has asked for more than one, this can be an older one.
+        else if (
+          message.path === path ||
+          !visited ||
+          visited.paths.every((asked) => asked === path)
+        )
+          move(message.path, "replace");
+        else visit();
         ask({ type: "theme", theme });
         ask({ type: "find", file: wanted });
         askTools();
@@ -136,9 +146,17 @@ export function SiteFrame({
         else if (visited && message.how === "replace" && !message.isWaiting)
           break;
         else {
+          const isLoad =
+            withoutHash(message.path) !== withoutHash(at.current.path);
           move(message.path, message.how);
           // Any other page is there already, and can be further on by now.
-          if (message.isWaiting) ask({ type: "visit", path: message.path });
+          if (!message.isWaiting) break;
+          if (isLoad)
+            visiting.current = {
+              paths: [message.path],
+              until: Date.now() + VISIT_MS,
+            };
+          ask({ type: "visit", path: message.path });
         }
         break;
       case "outside":
@@ -183,6 +201,7 @@ export function SiteFrame({
       else if (isConnected) latest.current.visit();
       else {
         at.current = { path, openedAt: Date.now() };
+        visiting.current = { paths: [path], until: 0 };
         setPage(({ number }) => ({ number: number + 1, src: origin + path }));
       }
     }
@@ -219,7 +238,7 @@ export function SiteFrame({
             // The script comes with the page, and speaks before this. A page
             // that loads it later still connects then.
             if (!hasSpoken.current) {
-              visiting.current = null;
+              if (visiting.current) visiting.current.until = 0;
               setConnected(false);
             }
             hasSpoken.current = false;
