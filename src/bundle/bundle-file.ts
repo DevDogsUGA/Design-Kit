@@ -210,7 +210,8 @@ const LONGEST_ERROR = 1000;
 
 class Refusal extends Error {}
 
-const refuse = (where: string, text: string): never => {
+/** `images-file.ts` reads its file with the same functions. */
+export const refuse = (where: string, text: string): never => {
   throw new Refusal(`${where} ${text}`);
 };
 
@@ -220,7 +221,7 @@ const invalid = (error: string): BundleReading => ({
 });
 
 /** A value that nests too deep makes an error of the engine. */
-const textOf = (error: unknown): string =>
+export const textOf = (error: unknown): string =>
   error instanceof Refusal
     ? cleanText(error.message, LONGEST_ERROR)
     : "It has a value that Design-Kit cannot read.";
@@ -475,18 +476,21 @@ function readStoryTests(
 
 const STORY_TEST_RESULTS = ["passed", "failed", "skipped"] as const;
 
-function readFolderSize(value: unknown): ReviewBundle["storybook"] {
-  const fields = readFields(value, "storybook", ["files", "bytes"]);
+export function readFolderSize(
+  value: unknown,
+  where = "storybook",
+): ReviewBundle["storybook"] {
+  const fields = readFields(value, where, ["files", "bytes"]);
   return {
-    files: readCount(fields.files, "storybook.files"),
-    bytes: readCount(fields.bytes, "storybook.bytes"),
+    files: readCount(fields.files, `${where}.files`),
+    bytes: readCount(fields.bytes, `${where}.bytes`),
   };
 }
 
 // ---- Values
 
 /** Refuses a key that is missing, and one that nobody asked for. */
-function readFields(
+export function readFields(
   value: unknown,
   where: string,
   required: readonly string[],
@@ -518,7 +522,7 @@ function readEntries<T>(
   );
 }
 
-function readList<T>(
+export function readList<T>(
   value: unknown,
   where: string,
   most: number,
@@ -531,7 +535,7 @@ function readList<T>(
   );
 }
 
-function readOneOf<T extends string>(
+export function readOneOf<T extends string>(
   value: unknown,
   where: string,
   known: readonly T[],
@@ -542,22 +546,26 @@ function readOneOf<T extends string>(
   );
 }
 
-function readMatch(value: unknown, where: string, pattern: RegExp): string {
+export function readMatch(
+  value: unknown,
+  where: string,
+  pattern: RegExp,
+): string {
   return typeof value === "string" && pattern.test(value)
     ? value
     : refuse(where, "has a wrong value.");
 }
 
-const readCommit = (value: unknown, where: string): string | null =>
+export const readCommit = (value: unknown, where: string): string | null =>
   value === null ? null : readMatch(value, where, COMMIT_ID);
 
-const readPath = (value: unknown, where: string): string =>
+export const readPath = (value: unknown, where: string): string =>
   typeof value === "string" && isRepositoryPath(value)
     ? value
     : refuse(where, "is not a path from the root of the repository.");
 
 /** An id of Storybook. The page puts it into an address. */
-function readId(value: unknown, where: string): string {
+export function readId(value: unknown, where: string): string {
   const id = readName(value, where);
   return /\s/.test(id) ? refuse(where, "has a space.") : id;
 }
@@ -571,7 +579,7 @@ function readName(value: unknown, where: string): string {
     : refuse(where, "must be a short text on one line.");
 }
 
-function readText(value: unknown, where: string): string {
+export function readText(value: unknown, where: string): string {
   return typeof value === "string" &&
     value.length <= BUNDLE_LIMITS.text &&
     !HIDDEN_TEXT.test(value)
@@ -582,7 +590,7 @@ function readText(value: unknown, where: string): string {
       );
 }
 
-const readCount = (value: unknown, where: string): number =>
+export const readCount = (value: unknown, where: string): number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value
     : refuse(where, "must be a whole number.");

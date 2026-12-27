@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,8 +14,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readBundle, type ReviewBundle } from "../../src/bundle/bundle-file";
+import { readImages } from "../../src/bundle/images-file";
+import { encodePng } from "../../src/bundle/png";
 import { readTestReport } from "../../src/bundle/test-report";
 import { runCli } from "../../src/cli/index";
+import { pictureOf } from "../unit/image-samples";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -496,6 +500,217 @@ describe("design-kit bundle", () => {
       ...diagnostic("bundle.story-tests-invalid", "not a JSON report"),
     });
     expect(existsSync(out)).toBe(false);
+  });
+});
+
+describe("design-kit bundle --images", () => {
+  let base: string;
+  const withImages = () => bundle("--images", "--base-bundle", base);
+  const images = () => {
+    const reading = readImages(readFileSync(join(out, "images.json"), "utf8"));
+    if (reading.kind !== "read") throw new Error(reading.error);
+    return reading.images;
+  };
+
+  /**
+   * In the place of Playwright. It asks the server of the command for the
+   * picture of a story, as a browser asks for a page.
+   */
+  function writePlaywright(launch = "") {
+    write(
+      "node_modules/playwright/index.js",
+      `
+const page = () => {
+  let picture;
+  return {
+    async goto(address) {
+      const { origin, searchParams } = new URL(address);
+      const asked = await fetch(origin + "/" + searchParams.get("id") + ".png");
+      if (!asked.ok) throw new Error("No picture.");
+      picture = Buffer.from(await asked.arrayBuffer());
+    },
+    waitForFunction: async () => ({ jsonValue: async () => "ready" }),
+    evaluate: async () => ({ width: 100, height: 100 }),
+    waitForTimeout: async () => {},
+    screenshot: async () => picture,
+  };
+};
+const context = {
+  route: async () => {},
+  clock: { setFixedTime: async () => {} },
+  addInitScript: async () => {},
+  newPage: async () => page(),
+  close: async () => {},
+};
+exports.chromium = {
+  async launch() {
+    ${launch}
+    return { isConnected: () => true, newContext: async () => context, close: async () => {} };
+  },
+};
+`,
+    );
+  }
+  /** Every story is a box of one color. */
+  const storybookWith = (colors: Record<string, [number, number, number]>) =>
+    writeStorybook({
+      program: Object.entries(colors)
+        .map(([id, color]) => {
+          const box = { x: 40, y: 40, width: 20, height: 20, color };
+          const file = encodePng(pictureOf(100, 100, [box]));
+          return `writeFileSync(join(out, "${id}.png"), Buffer.from("${file.toString("base64")}", "base64"));`;
+        })
+        .join("\n"),
+    });
+
+  beforeEach(async () => {
+    writeProject();
+    const color: [number, number, number] = [200, 0, 0];
+    storybookWith({ "ui-button--plain": color, "ui-button--loud": color });
+    await bundle("--head", BASE);
+    base = join(root, "base");
+    cpSync(out, base, { recursive: true });
+    rmSync(out, { recursive: true });
+    write("src/components/ui/button.tsx", "export const Button = () => 1;");
+    storybookWith({
+      "ui-button--plain": [0, 0, 200],
+      "ui-button--loud": color,
+      "card--plain": color,
+    });
+  });
+
+  it("adds the images of items with changed files", async () => {
+    writePlaywright();
+    expect(await withImages()).toMatchObject({
+      code: 0,
+      result: {
+        created: [
+          ...["../../out/review.json", "../../out/storybook"],
+          ...["../../out/images.json", "../../out/images"],
+        ],
+        diagnostics: [
+          {
+            id: "bundle.images-incomplete",
+            severity: "warning",
+            message: expect.stringContaining(
+              "card.stories.tsx, plain, dark: In the version before: No picture.",
+            ),
+          },
+        ],
+      },
+    });
+    const found = images();
+    expect(found).toMatchObject({ head: null, base: BASE, leftOut: 0 });
+    expect(
+      found.images.map(({ variation, theme, state }) => [
+        ...[variation, theme, state],
+      ]),
+    ).toEqual([
+      ["plain", "light", "changed"],
+      ["plain", "dark", "changed"],
+      ["loud", "light", "same"],
+      ["loud", "dark", "same"],
+      ["plain", "light", "failed"],
+      ["plain", "dark", "failed"],
+    ]);
+    expect(readdirSync(join(out, "images"))).toHaveLength(8);
+    expect(found.folder.files).toBe(8);
+  });
+
+  it("replaces the images of an earlier run, and removes them without --images", async () => {
+    writePlaywright();
+    await withImages();
+    expect(await withImages()).toMatchObject({ code: 0 });
+    expect(await bundle()).toMatchObject({ code: 0 });
+    expect(readdirSync(out).sort()).toEqual(["review.json", "storybook"]);
+  });
+
+  it.each([
+    ["a new file in images", "images/notes.txt"],
+    ["a changed images.json", "images.json"],
+  ])("refuses a folder with %s", async (_, path) => {
+    writePlaywright();
+    await withImages();
+    write(path, "mine", out);
+    expect(await withImages()).toMatchObject({
+      ...{ code: 4, ...diagnostic("bundle.folder-not-empty") },
+    });
+    expect(readFileSync(join(out, path), "utf8")).toBe("mine");
+  });
+
+  it("starts no browser when no file of an item changed", async () => {
+    writePlaywright('throw new Error("It started.");');
+    write("src/components/ui/button.tsx", "export const Button = () => null;");
+    expect(await withImages()).toMatchObject({
+      code: 0,
+      result: { diagnostics: [] },
+    });
+    expect(images().images).toEqual([]);
+  });
+
+  /** The bundle is complete in each case, and has no images. */
+  it.each([
+    [
+      "the app has no Playwright",
+      () => {
+        // pnpm lets this process find the packages of the kit, so the app needs
+        // its own ones, and those have no browser.
+        for (const name of ["playwright", "@playwright/test", "playwright-core"])
+          write(`node_modules/${name}/index.js`, "");
+      },
+      "has no Playwright",
+    ],
+    [
+      "there is no Chromium",
+      () => writePlaywright('throw new Error("Executable doesn\'t exist");'),
+      "Executable doesn't exist",
+    ],
+    [
+      "there is no bundle of the base",
+      () => rmSync(base, { recursive: true }),
+      "no bundle of the base",
+    ],
+    [
+      "the base is damaged",
+      () => writeFileSync(join(base, "review.json"), "{}"),
+      "In the base",
+    ],
+    [
+      "the base has no Storybook",
+      () => rmSync(join(base, "storybook"), { recursive: true }),
+      "no built Storybook",
+    ],
+  ])("still writes the bundle when %s", async (_, prepare, message) => {
+    prepare();
+    expect(await withImages()).toMatchObject({
+      code: 0,
+      ...diagnostic("bundle.no-images", message),
+    });
+    expect(readdirSync(out).sort()).toEqual(["review.json", "storybook"]);
+  });
+
+  it("takes no images of another commit than --base", async () => {
+    writePlaywright();
+    expect(
+      await bundle("--images", "--base-bundle", base, "--base", HEAD),
+    ).toMatchObject({
+      code: 0,
+      ...diagnostic("bundle.no-images", "another commit"),
+    });
+  });
+
+  it("needs both flags, and two separate folders", async () => {
+    for (const flags of [["--images"], ["--base-bundle", base]])
+      expect(await bundle(...flags)).toMatchObject({
+        code: 2,
+        ...diagnostic("cli.invalid-arguments", "need each other"),
+      });
+    out = base;
+    expect(await withImages()).toMatchObject({
+      code: 2,
+      ...diagnostic("bundle.folders-overlap"),
+    });
+    expect(existsSync(join(base, "review.json"))).toBe(true);
   });
 });
 

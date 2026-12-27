@@ -37,6 +37,7 @@ export default defineConfig([
       "src/review/ui/**",
       "src/review/design-check.ts",
       "src/bundle/bundle-file.ts",
+      "src/bundle/images-file.ts",
     ],
     // It reads files and starts Git.
     ignores: ["src/host/local.ts"],

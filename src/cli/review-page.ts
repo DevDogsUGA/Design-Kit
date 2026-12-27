@@ -9,9 +9,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { BUNDLE_FILE_NAME, STORYBOOK_FOLDER } from "../bundle/bundle-file";
-import { measureFolder } from "../bundle/output-folder";
+import { isInside, measureFolder } from "../bundle/output-folder";
 import type {
   CommandResult,
   Diagnostic,
@@ -115,10 +115,6 @@ function readGate(path: string): { text: string; file: GateFile } | string {
   const reading = readGateFile(text);
   return reading.kind === "read" ? { text, file: reading.gate } : reading.error;
 }
-
-const isInside = (path: string, folder: string): boolean =>
-  path === folder ||
-  path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
 // ---- The bundles
 
