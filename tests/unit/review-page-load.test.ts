@@ -204,6 +204,54 @@ describe("the files of the page", () => {
       expect(await check(gate, bundle)).toEqual({ kind: "newer" });
     });
 
+    describe("while one of them has no end", () => {
+      /** The server starts to answer, and then sends nothing more. */
+      const checkStalled = async (stalled: string, gate: object) => {
+        const files = {
+          "gate.json": JSON.stringify(gateWith("a")),
+          "bundle/apps--web/review.json": JSON.stringify(BUNDLE),
+        };
+        const loading = await loadPage(BASE, serve(files).get);
+        if (loading.kind !== "read") throw new Error(loading.error);
+        const { data } = loading;
+        const [app] = data.gate.apps;
+        if (!app) throw new Error("There is no app.");
+        const later = serve({ ...files, "gate.json": JSON.stringify(gate) });
+        const signals: (AbortSignal | undefined)[] = [];
+        const found = await checkVersion(
+          data,
+          { story: STORY, app },
+          BASE,
+          (address, signal) => {
+            signals.push(signal);
+            return address.endsWith(stalled)
+              ? Promise.resolve(new Response(new ReadableStream()))
+              : later.get(address);
+          },
+          50,
+        );
+        // Without this the browser keeps the connection open.
+        expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
+        return found;
+      };
+
+      it.each(["gate.json", "review.json"])(
+        "stop after a time, and say so: %s",
+        async (stalled) => {
+          expect(await checkStalled(stalled, gateWith("a"))).toEqual({
+            kind: "failed",
+            error: expect.stringContaining("did not send everything within"),
+          });
+        },
+      );
+
+      it("say that there is a newer version when the other one does", async () => {
+        expect(await checkStalled("review.json", gateWith("b"))).toEqual({
+          kind: "newer",
+        });
+      });
+    });
+
     it.each<[string, object | number, object | number]>([
       ["did not answer", 0, BUNDLE],
       ["status 500", gateWith("a"), 500],

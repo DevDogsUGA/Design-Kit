@@ -41,7 +41,8 @@ export type Loading =
   /** `error` is a whole sentence. */
   | { kind: "failed"; error: string };
 
-type Fetch = (address: string) => Promise<Response>;
+/** `signal` also stops the body of the answer. */
+type Fetch = (address: string, signal?: AbortSignal) => Promise<Response>;
 
 /** `base` is the address of the page. Its folder has all the files. */
 export async function loadPage(base: string, get: Fetch): Promise<Loading> {
@@ -145,22 +146,51 @@ export type VersionCheck =
  * Reads `gate.json` and the bundle of the item again. A new build goes to the
  * same addresses, so a preview can show it while the page still has the older
  * hash. One file that names another version is enough, also when the other one
- * cannot be read.
+ * cannot be read or has no end.
  */
 export async function checkVersion(
   { gate, bundles }: Pick<PageData, "gate" | "bundles">,
   { story, app }: Pick<PageItem, "story" | "app">,
   base: string,
   get: Fetch,
+  /** A test passes its own. */
+  milliseconds = 30_000,
 ): Promise<VersionCheck> {
-  const checks = await Promise.all([
-    checkGate(gate, story, base, get),
-    checkBundle(gate, bundles.get(app.id), app, base, get),
-  ]);
-  return (
-    checks.find(({ kind }) => kind === "newer") ??
-    checks.find(({ kind }) => kind === "failed") ?? { kind: "same" }
+  const stopping = new AbortController();
+  const getNow: Fetch = (address) => get(address, stopping.signal);
+  const checks = [
+    checkGate(gate, story, base, getNow),
+    checkBundle(gate, bundles.get(app.id), app, base, getNow),
+  ];
+  const both = Promise.all(checks).then(
+    (all): VersionCheck =>
+      all.find(({ kind }) => kind === "newer") ??
+      all.find(({ kind }) => kind === "failed") ?? { kind: "same" },
   );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<VersionCheck>((resolve) => {
+    timer = setTimeout(
+      () =>
+        resolve(
+          unreadable(
+            `The server did not send everything within ${milliseconds / 1000} seconds.`,
+          ),
+        ),
+      milliseconds,
+    );
+  });
+  try {
+    return await Promise.race([
+      ...checks.map((check) =>
+        check.then((found) => (found.kind === "newer" ? found : both)),
+      ),
+      late,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    // The browser then stops to load what nobody needs any more.
+    stopping.abort();
+  }
 }
 
 const unreadable = (error: string): VersionCheck => ({

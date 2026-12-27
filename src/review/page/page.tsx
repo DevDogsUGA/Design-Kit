@@ -49,7 +49,8 @@ function watchScheme(listener: () => void): () => void {
 }
 
 /** Asks the server each time, because each publish writes the same names again. */
-const get = (address: string) => fetch(address, { cache: "no-cache" });
+const get = (address: string, signal?: AbortSignal) =>
+  fetch(address, { cache: "no-cache", ...(signal && { signal }) });
 
 export function ReviewPage() {
   const isDark = useSyncExternalStore(watchScheme, () => darkQuery().matches);
