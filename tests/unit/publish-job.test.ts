@@ -141,7 +141,7 @@ describe("runPublishJob", () => {
   it("makes the branch with one commit, and pushes nothing else", async () => {
     const before = git("for-each-ref");
     expect(await run(preview(12))).toEqual({
-      isPushed: true,
+      ...{ isPushed: true, needsBuild: true },
       preview: { kind: "published", pull: 12, isNew: true },
       removed: [],
       unknown: [],

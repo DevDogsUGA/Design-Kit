@@ -44,6 +44,11 @@ export interface Sweep {
 
 export interface PublishJobResult {
   isPushed: boolean;
+  /**
+   * True after a push. Also true when the branch had everything already, because
+   * the request of an earlier run for a build can have failed.
+   */
+  needsBuild: boolean;
   /** Null for a sweep. */
   preview:
     | null
@@ -79,7 +84,11 @@ export async function runPublishJob({
     const isPublished = preview?.kind === "published";
     // Without this, a sweep would make the branch for a repository without one.
     if (!isPublished && swept.removed.length === 0)
-      return { ...result, isPushed: false };
+      return {
+        ...result,
+        isPushed: false,
+        needsBuild: work.kind === "sweep" && site.tip !== null,
+      };
     // Someone can push or close the pull request during the steps above.
     if (
       work.kind === "publish" &&
@@ -93,7 +102,8 @@ export async function runPublishJob({
         ? `Publish the design review of pull request ${preview.pull}`
         : `Remove the design reviews of pull requests ${swept.removed.join(", ")}`,
     );
-    if (state !== "lost") return { ...result, isPushed: state === "pushed" };
+    if (state !== "lost")
+      return { ...result, isPushed: state === "pushed", needsBuild: true };
   }
   throw new PublishError(
     "push-failed",
