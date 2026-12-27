@@ -96,16 +96,19 @@ interface Reached {
  * import has to lead to something: a file of the commit, a package of the
  * trusted checkout, or a package whose built file the commit lacks. The files of
  * `.storybook` and what they import then count for every item, because a
- * decorator or a font there changes how each story looks.
+ * decorator or a font there changes how each story looks. The files of `preview`
+ * count for every item too, and what they import does not.
  */
 export function createSourceReader({
   appDir,
   config,
   commit,
+  preview = [],
 }: {
   appDir: string;
   config: DesignKitConfig;
   commit?: CommitFiles;
+  preview?: readonly string[];
 }): SourceReader & PageSourceReader {
   const finder = createPackageFinder(commit);
   const scanner = createPackageScanner(finder, commit?.locate);
@@ -463,7 +466,7 @@ export function createSourceReader({
       ...theme.problems,
       ...theme.built.flatMap((target) => target.problems),
       ...[...setup].flatMap((file) => importsOf(file).problems),
-      ...storybook.flatMap((file) => {
+      ...[...storybook, ...preview].flatMap((file) => {
         const text = commit?.hiddenBy(file);
         return text ? [{ text, isHidden: true }] : [];
       }),
@@ -484,6 +487,7 @@ export function createSourceReader({
           ...(commit ? setup : []),
         ]);
         const quiet = [
+          ...preview,
           ...theme.built.flatMap((target) => target.quiet),
           ...[...all].flatMap((file) => importsOf(file).quiet),
         ].filter((file) => !all.has(file));

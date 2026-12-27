@@ -29,6 +29,11 @@ import {
   type ItemSources,
   type SourceItem,
 } from "../review/sources";
+import {
+  findPreviewFiles,
+  type OnNote,
+  readStoriesConfig,
+} from "./storybook-files";
 
 export type ReviewHash =
   | {
@@ -69,6 +74,12 @@ export interface ReviewHashOptions {
    * scripts. It has the same folder structure.
    */
   installed: string;
+  /**
+   * Gets a whole sentence for each thing that the reader cannot see and that
+   * makes no item unknown, such as a story that only code names. Show them to
+   * the person who reads the result.
+   */
+  onNote?: (note: string) => void;
 }
 
 /** Settings that decide where imports lead. A link would hide them. */
@@ -88,6 +99,7 @@ export async function readReviewHashes({
   root,
   app,
   installed,
+  onNote = () => {},
 }: ReviewHashOptions): Promise<ReviewHashes> {
   const commit = await readCommitFiles({ root, installed });
   const appDir = join(commit.root, app);
@@ -99,10 +111,11 @@ export async function readReviewHashes({
   if (hidden) throw new Error(`Nobody can read the settings. ${hidden}.`);
   const config = readDesignKitConfig(appDir);
 
-  const items = listItems(commit, appDir, config);
-  const sources = await createSourceReader({ appDir, config, commit }).read(
-    items,
-  );
+  const items = listItems(commit, appDir, config, onNote);
+  const preview = findPreviewFiles(commit, appDir, onNote);
+  const sources = await createSourceReader({
+    ...{ appDir, config, commit, preview },
+  }).read(items);
   const place = commit.nameOf(appDir);
   return Object.fromEntries(
     items.map(({ file }) => {
@@ -121,16 +134,20 @@ export async function readReviewHashes({
 /**
  * Nobody can ask Storybook here, because its config is code of the pull request.
  * So this lists every story file of the app, and every MDX file in `src` and in
- * the folder of the foundations, as the generated config does.
+ * the folder of the foundations, as the generated config does. It adds what the
+ * config names in plain text. It does not list every MDX file of the app, because
+ * a site can have hundreds of pages in MDX.
  */
 function listItems(
   commit: CommitFiles,
   appDir: string,
   { paths }: DesignKitConfig,
+  onNote: OnNote,
 ): SourceItem[] {
   const documents = ["src", paths.foundations].map((path) =>
     join(appDir, path),
   );
+  const isNamed = readStoriesConfig(commit, appDir, onNote);
   return commit
     .list(appDir)
     .filter(
@@ -139,7 +156,8 @@ function listItems(
         commit.isFile(file) &&
         (/\.stories\.[cm]?[jt]sx?$/.test(file) ||
           (file.endsWith(".mdx") &&
-            documents.some((folder) => isInside(folder, file)))),
+            documents.some((folder) => isInside(folder, file))) ||
+          isNamed(file)),
     )
     .map((path) => {
       const file = toPosixPath(path.slice(appDir.length + 1));

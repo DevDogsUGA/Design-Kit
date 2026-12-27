@@ -1,0 +1,282 @@
+/**
+ * Reads the config of Storybook in a commit as text, because running it would
+ * run code of the pull request. What this cannot read becomes a note for a
+ * person, and no error.
+ */
+import { dirname, join, posix, resolve } from "node:path";
+import picomatch from "picomatch";
+import type * as TsMorph from "ts-morph";
+import { fileSpecifiers, SCRIPT_FILE, STYLE_FILE } from "../core/imports";
+import {
+  loadTs,
+  moduleSpecifiers,
+  parseSource,
+  toPosixPath,
+} from "../core/stories";
+import { type CommitFiles, isInside } from "../review/commit-files";
+
+type Node = TsMorph.ts.Node;
+
+export type OnNote = (note: string) => void;
+
+/** Storybook puts these into the page of every story. */
+const PREVIEW_HTML = ["preview-head.html", "preview-body.html"];
+const ATTRIBUTE =
+  /(?<![\w-])(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+const INLINE_SCRIPT = /<script\b[^>]*>([^]*?)<\/script/gi;
+
+/**
+ * The files of the app that the HTML of the preview names, and what those name.
+ * Only running Storybook would say which folder it serves. So every tracked file
+ * counts whose path ends with the path in the HTML.
+ */
+export function findPreviewFiles(
+  commit: CommitFiles,
+  appDir: string,
+  onNote: OnNote,
+): string[] {
+  const all = commit.list(appDir).filter(commit.isSource);
+  const found = new Set<string>();
+
+  function add(from: string, path: string) {
+    const suffix = `/${path}`;
+    const files = all.filter((file) => toPosixPath(file).endsWith(suffix));
+    if (files.length === 0)
+      onNote(
+        `${commit.nameOf(from)} names ${path}, and no file of the app has that path. A change of it is not noticed.`,
+      );
+    for (const file of files) found.add(file);
+  }
+
+  for (const name of PREVIEW_HTML) {
+    const file = join(appDir, ".storybook", name);
+    const text = commit.readText(file) ?? "";
+    const paths = [
+      ...[...text.matchAll(ATTRIBUTE)].map(
+        ([, double, single, plain]) => double ?? single ?? plain ?? "",
+      ),
+      ...fileSpecifiers(text, "page.css").map((specifier) => specifier.text),
+      ...[...text.matchAll(INLINE_SCRIPT)].flatMap(([, script = ""]) =>
+        scriptPaths(script),
+      ),
+    ];
+    for (const path of new Set(paths.flatMap(readLocalPath))) add(file, path);
+  }
+  // Nothing bundles these files, so a name of a package in them leads nowhere. A
+  // set also visits what the loop adds.
+  for (const file of found) {
+    const isStyle = STYLE_FILE.test(file);
+    if (!isStyle && !SCRIPT_FILE.test(file)) continue;
+    const text = commit.readText(file) ?? "";
+    const paths = isStyle
+      ? fileSpecifiers(text, file).map((specifier) => specifier.text)
+      : scriptPaths(text);
+    for (const path of paths) {
+      const [local] = readLocalPath(path);
+      if (local === undefined) continue;
+      const beside = resolve(dirname(file), path.replace(/[?#].*$/, ""));
+      if (path.startsWith("/")) add(file, local);
+      else if (isInside(appDir, beside) && commit.isFile(beside))
+        found.add(beside);
+      else add(file, local);
+    }
+  }
+  return [...found].sort();
+}
+
+const scriptPaths = (text: string): string[] =>
+  moduleSpecifiers(text, "page.js")
+    .map((specifier) => specifier.text)
+    .filter((path) => /^\.{0,2}\//.test(path));
+
+/**
+ * A path without its query and without the dots at its start. Empty for an
+ * address, for a data URL, and for a link to a folder or a part of the page.
+ */
+function readLocalPath(text: string): string[] {
+  const value = text.trim();
+  if (/^(\/\/|[a-z][a-z\d+.-]*:)/i.test(value)) return [];
+  const path = posix.normalize(`/${decode(value.replace(/[?#].*$/, ""))}`);
+  return path.endsWith("/") ? [] : [path.slice(1)];
+}
+
+function decode(path: string): string {
+  try {
+    return decodeURI(path);
+  } catch {
+    return path;
+  }
+}
+
+interface StoriesEntry {
+  /** From the folder `.storybook`. */
+  directory: string;
+  files: string;
+}
+
+/** As in Storybook, for an entry that names only a folder. */
+const DEFAULT_FILES = "**/*.@(mdx|stories.@(js|jsx|mjs|ts|tsx))";
+
+/**
+ * Says which files of the app `stories` in `.storybook/main.*` names. It answers
+ * false for every file when only running the config would show them.
+ */
+export function readStoriesConfig(
+  commit: CommitFiles,
+  appDir: string,
+  onNote: OnNote,
+): (file: string) => boolean {
+  const folder = join(appDir, ".storybook");
+  const configs = commit
+    .list(folder)
+    .filter(
+      (file) =>
+        dirname(file) === folder &&
+        /^main\.[cm]?[jt]sx?$/.test(posix.basename(toPosixPath(file))),
+    );
+  const matchers = configs.flatMap((config) => {
+    const name = commit.nameOf(config);
+    const text = commit.readText(config);
+    const entries = text === undefined ? null : readStories(text, config);
+    if (entries === null) {
+      onNote(
+        `Nobody can read the stories in ${name} without running it, so a story or a document outside the usual folders may be missing here.`,
+      );
+      return [];
+    }
+    const known = entries.map((entry) => {
+      const { directory, files } =
+        typeof entry === "string"
+          ? splitPattern(entry, (path) =>
+              commit.isFolder(resolve(folder, path)),
+            )
+          : entry;
+      return { entry, files, start: resolve(folder, directory) };
+    });
+    const outside = known.filter(({ start }) => !isInside(appDir, start));
+    if (outside.length > 0)
+      onNote(
+        `${name} names stories outside the app, and they are not listed: ${outside
+          .map(({ entry }) =>
+            typeof entry === "string"
+              ? entry
+              : `${entry.directory}/${entry.files}`,
+          )
+          .join(", ")}`,
+      );
+    return known.map(({ start, files }) => {
+      const isMatch = picomatch(files, { dot: true });
+      return (file: string) =>
+        isInside(start, file) &&
+        isMatch(toPosixPath(file.slice(start.length + 1)));
+    });
+  });
+  return (file) =>
+    (SCRIPT_FILE.test(file) || file.endsWith(".mdx")) &&
+    matchers.some((isMatch) => isMatch(file));
+}
+
+/** Splits a pattern as Storybook does. */
+function splitPattern(
+  pattern: string,
+  isFolder: (path: string) => boolean,
+): StoriesEntry {
+  const { isGlob, prefix, base, glob } = picomatch.scan(pattern);
+  if (isGlob) return { directory: prefix + base, files: glob };
+  return isFolder(pattern)
+    ? { directory: pattern, files: DEFAULT_FILES }
+    : { directory: posix.dirname(pattern), files: posix.basename(pattern) };
+}
+
+/**
+ * The entries of every `stories` in a config. Null when code decides them. A
+ * config that Design-Kit makes and that names none has the usual stories.
+ */
+function readStories(
+  text: string,
+  fileName: string,
+): (string | StoriesEntry)[] | null {
+  const ts = loadTs();
+  const entries: (string | StoriesEntry | null)[] = [];
+  let isFromKit = false;
+
+  const plain = (node: Node): Node =>
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isParenthesizedExpression(node)
+      ? plain(node.expression)
+      : node;
+
+  function readText(node: Node): string | null {
+    const value = plain(node);
+    return ts.isStringLiteralLike(value) ? value.text : null;
+  }
+
+  function readEntry(node: Node): string | StoriesEntry | null {
+    const value = plain(node);
+    if (!ts.isObjectLiteralExpression(value)) return readText(value);
+    const found = new Map<string, string>();
+    for (const property of value.properties) {
+      const name = property.name && nameOf(property.name);
+      if (!name) return null;
+      // This one changes only the title in Storybook.
+      if (name === "titlePrefix") continue;
+      const content = ts.isPropertyAssignment(property)
+        ? readText(property.initializer)
+        : null;
+      if (content === null) return null;
+      found.set(name, content);
+    }
+    const directory = found.get("directory");
+    return directory === undefined
+      ? null
+      : { directory, files: found.get("files") ?? DEFAULT_FILES };
+  }
+
+  const nameOf = (node: Node): string | null =>
+    ts.isIdentifier(node) || ts.isStringLiteralLike(node) ? node.text : null;
+
+  function visit(node: Node): void {
+    if (ts.isPropertyAssignment(node) && nameOf(node.name) === "stories") {
+      const value = plain(node.initializer);
+      if (ts.isArrayLiteralExpression(value))
+        entries.push(...value.elements.map(readEntry));
+      else entries.push(null);
+      return;
+    }
+    // `{ stories }`, `stories() {}`, and `config.stories = []`.
+    const isInCode =
+      (ts.isShorthandPropertyAssignment(node) ||
+        ts.isMethodDeclaration(node) ||
+        ts.isGetAccessor(node) ||
+        ts.isPropertyAccessExpression(node)) &&
+      nameOf(node.name) === "stories";
+    if (isInCode) entries.push(null);
+    if (
+      ts.isCallExpression(node) &&
+      nameOf(node.expression) === "createStorybookMain"
+    ) {
+      const [options] = node.arguments;
+      const value = options && plain(options);
+      // The options can come from elsewhere, and `stories` with them.
+      if (
+        value === undefined ||
+        (ts.isObjectLiteralExpression(value) &&
+          !value.properties.some(ts.isSpreadAssignment))
+      )
+        isFromKit = true;
+      else entries.push(null);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(parseSource(ts, text, fileName));
+  if (entries.length === 0 && !isFromKit) return null;
+  const known = entries.filter((entry) => entry !== null);
+  return known.length < entries.length
+    ? null
+    : // A pattern that leaves stories out makes the list no longer.
+      known.filter(
+        (entry) => typeof entry !== "string" || !entry.startsWith("!"),
+      );
+}
