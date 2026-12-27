@@ -761,6 +761,23 @@ describe("the entries of development and production", () => {
     }
   });
 
+  it("count as another file when they change places", async () => {
+    const entries = (development: string, live: string) => ({
+      "packages/shared/package.json": json({
+        name: "@acme/shared",
+        exports: { development, default: live },
+      }),
+    });
+    const [one, two] = ["./src/index.ts", "./src/production.ts"] as const;
+    const files = {
+      ...entries(one, two),
+      "packages/shared/src/production.ts": 'export const mark = "m-3";\n',
+    };
+    expect((await between(files, entries(two, one))).changes).toEqual({
+      "ui/badge": "changed",
+    });
+  });
+
   it("both count for the tokens that a package reads", async () => {
     const installed = checkout({
       ...INSTALL,
@@ -835,6 +852,29 @@ describe("an alias of a package", () => {
     ).toEqual({ "ui/plain": "changed" });
   });
 
+  it("counts for every item when the theme loads it", async () => {
+    const chosen = (name: string) =>
+      webWith({ imports: { "#look.css": name } });
+    const files = {
+      ...chosen("tones/look.css"),
+      "apps/web/src/theme.css": `@import "#look.css";\n${THEME}`,
+    };
+    const edit = chosen("fades/look.css");
+    expect(
+      Object.keys((await between(files, edit, withFades())).changes),
+    ).toEqual(["ui/badge", "ui/card", "ui/plain"]);
+  });
+
+  it("can have another version behind a path into node_modules", async () => {
+    const files = plainWith('import "../../node_modules/tones/index.js";');
+    const edit = webWith({}, { tones: "^2.0.0" });
+    const { before, after } = await between(files, edit);
+    expect(before[PLAIN_STORY]?.kind).toBe("known");
+    expect(reasonsOf(after[PLAIN_STORY]!)).toEqual([
+      "The pull request asks for tones ^2.0.0, and the default branch asks for tones catalog:",
+    ]);
+  });
+
   it("gives the tokens of that package to the theme", async () => {
     const files = {
       ...plainWith('import "#renderer";'),
@@ -876,6 +916,21 @@ describe("an index file", () => {
       const edit = { [path]: `${files[path]}// New\n` };
       expect([name, (await between(files, edit)).changes]).toEqual([name, {}]);
     }
+  });
+});
+
+describe("an unused export of an index file", () => {
+  it("makes an item unknown when a link hides it", async () => {
+    const { item } = await review({
+      files: {
+        ...plainWith('import { a } from "~/parts";'),
+        "apps/web/src/parts/index.ts":
+          'export { a } from "./a";\nexport { b } from "./b";\n',
+        "apps/web/src/parts/a.ts": "export const a = 1;\n",
+      },
+      links: { "apps/web/src/parts/b.ts": "../../../../b.ts" },
+    });
+    expect(item("plain")).toMatchObject({ kind: "unknown", files: null });
   });
 });
 
@@ -950,6 +1005,15 @@ describe("a local package", () => {
     const { changes, after } = await between(single, edit, copied(single));
     expect(after[PLAIN_STORY]?.kind).toBe("known");
     expect(changes).toEqual({ "ui/plain": "changed" });
+  });
+
+  it("is a package like any other when it is an archive", async () => {
+    const files = {
+      ...plainWith('import "@acme/local";'),
+      ...asks("file:../../vendor/local.tgz"),
+    };
+    const { before } = await between(files, {}, copied(files));
+    expect(before[PLAIN_STORY]?.kind).toBe("known");
   });
 
   it("makes an item unknown when nobody can find its folder", async () => {
@@ -1048,6 +1112,19 @@ describe("the HTML of Storybook's preview", () => {
     expect((await notesOf(files)).notes).toEqual([]);
   });
 
+  it("makes every item unknown when it names a link", async () => {
+    const { items } = await review({
+      files: { ...files, "apps/web/static/setup.js": null },
+      links: { "apps/web/static/setup.js": "../../../../setup.js" },
+    });
+    for (const item of Object.values(items))
+      expect(item).toEqual({
+        kind: "unknown",
+        reasons: ["apps/web/static/setup.js is a link"],
+        files: null,
+      });
+  });
+
   it("gives a note for a path without a file", async () => {
     const gone = { ...files, "apps/web/static/setup.js": null };
     expect((await notesOf(gone)).notes).toEqual([
@@ -1114,9 +1191,14 @@ describe("the stories in Storybook's config", () => {
         "Nobody can read the stories in apps/web/.storybook/main.ts without running it, so a story or a document outside the usual folders may be missing here.",
       ]);
     }
-    expect(
-      (await notesOf(main("export default config;\n"))).notes,
-    ).toHaveLength(1);
+    for (const text of [
+      "export default config;\n",
+      "export default { stories };\n",
+      "export default createStorybookMain(options);\n",
+      "export default createStorybookMain({ ...options });\n",
+      "const config = createStorybookMain({});\nconfig.stories = list();\nexport default config;\n",
+    ])
+      expect((await notesOf(main(text))).notes).toHaveLength(1);
   });
 
   it("are the usual ones in the config of Design-Kit", async () => {

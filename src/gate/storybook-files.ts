@@ -39,8 +39,10 @@ export function findPreviewFiles(
   const found = new Set<string>();
 
   function add(from: string, path: string) {
-    const suffix = `/${path}`;
-    const files = all.filter((file) => toPosixPath(file).endsWith(suffix));
+    // From the folder of the app, so that no folder above it can match.
+    const files = all.filter((file) =>
+      toPosixPath(file.slice(appDir.length)).endsWith(`/${path}`),
+    );
     if (files.length === 0)
       onNote(
         `${commit.nameOf(from)} names ${path}, and no file of the app has that path. A change of it is not noticed.`,
