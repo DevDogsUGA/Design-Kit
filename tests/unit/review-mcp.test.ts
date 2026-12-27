@@ -833,10 +833,10 @@ describe("design-kit mcp", () => {
     void callText(client, "wait_for_event", { seconds: 50 }).catch(() => {});
     await new Promise((done) => setTimeout(done, 200));
     const { pid } = transport;
-    const began = Date.now();
+    const began = performance.now();
     await client.close();
     // The client kills a program that does not end within two seconds.
-    expect(Date.now() - began).toBeLessThan(1500);
+    expect(performance.now() - began).toBeLessThan(1500);
     expect(() => process.kill(pid ?? 0, 0)).toThrow();
   });
 });

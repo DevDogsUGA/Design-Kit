@@ -634,10 +634,11 @@ describe("the story tests of a studio", () => {
     });
     update([box]);
     await wait(() => existsSync(join(app, ".design-kit/story-test-lock")));
-    const begin = Date.now();
+    // The time of day can jump while the computer sets its clock.
+    const begin = performance.now();
     await withFilesLock(app, "review", async (recovery) => {
       expect(recovery).toEqual([]);
-      expect(Date.now() - begin).toBeLessThan(2000);
+      expect(performance.now() - begin).toBeLessThan(2000);
     });
     expect(runs).toEqual([]);
     isFree = true;

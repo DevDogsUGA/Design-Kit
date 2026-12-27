@@ -1164,7 +1164,7 @@ describe("FileTransaction", () => {
       const before = readTree();
       const tx = new FileTransaction({ childExitTimeoutMs: 500 });
       tx.snapshot(join(dir, "pnpm-lock.yaml"), join(dir, "draft"));
-      const started = Date.now();
+      const started = performance.now();
       const output = await runCommand(
         process.execPath,
         [
@@ -1175,7 +1175,7 @@ describe("FileTransaction", () => {
       );
       tx.rollback();
       expect(output.status).toBe(1);
-      expect(Date.now() - started).toBeLessThan(1200);
+      expect(performance.now() - started).toBeLessThan(1200);
       expect(readTree()).toEqual(before);
     },
     10_000,

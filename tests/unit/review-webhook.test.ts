@@ -213,9 +213,9 @@ describe("the webhook", () => {
     const webhook = start();
     events = [event(1), event(2), event(3)];
     await until(() => received.length === 2);
-    const began = Date.now();
+    const began = performance.now();
     await webhook.close();
-    expect(Date.now() - began).toBeLessThan(500);
+    expect(performance.now() - began).toBeLessThan(500);
     start();
     await until(() => received.length === 4);
     expect(idsOf()).toEqual([1, 2, 2, 3]);
