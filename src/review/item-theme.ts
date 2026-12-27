@@ -5,7 +5,7 @@ import { STATUS_TAGS } from "../core/status-tags";
 import { canJoin, type CodeNames, listPieces } from "./code-names";
 import type { FoundNames, PackageScanner } from "./package-names";
 import type { OpenFiles, OtherFiles } from "./source-files";
-import { wordsOf } from "./theme-names";
+import { canRenderTag, wordsOf } from "./theme-names";
 import type { ThemeSheets } from "./theme-sheets";
 import { createThemeTracer, type TracedTheme } from "./theme-trace";
 
@@ -24,11 +24,6 @@ const ALWAYS_NAMED: readonly string[] = [
  * is enough for it.
  */
 const SET_BY_UNREAD_PACKAGES: readonly string[] = ["active"];
-/** With these, code can render any tag. The words of a package are lower case. */
-const SETS_HTML = ["dangerouslySetInnerHTML", "innerHTML"].flatMap((name) => [
-  name,
-  name.toLowerCase(),
-]);
 /** Storybook loads these in Node and in its own page, and not with a story. */
 const NO_PREVIEW_FILE = /[\\/]\.storybook[\\/](main|manager)\.[^\\/]+$/;
 
@@ -232,13 +227,9 @@ export function createItemTheme({
         for (const piece of found.pieces) allPieces.add(piece);
         hasDataset ||= found.hasDataset;
       }
-      const texts = [
-        ...[...own, ...setup, ...ignored].map(
-          (file) => files.load(file)?.names ?? new Set<string>(),
-        ),
-        ...[...packages, ...passedPackages].flatMap(
-          (entry) => entry.words ?? [],
-        ),
+      const rendered = [
+        ...[...own, ...setup, ...ignored].map((file) => files.load(file)?.tags),
+        ...[...packages, ...passedPackages].map(({ tags }) => tags),
       ];
       const names = {
         words,
@@ -255,14 +246,9 @@ export function createItemTheme({
           canJoin(name, allPieces) ||
           // `dataset.kind` sets `data-kind`.
           (hasDataset && canJoin(name.slice("data-".length), allPieces)),
-        canRender: cached((tag) => {
-          const wanted = [
-            ...[tag, ...SETS_HTML],
-            // `h${level}`
-            ...(/^h\d$/.test(tag) ? ["h"] : []),
-          ];
-          return texts.some((text) => wanted.some((name) => text.has(name)));
-        }),
+        canRender: cached((tag) =>
+          rendered.some((tags) => tags && canRenderTag(tags, tag)),
+        ),
       };
       const earlier = tracer.traceEarlier(names);
       return {

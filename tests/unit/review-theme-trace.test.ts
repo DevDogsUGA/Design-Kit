@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { namesIn, wordsOf } from "../../src/review/theme-names";
+import { namesIn, tagsIn, wordsOf } from "../../src/review/theme-names";
 import { neededBy, splitTheme } from "../../src/review/theme-parts";
 import {
   createThemeTracer,
@@ -401,6 +401,24 @@ describe("the text of a part", () => {
       true,
     );
   });
+});
+
+it.each([
+  ['<h1 className="a">A</h1>; <li>', "h1 li"],
+  ['jsx("h1", {}), as = \'td\'; type Tag = "p"', "h1 p td"],
+  ['`h${level}`; "h" + level', "h"],
+  [
+    "<motion.p />; jsx(motion.li, {}); const A = motion.nav; b.h2",
+    "h2 li nav p",
+  ],
+  ["const h = p.main; // the first li", ""],
+  ["<a /><div /><svg />", ""],
+])("%s can render %s", (code, tags) => {
+  expect([...tagsIn(code)].sort().join(" ")).toBe(tags);
+});
+
+it("takes code that sets HTML for any tag", () => {
+  expect(tagsIn("<p dangerouslySetInnerHTML={text} />")).toBe("any");
 });
 
 it.each([

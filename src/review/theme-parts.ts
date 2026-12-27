@@ -1,6 +1,6 @@
 /** Splits a style sheet of the theme into the parts that an item can depend on. */
 import postcss, { type AtRule, type ChildNode, type Container } from "postcss";
-import { namesIn, wordsOf } from "./theme-names";
+import { NAMED_TAGS, namesIn, wordsOf } from "./theme-names";
 
 export interface ThemePart {
   /**
@@ -51,16 +51,6 @@ export interface SelectorNeeds extends Needs {
   /** The tag of that element, when it is one of `NAMED_TAGS` and says the most. */
   tag: string | null;
 }
-
-/**
- * Only code that names one of these tags renders it. An icon or a link of a
- * package that nobody reads renders `svg` or `a`, so those are not here.
- */
-const NAMED_TAGS: ReadonlySet<string> = new Set(
-  "h1 h2 h3 h4 h5 h6 p ul ol li dl dt dd table caption thead tbody tfoot tr th td main nav aside section article header footer figure figcaption blockquote pre form fieldset legend".split(
-    " ",
-  ),
-);
 
 /** Blocks that only say when or in what order their content applies. */
 const WRAPPERS = new Set([

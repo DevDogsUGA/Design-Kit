@@ -12,7 +12,7 @@ import { dirname, resolve } from "node:path";
 import { findImportedFile } from "../core/paths";
 import { splitPackageSpecifier } from "../core/theme-files";
 import type { PackageFinder } from "./packages";
-import { namesIn, wordsOf } from "./theme-names";
+import { namesIn, type TagNames, tagsIn, wordsOf } from "./theme-names";
 import type { PackageNames } from "./theme-trace";
 
 export interface PackageImport {
@@ -67,6 +67,7 @@ interface ScannedFile {
   words: ReadonlySet<string>;
   attributes: string[];
   joinsAttributes: boolean;
+  tags: TagNames;
   imports: ScannedImport[];
   /** Set for a file that only passes on what it imports. */
   exports: Map<string, ScannedImport[]> | null;
@@ -159,6 +160,8 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
     const words: ReadonlySet<string>[] = [];
     const attributes = new Set<string>();
     let otherAttributes: FoundNames["otherAttributes"] = "none";
+    const tags = new Set<string>();
+    let setsHtml = false;
     const seen = new Set<string>();
     const queue: { file: string; names: readonly string[] | null }[] = [
       { file: start, names },
@@ -200,11 +203,13 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
       for (const name of found.attributes) attributes.add(name);
       if (found.joinsAttributes && otherAttributes === "none")
         otherAttributes = "joined";
+      if (found.tags === "any") setsHtml = true;
+      else for (const tag of found.tags) tags.add(tag);
       found.imports.forEach(follow);
     }
     return {
       ...{ tokens, classes, calls, names: all, words },
-      ...{ attributes, otherAttributes },
+      ...{ attributes, otherAttributes, tags: setsHtml ? "any" : tags },
     };
   }
 }
@@ -248,6 +253,7 @@ function scan(text: string, isStyle: boolean): ScannedFile {
       words: new Set(),
       attributes: [],
       joinsAttributes: false,
+      tags: new Set(),
       imports: [...text.matchAll(STYLE_IMPORT)].map(([, path = ""]) => ({
         path,
         names: null,
@@ -276,6 +282,7 @@ function scan(text: string, isStyle: boolean): ScannedFile {
       ? [...text.matchAll(ATTRIBUTE)].map(([name]) => name.toLowerCase())
       : [],
     joinsAttributes: JOINED_ATTRIBUTE.test(text),
+    tags: tagsIn(text),
     ...scanImports(text),
   };
 }

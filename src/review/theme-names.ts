@@ -7,6 +7,43 @@
 /** Characters of a class, a custom property, or a name in code. */
 const NAME = /[\w\u0080-\uffff-]+/g;
 
+/**
+ * Only code that names one of these tags renders it. An icon or a link of a
+ * package that nobody reads renders `svg` or `a`, so those are not here.
+ */
+export const NAMED_TAGS: ReadonlySet<string> = new Set(
+  "h1 h2 h3 h4 h5 h6 p ul ol li dl dt dd table caption thead tbody tfoot tr th td main nav aside section article header footer figure figcaption blockquote pre form fieldset legend".split(
+    " ",
+  ),
+);
+
+/**
+ * Those of `NAMED_TAGS` that the code of a file can render, and "h" when it puts
+ * the number of a heading behind it. Code that sets HTML can render "any" tag.
+ */
+export type TagNames = ReadonlySet<string> | "any";
+
+export const canRenderTag = (tags: TagNames, tag: string): boolean =>
+  tags === "any" || tags.has(tag) || (/^h\d$/.test(tag) && tags.has("h"));
+
+export function tagsIn(text: string): TagNames {
+  if (/\b(?:innerHTML|dangerouslySetInnerHTML)\b/.test(text)) return "any";
+  const found = new Set<string>();
+  for (const [, quoted, open, start] of text.matchAll(TAG)) {
+    const tag = quoted ?? open ?? start ?? "";
+    if (NAMED_TAGS.has(tag) || tag === "h") found.add(tag);
+  }
+  for (const [, tag = "", heading] of text.matchAll(MEMBER_TAG))
+    if (NAMED_TAGS.has(heading ?? tag)) found.add(heading ?? tag);
+  return found;
+}
+
+/** `"h1"`, `<h1>`, and the start of `h${level}`. `"h" + level` has `"h"`. */
+const TAG = /["'`]([a-z][a-z\d]*)["'`]|<([a-z][a-z\d]*)(?=[\s/>])|`(h)\$\{/g;
+/** `<motion.p>`, `jsx(motion.p, {})` and `styled.p`. */
+const MEMBER_TAG =
+  /(?:[<(]\s*[\w$]+|\b(?:motion|styled))\.([a-z][a-z\d]*)|\.(h[1-6])\b/g;
+
 /** Every name in a text, such as `bg-card`, `--border` or `cardForeground`. */
 export function namesIn(text: string): Set<string> {
   return new Set(text.match(NAME));

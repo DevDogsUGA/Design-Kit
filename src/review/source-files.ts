@@ -47,7 +47,7 @@ import {
   type Repository,
 } from "./repository";
 import { stampOf } from "./stamp";
-import { namesIn } from "./theme-names";
+import { namesIn, type TagNames, tagsIn } from "./theme-names";
 
 export const STORY_SUFFIX = /\.stories\.[cm]?[jt]sx?$/;
 /** How long a first read may keep the server from other requests. */
@@ -68,6 +68,7 @@ export interface SourceFile {
   names: ReadonlySet<string>;
   /** The names that can do something when the file runs. */
   inCode: CodeNames;
+  tags: TagNames;
   /** True when it imports files that only a run of the code can tell. */
   hasOpenImports: boolean;
   /** For a style sheet. */
@@ -520,6 +521,7 @@ function parse(
     names,
     inCode:
       text !== null && isScript ? codeNames(text, file) : plainNames(names),
+    tags: tagsIn(text ?? ""),
     hasOpenImports: text !== null && isScript && OPEN_IMPORT.test(text),
     css: isStyle ? text : null,
   };

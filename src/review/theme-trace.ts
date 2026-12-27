@@ -5,6 +5,7 @@ import {
   baseToken,
   hasAll,
   splitsOf,
+  type TagNames,
   tokenWords,
   wordsOf,
 } from "./theme-names";
@@ -34,6 +35,7 @@ export interface PackageNames {
    * packages was not read.
    */
   otherAttributes?: "none" | "joined" | "any";
+  tags?: TagNames;
 }
 
 export interface ItemNames {
