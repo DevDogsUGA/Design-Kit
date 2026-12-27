@@ -212,7 +212,7 @@ export function createSourceFiles(
         .map((name) => `${name} ${stampOf(join(paths.appDir, name))}`),
     ].join("\n");
     if (settings?.stamp !== stamp) {
-      const components = readComponentsConfig(paths.appDir);
+      const components = readComponentsConfig(paths.appDir, commit);
       settings = {
         stamp,
         repository,
@@ -468,7 +468,12 @@ export function createSourceFiles(
         : join(paths.appDir, "public", path);
     }
 
-    function findFile(path: string, isStyle: boolean): string | null {
+    function findFile(wanted: string, isStyle: boolean): string | null {
+      // The settings of a trusted package can name a path in its own checkout.
+      const path =
+        commit && !isInside(commit.root, wanted)
+          ? commit.locate(wanted)
+          : wanted;
       const key = `${isStyle ? "css" : ""} ${path}`;
       let file = found.get(key);
       if (file === undefined) {
