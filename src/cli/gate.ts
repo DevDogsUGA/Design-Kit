@@ -112,7 +112,10 @@ export async function runLocalGate(
           ? await checkNamedApps(options.apps, [roots.base, roots.head])
           : await chooseApps(cwd, isRoot, place, roots.base);
       return {
-        reading: await readApps({ ...roots, installed: root, folders }),
+        reading: await readApps({
+          ...{ ...roots, installed: root, folders },
+          defaultBranch: [roots.base],
+        }),
         // The merge base is a commit of the default branch.
         settings: readAppsSettings(roots.base, folders),
       };

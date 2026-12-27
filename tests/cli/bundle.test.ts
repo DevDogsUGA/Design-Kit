@@ -265,6 +265,31 @@ describe("design-kit bundle", () => {
     expect(file.items[2]).toMatchObject({ kind: "docs" });
   });
 
+  it("warns about a file that GitHub does not take", async () => {
+    writeProject();
+    const bytes = 100 * 1024 * 1024;
+    // The files have holes, so they need no space on the disk.
+    writeStorybook({
+      program: `
+const { truncateSync } = require("node:fs");
+for (const [name, size] of [["film.mp4", ${bytes + 1}], ["short.mp4", ${bytes}]]) {
+  writeFileSync(join(out, name), "");
+  truncateSync(join(out, name), size);
+}`,
+    });
+    const { code, result } = await bundle();
+    expect(code).toBe(0);
+    expect(result).toMatchObject({
+      ok: true,
+      diagnostics: [
+        {
+          ...{ id: "bundle.file-too-large", severity: "warning" },
+          message: expect.stringContaining('"storybook/film.mp4" has 104.9 MB'),
+        },
+      ],
+    });
+  });
+
   it("gives the preview script the origin of the page, or its own", async () => {
     writeProject();
     writeStorybook();

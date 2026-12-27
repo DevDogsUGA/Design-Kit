@@ -249,12 +249,33 @@ describe("design-kit publish --host github", () => {
       diagnostics: [],
     });
     expect(builds).toBe(1);
-    // Nothing changed, so there is nothing to build.
-    expect(await runJob(preview())).toMatchObject({ ok: true });
-    expect(builds).toBe(1);
     const sweep: PublishWork = { kind: "sweep-github", repository, remove: 12 };
     expect(await runJob(sweep)).toMatchObject({ deleted: ["pr/12"] });
     expect(builds).toBe(2);
+  });
+
+  it("asks for the build again after a failed request, also without a change", async () => {
+    const requestBuild = async () => {
+      throw new HostError({ kind: "forbidden" }, "GitHub answered 403.");
+    };
+    expect(await runJob(preview(), host({ requestBuild }))).toMatchObject({
+      ...{ ok: false, exitCode: 1, created: ["pr/12"] },
+      diagnostics: [{ id: "publish.build-not-requested", severity: "error" }],
+    });
+    expect(await runJob(preview())).toMatchObject({ ok: true, exitCode: 0 });
+    expect(builds).toBe(1);
+
+    const sweep: PublishWork = { kind: "sweep-github", repository, remove: 12 };
+    const failed = await runJob(sweep, host({ requestBuild }));
+    expect(failed).toMatchObject({ exitCode: 1, deleted: ["pr/12"] });
+    // The folder is gone from the branch, but the site still shows it.
+    expect(await runJob(sweep)).toMatchObject({ exitCode: 0, deleted: [] });
+    expect(builds).toBe(2);
+  });
+
+  it("asks for no build without a branch", async () => {
+    await runJob({ kind: "sweep-github", repository, remove: null });
+    expect(builds).toBe(0);
   });
 
   it("ends well for an outdated build, and says why", async () => {
@@ -269,15 +290,12 @@ describe("design-kit publish --host github", () => {
     expect(builds).toBe(0);
   });
 
-  it("reports an error of the host, and one of the build request", async () => {
+  it("reports an error of the host", async () => {
     const fail = async () => {
       throw new HostError({ kind: "forbidden" }, "GitHub answered 403.");
     };
     const failed = await runJob(preview(), host({ listOpen: fail }));
     expect(failed.exitCode).toBe(1);
     expect(idsOf(failed)).toEqual(["publish.host-failed"]);
-    const warned = await runJob(preview(), host({ requestBuild: fail }));
-    expect(warned.exitCode).toBe(0);
-    expect(idsOf(warned)).toEqual(["publish.build-not-requested"]);
   });
 });

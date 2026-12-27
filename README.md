@@ -372,7 +372,7 @@ In the folder of an app, the command checks that app. At the root of the reposit
 
 #### The check on GitHub
 
-`npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff.
+`npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff. It stops with `update.file-changed` when someone changes a file during the update. When your repository has another file at one of the two paths, `init` leaves it alone, adds only the other workflow, and says so. The check needs both.
 
 | Workflow                              | Starts                                                                                                                | What it does                                                                                                   |
 | :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
@@ -390,23 +390,28 @@ To set it up:
 
 A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the review page when you [publish one](#publish-a-design-review), and otherwise to the run. The summary of the run has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
 
-| Status    | When                                                   | Text                                                                  |
-| :-------- | :----------------------------------------------------- | :-------------------------------------------------------------------- |
-| `success` | No component changed                                   | No component changed.                                                 |
-| `success` | Each changed component has an approval                 | 3 components reviewed.                                                |
-| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                           |
-| `pending` | Someone asked for a change                             | card needs a change, says ada.                                        |
-| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited. |
-| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                         |
-| `pending` | A run started and then failed after a success          | The design review is checked again.                                   |
+| Status    | When                                                   | Text                                                                             |
+| :-------- | :----------------------------------------------------- | :------------------------------------------------------------------------------- |
+| `success` | No component changed                                   | No component changed.                                                            |
+| `success` | Each changed component has an approval                 | 3 components reviewed.                                                           |
+| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                                      |
+| `pending` | Someone asked for a change                             | card needs a change, says ada.                                                   |
+| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited.            |
+| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                                    |
+| `pending` | A run is not at its end, or it failed                  | The check runs. / The check runs again.                                          |
+| `pending` | The pull request changed during each of three tries    | The pull request or its merge base changed during each try. Run the check again. |
 
-A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. It takes back an old success before it reads the comments, so a later failure does not leave one. When it fails before that, for example during the install, the old status stays. Run the workflow again then.
+A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. Its first step takes back an old success, before the install. So a later failure leaves `pending`, and a success that is right comes back at the end of the next run. The old status stays only when GitHub refuses the first requests. The job then fails with a message, and you run the workflow again.
 
-The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. It also exits with 0, and sets no status, when someone pushed during the run, because the new commit has a run of its own. Every error exits with 1 or 2.
+A comment starts a check only when its author has write access. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
+
+The daily run checks each open pull request that has no status, or whose last check stopped more than 30 minutes ago. It looks at the 200 pull requests with the newest change, and a warning says when there are more.
+
+The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. When someone pushes or the merge base changes during the run, it fetches the new commits and starts again, at most twice. After that it leaves `pending` and exits with 0. With `--out <file>`, it writes `gate.json` before it sets the result, and sets none when that fails. Every error exits with 1 or 2.
 
 A pull request has one status and one record for all apps. The list of apps comes from the default branch:
 
-- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder.
+- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder. When the new app is inside another app, only its new stories belong to it. A story that is on the default branch stays with its app and is still checked.
 - An app without a valid `design-kit.json` in the pull request holds the status back while other files of the app are there. Delete the whole folder to remove the app. To remove Design-Kit from an app that stays, first stop requiring the status.
 - A pull request from before the app had Design-Kit waits in the same way. Merge the default branch into it.
 - The author's own approval counts only when each checked app has `review.authorCanApprove` on the default branch.
@@ -430,8 +435,8 @@ A change in `.storybook` counts for every component. When a component imports a 
 The check prevents mistakes of people whom you trust. It does not stop a person with write access who wants to get around it:
 
 - Such a person can set any status by hand, and so can another workflow of the repository.
-- While the real status is missing, GitHub may accept a job with the name "Design review" in its place. When both are there, both have to pass.
-- Two pull requests with the same newest commit share one status.
+- The name of a required check says nothing about who set it. A workflow that a pull request changes can report a job with the name "Design review". GitHub asks for both while the status of the trusted job exists. So look at a pull request that changes `.github/workflows/` before you merge it. This holds for forks too. A separate GitHub App for the status would close this, and it is not in this version.
+- Two pull requests with the same newest commit share the status and the preview.
 
 On a private repository, GitHub needs a paid plan for required checks. A required check that never ran blocks the merge on GitHub. On GitLab a missing status does not block, and nobody has tested the GitLab part. The workflows are for GitHub only.
 
@@ -502,6 +507,7 @@ These diagnostics are errors of the command itself:
 | `gate.no-app`                                | No folder on the default branch has a `design-kit.json`                                                                          |
 | `gate.no-token`                              | Only on GitHub. The variable `GITHUB_TOKEN` is not set                                                                           |
 | `gate.host-failed`                           | Only on GitHub. A request to GitHub failed, so the run set no result                                                             |
+| `gate.no-summary`                            | A warning. The status is set, and the page of the run has no summary                                                             |
 | `gate.failed`                                | Another error, such as a damaged file in `.design-kit/reviews/`, or a wrong commit in the folder of `--head-dir` or `--base-dir` |
 
 ### Bundle a pull request
@@ -512,7 +518,7 @@ These diagnostics are errors of the command itself:
 npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit>
 ```
 
-The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own when the new one is complete. It refuses a folder with other files, and one where someone changed a file since. When it cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`.
+The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own when the new one is complete. It refuses a folder with other files, and one where someone changed a file since. When it cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`. The warning `bundle.file-too-large` names a file over 100 MiB, because `design-kit publish` refuses a bundle with one.
 
 - `--page-origin <origin>` names the one origin whose page can use Inspect in the previews, such as `https://review.example.com`. Without it, that is the origin of the bundle. The page must not have the referrer policy `no-referrer`.
 - `--story-tests <report>` adds the results of the story tests. The report comes from `vitest run --project storybook --reporter=json --outputFile=<report>`.
@@ -618,7 +624,7 @@ It writes `site/pr/12/` and replaces that folder as a whole. `--bundle` has one 
 
 The code of the pull request wrote the bundle, so the command checks all of it before it copies a file:
 
-- It refuses the whole bundle for a link, a special file, a name with a control character, a quote, a colon or a backslash, more than 5,000 files or 150 MB, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
+- It refuses the whole bundle for a link, a special file, a name with a control character, a quote, a colon or a backslash, more than 5,000 files or 150 MB, a file over 100 MiB, which GitHub does not take, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
 - It leaves out other files and names them: a folder that is no app in `gate.json`, a hidden name such as `.assetsignore` or `.git`, and a file with an ending that Design-Kit does not know.
 - It leaves out an image that is no PNG file, has more than 2 MB or more than 4,000 by 10,000 pixels, or is not in `images.json`. A wrong `images.json` leaves out all images of the app.
 - It stops before the site has more than 900 MB, and names the largest pull requests.
@@ -638,8 +644,10 @@ An empty list removes nothing and exits with 2. When no pull request is open, pa
 The job "publish" in `design-review.yml` does this after each build. It is off until you turn it on:
 
 1. Open Settings, Secrets and variables, Actions, Variables. Add the variable `DESIGN_REVIEW_PAGES` with the address that the site will have, such as `https://owner.github.io/name`.
-2. Push to a pull request. The job then makes the branch `design-review-pages`.
-3. Open Settings, Pages. Choose "Deploy from a branch", with that branch and its root folder.
+2. Push to a pull request. The job then makes the branch `design-review-pages`. While GitHub Pages is off, this job and the daily run may fail with `publish.build-not-requested`.
+3. Open Settings, Pages. Choose "Deploy from a branch", with that branch and its root folder. When the job failed, run it again.
+
+The job owns the branch `design-review-pages` and replaces its history at each publish. Do not keep anything else there.
 
 The page of a pull request is at `<address>/pr/<number>/`, and the status links to it. The link works as soon as GitHub has built the site, some minutes after the build of the previews.
 
@@ -654,8 +662,8 @@ npx --no -- design-kit publish --host github --repository owner/name --sweep
 
 - `--run-head` is the commit of the build, from the event of the workflow. The command publishes only when GitHub names an open pull request with the number in `gate.json` and this commit as its newest one. Otherwise it says why and exits with 0.
 - Each run also removes the folder of every pull request that GitHub calls closed. `--sweep` does only that. `--sweep --remove 12` also removes the preview of pull request 12 while it is open, and its next build publishes it again.
-- Each push replaces the branch with one commit without a parent. The branch belongs to the job, but other files in it, such as `CNAME`, stay. When another job pushes first, the command starts again from the new branch, at most three times.
-- After a push, it asks GitHub to build the site. When GitHub refuses, you get the warning `publish.build-not-requested`.
+- Each push replaces the branch with one commit without a parent. The settings file `CNAME` of GitHub Pages stays. When another job pushes first, the command starts again from the new branch, at most three times.
+- After a push, it asks GitHub to build the site. When GitHub refuses, the command exits with 1 and `publish.build-not-requested`. Run it again with the same files, and it asks again. `--sweep` asks each time when the branch exists.
 
 A preview is public as soon as the job ends, also for a fork whose code nobody has read. All previews and pages share one origin, so a script in one preview can read and change the pages of the others. Never put a token or a login into a page there.
 
@@ -668,7 +676,7 @@ A preview is public as soon as the job ends, also for a fork whose code nobody h
 | `publish.site-full`                                              | The site would have more than 900 MB                                           |
 | `publish.no-token`, `publish.host-failed`, `publish.push-failed` | The token is missing, or GitHub or Git failed                                  |
 | `publish.no-bundle`, `publish.unknown-pull`                      | Warnings. An app has no bundle, or GitHub does not know the number of a folder |
-| `publish.build-not-requested`                                    | A warning. The files are on the branch, and GitHub took no request for a build |
+| `publish.build-not-requested`                                    | The files are on the branch, and GitHub took no request for a build            |
 
 ### After a killed command
 

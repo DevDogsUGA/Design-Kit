@@ -5,6 +5,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,6 +60,7 @@ describe("checkBundle", () => {
     expect(PUBLISH_LIMITS).toEqual({
       files: 5000,
       bytes: 150_000_000,
+      fileBytes: 104_857_600,
       siteBytes: 900_000_000,
     });
   });
@@ -268,6 +270,18 @@ describe("checkBundle", () => {
     for (const name of ["a", "b", "c", "d"])
       mkdirSync(join(folder, "root/storybook", name));
     expect(errorOf(() => check({ files: 2 })).message).toContain("2 files");
+  });
+
+  it("refuses a file that GitHub does not take, and names it", () => {
+    const file = join(folder, "root/storybook/film.mp4");
+    // A file with a hole, so it needs no space on the disk.
+    writeFileSync(file, "");
+    truncateSync(file, PUBLISH_LIMITS.fileBytes);
+    expect(pathsOf(check())).toContain("root/storybook/film.mp4");
+    truncateSync(file, PUBLISH_LIMITS.fileBytes + 1);
+    const { problem, message } = errorOf(check);
+    expect(problem).toBe("bundle-refused");
+    expect(message).toContain('"root/storybook/film.mp4" has 104.9 MB');
   });
 
   it.each([
