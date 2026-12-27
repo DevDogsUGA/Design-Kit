@@ -90,7 +90,7 @@ export type FileDiff = {
 /** The job stays below these, and the parser refuses more. */
 export const GATE_FILE_LIMITS = {
   /** Characters of the whole file. */
-  characters: 40_000_000,
+  characters: 60_000_000,
   /** Characters of one diff, and bytes of each version of the file. */
   diff: 200_000,
   /** Characters of all diffs together. A file counts once for each item. */

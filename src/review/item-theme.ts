@@ -52,16 +52,19 @@ export function createItemTheme({
   const packagesOf = cached((file) =>
     (files.load(file)?.imports ?? []).flatMap(
       ({ text, names, isSearched }): FoundNames[] =>
-        !isSearched && files.resolve(text, file).kind === "package"
-          ? [
-              scanner.read({
-                path: withoutQuery(text),
-                from: file,
-                isStyle: STYLE_FILE.test(file),
-                ...(names && { names }),
-              }),
-            ]
-          : [],
+        (isSearched ? [] : files.resolveAll(text, file)).flatMap((target) =>
+          target.kind === "package"
+            ? [
+                scanner.read({
+                  // The package behind an alias, as the settings name it.
+                  path: target.chosen?.path ?? withoutQuery(text),
+                  from: target.chosen?.by ?? file,
+                  isStyle: STYLE_FILE.test(file),
+                  ...(names && { names }),
+                }),
+              ]
+            : [],
+        ),
     ),
   );
   const loaded = [

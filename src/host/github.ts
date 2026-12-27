@@ -158,7 +158,41 @@ export function createGitHubGatekeeper(options: GitHubGateOptions): Gatekeeper {
         ...(gate.url !== undefined && { target_url: gate.url }),
       });
     },
+    readGate: async (head, name) => {
+      // It has the newest status of each name.
+      // https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference
+      const commit = `${path}/commits/${checkCommit(head)}/status`;
+      for (let page = 1; ; page++) {
+        const { value } = await send(
+          "GET",
+          `${commit}?per_page=${STATUS_PAGE}&page=${page}`,
+        );
+        const { statuses } = recordOf(value, "combined status");
+        const entries = listOf(statuses, "list of statuses").map((entry) =>
+          recordOf(entry, "status"),
+        );
+        const found = entries.find(({ context }) => context === name);
+        if (found) return readState(found.state);
+        if (entries.length < STATUS_PAGE) return null;
+      }
+    },
   };
+}
+
+const STATUS_PAGE = 100;
+
+function readState(state: unknown): Gate["state"] {
+  switch (state) {
+    case "success":
+      return "passed";
+    case "pending":
+      return "pending";
+    case "failure":
+    case "error":
+      return "failed";
+    default:
+      throw invalid("The answer has no known state.");
+  }
 }
 
 const EVENTS: Record<Verdict, string> = {

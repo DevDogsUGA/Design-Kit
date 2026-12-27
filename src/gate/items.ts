@@ -14,6 +14,12 @@ export interface DecideItems {
   notes: string[];
 }
 
+/** With what the items come from, for the list of their changed files. */
+export interface ReadItems extends DecideItems {
+  before: ReviewHashes;
+  after: ReviewHashes;
+}
+
 export interface DecideItemsOptions extends Omit<ReviewHashOptions, "root"> {
   /** A checkout of the merge base, and one of the head. */
   base: string;
@@ -29,20 +35,39 @@ export async function readDecideItems({
   head,
   app,
   installed,
-}: DecideItemsOptions): Promise<DecideItems> {
-  const after = await readReviewHashes({ root: head, app, installed });
-  let before: ReviewHashes = {};
-  const notes: string[] = [];
+}: DecideItemsOptions): Promise<ReadItems> {
+  // Both commits often have the same text to say.
+  const unread = new Set<string>();
+  const onNote = (note: string) => void unread.add(note);
+  const after = await readReviewHashes({ root: head, app, installed, onNote });
+  const before = await readBaseHashes({ root: base, app, installed, onNote });
+  const { items, notes } = listDecideItems(before ?? {}, after);
+  return {
+    items,
+    notes: [
+      ...(before === null
+        ? [
+            "The default branch has no valid design-kit.json, so every component counts as new.",
+          ]
+        : []),
+      ...unread,
+      ...notes,
+    ],
+    before: before ?? {},
+    after,
+  };
+}
+
+/** Null when the commit has no valid design-kit.json. */
+export async function readBaseHashes(
+  options: ReviewHashOptions,
+): Promise<ReviewHashes | null> {
   try {
-    before = await readReviewHashes({ root: base, app, installed });
+    return await readReviewHashes(options);
   } catch (error) {
     if (!(error instanceof DesignKitConfigError)) throw error;
-    notes.push(
-      "The default branch has no valid design-kit.json, so every component counts as new.",
-    );
+    return null;
   }
-  const compared = listDecideItems(before, after);
-  return { items: compared.items, notes: [...notes, ...compared.notes] };
 }
 
 export function listDecideItems(

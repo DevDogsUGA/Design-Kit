@@ -122,7 +122,7 @@ function describeItem(item: RecordItem): string {
 const LINE_END = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 
 /** Markdown for text on one line that shows exactly as it is. */
-function asCode(text: string): string {
+export function asCode(text: string): string {
   const line = text.split(LINE_END).join(" ");
   const longest = (line.match(/`+/g) ?? []).reduce(
     (length, run) => Math.max(length, run.length),
