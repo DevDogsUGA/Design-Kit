@@ -96,11 +96,14 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
     getChange: () =>
       typed(async (): Promise<Change> => {
         const { branch, head } = await readPlace();
+        const base = await git.readBase(head, options.defaultBranch);
+        // The files on the disk have to belong to the same branch as the base.
+        if (uncommitted) await readPlace();
         return {
           id: branch ?? head,
           url: null,
           head: uncommitted ? null : head,
-          base: await git.readBase(head, options.defaultBranch),
+          base,
           author: null,
           fromFork: false,
         };
@@ -283,7 +286,6 @@ function createCommentFile(appDir: string, change: string) {
     await mkdir(folder, { recursive: true, mode: 0o700 });
     prepareStateFolder(appDir);
     return withLock(lockPath, async (lock) => {
-      await check();
       const { lastId, comments } = await read();
       // A clock can go back. The newest comment still has to be the last one.
       const now = new Date().toISOString();
@@ -307,6 +309,7 @@ function createCommentFile(appDir: string, change: string) {
           body: entry.body,
         })),
       };
+      await check();
       await replace(path, `${JSON.stringify(saved, null, 2)}\n`, lock);
       return comment;
     });

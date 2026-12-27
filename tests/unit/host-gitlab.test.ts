@@ -29,11 +29,10 @@ function open(answer: Answer, options: { token?: string; url?: string } = {}) {
   return { client, requests };
 }
 
-function openGate(answer: Answer, pipelineId?: number) {
+function openGate(answer: Answer) {
   const { fetch, requests } = fakeFetch(answer);
   const gate = createGitLabGatekeeper({
-    ...{ project: "example/app", fetch, token: TOKEN },
-    ...(pipelineId !== undefined && { pipelineId }),
+    ...{ project: "example/app", fetch, token: TOKEN, pipelineId: 12 },
   });
   return { gate, requests };
 }
@@ -110,9 +109,15 @@ describe("listComments", () => {
   const openList = (...nodes: unknown[]) =>
     open(() => ({ body: pageOf(nodes) }));
 
-  it("leaves out system notes and notes on the diff", async () => {
+  it("leaves out system notes and notes on the diff or a commit", async () => {
+    const commitUrl = `https://gitlab.com/example/app/-/commit/${HEAD}`;
     const { client, requests } = openList(
       note,
+      {
+        ...note,
+        id: "gid://gitlab/DiscussionNote/305",
+        url: `${commitUrl}#note_305`,
+      },
       { ...note, id: "gid://gitlab/Note/302", system: true },
       { ...note, id: "gid://gitlab/DiffNote/303", position: {} },
       { ...note, id: "gid://gitlab/LegacyDiffNote/304" },
@@ -384,6 +389,7 @@ describe("setGate", () => {
           name: "Design review",
           state: "pending",
           description: `${"x".repeat(254)}…`,
+          pipeline_id: 12,
         },
       },
     ]);
@@ -410,25 +416,28 @@ describe("setGate", () => {
   it("accepts a state that the same pipeline has already", async () => {
     const message =
       'Cannot transition status via :enqueue from :pending (Reason(s): Status cannot transition via "enqueue")';
-    const withState = (status: string, pipelineId?: number) =>
-      openGate(
-        ({ method }) =>
-          method === "POST"
-            ? { status: 400, body: { message } }
-            : { body: [{ name: "Design review", status }] },
-        pipelineId,
+    const withState = (status: string) =>
+      openGate(({ method }) =>
+        method === "POST"
+          ? { status: 400, body: { message } }
+          : { body: [{ name: "Design review", status }] },
       );
-    const opened = withState("pending", 12);
+    const opened = withState("pending");
     await opened.gate.setGate(HEAD, gate);
-    expect(opened.requests[0]?.body).toMatchObject({ pipeline_id: 12 });
     expect(opened.requests[1]?.path).toContain("pipeline_id=12");
-    await expectProblem(withState("success", 12).gate.setGate(HEAD, gate), {
+    await expectProblem(withState("success").gate.setGate(HEAD, gate), {
       kind: "invalid",
     });
-    // Without a pipeline, the status that it finds can be from another one.
-    await expectProblem(withState("pending").gate.setGate(HEAD, gate), {
-      kind: "invalid",
-    });
+  });
+
+  it("refuses to start without a pipeline", () => {
+    const { fetch } = fakeFetch(() => ({}));
+    for (const pipelineId of [0, Number.NaN, Number(undefined)])
+      expect(() =>
+        createGitLabGatekeeper({
+          ...{ project: "example/app", fetch, token: TOKEN, pipelineId },
+        }),
+      ).toThrow();
   });
 });
 
