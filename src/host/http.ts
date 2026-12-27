@@ -155,7 +155,9 @@ export function rateLimited(
 
 /**
  * `retry-after` has seconds. The other two have a Unix time, which only counts
- * when that limit is used up. GitLab sends its own name.
+ * when that limit is used up. The last one is from GitLab.
+ * https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+ * https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/#response-headers
  */
 function readRetryTime(headers: Headers): number {
   const read = (name: string) => {

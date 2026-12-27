@@ -177,6 +177,7 @@ export function createGitLabGatekeeper(options: GitLabGateOptions): Gatekeeper {
         throw error;
       // GitLab also answers this for a project that the token cannot see. Then
       // this second request fails too.
+      // https://docs.gitlab.com/api/rest/troubleshooting/#status-codes
       await send("GET", path);
       return "none";
     }
