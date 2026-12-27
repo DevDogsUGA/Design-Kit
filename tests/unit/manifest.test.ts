@@ -163,6 +163,9 @@ describe("the built types", () => {
       ts.ScriptTarget.Latest,
     );
 
+  /** The bundler adds `$1` to a name that the file has already. */
+  const plain = (name: string | undefined) => name?.replace(/\$\d+$/, "");
+
   /** What each shared file exports: the short name, and the name of the type. */
   const exportsOf = (file: string) =>
     new Map(
@@ -203,8 +206,8 @@ describe("the built types", () => {
           return names.elements.map(({ name, propertyName }) => ({
             file,
             from,
-            wants: name.text,
-            gets: shared.get((propertyName ?? name).text),
+            wants: plain(name.text),
+            gets: plain(shared.get((propertyName ?? name).text)),
           }));
         }),
       );

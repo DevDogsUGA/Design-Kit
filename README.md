@@ -161,7 +161,7 @@ The Review tab lists every item that is not approved. An item goes through seven
 
 The variations of a story with a blocking comment get no approval until you resolve the comment. Approve & Next skips them.
 
-Approve writes an approval file with your `user.name` from Git, in the field `proposedBy`. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file and changes nothing else. The component stays in its folder, its story keeps the tag `agreed`, and `storyCoverage.exclude` does not get the component back. If the component needs more work, set the tag to `proposed` yourself.
+Approve writes an approval file with your `user.name` from Git, in the field `proposedBy`. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file and keeps your decisions in the review. It undoes no other change of Approve: the component stays in its folder, a story that got the tag `agreed` keeps it, and `storyCoverage.exclude` does not get the component back. If the component needs more work, set the tag to `proposed` yourself.
 
 A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`, and to the approvals of other items that share a decision with it. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
 
@@ -448,7 +448,7 @@ To print it from the installed package instead, run `npx --no -- design-kit skil
 
 ## Upgrade from 0.4
 
-Install the new version, then run `npx --no -- design-kit update`. To add the script `review` to `package.json`, run `npx --no -- design-kit init --yes --components none`, or add it yourself. `init` also adds a `prepare` script, unless you pass `--no-prepare`. These parts of the public API are new in 0.5.0:
+Install the new version, then run `npx --no -- design-kit update`. To add the script `review` to `package.json`, run `npx --no -- design-kit init --yes --components none`, or add it yourself. `init` also adds the update check to the `prepare` script, unless it is there already or you pass `--no-prepare`. These parts of the public API are new in 0.5.0:
 
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.
