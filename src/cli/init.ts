@@ -247,8 +247,11 @@ async function initialize(
       file: "components.json",
     });
   }
-  if (plan?.kind === "write") components = plan.components;
   const needsShadcn = plan?.kind === "shadcn" && options.install;
+  // A dry run cannot read the file that shadcn would write.
+  if (plan?.kind === "write" || (plan && needsShadcn && dryRun)) {
+    components = plan.components;
+  }
   const readThemePath = () =>
     existingConfig?.paths.theme ??
     themePath(components.ok ? components.config : undefined);
@@ -275,7 +278,6 @@ async function initialize(
     if (dryRun) {
       result.created.push("components.json");
       result.nextSteps.push(
-        "This plan uses default paths, because components.json does not exist yet.",
         `A real run starts "shadcn init" with the preset nova. It also adds packages, writes variables to the global CSS file, and can load a font in the root layout.`,
       );
     } else {
@@ -310,8 +312,7 @@ async function initialize(
       components = readComponentsConfig(appDir);
     }
   }
-  const isPlanned = result.created.includes("components.json") && dryRun;
-  if (!components.ok && !isPlanned) {
+  if (!components.ok) {
     return failedResult(result, 2, {
       id: "components.invalid",
       message: components.message,
@@ -330,18 +331,17 @@ async function initialize(
       file: readThemePath(),
     });
   }
+  // The preset has both schemes.
+  if (needsShadcn && dryRun && !existingConfig) {
+    chosenSchemes ??= [...COLOR_SCHEMES];
+  }
   const colorSchemes = chosenSchemes
     ? COLOR_SCHEMES.filter((scheme) => chosenSchemes.includes(scheme))
     : (existingConfig?.colorSchemes ??
       detectColorSchemes(appDir, readThemePath()));
   const { packageManager: _, ...baseConfig } = existingConfig
     ? { ...existingConfig, colorSchemes }
-    : createConfig(
-        appDir,
-        framework,
-        components.ok ? components.config : undefined,
-        colorSchemes,
-      );
+    : createConfig(appDir, framework, components.config, colorSchemes);
   // Without a lockfile or a packageManager field, design-kit.json keeps the
   // choice, so that doctor, update, and skill name the same runner as the
   // files that init writes. Once the project has one, the key goes away.
@@ -359,7 +359,7 @@ async function initialize(
   if (plan?.kind === "write") {
     files.write("components.json", plan.text);
     result.nextSteps.push(
-      `Check the style and the aliases in components.json. They come from tsconfig.json and ${readThemePath()}. init does not run "shadcn init" here, because that changes the styles of an app.`,
+      `Check components.json. init used the CSS file ${readThemePath()}, the import alias of tsconfig.json, and the default style radix-nova. It did not run "shadcn init", which can change the styles of an app.`,
     );
   }
   files.writeConfig(config);
