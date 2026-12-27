@@ -716,9 +716,10 @@ describe("the theme", () => {
       expect(await edited(pair(), selector)).toEqual(ids);
     });
 
-    it("reads an attribute that the page sets with dataset", async () => {
+    it("ends every approval for what a page sets in code", async () => {
+      // It could be `body`, and the code can get that in any way.
       setPage('<main ref={(node) => { node.dataset.kind = "build"; }} />');
-      expect(await edited(pair(), "[data-kind]")).toEqual([]);
+      expect(await edited(pair(), "[data-kind]")).toEqual(["card", "tabs"]);
     });
 
     it.each([
@@ -1066,7 +1067,7 @@ describe("the theme", () => {
         const items = [
           component("card", 'const a = "text-k3";'),
           component("tabs", '<i data-kind="build" className="text-k3" />;'),
-          component("menu", 'node.dataset.kind = "text-k3";'),
+          component("menu", 'set({ dataset: { kind: "text-k3" } });'),
           component("list", 'const a = { [`data-${"kind"}`]: "text-k3" };'),
         ];
         expect(await edited(items, KIND)).toEqual(["tabs", "menu", "list"]);

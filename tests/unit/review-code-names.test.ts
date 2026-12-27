@@ -53,10 +53,9 @@ describe("the names that a page can set", () => {
     ['clsx("wide", { hero: isOpen })', "hero wide"],
     ["cn({ hero, [wide]: 1 })", "hero"],
     ["save({ hero: 1 })", ""],
-    ["node.dataset.kind = kind", "data-kind"],
-    ["read(node.dataset.kind)", ""],
+    ["read(node.dataset.kind === kind)", ""],
     ['const { body } = request; save(body, "hero")', "hero"],
-    ['ref.current.setAttribute("data-kind", "hero")', "hero data-kind"],
+    ['<A className="hero" title={a.className == b} />', "hero"],
     ['read(event.currentTarget.getAttribute("data-kind"))', "data-kind"],
   ])("in %s are %s", (code, names) => {
     const { onElement, onPage } = settableNames(code, "a.tsx");
@@ -79,6 +78,13 @@ describe("the names that a page can set", () => {
       '<p className="wide" ref={() => { document.body.dataset.kind = "x"; root.className = "hero"; }} />',
     ],
     ['document.querySelector("html")?.setAttribute("data-kind", "hero")'],
+    // Whatever the element is.
+    ['ref.current.setAttribute("data-kind", "hero")'],
+    ['a.dataset.kind ??= "x"; b.className ||= "hero"'],
+    ['const { body } = doc; body.dataset.kind = "hero"'],
+    ['a["className"] = "hero"; Object.assign(a.dataset, { "data-kind": "x" })'],
+    ['$("body").addClass("hero").attr("data-kind", 1)'],
+    ["\"const { body } = doc; body.classList.add('hero', 'data-kind')\""],
     [
       '<script dangerouslySetInnerHTML={{ __html: "document.documentElement.className = \'hero data-kind\'" }} />; "wide"',
     ],
@@ -161,6 +167,11 @@ describe("the names that a page can set", () => {
     ],
     ['const { classList } = document.body; classList.toggle("hero")', "hero"],
     ['const list = getDocument(a).body.classList; list.add("hero")', "hero"],
+    ['document.body.classList[isOn ? "remove" : "add"]("hero")', "hero"],
+    ['document.body.className ||= "hero"', "hero"],
+    ['a.closest("body:not(.dark)").className = "hero"', "hero"],
+    ['const [b] = d.querySelectorAll("body"); b.className = "hero"', "hero"],
+    ['<body ref={r} />; r.current.classList.add("hero")', "hero"],
     // One name for two elements counts for both, in the whole file.
     [
       'const f = () => { const root = document.body; root.className = "hero"; }; const g = () => { const root = ref.current; root.className = "wide"; };',

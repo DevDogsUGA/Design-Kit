@@ -118,15 +118,30 @@ export interface SetNames {
 }
 
 /**
- * `document.body`, `doc.querySelector("html")` and the like. The document can
- * have any name, so a query for `body` in another document counts too.
+ * Code that changes the class or an attribute of any element, or that has `html`
+ * or `body` and may give it to other code.
  */
-const PAGE_ELEMENT =
-  /\bdocumentElement\b|doc(?:ument)?(?:\([^()]{0,100}\))?\s*[?!]?\.\s*body\b|\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]{0,200}>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)|\bbody\b[^{}]{0,60}\}\s*=\s*[\w.]{0,60}document\b/i;
+const CHANGES_PAGE = new RegExp(
+  [
+    /\bclassList\b|\b(?:add|toggle)Class\b|["'`]className["'`]\s*\]/,
+    /\.\s*className\s*(?:\+|\|\||\?\?|&&)?=(?!=)/,
+    /\b(?:set|toggle)Attribute(?:NS|Node)?\b|\bdataset\s*,/,
+    /\bdataset\s*(?:\??\.\s*\w+|\[[^\]]{0,100}\])\s*(?:\+|\|\||\?\?|&&)?=(?!=)/,
+    /\bdocumentElement\b|[dD]oc(?:ument)?(?:\([^()]{0,100}\))?\s*[?!]?\.\s*body\b/,
+    /\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]{0,200}>)?\(\s*["'`](?:html|body|:root)\b/,
+    /\b(?:html|body)(?:Attributes|Attrs|Props)\b/,
+  ]
+    .map(({ source }) => source)
+    .join("|"),
+);
 const PAGE_TAG = /^(?:html|body)$/i;
 const PAGE_PROPERTY = /^(?:documentElement|body)$/;
-const PAGE_QUERY = /^(?:html|body|:root)$/i;
-const FINDS_ELEMENT = /^(?:querySelector(?:All)?|getElementsByTagName)$/;
+/** Also `body:not(.dark)`, and not `body > p`. */
+const PAGE_QUERY = /^(?:html|body|:root)(?![\w-])[^\s>+~]*$/i;
+const FINDS_ELEMENT =
+  /^(?:querySelector(?:All)?|getElementsByTagName|closest)$/;
+/** `=`, and what sets a value only sometimes. */
+const SETS = /^(?:\+|\|\||\?\?|&&)?=$/;
 
 /**
  * The names in the strings of a script, and its `data-*` attributes. A word in a
@@ -138,16 +153,14 @@ export function settableNames(content: string, fileName: string): SetNames {
   const onPage = new Set<string>();
   const onPageForSure = new Set<string>();
   const file = parseSource(ts, content, fileName);
-  const page = /\b(?:documentElement|body|html|root)\b/i.test(content)
+  const classesOnPage = /\b(?:documentElement|body|html|root)\b/i.test(content)
     ? readPageClasses(ts, file)
-    : null;
+    : () => [];
   /**
-   * The element often has another name, as in `root.classList.add("brand")`. A
-   * `{ body }` of a request says nothing.
+   * Code can reach `body` in too many ways to list. So any code that changes an
+   * element may change the page, and only the names in markup are for sure not.
    */
-  const usesPageElement =
-    PAGE_ELEMENT.test(content) ||
-    (!!page?.hasNames && /document/i.test(content));
+  const usesPageElement = CHANGES_PAGE.test(content);
   let isSure = false;
   /** True after `root.classList.add(theme)`, which can add any name of the file. */
   let isAnySure = false;
@@ -158,9 +171,9 @@ export function settableNames(content: string, fileName: string): SetNames {
     visitAll();
     found = before;
   };
-  const put = (name: string, names = found, isScript = false) => {
+  const put = (name: string, names = found) => {
     names.add(name);
-    if (names === onPage && (isSure || isScript)) onPageForSure.add(name);
+    if (names === onPage && isSure) onPageForSure.add(name);
   };
   /** A piece of a longer name is not the name. */
   const add = (
@@ -171,16 +184,17 @@ export function settableNames(content: string, fileName: string): SetNames {
     if (isJoined.before) whole = whole.replace(FIRST_NAME, "");
     if (isJoined.after) whole = whole.replace(LAST_NAME, "");
     // A script in a string, or `attribute="data-theme"` for a theme package.
-    const isScript = PAGE_ELEMENT.test(whole);
-    const isKey = ts.isPropertyAssignment(node.parent)
-      ? node.parent.name === node
-      : false;
-    // The code has the element, as in `ref.current.setAttribute("data-kind", a)`.
-    const isLocal = isKey || isAttributeCall(ts, node.parent);
+    const isScript = CHANGES_PAGE.test(whole);
+    const isLocal =
+      isAttributeRead(ts, node.parent) ||
+      (ts.isPropertyAssignment(node.parent) && node.parent.name === node);
     for (const [name] of whole.matchAll(SET_NAME)) {
       const isData = name.startsWith("data-") && !isLocal;
-      put(name, isScript || isData ? onPage : found, isScript);
+      put(name, isScript || isData ? onPage : found);
     }
+    if (isScript)
+      for (const name of settableNames(whole, "script.js").onPageForSure)
+        onPageForSure.add(name);
   };
   /** `hero` in `clsx({ hero: isWide })`. */
   const addKeys = (node: Node) => {
@@ -213,13 +227,13 @@ export function settableNames(content: string, fileName: string): SetNames {
       });
       return;
     }
-    for (const value of (!isSure && page?.classesIn(node)) || []) {
+    for (const value of isSure ? [] : classesOnPage(node)) {
       isAnySure ||= !isPlainText(ts, value);
       isSure = true;
       within(onPage, () => visit(value));
       isSure = false;
     }
-    // A handler or a `ref` in an attribute can also set `documentElement`.
+    // A handler or a `ref` in an attribute is code too.
     if (usesPageElement && found !== onPage && ts.isFunctionLike(node)) {
       within(onPage, () => ts.forEachChild(node, visit));
       return;
@@ -235,14 +249,21 @@ export function settableNames(content: string, fileName: string): SetNames {
       for (const argument of node.arguments) addKeys(argument);
     else if (
       ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isPropertyAccessExpression(node.left) &&
+      SETS.test(node.operatorToken.getText()) &&
+      (ts.isPropertyAccessExpression(node.left) ||
+        ts.isElementAccessExpression(node.left)) &&
       ts.isPropertyAccessExpression(node.left.expression) &&
       node.left.expression.name.text === "dataset"
-    )
-      put(
-        `data-${node.left.name.text.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
-      );
+    ) {
+      const { left } = node;
+      const key = ts.isPropertyAccessExpression(left)
+        ? left.name
+        : left.argumentExpression;
+      if (ts.isIdentifier(key) || ts.isStringLiteralLike(key))
+        put(
+          `data-${key.text.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
+        );
+    }
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -258,11 +279,14 @@ export function settableNames(content: string, fileName: string): SetNames {
  * `setAttribute("class", a)`, also when `body` has another name there. When any
  * code of the file gives a name to `body`, the name stands for it in the whole
  * file. To tell functions and blocks apart could only lose an edit.
+ *
+ * It does not find every way to `body`. It is only for a class that a component
+ * names too, where 0.5.0-rc.2 opened no other component at all.
  */
 function readPageClasses(
   ts: Ts,
   file: TsMorph.ts.SourceFile,
-): { hasNames: boolean; classesIn: (node: Node) => readonly Node[] } {
+): (node: Node) => readonly Node[] {
   const elements = new Set<string>();
   const classLists = new Set<string>();
   /** True when one of the values that the code can give passes. */
@@ -286,7 +310,10 @@ function readPageClasses(
     some(node, (value) => {
       if (ts.isIdentifier(value)) return elements.has(value.text);
       if (ts.isPropertyAccessExpression(value))
-        return PAGE_PROPERTY.test(value.name.text);
+        return (
+          PAGE_PROPERTY.test(value.name.text) ||
+          (value.name.text === "current" && isPage(value.expression))
+        );
       if (!ts.isCallExpression(value)) return false;
       const { expression, arguments: values } = value;
       return (
@@ -311,6 +338,9 @@ function readPageClasses(
   };
   /** The names in `{ body: root } = document` and `{ classList } = body`. */
   const learnPattern = (pattern: Node, isOfPage: boolean): void => {
+    if (ts.isArrayBindingPattern(pattern) && isOfPage)
+      for (const element of pattern.elements)
+        if (ts.isBindingElement(element)) elements.add(element.name.getText());
     if (!ts.isObjectBindingPattern(pattern)) return;
     for (const { propertyName, name } of pattern.elements) {
       const from = (propertyName ?? name).getText();
@@ -329,9 +359,18 @@ function readPageClasses(
     } else if (
       ts.isBinaryExpression(node) &&
       ts.isIdentifier(node.left) &&
-      /^(?:\?\?|\|\|)?=$/.test(node.operatorToken.getText())
+      SETS.test(node.operatorToken.getText())
     )
       learnName(node.left.text, node.right);
+    else if (
+      ts.isJsxAttribute(node) &&
+      node.name.getText() === "ref" &&
+      PAGE_TAG.test(node.parent.parent.tagName.getText()) &&
+      node.initializer &&
+      ts.isJsxExpression(node.initializer) &&
+      node.initializer.expression
+    )
+      elements.add(node.initializer.expression.getText());
     ts.forEachChild(node, learn);
   };
   // One name can come from another that the file sets further down.
@@ -339,11 +378,11 @@ function readPageClasses(
     count = elements.size + classLists.size;
     learn(file);
   }
-  const classesIn = (node: Node): readonly Node[] => {
+  return (node) => {
     if (
       ts.isBinaryExpression(node) &&
       ts.isPropertyAccessExpression(node.left) &&
-      /^\+?=$/.test(node.operatorToken.getText())
+      SETS.test(node.operatorToken.getText())
     ) {
       const { name, expression } = node.left;
       const isClass =
@@ -351,11 +390,11 @@ function readPageClasses(
         (name.text === "value" && isClassList(expression));
       return isClass ? [node.right] : [];
     }
-    if (
-      !ts.isCallExpression(node) ||
-      !ts.isPropertyAccessExpression(node.expression)
-    )
-      return [];
+    if (!ts.isCallExpression(node)) return [];
+    // `classList[isOn ? "add" : "remove"]("a")`.
+    if (ts.isElementAccessExpression(node.expression))
+      return isClassList(node.expression.expression) ? node.arguments : [];
+    if (!ts.isPropertyAccessExpression(node.expression)) return [];
     const { expression: target, name } = node.expression;
     const [first, ...rest] = node.arguments;
     if (name.text === "setAttribute")
@@ -370,7 +409,6 @@ function readPageClasses(
     if (name.text === "replace") return rest;
     return name.text === "toggle" ? [first] : [];
   };
-  return { hasNames: elements.size + classLists.size > 0, classesIn };
 }
 
 /** True for `"a"` and `isDark ? "a" : "b"`, where every value is in the code. */
@@ -381,11 +419,11 @@ const isPlainText = (ts: Ts, node: Node): boolean =>
       ? isPlainText(ts, node.whenTrue) && isPlainText(ts, node.whenFalse)
       : ts.isStringLiteralLike(node);
 
-/** `a.setAttribute(…)`, `a.getAttribute(…)` and the like. */
-const isAttributeCall = (ts: Ts, node: Node): boolean =>
+/** `a.getAttribute(…)` and the like. */
+const isAttributeRead = (ts: Ts, node: Node): boolean =>
   ts.isCallExpression(node) &&
   ts.isPropertyAccessExpression(node.expression) &&
-  /^(?:get|set|has|remove|toggle)Attribute$/.test(node.expression.name.text);
+  /^(?:get|has|remove)Attribute$/.test(node.expression.name.text);
 
 /** The usual names of `clsx` and the like. Other calls take other objects. */
 const isClassHelper = (ts: Ts, node: Node): boolean =>
