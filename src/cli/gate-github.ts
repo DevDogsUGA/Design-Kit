@@ -24,6 +24,7 @@ import {
   readGitHubHead,
 } from "../host/github";
 import { HostError } from "../host/types";
+import { createGitHubPulls } from "../publish/pulls";
 import { findRepository } from "../review/repository";
 import { createResult, errorDiagnostic, refuse } from "./add";
 import { type GitHubGateOptions, reportOf } from "./gate";
@@ -124,25 +125,39 @@ export async function runGitHubGate(
     const job = await runGateJob<Files>({
       client: createGitHubClient(pull),
       readHead: () => readGitHubHead(pull),
+      listOthers: async (commit) =>
+        (await createGitHubPulls(host).listOpen())
+          .filter(
+            ({ number, head }) => head === commit && number !== options.pull,
+          )
+          .map(({ number }) => number),
       gatekeeper: createGitHubGatekeeper(host),
       url: options.pageUrl ?? runUrlOf(env),
       save,
       withFiles: async (change, attempt, use) => {
         const commits = { base: change.base.commit, head: change.head };
-        if (attempt === 1) {
-          await checkFolder(base, commits.base, "--base-dir");
-          await checkFolder(head, commits.head, "--head-dir");
+        // Someone can push, or the merge base can move, between the checkout of
+        // the folders and this command.
+        if (
+          attempt === 1 &&
+          (await readCommit(base)) === commits.base &&
+          (await readCommit(head)) === commits.head
+        ) {
+          await checkFiles(base, "--base-dir");
+          await checkFiles(head, "--head-dir");
           return use(await readFiles(change, { base, head }));
         }
-        // The folders have the commits of the first try.
         await fetchCommits(installed, commits);
         return withCheckouts(installed, commits, async (folders) =>
           use(await readFiles(change, folders)),
         );
       },
     });
-    if (job.kind === "changed") {
-      const text = `The pull request or its merge base changed during each try, so the status of ${job.head} is pending. Run the check again.`;
+    if (job.kind !== "set") {
+      const text =
+        job.kind === "shared"
+          ? job.text
+          : `The pull request, its reviews or its merge base changed during each try, so the status of ${job.head} is pending. Run the check again.`;
       return withSummary(env, `${text}\n`, { ...result, nextSteps: [text] });
     }
     isUnproven = false;
@@ -178,22 +193,11 @@ export async function runGitHubGate(
   }
 }
 
-/**
- * The files have to belong to the commit that gets the status. Someone can push
- * between the checkout and this command.
- */
-async function checkFolder(
-  folder: string,
-  commit: string,
-  flag: string,
-): Promise<void> {
-  const found = (
-    await readGit(folder, ["rev-parse", "--verify", "HEAD^{commit}"])
-  ).trim();
-  if (found !== commit)
-    throw new Error(
-      `The folder of ${flag} has the commit ${found}, and GitHub names ${commit}. Nothing was checked. A newer run has the right files.`,
-    );
+const readCommit = async (folder: string): Promise<string> =>
+  (await readGit(folder, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
+
+/** The files have to belong to the commit that gets the status. */
+async function checkFiles(folder: string, flag: string): Promise<void> {
   const changed = await readGit(folder, [
     ...["diff-index", "--cached", "--name-only", "-z", "HEAD", "--"],
   ]);

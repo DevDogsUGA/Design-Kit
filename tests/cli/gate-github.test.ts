@@ -25,7 +25,12 @@ import { runCli } from "../../src/cli/index";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import { type GateFile, readGateFile } from "../../src/gate/gate-file";
-import { RUNNING, RUNNING_AGAIN, TOO_MANY_CHANGES } from "../../src/gate/job";
+import {
+  describeShared,
+  RUNNING,
+  RUNNING_AGAIN,
+  TOO_MANY_CHANGES,
+} from "../../src/gate/job";
 import { formatRecord, type RecordItem } from "../../src/gate/record";
 import { recordOf } from "../../src/host/values";
 import {
@@ -87,6 +92,8 @@ class FakeGitHub {
     description: string;
     target_url?: string;
   }[] = [];
+  /** The other open pull requests. */
+  others: { number: number; head: string }[] = [];
   /** Runs before each answer. A result replaces the answer. */
   before: (request: FakeRequest, count: number) => FakeAnswer | undefined =
     () => undefined;
@@ -134,6 +141,15 @@ class FakeGitHub {
   private answer({ method, path, body }: FakeRequest): FakeAnswer {
     const [start = ""] = path.split("?");
     if (path === `${API}/pulls/7`) return { body: this.pull() };
+    if (start === `${API}/pulls`)
+      return {
+        body: [
+          { number: 7, state: "open", head: { sha: this.head } },
+          ...this.others.map(({ number, head }) => ({
+            ...{ number, state: "open", head: { sha: head } },
+          })),
+        ],
+      };
     if (start === `${API}/compare/main...${this.head}`)
       return { body: this.compare() };
     if (path === "/graphql") return { body: this.page() };
@@ -605,6 +621,55 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     });
   });
 
+  describe("when another open pull request has the same newest commit", () => {
+    const textFor = (names: string) =>
+      `Close all but one of the pull requests ${names}, which have the same newest commit. Then run the check again.`;
+
+    it("passes for none of them, and names them", async () => {
+      write("README.md", "# Hello\n");
+      const head = push();
+      github.others = [
+        { number: 12, head },
+        { number: 5, head: "e".repeat(40) },
+        { number: 9, head },
+      ];
+      const out = join(folder, "gate.json");
+      const result = await run("--out", out);
+      expect(result).toMatchObject({ ok: true, exitCode: 0, created: [] });
+      expect(github.statuses).toMatchObject([
+        { state: "pending", description: RUNNING },
+        { state: "pending", description: textFor("7, 9 and 12") },
+      ]);
+      expect(result.nextSteps).toEqual([textFor("7, 9 and 12")]);
+      expect(summary()).toContain("7, 9 and 12");
+      // The page must not show a result that no status stands for.
+      expect(existsSync(out)).toBe(false);
+
+      github.others = [];
+      await run();
+      expect(github.statesOf().at(-1)).toBe("success");
+    });
+
+    it("says so in place of a review that waits", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      github.others = [{ number: 9, head: push() }];
+      await run();
+      expect(github.statuses.at(-1)?.description).toBe(textFor("7 and 9"));
+    });
+
+    it("keeps the text short enough for GitHub with many of them", async () => {
+      write("README.md", "# Hello\n");
+      const head = push();
+      github.others = Array.from({ length: 40 }, (_, index) => ({
+        ...{ number: 1_000_000 + index, head },
+      }));
+      await run();
+      expect(github.statuses.at(-1)?.description).toBe(
+        textFor("7, 1000000, 1000001 and 38 others"),
+      );
+    });
+  });
+
   it("only warns when it cannot write the summary", async () => {
     vi.stubEnv("GITHUB_STEP_SUMMARY", join(folder, "missing", "summary.md"));
     write("README.md", "# Hello\n");
@@ -627,8 +692,9 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     const count = requests.length;
     // The newest commit, its status, "pending", the pull request with its merge
     // base, the comments, the role of Ada, the pull request with its merge base
-    // again, and the result.
-    expect(count).toBe(10);
+    // again, the open pull requests, the comments and the role of Ada again, and
+    // the result.
+    expect(count).toBe(13);
 
     // Only 404 has a meaning of its own here. host-github.test.ts has the others.
     for (const status of [404, 500])
@@ -646,12 +712,16 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
         const label = `${status} at request ${failing}`;
         // An account that is gone has no role, so its approval does not count.
         const isRole = status === 404 && failing === 7;
-        expect(result.exitCode, label).toBe(isRole ? 0 : 1);
-        if (!isRole)
+        // Without the role at the end, the job starts again, and then has it.
+        const isLateRole = status === 404 && failing === 12;
+        const isDone = isRole || isLateRole;
+        expect(result.exitCode, label).toBe(isDone ? 0 : 1);
+        if (!isDone)
           expect(result.diagnostics[0]?.id, label).toBe("gate.host-failed");
         // Only the first three can leave the old status.
+        const after = isRole ? ["pending"] : isLateRole ? ["success"] : [];
         expect(github.allStatesOf().slice(1), label).toEqual(
-          failing <= 3 ? [] : isRole ? ["pending", "pending"] : ["pending"],
+          failing <= 3 ? [] : ["pending", ...after],
         );
         expect(JSON.stringify(result), label).not.toContain(TOKEN);
       }
@@ -723,6 +793,81 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       expectNoFolders();
     });
 
+    /** Runs `act` once the job asks for the open pull requests, its last step. */
+    const atTheEnd = (act: (time: number) => void) => {
+      let times = 0;
+      github.before = ({ path }) => {
+        if (path.startsWith(`${API}/pulls?`)) act(++times);
+        return undefined;
+      };
+    };
+
+    it("does not pass with an approval that someone deletes during the run", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      const out = join(folder, "gate.json");
+      github.start();
+      fetchFolders();
+      atTheEnd(() => (github.comments = []));
+      const result = await check("--out", out);
+      expect(result.gate?.state).toBe("pending");
+      expect(github.statesOf()).toEqual(["pending"]);
+      expect(readGate(out).items).toContainEqual(
+        expect.objectContaining({ story: CARD }),
+      );
+      expectNoFolders();
+    });
+
+    it("does not pass when an approver loses write access during the run", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      const guest: Commenter = { id: 8, login: "guest", permission: "write" };
+      await approve(guest);
+      github.start();
+      fetchFolders();
+      atTheEnd(() => (guest.permission = "read"));
+      await check();
+      expect(github.statesOf()).toEqual(["pending"]);
+    });
+
+    it("does not start again for a comment that changes no review", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      const requests = github.start();
+      fetchFolders();
+      atTheEnd(() => {
+        say(ADA, "Nice!");
+        review(STRANGER, { story: CARD, verdict: "changes", comments: [] });
+      });
+      await check();
+      expect(github.statesOf()).toEqual(["success"]);
+      expect(requests.filter(({ path }) => path === "/graphql")).toHaveLength(
+        2,
+      );
+    });
+
+    it("stops after three tries when the reviews change each time", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      const hash = await hashOf(CARD);
+      github.start();
+      fetchFolders();
+      atTheEnd((time) =>
+        review(
+          { id: 20 + time, login: `person-${time}`, permission: "write" },
+          { story: CARD, verdict: "approved", hash },
+        ),
+      );
+      await check();
+      expect(github.statuses).toMatchObject([
+        { state: "pending", description: RUNNING },
+        { state: "pending", description: TOO_MANY_CHANGES },
+      ]);
+    });
+
     it("stops after three tries, and the status says so", async () => {
       const { before, between } = pushTwo();
       const requests = github.start();
@@ -752,14 +897,41 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     });
   });
 
-  it("refuses folders that have another commit", async () => {
+  it("fetches the commits itself after a push since the folders were made", async () => {
     writeComponent("card", '"bg-card p-2"');
     push();
     await approve(ADA);
     github.start();
     fetchFolders();
     writeComponent("card", '"bg-card p-9"');
+    const newer = push();
+    const result = await check();
+    expect(result).toMatchObject({
+      exitCode: 0,
+      gate: { state: "pending", head: newer },
+    });
+    expect(github.statesOf()).toEqual(["pending"]);
+  });
+
+  it("does the same when the merge base moved since then", async () => {
+    writeComponent("card", '"bg-card p-2"');
+    const between = commit();
+    write("README.md", "# Hello\n");
     push();
+    github.start();
+    fetchFolders();
+    github.base = between;
+    const result = await check();
+    expect(result.gate).toMatchObject({ state: "passed", base: between });
+    expect(github.statesOf()).toEqual(["success"]);
+  });
+
+  it("refuses a folder that lacks the files of its commit", async () => {
+    write("README.md", "# Hello\n");
+    push();
+    github.start();
+    fetchFolders();
+    git(join(temporary, "head"), "rm", "--quiet", "--cached", "README.md");
     const result = await check();
     expect(result.exitCode).toBe(1);
     expect(result.diagnostics[0]?.message).toContain("--head-dir");
@@ -1190,11 +1362,11 @@ describe.runIf(canPlay)("the other steps of the template", () => {
     );
     const lines = stdout
       .split("\n")
-      .filter((line) => /^(publish|--)/.test(line));
+      .filter((line) => /^(publish|--|::notice)/.test(line));
     return { status, lines };
   };
   const TARGET = `publish --host github --repository ${REPOSITORY}`;
-  const built = { EVENT: "workflow_run", PULLS: "[7,9]" };
+  const built = { EVENT: "workflow_run", PULLS: "[7]" };
   const gateFor = (head: string) => JSON.stringify({ change: { head } });
   const files = { "build.zip": "x", "gate-7/gate.json": gateFor(HEAD) };
 
@@ -1207,7 +1379,17 @@ describe.runIf(canPlay)("the other steps of the template", () => {
   });
   const ONE = `${TARGET} --run-head ${HEAD} --gate`;
 
-  it("publish each pull request that has a result, and then do not sweep", () => {
+  it("publish no build whose commit belongs to two pull requests, and say so", () => {
+    expect(publish({ ...built, PULLS: "[7,9]" }, files)).toEqual({
+      status: 0,
+      lines: [
+        "::notice::The open pull requests 7, 9 have the same newest commit, so none of them gets this preview. Close all but one, and run the workflow Design build again.",
+        `${TARGET} --sweep`,
+      ],
+    });
+  });
+
+  it("publish a pull request that has a result, and then do not sweep", () => {
     expect(publish(built, files)).toEqual({
       status: 0,
       lines: [
@@ -1331,42 +1513,63 @@ esac`,
   });
 
   describe("look at the author of a comment first", () => {
-    const comment = (
-      login: string | null,
-      answer: { body?: object; error?: string },
-    ) => {
-      const event = join(folder, "event.json");
-      const user = login === null ? null : { login };
-      writeFileSync(event, JSON.stringify({ comment: { user } }));
-      writeFileSync(
-        join(folder, "role.json"),
-        JSON.stringify(answer.body ?? {}),
-      );
+    /** Runs the step. `gh` is a script that answers the request for a role. */
+    const start = (event: object, gh: string, ERROR = "") => {
+      const file = join(folder, "event.json");
+      writeFileSync(file, JSON.stringify(event));
       const output = join(folder, "output");
       writeFileSync(output, "");
       const { status, stdout, stderr } = runStep(
         "find",
         "Find the number",
-        {
-          gh: `
-if [ -n "$ERROR" ]; then echo "gh: No (HTTP $ERROR)" >&2; exit 1; fi
-case "$2" in
-  repos/${REPOSITORY}/collaborators/${login === null ? "none" : encodeURIComponent(login)}/permission) jq --raw-output "$4" < "$FAKE/role.json" ;;
-  *) echo "No answer for $2" >&2; exit 1 ;;
-esac`,
-        },
+        { gh },
         {
           ...{ EVENT: "issue_comment", COMMENTED: "12" },
-          ...{ GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output },
-          ERROR: answer.error ?? "",
+          ...{ GITHUB_EVENT_PATH: file, GITHUB_OUTPUT: output, ERROR },
         },
       );
       expect(status, stderr).toBe(0);
       return { pulls: readFileSync(output, "utf8"), stdout };
     };
+    const comment = (
+      login: string | null,
+      answer: { body?: object; error?: string },
+    ) => {
+      const user = login === null ? null : { login };
+      writeFileSync(
+        join(folder, "role.json"),
+        JSON.stringify(answer.body ?? {}),
+      );
+      return start(
+        { action: "created", comment: { user }, sender: { login: "other" } },
+        `
+if [ -n "$ERROR" ]; then echo "gh: No (HTTP $ERROR)" >&2; exit 1; fi
+case "$2" in
+  repos/${REPOSITORY}/collaborators/${login === null ? "none" : encodeURIComponent(login)}/permission) jq --raw-output "$4" < "$FAKE/role.json" ;;
+  *) echo "No answer for $2" >&2; exit 1 ;;
+esac`,
+        answer.error,
+      );
+    };
+    /** Ada may write, Ben may not, and GitHub does not know Cem. */
+    const act = (action: string, author: string | null, sender: string) =>
+      start(
+        {
+          ...{ action, sender: { login: sender } },
+          comment: { user: author === null ? null : { login: author } },
+        },
+        `
+case "$2" in
+  */ada/permission) role=write ;;
+  */ben/permission) role=read ;;
+  */down/permission) echo "gh: No (HTTP 502)" >&2; exit 1 ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+echo "{\\"role_name\\":\\"$role\\",\\"permission\\":\\"$role\\"}" | jq --raw-output "$4"`,
+      );
     const NOTHING = "pulls=[]\n";
     const GOES_ON = "pulls=[12]\n";
-    const LINE = "has no write access";
+    const LINE = "has write access, so no check runs";
 
     it.each([
       [{ permission: "write", role_name: "write" }],
@@ -1402,20 +1605,50 @@ esac`,
       expect(comment("helper[bot]", { body }).pulls).toBe(NOTHING);
     });
 
+    it.each([
+      ["ben", "ada"],
+      ["cem", "ada"],
+      // The app of a bot, for example, has no role of its own.
+      ["ada", "cem"],
+      ["ben", "down"],
+    ])("goes on when %s wrote the comment and %s deleted it", (by, sender) => {
+      expect(act("deleted", by, sender).pulls).toBe(GOES_ON);
+    });
+
+    it("ends the run when neither the author nor who deleted it may write", () => {
+      const { pulls, stdout } = act("deleted", "ben", "cem");
+      expect(pulls).toBe(NOTHING);
+      expect(stdout).toContain(LINE);
+    });
+
+    it.each(["created", "edited"])(
+      "looks only at the author of a comment that is %s",
+      (action) => {
+        expect(act(action, "ben", "ada").pulls).toBe(NOTHING);
+        expect(act(action, "ada", "ben").pulls).toBe(GOES_ON);
+      },
+    );
+
     it("goes on for a comment without an author", () => {
       expect(comment(null, { error: "404" }).pulls).toBe(GOES_ON);
     });
   });
 
+  const CHANGED = { updated_at: "2026-12-26T08:00:00Z" };
   const PULLS = [
-    { number: 7, head: { sha: "a".repeat(40) } },
-    { number: 8, head: { sha: "b".repeat(40) } },
-    { number: 9, head: { sha: "a".repeat(40) } },
+    { number: 7, head: { sha: "a".repeat(40) }, ...CHANGED },
+    { number: 8, head: { sha: "b".repeat(40) }, ...CHANGED },
+    { number: 9, head: { sha: "a".repeat(40) }, ...CHANGED },
   ];
   const STATUSES: Record<string, { statuses: object[] }> = {
     ["a".repeat(40)]: { statuses: [{ context: "CI", state: "success" }] },
     ["b".repeat(40)]: {
-      statuses: [{ context: "Design review", state: "pending" }],
+      statuses: [
+        {
+          ...{ context: "Design review", state: "pending", description: null },
+          updated_at: "2026-12-26T08:00:01Z",
+        },
+      ],
     },
   };
   /** A commit without an entry in `statuses` makes the call fail. */
@@ -1462,18 +1695,47 @@ esac`,
       new Date(Date.now() - minutes * 60_000)
         .toISOString()
         .replace(/\.\d+Z$/, "Z");
-    const pending = (description: string, minutes: number) => ({
+    const statusOf = (state: string, description: string, minutes: number) => ({
       statuses: [
         {
-          ...{ context: "Design review", state: "pending", description },
+          ...{ context: "Design review", state, description },
           updated_at: minutesAgo(minutes),
         },
       ],
     });
-    const seven = (status: { statuses: object[] }) =>
-      find({ EVENT: "schedule" }, PULLS.slice(0, 1), {
-        ["a".repeat(40)]: status,
-      }).output;
+    const pending = (description: string, minutes: number) =>
+      statusOf("pending", description, minutes);
+    /** `changed` is the number of minutes since the pull request changed. */
+    const seven = (status: { statuses: object[] }, changed = 9000) =>
+      find(
+        { EVENT: "schedule" },
+        [{ ...PULLS[0], updated_at: minutesAgo(changed) }],
+        { ["a".repeat(40)]: status },
+      ).output;
+
+    it.each([
+      ["success", "1 component reviewed."],
+      ["pending", "1 of 1 component waits for a design review."],
+      ["failure", "Someone set this by hand."],
+    ])(
+      "takes a pull request that changed after the status %s, only once",
+      (state, text) => {
+        expect(seven(statusOf(state, text, 50), 40)).toBe("pulls=[7]\n");
+        // The run sets a newer status, so the next day finds nothing to do.
+        expect(seven(statusOf(state, text, 30), 40)).toBe("pulls=[]\n");
+      },
+    );
+
+    it("takes a shared commit again when only one pull request has it", () => {
+      const status = pending(describeShared([7, 9]), 50);
+      const both = [PULLS[0], PULLS[2]].map((pull) => ({
+        ...{ ...pull, updated_at: minutesAgo(9000) },
+      }));
+      const statuses = { ["a".repeat(40)]: status };
+      const run = { EVENT: "schedule" };
+      expect(find(run, both, statuses).output).toBe("pulls=[]\n");
+      expect(find(run, both.slice(0, 1), statuses).output).toBe("pulls=[7]\n");
+    });
 
     it.each([RUNNING, RUNNING_AGAIN, TOO_MANY_CHANGES])(
       "takes a commit with the text %j after 30 minutes",

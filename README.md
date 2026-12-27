@@ -377,15 +377,15 @@ In the folder of an app, the command checks that app. At the root of the reposit
 
 `npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff. It stops with `update.file-changed` when someone changes a file during the update. When your repository has another file at one of the two paths, `init` leaves it alone, adds only the other workflow, and says so. The check needs both.
 
-| Workflow                              | Starts                                                                                                                | What it does                                                                                                   |
-| :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
-| `.github/workflows/design-build.yml`  | With each push to a pull request                                                                                      | Runs the code of the pull request to build its Storybook. Its token can only read                              |
-| `.github/workflows/design-review.yml` | After the build, after a comment with a review, after a deleted comment, once a day, and by hand from the Actions tab | Reads the pull request as data, runs nothing from it, and sets the status "Design review" on its newest commit |
+| Workflow                              | Starts                                                                                                                      | What it does                                                                                                   |
+| :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
+| `.github/workflows/design-build.yml`  | With each push to a pull request                                                                                            | Runs the code of the pull request to build its Storybook. Its token can only read                              |
+| `.github/workflows/design-review.yml` | After the build, after someone adds, edits or deletes a comment with a review, once a day, and by hand from the Actions tab | Reads the pull request as data, runs nothing from it, and sets the status "Design review" on its newest commit |
 
 To set it up:
 
 1. Merge both files into the default branch. GitHub runs `design-review.yml` only from there.
-2. Open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". Until you do that, a pull request can merge without a review. Design-Kit changes no setting on GitHub. GitHub's list may lack the name before the first run.
+2. Decide whether to require the status. It is a help for reviewers and no protection. A person with write access can fake it, and a workflow in a pull request can make a check with the same name. Require it only when you trust everybody with write access. To do that, open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". GitHub's list may lack the name before the first run. Without the rule, a pull request can merge without a review. Design-Kit changes no setting on GitHub. With or without the rule, look at the first run of `design-review.yml` for a pull request before you merge it. [How strong the check is](#how-strong-the-check-is) has the details.
 3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
 4. When your apps import built files of other packages, add their build to `design-build.yml`, for the pull request and for the merge base. Do not add a build to `design-review.yml`.
 
@@ -393,24 +393,25 @@ To set it up:
 
 A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the review page when you [publish one](#publish-a-design-review), and otherwise to the run. The summary of the run has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
 
-| Status    | When                                                   | Text                                                                             |
-| :-------- | :----------------------------------------------------- | :------------------------------------------------------------------------------- |
-| `success` | No component changed                                   | No component changed.                                                            |
-| `success` | Each changed component has an approval                 | 3 components reviewed.                                                           |
-| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                                      |
-| `pending` | Someone asked for a change                             | card needs a change, says ada.                                                   |
-| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited.            |
-| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                                    |
-| `pending` | A run is not at its end, or it failed                  | The check runs. / The check runs again.                                          |
-| `pending` | The pull request changed during each of three tries    | The pull request or its merge base changed during each try. Run the check again. |
+| Status    | When                                                   | Text                                                                                                         |
+| :-------- | :----------------------------------------------------- | :----------------------------------------------------------------------------------------------------------- |
+| `success` | No component changed                                   | No component changed.                                                                                        |
+| `success` | Each changed component has an approval                 | 3 components reviewed.                                                                                       |
+| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                                                                  |
+| `pending` | Someone asked for a change                             | card needs a change, says ada.                                                                               |
+| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited.                                        |
+| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                                                                |
+| `pending` | A run is not at its end, or it failed                  | The check runs. / The check runs again.                                                                      |
+| `pending` | Something changed during each of three tries           | The pull request, its reviews or its merge base changed during each try. Run the check again.                |
+| `pending` | Another open pull request has the same newest commit   | Close all but one of the pull requests 7 and 9, which have the same newest commit. Then run the check again. |
 
 A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. Its first step takes back an old success, before the install. So a later failure leaves `pending`, and a success that is right comes back at the end of the next run. The old status stays only when GitHub refuses the first requests. The job then fails with a message, and you run the workflow again.
 
-A comment starts a check only when its author has write access. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
+A comment starts a check only when it has a review, or had one before an edit, and when its author has write access. A damaged review counts here too. For a deleted comment, write access of the person who deleted it is enough too. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
 
-The daily run checks each open pull request that has no status, or whose last check stopped more than 30 minutes ago. It looks at the 200 pull requests with the newest change, and a warning says when there are more.
+The daily run checks an open pull request when it has no status, when it changed after its last status, or when its last check stopped more than 30 minutes ago. It also checks one whose status waited for another pull request with the same commit, once only one is open. A finished check sets a new status, so the next daily run leaves that pull request alone until it changes again. The daily run looks at the 200 pull requests with the newest change, and a warning says when there are more.
 
-The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. When someone pushes or the merge base changes during the run, it fetches the new commits and starts again, at most twice. After that it leaves `pending` and exits with 0. With `--out <file>`, it writes `gate.json` before it sets the result, and sets none when that fails. Every error exits with 1 or 2.
+The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. When someone pushes or the merge base changes during the run, it fetches the new commits and starts again, at most twice. It also fetches them when the two folders have older commits at the start. Right before a success, it reads the comments once more, and starts again when other reviews count by then. After that it leaves `pending` and exits with 0. With `--out <file>`, it writes `gate.json` before it sets the result, and sets none when that fails. Every error exits with 1 or 2.
 
 A pull request has one status and one record for all apps. The list of apps comes from the default branch:
 
@@ -438,8 +439,8 @@ A change in `.storybook` counts for every component. When a component imports a 
 The check prevents mistakes of people whom you trust. It does not stop a person with write access who wants to get around it:
 
 - Such a person can set any status by hand, and so can another workflow of the repository.
-- The name of a required check says nothing about who set it. A workflow that a pull request changes can report a job with the name "Design review". GitHub asks for both while the status of the trusted job exists. So look at a pull request that changes `.github/workflows/` before you merge it. This holds for forks too. A separate GitHub App for the status would close this, and it is not in this version.
-- Two pull requests with the same newest commit share the status and the preview.
+- The name of a required check says nothing about who set it. A workflow that a pull request changes can report a job with the name "Design review". GitHub asks for both while the status of the trusted job exists. Before the first run of the trusted workflow, that job alone is enough for the rule. So look at that run, and at each change to `.github/workflows/`, before you merge a pull request. This holds for forks too. A separate GitHub App for the status would close this, and it is not in this version.
+- GitHub keeps a status for a commit, and not for a pull request. So while two open pull requests have the same newest commit, neither one passes and neither one gets a preview. Close all but one. Then run the workflow "Design build" again, which also starts the check. The daily run starts only the check.
 
 On a private repository, GitHub needs a paid plan for required checks. A required check that never ran blocks the merge on GitHub. On GitLab a missing status does not block, and nobody has tested the GitLab part. The workflows are for GitHub only.
 

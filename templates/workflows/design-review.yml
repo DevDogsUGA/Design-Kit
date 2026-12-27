@@ -1,8 +1,12 @@
 name: Design review
 
 # This workflow decides whether the design review of a pull request passed, and
-# sets the status "Design review" on its newest commit. Require that status in the
-# rules of the default branch.
+# sets the status "Design review" on its newest commit.
+#
+# The status is a help for reviewers. A person with write access can fake it, and
+# a workflow in a pull request can make a check with the same name. Require it in
+# the rules of the default branch only when you trust everybody with write access.
+# Before a merge, look at the first run of this workflow for the pull request.
 #
 # It always runs from the default branch. The files of a pull request are only
 # data here. No step runs, installs or builds anything from them. Keep it so when
@@ -20,8 +24,8 @@ on:
   issue_comment:
     types: [created, edited, deleted]
   # A pull request can change its own "Design build", and then nothing starts this
-  # workflow. This run looks for open pull requests without the status, and for
-  # those whose last run stopped before its end.
+  # workflow. This run looks for open pull requests without the status, for those
+  # that changed after it, and for those whose last run stopped before its end.
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
@@ -40,7 +44,10 @@ permissions: {}
 
 jobs:
   # Nobody waits for this job in a queue, so a comment without a review cannot
-  # push the run of a real one out.
+  # push the run of a real one out. A review is a block with the language "json"
+  # and the key "designKitReview". JSON can have a letter as a code such as
+  # "\u004b", so a text with such a code counts too. "changes" has the text before
+  # an edit.
   find:
     name: Find the pull request
     if: >-
@@ -51,9 +58,12 @@ jobs:
       (github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
       github.event.issue.state == 'open' &&
-      (github.event.action == 'deleted' ||
-      contains(github.event.comment.body, 'designKitReview') ||
-      contains(github.event.changes.body.from, 'designKitReview')))
+      ((contains(github.event.comment.body, 'json') &&
+      (contains(github.event.comment.body, 'designKitReview') ||
+      contains(github.event.comment.body, '\u'))) ||
+      (contains(github.event.changes.body.from, 'json') &&
+      (contains(github.event.changes.body.from, 'designKitReview') ||
+      contains(github.event.changes.body.from, '\u')))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -75,21 +85,25 @@ jobs:
           open="repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100"
           case "$EVENT" in
             # Anyone can comment, and a commit takes only 1,000 statuses. A review
-            # must not get lost, so only a clear answer of GitHub ends the run.
+            # must not get lost, so only a clear answer of GitHub ends the run. The
+            # author of a deleted comment may have lost the access since then, so
+            # the person who deleted it is enough. A "?" is an account without a
+            # name.
             issue_comment)
-              pulls="$COMMENTED"
-              author="$(jq --raw-output '.comment.user.login // "" | @uri' < "$GITHUB_EVENT_PATH")"
-              if [ -n "$author" ]; then
-                if role="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$author/permission" --jq '[.role_name, .permission] | any(. == "write" or . == "maintain" or . == "admin")' 2> "$RUNNER_TEMP/role-error")"; then
-                  if [ "$role" != true ]; then pulls=""; fi
-                elif grep --quiet "HTTP 404" "$RUNNER_TEMP/role-error"; then
-                  pulls=""
-                else
-                  echo "GitHub did not say what the author of the comment may do, so the check runs."
+              pulls=""
+              people="$(jq --raw-output '[.comment.user.login, (select(.action == "deleted") | .sender.login)] | .[] | if . == null then "?" else @uri end' < "$GITHUB_EVENT_PATH")"
+              while read -r person; do
+                if [ "$person" = "?" ]; then
+                  pulls="$COMMENTED"
+                elif role="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$person/permission" --jq '[.role_name, .permission] | any(. == "write" or . == "maintain" or . == "admin")' 2> "$RUNNER_TEMP/role-error" < /dev/null)"; then
+                  if [ "$role" = true ]; then pulls="$COMMENTED"; fi
+                elif ! grep --quiet "HTTP 404" "$RUNNER_TEMP/role-error"; then
+                  echo "GitHub did not say what a person of this comment may do, so the check runs."
+                  pulls="$COMMENTED"
                 fi
-              fi
+              done <<< "$people"
               if [ -z "$pulls" ]; then
-                echo "The author of the comment has no write access, so no check runs."
+                echo "Nobody who wrote or deleted this comment has write access, so no check runs."
               fi
               ;;
             workflow_dispatch) pulls="$CHOSEN" ;;
@@ -101,22 +115,35 @@ jobs:
               pulls=""
               list=""
               for page in 1 2 3; do
-                part="$(gh api "$open&sort=updated&direction=desc&page=$page" --jq '.[] | "\(.number) \(.head.sha)"')"
+                part="$(gh api "$open&sort=updated&direction=desc&page=$page" --jq '.[] | "\(.number) \(.head.sha) \(.updated_at)"')"
                 if [ -z "$part" ]; then break; fi
                 list+="$part"$'\n'
               done
               if [ "$(grep --count . <<< "$list" || true)" -gt 200 ]; then
                 echo "::warning::There are more than 200 open pull requests. This run looks at the 200 with the newest change."
               fi
-              # A run that stopped before its end left one of the three texts. No
-              # run takes 30 minutes.
-              while read -r number commit; do
+              # A status needs a new run in three cases:
+              # 1. The pull request changed after it. A comment is a change too,
+              #    and its run can have failed. A new status is newer than the
+              #    change, so the next day finds nothing to do.
+              # 2. Its run stopped before the end and left one of three texts. No
+              #    run takes 30 minutes.
+              # 3. It waits for the end of another pull request with this commit,
+              #    and that one is closed now.
+              while read -r number commit updated; do
                 if [ -z "$number" ]; then continue; fi
-                if ! found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | if .state == "pending" and (.description == "The check runs." or .description == "The check runs again." or .description == "The pull request or its merge base changed during each try. Run the check again.") and (.updated_at | fromdateiso8601) < now - 1800 then "stopped" else "done" end')"; then
+                owners="$(grep --count " $commit " <<< "$list")"
+                if ! found="$(UPDATED="$updated" OWNERS="$owners" gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '
+                  .statuses[] | select(.context == "Design review") | (.description // "") as $text |
+                  if env.UPDATED >= .updated_at then "again"
+                  elif .state != "pending" then "done"
+                  elif ($text == "The check runs." or $text == "The check runs again." or $text == "The pull request, its reviews or its merge base changed during each try. Run the check again.") and (.updated_at | fromdateiso8601) < now - 1800 then "again"
+                  elif env.OWNERS == "1" and ($text | startswith("Close all but one of the pull requests ")) then "again"
+                  else "done" end')"; then
                   echo "::warning::GitHub did not say which status pull request $number has, so this run leaves it out."
                   continue
                 fi
-                if [ -z "$found" ] || [ "$found" = stopped ]; then pulls="$pulls $number"; fi
+                if [ -z "$found" ] || [ "$found" = again ]; then pulls="$pulls $number"; fi
               done < <(sed -n 1,200p <<< "$list")
               ;;
           esac
@@ -129,7 +156,7 @@ jobs:
           echo "Pull requests: $pulls"
           echo "pulls=$pulls" >> "$GITHUB_OUTPUT"
 
-  # The required status has the name "Design review", so this job has another one.
+  # The status has the name "Design review", so this job has another one.
   gate:
     name: Check pull request ${{ matrix.pull }}
     needs: find
@@ -312,6 +339,13 @@ jobs:
           CHOSEN: ${{ inputs.pull }}
           REMOVE: ${{ inputs.remove-preview }}
         run: |
+          # A build can differ between two pull requests with the same commit, and
+          # nobody can tell here which one this build is for.
+          shared=0
+          if [ "$EVENT" = workflow_run ] && [ "$(jq length <<< "$PULLS")" -gt 1 ]; then
+            shared=1
+            echo "::notice::The open pull requests $(jq --raw-output 'join(", ")' <<< "$PULLS") have the same newest commit, so none of them gets this preview. Close all but one, and run the workflow Design build again."
+          fi
           # Names from the bundle are in the log. See the job "gate".
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"
@@ -324,7 +358,7 @@ jobs:
           }
           published=0
           failed=0
-          if [ "$EVENT" = workflow_run ] && [ -s "$RUNNER_TEMP/build.zip" ]; then
+          if [ "$EVENT" = workflow_run ] && [ "$shared" = 0 ] && [ -s "$RUNNER_TEMP/build.zip" ]; then
             while read -r pull; do
               gate="$RUNNER_TEMP/gate-$pull/gate.json"
               if [ ! -f "$gate" ]; then continue; fi

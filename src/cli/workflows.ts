@@ -109,7 +109,7 @@ export function listWorkflowSteps(
   );
   return [
     "Merge .github/workflows/design-build.yml and .github/workflows/design-review.yml into the default branch. The design review starts with the next pull request.",
-    'On GitHub, require the status "Design review" for the default branch: Settings, Rules, Rulesets, "Require status checks to pass". Until then a pull request can merge without a review. Design-Kit changes no setting on GitHub.',
+    'The status "Design review" is a help for reviewers. A person with write access can fake it, and a workflow in a pull request can make a check with the same name. On GitHub, require the status "Design review" only when you trust everybody with write access: Settings, Rules, Rulesets, "Require status checks to pass". Before a merge, look at the first run of design-review.yml for the pull request. Design-Kit changes no setting on GitHub.',
     'To publish a review page for each pull request, follow "Publish a design review" in the README. It is off until you set the variable DESIGN_REVIEW_PAGES on GitHub, because every preview is public, also the one of a fork. The job then owns the branch design-review-pages and replaces its history at each publish, so keep nothing else there.',
     ...(hasLockfile
       ? []
