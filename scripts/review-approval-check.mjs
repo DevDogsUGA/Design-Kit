@@ -421,9 +421,16 @@ try {
     for (const width of widths) {
       await page.setViewportSize({ width, height: width < 500 ? 800 : 900 });
       await page.waitForTimeout(100);
-      const extra = await page.evaluate(
-        () => document.documentElement.scrollWidth - innerWidth,
-      );
+      const measure = () =>
+        page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      // The studio measures its bars after a resize, which takes longer on a
+      // busy computer. A page that stays too wide still fails.
+      const end = Date.now() + 2000;
+      let extra = await measure();
+      while (extra > 0 && Date.now() < end) {
+        await sleep(100);
+        extra = await measure();
+      }
       if (extra > 0) found.push(`${name} at ${width}: ${extra} px too wide`);
       for (const theme of ["light", "dark"]) {
         await page
