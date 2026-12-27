@@ -51,6 +51,11 @@ export interface DesignKitConfig {
      * changes. The gate reads it from the default branch only.
      */
     authorCanApprove?: boolean;
+    /**
+     * True lets the site preview use Cloudflare's remote bindings, so a form in
+     * it can change real data.
+     */
+    remoteBindings?: boolean;
   };
   /** SHA-256 hashes of template files written by init/update so untouched wrappers can update safely. */
   templateHashes?: Record<string, string>;
@@ -471,15 +476,13 @@ function checkReview(review: unknown, errors: string[]): void {
     return;
   }
   checkKeys(review, "review.", errors, {
-    optional: ["breakpoints", "pages", "authorCanApprove"],
+    optional: ["breakpoints", "pages", "authorCanApprove", "remoteBindings"],
   });
   if ("breakpoints" in review) checkBreakpoints(review.breakpoints, errors);
   if ("pages" in review) checkPages(review.pages, errors);
-  if (
-    "authorCanApprove" in review &&
-    typeof review.authorCanApprove !== "boolean"
-  )
-    errors.push("review.authorCanApprove must be true or false.");
+  for (const key of ["authorCanApprove", "remoteBindings"])
+    if (key in review && typeof review[key] !== "boolean")
+      errors.push(`review.${key} must be true or false.`);
 }
 
 function checkPages(pages: unknown, errors: string[]): void {
