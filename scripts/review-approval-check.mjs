@@ -25,6 +25,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, posix, resolve } from "node:path";
+import { setInterval } from "node:timers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
 import { startAgent } from "./review-agent.mjs";
@@ -316,6 +317,13 @@ try {
   });
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
+  // Every step renders previews again. Chromium keeps the old ones for minutes,
+  // up to 1.6 GB, and a small machine then stops it.
+  const devtools = await context.newCDPSession(page);
+  setInterval(
+    () => devtools.send("HeapProfiler.collectGarbage").catch(() => {}),
+    10_000,
+  ).unref();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
