@@ -17,6 +17,7 @@ import {
   type DesignKitPaths,
   type Framework,
 } from "./config";
+import { resolveImportsEntry } from "./theme-files";
 import {
   type DetectionHost,
   findPackageManager,
@@ -445,14 +446,17 @@ export interface ComponentsConfig {
   /** Relative path to the theme CSS file from appDir, with forward slashes. */
   theme: string;
   aliases: ComponentsJsonAliases;
-  /** Resolved relative paths (forward slashes) from appDir when tsconfig resolves them. */
+  /**
+   * Paths relative to appDir, with forward slashes, from tsconfig.json or from
+   * `imports` in package.json. Null for an alias that leads to no path in the app.
+   */
   resolved: {
     ui: string | null;
     components: string | null;
     hooks: string | null;
     utils: string | null;
   };
-  /** Alias keys present in components.json that tsconfig.json did not resolve. */
+  /** The aliases in components.json that have no path in `resolved`. */
   unresolvedAliases: (keyof ComponentsJsonAliases)[];
 }
 
@@ -558,7 +562,10 @@ export function parseComponentsConfig(
   const resolveAliasRel = (key: keyof ComponentsJsonAliases): string | null => {
     const specifier = aliases[key];
     if (!specifier) return null;
-    const absolute = resolveTsconfigAlias(root, specifier, host);
+    const target = findImportsTarget(root, key, specifier, host);
+    const absolute =
+      resolveTsconfigAlias(root, specifier, host) ??
+      (target?.startsWith("./") ? resolve(root, target) : null);
     if (!absolute) {
       unresolvedAliases.push(key);
       return null;
@@ -588,16 +595,57 @@ export function parseComponentsConfig(
   };
 }
 
+/** The conditions of Vite for a script. */
+const IMPORT_CONDITIONS = [
+  "browser",
+  "module",
+  "import",
+  "development",
+  "default",
+];
+
+/** A file name that stands for any file of a folder. */
+const ANY_FILE = "design-kit-any-file";
+
+/**
+ * Resolves an alias such as "#ui" through `imports` in the package.json of the
+ * app. The result starts with "./", or names a file or folder of another
+ * package. Null when no entry matches. For a folder, `"#ui/*"` counts before
+ * `"#ui"`, because the components are imported as "#ui/button".
+ */
+function findImportsTarget(
+  appDir: string,
+  key: keyof ComponentsJsonAliases,
+  alias: string,
+  host?: FileHost,
+): string | null {
+  if (!alias.startsWith("#")) return null;
+  const imports = readJson(join(appDir, "package.json"), host)?.imports;
+  if (!isObject(imports)) return null;
+  const find = (name: string) =>
+    resolveImportsEntry(imports, name, IMPORT_CONDITIONS);
+  if (key !== "utils") {
+    const file = find(`${alias}/${ANY_FILE}`);
+    if (file !== null) {
+      // In "./src/ui/*/index.ts" each file has its own folder.
+      return basename(file).startsWith(ANY_FILE)
+        ? file.slice(0, file.lastIndexOf("/"))
+        : null;
+    }
+  }
+  return find(alias);
+}
+
 export interface MissingAlias {
   key: keyof ComponentsJsonAliases;
   message: string;
 }
 
 /**
- * Lists the aliases of components.json that tsconfig.json does not resolve.
- * Design-Kit reads the folders behind `ui` and `hooks`, so they need an entry.
- * `components` and `utils` may also name another package or an entry of
- * `imports` in package.json.
+ * Lists the aliases of components.json that neither tsconfig.json nor `imports`
+ * in package.json resolves. Design-Kit reads the folders behind `ui` and
+ * `hooks`, so they have to be in the app. `components` and `utils` may also be
+ * in another package.
  */
 export function findMissingAliases(
   appDir: string,
@@ -606,10 +654,11 @@ export function findMissingAliases(
   const manifest = readJson(join(appDir, "package.json")) ?? {};
   const isIn = (field: string, name: string) => {
     const entries = manifest[field];
-    return typeof entries === "object" && entries !== null && name in entries;
+    return isObject(entries) && name in entries;
   };
-  const isPackage = (alias: string) => {
-    if (alias.startsWith("#")) return "imports" in manifest;
+  const isPackage = (key: keyof ComponentsJsonAliases, alias: string) => {
+    if (alias.startsWith("#"))
+      return findImportsTarget(appDir, key, alias) !== null;
     const name = alias
       .split("/")
       .slice(0, alias.startsWith("@") ? 2 : 1)
@@ -619,11 +668,14 @@ export function findMissingAliases(
   return unresolvedAliases.flatMap((key) => {
     const alias = aliases[key];
     if (alias === undefined) return [];
-    if (key !== "ui" && key !== "hooks" && isPackage(alias)) return [];
+    if (key !== "ui" && key !== "hooks" && isPackage(key, alias)) return [];
+    const reason = alias.startsWith("#")
+      ? `neither compilerOptions.paths in tsconfig.json nor imports in package.json gives it a ${key === "utils" ? "file" : "folder"} of the app`
+      : "no entry of compilerOptions.paths in tsconfig.json matches it";
     return [
       {
         key,
-        message: `components.json has the ${key} alias "${alias}", but no entry of compilerOptions.paths in tsconfig.json matches it.`,
+        message: `components.json has the ${key} alias "${alias}", but ${reason}.`,
       },
     ];
   });
@@ -638,17 +690,21 @@ export function projectFolders(startDir: string): string[] {
   return findProjectFolders(HOST, startDir);
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
 /** Returns undefined when the file is missing or cannot be read. */
-function readJson(file: string): Record<string, unknown> | undefined {
-  let text: string;
+function readJson(
+  file: string,
+  host?: FileHost,
+): Record<string, unknown> | undefined {
+  let text: string | undefined;
   try {
-    if (!existsSync(file)) return undefined;
-    text = readFileSync(file, "utf8");
+    if (host) text = host.readText(file);
+    else if (existsSync(file)) text = readFileSync(file, "utf8");
   } catch {
     return undefined;
   }
-  const value: unknown = parse(text);
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : undefined;
+  const value: unknown = text === undefined ? undefined : parse(text);
+  return isObject(value) ? value : undefined;
 }

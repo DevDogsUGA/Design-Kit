@@ -321,6 +321,24 @@ describe("components.json", () => {
     expect((await doctor()).diagnostics).toEqual([]);
   });
 
+  it("compares a package import with the ui folder of design-kit.json", async () => {
+    const writeImport = (target: string) =>
+      writeJson("package.json", {
+        type: "module",
+        imports: { "#ui/*": target },
+        dependencies: { cn: "0.5.2" },
+        devDependencies: { vite: "8.4.4" },
+      });
+    writeComponents("new-york", "#ui");
+    writeImport("./src/components/ui/*");
+    expect((await doctor()).diagnostics).toEqual([]);
+    writeImport("./src/ui/*");
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "components.invalid",
+      message: expect.stringContaining("resolves to src/ui"),
+    });
+  });
+
   it("accepts a path with ./ and a trailing slash", async () => {
     writeConfig({ paths: { ...paths, ui: "./src/components/ui/" } });
     expect((await doctor()).diagnostics).toEqual([]);

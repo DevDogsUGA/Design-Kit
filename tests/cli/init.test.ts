@@ -2853,6 +2853,45 @@ describe("an alias that tsconfig.json does not have", () => {
     writeAliases({ utils: "@acme/ui/lib/utils" });
     expect((await init()).exitCode).toBe(0);
   });
+
+  it.each([
+    { "#ui": "./src/parts/ui", "#hooks": "./src/parts/hooks" },
+    { "#ui/*": "./src/parts/ui/*", "#hooks/*": "./src/parts/hooks/*.ts" },
+    { "#*": { types: "./types/*", default: "./src/parts/*" } },
+  ])("takes the folders from the package imports %j", async (imports) => {
+    writeProject({ packageJson: { imports } });
+    writeAliases({ ui: "#ui", hooks: "#hooks" });
+    const { exitCode, diagnostics } = await init();
+    expect(exitCode).toBe(0);
+    expect(diagnostics.map(({ id }) => id)).not.toContain("components.invalid");
+    expect(JSON.parse(read("design-kit.json"))).toMatchObject({
+      paths: { ui: "src/parts/ui", hooks: "src/parts/hooks" },
+    });
+  });
+
+  it.each([
+    ["utils", "#lib/utlis"],
+    ["components", "#component"],
+    // Design-Kit cannot use a folder of another package.
+    ["ui", "#shared"],
+  ])("stops for %s with %s, which no import has", async (key, alias) => {
+    writeProject({
+      packageJson: {
+        imports: {
+          "#lib/utils": "./src/lib/utils.ts",
+          "#components/*": "./src/components/*",
+          "#shared/*": "@acme/ui/*",
+        },
+      },
+    });
+    writeAliases({ [key]: alias });
+    const before = snapshot();
+    const { exitCode, diagnostics } = await init();
+    expect(exitCode).toBe(2);
+    expect(diagnostics[0]?.message).toContain(`${key} alias "${alias}"`);
+    expect(diagnostics[0]?.message).toContain("imports in package.json");
+    expect(snapshot()).toEqual(before);
+  });
 });
 
 describe("an app with its own styles and no components.json", () => {

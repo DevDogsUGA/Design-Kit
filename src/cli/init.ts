@@ -273,7 +273,7 @@ async function initialize(
   if (missingAliases.length > 0) {
     return failedResult(result, 2, {
       id: "components.invalid",
-      message: `${missingAliases.map(({ message }) => message).join(" ")} Add the entry to tsconfig.json or change the alias in components.json, and run init again.`,
+      message: `${missingAliases.map(({ message }) => message).join(" ")} Add the entry or change the alias in components.json, and run init again.`,
       file: "components.json",
     });
   }
