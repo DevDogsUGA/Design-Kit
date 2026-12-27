@@ -85,9 +85,11 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
     let manifest = manifests.get(file);
     if (manifest !== undefined) return manifest;
     // A build can write a package.json too, and that one is not in the commit.
-    if (commit?.isSource(file) && !commit.isFile(file)) {
-      manifests.set(file, null);
-      return null;
+    if (commit?.isSource(file) && commit.readText(file) === undefined) {
+      // Nobody follows a link here, and the reader reports it.
+      manifest = commit.isFile(file) ? {} : null;
+      manifests.set(file, manifest);
+      return manifest;
     }
     const stamp = stampOf(file);
     stamps.set(file, stamp);
