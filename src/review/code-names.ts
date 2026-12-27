@@ -117,8 +117,17 @@ export interface SetNames {
   onPageForSure: ReadonlySet<string>;
 }
 
-const PAGE_ELEMENT =
-  /\bdocumentElement\b|\bdocument\s*\??\.\s*body\b|\bbody\b[^{}]*\}\s*=\s*document\b/;
+/** `document.body`, `document.querySelector("html")` and the like. */
+const ONE_PAGE_ELEMENT =
+  /\bdocumentElement\b|document\s*\??\.\s*body\b|\b(?:querySelector(?:All)?|getElementsByTagName)(?:<[^>]*>)?\(\s*["'`](?:html|body|:root)["'`]\s*\)/i;
+const PAGE_ELEMENT = new RegExp(
+  `${ONE_PAGE_ELEMENT.source}|\\bbody\\b[^{}]*\\}\\s*=\\s*\\w*document\\b`,
+  "i",
+);
+const IS_PAGE_ELEMENT = new RegExp(
+  `(?:${ONE_PAGE_ELEMENT.source})(?:[\\s)!]|\\[0\\]|as\\s[\\w.]+)*$`,
+  "i",
+);
 const PAGE_TAG = /^(?:html|body)$/i;
 
 /**
@@ -132,7 +141,8 @@ export function settableNames(content: string, fileName: string): SetNames {
   const onPageForSure = new Set<string>();
   /** The element often has another name, as in `root.classList.add("brand")`. */
   const usesPageElement = PAGE_ELEMENT.test(content);
-  const classesOnPage = usesPageElement ? readPageClasses(ts) : () => [];
+  const file = parseSource(ts, content, fileName);
+  const classesOnPage = usesPageElement ? readPageClasses(ts, file) : () => [];
   let isSure = false;
   /** True after `root.classList.add(theme)`, which can add any name of the file. */
   let isAnySure = false;
@@ -177,10 +187,13 @@ export function settableNames(content: string, fileName: string): SetNames {
     if (ts.isTypeNode(node) || isModulePath(ts, node)) return;
     if (ts.isJsxAttributes(node)) {
       // `<ThemeProvider attribute="class" themes={["ocean"]}>` of a theme package.
-      const isTheme = node.properties.some((attribute) =>
-        /^attribute=\{?["']class["']\}?$/.test(attribute.getText()),
-      );
-      const isPage = isTheme || PAGE_TAG.test(node.parent.tagName.getText());
+      const tag = node.parent.tagName.getText();
+      const isTheme =
+        /theme/i.test(tag) &&
+        node.properties.some((attribute) =>
+          /^attribute=\{?["']class["']\}?$/.test(attribute.getText()),
+        );
+      const isPage = isTheme || PAGE_TAG.test(tag);
       within(isPage ? onPage : onElement, () => {
         for (const attribute of node.properties) {
           isSure =
@@ -226,7 +239,7 @@ export function settableNames(content: string, fileName: string): SetNames {
       );
     ts.forEachChild(node, visit);
   };
-  visit(parseSource(ts, content, fileName));
+  visit(file);
   return {
     onElement,
     onPage,
@@ -236,43 +249,49 @@ export function settableNames(content: string, fileName: string): SetNames {
 
 /**
  * Gives the values in `document.body.classList.add(a, b)`, `className = a` and
- * `setAttribute("class", a)`, also when `body` has another name there. It learns
- * the names from the nodes that it gets, so they come in order.
+ * `setAttribute("class", a)`, also when `body` has another name there. A name is
+ * the page in a whole function when any code of the function makes it that. To
+ * tell blocks and loops apart could only lose an edit.
  */
-function readPageClasses(ts: Ts): (node: Node) => readonly Node[] {
-  /** For each part of the file that declares names, whether each is the page. */
+function readPageClasses(
+  ts: Ts,
+  file: TsMorph.ts.SourceFile,
+): (node: Node) => readonly Node[] {
+  /** For each function that declares names, and for the file. */
   const declared = new Map<Node, Map<string, boolean>>();
-  const isScope = (node: Node) =>
-    ts.isBlock(node) || ts.isFunctionLike(node) || ts.isSourceFile(node);
-  const declare = (node: Node, name: string, isPageElement: boolean) => {
-    let scope = node.parent;
-    while (!isScope(scope)) scope = scope.parent;
+  const declare = (scope: Node, name: string, isPageElement: boolean) => {
     const names = declared.get(scope) ?? new Map<string, boolean>();
-    declared.set(scope, names.set(name, isPageElement));
+    declared.set(scope, names.set(name, isPageElement || !!names.get(name)));
   };
-  const isPage = (node: Node): boolean => {
-    if (!ts.isIdentifier(node))
-      return /\bdocument\s*\??\.\s*(?:documentElement|body)[\s)!]*$/.test(
-        node.getText(),
-      );
-    for (let scope = node.parent; ; scope = scope.parent) {
-      const found = declared.get(scope)?.get(node.text);
-      if (found !== undefined) return found;
-      if (ts.isSourceFile(scope)) return false;
-    }
+  const functionOf = (node: Node): Node => {
+    let scope = node.parent;
+    while (!ts.isFunctionLike(scope) && !ts.isSourceFile(scope))
+      scope = scope.parent;
+    return scope;
   };
-  return (node) => {
+  const scopeOf = (name: TsMorph.ts.Identifier): Node => {
+    let scope = functionOf(name);
+    while (!ts.isSourceFile(scope) && !declared.get(scope)?.has(name.text))
+      scope = functionOf(scope);
+    return scope;
+  };
+  const isPage = (node: Node): boolean =>
+    ts.isIdentifier(node)
+      ? !!declared.get(scopeOf(node))?.get(node.text)
+      : IS_PAGE_ELEMENT.test(node.getText());
+  const learn = (node: Node): void => {
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const { name, initializer } = node;
+      const scope = functionOf(node);
       if (ts.isIdentifier(name))
-        declare(node, name.text, !!initializer && isPage(initializer));
+        declare(scope, name.text, !!initializer && isPage(initializer));
       else {
         const isDocument =
-          !!initializer && /\bdocument$/.test(initializer.getText());
+          !!initializer && /\bdocument$/i.test(initializer.getText());
         for (const element of name.elements)
           if (ts.isBindingElement(element) && ts.isIdentifier(element.name))
             declare(
-              node,
+              scope,
               element.name.text,
               isDocument &&
                 /^(?:documentElement|body)$/.test(
@@ -280,7 +299,17 @@ function readPageClasses(ts: Ts): (node: Node) => readonly Node[] {
                 ),
             );
       }
-    }
+    } else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left) &&
+      isPage(node.right)
+    )
+      declare(scopeOf(node.left), node.left.text, true);
+    ts.forEachChild(node, learn);
+  };
+  learn(file);
+  return (node) => {
     if (
       ts.isBinaryExpression(node) &&
       ts.isPropertyAccessExpression(node.left) &&

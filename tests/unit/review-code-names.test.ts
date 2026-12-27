@@ -77,6 +77,7 @@ describe("the names that a page can set", () => {
     [
       '<p className="wide" ref={() => { document.body.dataset.kind = "x"; root.className = "hero"; }} />',
     ],
+    ['document.querySelector("html")?.setAttribute("data-kind", "hero")'],
     [
       '<script dangerouslySetInnerHTML={{ __html: "document.documentElement.className = \'hero data-kind\'" }} />; "wide"',
     ],
@@ -119,7 +120,31 @@ describe("the names that a page can set", () => {
       'const root = document.body; const f = () => { root.className = "hero"; };',
       "hero",
     ],
+    [
+      'document.querySelector<HTMLElement>("html")?.classList.add("hero")',
+      "hero",
+    ],
+    ['document.getElementsByTagName("body")[0].classList.add("hero")', "hero"],
+    [
+      '(document.querySelector(":root") as HTMLElement).className = "hero"',
+      "hero",
+    ],
+    [
+      'let root; const f = () => root.classList.add("hero"); root = document.body;',
+      "hero",
+    ],
+    // One name for two elements in a function counts for both.
+    [
+      'const root = document.body; for (const root of all) root.focus(); root.className = "hero";',
+      "hero",
+    ],
+    [
+      'const f = () => { if (a) { var root = document.body; } root?.classList.add("hero"); };',
+      "hero",
+    ],
     // These change another element, or no class.
+    ['<Observer attribute="class" className="hero" />', ""],
+    ['document.querySelector("body > p").className = "hero"', ""],
     [
       'const f = () => { const root = document.body; root.className = "hero"; }; const g = () => { const root = ref.current; root.className = "wide"; };',
       "hero",
