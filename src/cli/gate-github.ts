@@ -1,4 +1,4 @@
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { CommandResult } from "../core/cli-types";
 import {
@@ -8,17 +8,26 @@ import {
   readApps,
   readAppsSettings,
 } from "../gate/apps";
+import { type Commits, fetchCommits, withCheckouts } from "../gate/checkouts";
 import type { GateSettings } from "../gate/decide";
 import { readGit } from "../gate/git";
-import { runGateJob } from "../gate/job";
+import {
+  type GateJobDecision,
+  type ReadChange,
+  runGateJob,
+} from "../gate/job";
 import { formatSummary } from "../gate/summary";
 import {
   type Changes,
   readChanges,
   writeGateFile,
 } from "../gate/write-gate-file";
-import { createGitHubClient, createGitHubGatekeeper } from "../host/github";
-import { type Change, HostError } from "../host/types";
+import {
+  createGitHubClient,
+  createGitHubGatekeeper,
+  readGitHubHead,
+} from "../host/github";
+import { HostError } from "../host/types";
 import { findRepository } from "../review/repository";
 import { createResult, errorDiagnostic, refuse } from "./add";
 import { type GitHubGateOptions, reportOf } from "./gate";
@@ -31,6 +40,8 @@ export interface GitHubGateDeps {
 }
 
 type Files = AppsReading & {
+  /** It is in a repository that has both commits. */
+  folder: string;
   settings: GateSettings;
   changes: Changes;
 };
@@ -71,10 +82,9 @@ export async function runGitHubGate(
   const host = { owner, repo, token, fetch: deps.fetch ?? fetch };
 
   const readFiles = async (
-    change: Change & { head: string },
+    change: ReadChange,
+    { base, head }: Commits,
   ): Promise<Files> => {
-    await checkFolder(base, change.base.commit, "--base-dir");
-    await checkFolder(head, change.head, "--head-dir");
     // The merge base can be older than the kit of an app.
     const roots = [base, installed];
     const folders =
@@ -89,52 +99,70 @@ export async function runGitHubGate(
     );
     return {
       ...reading,
+      folder: head,
       changes,
       settings: readAppsSettings(installed, folders),
     };
   };
 
+  const out = options.out === undefined ? null : resolve(options.out);
+  /** True while the file is there and no status stands for it. */
+  let isUnproven = false;
+  const save = async ({ change, decision, files }: GateJobDecision<Files>) => {
+    if (out === null) return;
+    const text = await writeGateFile(files.folder, {
+      ...{ host: "github", repository: options.repository, change },
+      ...{ reading: files, changes: files.changes, decision },
+      authorCanApprove: files.settings.authorCanApprove,
+      createdAt: (deps.now ?? (() => new Date()))(),
+    });
+    isUnproven = true;
+    writeFileSync(out, text);
+  };
+
   try {
+    const pull = { ...host, number: options.pull };
     const job = await runGateJob<Files>({
-      client: createGitHubClient({ ...host, number: options.pull }),
+      client: createGitHubClient(pull),
+      readHead: () => readGitHubHead(pull),
       gatekeeper: createGitHubGatekeeper(host),
       url: options.pageUrl ?? runUrlOf(env),
-      readFiles,
+      save,
+      withFiles: async (change, attempt, use) => {
+        const commits = { base: change.base.commit, head: change.head };
+        if (attempt === 1) {
+          await checkFolder(base, commits.base, "--base-dir");
+          await checkFolder(head, commits.head, "--head-dir");
+          return use(await readFiles(change, { base, head }));
+        }
+        // The folders have the commits of the first try.
+        await fetchCommits(installed, commits);
+        return withCheckouts(installed, commits, async (folders) =>
+          use(await readFiles(change, folders)),
+        );
+      },
     });
-    if (job.kind === "outdated") {
-      const text = `The pull request has a newer commit than ${job.head}, so this run set no status. The run for the new commit does.`;
-      writeSummary(env, `${text}\n`);
-      return { ...result, nextSteps: [text] };
+    if (job.kind === "changed") {
+      const text = `The pull request or its merge base changed during each try, so the status of ${job.head} is pending. Run the check again.`;
+      return withSummary(env, `${text}\n`, { ...result, nextSteps: [text] });
     }
+    isUnproven = false;
     const { change, decision, files } = job;
-    const { changes, settings } = files;
-    writeSummary(
-      env,
-      formatSummary({
-        decision,
-        notes: [...changes.notes, ...files.notes],
-        withoutApproval: files.withoutApproval,
-        head: change.head,
-      }),
-    );
-    if (options.out !== undefined)
-      writeFileSync(
-        resolve(options.out),
-        await writeGateFile(head, {
-          ...{ host: "github", repository: options.repository, change },
-          ...{ reading: files, changes, decision },
-          authorCanApprove: settings.authorCanApprove,
-          createdAt: (deps.now ?? (() => new Date()))(),
-        }),
-      );
-    return {
+    const { changes } = files;
+    const summary = formatSummary({
+      decision,
+      notes: [...changes.notes, ...files.notes],
+      withoutApproval: files.withoutApproval,
+      head: change.head,
+    });
+    return withSummary(env, summary, {
       ...result,
       created: options.out === undefined ? [] : [options.out],
       gate: reportOf(change.base.commit, change.head, decision, files, [
         ...changes.notes,
         ...files.notes,
       ]),
-    };
+    });
   } catch (error) {
     if (!(error instanceof HostError)) throw error;
     const { problem, message } = error;
@@ -143,8 +171,11 @@ export async function runGitHubGate(
       fix:
         problem.kind === "rate-limited"
           ? `GitHub takes requests again at ${problem.retryAt}. Run the job again then.`
-          : "Run the job again. The status stays as it is until a run ends well.",
+          : "Run the job again. This run set no result.",
     });
+  } finally {
+    // The page must not show a result that no status stands for.
+    if (isUnproven && out !== null) rmSync(out, { force: true });
   }
 }
 
@@ -181,6 +212,28 @@ function runUrlOf(env: NodeJS.ProcessEnv): string | undefined {
     : undefined;
 }
 
-function writeSummary(env: NodeJS.ProcessEnv, text: string): void {
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text);
+/** The status is set by now, so a summary that fails is only a warning. */
+function withSummary(
+  env: NodeJS.ProcessEnv,
+  text: string,
+  result: CommandResult,
+): CommandResult {
+  if (!env.GITHUB_STEP_SUMMARY) return result;
+  try {
+    appendFileSync(env.GITHUB_STEP_SUMMARY, text);
+    return result;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      ...result,
+      diagnostics: [
+        ...result.diagnostics,
+        {
+          id: "gate.no-summary",
+          severity: "warning",
+          message: `The page of the run has no summary. ${reason}`,
+        },
+      ],
+    };
+  }
 }
