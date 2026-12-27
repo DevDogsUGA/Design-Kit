@@ -373,7 +373,9 @@ To set it up:
 1. Merge both files into the default branch. GitHub runs `design-review.yml` only from there.
 2. Open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". Until you do that, a pull request can merge without a review. Design-Kit changes no setting on GitHub. GitHub's list may lack the name before the first run.
 3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
-4. When your apps import built files of other packages, add their build to `design-build.yml`. Do not add a build to `design-review.yml`.
+4. When your apps import built files of other packages, add their build to `design-build.yml`, for the pull request and for the merge base. Do not add a build to `design-review.yml`.
+
+`design-build.yml` also builds the Storybook of the merge base and installs a browser, for the [images before and after](#images-before-and-after). When one of these steps fails, the previews still work and only the images are missing. The job stops after 60 minutes.
 
 A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the review page when you [publish one](#publish-a-design-review), and otherwise to the run. The summary of the run has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
 
@@ -509,6 +511,31 @@ The previews run the code of the pull request, and `review.json` can say anythin
 
 A build is a production build of React, so Inspect names the element, its text and its path, but not the component or the line of the source. A normal `storybook build` stays as it is.
 
+#### Images before and after
+
+With the bundle of the merge base, the command also takes images of the changed components:
+
+```sh
+npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit> --images --base-bundle base-bundle
+```
+
+Run `design-kit bundle --out base-bundle --head <commit>` in a checkout of the merge base first. The images go to `images/`, and `images.json` says which story each one shows and whether the two differ.
+
+- The command uses the package `playwright` and the Chromium of your app. Without them, the bundle has no images.
+- A component gets images when one of its files changed. A change only in `.storybook` or in a package gives none.
+- It takes at most 20 pairs, one for each story and theme, at the desktop size. Components that changed themselves come first, then those that use a changed one, then new ones. A new story has only an image after.
+- It stops a story after 20 seconds, and the whole work after 5 minutes. A story that fails does not stop the others.
+- Animations are off, the clock stands still, and a story reaches no other site.
+- Two images count as the same when fewer than 0.1% of their pixels differ.
+
+The images only help a person to look. They change no result of the design review. A problem with them is a warning, and the exit code stays 0:
+
+| ID                         | Meaning                                                                      |
+| :------------------------- | :--------------------------------------------------------------------------- |
+| `bundle.no-images`         | The bundle has no images. The message says why                               |
+| `bundle.images-incomplete` | Some stories failed or were over the limit                                   |
+| `bundle.folders-overlap`   | An error. One of the folders `--base-bundle` and `--out` is inside the other |
+
 ### Review page of a pull request
 
 `design-kit review-page` puts a static page together, on which a person reviews the changed components of a pull request. To try it with the last commit of an app at the root of its repository:
@@ -536,6 +563,8 @@ The page works from any subfolder of a site. It has three steps:
 
 Your newest review replaces the older one completely. To keep what the older one says, paste it in the last step, or let the page look for it on GitHub. The page asks GitHub only when you press that button, without a token, so it works for public repositories.
 
+When the bundle has [images before and after](#images-before-and-after), the Design step shows them below the live preview, for the story and the theme that you chose. The page says when they are missing or failed. The code of the pull request made the images, so look at the live preview before you approve.
+
 You can approve a component only when the previews show the newest commit of the pull request. Until the next build is ready, you can still ask for a change.
 
 | Message                                     | What to do                                                                                                  |
@@ -557,6 +586,7 @@ These diagnostics are errors and warnings of the command itself:
 | `review-page.folder-not-empty` | The folder for `--out` has files that this command did not write                |
 | `review-page.no-bundle`        | A warning. An app has no bundle, so the page shows no previews of it            |
 | `review-page.bundle-refused`   | A warning. The bundle of an app lacks a file or has a link, so it is left out   |
+| `review-page.images-refused`   | A warning. An image or `images.json` is wrong, so it is left out                |
 
 ### Publish a design review
 
@@ -572,6 +602,7 @@ The code of the pull request wrote the bundle, so the command checks all of it b
 
 - It refuses the whole bundle for a link, a special file, a name with a control character, a quote, a colon or a backslash, more than 5,000 files or 150 MB, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
 - It leaves out other files and names them: a folder that is no app in `gate.json`, a hidden name such as `.assetsignore` or `.git`, and a file with an ending that Design-Kit does not know.
+- It leaves out an image that is no PNG file, has more than 2 MB or more than 4,000 by 10,000 pixels, or is not in `images.json`. A wrong `images.json` leaves out all images of the app.
 - It stops before the site has more than 900 MB, and names the largest pull requests.
 
 `--artifact <file>` takes the zip file of a GitHub artifact in the place of `--bundle`, and checks every entry before it unpacks one.
