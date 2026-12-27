@@ -1511,6 +1511,26 @@ try {
   check("An old withdrawal is refused, and the panel says why", true);
 
   // The reviewer clicks before the page knows that the code changed.
+  // A preview hears of the edit within milliseconds and turns the checkbox off,
+  // so no click would come first. This listener is older than the studio's, and
+  // keeps the messages until the click is refused.
+  await page.addInitScript(() => {
+    let kept = null;
+    window.addEventListener("message", (event) => {
+      if (!kept) return;
+      event.stopImmediatePropagation();
+      kept.push(event);
+    });
+    window.keepMessages = () => (kept = []);
+    window.sendMessages = () => {
+      const events = kept;
+      kept = null;
+      for (const { data, origin, source } of events)
+        window.dispatchEvent(
+          new window.MessageEvent("message", { data, origin, source }),
+        );
+    };
+  });
   await page.goto(`${origin}/review/${moved}/variations?story=plain`);
   await settled(perStory);
   const passed = panel
@@ -1524,26 +1544,11 @@ try {
   const pages = [];
   const count = (frame) => pages.push(frame);
   page.on("frameattached", count);
-  // A preview that has the new code reports a result, and from the answer the
-  // page learns the new version. Then the click would count, so the results wait.
-  const reviewActions = "**/_design-kit/review";
-  let sendResults;
-  const isRefused = new Promise((done) => (sendResults = done));
-  const holdResults = async (route) => {
-    const request = route.request();
-    if (
-      request.method() === "POST" &&
-      request.postDataJSON().type === "report-checks"
-    )
-      await isRefused;
-    return route.fallback();
-  };
-  await page.route(reviewActions, holdResults);
+  await page.evaluate(() => void window.keepMessages());
   edit("Three");
   await one.click();
   await strip.getByText("changed after you opened it").waitFor();
-  sendResults();
-  await page.unroute(reviewActions, holdResults);
+  await page.evaluate(() => window.sendMessages());
   const refused = (await readState()).items[moved];
   await settled(perStory);
   page.off("frameattached", count);
@@ -1552,8 +1557,8 @@ try {
   check(
     "A click on an old version is refused, and its previews load again",
     refused.variations.every(({ isApproved }) => !isApproved) &&
-      // Once for the edit that Vite announces, and once for the new code.
-      pages.length === perStory * 2 &&
+      // Once for the new code, and once more when Vite announces the edit late.
+      [perStory, perStory * 2].includes(pages.length) &&
       posted.at(-1).type === "report-checks" &&
       (await page.getByRole("alert").count()) === 1,
     `${pages.length} pages`,
