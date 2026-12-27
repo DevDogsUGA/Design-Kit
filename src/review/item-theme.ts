@@ -2,8 +2,9 @@
 import { COLOR_SCHEMES } from "../core/config";
 import { STYLE_FILE, withoutQuery } from "../core/imports";
 import { STATUS_TAGS } from "../core/status-tags";
+import { canJoin, type CodeNames, listPieces } from "./code-names";
 import type { FoundNames, PackageScanner } from "./package-names";
-import type { OpenFiles } from "./source-files";
+import type { OpenFiles, OtherFiles } from "./source-files";
 import { wordsOf } from "./theme-names";
 import type { ThemeSheets } from "./theme-sheets";
 import { createThemeTracer, type TracedTheme } from "./theme-trace";
@@ -17,18 +18,34 @@ const ALWAYS_NAMED: readonly string[] = [
   "tags",
 ];
 
+/**
+ * TanStack Router puts this class on a link to the open page, and
+ * `package-names.ts` does not read the router.
+ */
+const SET_BY_UNREAD_PACKAGES: readonly string[] = ["active"];
+/** Storybook loads these in Node and in its own page, and not with a story. */
+const NO_PREVIEW_FILE = /[\\/]\.storybook[\\/](main|manager)\.[^\\/]+$/;
+
+const NOTHING_IN_CODE: CodeNames = { whole: new Set(), pieces: new Set() };
 const NO_THEME: TracedTheme = { hashes: new Map(), files: [] };
+
+export interface ItemTrace {
+  theme: TracedTheme;
+  /** As in `ThemeTracer.traceEarlier`. The same object when nothing differs. */
+  earlier: TracedTheme;
+}
 
 export interface ItemTheme {
   /** The parts that these files of an item depend on. */
-  trace: (files: Iterable<string>) => TracedTheme;
-  all: () => TracedTheme;
+  trace: (files: Iterable<string>) => ItemTrace;
+  all: () => ItemTrace;
 }
 
 export function createItemTheme({
   theme,
   files,
   components,
+  pages,
   setup,
   scanner,
 }: {
@@ -39,17 +56,35 @@ export function createItemTheme({
    * the theme, so its files are not here.
    */
   components: ReadonlySet<string>;
+  /**
+   * The app's other source files, such as its pages. A class that one of them
+   * names counts only for a component that can name it too. So a file that only
+   * lists classes must not be here, or an edit of a class that a component puts
+   * together would go unseen. That leaves out documentation and what only it
+   * imports, tests, and generated files.
+   */
+  pages: Pick<OtherFiles, "isNamedIn"> & { files: ReadonlySet<string> };
   /** The files of `.storybook`, which wrap every story. */
   setup: ReadonlySet<string>;
   scanner: PackageScanner;
 }): ItemTheme {
-  if (theme.sheets.length === 0)
-    return { trace: () => NO_THEME, all: () => NO_THEME };
+  if (theme.sheets.length === 0) {
+    const nothing = { theme: NO_THEME, earlier: NO_THEME };
+    return { trace: () => nothing, all: () => nothing };
+  }
 
   const loaded = theme.packages.map(scanner.read);
   const tracer = createThemeTracer({
     sheets: theme.sheets,
     known: (name) => !ALWAYS_NAMED.includes(name) && isNamed(name),
+    elsewhere: (name) =>
+      !ALWAYS_NAMED.includes(name) &&
+      !SET_BY_UNREAD_PACKAGES.includes(name) &&
+      pages.isNamedIn(name, pages.files),
+    knownAttribute: (name) =>
+      [...components].some((file) =>
+        files.load(file)?.inCode.whole.has(name),
+      ) || pages.isNamedIn(name, pages.files),
     global: {
       tokens: [
         ...loaded.flatMap(({ tokens }) => [...tokens]),
@@ -77,6 +112,19 @@ export function createItemTheme({
   const wordsIn = cached((file) => [
     ...new Set([...(files.load(file)?.names ?? [])].flatMap(wordsOfName)),
   ]);
+  const wantedPieces = listPieces([...tracer.names, ...tracer.attributes]);
+  /** What the file has of the names in the theme, whole and in pieces. */
+  const namesOf = cached((file) => {
+    const source = files.load(file);
+    const { whole, pieces } = source?.inCode ?? NOTHING_IN_CODE;
+    return {
+      // `known` finds a class in a comment too, so it counts here as well.
+      names: [...tracer.names].filter((name) => source?.names.has(name)),
+      attributes: [...tracer.attributes].filter((name) => whole.has(name)),
+      pieces: [...pieces].filter((piece) => wantedPieces.has(piece)),
+      hasDataset: pieces.has("dataset"),
+    };
+  });
   const packagesOf = cached((file) =>
     (files.load(file)?.imports ?? []).flatMap(
       ({ text, names, isSearched }): FoundNames[] =>
@@ -93,17 +141,58 @@ export function createItemTheme({
     ),
   );
 
+  /** True when code of the item can name something that nobody here has read. */
+  const isUnread = cached((file) => {
+    const { hasOpenImports = false, imports = [] } = files.load(file) ?? {};
+    if (NO_PREVIEW_FILE.test(file) || STYLE_FILE.test(file)) return false;
+    return (
+      hasOpenImports ||
+      imports.some(({ text }) => {
+        const target = files.resolve(text, file);
+        return target.kind === "none" && target.isUnread;
+      })
+    );
+  });
+
   return {
     trace(own) {
       const words = new Set(ALWAYS_NAMED);
+      const whole = new Set(ALWAYS_NAMED);
+      const attributes = new Set<string>();
+      const pieces = new Set<string>();
+      let hasDataset = false;
       const packages = new Set<FoundNames>();
       for (const file of [...own, ...setup]) {
         for (const word of wordsIn(file)) words.add(word);
+        const found = namesOf(file);
+        for (const name of found.names) whole.add(name);
+        for (const name of found.attributes) attributes.add(name);
+        for (const piece of found.pieces) pieces.add(piece);
+        hasDataset ||= found.hasDataset;
         for (const entry of packagesOf(file)) packages.add(entry);
       }
-      return tracer.trace({ words, packages: [...packages] });
+      const names = {
+        words,
+        packages: [...packages],
+        canName: (name: string) => whole.has(name) || canJoin(name, pieces),
+        canSet: (name: string) =>
+          attributes.has(name) ||
+          canJoin(name, pieces) ||
+          // `dataset.kind` sets `data-kind`.
+          (hasDataset && canJoin(name.slice("data-".length), pieces)),
+      };
+      const earlier = tracer.traceEarlier(names);
+      return {
+        theme: [...own, ...setup].some(isUnread)
+          ? earlier
+          : tracer.trace(names),
+        earlier,
+      };
     },
-    all: tracer.all,
+    all() {
+      const all = tracer.all();
+      return { theme: all, earlier: all };
+    },
   };
 }
 

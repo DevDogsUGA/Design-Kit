@@ -10,7 +10,7 @@ import { createPackageFinder } from "./packages";
 import type { MissingFile } from "./repository";
 import {
   createSourceFiles,
-  type OpenFiles,
+  type SourceFiles,
   STORY_SUFFIX,
 } from "./source-files";
 import { createThemeSheetReader } from "./theme-sheets";
@@ -19,6 +19,11 @@ import type { TracedTheme } from "./theme-trace";
 export interface ItemSources {
   /** As in `ApprovalFile.files`. */
   files: Record<string, string>;
+  /**
+   * The same by the rules of 0.5.0-rc.2, so that an approval from then still
+   * counts. It covers at least what `files` does. Left out when both are equal.
+   */
+  earlier?: Record<string, string>;
   /** Ids of the nearest other items whose files this one imports. */
   uses: string[];
   /**
@@ -94,7 +99,7 @@ export function createSourceReader({
   return {
     async read(items) {
       const entries = items.map(({ file }) => join(paths.appDir, file));
-      const opened = await sourceFiles.open(entries);
+      const opened = await sourceFiles.open(entries, { withPages: true });
       const state = [
         ...items.map(({ id, kind, file }) => `${id} ${kind} ${file}`),
         opened.state,
@@ -131,7 +136,7 @@ export function createSourceReader({
   function describeItems(
     items: readonly SourceItem[],
     entries: readonly string[],
-    { files, storybook }: { files: OpenFiles; storybook: string[] },
+    { files, storybook, pages }: Awaited<ReturnType<SourceFiles["open"]>>,
     /** Asks only about pages, so no item is described. */
     forPages?: (
       reach: (starts: Iterable<string>) => Set<string>,
@@ -311,14 +316,24 @@ export function createSourceReader({
     }
     const reached = entries.map((entry) => reach([entry]));
     const setup = reach(storybook);
+    const components = new Set<string>();
+    const documentation = new Set(reach(pages.docs));
+    for (const [index, own] of reached.entries()) {
+      const target = items[index]!.kind === "docs" ? documentation : components;
+      for (const file of own) target.add(file);
+    }
     const itemTheme = createItemTheme({
       theme,
       files,
-      components: new Set(
-        reached.flatMap((own, index) =>
-          items[index]!.kind === "docs" ? [] : [...own],
+      components,
+      pages: {
+        files: new Set(
+          pages.scripts.filter(
+            (file) => !components.has(file) && !documentation.has(file),
+          ),
         ),
-      ),
+        isNamedIn: pages.isNamedIn,
+      },
       setup,
       scanner,
     });
@@ -334,8 +349,12 @@ export function createSourceReader({
         const showsTheme =
           kind === "docs" ||
           [...own].some((file) => importsOf(file).showsTheme);
-        const traced = showsTheme ? itemTheme.all() : itemTheme.trace(own);
-        const all = new Set([...own, ...reach(traced.files)]);
+        const { theme: traced, earlier } = showsTheme
+          ? itemTheme.all()
+          : itemTheme.trace(own);
+        const withTheme = (files: readonly string[]) =>
+          new Set([...own, ...reach(files)]);
+        const all = withTheme(traced.files);
 
         const uses = new Set<string>();
         const mine = new Set([entry]);
@@ -354,6 +373,9 @@ export function createSourceReader({
           id,
           {
             files: hashes(all, traced),
+            ...(earlier !== traced && {
+              earlier: hashes(withTheme(earlier.files), earlier),
+            }),
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
           },

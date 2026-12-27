@@ -668,6 +668,263 @@ describe("the theme", () => {
     write(".gitignore", "src/theme.css\n");
     expect(await hashes(card)).toEqual([undefined]);
   });
+
+  describe("with a page of the app", () => {
+    const rule = (selector: string, color = "red") =>
+      `${selector} { color: ${color}; }\n`;
+    /** What an edit of the rule ends. */
+    const edited = (items: ReviewItem[], selector: string) =>
+      reopened(items, rule(selector), rule(selector, "blue"));
+    const setPage = (code: string, file = "src/routes/index.tsx") =>
+      write(file, `export const Page = () => ${code};\n`);
+    const pair = () => [
+      component("card", 'const box = "card-box";'),
+      component("tabs"),
+    ];
+
+    it("ends no approval for a class that only the page names", async () => {
+      setPage('<main className="hero btn-shadow" />');
+      const items = pair();
+      expect(await edited(items, ".hero")).toEqual([]);
+      expect(await edited(items, ".card-box")).toEqual(["card"]);
+      expect(await edited(items, ".hero .card-box")).toEqual([]);
+      // Two words of the name can still be joined in the component.
+      expect(await edited(items, ".btn-shadow")).toEqual([]);
+      component("tabs", 'const tab = `btn-${"shadow"}`;');
+      expect(await edited(items, ".btn-shadow")).toEqual(["tabs"]);
+    });
+
+    it("joins no name from a comment, a text or an import path", async () => {
+      setPage('<main className="btn-shadow" data-kind="build" />');
+      write(
+        ".storybook/theme.tsx",
+        'import "../src/lib/shadow";\n// The kind of shadow.\nexport const a = <p title="btn">A shadow of a kind</p>;\n',
+      );
+      write("src/lib/shadow.ts", "");
+      expect(await edited(pair(), ".btn-shadow")).toEqual([]);
+      expect(await edited(pair(), "[data-kind]")).toEqual([]);
+      write(
+        ".storybook/more.ts",
+        'export const more = (tone = "shadow") => [`btn-${tone}`, (document.body.dataset.kind = tone)];',
+      );
+      expect(await edited(pair(), ".btn-shadow")).toEqual(["card", "tabs"]);
+      expect(await edited(pair(), "[data-kind]")).toEqual(["card", "tabs"]);
+    });
+
+    it("ends every approval for a class that nothing names", async () => {
+      setPage('<main className="hero" />');
+      expect(await edited(pair(), ".banner")).toEqual(["card", "tabs"]);
+      expect(await edited(pair(), ".hero-title")).toEqual(["card", "tabs"]);
+    });
+
+    it("ends no approval for a new class with the page that uses it", async () => {
+      const items = pair();
+      write(THEME, rule(".card-box"));
+      const before = await hashes(...items);
+      write(THEME, rule(".card-box") + rule(".hero"));
+      expect(await hashes(...items)).not.toEqual(before);
+      // The reader notices a page that is new, and an edit of one.
+      setPage('<main className="hero" />');
+      expect(await hashes(...items)).toEqual(before);
+      setPage("<main />");
+      expect(await hashes(...items)).not.toEqual(before);
+      setPage('<main className="hero" />');
+      expect(await hashes(...items)).toEqual(before);
+      rmSync(join(dir, "src/routes/index.tsx"));
+      expect(await hashes(...items)).not.toEqual(before);
+    });
+
+    it("follows the same rule for a utility and an animation", async () => {
+      setPage(
+        '<main className="wrap tab-4" style={{ animation: "wave 1s" }} />',
+      );
+      const items = pair();
+      const utility = (name: string, width: number) =>
+        `@utility ${name} { width: ${width}px; }\n`;
+      const wave = (angle: number) =>
+        `@keyframes wave { to { rotate: ${angle}deg; } }\n`;
+      expect(
+        await reopened(items, utility("wrap", 1), utility("wrap", 2)),
+      ).toEqual([]);
+      expect(
+        await reopened(items, utility("tab-*", 1), utility("tab-*", 2)),
+      ).toEqual([]);
+      expect(await reopened(items, wave(1), wave(2))).toEqual([]);
+      setPage("<main />");
+      expect(
+        await reopened(items, utility("wrap", 1), utility("wrap", 2)),
+      ).toEqual(["card", "tabs"]);
+      expect(await reopened(items, wave(1), wave(2))).toEqual(["card", "tabs"]);
+    });
+
+    it.each([
+      ["a test", "src/routes/index.test.tsx"],
+      ["a story outside the review", "src/routes/index.stories.tsx"],
+      ["a folder of tests", "src/__tests__/page.tsx"],
+      ["a test folder of the app", "tests/page.tsx"],
+      ["a generated file", "src/routeTree.gen.ts"],
+      ["a declaration file", "src/page.d.ts"],
+      ["a setting", "tailwind.config.ts"],
+      ["a package", "node_modules/x/index.tsx"],
+      ["a build", "dist/page.tsx"],
+    ])("does not take the names of %s", async (_, file) => {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      write(".gitignore", "dist/\nnode_modules/\n");
+      write(file, 'export const page = "hero";\n');
+      expect(await edited(pair(), ".hero")).toEqual(["card", "tabs"]);
+    });
+
+    it("does not take the names of a documentation page", async () => {
+      write("src/design/swatches.tsx", 'export const all = ["hero"];\n');
+      write("src/design/Classes.mdx", 'import { all } from "./swatches";\n');
+      write("src/design/Foundations.mdx", "`hero`\n");
+      const items = pair();
+      expect(await edited(items, ".hero")).toEqual(["card", "tabs"]);
+      const docs = item("classes", "src/design/Classes.mdx", "docs");
+      expect(await edited([...items, docs], ".hero")).toEqual([
+        "card",
+        "tabs",
+        "classes",
+      ]);
+    });
+
+    it.each([
+      ["text", "<p>Our hero</p>"],
+      ["a comment", "<p>{/* hero */}</p>"],
+      ["a variable", "hero"],
+      ["a selector", 'document.querySelector(".hero")'],
+      ["a rule of Tailwind", '<p className="[&_.hero]:p-2" />'],
+    ])("does not take a name in %s for a class", async (_, code) => {
+      setPage(code);
+      expect(await edited(pair(), ".hero")).toEqual(["card", "tabs"]);
+    });
+
+    it("counts for a component whose package can set the class", async () => {
+      write("node_modules/x/package.json", '{ "name": "x" }');
+      write(
+        "node_modules/x/index.js",
+        'const name = "slide-track"; export const A = () => join(name);',
+      );
+      setPage('<main className="slide-track" />');
+      const items = [
+        component("card", 'import { A } from "x";'),
+        component("tabs"),
+      ];
+      expect(await edited(items, ".slide-track")).toEqual(["card"]);
+    });
+
+    it.each([
+      ["a file that Git ignores", 'import { a } from "../generated";'],
+      ["a file that is not there", 'import { a } from "virtual:classes";'],
+      ["a package that is not there", 'import { a } from "gone";'],
+      ["a folder", 'const all = import.meta.glob("./parts/*.tsx");'],
+      ["a path from a variable", "const load = (a: string) => import(a);"],
+    ])("counts for a component that imports %s", async (_, code) => {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      write(".gitignore", "src/generated.ts\n");
+      write("src/generated.ts", 'export const a = "hero";\n');
+      setPage('<main className="hero" data-kind="build" />');
+      const items = [component("card", code), component("tabs")];
+      expect(await edited(items, ".hero")).toEqual(["card"]);
+      expect(await edited(items, "[data-kind]")).toEqual(["card"]);
+    });
+
+    it("counts for a class that TanStack Router sets", async () => {
+      setPage('<main className="active" />');
+      expect(await edited(pair(), ".active")).toEqual(["card", "tabs"]);
+    });
+
+    describe("and a rule for an attribute", () => {
+      const KIND = '.dark [data-kind="build"]';
+      const tokens = (color: string) => `${KIND} { --k3: ${color}; }\n`;
+
+      it("counts only for a component that can set it", async () => {
+        setPage('<main data-kind="build" />');
+        const items = [
+          component("card", 'const a = "text-k3";'),
+          component("tabs", '<i data-kind="build" className="text-k3" />;'),
+          component("menu", 'node.dataset.kind = "text-k3";'),
+          component("list", 'const a = { [`data-${"kind"}`]: "text-k3" };'),
+        ];
+        expect(await edited(items, KIND)).toEqual(["tabs", "menu", "list"]);
+        expect(await reopened(items, tokens("red"), tokens("blue"))).toEqual([
+          "tabs",
+          "menu",
+          "list",
+        ]);
+      });
+
+      it("counts for a component whose story sets it", async () => {
+        const card = component("card");
+        const story = readFileSync(join(dir, card.file), "utf8");
+        write(card.file, `${story}const args = { "data-kind": "build" };\n`);
+        expect(await edited([card, component("tabs")], KIND)).toEqual(["card"]);
+      });
+
+      it("counts for every component where .storybook sets it", async () => {
+        setPage('<main data-kind="build" />');
+        write(".storybook/theme.ts", 'document.body.dataset.kind = "build";');
+        expect(await edited(pair(), KIND)).toEqual(["card", "tabs"]);
+      });
+
+      it("counts for a component whose package can set it", async () => {
+        write("node_modules/x/package.json", '{ "name": "x" }');
+        write(
+          "node_modules/x/index.js",
+          "export const A = ({ kind }) => set(`data-${key({ kind })}`);",
+        );
+        write("node_modules/motion/package.json", '{ "name": "motion" }');
+        write("node_modules/motion/index.js", "export const m = 1;");
+        setPage('<main data-kind="build" />');
+        const items = [
+          component("card", 'import { A } from "x";'),
+          component("tabs"),
+          // The kit does not read this package, so it cannot tell.
+          component("menu", 'import { m } from "motion";'),
+        ];
+        expect(await edited(items, KIND)).toEqual(["card", "menu"]);
+      });
+
+      it("counts for every component when the kit cannot tell", async () => {
+        const items = pair();
+        // Nothing names it.
+        expect(await edited(items, KIND)).toEqual(["card", "tabs"]);
+        component("card", "// Inside data-kind, the color changes.");
+        expect(await edited(items, KIND)).toEqual(["card", "tabs"]);
+        setPage('<main data-kind="build" aria-busy="true" hidden />');
+        for (const selector of [
+          "[aria-busy]",
+          "[hidden]",
+          ":is([data-kind])",
+          "[data-kind], a",
+          String.raw`[data-kind] .a\:b`,
+        ])
+          expect(await edited(items, selector)).toEqual(["card", "tabs"]);
+      });
+    });
+
+    it("also gives the hashes by the rules of 0.5.0-rc.2", async () => {
+      setPage('<main className="hero" data-kind="build" />');
+      write("src/hero.png", "");
+      const items = pair();
+      write(
+        THEME,
+        ".hero { background: url(./hero.png); }\n[data-kind] { top: 0; }\n",
+      );
+      const read = await reader.read(items);
+      expect(Object.keys(read.card!.files)).not.toContain("src/hero.png");
+      expect(read.card!.files).not.toHaveProperty([THEME]);
+      // Written by the build of 26a5137 for the same files.
+      expect(read.card!.earlier).toEqual({
+        ...read.card!.files,
+        "src/hero.png": sha256(""),
+        [THEME]:
+          "8d9e69e21d7f69bc480baf8af6e47fdafbf450f924b885ebfa028c8cd4c7da37",
+      });
+      write(THEME, ".card-box { top: 0; }\n");
+      expect((await reader.read(items)).card).not.toHaveProperty("earlier");
+    });
+  });
 });
 
 describe("a package of the same repository", () => {

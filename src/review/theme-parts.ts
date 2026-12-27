@@ -25,10 +25,17 @@ export interface ThemePart {
 }
 
 export type Gate =
-  /** The classes that each selector of a rule needs. */
-  | { kind: "selectors"; needs: string[][] }
+  /** What each selector of a rule needs. */
+  | { kind: "selectors"; needs: SelectorNeeds[] }
   | { kind: "utility"; name: string }
   | { kind: "keyframes"; name: string };
+
+/** Without all of these, a selector matches nothing. */
+export interface SelectorNeeds {
+  classes: string[];
+  /** Only `data-*`, in lower case. See `neededAttributes`. */
+  attributes: string[];
+}
 
 /** Blocks that only say when or in what order their content applies. */
 const WRAPPERS = new Set([
@@ -160,14 +167,20 @@ function visit(container: Container, around: Around, parts: ThemePart[]): void {
       case "rule": {
         flush();
         const selectors = node.selectors.map(tidySelector);
-        const needs = selectors.map(neededClasses);
+        const needs = selectors.map((selector) => ({
+          classes: neededClasses(selector),
+          attributes: neededAttributes(selector),
+        }));
         visit(
           node,
           {
             ...around,
             text: `${around.text}${selectors.join(",")}{`,
-            // A selector without a class can match in every item.
-            gates: needs.every((classes) => classes.length > 0)
+            // A selector without either can match in every item.
+            gates: needs.every(
+              ({ classes, attributes }) =>
+                classes.length > 0 || attributes.length > 0,
+            )
               ? [...around.gates, { kind: "selectors", needs }]
               : around.gates,
           },
@@ -328,19 +341,49 @@ const tidySelector = (selector: string): string =>
  * `:not()` and other parentheses says nothing for sure, so it is left out.
  */
 export function neededClasses(selector: string): string[] {
-  // An escape can stand for any character, so such a class is not looked up.
-  if (selector.includes("\\")) return [];
+  return [...splitSelector(selector).open.matchAll(CLASS)].map(
+    ([, name = ""]) => name,
+  );
+}
+
+/**
+ * The `data-*` attributes without which a selector matches nothing. A browser,
+ * React and a package can set any other attribute without its name in the code:
+ * `showModal()` sets `open`, and `htmlFor` sets `for`.
+ */
+export function neededAttributes(selector: string): string[] {
+  return splitSelector(selector).brackets.flatMap((text) => {
+    const name = DATA_ATTRIBUTE.exec(text)?.[1];
+    return name === undefined ? [] : [name.toLowerCase()];
+  });
+}
+
+const CLASS = /\.([\w\u0080-\uffff-]+)/g;
+const DATA_ATTRIBUTE = /^\s*(data-[\w\u0080-\uffff-]+)\s*(?:[~|^$*]?=|$)/i;
+
+/** What is outside parentheses: the open text, and what each `[]` has in it. */
+function splitSelector(selector: string): { open: string; brackets: string[] } {
+  const nothing = { open: "", brackets: [] };
+  // An escape can stand for any character, so such a name is not looked up.
+  if (selector.includes("\\")) return nothing;
   const outside = selector.replace(/"[^"]*"|'[^']*'/g, "");
   let depth = 0;
   let open = "";
+  let bracket: string | null = null;
+  const brackets: string[] = [];
   for (const character of outside) {
-    if (character === "(" || character === "[") depth += 1;
-    else if (character === ")" || character === "]") depth -= 1;
-    else if (depth === 0) open += character;
-    if (depth < 0) return [];
+    if (character === "(" || character === "[") {
+      if (depth === 0 && character === "[") bracket = "";
+      depth += 1;
+    } else if (character === ")" || character === "]") {
+      depth -= 1;
+      if (depth === 0 && bracket !== null) {
+        brackets.push(bracket);
+        bracket = null;
+      }
+    } else if (depth === 0) open += character;
+    else if (bracket !== null) bracket += character;
+    if (depth < 0) return nothing;
   }
-  if (depth !== 0) return [];
-  return [...open.matchAll(/\.([\w\u0080-\uffff-]+)/g)].map(
-    ([, name = ""]) => name,
-  );
+  return depth === 0 ? { open, brackets } : nothing;
 }

@@ -1,5 +1,6 @@
 /** Reads the files that the items can depend on, and finds what they import. */
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import {
   dirname,
   join,
@@ -34,7 +35,10 @@ import {
   toPosixPath,
 } from "../core/stories";
 import { runCommand } from "../core/transaction";
+import { createPageNames, listAppFiles, type PageNames } from "./app-files";
 import { hashSource } from "./approval-file";
+import { type CodeNames, codeNames, plainNames } from "./code-names";
+import { isPlainPackage } from "./package-names";
 import { createPackageFinder } from "./packages";
 import {
   findRepository,
@@ -62,6 +66,10 @@ export interface SourceFile {
    * out, because a promotion changes them.
    */
   names: ReadonlySet<string>;
+  /** The names that can do something when the file runs. */
+  inCode: CodeNames;
+  /** True when it imports files that only a run of the code can tell. */
+  hasOpenImports: boolean;
   /** For a style sheet. */
   css: string | null;
 }
@@ -77,8 +85,11 @@ export type Target =
   | { kind: "missing"; missing: MissingFile }
   /** A package in node_modules. */
   | { kind: "package" }
-  /** Nothing that an approval covers. */
-  | { kind: "none" };
+  /**
+   * Nothing that an approval covers. `isUnread` is true for code that can name
+   * something of the theme, such as a file that Git ignores.
+   */
+  | { kind: "none"; isUnread: boolean };
 
 export interface OpenFiles {
   load: (file: string) => SourceFile | null;
@@ -96,11 +107,25 @@ export interface SourceFiles {
    */
   open: (
     entries: readonly string[],
-  ) => Promise<{ state: string; files: OpenFiles; storybook: string[] }>;
+    /** Also lists the app's other source files, when there is a theme. */
+    options?: { withPages: boolean },
+  ) => Promise<{
+    state: string;
+    files: OpenFiles;
+    storybook: string[];
+    pages: OtherFiles;
+  }>;
   /** The path of a file in the hash of another file. */
   pathInHash: (file: string) => string;
   /** The path of a file in an approval. */
   keyOf: (file: string) => string;
+}
+
+/** The app's source files, as `listAppFiles` finds them, without those that Git ignores. */
+export interface OtherFiles {
+  scripts: readonly string[];
+  docs: readonly string[];
+  isNamedIn: PageNames["isNamedIn"];
 }
 
 /** Settings that decide where an import leads. */
@@ -112,7 +137,8 @@ interface Settings {
   ignored: Map<string, boolean>;
 }
 
-const NO_TARGET: Target = { kind: "none" };
+const NO_TARGET: Target = { kind: "none", isUnread: false };
+const UNREAD: Target = { kind: "none", isUnread: true };
 const NODE_MODULES = `${sep}node_modules${sep}`;
 
 export function createSourceFiles(
@@ -130,10 +156,14 @@ export function createSourceFiles(
   const root = paths.appDir + sep;
   const storybookFolder = join(paths.appDir, ".storybook");
   const cache = new Map<string, SourceFile>();
+  const pageNames = createPageNames();
   let settings: Settings | null = null;
 
   const isInApp = (file: string) =>
     file.startsWith(root) && !file.includes(NODE_MODULES);
+
+  const isInStorybook = (file: string) =>
+    file.startsWith(storybookFolder + sep);
 
   const keyOf = (file: string) => toPosixPath(relative(paths.appDir, file));
 
@@ -225,7 +255,7 @@ export function createSourceFiles(
       const file = wanted && findFile(wanted, isStyle);
       if (file !== null) return follow(file);
       if (/^[./#]/.test(path))
-        return wanted === null ? NO_TARGET : describeMissing(wanted);
+        return wanted === null ? UNREAD : describeMissing(wanted);
       return resolveInPackage(path, from, isStyle, wanted);
     }
 
@@ -259,14 +289,17 @@ export function createSourceFiles(
       wanted: string | null,
     ): Target {
       const entry = finder.find(path, from, isStyle);
-      if (!entry) return wanted ? describeMissing(wanted) : NO_TARGET;
+      if (!entry) {
+        if (wanted) return describeMissing(wanted);
+        return isBuiltin(path) || isPlainPackage(path) ? NO_TARGET : UNREAD;
+      }
       const manifest = join(entry.folder, "package.json");
       const target = entry.target && findFile(entry.target, isStyle);
       if (target) return chosenBy(manifest, follow(target));
       const isSource =
         repository !== null && isPackageFile(manifest, repository);
       if (!isSource)
-        return isInApp(entry.folder + sep) ? NO_TARGET : { kind: "package" };
+        return isInApp(entry.folder + sep) ? UNREAD : { kind: "package" };
       return entry.isType
         ? NO_TARGET
         : {
@@ -314,8 +347,11 @@ export function createSourceFiles(
     }
 
     function follow(file: string): Target {
-      if (isInApp(file))
-        return isFollowed(file) ? { kind: "file", file } : NO_TARGET;
+      if (isInApp(file)) {
+        if (isFollowed(file)) return { kind: "file", file };
+        // `.storybook` counts for every item anyway.
+        return isInStorybook(file) ? NO_TARGET : UNREAD;
+      }
       let target = outside.get(file);
       if (!target) {
         // A package of the repository is a link in node_modules.
@@ -326,7 +362,7 @@ export function createSourceFiles(
             ? { kind: "file", file: real }
             : real.includes(NODE_MODULES)
               ? { kind: "package" }
-              : NO_TARGET;
+              : UNREAD;
         outside.set(file, target);
       }
       return target;
@@ -334,11 +370,10 @@ export function createSourceFiles(
 
     /** For a path to a file that is not there. */
     function describeMissing(wanted: string): Target {
-      if (!repository || !isPackageFile(wanted, repository)) return NO_TARGET;
       // A path to types leads to nothing in Vite, and nothing is missing.
-      const owner = existsSync(`${wanted}.d.ts`)
-        ? null
-        : finder.packageOf(wanted);
+      if (existsSync(`${wanted}.d.ts`)) return NO_TARGET;
+      if (!repository || !isPackageFile(wanted, repository)) return UNREAD;
+      const owner = finder.packageOf(wanted);
       return owner
         ? {
             kind: "missing",
@@ -347,31 +382,68 @@ export function createSourceFiles(
               package: owner.name,
             },
           }
-        : NO_TARGET;
+        : UNREAD;
     }
 
     function isFollowed(file: string): boolean {
       if (!isInApp(file))
         return repository !== null && isPackageFile(file, repository);
-      return (
-        !file.startsWith(storybookFolder + sep) && ignored.get(file) !== true
-      );
+      return !isInStorybook(file) && ignored.get(file) !== true;
     }
     return { load, resolve, isFollowed };
+  }
+
+  /** Git answers once about each file, also when it is new. */
+  async function askGit(
+    { ignored }: Settings,
+    files: Iterable<string>,
+  ): Promise<void> {
+    const asked = [...files].filter(
+      (file) => isInApp(file) && !ignored.has(file),
+    );
+    if (asked.length === 0) return;
+    const found = await findIgnored(paths.appDir, asked);
+    for (const file of asked) ignored.set(file, found.has(file));
+  }
+
+  async function listPages(
+    current: Settings,
+  ): Promise<Pick<OtherFiles, "scripts" | "docs">> {
+    const { ignored } = current;
+    const { all, scripts, docs } = listAppFiles(
+      paths.appDir,
+      (folder) => ignored.get(folder) === true,
+    );
+    await askGit(current, all);
+    const isKept = (file: string) => ignored.get(file) === false;
+    return { scripts: scripts.filter(isKept), docs: docs.filter(isKept) };
   }
 
   return {
     paths,
     pathInHash,
     keyOf,
-    async open(entries) {
+    async open(entries, { withPages } = { withPages: false }) {
       finder.refresh();
       const current = readSettings();
       const storybook = listStorybookFiles(storybookFolder);
       const files = openFiles(current);
-      const found = new Set([...entries, paths.theme, ...storybook]);
+      const { scripts, docs } =
+        withPages && existsSync(paths.theme)
+          ? await listPages(current)
+          : { scripts: [], docs: [] };
+      const found = new Set([...entries, paths.theme, ...storybook, ...docs]);
       const state = [current.stamp, String(finder.version())];
       let turn = performance.now();
+      const rest = async () => {
+        if (performance.now() - turn <= MAX_TURN_MS) return;
+        await nextTurn();
+        turn = performance.now();
+      };
+      for (const file of scripts) {
+        state.push(file, pageNames.stampOf(file) ?? "");
+        await rest();
+      }
       for (const file of found) {
         const source = files.load(file);
         state.push(file, source?.stamp ?? "");
@@ -395,24 +467,23 @@ export function createSourceFiles(
             }
           }
         }
-        if (performance.now() - turn > MAX_TURN_MS) {
-          await nextTurn();
-          turn = performance.now();
-        }
+        await rest();
       }
-      const asked = [...found].filter(
-        (file) => isInApp(file) && !current.ignored.has(file),
-      );
-      if (asked.length > 0) {
-        const ignored = await findIgnored(paths.appDir, asked);
-        for (const file of asked) current.ignored.set(file, ignored.has(file));
-      }
-      return { state: state.join("\n"), files, storybook };
+      await askGit(current, found);
+      return {
+        state: state.join("\n"),
+        files,
+        storybook,
+        pages: { scripts, docs, isNamedIn: pageNames.isNamedIn },
+      };
     },
   };
 }
 
 const NONE = { ui: null, components: null, hooks: null, utils: null } as const;
+/** `import.meta.glob()`, `require.context()` and an `import()` of a variable. */
+const OPEN_IMPORT =
+  /\bimport\.meta\.glob|\brequire\.context\b|\b(?:import|require)\s*\(\s*(?!["'`][^"'`$]*["'`]\s*[,)])/;
 const NO_NAMES: ReadonlySet<string> = new Set();
 
 function parse(
@@ -427,6 +498,10 @@ function parse(
     text !== null && (isScript || isStyle || MDX_FILE.test(file))
       ? fileSpecifiers(text, file)
       : [];
+  const names =
+    text === null
+      ? NO_NAMES
+      : namesIn(replaceSpecifiers(text, imports, () => ""));
   return {
     imports,
     exports:
@@ -437,10 +512,10 @@ function parse(
       text !== null && STORY_SUFFIX.test(file)
         ? storyComponentImport(text, file)
         : null,
-    names:
-      text === null
-        ? NO_NAMES
-        : namesIn(replaceSpecifiers(text, imports, () => "")),
+    names,
+    inCode:
+      text !== null && isScript ? codeNames(text, file) : plainNames(names),
+    hasOpenImports: text !== null && isScript && OPEN_IMPORT.test(text),
     css: isStyle ? text : null,
   };
 }
