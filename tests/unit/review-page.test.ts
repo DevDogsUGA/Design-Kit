@@ -74,6 +74,7 @@ const bundle = (
   },
   ...{ design: null, storyTests: null, problems: [] },
   storybook: { files: 1, bytes: 1 },
+  digests: { file: hash("d"), storybook: hash("e"), images: null },
 });
 const bundles = (
   file: GateFile,

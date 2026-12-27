@@ -58,6 +58,7 @@ export const reviewFile = (
   storyTests: null,
   problems: [],
   storybook: { files: 1, bytes: 5 },
+  digests: { file: "d".repeat(64), storybook: "e".repeat(64), images: null },
 });
 
 /** The bundle of one app, as `design-kit bundle` writes it. */

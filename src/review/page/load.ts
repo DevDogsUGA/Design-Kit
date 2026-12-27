@@ -1,11 +1,18 @@
 /** Reads the files next to the page. It asks no other site. */
-import { readBundle, STORYBOOK_FOLDER } from "../../bundle/bundle-file";
 import {
+  BUNDLE_FILE_NAME,
+  BUNDLE_LIMITS,
+  readBundle,
+  STORYBOOK_FOLDER,
+} from "../../bundle/bundle-file";
+import {
+  IMAGE_LIMITS,
   IMAGES_FILE_NAME,
   IMAGES_FOLDER,
   readImages,
 } from "../../bundle/images-file";
 import {
+  GATE_FILE_LIMITS,
   type GateApp,
   type GateFile,
   readGateFile,
@@ -30,7 +37,7 @@ type Fetch = (address: string) => Promise<Response>;
 
 /** `base` is the address of the page. Its folder has all the files. */
 export async function loadPage(base: string, get: Fetch): Promise<Loading> {
-  const file = await readText(new URL("gate.json", base).href, get);
+  const file = await fetchGate(base, get);
   if (file.kind !== "text")
     return {
       kind: "failed",
@@ -69,6 +76,7 @@ async function loadImages(
   if (bundle.kind === "none") return { kind: "none" };
   const file = await readText(
     new URL(IMAGES_FILE_NAME, bundleFolder(app, base)).href,
+    IMAGE_LIMITS.characters,
     get,
   );
   if (file.kind === "absent") return { kind: "none" };
@@ -90,10 +98,7 @@ async function loadBundle(
   base: string,
   get: Fetch,
 ): Promise<BundleState> {
-  const file = await readText(
-    new URL("review.json", bundleFolder(app, base)).href,
-    get,
-  );
+  const file = await fetchBundle(app, base, get);
   switch (file.kind) {
     case "text":
       return bundleStateOf(gate, readBundle(file.text));
@@ -123,8 +128,20 @@ export const storybookOf = (app: GateApp, base: string): string =>
 export const imageFolderOf = (app: GateApp, base: string): string =>
   new URL(`${IMAGES_FOLDER}/`, bundleFolder(app, base)).href;
 
+const fetchGate = (base: string, get: Fetch) =>
+  readText(new URL("gate.json", base).href, GATE_FILE_LIMITS.characters, get);
+
+const fetchBundle = (app: GateApp, base: string, get: Fetch) =>
+  readText(
+    new URL(BUNDLE_FILE_NAME, bundleFolder(app, base)).href,
+    BUNDLE_LIMITS.characters,
+    get,
+  );
+
+/** Stops at `most` characters, because a server can send without an end. */
 async function readText(
   address: string,
+  most: number,
   get: Fetch,
 ): Promise<
   | { kind: "text"; text: string }
@@ -139,8 +156,34 @@ async function readText(
         kind: "failed",
         error: `The server answered with the status ${response.status}.`,
       };
-    return { kind: "text", text: await response.text() };
+    const text = await readUpTo(response, most);
+    return text === null
+      ? {
+          kind: "failed",
+          error: `The file has more than ${most.toLocaleString("en")} characters.`,
+        }
+      : { kind: "text", text };
   } catch {
     return { kind: "failed", error: "The server did not answer." };
+  }
+}
+
+/** Null when the body has more than `most` characters. */
+async function readUpTo(
+  { body }: Response,
+  most: number,
+): Promise<string | null> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    text += done ? decoder.decode() : decoder.decode(value, { stream: true });
+    if (text.length > most) {
+      await reader.cancel();
+      return null;
+    }
+    if (done) return text;
   }
 }

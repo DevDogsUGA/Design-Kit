@@ -28,6 +28,7 @@ const BUNDLE = {
   },
   ...{ items: [], design: null, storyTests: null, problems: [] },
   storybook: { files: 1, bytes: 1 },
+  digests: { file: "d".repeat(64), storybook: "e".repeat(64), images: null },
 };
 
 const serve = (files: Record<string, string | number>) => {
@@ -105,6 +106,37 @@ describe("the files of the page", () => {
         kind: "failed",
         reason: expect.stringContaining(reason),
       });
+  });
+
+  it("are read only up to the limit of their parser", async () => {
+    const { get } = serve({
+      "gate.json": JSON.stringify(GATE),
+      "bundle/apps--web/review.json": JSON.stringify(BUNDLE),
+    });
+    let chunks = 0;
+    let isCancelled = false;
+    const chunk = new TextEncoder().encode("ü".repeat(10_000));
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunks += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        isCancelled = true;
+      },
+    });
+    const loading = await loadPage(BASE, (address) =>
+      address.endsWith("apps--web/images.json")
+        ? Promise.resolve(new Response(endless))
+        : get(address),
+    );
+    if (loading.kind !== "read") throw new Error(loading.error);
+    expect(loading.data.images.get("apps--web")).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("more than 200,000 characters"),
+    });
+    expect(isCancelled).toBe(true);
+    expect(chunks).toBeLessThan(25);
   });
 
   it.each([

@@ -92,6 +92,8 @@ export async function describeBundle({
     storyTests: tests,
     problems: limitProblems(problems),
     storybook: size,
+    // `formatBundle` fills them in, when every other file is there.
+    digests: { file: "", storybook: "", images: null },
   };
 }
 
