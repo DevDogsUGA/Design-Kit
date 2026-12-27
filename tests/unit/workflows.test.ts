@@ -12,9 +12,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderWorkflows } from "../../src/cli/workflows";
 import type { PackageManager } from "../../src/core/paths";
+import { readRecord } from "../../src/gate/record";
 import { jobsOf, stepsOf, withoutComments } from "./workflow-text";
 
 let folder: string;
@@ -313,6 +315,65 @@ itOnUnix.each([
   expect(calls).toBe(
     `${folder}/apps/web --no -- design-kit bundle --out ${temp}/bundle/apps--web --head ${HEAD} --base ${BASE}${images.replace("TEMP", temp)}\n`,
   );
+});
+
+describe("A comment", () => {
+  /** Runs the condition of the first job as GitHub reads it. */
+  const starts = (action: string, body: string, before?: string): boolean => {
+    const find = jobsOf(render("npm").gate.content).find ?? "";
+    const condition = /^ {4}if: >-\n((?: {6}.*\n)+)/m.exec(find)?.[1] ?? "";
+    const code = condition
+      .replace(/github[.\w]+/g, (path) => path.replaceAll(".", "?."))
+      .replace(/'([^']*)'/g, (_, text: string) => JSON.stringify(text));
+    const event = {
+      ...{ action, comment: { body } },
+      issue: { state: "open", pull_request: {} },
+      ...(before !== undefined && { changes: { body: { from: before } } }),
+    };
+    const result: unknown = runInNewContext(code, {
+      github: { event_name: "issue_comment", event },
+      // It ignores the case, and a missing value is an empty text.
+      contains: (text: string | undefined, part: string) =>
+        (text ?? "").toLowerCase().includes(part.toLowerCase()),
+    });
+    return Boolean(result);
+  };
+  const block = (text: string, mark = "```json") =>
+    `Hello\n\n${mark}\n${text}\n${mark.slice(0, 3)}\n`;
+  const key = [..."designKitReview"]
+    .map((letter) => `\\u00${letter.charCodeAt(0).toString(16)}`)
+    .join("");
+
+  it.each([
+    ["a whole one", block('{ "designKitReview": 1, "items": [] }')],
+    ["one with another version", block('{ "designKitReview": 9 }')],
+    ["one without an end", '```json\n{ "designKitReview": 1, "items": ['],
+    ["broken JSON", block("{ designKitReview: 1, }")],
+    ["another fence", block('{ "designKitReview": 1 }', "~~~ JSON")],
+    ["a key with one code", block('{ "design\\u004BitReview": 1 }')],
+    ["a key with only codes", block(`{ "${key}": 1, "items": [] }`)],
+    ["one in HTML", `<!--\n${block('{ "designKitReview": 1 }')}-->`],
+  ])("starts a check when it has a review: %s", (_, body) => {
+    // The parser and the condition have to agree on this.
+    expect(readRecord(body).kind).not.toBe("none");
+    expect(starts("created", body)).toBe(true);
+    expect(starts("edited", body, "Nice!")).toBe(true);
+    expect(starts("edited", "Nice!", body)).toBe(true);
+    expect(starts("deleted", body)).toBe(true);
+  });
+
+  it.each([
+    "Nice!",
+    "",
+    "What is designKitReview?",
+    "The path is C:\\users\\ada.",
+    block('{ "name": "web" }'),
+  ])("starts none without a review: %j", (body) => {
+    expect(readRecord(body).kind).toBe("none");
+    expect(starts("created", body)).toBe(false);
+    expect(starts("edited", body, "Hello")).toBe(false);
+    expect(starts("deleted", body)).toBe(false);
+  });
 });
 
 it("uses the program of the package manager", () => {

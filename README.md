@@ -377,10 +377,10 @@ In the folder of an app, the command checks that app. At the root of the reposit
 
 `npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff. It stops with `update.file-changed` when someone changes a file during the update. When your repository has another file at one of the two paths, `init` leaves it alone, adds only the other workflow, and says so. The check needs both.
 
-| Workflow                              | Starts                                                                                                                | What it does                                                                                                   |
-| :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
-| `.github/workflows/design-build.yml`  | With each push to a pull request                                                                                      | Runs the code of the pull request to build its Storybook. Its token can only read                              |
-| `.github/workflows/design-review.yml` | After the build, after a comment with a review, after a deleted comment, once a day, and by hand from the Actions tab | Reads the pull request as data, runs nothing from it, and sets the status "Design review" on its newest commit |
+| Workflow                              | Starts                                                                                                                      | What it does                                                                                                   |
+| :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
+| `.github/workflows/design-build.yml`  | With each push to a pull request                                                                                            | Runs the code of the pull request to build its Storybook. Its token can only read                              |
+| `.github/workflows/design-review.yml` | After the build, after someone adds, edits or deletes a comment with a review, once a day, and by hand from the Actions tab | Reads the pull request as data, runs nothing from it, and sets the status "Design review" on its newest commit |
 
 To set it up:
 
@@ -407,7 +407,7 @@ A person then reviews with [a comment that has a record](#the-record-of-a-review
 
 A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. Its first step takes back an old success, before the install. So a later failure leaves `pending`, and a success that is right comes back at the end of the next run. The old status stays only when GitHub refuses the first requests. The job then fails with a message, and you run the workflow again.
 
-A comment starts a check only when its author has write access. For a deleted comment, write access of the person who deleted it is enough too. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
+A comment starts a check only when it has a review, or had one before an edit, and when its author has write access. A damaged review counts here too. For a deleted comment, write access of the person who deleted it is enough too. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
 
 The daily run checks an open pull request when it has no status, when it changed after its last status, or when its last check stopped more than 30 minutes ago. It also checks one whose status waited for another pull request with the same commit, once only one is open. A finished check sets a new status, so the next daily run leaves that pull request alone until it changes again. The daily run looks at the 200 pull requests with the newest change, and a warning says when there are more.
 

@@ -40,7 +40,10 @@ permissions: {}
 
 jobs:
   # Nobody waits for this job in a queue, so a comment without a review cannot
-  # push the run of a real one out.
+  # push the run of a real one out. A review is a block with the language "json"
+  # and the key "designKitReview". JSON can have a letter as a code such as
+  # "\u004b", so a text with such a code counts too. "changes" has the text before
+  # an edit.
   find:
     name: Find the pull request
     if: >-
@@ -51,9 +54,12 @@ jobs:
       (github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
       github.event.issue.state == 'open' &&
-      (github.event.action == 'deleted' ||
-      contains(github.event.comment.body, 'designKitReview') ||
-      contains(github.event.changes.body.from, 'designKitReview')))
+      ((contains(github.event.comment.body, 'json') &&
+      (contains(github.event.comment.body, 'designKitReview') ||
+      contains(github.event.comment.body, '\u'))) ||
+      (contains(github.event.changes.body.from, 'json') &&
+      (contains(github.event.changes.body.from, 'designKitReview') ||
+      contains(github.event.changes.body.from, '\u')))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
