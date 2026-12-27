@@ -1,7 +1,7 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
 import { basename, dirname, join } from "node:path";
 import type { DesignKitConfig } from "../core/config";
-import { withoutQuery } from "../core/imports";
+import { STYLE_FILE, withoutQuery } from "../core/imports";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
 import { createItemTheme } from "./item-theme";
@@ -172,6 +172,7 @@ export function createSourceReader({
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
     const reachedFrom = new Map<string, Reached>();
+    const stylesOf = new Map<string, Pick<Reached, "files" | "problems">>();
     const owners = findOwners();
 
     /** The files that an import leads to. Empty for anything else. */
@@ -328,6 +329,43 @@ export function createSourceReader({
       }
     }
 
+    /**
+     * The style sheets behind an index file, also through exports that the item
+     * does not use. The browser loads those files too, and a sheet changes the
+     * whole page. The scripts there do not count, or one new component would
+     * change every item. So this leaves out what such a script does when it
+     * loads, such as a class that it sets on the page.
+     */
+    function stylesBehind(
+      start: string,
+    ): Pick<Reached, "files" | "problems"> {
+      let styles = stylesOf.get(start);
+      if (styles) return styles;
+      const found = new Set<string>();
+      const problems: Problem[] = [];
+      const seen = new Set([start]);
+      // A set also visits what the loop adds.
+      for (const file of seen) {
+        for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
+          if (isSearched) continue;
+          for (const target of files.resolveAll(text, file, isType)) {
+            const more = nothingReached();
+            const behindIt =
+              target.kind === "file" ? [target.file] : note(target, more);
+            problems.push(...more.problems.filter((entry) => entry.isHidden));
+            for (const entry of behindIt) {
+              if (STYLE_FILE.test(entry)) {
+                if (!themeFiles.has(entry)) found.add(entry);
+              } else if (target.kind === "file") seen.add(entry);
+            }
+          }
+        }
+      }
+      styles = { files: [...found], problems };
+      stylesOf.set(start, styles);
+      return styles;
+    }
+
     function hasExport(start: string, name: string): boolean {
       const seen = new Set([start]);
       // A set also visits what the loop adds.
@@ -372,6 +410,11 @@ export function createSourceReader({
         }
         const next = behind(target.file, names, owners);
         for (const entry of next.files) reached.add(entry);
+        if (commit && !next.files.includes(target.file)) {
+          const styles = stylesBehind(target.file);
+          for (const entry of styles.files) reached.add(entry);
+          found.problems.push(...styles.problems);
+        }
         found.links.push(...next.links);
         found.missing.push(...next.missing);
         found.standIns.push(...next.standIns);
