@@ -515,9 +515,15 @@ function describeUnseen(
     : `${file} does not import ${path}, so the review does not show the component that Approve would move. Import it in the story, and review the item again.`;
 }
 
-/** Without a file of another package, nobody saw the item as it will be. */
+/**
+ * Without a file of another package, nobody saw the item as it will be. Without
+ * the file behind an import in Sass or Less, no later edit of it would show.
+ */
 function describeMissing(found: ItemSources | undefined): string | null {
-  const texts = missingTexts(found?.missing, false);
+  const texts = [
+    ...missingTexts(found?.missing, false),
+    ...(found?.problems ?? []).map(({ text }) => text),
+  ];
   return texts.length > 0 ? `${texts.join(". ")}.` : null;
 }
 

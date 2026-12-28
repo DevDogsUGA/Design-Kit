@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, posix, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
@@ -20,8 +20,11 @@ import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
   besideStyle,
   fileSpecifiers,
+  findLoadedFile,
+  loaderOf,
   MDX_FILE,
   SCRIPT_FILE,
+  SHEET_FILE,
   STYLE_FILE,
   withoutQuery,
 } from "../core/imports";
@@ -175,7 +178,7 @@ export function listChanges(
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
-const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css)$/;
+const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css|scss|sass|less)$/;
 /** Folders that hold no source files. Other dot folders are skipped too. */
 const SKIPPED_FOLDERS = new Set([
   "node_modules",
@@ -1036,12 +1039,34 @@ function createImportRewriter(
     return afterMove.specifier("ui", name, dirname(to), next.file) + query;
   };
 
+  /**
+   * A path in Sass or Less can leave out the extension and the `_` of a file, so
+   * only the file shows whether it moves. The new path leaves out the same.
+   */
+  const nextInSheet = (text: string, from: string, to: string): string => {
+    const path = withoutQuery(text);
+    const beside = besideStyle(path, from);
+    const target = beside ?? imports.resolve(path, dirname(from));
+    if (!target) return text;
+    const file = findLoadedFile(target, loaderOf(from));
+    const next = file && targets.get(file);
+    const query = text.slice(path.length);
+    const name = basename(target);
+    if (beside === null && !path.startsWith("."))
+      return next ? imports.specifier("ui", name, dirname(to)) + query : text;
+    const destination = next ? join(dirname(next), name) : target;
+    return resolve(dirname(to), path) === destination
+      ? text
+      : relativeSpecifier(dirname(to), destination) + query;
+  };
+
   return (content, from, to) => {
+    const rewrite = SHEET_FILE.test(from) ? nextInSheet : nextSpecifier;
     // A tsconfig alias may have any name, so the text alone does not show
     // whether a file imports a promoted component.
     const edits: TextEdit[] = fileSpecifiers(content, from).flatMap(
-      ({ text, start, end }) => {
-        const next = nextSpecifier(text, from, to);
+      ({ text, start, end, isUnclear }) => {
+        const next = isUnclear ? text : rewrite(text, from, to);
         return next === text ? [] : [{ start, end, text: next }];
       },
     );
@@ -1081,7 +1106,7 @@ function addIndexExports(content: string, names: readonly string[]): string {
   return result;
 }
 
-/** Lists source, MDX, and CSS files. Generated folders are left out. */
+/** Lists source, MDX, CSS, Sass, and Less files, and no generated folders. */
 function sourceFiles(root: string): string[] {
   const files: string[] = [];
   const visit = (folder: string) => {

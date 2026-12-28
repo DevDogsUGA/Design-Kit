@@ -1,6 +1,7 @@
 /** Import paths in every kind of file that an app's source can import. */
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { type FileHost, findImportedFile } from "./paths";
+import { sheetImports, type SheetSyntax } from "./sheet-imports";
 import {
   hasSyntaxErrors,
   type ModuleSpecifier,
@@ -9,14 +10,35 @@ import {
 
 export const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 export const MDX_FILE = /\.mdx$/;
+/** The only style sheets that the theme and a browser can read as they are. */
 export const STYLE_FILE = /\.css$/;
+/** Sass or Less, which a build turns into CSS. */
+export const SHEET_FILE = /\.(scss|sass|less)$/;
 
-/** Finds import paths in a script, MDX, or CSS file. */
+/** Who follows the imports of a file. Each one looks for other files. */
+export type Loader = "script" | "css" | "sass" | "less";
+
+export function loaderOf(file: string): Loader {
+  if (STYLE_FILE.test(file)) return "css";
+  const syntax = syntaxOf(file);
+  if (syntax === null) return "script";
+  return syntax === "less" ? "less" : "sass";
+}
+
+function syntaxOf(file: string): SheetSyntax | null {
+  if (file.endsWith(".scss")) return "scss";
+  if (file.endsWith(".sass")) return "sass";
+  return file.endsWith(".less") ? "less" : null;
+}
+
+/** Finds import paths in a script, MDX, CSS, Sass, or Less file. */
 export function fileSpecifiers(
   content: string,
   file: string,
 ): ModuleSpecifier[] {
   if (SCRIPT_FILE.test(file)) return moduleSpecifiers(content, file);
+  const syntax = syntaxOf(file);
+  if (syntax !== null) return sheetImports(content, syntax);
   if (MDX_FILE.test(file)) {
     return mdxModuleBlocks(content).flatMap(({ text, start: offset }) =>
       moduleSpecifiers(text, "block.tsx").map((specifier) => ({
@@ -152,27 +174,89 @@ export function withoutQuery(specifier: string): string {
   return specifier.replace(/(?!^)[?#].*$/, "");
 }
 
+/**
+ * In Sass and Less, `~bootstrap/a` is a package in projects that come from
+ * webpack. In Vite, such a project has an alias for it.
+ */
+export const withoutTilde = (specifier: string, loader: Loader): string =>
+  loader === "sass" || loader === "less"
+    ? specifier.replace(/^~(?=[^/])/, "")
+    : specifier;
+
 /** A style sheet may leave out the `./` of a file beside it. */
 export function besideStyle(
   specifier: string,
   file: string,
   isFile?: FileHost["isFile"],
 ): string | null {
-  if (!STYLE_FILE.test(file) || /^[./]/.test(specifier)) return null;
+  const loader = loaderOf(file);
+  if (loader === "script" || /^[./]/.test(specifier)) return null;
   const path = join(dirname(file), specifier);
-  return findImportedFile(path, STYLE_SUFFIXES, isFile) && path;
+  return findLoadedFile(path, loader, isFile) && path;
+}
+
+/** Finds the file that `loader` loads for a resolved import path. */
+export function findLoadedFile(
+  path: string,
+  loader: Loader,
+  isFile?: FileHost["isFile"],
+): string | null {
+  switch (loader) {
+    case "script":
+      return findImportedFile(path, undefined, isFile);
+    case "css":
+      return findImportedFile(path, STYLE_SUFFIXES, isFile);
+    case "less":
+      return findFirst([path, `${path}.less`, `${path}.css`], isFile);
+    case "sass":
+      return findFirst(
+        [
+          path,
+          ...withSassEnding(path),
+          ...withSassEnding(join(path, "index")),
+          ...withSassEnding(join(path, "_index")),
+          partialOf(path),
+          ...withSassEnding(partialOf(path)),
+        ],
+        isFile,
+      );
+    default: {
+      const _exhaustive: never = loader;
+      return _exhaustive;
+    }
+  }
+}
+
+/** With one suffix, this only asks whether the file is there. */
+const findFirst = (
+  paths: readonly string[],
+  isFile?: FileHost["isFile"],
+): string | null =>
+  paths.find((path) => findImportedFile(path, [""], isFile) !== null) ?? null;
+
+const withSassEnding = (path: string): string[] =>
+  [".scss", ".sass", ".css"].map((extension) => path + extension);
+
+/** `_colors.scss` for `colors.scss`. */
+const partialOf = (path: string): string =>
+  join(dirname(path), `_${basename(path)}`);
+
+/**
+ * For `@use "colors"`, Vite 8 loads `colors/_index.scss` before `_colors.scss`.
+ * Sass itself and older versions of Vite load the other one. This finds the
+ * second file, so that both can count.
+ */
+export function findOtherPartial(
+  file: string,
+  isFile?: FileHost["isFile"],
+): string | null {
+  return /^_?index\.(scss|sass|css)$/.test(basename(file))
+    ? findFirst(withSassEnding(partialOf(dirname(file))), isFile)
+    : null;
 }
 
 /**
  * What a style sheet may leave out of a path. It has no index files, because
  * the path of `@source` is a folder.
  */
-export const STYLE_SUFFIXES = [
-  "",
-  ".css",
-  ".ts",
-  ".js",
-  ".mts",
-  ".mjs",
-  ".cjs",
-];
+const STYLE_SUFFIXES = ["", ".css", ".ts", ".js", ".mts", ".mjs", ".cjs"];

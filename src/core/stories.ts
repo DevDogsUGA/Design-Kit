@@ -399,7 +399,7 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
       !ts.isPropertyAssignment(withoutTypes(ts, node.parent).parent)) ||
       isInTags(node.parent));
   /** Every name of the meta. It grows while the loop runs. */
-  const names = new Set<Node>([name]);
+  const names = new Set<Node>([bindings.find(name) ?? name]);
 
   /** Follows one use of the meta. True when the tags can be read there. */
   function isReadAt(use: Node): boolean {
@@ -449,7 +449,8 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
   /** The same for the names that get the meta. */
   function isReadBy(target: TsMorph.ts.BindingName): boolean {
     if (ts.isIdentifier(target)) {
-      names.add(target);
+      // A `var` can declare a name again. Its uses lead to the first one.
+      names.add(bindings.find(target) ?? target);
       return false;
     }
     if (ts.isArrayBindingPattern(target)) return true;
@@ -1507,6 +1508,18 @@ export interface ModuleSpecifier {
   isSearched?: true;
   /** Set for `import type` and `export type`, which a build leaves out. */
   isType?: true;
+  /**
+   * Set for `import { type A }`, where each name has a `type` of its own. The
+   * settings of the app decide whether a build leaves it out.
+   */
+  isInlineType?: true;
+  /**
+   * Only in Sass and Less, for a path that no file has as it stands there. It
+   * has a variable or an escape, or it is code that makes a path.
+   */
+  isUnclear?: true;
+  /** Only in Less, for a file that may be missing. */
+  isOptional?: true;
 }
 
 const MOCK_METHODS =
@@ -1525,28 +1538,29 @@ export function moduleSpecifiers(
   const ts = loadTs();
   const file = parseSource(ts, content, fileName);
   const found: ModuleSpecifier[] = [];
-  const add = (node: Node | undefined, names?: string[], isType = false) => {
+  const add = (
+    node: Node | undefined,
+    names?: string[],
+    type: TypeMark = {},
+  ) => {
     if (node && ts.isStringLiteralLike(node)) {
       found.push({
         text: node.text,
         start: node.getStart(file) + 1,
         end: node.getEnd() - 1,
         ...(names && { names }),
-        ...(isType && { isType }),
+        ...type,
       });
     }
   };
   const visit = (node: Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      const isType = ts.isImportDeclaration(node)
-        ? node.importClause?.isTypeOnly
-        : node.isTypeOnly;
-      add(node.moduleSpecifier, namesTaken(ts, node), isType);
+      add(node.moduleSpecifier, namesTaken(ts, node), typeMark(ts, node));
     } else if (ts.isExternalModuleReference(node)) {
       add(node.expression);
     } else if (ts.isImportTypeNode(node)) {
       if (ts.isLiteralTypeNode(node.argument))
-        add(node.argument.literal, undefined, true);
+        add(node.argument.literal, undefined, { isType: true });
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (
@@ -1584,6 +1598,38 @@ function isFileUrl(ts: Ts, node: Node): node is TsMorph.ts.NewExpression {
   );
 }
 
+type TypeMark = Pick<ModuleSpecifier, "isType" | "isInlineType">;
+
+/** Empty when the statement also takes a value, or no name at all. */
+function typeMark(
+  ts: Ts,
+  node: TsMorph.ts.ImportDeclaration | TsMorph.ts.ExportDeclaration,
+): TypeMark {
+  const isImport = ts.isImportDeclaration(node);
+  if (isImport ? node.importClause?.isTypeOnly : node.isTypeOnly)
+    return { isType: true };
+  const names = isImport
+    ? node.importClause?.name === undefined
+      ? node.importClause?.namedBindings
+      : undefined
+    : node.exportClause;
+  const isInlineType =
+    names !== undefined &&
+    (ts.isNamedImports(names) || ts.isNamedExports(names)) &&
+    names.elements.length > 0 &&
+    [...names.elements].every(({ isTypeOnly }) => isTypeOnly);
+  return isInlineType ? { isInlineType } : {};
+}
+
+/** True when a class in the file has a decorator, such as `@prop size: T`. */
+export function hasDecorators(content: string, fileName: string): boolean {
+  if (!content.includes("@")) return false;
+  const ts = loadTs();
+  const visit = (node: Node): boolean =>
+    ts.isDecorator(node) || ts.forEachChild(node, visit) === true;
+  return visit(parseSource(ts, content, fileName));
+}
+
 /** Undefined for `import "x"`, `import * as x`, and `export *`. */
 function namesTaken(
   ts: Ts,
@@ -1608,14 +1654,12 @@ function namesTaken(
 }
 
 /** One `export ... from` entry. */
-export interface ReExport {
+export interface ReExport extends TypeMark {
   specifier: string;
   /** The exported name. Null for `export *`. */
   name: string | null;
   /** Its name in the other module. Null for every name. */
   source: string | null;
-  /** Set for `export type`, which a build leaves out. */
-  isType?: true;
 }
 
 export interface FileExports {
@@ -1643,7 +1687,7 @@ export function fileExports(content: string, fileName: string): FileExports {
         if (specifier !== undefined)
           reExports.push({
             ...{ specifier, name, source },
-            ...(statement.isTypeOnly && { isType: true }),
+            ...typeMark(ts, statement),
           });
       };
       if (!clause) add(null, null);

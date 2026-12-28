@@ -22,16 +22,34 @@ export function readBindings(ts: Ts, file: TsMorph.ts.SourceFile): Bindings {
   const scopes = new Map<Node, Map<string, Identifier>>();
   const uses: Identifier[] = [];
 
-  function add(scope: Node, name: TsMorph.ts.BindingName | undefined): void {
+  function add(around: Node, name: TsMorph.ts.BindingName | undefined): void {
     if (name === undefined) return;
     if (!ts.isIdentifier(name)) {
       for (const part of name.elements)
-        if (ts.isBindingElement(part)) add(scope, part.name);
+        if (ts.isBindingElement(part)) add(around, part.name);
       return;
     }
+    const scope = isInBody(around, name) ? around.body : around;
     const names = scopes.get(scope) ?? new Map<string, Identifier>();
     scopes.set(scope, names);
     if (!names.has(name.text)) names.set(name.text, name);
+  }
+
+  /**
+   * True for a `var` in the body of a function. The defaults of the parameters
+   * cannot see it. One with the name of a parameter starts with its value, so
+   * both are one name here.
+   */
+  function isInBody(
+    scope: Node,
+    name: Identifier,
+  ): scope is TsMorph.ts.FunctionLikeDeclaration & { body: Node } {
+    if (!ts.isFunctionLike(scope) || !("body" in scope) || !scope.body)
+      return false;
+    return (
+      name.getStart(file) >= scope.body.getStart(file) &&
+      !scopes.get(scope)?.has(name.text)
+    );
   }
 
   const isFunctionScope = (node: Node) =>

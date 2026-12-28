@@ -1333,6 +1333,54 @@ import "${specifier}";
     );
   });
 
+  it("keeps the imports in Sass and Less, also to and from other files", async () => {
+    configure("src/ui", "~/ui");
+    draft("card");
+    write(
+      `${DRAFT}/card.module.scss`,
+      `@use "../../styles/tones" as t;
+@use "shared";
+@use './parts';
+@import "card.vars", "./card.vars.scss", "~/components/ui-draft/card.vars";
+@import "../../themes/#{$name}";
+@use "sass:math";
+// @use "shared";
+`,
+    );
+    write(`${DRAFT}/card.vars.scss`, "");
+    write(`${DRAFT}/_shared.scss`, "");
+    write(`${DRAFT}/parts/_index.scss`, "");
+    write("src/styles/_tones.scss", "");
+    write(`${DRAFT}/card.print.sass`, "@import ../../styles/tones, shared\n");
+    write(`${DRAFT}/card.less`, '@import (reference) "shared-less";\n');
+    write(`${DRAFT}/shared-less.less`, "");
+    // These two stay where they are.
+    write(`${DRAFT}/dialog.scss`, '@use "card.vars" as *;\n');
+    write("src/page.less", '@import "components/ui-draft/card";\n');
+    const result = await promote("card");
+    expect(read("src/ui/card.module.scss")).toBe(
+      `@use "../styles/tones" as t;
+@use "../components/ui-draft/shared";
+@use '../components/ui-draft/parts';
+@import "card.vars", "./card.vars.scss", "~/ui/card.vars";
+@import "../../themes/#{$name}";
+@use "sass:math";
+// @use "shared";
+`,
+    );
+    expect(read("src/ui/card.print.sass")).toBe(
+      "@import ../styles/tones, ../components/ui-draft/shared\n",
+    );
+    expect(read("src/ui/card.less")).toBe(
+      '@import (reference) "../components/ui-draft/shared-less";\n',
+    );
+    expect(read(`${DRAFT}/dialog.scss`)).toBe(
+      '@use "../../ui/card.vars" as *;\n',
+    );
+    expect(read("src/page.less")).toBe('@import "./ui/card";\n');
+    expect(result.updated).toEqual([`${DRAFT}/dialog.scss`, "src/page.less"]);
+  });
+
   it("never creates ui/index.ts", async () => {
     draft("button");
     await promote("button");

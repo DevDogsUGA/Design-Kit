@@ -1,7 +1,8 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
 import { basename, dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { DesignKitConfig } from "../core/config";
-import { STYLE_FILE, withoutQuery } from "../core/imports";
+import { loaderOf, withoutQuery } from "../core/imports";
 import type { ReExport } from "../core/stories";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
@@ -37,8 +38,17 @@ export interface ItemSources {
    * has everything that the commit has of them. Left out without one.
    */
   standIns?: string[];
-  /** Only for a commit. Why `files` is not complete. Left out without one. */
+  /**
+   * Why `files` is not complete. Without a commit, only an import in Sass or Less
+   * can be the reason, and nobody can approve the item. Left out without one.
+   */
   problems?: Problem[];
+  /**
+   * The same with every import of a type, as Design-Kit 0.5.0 counted them. An
+   * approval from then has these hashes, without the files behind Sass and Less.
+   * Left out when both are the same, and for a commit.
+   */
+  withTypes?: Pick<ItemSources, "files" | "missing">;
 }
 
 export type SourceItem = Pick<ReviewItem, "id" | "kind" | "file">;
@@ -138,7 +148,15 @@ export function createSourceReader({
         scanner.clear();
         scanned = finder.version();
       }
-      const result = describeItems(items, entries, opened);
+      let known: Record<string, ItemSources> | null = null;
+      const result = describeItems(items, entries, opened, {
+        withTypes: () =>
+          (known ??= describeItems(items, entries, {
+            files: opened.files.withTypes(),
+            storybook: opened.storybook,
+          })),
+        isCompared: !commit && opened.leavesOut,
+      });
       last = { state, result };
       return result;
     },
@@ -148,15 +166,17 @@ export function createSourceReader({
       const files = pages.map((page) => page.map(inApp));
       const opened = await sourceFiles.open([...entries, ...files.flat()]);
       let found: PageSources[] = [];
-      describeItems(items, entries, opened, (reach, owners) => {
-        found = files.map((page) => {
-          const [item = null] = owners(page[0] ?? "") ?? [];
-          const ids = [...reach(page)].flatMap((file) => [
-            ...(owners(file) ?? []),
-          ]);
-          const uses = new Set(ids.filter((id) => id !== item));
-          return { item, uses: [...uses].sort() };
-        });
+      describeItems(items, entries, opened, {
+        forPages: (reach, owners) => {
+          found = files.map((page) => {
+            const [item = null] = owners(page[0] ?? "") ?? [];
+            const ids = [...reach(page)].flatMap((file) => [
+              ...(owners(file) ?? []),
+            ]);
+            const uses = new Set(ids.filter((id) => id !== item));
+            return { item, uses: [...uses].sort() };
+          });
+        },
       });
       return found;
     },
@@ -166,17 +186,28 @@ export function createSourceReader({
     items: readonly SourceItem[],
     entries: readonly string[],
     { files, storybook }: { files: OpenFiles; storybook: string[] },
-    /** Asks only about pages, so no item is described. */
-    forPages?: (
-      reach: (starts: Iterable<string>) => Set<string>,
-      owners: (file: string) => Set<string> | undefined,
-    ) => void,
+    {
+      forPages,
+      withTypes,
+      isCompared = false,
+    }: {
+      /** Asks only about pages, so no item is described. */
+      forPages?: (
+        reach: (starts: Iterable<string>) => Set<string>,
+        owners: (file: string) => Set<string> | undefined,
+      ) => void;
+      /** Describes the same items with every import of a type. */
+      withTypes?: () => Record<string, ItemSources>;
+      /** Adds `ItemSources.withTypes`. */
+      isCompared?: boolean;
+    } = {},
   ): Record<string, ItemSources> {
     const { load } = files;
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
     const reachedFrom = new Map<string, Reached>();
     const stylesOf = new Map<string, Pick<Reached, "files" | "problems">>();
+    const runningWith = new Map<string, Set<string>>();
     const owners = findOwners();
 
     /** The files that an import leads to. Empty for anything else. */
@@ -229,12 +260,13 @@ export function createSourceReader({
     /**
      * The files that hold `names` of a module. An index file leads to the
      * files that it exports from, so an import of one component from it does
-     * not reach the others.
+     * not reach the others. `followsTypes` is true for the search for a type.
      */
     function behind(
       start: string,
       names: readonly string[] | undefined,
       ownersOf: (file: string) => Set<string> | undefined,
+      followsTypes = false,
     ): Omit<Reached, "showsTheme"> {
       const found = new Set<string>();
       const more = nothingReached();
@@ -249,7 +281,9 @@ export function createSourceReader({
           found.add(file);
           continue;
         }
-        const values = reExports.filter((entry) => !entry.isType);
+        const values = reExports.filter(
+          (entry) => followsTypes || !entry.isType,
+        );
         const holdersOf = (name: string) => {
           const named = values.find((entry) => entry.name === name);
           if (named) return [named];
@@ -257,11 +291,14 @@ export function createSourceReader({
             filesBehind(specifier, file).some((target) =>
               hasExport(target, name),
             );
-          const isType = reExports.some(
-            (entry) =>
-              entry.isType &&
-              (entry.name === name || (entry.name === null && hasName(entry))),
-          );
+          const isType =
+            !followsTypes &&
+            reExports.some(
+              (entry) =>
+                entry.isType &&
+                (entry.name === name ||
+                  (entry.name === null && hasName(entry))),
+            );
           const stars = values.filter((entry) => entry.name === null);
           // The answer is the same for a single one, whether it has the name.
           if (stars.length < 2 && !isType) return stars;
@@ -275,6 +312,9 @@ export function createSourceReader({
           const holders = name === null ? values : holdersOf(name);
           // A name that is gone or only a type needs a line too.
           if (holders.length === 0) links.push([file, `${name}`]);
+          if (holders.length === 0 && name !== null && !followsTypes)
+            for (const entry of addRunning(start, file, name, ownersOf, more))
+              found.add(entry);
           for (const { specifier, name: exported, source } of holders) {
             // `export *` passes the name on.
             const next = exported === null ? name : source;
@@ -300,6 +340,52 @@ export function createSourceReader({
         }
       }
       return { ...more, files: [...found] };
+    }
+
+    /**
+     * `index` gives `name` only as a type. The file that declares it can still
+     * run, when the import of `start` also loads it for its code. An item that
+     * names the type then depends on that file. The line differs from the one of
+     * 0.5.0, so an approval ends when the file no longer runs.
+     */
+    function addRunning(
+      start: string,
+      index: string,
+      name: string,
+      ownersOf: (file: string) => Set<string> | undefined,
+      into: Omit<Reached, "showsTheme">,
+    ): string[] {
+      if (!load(index)?.exports.reExports.some((entry) => entry.isType))
+        return [];
+      const held = behind(index, [name], ownersOf, true);
+      const runs = runsWith(start);
+      const running = held.files.filter((file) => runs.has(file));
+      if (running.length === 0) return [];
+      for (const file of running)
+        into.links.push([index, `${name} runs ${pathInHash(file)}`]);
+      into.standIns.push(...held.standIns);
+      into.quiet.push(...held.quiet);
+      into.problems.push(...held.problems);
+      return running;
+    }
+
+    /** Every file that a build loads for an import of this one. */
+    function runsWith(start: string): Set<string> {
+      let running = runningWith.get(start);
+      if (running) return running;
+      running = new Set([start]);
+      runningWith.set(start, running);
+      // A set also visits what the loop adds.
+      for (const file of running)
+        for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
+          if (isSearched || isType) continue;
+          for (const target of files.resolveAll(text, file)) {
+            if (target.kind === "file") running.add(target.file);
+            if (target.kind === "built")
+              for (const entry of target.files) running.add(entry);
+          }
+        }
+      return running;
     }
 
     /** The settings file that decided where an import leads. */
@@ -363,7 +449,7 @@ export function createSourceReader({
               target.kind === "file" ? [target.file] : note(target, more);
             problems.push(...more.problems.filter((entry) => entry.isHidden));
             for (const entry of behindIt) {
-              if (STYLE_FILE.test(entry)) {
+              if (loaderOf(entry) !== "script") {
                 if (!themeFiles.has(entry)) found.add(entry);
               } else if (target.kind === "file") seen.add(entry);
             }
@@ -397,7 +483,7 @@ export function createSourceReader({
       const reached = new Set<string>();
       const targets = (load(file)?.imports ?? []).flatMap(
         ({ text, names, isSearched, isType }, place) =>
-          // A build leaves the import of a type out.
+          // `load` says so only for a type that the build of the app leaves out.
           isSearched || isType
             ? []
             : files.resolveAll(text, file).map((target, index) => ({
@@ -472,7 +558,8 @@ export function createSourceReader({
     const problemsForAll = [
       ...theme.problems,
       ...theme.built.flatMap((target) => target.problems),
-      ...[...setup].flatMap((file) => importsOf(file).problems),
+      // An approval does not cover these files, and a commit does.
+      ...(commit ? [...setup].flatMap((file) => importsOf(file).problems) : []),
       ...[...storybook, ...preview].flatMap((file) => {
         const text = commit?.hiddenBy(file);
         return text ? [{ text, isHidden: true }] : [];
@@ -498,6 +585,9 @@ export function createSourceReader({
           ...theme.built.flatMap((target) => target.quiet),
           ...[...all].flatMap((file) => importsOf(file).quiet),
         ].filter((file) => !all.has(file));
+        // The types decide what such a file does, also those behind them.
+        if (withTypes && [...all].some(files.writesTypes))
+          return [id, withTypes()[id]!];
 
         const uses = new Set<string>();
         const mine = new Set([entry]);
@@ -522,14 +612,26 @@ export function createSourceReader({
             ...[...all].flatMap((file) => importsOf(file).problems),
           ].map((problem) => [problem.text, problem]),
         );
+        const found = hashes(all, quiet, traced);
+        const old = isCompared ? withTypes?.()[id] : undefined;
+        const isSame =
+          !old ||
+          (isDeepStrictEqual(old.files, found) &&
+            (old.missing?.length ?? 0) === missing.length);
         return [
           id,
           {
-            files: hashes(all, quiet, traced),
+            files: found,
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
             ...(standIns.size > 0 && { standIns: [...standIns].sort() }),
             ...(problems.size > 0 && { problems: [...problems.values()] }),
+            ...(!isSame && {
+              withTypes: {
+                files: old.files,
+                ...(old.missing && { missing: old.missing }),
+              },
+            }),
           },
         ];
       }),

@@ -1,6 +1,6 @@
 /** Joins what an item's files name with the parts of the theme. */
 import { COLOR_SCHEMES } from "../core/config";
-import { STYLE_FILE, withoutQuery } from "../core/imports";
+import { loaderOf, withoutQuery } from "../core/imports";
 import { STATUS_TAGS } from "../core/status-tags";
 import type { FoundNames, PackageScanner } from "./package-names";
 import type { OpenFiles } from "./source-files";
@@ -59,7 +59,7 @@ export function createItemTheme({
                   // The package behind an alias, as the settings name it.
                   path: target.chosen?.path ?? withoutQuery(text),
                   from: target.chosen?.by ?? file,
-                  isStyle: STYLE_FILE.test(file),
+                  loader: loaderOf(file),
                   ...(names && { names }),
                 }),
               ]

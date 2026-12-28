@@ -318,6 +318,14 @@ describe("transformRegistryStory", () => {
     'const meta = { tags: ["agreed"] };\nexport default meta;\nfunction label(alias = meta) { return alias.tags[0]; }\nexport const A = { args: { label: label() } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { args: { tags: meta.tags } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nif (true) { var late = meta; }\nexport const A = { args: { label: late.tags[0] } };',
+    // A `var` with the name of a parameter is the parameter.
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nfunction label(alias) { var alias = meta; return alias.tags[0]; }\nexport const A = { args: { label: label() } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nfunction label(alias = meta) { var alias; return alias.tags[0]; }\nexport const A = { args: { label: label() } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nfunction label() { var alias = null; var alias = meta; return alias.tags[0]; }\nexport const A = { args: { label: label() } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nfunction label() { try { run(); } catch (alias) { var alias = meta; return alias.tags[0]; } }\nexport const A = { args: { label: label() } };',
+    // The default of a parameter cannot see what the body declares.
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nfunction label(value = meta.tags[0]) { var meta = { tags: [] }; return value; }\nexport const A = { args: { label: label() } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst label = (get = () => meta.tags[0]) => { var { meta } = other; return get(); };\nexport const A = { args: { label: label() } };',
   ])("changes no tag that the story shows: %j", (story) => {
     expect(() => setStoryStatus(story, "proposed")).toThrow(
       "reads the tags of its meta",
@@ -339,6 +347,9 @@ describe("transformRegistryStory", () => {
     'const meta = { tags: ["agreed"] };\nexport default meta;\nconst alias = meta;\nexport const A = { render: () => posts.map((alias) => alias.tags) };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: () => { for (const meta of posts) show(meta); try { run(); } catch (meta) { show(meta); } } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: function meta() { return label(meta); } };',
+    // A render function can have defaults and variables of its own.
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: ({ size = "sm", ...args } = {}) => { var meta = usePost(); const tags = meta.tags; return show(size, args, tags); } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: function (args, alias = args.post) { var alias = args.other; return alias.tags.join(); } };',
   ])("changes the tag when the story shows other tags: %j", (story) => {
     expect(setStoryStatus(story, "proposed")).toBe(
       story.replace('"agreed"', '"proposed"'),

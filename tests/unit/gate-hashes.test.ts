@@ -311,6 +311,67 @@ describe("an import of a type", () => {
     expect(changes).toEqual({});
   });
 
+  describe("that some builds keep", () => {
+    const settings = (compilerOptions: object) => ({
+      "apps/web/tsconfig.json": json({
+        compilerOptions: { paths: { "~/*": ["./src/*"] }, ...compilerOptions },
+      }),
+    });
+    const inline = 'import { type T } from "~/lib/types";';
+    const runs = {
+      "apps/web/src/lib/index.ts":
+        'export type { T } from "./types";\nexport { t } from "./types";\n',
+    };
+    const DECORATED =
+      'import type { T } from "~/lib/types";\nexport class Box { @prop size!: T; }';
+
+    it.each<[string, Record<string, string>, string[]]>([
+      ["the default settings", withCode(inline), []],
+      [
+        "verbatimModuleSyntax",
+        { ...withCode(inline), ...settings({ verbatimModuleSyntax: true }) },
+        ["ui/plain"],
+      ],
+      [
+        "settings that nobody can read",
+        {
+          ...withCode(inline),
+          "apps/web/tsconfig.json": json({
+            extends: "@acme/not-installed/web.json",
+            compilerOptions: { paths: { "~/*": ["./src/*"] } },
+          }),
+        },
+        ["ui/plain"],
+      ],
+      [
+        "an index file that runs the file",
+        {
+          ...withCode('import { type T } from "~/lib";'),
+          ...{ ...runs, ...settings({ verbatimModuleSyntax: true }) },
+        },
+        ["ui/plain"],
+      ],
+      [
+        "an index file and the default settings",
+        { ...withCode('import { type T } from "~/lib";'), ...runs },
+        [],
+      ],
+      [
+        "metadata for decorators",
+        {
+          ...withCode(DECORATED),
+          ...settings({ emitDecoratorMetadata: true }),
+        },
+        ["ui/plain"],
+      ],
+      ["a decorator without metadata", withCode(DECORATED), []],
+    ])("follows the settings of the app: %s", async (_, files, expected) => {
+      const { before, changes } = await between(files, edit);
+      expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
+      expect(Object.keys(changes)).toEqual(expected);
+    });
+  });
+
   it("counts when the file is also imported for its code", async () => {
     const code = 'import type { T } from "~/lib/types";\nimport "~/lib/types";';
     expect((await between(withCode(code), edit)).changes).toEqual({
@@ -1035,6 +1096,265 @@ describe("an index file", () => {
       const edit = { [`apps/web/src/parts/${name}`]: "/* New */\n" };
       expect([name, (await between(files, edit)).changes]).toEqual([name, {}]);
     }
+  });
+});
+
+describe("an import in Sass or Less", () => {
+  const UI = "apps/web/src/ui";
+  /** The component imports `entry`. The other files are beside it. */
+  const withSheet = (entry: string, text: string, files: Files = {}) => ({
+    [`${UI}/plain.tsx`]: `import "./${entry}";\n${PLAIN}`,
+    [`${UI}/${entry}`]: text,
+    [`${UI}/_unused.scss`]: ".unused { color: red }\n",
+    ...Object.fromEntries(
+      Object.entries(files).map(([path, content]) => [
+        join(UI, path).replaceAll("\\", "/"),
+        content,
+      ]),
+    ),
+  });
+  const plainOf = (items: ReviewHashes): ReviewHash =>
+    items[`${UI}/plain.stories.tsx`]!;
+
+  /** Each form imports the last file. */
+  it.each<[entry: string, text: string, file: string]>([
+    ["a.scss", '@use "./dep.scss";', "dep.scss"],
+    ["a.scss", '@use "dep";', "dep.scss"],
+    ["a.scss", '@use "./dep";', "_dep.scss"],
+    ["a.scss", '@use "./dep.scss";', "_dep.scss"],
+    ["a.scss", '@use "./dep";', "dep/_index.scss"],
+    ["a.scss", '@use "dep";', "dep/index.sass"],
+    ["a.scss", '@use "./dep";', "dep.css"],
+    ["a.scss", '@use "dep" with ($a: 1);', "_dep.sass"],
+    ["a.scss", '@forward "dep" show b;', "_dep.scss"],
+    ["a.scss", '@import "gone.css?x", "dep";', "_dep.scss"],
+    ["a.scss", '@import url("./dep.css");', "dep.css"],
+    ["a.scss", '@use "sass:meta"; @include meta.load-css("dep");', "_dep.scss"],
+    ["a.scss", '@use "~/ui/dep";', "_dep.scss"],
+    ["a.scss", '@use "/src/ui/dep";', "_dep.scss"],
+    ["a.module.scss", '@use "../lib/dep";', "../lib/_dep.scss"],
+    ["a.sass", '@use "dep"\n', "_dep.scss"],
+    ["a.sass", "@import other, dep\n", "_dep.sass"],
+    ["a.less", '@import "dep";', "dep.less"],
+    ["a.less", '@import (reference) "./dep.less";', "dep.less"],
+    ["a.less", '@import (inline) url("dep.css");', "dep.css"],
+    ["a.module.less", '@import "~/ui/dep";', "dep.less"],
+    ["a.css", '@import "./dep.scss";', "dep.scss"],
+  ])("counts in %s with %s for %s", async (entry, text, file) => {
+    const files = withSheet(entry, text, {
+      ...{ "gone.css": "", "other.sass": "", [file]: ".a { color: red }\n" },
+    });
+    const path = join(UI, file).replaceAll("\\", "/");
+    const { before, changes } = await between(files, {
+      [path]: ".a { color: blue }\n",
+    });
+    expect(plainOf(before)).toMatchObject({
+      kind: "known",
+      standIns: [],
+      files: { [path]: expect.any(String) },
+    });
+    expect(changes).toEqual({ "ui/plain": "changed" });
+    const other = { [`${UI}/_unused.scss`]: ".unused { color: blue }\n" };
+    expect((await between(files, other)).changes).toEqual({});
+  });
+
+  it("counts at any depth, and through every kind of sheet", async () => {
+    const files = withSheet("a.scss", '@use "b";', {
+      "_b.scss": '@import "./c.css";',
+      "c.css": '@import "./d.less";',
+      "d.less": '@import "e";',
+      "e.less": ".e { color: red }",
+    });
+    expect(
+      (await between(files, { [`${UI}/e.less`]: ".e { color: blue }" }))
+        .changes,
+    ).toEqual({ "ui/plain": "changed" });
+  });
+
+  it("counts for both files that a version of Vite can load", async () => {
+    const files = withSheet("a.scss", '@use "dep";', {
+      ...{ "_dep.scss": ".a { b: 1 }", "dep/_index.scss": ".a { b: 1 }" },
+    });
+    for (const name of ["_dep.scss", "dep/_index.scss"])
+      expect(
+        (await between(files, { [`${UI}/${name}`]: ".a { b: 2 }" })).changes,
+      ).toEqual({ "ui/plain": "changed" });
+  });
+
+  it("counts behind an unused export of an index file", async () => {
+    const files = {
+      ...withSheet("a.scss", '@use "dep";', { "_dep.scss": ".a { b: 1 }" }),
+      ...plainWith('import { a } from "~/parts";'),
+      "apps/web/src/parts/index.ts":
+        'export { a } from "./a";\nexport { b } from "./b";\n',
+      "apps/web/src/parts/a.ts": "export const a = 1;\n",
+      "apps/web/src/parts/b.ts":
+        'import "../ui/a.scss";\nexport const b = 1;\n',
+    };
+    for (const name of ["a.scss", "_dep.scss"])
+      expect(
+        (await between(files, { [`${UI}/${name}`]: ".a { b: 2 }" })).changes,
+      ).toEqual({ "ui/plain": "changed" });
+  });
+
+  it.each([
+    ["a.scss", '// @use "gone";\n/* @import "gone"; */ @use "sass:math";'],
+    ["a.scss", ".a { content: \"@import 'gone';\" }"],
+    ["a.scss", '@import "https://a.b/c.css", url(//a.b/c.css);'],
+    ["a.scss", '.a { background: url("#{$base}/gone.png"), url(gone.png) }'],
+    ["a.sass", "// a\n  @import gone\n.a\n  color: red\n"],
+    ["a.less", '@import (optional) "gone"; // @import "gone";'],
+  ])("makes no item unknown in %s with %j", async (entry, text) => {
+    const { item } = await review({ files: withSheet(entry, text) });
+    expect(item("plain")).toMatchObject({ kind: "known", standIns: [] });
+  });
+
+  it.each([
+    ["a.scss", '@use "abstracts/colors";', '"abstracts/colors"'],
+    ["a.scss", '@use "./gone";', '"./gone"'],
+    // Node has a module with this name, and the app has a script with it.
+    ["a.scss", '@use "constants";', '"constants"'],
+    ["a.scss", '@use "tones";', '"tones"'],
+    ["a.sass", "@import gone\n", '"gone"'],
+    ["a.less", '@import (reference) "gone";', '"gone"'],
+  ])(
+    "makes the item unknown when nothing shows where it leads: %s with %s",
+    async (entry, text, path) => {
+      const files = withSheet(entry, text);
+      const { after, changes } = await between(files, {
+        "README.md": "# New\n",
+      });
+      expect(plainOf(after)).toEqual({
+        kind: "unknown",
+        reasons: [
+          `${UI}/${entry} imports ${path}, and Design-Kit finds no file for it. Write the path from ${UI}/${entry}, such as "../styles/colors", or use an alias from tsconfig.json. Design-Kit does not read loadPaths, includePaths, paths or aliases in the Vite config`,
+        ],
+        files: null,
+      });
+      expect(changes).toEqual({ "ui/plain": "unknown" });
+    },
+  );
+
+  it.each([
+    ["a.scss", '@import "themes/#{$name}";', '"themes/#{$name}"'],
+    [
+      "a.scss",
+      '@use "sass:meta"; @include meta.load-css("themes/" + $name);',
+      '"themes/" + $name',
+    ],
+    ["a.less", '@import "themes/@{name}";', '"themes/@{name}"'],
+  ])(
+    "makes the item unknown when the path has a variable: %s with %s",
+    async (entry, text, path) => {
+      const { item } = await review({
+        // The part before the variable is a folder with an index file.
+        files: withSheet(entry, text, { "themes/_index.scss": "" }),
+      });
+      expect(item("plain")).toEqual({
+        kind: "unknown",
+        reasons: [
+          `${UI}/${entry} imports ${path}, and Design-Kit cannot tell which file that is. Write the whole path as one text, without a variable`,
+        ],
+        files: null,
+      });
+    },
+  );
+
+  describe("of a package", () => {
+    const manifest = json({
+      ...WEB,
+      dependencies: { ...WEB.dependencies, grid: "^1.0.0" },
+    });
+    let installed: string;
+    beforeAll(() => {
+      const folder = "apps/web/node_modules/grid";
+      installed = checkout({
+        ...INSTALL,
+        files: { "apps/web/package.json": manifest },
+        untracked: {
+          ...INSTALL.untracked,
+          [`${folder}/package.json`]: json({
+            ...{ name: "grid", main: "index.js", sass: "scss/grid.scss" },
+          }),
+          [`${folder}/index.js`]: "",
+          [`${folder}/scss/grid.scss`]: '@import "tokens";\n',
+          [`${folder}/scss/_tokens.scss`]:
+            ".grid { color: var(--color-brand) }\n",
+        },
+      });
+    });
+    const withGrid = (path: string) => ({
+      "apps/web/package.json": manifest,
+      ...withSheet("a.scss", `@use "${path}";`),
+    });
+
+    it.each(["grid", "grid/scss/grid", "~grid/scss/grid", "pkg:grid"])(
+      "counts by its version, as in CSS: %s",
+      async (path) => {
+        const newer = json({
+          ...WEB,
+          dependencies: { ...WEB.dependencies, grid: "^2.0.0" },
+        });
+        const { before, after } = await between(
+          withGrid(path),
+          { "apps/web/package.json": newer },
+          installed,
+        );
+        expect(plainOf(before).kind).toBe("known");
+        expect(reasonsOf(plainOf(after))).toEqual([
+          expect.stringContaining("grid"),
+        ]);
+      },
+    );
+
+    it("brings the tokens of the theme that its Sass names", async () => {
+      for (const [from, expected] of [
+        ["red", ["ui/card", "ui/plain"]],
+        // Only the badge names this one.
+        ["blue", ["ui/badge"]],
+      ] as const) {
+        const { changes } = await between(
+          withGrid("grid"),
+          { "apps/web/src/theme.css": THEME.replace(from, "pink") },
+          installed,
+        );
+        expect(Object.keys(changes)).toEqual(expected);
+      }
+    });
+
+    it("counts with its files when the repository has it", async () => {
+      const files = {
+        ...withSheet("a.scss", '@use "@acme/shared/theme";'),
+        "apps/web/package.json": json({
+          ...WEB,
+          dependencies: { ...WEB.dependencies, "@acme/shared": "workspace:*" },
+        }),
+        "packages/shared/package.json": json({
+          name: "@acme/shared",
+          exports: {
+            ".": "./src/index.ts",
+            "./theme": { sass: "./src/_theme.scss", default: "./src/index.ts" },
+          },
+        }),
+        "packages/shared/src/_theme.scss": '@use "deep";\n',
+        "packages/shared/src/_deep.scss": ".a { b: 1 }\n",
+      };
+      const local = checkout({
+        files,
+        untracked: INSTALL.untracked!,
+        realLinks: {
+          ...INSTALL.realLinks,
+          "apps/web/node_modules/@acme/shared": "../../../../packages/shared",
+        },
+      });
+      const { before, changes } = await between(
+        files,
+        { "packages/shared/src/_deep.scss": ".a { b: 2 }\n" },
+        local,
+      );
+      expect(plainOf(before)).toMatchObject({ kind: "known", standIns: [] });
+      expect(changes).toEqual({ "ui/plain": "changed" });
+    });
   });
 });
 

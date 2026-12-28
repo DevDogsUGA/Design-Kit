@@ -1104,6 +1104,32 @@ it.each([DRAFT, "src/routes"])(
   },
 );
 
+it("stops an approval while an import in Sass leads nowhere", async () => {
+  const [home, draft] = (
+    [
+      ["src/routes", "home"],
+      [DRAFT, "card"],
+    ] as const
+  ).map(([folder, name]) => {
+    write(`${folder}/${name}.scss`, '@use "tones";\n');
+    return component(folder, name, { code: `import "./${name}.scss";\n` });
+  });
+  const reason = (sheet: string) =>
+    expect.stringMatching(
+      new RegExp(`^${sheet}\\.scss imports "tones", and .+ Vite config\\.$`),
+    );
+  expect((await expectFailure(home!)).error).toEqual(reason("src/routes/home"));
+  expect((await expectFailure(draft!)).error).toEqual(reason(`${DRAFT}/card`));
+  expect(
+    await planApproval(options(), draft!, { runCommand: runner() }),
+  ).toEqual({ files: [], problem: reason(`${DRAFT}/card`) });
+
+  write("src/routes/_tones.scss", "");
+  const { outcome } = await approve(home!);
+  if (!outcome.ok) throw new Error(outcome.error);
+  expect(outcome.approval.files).toHaveProperty(["src/routes/_tones.scss"]);
+});
+
 describe("a file of another package in the repository", () => {
   const PALETTE = "../../packages/sdk/dist/palette.css";
   const MISSING = "packages/sdk/dist/palette.css is missing. Build @acme/sdk.";

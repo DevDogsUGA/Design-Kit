@@ -38,7 +38,7 @@ import {
   type VariationKey,
 } from "./contract";
 import { createGraph, type ItemGraph } from "./graph";
-import { listFileChanges, missingTexts } from "./file-changes";
+import { listFileChanges, missingFor, missingTexts } from "./file-changes";
 import type { ReviewItem, ReviewStory } from "./items";
 import { findEarlierMoves, listMoves, type SavedMove } from "./moves";
 import {
@@ -75,6 +75,13 @@ export interface ItemFacts {
   source: string;
   /** As in `ItemSources`. */
   missing?: MissingFile[];
+  /** As in `ItemSources`, for the approvals of 0.5.0. */
+  withTypes?: { files: Record<string, string>; missing?: MissingFile[] };
+  /**
+   * Why `files` is not complete, without a full stop. The texts of `problems` in
+   * `ItemSources`. Nobody can approve the item then.
+   */
+  unread?: string[];
 }
 
 export type DesignSource = Pick<ItemFacts, "files" | "source">;
@@ -436,10 +443,13 @@ function applyRules(
         ];
     const blocked = own(facts.blocked, item.id) ?? [];
     const shared = sharedIdText(item);
+    const isSame = !!approval && changed.length === 0;
     const unbuilt = missingTexts(
-      source?.missing,
-      !!approval && changed.length === 0,
+      // A new approval needs no file that only gives types.
+      isSame && source ? missingFor(approval.files, source) : source?.missing,
+      isSame,
     );
+    const unread = source?.unread ?? [];
     const uncovered = !approval
       ? []
       : [
@@ -448,7 +458,9 @@ function applyRules(
           // The other reasons have no full stop.
           ...because(
             "blocked",
-            [...blocked, ...shared].map((text) => text.replace(/\.$/, "")),
+            [...blocked, ...shared, ...unread].map((text) =>
+              text.replace(/\.$/, ""),
+            ),
           ),
           ...because("size", changedSizes(approval, facts.devices)),
           ...because("variations", changedTheming(approval, facts)),
@@ -476,6 +488,7 @@ function applyRules(
       blocked,
       shared,
       unbuilt,
+      unread,
       comments,
       variations,
       failures,
@@ -605,6 +618,7 @@ function applyRules(
       blocked,
       shared,
       unbuilt,
+      unread,
       comments,
       outdated,
       isCovered,
@@ -664,7 +678,7 @@ function applyRules(
             },
           ]),
       ...shared.map((text) => ({ step: "changes" as const, text })),
-      ...unbuilt.map((text) => ({
+      ...[...unbuilt, ...unread].map((text) => ({
         step: "changes" as const,
         text: `${text}.`,
       })),
@@ -1034,7 +1048,7 @@ function changedDecisions(
 
 function describeChanges(
   before: ApprovalFile["files"],
-  after: Pick<ItemFacts, "files" | "missing">,
+  after: Pick<ItemFacts, "files" | "missing" | "withTypes">,
 ): string[] {
   return listFileChanges(before, after).map(({ path, kind }) =>
     kind === "changed" ? `${path} changed` : `${path} is ${kind}`,
