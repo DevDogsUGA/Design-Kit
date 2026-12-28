@@ -128,6 +128,15 @@ function digestOfPart(
   return own.length === 0 ? null : digestOfFiles(new Map(own));
 }
 
+/**
+ * The digest of the Storybook files that a bundle really has, for `shown.json`.
+ * Null without any, or with a link.
+ */
+export const digestOfStorybook = (bundle: string): string | null =>
+  existsSync(join(bundle, STORYBOOK_FOLDER))
+    ? digestOfPart(hashFiles(bundle), "storybook")
+    : null;
+
 /** The text of `review.json`, with the digests of everything in `folder`. */
 export function formatBundle(folder: string, bundle: ReviewBundle): string {
   const files = hashFiles(folder);
@@ -499,6 +508,8 @@ export const describeRecovered = (
 
 // ---- The replacement
 
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
 const startOfKept = (out: string): string => `.${basename(out)}.old-`;
 
 /** The code in the name of a kept output, or null for any other folder. */
@@ -542,8 +553,11 @@ export async function replaceFolder<Problem>({
 }: {
   out: string;
   refusal: (folder: string) => string | null;
-  /** Returns null when the folder is complete. */
-  write: (folder: string) => Promise<Problem | null>;
+  /**
+   * Returns null when the folder is complete. `signal` says that someone stopped
+   * the command. It then returns a problem, so the run leaves nothing.
+   */
+  write: (folder: string, signal: AbortSignal) => Promise<Problem | null>;
   /** A test passes its own. */
   rename?: (from: string, to: string) => void;
 }): Promise<Replaced<Problem>> {
@@ -551,9 +565,12 @@ export async function replaceFolder<Problem>({
   const work = createWork(out);
   // The rights of `work` are for one person, and those of a new folder are not.
   const [next, old] = [join(work, "new"), join(work, "old")];
+  const stopping = new AbortController();
+  const stop = () => stopping.abort();
+  for (const name of STOP_SIGNALS) process.on(name, stop);
   try {
     mkdirSync(next);
-    const problem = await write(next);
+    const problem = await write(next, stopping.signal);
     if (problem !== null) return { kind: "failed", problem };
     removeEmptyFolders(next);
     // Before the looks, so a save after the last one does not fit this code.
@@ -583,6 +600,7 @@ export async function replaceFolder<Problem>({
     moveBack(new Error(late));
     return { kind: "refused", reason: late };
   } finally {
+    for (const name of STOP_SIGNALS) process.off(name, stop);
     // This run made it a moment ago, and it is not complete.
     rmSync(next, { recursive: true, force: true, maxRetries: 5 });
     // It stays when it still has the old output.

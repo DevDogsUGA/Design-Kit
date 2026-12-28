@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import {
   BUNDLE_FILE_NAME,
   BUNDLE_LIMITS,
@@ -24,10 +24,12 @@ import {
   describeKept,
   describeMountPoint,
   describeRecovered,
+  digestOfStorybook,
   type FileHashes,
   findMismatch,
   hashFiles,
   isMountPoint,
+  isRunAtWork,
   measureFolder,
   overlap,
   recoverOutput,
@@ -44,6 +46,7 @@ import { toPosixPath } from "../core/stories";
 import { type GateApp, type GateFile, readGateFile } from "../gate/gate-file";
 import { isRecord } from "../host/values";
 import { hasCode } from "../review/lock";
+import { formatShown, SHOWN_FILE_NAME } from "../review/page/shown";
 import { createResult, errorDiagnostic, refuse } from "./add";
 
 const PAGE_FILES = ["index.html", "page.js", "page.css", "studio.css"] as const;
@@ -62,6 +65,8 @@ export interface ReviewPageOptions extends SharedCliOptions {
   assets?: string;
   /** Copies the built Storybook of an app. A test passes its own. */
   copy?: (from: string, to: string) => void;
+  /** Reads a bundle once more after its copy. A test passes its own. */
+  hash?: (folder: string) => FileHashes;
 }
 
 const copyFolder = (from: string, to: string): void =>
@@ -110,20 +115,38 @@ export async function runReviewPage(
 
   const isNew = !existsSync(out);
   /** Returns the result of the command after a problem. */
-  const write = async (page: string): Promise<CommandResult | null> => {
+  const write = async (
+    page: string,
+    signal: AbortSignal,
+  ): Promise<CommandResult | null> => {
     for (const name of PAGE_FILES)
       copyFileSync(join(assets, name), join(page, name));
     writeFileSync(join(page, GATE_FILE), gate.text);
+    const shown = new Map<string, string>();
     for (const app of gate.file.apps) {
+      const to = join(page, BUNDLES, app.id);
       const found = await copyWhole({
-        ...{ app, copy: options.copy ?? copyFolder },
-        from: join(bundles, app.id),
-        to: join(page, BUNDLES, app.id),
+        ...{ app, to, signal, copy: options.copy ?? copyFolder },
+        ...{ hash: options.hash ?? hashFiles, from: join(bundles, app.id) },
         base: gate.file.change.base.commit,
       });
+      // Node calls the listener of a stop signal only between two tasks.
+      await setImmediate();
+      if (signal.aborted)
+        return refuse(
+          result,
+          1,
+          errorDiagnostic(
+            "review-page.stopped",
+            "The command was stopped, so there is no new page.",
+          ),
+        );
       if (found === null) return refuse(result, 1, describeChanging(app));
       result.diagnostics.push(...found);
+      const digest = digestOfStorybook(to);
+      if (digest !== null) shown.set(app.id, digest);
     }
+    writeFileSync(join(page, SHOWN_FILE_NAME), formatShown(shown));
     writeFileSync(join(page, LIST), formatList(hashFiles(page)));
     return null;
   };
@@ -156,7 +179,7 @@ function readGate(path: string): { text: string; file: GateFile } | string {
 
 /** How often the command copies a bundle that changes meanwhile. */
 const COPY_TURNS = 4;
-/** `design-kit bundle` puts a new build in place in less time. */
+/** Between two looks at a bundle that something writes. It decides nothing. */
 const PAUSE_MS = 300;
 
 interface CopyOptions {
@@ -166,42 +189,76 @@ interface CopyOptions {
   /** The commit that the check compared with. */
   base: string;
   copy: (from: string, to: string) => void;
+  hash: (folder: string) => FileHashes;
+  signal: AbortSignal;
 }
 
 /**
  * Copies the bundle of an app, all of it from one build. Someone can build it
  * again meanwhile, and then the command copies it once more. Returns null when
- * it changed each time.
+ * it changed each time, or after a stop signal.
  *
  * The digests in `review.json` say at once that a copy is whole. When they do
- * not fit, a second look at the source decides. The same files in it mean that
- * someone edited the bundle before, or that its digests were never right.
+ * not fit, the command compares the copy with its source. The same files, in a
+ * folder that nothing replaced since before the copy, mean that someone edited
+ * the bundle before, or that its digests were never right.
  */
 async function copyWhole(options: CopyOptions): Promise<Diagnostic[] | null> {
-  const { from, to, app } = options;
+  const { from, to, app, hash, signal } = options;
   let last: BundleProblem | null = null;
-  for (let turn = 1; turn <= COPY_TURNS; turn += 1) {
-    if (turn > 1) rmSync(to, { recursive: true, force: true });
+  let isWaiting = false;
+  for (let turn = 1; turn <= COPY_TURNS && !signal.aborted;) {
+    rmSync(to, { recursive: true, force: true });
+    const source = identityOf(from);
     const copied = unlessGone(() => copyOnce(options));
-    if (copied?.kind === "copied" && copied.mismatch === null)
-      return copied.diagnostics;
     if (copied?.kind === "problem") {
-      // The folder is gone for a moment while a new build takes its place.
-      if (copied.problem === last)
+      // `design-kit bundle` moves the folder away before the new one comes. Its
+      // work folder is there from before that until after it.
+      if (isRunAtWork(from)) {
+        if (!isWaiting)
+          process.stderr.write(
+            `Waiting for the design-kit bundle that writes ${from}.\n`,
+          );
+        [isWaiting, last] = [true, null];
+        await pause(signal);
+      } else if (copied.problem === last)
         return [describe(copied.problem, app.folder, app.id)];
-      last = copied.problem;
-    } else last = null;
-    await sleep(PAUSE_MS);
-    if (copied?.kind === "copied" && unlessGone(() => isSame(from, to)))
+      // The run can have ended between the two looks, so there is one more.
+      else last = copied.problem;
+      continue;
+    }
+    last = null;
+    if (copied?.mismatch === null) return copied.diagnostics;
+    if (
+      copied &&
+      unlessGone(() => isSame(hash(from), hash(to))) &&
+      source !== null &&
+      identityOf(from) === source
+    )
       return [
         ...copied.diagnostics,
         // The message about an image says already what is wrong.
         ...(copied.diagnostics.length > 0
           ? []
-          : [describeChanged(app, copied.mismatch ?? "")]),
+          : [describeChanged(app, copied.mismatch)]),
       ];
+    turn += 1;
+    await pause(signal);
   }
   return null;
+}
+
+/** Ends early after a stop signal. */
+const pause = (signal: AbortSignal): Promise<void> =>
+  sleep(PAUSE_MS, undefined, { signal }).catch(() => {});
+
+/**
+ * Another text after something replaced the folder. The system can give the
+ * number of a deleted folder to a new one, but the time then differs.
+ */
+function identityOf(folder: string): string | null {
+  const found = lstatSync(folder, { bigint: true, throwIfNoEntry: false });
+  return found ? `${found.dev}:${found.ino}:${found.ctimeNs}` : null;
 }
 
 type Copied =
@@ -238,9 +295,8 @@ function unlessGone<T>(job: () => T): T | null {
   }
 }
 
-/** True when the source still has each file of the copy, and no other preview. */
-function isSame(from: string, to: string): boolean {
-  const [source, copied] = [hashFiles(from), hashFiles(to)];
+/** True when the source has each file of the copy, and no other preview. */
+function isSame(source: FileHashes, copied: FileHashes): boolean {
   const isPreview = (path: string) => path.startsWith(`${STORYBOOK_FOLDER}/`);
   return (
     [...copied].every(([path, hash]) => source.get(path) === hash) &&
@@ -335,7 +391,7 @@ const describeChanged = (
 ): Diagnostic => ({
   id: "review-page.bundle-changed",
   severity: "warning",
-  message: `The bundle for ${nameApp(folder)} is not as design-kit bundle wrote it. ${mismatch} The page has the files as they are now.`,
+  message: `The bundle for ${nameApp(folder)} does not fit its ${BUNDLE_FILE_NAME}. ${mismatch} The page has the files as they are now.`,
   fix: "Build the bundle again with design-kit bundle, unless you changed it on purpose.",
 });
 
@@ -350,7 +406,7 @@ function describe(
         id: "review-page.no-bundle",
         severity: "warning",
         message: `There is no bundle for ${app}, so the page shows no previews of it.`,
-        fix: `Run design-kit bundle in the app with --out <folder>/${id}, and pass the folder as --bundle.`,
+        fix: `Run design-kit bundle in the app with --out <folder>/${id}, and pass the folder as --bundle. When it still runs on another computer, wait until it has ended, and run this command again.`,
       }
     : {
         id: "review-page.bundle-refused",

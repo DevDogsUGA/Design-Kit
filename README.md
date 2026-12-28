@@ -599,7 +599,9 @@ The first command exits with 1 while components wait for a review, and it still 
 - `--bundle <folder>` has the output of `design-kit bundle` for each app. The name of a subfolder is `root` for an app at the root of the repository, and otherwise the path of the app with `--` for each slash, such as `apps--web`. An app without a bundle gets no previews, and the others still work.
 - `--out <folder>` gets the page. The rules for [the output folder](#the-output-folder) hold for it too.
 
-You can build a bundle again while the command copies it. The command notices that and copies the new one, so the page never has parts of two builds.
+You can build a bundle again with `design-kit bundle` while the command copies it. The command notices that and copies the new one, so the page has the files of one build. When an app has no bundle yet and `design-kit bundle` is at work on it on the same computer, the command waits until that run has ended. It does not see a run on another computer or in another container.
+
+The command also writes `shown.json`, with a digest of the Storybook files that it copied for each app. The page uses it to tell whether a comment on an element belongs to the previews on screen.
 
 ![The Design step with the list of changed components, the preview of an event card, and a comment on one of its elements](docs/review-page.png)
 
@@ -635,15 +637,16 @@ The previews run the code of the pull request, so each one runs in a frame with 
 
 These diagnostics are errors and warnings of the command itself:
 
-| ID                            | Meaning                                                                                                               |
-| :---------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| `review-page.gate-invalid`    | Nobody can read the file for `--gate`, or it is damaged or from a newer version                                       |
-| `review-page.folders-overlap` | One of the folders for `--bundle` and `--out` is inside the other                                                     |
-| `review-page.bundle-changing` | The bundle of an app changed each of the four times that the command copied it. Run it again after the build          |
-| `review-page.bundle-changed`  | A warning. The bundle of an app does not fit its `review.json`, because someone changed it after the build            |
-| `review-page.no-bundle`       | A warning. An app has no bundle, so the page shows no previews of it                                                  |
-| `review-page.bundle-refused`  | A warning. The bundle of an app lacks a file, has a link, or has a `review.json` that is too large, so it is left out |
-| `review-page.images-refused`  | A warning. An image or `images.json` is wrong, so it is left out                                                      |
+| ID                            | Meaning                                                                                                                                     |
+| :---------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------ |
+| `review-page.gate-invalid`    | Nobody can read the file for `--gate`, or it is damaged or from a newer version                                                             |
+| `review-page.folders-overlap` | One of the folders for `--bundle` and `--out` is inside the other                                                                           |
+| `review-page.bundle-changing` | The bundle of an app changed each of the four times that the command copied it. Run it again after the build                                |
+| `review-page.bundle-changed`  | A warning. The bundle of an app does not fit its `review.json`, so something changed it after the build. The page has the files as they are |
+| `review-page.stopped`         | A stop signal, such as Ctrl+C, ended the command, so there is no new page                                                                   |
+| `review-page.no-bundle`       | A warning. An app has no bundle, so the page shows no previews of it                                                                        |
+| `review-page.bundle-refused`  | A warning. The bundle of an app lacks a file, has a link, or has a `review.json` that is too large, so it is left out                       |
+| `review-page.images-refused`  | A warning. An image or `images.json` is wrong, so it is left out                                                                            |
 
 ### Publish a design review
 
