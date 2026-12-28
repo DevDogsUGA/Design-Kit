@@ -48,11 +48,15 @@ const markName = (mark: Mark | undefined): string | null => {
   return mark.verdict === "approved" ? "Approved" : "Needs a change";
 };
 
+const listFew = (names: readonly string[], most: number): string =>
+  names.length > most
+    ? `${names.slice(0, most).join(", ")} and ${names.length - most} more`
+    : listNames(names);
+
 // ---- The list
 
 const PLACE_TITLES = {
   review: "Changed in this pull request",
-  user: "Use a changed component",
   other: "All other components",
   removed: "Removed",
 } as const satisfies Record<PageItem["place"], string>;
@@ -68,7 +72,7 @@ export function ItemList({
 }) {
   const [showsOthers, setShowsOthers] = useState(false);
   const others = items.filter(({ place }) => place === "other");
-  const places = (["review", "user", "removed", "other"] as const).filter(
+  const places = (["review", "removed", "other"] as const).filter(
     (place) =>
       items.some((item) => item.place === place) &&
       (place !== "other" || showsOthers),
@@ -134,6 +138,7 @@ function ItemLink({
         <strong>{item.name}</strong>
         <small>
           {STATE_NAMES[item.gate.state]}
+          {!item.isOwnChange && ` through ${listFew(item.because, 2)}`}
           {mark && (
             <span
               className={mark.verdict === "approved" ? "done" : "noted"}
@@ -315,11 +320,8 @@ export function ItemPanel({
         )}
         {item.because.length > 0 && (
           <p>
-            It uses {listNames(item.because.slice(0, 10))}
-            {item.because.length > 10 ? " and more" : ""}
-            {item.place === "user"
-              ? ". Look whether it still fits. It needs no approval."
-              : ", which changed too."}
+            It uses {listFew(item.because, 10)}, which changed too.
+            {!item.isOwnChange && " None of its own files changed."}
           </p>
         )}
         {gate.files.length > 0 && (

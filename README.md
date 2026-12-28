@@ -372,7 +372,7 @@ A design review of a pull request is one normal comment on it, and a status show
 
 ### Check a design review
 
-`design-kit gate --host local` compares the last commit with its merge base with the default branch. It says whether the design review of the changed components passed, and exits with 0 when it did and 1 when it did not. A wrong flag, a damaged config or a missing default branch exits with 2. Files that are not committed do not count, and the command says so when there are some. It needs the packages of the app, and runs no hook, filter or code of the change.
+`design-kit gate --host local` compares the last commit with its merge base with the default branch. It says whether the design review of the changed components passed, and exits with 0 when it did and 1 when it did not. A wrong flag, a damaged config, a missing default branch and every other error exit with 2. Files that are not committed do not count, and the command says so when there are some. It needs the packages of the app, and runs no hook, filter or code of the change.
 
 With `--json`, the field `gate` has the state, the text, and each changed component with its review hash. A review that waits is no error, so `diagnostics` can be empty while the exit code is 1.
 
@@ -572,10 +572,10 @@ Run `design-kit bundle --out base-bundle --head <commit>` in a checkout of the m
 
 - The command uses the package `playwright` and the Chromium of your app. Without them, the bundle has no images.
 - A component gets images when one of its files changed. A change only in `.storybook` or in a package gives none.
-- It takes at most 20 pairs, one for each story and theme, at the desktop size. Components that changed themselves come first, then those that use a changed one, then new ones. A new story has only an image after.
+- It takes at most 20 pairs, one for each story and theme, at the desktop size. Each component gets one pair before any gets a second. Components that changed themselves come first, then those that use a changed one, then new ones. A new story has only an image after.
 - It stops a story after 20 seconds, and the whole work after 5 minutes. A story that fails does not stop the others.
 - Animations are off, the clock stands still, and a story reaches no other site.
-- Two images count as the same when fewer than 0.1% of their pixels differ.
+- Two images count as the same when fewer than 10 of their pixels differ.
 
 The images only help a person to look. They change no result of the design review. A problem with them is a warning, and the exit code stays 0:
 

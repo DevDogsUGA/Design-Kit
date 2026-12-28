@@ -58,12 +58,52 @@ const OPEN_LINES = 2000;
 export const countLines = (file: FileDiff): number =>
   file.kind === "text" ? file.diff.split("\n").length - 1 : 0;
 
+interface WithFiles {
+  story: string;
+  gate: { files: readonly FileDiff[] };
+}
+
+export interface Section<Item> {
+  item: Item;
+  /** Their lines show here. */
+  files: FileDiff[];
+  /** Files of this item whose lines show in the section of another one. */
+  elsewhere: { item: Item; paths: string[] }[];
+}
+
+/**
+ * A shared file belongs to each item that uses it, and its lines show once: with
+ * the item that the person asked for, or else with the first one.
+ */
+export function shareFiles<Item extends WithFiles>(
+  items: readonly Item[],
+  wanted: string | null,
+): Section<Item>[] {
+  const homes = new Map<string, Item>();
+  const first = items.filter(({ story }) => story === wanted);
+  for (const item of [...first, ...items])
+    for (const { path } of item.gate.files)
+      if (!homes.has(path)) homes.set(path, item);
+  return items.map((item) => {
+    const others = new Map<Item, string[]>();
+    for (const { path } of item.gate.files) {
+      const home = homes.get(path)!;
+      if (home !== item) others.set(home, [...(others.get(home) ?? []), path]);
+    }
+    return {
+      item,
+      files: item.gate.files.filter(({ path }) => homes.get(path) === item),
+      elsewhere: [...others].map(([other, paths]) => ({ item: other, paths })),
+    };
+  });
+}
+
 /**
  * The files whose lines show at once, until they have `OPEN_LINES` together. The
  * component that the person asked for comes first.
  */
 export function openAtFirst(
-  items: readonly { story: string; gate: { files: readonly FileDiff[] } }[],
+  items: readonly WithFiles[],
   wanted: string | null,
 ): ReadonlySet<FileDiff> {
   const first = items.filter(({ story }) => story === wanted);

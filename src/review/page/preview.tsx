@@ -240,6 +240,9 @@ export function Preview({
               title={title}
               onLoad={waitForReport}
               sandbox={SANDBOX}
+              // Chromium lets no frame of another origin call focus() without
+              // this, and then the play function of a story can fail.
+              allow="focus-without-user-activation *"
               // The script in the preview answers only this origin.
               referrerPolicy="origin"
               style={{

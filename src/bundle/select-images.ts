@@ -29,7 +29,9 @@ export interface WantedImages {
  *
  * Items that changed themselves come first, then those that only use a changed
  * one, then new ones, because nobody can compare a new one with anything. Within
- * them the order is that of the bundle and of the story file.
+ * them the order is that of the bundle and of the story file. The first variation
+ * of each item comes before the second one of any, so that an item with many
+ * leaves room for the others.
  */
 export function selectImages(
   head: Pick<ReviewBundle, "items" | "colorSchemes">,
@@ -47,7 +49,7 @@ export function selectImages(
     const rank = rankOf(item, old.has(item.story), changes);
     if (rank !== null) groups[rank].push(item);
   }
-  const all = [...groups.own, ...groups.used, ...groups.added].flatMap(
+  const perItem = [...groups.own, ...groups.used, ...groups.added].map(
     (item) => {
       const before = old.get(item.story);
       return item.stories.flatMap(({ id, slug }) =>
@@ -65,6 +67,10 @@ export function selectImages(
       );
     },
   );
+  const all = [
+    ...perItem.flatMap((images) => images.slice(0, 1)),
+    ...perItem.flatMap((images) => images.slice(1)),
+  ];
   const wanted = all.slice(0, IMAGE_LIMITS.pairs);
   return { wanted, leftOut: all.length - wanted.length };
 }

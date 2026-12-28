@@ -600,7 +600,8 @@ describe("design-kit gate --host local", () => {
         },
         { story: CARD, verdict: "approved", hash: await hashOf(CARD) },
       );
-      const out = join(folder, "gate.json");
+      // The command makes the folder too.
+      const out = join(folder, "new/trial/gate.json");
       const result = await runJson("--out", out);
       expect(result.exitCode).toBe(0);
       expect(result.created).toEqual([out]);
@@ -625,7 +626,7 @@ describe("design-kit gate --host local", () => {
 
     it("refuses a name that is no app", async () => {
       const result = await runJson("--app", "apps/wbe");
-      expect(result.exitCode).toBe(1);
+      expect(result.exitCode).toBe(2);
       expect(result.diagnostics[0]?.message).toContain("apps/wbe");
       for (const name of ["", "..", "/apps", "apps//web"])
         expect((await runJson("--app", name)).exitCode).toBe(2);
@@ -668,6 +669,13 @@ describe("design-kit gate --host local", () => {
     expect(result.exitCode).toBe(2);
     expect(idsOf(result)).toEqual(["gate.no-change"]);
     expect(result.diagnostics[0]?.fix).toContain("git remote set-head");
+  });
+
+  it("exits with another code for an error than for a review that waits", async () => {
+    writeFileSync(join(folder, "file"), "");
+    const result = await runJson("--out", join(folder, "file/gate.json"));
+    expect(idsOf(result)).toEqual(["gate.failed"]);
+    expect(result.exitCode).toBe(2);
   });
 
   it("needs a host that it knows", async () => {

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type {
   CommandResult,
   Diagnostic,
@@ -157,15 +157,18 @@ export async function runLocalGate(
     settings,
   });
   await gatekeeper.setGate(head, { name: GATE_NAME, ...decision });
-  if (options.out !== undefined)
+  if (options.out !== undefined) {
+    const out = resolve(options.out);
+    mkdirSync(dirname(out), { recursive: true });
     writeFileSync(
-      resolve(options.out),
+      out,
       await writeGateFile(root, {
         ...{ host: "local", repository: null, change },
         ...{ reading, changes, decision, createdAt: new Date() },
         authorCanApprove: settings.authorCanApprove,
       }),
     );
+  }
 
   const warning = await findUncommitted(root);
   return {

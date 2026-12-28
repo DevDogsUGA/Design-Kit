@@ -39,7 +39,7 @@ describe("imagesOf", () => {
     ]);
     expect(imagesOf(state, item, "plain", "light")).toEqual({
       ...{ kind: "images", before: "1-before.png", after: "1-after.png" },
-      text: expect.stringContaining("at least 0.1% of the pixels differ"),
+      text: expect.stringContaining("at least 10 pixels differ"),
       ...{ width: 1280, height: 800 },
     });
     expect(imagesOf(state, item, "plain", "dark")).toMatchObject({
@@ -57,7 +57,7 @@ describe("imagesOf", () => {
 
   it("says who measured the difference, and what counts as none", () => {
     expect(textOf(read([{ ...CHANGED, state: "same" }]))).toBe(
-      "The build of the pull request measured that fewer than 0.1% of the pixels differ. It does not count a pixel whose red, green, blue and opacity each differ by at most 3 of 255.",
+      "The build of the pull request measured that fewer than 10 pixels differ. It does not count a pixel whose red, green, blue and opacity each differ by at most 3 of 255.",
     );
   });
 
@@ -88,21 +88,21 @@ describe("imagesOf", () => {
   });
 
   it("gives no reason that images.json does not name", () => {
-    for (const state of [read([CHANGED], 7), read([])])
-      expect(textOf(state, "other")).toBe(
-        "There are no images of this story in this theme.",
-      );
+    expect(textOf(read([]), "other")).toBe(
+      "There are no images of this story in this theme.",
+    );
+    expect(textOf(read([CHANGED], 7), "other")).toBe(
+      "There are no images of this story in this theme. The build takes at most 20 pairs in a limited time, and it left out 7 variations of this app.",
+    );
   });
 
   it("says nothing about a component that did not change", () => {
-    for (const other of ["user", "other"] as const) {
-      const unchanged = { story: "b.tsx", place: other };
-      for (const state of [
-        read([CHANGED], 3),
-        { kind: "none" as const },
-        { kind: "failed" as const, reason: "x" },
-      ])
-        expect(imagesOf(state, unchanged, "plain", "light")).toBeNull();
-    }
+    const unchanged = { story: "b.tsx", place: "other" } as const;
+    for (const state of [
+      read([CHANGED], 3),
+      { kind: "none" as const },
+      { kind: "failed" as const, reason: "x" },
+    ])
+      expect(imagesOf(state, unchanged, "plain", "light")).toBeNull();
   });
 });

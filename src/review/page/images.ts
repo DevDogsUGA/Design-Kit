@@ -4,8 +4,13 @@
  * no approval depends on them.
  */
 import { SAME_BELOW, SMALL_STEP } from "../../bundle/compare-images";
-import type { BundleImages, ImageResult } from "../../bundle/images-file";
+import {
+  type BundleImages,
+  IMAGE_LIMITS,
+  type ImageResult,
+} from "../../bundle/images-file";
 import type { ColorScheme } from "../../theme/types";
+import { count } from "../ui/context";
 import type { PageItem } from "./items";
 
 export type ImagesState =
@@ -60,10 +65,13 @@ export function imagesOf(
           width: image.width,
           height: image.height,
         };
-  // The file does not say why, so the page does not either.
-  return isChanged
-    ? note("There are no images of this story in this theme.")
-    : null;
+  if (!isChanged) return null;
+  const { leftOut } = state.images;
+  return note(
+    leftOut === 0
+      ? "There are no images of this story in this theme."
+      : `There are no images of this story in this theme. The build takes at most ${IMAGE_LIMITS.pairs} pairs in a limited time, and it left out ${count(leftOut, "variation")} of this app.`,
+  );
 }
 
 /**
@@ -76,7 +84,7 @@ export const textOfLoaded = (
 ): string | null =>
   before === null || (loaded.has(before) && loaded.has(after)) ? text : null;
 
-const PART = `${SAME_BELOW * 100}% of the pixels`;
+const PART = `${SAME_BELOW} pixels`;
 /** What `compare-images.ts` leaves out. */
 const LEFT_OUT = `It does not count a pixel whose red, green, blue and opacity each differ by at most ${SMALL_STEP} of 255.`;
 const TEXTS = {

@@ -90,14 +90,14 @@ describe("comparePictures", () => {
       page(box, { ...icon, color: BLUE }),
       page(box, { ...icon, color: [255, 255, 255] }),
     );
-    // 25 pixels are few of the page, and more than 0.1% of the content.
+    // 25 pixels are few of the page, and more than the limit of 10.
     expect(isSame).toBe(false);
   });
 
   it.each([
-    [11, true],
-    [13, false],
-  ])("counts %i of 12144 pixels: %s", (width, isSame) => {
+    [9, true],
+    [10, false],
+  ])("counts %i different pixels as the same: %s", (width, isSame) => {
     const line = { x: 120, y: 120, width, height: 1, color: BLUE };
     expect(comparePictures(page(box), page(box, line)).isSame).toBe(isSame);
   });
@@ -168,8 +168,8 @@ describe("selectImages", () => {
     );
     expect(namesOf(wanted)).toEqual([
       "changed/plain/light",
-      "changed/extra/light new",
       "less/plain/light",
+      "changed/extra/light new",
     ]);
     expect(leftOut).toBe(0);
   });
@@ -193,9 +193,10 @@ describe("selectImages", () => {
       "card/plain/light",
       // The order of the story file, and not of the alphabet.
       "button/z/light",
-      "button/a/light",
       "form/plain/light",
       "new/plain/light new",
+      // The second one of any item comes after the first one of each.
+      "button/a/light",
     ]);
   });
 
@@ -210,6 +211,19 @@ describe("selectImages", () => {
       "a/plain/light",
       "a/plain/dark new",
     ]);
+  });
+
+  it("leaves room for each item when one has many variations", () => {
+    const slugs = Array.from({ length: 30 }, (_, index) => `s${index}`);
+    const { wanted } = selectImages(
+      light(item("many", { a: "2" }, { slugs }), item("tag", { b: "2" })),
+      light(item("many", { a: "1" }, { slugs }), item("tag", { b: "1" })),
+    );
+    expect(namesOf(wanted).slice(0, 2)).toEqual([
+      "many/s0/light",
+      "tag/plain/light",
+    ]);
+    expect(wanted).toHaveLength(20);
   });
 
   it("counts what is over 20", () => {

@@ -1,5 +1,5 @@
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type { CommandResult } from "../core/cli-types";
 import {
   type AppsReading,
@@ -118,6 +118,7 @@ export async function runGitHubGate(
       createdAt: (deps.now ?? (() => new Date()))(),
     });
     isUnproven = true;
+    mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, text);
   };
 

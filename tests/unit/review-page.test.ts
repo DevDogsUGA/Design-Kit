@@ -112,7 +112,7 @@ const find = (items: readonly PageItem[], story: string): PageItem => {
 };
 
 describe("listPageItems", () => {
-  it("puts changed, new and unknown items first, then their users, then the rest", () => {
+  it("puts changed, new and unknown items first, then the rest", () => {
     const file = gate([
       gateItem("rest.tsx", "unchanged"),
       gateItem("page.tsx", "unchanged"),
@@ -145,14 +145,13 @@ describe("listPageItems", () => {
       "review button.tsx",
       "review new.tsx",
       "review odd.tsx",
-      "user card.tsx",
-      "user page.tsx",
+      "other card.tsx",
+      "other page.tsx",
       "other rest.tsx",
       "removed gone.tsx",
     ]);
-    expect(find(items, "card.tsx").because).toEqual(["Button"]);
-    // Page uses Button only through Card.
-    expect(find(items, "page.tsx").because).toEqual(["Card"]);
+    // Its hash covers Button, so the gate knows that Button cannot affect it.
+    expect(find(items, "card.tsx").because).toEqual([]);
     expect(find(items, "button.tsx").because).toEqual([]);
   });
 
@@ -177,6 +176,43 @@ describe("listPageItems", () => {
       approval: { kind: "open" },
     });
     expect(find(items, "button.tsx").because).toEqual([]);
+  });
+
+  it("puts items with an own change before those that changed through another", () => {
+    const changed = (story: string, ...paths: string[]) => ({
+      ...gateItem(story, "changed"),
+      files: paths.map((path) => ({
+        ...{ path, oldPath: null, isRemoved: false },
+        ...{ kind: "text" as const, diff: "" },
+      })),
+    });
+    const file = gate([
+      changed("card.tsx", "button.css"),
+      changed("form.tsx", "button.css", "form.css"),
+      changed("odd.tsx"),
+      changed("button.tsx", "button.css"),
+    ]);
+    const items = listPageItems(
+      file,
+      bundles(file, {
+        root: bundle([
+          item("card.tsx", ["button.tsx"], "A card"),
+          item("form.tsx", ["button.tsx"], "Form"),
+          item("odd.tsx", ["button.tsx"], "Odd"),
+          item("button.tsx", [], "Button"),
+        ]),
+      }),
+    );
+    // Nothing says which file of Odd changed, so it counts as its own.
+    expect(
+      items.map(({ story, isOwnChange }) => `${story} ${isOwnChange}`),
+    ).toEqual([
+      "button.tsx true",
+      "form.tsx true",
+      "odd.tsx true",
+      "card.tsx false",
+    ]);
+    expect(find(items, "card.tsx").because).toEqual(["Button"]);
   });
 
   it("keeps the items of each app together, in the order of the file", () => {

@@ -980,7 +980,8 @@ async function runSafely(
     if (error instanceof PromptCancelledError) return CANCELLED_EXIT_CODE;
     const result = createResult(command);
     result.ok = false;
-    result.exitCode = 1;
+    // The 1 of this command says that a review waits.
+    result.exitCode = command === "gate" ? 2 : 1;
     result.diagnostics.push({
       id: `${command}.failed`,
       severity: "error",

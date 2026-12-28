@@ -89,7 +89,13 @@ export const Panel = () => <section><Tile title="In a panel" /></section>;
 `,
   "panel.stories.tsx": `import { Panel } from "./panel";
 export default { title: "Check/Panel", component: Panel };
-export const Plain = {};
+export const Plain = {
+  play: ({ canvasElement }: { canvasElement: HTMLElement }) => {
+    const button = canvasElement.querySelector("button")!;
+    button.focus();
+    if (document.activeElement !== button) throw new Error("No focus");
+  },
+};
 `,
   "hostile.tsx": `import { useEffect, useState } from "react";
 const attacks: Record<string, () => void> = {
@@ -459,9 +465,9 @@ try {
   await shoot(page, "overview");
   const names = await list().getByRole("link").allInnerTexts();
   check(
-    "Changed, new and unknown items come first, then their users",
+    "Changed, new and unknown items come first, and the rest is hidden",
     names.map((name) => name.split("\n")[0]).join("|") ===
-      ["Tile", HOSTILE, "odd", "Panel", "gone"].join("|"),
+      ["Tile", HOSTILE, "odd", "gone"].join("|"),
     names.join(" | ").replaceAll("\n", " "),
   );
   check(
@@ -469,7 +475,7 @@ try {
     (await list().getByRole("heading", { level: 3 }).count()) === 0,
   );
   const others = page.getByRole("checkbox", {
-    name: "Show the other components (1)",
+    name: "Show the other components (2)",
   });
   const alone = list().getByRole("link", { name: "alone" });
   await others.check();
@@ -564,13 +570,15 @@ try {
       return (await button("Approve").count()) === 0;
     })(),
   );
+  await others.check();
   await list().getByRole("link", { name: "Panel" }).click();
   await frame().getByText("In a panel").waitFor();
   check(
-    "An item that uses a changed one says so and needs no approval",
-    (await page.getByText("It uses Tile.").isVisible()) &&
+    "An item that did not change needs no approval",
+    (await page.getByText("It uses Tile").count()) === 0 &&
       (await button("Approve").count()) === 0,
   );
+  await others.uncheck();
 
   // ---- The images before and after
   const pair = page.getByRole("region", { name: "Before and after" });
@@ -598,7 +606,7 @@ try {
     "Before and After are below the live preview",
     both.join() ===
       `Before: Tile, Plain, ${firstTheme} 1200,After: Tile, Plain, ${firstTheme} 1200` &&
-      (await measured.innerText()).includes("at least 0.1% of the pixels") &&
+      (await measured.innerText()).includes("at least 10 pixels") &&
       (await frame().getByRole("heading", { name: "Hello" }).isVisible()),
     both.join(),
   );
@@ -960,7 +968,9 @@ try {
     // The hash of Panel covers Tile, so both changed.
     "The page reads what the check of a change wrote",
     found.map((name) => name.replaceAll("\n", " ")).join("|") ===
-      ["Panel Changed", "Tile Changed", `${HOSTILE} New`].join("|"),
+      ["Tile Changed", "Panel Changed through Tile", `${HOSTILE} New`].join(
+        "|",
+      ),
     found.join(" | ").replaceAll("\n", " "),
   );
   await step("Code");
@@ -979,6 +989,12 @@ try {
     await page.getByRole("heading", { name, exact: true }).waitFor();
     if (name === "Panel")
       await page.getByText("It uses Tile, which changed too.").waitFor();
+    await page.locator('button:text-is("Approve"):enabled').waitFor();
+    if (name === "Panel")
+      check(
+        "A story can move the focus in its preview",
+        (await page.getByText("The story reported an error").count()) === 0,
+      );
     await button("Approve").click();
     await page.getByText("Undo the approval").waitFor();
   }

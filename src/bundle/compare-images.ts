@@ -6,8 +6,11 @@ import type { Picture } from "./png";
 
 /** A channel has 256 steps. Up to this many are no difference. */
 export const SMALL_STEP = 3;
-/** Below this part of all pixels, two pictures are the same. */
-export const SAME_BELOW = 0.001;
+/**
+ * With fewer different pixels, two pictures are the same. It is no part of all
+ * pixels, because a round corner is a very small part of a wide picture.
+ */
+export const SAME_BELOW = 10;
 /** Empty pixels around the content. */
 const MARGIN = 16;
 
@@ -29,12 +32,11 @@ export interface Comparison {
 export function comparePictures(before: Picture, after: Picture): Comparison {
   const area = areaOf([before, after]);
   const [first, second] = [cut(before, area), cut(after, area)];
-  const { width, height } = first;
   let different = 0;
   for (let at = 0; at < first.pixels.length; at += 4)
     if (isDifferent(first.pixels, at, second.pixels, at)) different += 1;
   return {
-    isSame: different < width * height * SAME_BELOW,
+    isSame: different < SAME_BELOW,
     before: first,
     after: second,
   };

@@ -6,6 +6,7 @@ import {
   lineLink,
   openAtFirst,
   parseDiff,
+  shareFiles,
   visibleText,
 } from "../../src/review/page/diff";
 import { placeLink, readPlace } from "../../src/review/page/place";
@@ -86,6 +87,39 @@ describe("the diff of a file", () => {
     ]);
     expect(open("wanted")).toEqual([
       ...["wanted.tsx", "short.tsx", "1.tsx", "2.tsx", "3.tsx"],
+    ]);
+  });
+
+  it("shows a shared file once, with the item that the person asked for", () => {
+    const of = (story: string, ...paths: string[]) => ({
+      story,
+      gate: {
+        files: paths.map((path) => ({
+          ...{ path, oldPath: null, isRemoved: false },
+          ...{ kind: "text" as const, diff: "" },
+        })),
+      },
+    });
+    const items = [
+      of("card", "card.tsx", "theme.css"),
+      of("tag", "tag.tsx", "theme.css"),
+      of("page", "theme.css"),
+    ];
+    const read = (wanted: string | null) =>
+      shareFiles(items, wanted).map(({ item, files, elsewhere }) => [
+        item.story,
+        files.map(({ path }) => path),
+        elsewhere.map((one) => [one.item.story, one.paths]),
+      ]);
+    expect(read(null)).toEqual([
+      ["card", ["card.tsx", "theme.css"], []],
+      ["tag", ["tag.tsx"], [["card", ["theme.css"]]]],
+      ["page", [], [["card", ["theme.css"]]]],
+    ]);
+    expect(read("tag")).toEqual([
+      ["card", ["card.tsx"], [["tag", ["theme.css"]]]],
+      ["tag", ["tag.tsx", "theme.css"], []],
+      ["page", [], [["tag", ["theme.css"]]]],
     ]);
   });
 

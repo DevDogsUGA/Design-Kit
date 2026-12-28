@@ -35,12 +35,15 @@ export interface PageItem {
   name: string;
   app: GateApp;
   gate: GateItem;
-  place: "review" | "user" | "other" | "removed";
+  place: "review" | "other" | "removed";
   /**
-   * Names of what it imports that changed, or that uses a changed item. The gate
-   * counts every import, so an item can be "changed" for this reason alone.
+   * Names of what it imports that changed too. The gate counts every import, so
+   * an item can be "changed" for this reason alone. Empty for one that did not
+   * change, because then nothing that it imports did.
    */
   because: string[];
+  /** False when each of its changed files belongs to one of those. */
+  isOwnChange: boolean;
   shown: BundleItem | null;
   approval: Approval;
   /** False when no record can hold the path. */
@@ -87,7 +90,7 @@ export function bundleStateOf(
   };
 }
 
-/** In the order of the page: by place, then by app, then by name. */
+/** In the order of the page: by place, then by app, then with own changes first. */
 export function listPageItems(
   gate: GateFile,
   bundles: ReadonlyMap<string, BundleState>,
@@ -102,7 +105,7 @@ export function listPageItems(
   return PLACES.flatMap((place) => items.filter((one) => one.place === place));
 }
 
-const PLACES = ["review", "user", "other", "removed"] as const;
+const PLACES = ["review", "other", "removed"] as const;
 const STATES: readonly GateItem["state"][] = [
   ...(["changed", "added", "unknown", "unchanged", "removed"] as const),
 ];
@@ -130,24 +133,34 @@ function listAppItems(
       .map(({ story }) => story)
       .filter((story) => shown.has(story)),
   );
+  const changedIn = new Map(
+    items.map(({ story, files }) => [
+      story,
+      new Set(files.map(({ path }) => path)),
+    ]),
+  );
   return items
     .map((gate): PageItem => {
       const { story } = gate;
       const own = placeOf(gate);
-      const because =
-        own !== "removed"
-          ? graph
-              .uses(story)
-              .filter((used) => affected.has(used))
-              .map(nameOf)
+      const used =
+        own === "review"
+          ? graph.uses(story).filter((one) => affected.has(one))
           : [];
       const item = shown.get(story) ?? null;
       const canRequest = own !== "removed" && fitsRecord(story);
       return {
-        ...{ story, app, gate, because, canRequest },
+        ...{ story, app, gate, canRequest },
+        because: used.map(nameOf),
+        isOwnChange:
+          used.length === 0 ||
+          gate.files.length === 0 ||
+          gate.files.some(
+            ({ path }) => !used.some((one) => changedIn.get(one)?.has(path)),
+          ),
         path: pathText(story),
         name: nameOf(story),
-        place: own === "other" && because.length > 0 ? "user" : own,
+        place: own,
         shown: item,
         approval: approvalOf(gate, state, item !== null, canRequest),
       };
@@ -155,6 +168,7 @@ function listAppItems(
     .toSorted(
       (a, b) =>
         STATES.indexOf(a.gate.state) - STATES.indexOf(b.gate.state) ||
+        Number(b.isOwnChange) - Number(a.isOwnChange) ||
         a.name.localeCompare(b.name, "en") ||
         (a.story < b.story ? -1 : 1),
     );
