@@ -122,6 +122,15 @@ async function runJson(...args: string[]): Promise<CommandResult> {
   expect(result.command).toBe("gate");
   return result;
 }
+/** The result, and what it says about a story in Svelte. */
+async function runSvelte() {
+  const { gate } = await runJson();
+  return {
+    state: gate?.state,
+    story: gate?.items.find(({ story }) => story.endsWith(".svelte")),
+    notes: gate?.notes.filter((note) => note.includes("the type of the story")),
+  };
+}
 async function save(...items: RecordItem[]) {
   const file = join(folder, "review.json");
   writeFileSync(file, JSON.stringify({ designKitReview: 1, items }));
@@ -548,6 +557,18 @@ describe("design-kit gate --host local", () => {
       },
     );
 
+    it("holds a component back that becomes a story of another type in a new app", async () => {
+      write("design-kit.json", "{}");
+      write(
+        ".storybook/main.ts",
+        'export default { stories: ["../src/**/*.story.svelte"] };\n',
+      );
+      write("src/badge.story.svelte", "<p>Badge</p>\n");
+      git("rm", "--quiet", BADGE);
+      commit("An app at the root, and no badge");
+      expect(badgeOf(await runJson())).toMatchObject({ state: "unknown" });
+    });
+
     it("lets a component go when the new app has no stories", async () => {
       write("apps/new/design-kit.json", "{}");
       git("rm", "-q", BADGE);
@@ -688,5 +709,55 @@ describe("design-kit gate --host local --add", () => {
     const result = await runJson("--add", join(folder, "missing.md"));
     expect(result.exitCode).toBe(2);
     expect(idsOf(result)).toEqual(["gate.file-unreadable"]);
+  });
+});
+
+describe("a story of a type that the check cannot read", () => {
+  const TAG = `${APP}/src/ui/tag.stories.svelte`;
+  beforeEach(() => {
+    git("switch", "main");
+    write(
+      `${APP}/.storybook/main.ts`,
+      'export default { stories: ["../src/**/*.stories.@(tsx|svelte)"] };\n',
+    );
+    write(TAG, "<p>One</p>\n");
+    commit("A story in Svelte");
+    git("switch", "--create", "feat/tag");
+  });
+
+  it("holds nothing back while it stays the same, and a note names it", async () => {
+    write("README.md", "New\n");
+    commit("Another file");
+    expect(await runSvelte()).toEqual({
+      state: "passed",
+      story: undefined,
+      notes: [expect.stringContaining(TAG)],
+    });
+  });
+
+  it("waits when it changes", async () => {
+    write(TAG, "<p>Two</p>\n");
+    commit("Edit the story");
+    expect(await runSvelte()).toMatchObject({
+      state: "pending",
+      story: {
+        state: "unknown",
+        reasons: [expect.stringContaining(".svelte")],
+      },
+      notes: [],
+    });
+  });
+
+  it("waits when it takes the place of a story that the check can read", async () => {
+    git("rm", "--quiet", CARD);
+    write(`${APP}/src/ui/card.stories.svelte`, "<p>Card</p>\n");
+    commit("Write the story of card in Svelte");
+    expect((await runSvelte()).state).toBe("pending");
+  });
+
+  it("can go", async () => {
+    git("rm", "--quiet", TAG);
+    commit("Delete the story");
+    expect(await runSvelte()).toMatchObject({ state: "passed", notes: [] });
   });
 });

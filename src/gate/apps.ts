@@ -18,6 +18,7 @@ import type { ReviewHashes } from "./hashes";
 import { readBaseHashes, readDecideItems, readGateSettings } from "./items";
 import {
   findUnreadConfig,
+  isReadableStory,
   namesAllStories,
   readStoriesConfig,
 } from "./storybook-files";
@@ -364,6 +365,7 @@ function listWithoutApproval(
     .filter(
       (story) =>
         /\.stories\.[^./]+$/.test(story) &&
+        isReadableStory(story) &&
         !covered.has(story.slice(place.length)),
     );
 }

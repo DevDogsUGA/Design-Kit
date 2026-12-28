@@ -1451,6 +1451,28 @@ describe("the stories in Storybook's config", () => {
     expect(notes).toEqual([]);
   });
 
+  it("can have a type that nobody can read here", async () => {
+    const { items } = await review({
+      files: {
+        ...main(
+          'export default { stories: ["../src/**/*.stories.@(ts|tsx|svelte|json|storyshot)"] };\n',
+        ),
+        "apps/web/src/ui/tag.stories.svelte": "<script></script>\n",
+        "apps/web/src/ui/tag.stories.storyshot": "",
+        "apps/web/src/ui/tag.stories.vue": "",
+      },
+    });
+    expect(Object.keys(items).filter((path) => path.includes("/tag."))).toEqual(
+      ["apps/web/src/ui/tag.stories.svelte"],
+    );
+    expect(items["apps/web/src/ui/tag.stories.svelte"]).toEqual({
+      kind: "unknown",
+      isOnlyStory: true,
+      reasons: [expect.stringContaining('a story of the type ".svelte"')],
+      files: { "apps/web/src/ui/tag.stories.svelte": expect.any(String) },
+    });
+  });
+
   it("give a note when they lead out of the app", async () => {
     const { notes } = await notesOf(
       main(

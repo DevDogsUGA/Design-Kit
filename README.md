@@ -427,13 +427,14 @@ A pull request has one status and one record for all apps. The list of apps come
 
 #### What the check does not notice
 
-These changes hold nothing back. The notes in the summary name the first five:
+These changes hold nothing back. The notes in the summary name the first six:
 
 - The lockfile, a patch of a package, or the settings of the package manager.
 - The config of Vite, PostCSS or Tailwind.
 - Another version of a package in a `package.json`, when no changed component imports it.
 - A story that is gone or renamed to something else while its component stays, and an app that moved to another folder. Only a component with a story in a checked app needs a review. A story that is gone waits only when a new app could show it, or when its file is still there and only code names the stories.
 - An edit of a story that only the code of the Storybook config names, or that is outside the app.
+- An edit of a file behind a story of another type than TypeScript, JavaScript or MDX, such as `.svelte`. When the config of Storybook names such a story as text, a new or edited one holds the status back, because Design-Kit cannot check it.
 - A file that only `import.meta.glob`, an alias in the Vite config or a build script names.
 - A Git ignore rule that changes in which files Tailwind looks for classes.
 

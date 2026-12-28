@@ -18,7 +18,8 @@
  * `onNote` gets what the reader sees that it cannot read: stories that only code
  * names, stories outside the app, and paths in the preview HTML without a file.
  */
-import { join, posix } from "node:path";
+import { readFileSync } from "node:fs";
+import { extname, join, posix } from "node:path";
 import {
   CONFIG_FILE_NAME,
   type DesignKitConfig,
@@ -26,6 +27,7 @@ import {
 } from "../core/config";
 import { toPosixPath } from "../core/stories";
 import { sha256 } from "../core/transaction";
+import { hashSource } from "../review/approval-file";
 import {
   type CommitFiles,
   isInside,
@@ -38,6 +40,7 @@ import {
 } from "../review/sources";
 import {
   findPreviewFiles,
+  isReadableStory,
   type OnNote,
   readStoriesConfig,
 } from "./storybook-files";
@@ -63,6 +66,11 @@ export type ReviewHash =
        * something that is not in here, so equal files prove nothing.
        */
       files: Record<string, string> | null;
+      /**
+       * True for a story of a type that nobody can read here. `files` then has
+       * the story and nothing that it imports.
+       */
+      isOnlyStory?: boolean;
     };
 
 /** By item. The key is the path of its story or MDX file from the root. */
@@ -118,21 +126,24 @@ export async function readReviewHashes({
   if (hidden) throw new Error(`Nobody can read the settings. ${hidden}.`);
   const config = readDesignKitConfig(appDir);
 
-  const items = listItems(commit, appDir, config, onNote);
+  const all = listItems(commit, appDir, config, onNote);
+  const items = all.filter(({ file }) => isReadableStory(file));
   const preview = findPreviewFiles(commit, appDir, onNote);
   const sources = await createSourceReader({
     ...{ appDir, config, commit, preview },
   }).read(items);
   const place = commit.nameOf(appDir);
   return Object.fromEntries(
-    items.map(({ file }) => {
+    all.map(({ file }): [string, ReviewHash] => {
       const path = posix.join(place, file);
       const link = commit.hiddenBy(join(appDir, file));
+      if (link !== null)
+        return [path, { kind: "unknown", reasons: [link], files: null }];
       return [
         path,
-        link === null
+        isReadableStory(file)
           ? describe(sources[file]!, place)
-          : { kind: "unknown", reasons: [link], files: null },
+          : describeOnlyStory(path, readFileSync(join(appDir, file))),
       ];
     }),
   );
@@ -175,6 +186,16 @@ function listItems(
       };
     });
 }
+
+/** Without this item, the story could take the place of one that needs a review. */
+const describeOnlyStory = (path: string, content: Buffer): ReviewHash => ({
+  kind: "unknown",
+  isOnlyStory: true,
+  reasons: [
+    `The check cannot read a story of the type "${extname(path)}" or find the files behind it. Write it in TypeScript or JavaScript, or take this type out of "stories" in the config of Storybook`,
+  ],
+  files: { [path]: hashSource(content) },
+});
 
 function describe(
   { files: own, standIns = [], problems = [] }: ItemSources,

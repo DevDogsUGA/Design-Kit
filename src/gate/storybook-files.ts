@@ -152,9 +152,14 @@ interface StoriesEntry {
 /** As in Storybook, for an entry that names only a folder. */
 const DEFAULT_FILES = "**/*.@(mdx|stories.@(js|jsx|mjs|ts|tsx))";
 
+/** An addon can bring stories of another type, such as ".svelte". */
+export const isReadableStory = (file: string): boolean =>
+  SCRIPT_FILE.test(file) || file.endsWith(".mdx");
+
 /**
- * Says which files of the app `stories` in `.storybook/main.*` names. It answers
- * false for every file when only running the config would show them.
+ * Says which files of the app `stories` in `.storybook/main.*` names, of any
+ * type. It answers false for every file when only running the config would show
+ * them.
  */
 export function readStoriesConfig(
   commit: CommitFiles,
@@ -198,9 +203,9 @@ export function readStoriesConfig(
         isMatch(toPosixPath(file.slice(start.length + 1)));
     });
   });
+  // Storybook leaves out this one type.
   return (file) =>
-    (SCRIPT_FILE.test(file) || file.endsWith(".mdx")) &&
-    matchers.some((isMatch) => isMatch(file));
+    !file.endsWith(".storyshot") && matchers.some((isMatch) => isMatch(file));
 }
 
 /**
