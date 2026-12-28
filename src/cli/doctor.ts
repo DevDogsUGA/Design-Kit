@@ -2116,9 +2116,11 @@ function renderSwitcher(template: string, darkSwitch: DarkSwitch | null) {
         `dark: ${JSON.stringify(darkSwitch.name)}`,
       );
     case "attribute": {
-      // The decorator sets the attribute for the light theme too.
+      // The decorator sets the attribute for the light theme too, and the rules
+      // of the dark theme must not match that value.
+      const light = darkSwitch.value === "light" ? "default" : "light";
       const decorator = `withThemeByDataAttribute({
-      themes: { light: "light", dark: ${JSON.stringify(darkSwitch.value)} },
+      themes: { light: ${JSON.stringify(light)}, dark: ${JSON.stringify(darkSwitch.value)} },
       defaultTheme: "light",
       attributeName: ${JSON.stringify(darkSwitch.name)},
     })`;

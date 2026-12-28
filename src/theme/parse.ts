@@ -75,18 +75,15 @@ export function findDarkSelectors(css: string | readonly string[]): string[] {
 }
 
 /**
- * Says what a page sets to show the dark theme that `parseTheme` finds. Returns
- * null when the theme has no `dark` scope. When `.dark` has tokens, the answer is
- * that class, also when `@custom-variant dark` names another selector with
- * tokens.
+ * Says what a page sets to show the dark theme that `parseTheme` reads. Both
+ * take the selector from `darkScopeOf`, so the previews show the tokens that the
+ * contrast test measures. Returns null when the theme has no `dark` scope.
  */
 export function findDarkSwitch(
   css: string | readonly string[],
 ): DarkSwitch | null {
   const { blocks, darkVariants } = readSources(css);
-  const [selector] = darkSelectorsOf(blocks, []).includes(".dark")
-    ? [".dark"]
-    : darkScopeOf(blocks, darkVariants);
+  const [selector] = darkScopeOf(blocks, darkVariants);
   if (selector === undefined) return null;
   const name = withoutRootElement(selector) ?? selector;
   if (/^(\.[\w-]+)+$/.test(name)) {

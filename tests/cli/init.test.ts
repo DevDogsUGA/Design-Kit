@@ -2910,6 +2910,9 @@ describe("a dark theme under another selector than .dark", () => {
     DARK_CSS,
     DARK_CSS.replace(".dark", ":root.dark"),
     DARK_CSS.replace(".dark", "html.dark"),
+    `@custom-variant dark (&:is(.dark *));\n${DARK_CSS}`,
+    `@custom-variant dark (&:is([data-theme="dark"] *));\n${DARK_CSS}`,
+    ":root { --background: #fff; }\n.dark { color-scheme: dark; }\n",
   ])("sets the class dark for %j", async (css) => {
     writeProject({ css });
     const run = createRun();
@@ -2937,6 +2940,26 @@ describe("a dark theme under another selector than .dark", () => {
       attributeName: "data-mode",
     }),`,
       { attribute: "data-mode", values: { light: "light", dark: "night" } },
+    ],
+    // The contrast test measures the rule of the variant, and not .dark.
+    [
+      `${MODE}.dark { --other: 1; }\n`,
+      `    withThemeByDataAttribute({
+      themes: { light: "light", dark: "night" },
+      defaultTheme: "light",
+      attributeName: "data-mode",
+    }),`,
+      { attribute: "data-mode", values: { light: "light", dark: "night" } },
+    ],
+    // With "light" for both, the light preview would show the dark theme.
+    [
+      MODE.replaceAll("night", "light"),
+      `    withThemeByDataAttribute({
+      themes: { light: "default", dark: "light" },
+      defaultTheme: "light",
+      attributeName: "data-mode",
+    }),`,
+      { attribute: "data-mode", values: { light: "default", dark: "light" } },
     ],
     [
       NIGHT,
