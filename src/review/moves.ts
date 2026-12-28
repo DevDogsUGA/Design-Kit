@@ -125,8 +125,8 @@ export function findEarlierMoves(
 /**
  * What a new comment saves of the `earlierMoves` that were on screen. While
  * Storybook lists a draft that is gone, a new one with the same id can come.
- * Then nobody knows which of the two was in the preview, and the reviewer has
- * to say it.
+ * Then nobody knows which of the two was in the preview, and the author has to
+ * say it. `error` says why, and the caller adds what to do.
  */
 export function settleEarlierMoves(
   seen: readonly string[],
@@ -137,11 +137,11 @@ export function settleEarlierMoves(
     const gone = own(goneItems, id);
     if (gone?.hasOtherFile)
       return {
-        error: `Storybook lists two drafts with the id "${id}", and one of them has moved. So nobody can tell which one the comment is about. Wait until Storybook lists only the new one. Pick the element again then.`,
+        error: `Storybook lists two drafts with the id "${id}", and one of them has moved. So nobody can tell which one the comment is about. Wait until Storybook lists only the new one.`,
       };
     if (!gone)
       return {
-        error: `A new draft has the id "${id}" now, and the earlier one has moved. So nobody can tell which one the comment is about. Pick the element again.`,
+        error: `A new draft has the id "${id}" now, and the earlier one has moved. So nobody can tell which one the comment is about.`,
       };
   }
   return { earlierMoves: seen.filter((key) => !key.endsWith(goneKey(""))) };

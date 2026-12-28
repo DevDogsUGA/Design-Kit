@@ -345,40 +345,53 @@ const beganAt = (pid: number): string => {
   return start === null ? UNKNOWN : shortHash(start);
 };
 
-/**
- * The start of the names of the work folders for `out`. Several outputs can have
- * one parent. The name of the computer is in it too, because a process id means
- * nothing on another one or in another container that has the same folder.
- */
+/** The start of the names for `out`. Several outputs can have one parent. */
 const workStart = (out: string): string =>
-  `.design-kit-${shortHash(JSON.stringify([basename(out), hostname()]))}-`;
+  `.design-kit-${shortHash(basename(out))}-`;
+
+/**
+ * A process id means nothing on another computer, or in another container that
+ * has the same folder. So the name of a work folder has the computer too.
+ */
+const here = (): string => shortHash(hostname());
 
 function createWork(out: string): string {
   const { pid } = process;
-  const start = `${workStart(out)}${pid}-${beganAt(pid)}-`;
+  const start = `${workStart(out)}${here()}-${pid}-${beganAt(pid)}-`;
   const work = mkdtempSync(join(dirname(out), start));
   working.add(work);
   return work;
 }
 
-/** The work folders for `out` whose process is gone. */
-function listAbandoned(out: string): string[] {
+interface WorkFolder {
+  path: string;
+  /** "unsure" when nobody can tell whether its process still runs. */
+  state: "abandoned" | "at work" | "unsure";
+}
+
+function listWork(out: string): WorkFolder[] {
   const [parent, start] = [dirname(out), workStart(out)];
   if (!existsSync(parent)) return [];
   return readdirSync(parent, { withFileTypes: true }).flatMap((entry) => {
     const { name } = entry;
-    const work = join(parent, name);
-    const [, id, began] =
-      (name.startsWith(start) &&
-        /^(\d+)-([0-9a-f]{8})-\w+$/.exec(name.slice(start.length))) ||
-      [];
-    if (id === undefined || !entry.isDirectory() || working.has(work))
-      return [];
-    const pid = Number(id);
-    if (pid === process.pid || !isRunning(pid)) return [work];
-    // The system can give the id of a dead process to a new one.
-    const now = beganAt(pid);
-    return began === UNKNOWN || now === UNKNOWN || now === began ? [] : [work];
+    if (!name.startsWith(start) || !entry.isDirectory()) return [];
+    const [, computer, id, began] =
+      /^([0-9a-f]{8})-(\d+)-([0-9a-f]{8})-\w+$/.exec(
+        name.slice(start.length),
+      ) ?? [];
+    if (id === undefined) return [];
+    const path = join(parent, name);
+    return [{ path, state: stateOf(path, Number(id)) }];
+
+    function stateOf(work: string, pid: number): WorkFolder["state"] {
+      if (working.has(work)) return "at work";
+      if (computer !== here()) return "unsure";
+      if (pid === process.pid || !isRunning(pid)) return "abandoned";
+      // The system can give the id of a dead process to a new one.
+      const now = beganAt(pid);
+      if (began === UNKNOWN || now === UNKNOWN) return "unsure";
+      return now === began ? "at work" : "abandoned";
+    }
   });
 }
 
@@ -387,6 +400,8 @@ export interface Recovered {
   isRestored: boolean;
   /** Whole paths of what Design-Kit keeps, because someone changed it. */
   changed: string[];
+  /** Whole paths of old outputs whose run may still be at work. */
+  unsure: string[];
 }
 
 /**
@@ -402,8 +417,11 @@ export function recoverOutput(
 ): Recovered {
   let isRestored = false;
   const changed: string[] = [];
-  for (const work of listAbandoned(out)) {
+  const unsure: string[] = [];
+  for (const { path: work, state } of listWork(out)) {
     const old = join(work, "old");
+    if (state === "unsure" && existsSync(old)) unsure.push(old);
+    if (state !== "abandoned") continue;
     if (!existsSync(out) && existsSync(old))
       try {
         renameSync(old, out);
@@ -429,7 +447,11 @@ export function recoverOutput(
     }
     removeEmpty(work);
   }
-  return { isRestored, changed: changed.toSorted() };
+  return {
+    isRestored,
+    changed: changed.toSorted(),
+    unsure: unsure.toSorted(),
+  };
 }
 
 /** Another run can delete the folder meanwhile. */
@@ -466,8 +488,14 @@ function removeAll(folder: string): void {
 export const describeRecovered = (
   command: string,
   out: string,
-  { isRestored, changed }: Recovered,
+  { isRestored, changed, unsure }: Recovered,
 ): Diagnostic[] => [
+  ...unsure.map((folder) => ({
+    id: `${command}.old-output-found`,
+    severity: "warning" as const,
+    message: `Another run moved an old output of ${out} to ${folder}. Design-Kit cannot tell whether that run is still at work, for example on another computer. So it leaves the folder alone.`,
+    fix: "When no other run is at work, take the files that you need from it, and delete the folder yourself.",
+  })),
   ...(isRestored
     ? [
         {

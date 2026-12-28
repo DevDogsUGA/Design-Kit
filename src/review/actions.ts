@@ -242,7 +242,8 @@ function changeComments(
   if (action.type === "add-comment") {
     const { item, place, element, text, severity, source } = action;
     const settled = settleEarlierMoves(action.earlierMoves, review.facts);
-    if ("error" in settled) return refuse(settled.error);
+    if ("error" in settled)
+      return refuse(`${settled.error} Pick the element again.`);
     // The item can be gone since the click. Its comment stays.
     const isAboutOldCode =
       item !== null &&
@@ -264,7 +265,8 @@ function changeComments(
     if (!review.item(item)) return refuse(`There is no item "${item}".`);
     const { earlierMoves } = review.review(item);
     const settled = settleEarlierMoves(earlierMoves, review.facts);
-    if ("error" in settled) return refuse(settled.error);
+    if ("error" in settled)
+      return refuse(`${settled.error} Then report the comment again.`);
     const about = {
       ...{ place: null, element: null, isAboutOldCode: false },
       ...settled,

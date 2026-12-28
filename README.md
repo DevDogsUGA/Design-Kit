@@ -538,7 +538,7 @@ A build is a production build of React, so Inspect names the element, its text a
 
 - The old output stays next to the new one, in a folder such as `.review-bundle.old-1f0c9a52d37be846`, because a program can still save into a file that it has open. The end of its name is a code of its content. The next run deletes that folder. When something changed in it, the command keeps it and names it in a warning.
 - The new folder has the permissions of the old one. The files in it are new and have the usual permissions. When you had changed those of a file, the message about the old output says that they differ.
-- When something kills a run while it replaces the folder, the next run with the same `--out` puts the old output back first. It also deletes what the killed run left, except files that someone changed. It leaves the folder of a run that is still at work alone, and one from another computer.
+- When something kills a run while it replaces the folder, the next run with the same `--out` puts the old output back first. It also deletes what the killed run left, except files that someone changed. It leaves the folder of a run that is still at work alone. When it cannot tell, for example because the run was on another computer, it only names the folder.
 - The folder cannot be a mount point, such as a volume of a container, because the system does not move one. Pass a folder inside it.
 
 The IDs start with the name of the command, such as `bundle.old-output`:
@@ -550,6 +550,7 @@ The IDs start with the name of the command, such as `bundle.old-output`:
 | `*.old-output`         | The message names the folder that has the old output now                                                          |
 | `*.output-restored`    | A killed run had moved the output away, and it is back                                                            |
 | `*.old-output-changed` | A warning. Something changed the output of an earlier run after its replacement, so the command keeps that folder |
+| `*.old-output-found`   | A warning. Another run moved an old output away, and the command cannot tell whether that run is still at work    |
 
 #### Images before and after
 

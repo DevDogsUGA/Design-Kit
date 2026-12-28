@@ -23,6 +23,7 @@ import { basename, dirname, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ReviewBundle } from "../../src/bundle/bundle-file";
 import {
+  describeRecovered,
   digestOfFiles,
   findEmptyFolder,
   formatBundle,
@@ -438,10 +439,10 @@ describe("replaceFolder", () => {
       renameSync(path("out"), path("kept"));
       write(`${workOf(dead)}/new/a.txt`, "half");
       renameSync(path("kept"), path(`${workOf(dead)}/old`));
-      expect(recover()).toEqual({ isRestored: true, changed: [] });
+      expect(recover()).toEqual({ isRestored: true, changed: [], unsure: [] });
       expect(read("out/a.txt")).toBe("1");
       expect(names()).toEqual(["out"]);
-      expect(recover()).toEqual({ isRestored: false, changed: [] });
+      expect(recover()).toEqual({ isRestored: false, changed: [], unsure: [] });
     });
 
     it("puts it back with the edits of a person", () => {
@@ -455,7 +456,7 @@ describe("replaceFolder", () => {
       write(`${workOf(dead)}/new/a.txt`, "half");
       write(`${workOf(dead)}/old/a.txt`, "0");
       write(`${workOf(dead)}/${keptName("0")}/a.txt`, "0");
-      expect(recover()).toEqual({ isRestored: false, changed: [] });
+      expect(recover()).toEqual({ isRestored: false, changed: [], unsure: [] });
       expect(names()).toEqual(["out"]);
       expect(read("out/a.txt")).toBe("1");
     });
@@ -471,27 +472,60 @@ describe("replaceFolder", () => {
       );
       // Each run says it until the person deletes them.
       for (let time = 0; time < 2; time += 1)
-        expect(recover()).toEqual({ isRestored: false, changed });
+        expect(recover()).toEqual({ isRestored: false, changed, unsure: [] });
       expect(readdirSync(path(folder)).sort()).toEqual([
         ...[keptName("0"), "notes", "old"],
       ]);
       expect(read("out/a.txt")).toBe("1");
     });
 
+    it("only names the folder of a run that may be at work", () => {
+      // No one knows when that process began.
+      const running = workOf(process.ppid);
+      const elsewhere = workOf(dead).replace(
+        /^(\.design-kit-[0-9a-f]{8}-)[0-9a-f]{8}/,
+        "$1ffffffff",
+      );
+      expect(elsewhere).toContain("ffffffff");
+      for (const folder of [running, elsewhere]) {
+        write(`${folder}/new/a.txt`, "half");
+        expect(recover()).toMatchObject({ changed: [], unsure: [] });
+        write(`${folder}/old/a.txt`, "0");
+        const old = path(`${folder}/old`);
+        const found = recover();
+        expect(found).toEqual({
+          ...{ isRestored: false, changed: [] },
+          unsure: [old],
+        });
+        expect(describeRecovered("bundle", "out", found)).toMatchObject([
+          {
+            ...{ id: "bundle.old-output-found", severity: "warning" },
+            message: expect.stringContaining(old),
+          },
+        ]);
+        expect(read(`${folder}/old/a.txt`)).toBe("0");
+        rmSync(path(folder), { recursive: true });
+      }
+    });
+
     it("never touches the folder of a run at work", async () => {
       const running = workOf(process.ppid);
-      write(`${running}/old/a.txt`, "0");
+      write(`${running}/new/a.txt`, "0");
       const other = await replaceFolder({
         ...{ out: path("out"), refusal },
         write: async (folder) => {
           await put("2")(folder);
-          expect(recover()).toEqual({ isRestored: false, changed: [] });
+          expect(recover()).toEqual({
+            isRestored: false,
+            changed: [],
+            unsure: [],
+          });
           expect(readdirSync(folder)).toEqual(["a.txt"]);
           return null;
         },
       });
       expect(other.kind).toBe("written");
-      expect(read(`${running}/old/a.txt`)).toBe("0");
+      expect(read(`${running}/new/a.txt`)).toBe("0");
     });
 
     it.runIf(process.platform === "linux")(
@@ -510,7 +544,11 @@ describe("replaceFolder", () => {
       write(`${workOf(dead)}/old/a.txt`, "1");
       const folder = workOf(dead);
       await run("2", "other");
-      expect(recover("other")).toEqual({ isRestored: false, changed: [] });
+      expect(recover("other")).toEqual({
+        isRestored: false,
+        changed: [],
+        unsure: [],
+      });
       expect(read(`${folder}/old/a.txt`)).toBe("1");
       expect(existsSync(path("out"))).toBe(false);
     });
@@ -518,7 +556,7 @@ describe("replaceFolder", () => {
     it("never touches a folder of a person with a similar name", () => {
       const others = [".design-kit-notes", ".design-kit-abcdef", ".design-kit"];
       for (const name of others) write(`${name}/old/a.txt`, "1");
-      expect(recover()).toEqual({ isRestored: false, changed: [] });
+      expect(recover()).toEqual({ isRestored: false, changed: [], unsure: [] });
       for (const name of others) expect(read(`${name}/old/a.txt`)).toBe("1");
     });
   });

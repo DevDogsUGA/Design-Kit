@@ -26,6 +26,7 @@ import {
   withdraw,
   writeMarks,
 } from "../../src/review/page/marks";
+import type { VersionCheck } from "../../src/review/page/load";
 import type * as Shortcuts from "../../src/review/ui/shortcuts";
 
 // The real hook has no answer for a render without a browser.
@@ -492,6 +493,7 @@ describe("the marks", () => {
   });
 
   it("take no draft that lost its element, and the page says why", () => {
+    const same: VersionCheck = { kind: "same" };
     const show = (lost?: string) =>
       renderToStaticMarkup(
         createElement(ItemPanel, {
@@ -505,8 +507,8 @@ describe("the marks", () => {
             set: () => {},
           },
           onChange: () => {},
-          onRendered: () => Promise.resolve({ kind: "same" }),
-          onApprove: () => Promise.resolve({ kind: "same" }),
+          onRendered: () => Promise.resolve(same),
+          onApprove: () => Promise.resolve(same),
         }),
       );
     const button = (html: string) =>

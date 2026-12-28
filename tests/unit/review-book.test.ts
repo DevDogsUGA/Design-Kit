@@ -2734,7 +2734,7 @@ describe("a comment on a draft that got another id", () => {
         ),
       ).toMatchObject({
         ok: false,
-        error: expect.stringContaining("lists two drafts"),
+        error: expect.stringContaining("Then report the comment again."),
       });
       drop(from);
       list(from, later);
