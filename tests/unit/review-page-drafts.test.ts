@@ -17,11 +17,14 @@ import {
   renderOf,
   see,
 } from "../../src/review/page/seen";
+import type { PreviewVersion } from "../../src/review/page/version";
 
 const PHONE = "plain/phone/dark";
 const DESKTOP = "plain/desktop/light";
-const HEADING = { path: "main > h2", name: "h2", text: "Hello" };
-const picked = pickElement(null, HEADING, PHONE);
+const NOW: PreviewVersion = { id: "1", isKnown: true };
+const LATER: PreviewVersion = { id: "2", isKnown: true };
+const HEADING = { path: "main > h2", name: "h2", text: "Hello", version: "1" };
+const picked = pickElement(null, HEADING, PHONE, NOW);
 const written = writeDraft(picked, "Too large.", PHONE);
 if (!written) throw new Error("There is no draft.");
 
@@ -41,23 +44,23 @@ describe("a draft", () => {
     expect(placeElsewhere(later, DESKTOP)).toBe(PHONE);
     expect(placeElsewhere(later, PHONE)).toBeNull();
     expect(placeElsewhere(null, PHONE)).toBeNull();
-    expect(later && commentOf(later)).toEqual({
+    expect(later && commentOf(later, NOW)).toEqual({
       text: 'On the element h2 with the text "Hello": Too large!',
       variation: PHONE,
-      pin: { path: "main > h2", name: "h2" },
+      pin: { path: "main > h2", name: "h2", version: "1" },
     });
   });
 
   it("moves to the screen only when the person says so", () => {
-    expect(moveDraft(written, DESKTOP)).toEqual({
+    expect(moveDraft(written, DESKTOP, NOW)).toEqual({
       ...{ text: "Too large.", variation: DESKTOP, element: null },
     });
     // A picked element is in the preview on the screen.
-    expect(pickElement(written, HEADING, DESKTOP)).toEqual({
+    expect(pickElement(written, HEADING, DESKTOP, NOW)).toEqual({
       ...{ text: "Too large.", variation: DESKTOP, element: HEADING },
     });
     // Without a text nothing is left to move.
-    expect(moveDraft(picked, DESKTOP)).toBeNull();
+    expect(moveDraft(picked, DESKTOP, NOW)).toBeNull();
   });
 
   it("can lose its element and keep its text", () => {
@@ -68,86 +71,80 @@ describe("a draft", () => {
   });
 
   it("is no comment without a text", () => {
-    expect(commentOf(picked)).toBeNull();
-    expect(commentOf({ text: " Hm ", variation: null, element: null })).toEqual(
-      { text: "Hm" },
-    );
+    expect(commentOf(picked, NOW)).toBeNull();
+    expect(
+      commentOf({ text: " Hm ", variation: null, element: null }, NOW),
+    ).toEqual({ text: "Hm" });
   });
 
   it("comes back from the storage of the tab", () => {
     const drafts = new Map<string, Draft>([
       ["a.tsx", written],
       ["b.tsx", { text: "Hm", variation: null, element: null }],
+      ["c.tsx", picked],
     ]);
-    const version = () => "1";
-    expect(readDrafts(formatDrafts(drafts, version), version)).toEqual(drafts);
+    expect(readDrafts(formatDrafts(drafts))).toEqual(drafts);
   });
 
   it("keeps its text and loses its element when the previews are other ones", () => {
-    const drafts = new Map<string, Draft>([
-      ["a.tsx", written],
-      ["b.tsx", { text: "Hm", variation: PHONE, element: null }],
-      ["c.tsx", picked],
-    ]);
-    const old = formatDrafts(drafts, () => "1");
-    for (const now of ["2", null]) {
-      const read = readDrafts(old, () => now);
-      // Without a text and an element there is no draft.
-      expect([...read.keys()]).toEqual(["a.tsx", "b.tsx"]);
-      expect(read.get("b.tsx")).toEqual(drafts.get("b.tsx"));
-      const lost = read.get("a.tsx");
-      if (!lost) throw new Error("There is no draft.");
-      expect(lost).toEqual({
-        ...{ text: "Too large.", variation: PHONE, element: null },
-        lost: 'On the element h2 with the text "Hello"',
-      });
-      // Nobody can add it before the person says what it is about.
-      expect(commentOf(lost)).toBeNull();
-      // It says so until the person answers, also after one more reload.
-      const later = writeDraft(lost, "Too large!", PHONE);
-      if (!later) throw new Error("There is no draft.");
-      const again = formatDrafts(new Map([["a.tsx", later]]), () => now);
-      expect(readDrafts(again, () => now).get("a.tsx")).toEqual({
-        ...{ ...lost, text: "Too large!" },
-      });
-      const again2 = pickElement(later, HEADING, PHONE);
-      expect(again2.lost).toBeUndefined();
-      expect(commentOf(again2)?.pin?.path).toBe("main > h2");
-      const without = forgetElement(later);
-      expect(without?.lost).toBeUndefined();
-      expect(without && commentOf(without)).toEqual({
-        ...{ text: "Too large!", variation: PHONE },
-      });
-    }
+    expect(commentOf(written, NOW)).not.toBeNull();
+    // Nobody can add it before the person says what it is about.
+    for (const now of [LATER, { id: "unknown", isKnown: false }])
+      expect(commentOf(written, now)).toBeNull();
+    // It says so until the person answers, also after a reload.
+    const later = writeDraft(written, "Too large!", PHONE);
+    if (!later) throw new Error("There is no draft.");
+    const read = readDrafts(formatDrafts(new Map([["a.tsx", later]])));
+    const lost = read.get("a.tsx");
+    if (!lost) throw new Error("There is no draft.");
+    expect(lost).toEqual({ ...written, text: "Too large!" });
+    expect(commentOf(lost, LATER)).toBeNull();
+    const again = pickElement(lost, HEADING, PHONE, LATER);
+    expect(commentOf(again, LATER)).toMatchObject({
+      pin: { path: "main > h2", version: "2" },
+    });
+    const without = forgetElement(lost);
+    expect(without && commentOf(without, LATER)).toEqual({
+      ...{ text: "Too large!", variation: PHONE },
+    });
+    // A draft without an element is about the same variation as before.
+    const plain = { text: "Hm", variation: PHONE, element: null };
+    expect(commentOf(plain, LATER)).toEqual({ text: "Hm", variation: PHONE });
+  });
+
+  it("can name an element of previews that nobody knows, until a reload", () => {
+    const unknown = { id: "unknown a", isKnown: false };
+    const draft = pickElement(written, HEADING, PHONE, unknown);
+    expect(commentOf(draft, unknown)?.text).toContain("On the element h2");
+    expect(commentOf(draft, { id: "unknown b", isKnown: false })).toBeNull();
   });
 
   it("waits for an answer about its lost element, whatever else the person does", () => {
-    const lost = {
-      ...{ text: "Too large.", variation: PHONE, element: null },
-      lost: "On the element h2",
-    };
     // To write the whole text again is no answer.
-    const empty = writeDraft(lost, "", PHONE);
-    expect(empty).toEqual({ ...lost, text: "" });
+    const empty = writeDraft(written, "", PHONE);
+    expect(empty).toEqual({ ...written, text: "" });
     const rewritten = writeDraft(empty, "Too small.", PHONE);
-    expect(rewritten?.lost).toBe("On the element h2");
-    expect(rewritten && commentOf(rewritten)).toBeNull();
+    expect(rewritten && commentOf(rewritten, LATER)).toBeNull();
     // To move it to another variation is none either.
-    const moved = moveDraft(lost, DESKTOP);
-    expect(moved).toEqual({ ...lost, variation: DESKTOP });
-    expect(moved && commentOf(moved)).toBeNull();
-    const stored = new Map<string, Draft>([
-      ["a.tsx", { ...lost, text: "" }],
-      ["b.tsx", { ...lost, variation: DESKTOP }],
-    ]);
-    const version = () => "2";
-    expect(readDrafts(formatDrafts(stored, version), version)).toEqual(stored);
+    const moved = moveDraft(written, DESKTOP, LATER);
+    if (!moved) throw new Error("There is no draft.");
+    expect(moved).toMatchObject({ text: "Too large.", variation: DESKTOP });
+    // The element was never in that variation, so no version has it there.
+    for (const version of [NOW, LATER])
+      expect(commentOf(moved, version)).toBeNull();
+    const stored = new Map<string, Draft>([["b.tsx", moved]]);
+    expect(readDrafts(formatDrafts(stored))).toEqual(stored);
   });
 
   it("does not come back when the page would not have written it", () => {
     for (const text of [null, "{", "{}", '["a.tsx"]']) {
-      expect(readDrafts(text, () => null).size).toBe(0);
+      expect(readDrafts(text).size).toBe(0);
     }
+    const old = { path: "main > h2", name: "h2", text: "Hello" };
+    const read = readDrafts(
+      JSON.stringify([["a.tsx", { ...written, element: old }]]),
+    ).get("a.tsx");
+    expect(read && commentOf(read, NOW)).toBeNull();
     for (const draft of [
       null,
       { text: 1, variation: null, element: null },
@@ -155,9 +152,7 @@ describe("a draft", () => {
       { text: "x".repeat(5001), variation: null, element: null },
       { text: "Hm", variation: 1, element: null },
     ])
-      expect(
-        readDrafts(JSON.stringify([["a.tsx", draft, null]]), () => null).size,
-      ).toBe(0);
+      expect(readDrafts(JSON.stringify([["a.tsx", draft]])).size).toBe(0);
   });
 });
 

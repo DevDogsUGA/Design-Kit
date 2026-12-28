@@ -27,6 +27,12 @@ import {
   type PageItem,
   shortCommit,
 } from "./items";
+import {
+  LONGEST_SHOWN,
+  readShown,
+  SHOWN_FILE_NAME,
+  type ShownDigests,
+} from "./shown";
 
 export interface PageData {
   gate: GateFile;
@@ -34,6 +40,8 @@ export interface PageData {
   bundles: ReadonlyMap<string, BundleState>;
   /** By the id of the app. */
   images: ReadonlyMap<string, ImagesState>;
+  /** Has no entry for an app when nobody can tell which files the page shows. */
+  shown: ShownDigests;
 }
 
 export type Loading =
@@ -59,19 +67,23 @@ export async function loadPage(base: string, get: Fetch): Promise<Loading> {
   if (reading.kind !== "read") return { kind: "failed", error: reading.error };
   const { gate } = reading;
   // One app without a bundle must not hide the others.
-  const loaded = await Promise.all(
-    gate.apps.map(async (app) => {
-      const bundle = await loadBundle(gate, app, base, get);
-      const images = await loadImages(gate, bundle, app, base, get);
-      return { id: app.id, bundle, images };
-    }),
-  );
+  const [shown, loaded] = await Promise.all([
+    fetchShown(base, get),
+    Promise.all(
+      gate.apps.map(async (app) => {
+        const bundle = await loadBundle(gate, app, base, get);
+        const images = await loadImages(gate, bundle, app, base, get);
+        return { id: app.id, bundle, images };
+      }),
+    ),
+  ]);
   return {
     kind: "read",
     data: {
       gate,
       bundles: new Map(loaded.map(({ id, bundle }) => [id, bundle])),
       images: new Map(loaded.map(({ id, images }) => [id, images])),
+      shown: shown.kind === "text" ? readShown(shown.text) : new Map(),
     },
   };
 }
@@ -143,13 +155,13 @@ export type VersionCheck =
   | { kind: "failed"; error: string };
 
 /**
- * Reads `gate.json` and the bundle of the item again. A new build goes to the
- * same addresses, so a preview can show it while the page still has the older
- * hash. One file that names another version is enough, also when the other one
- * cannot be read or has no end.
+ * Reads `gate.json`, the bundle of the item and `shown.json` again. A new build
+ * goes to the same addresses, so a preview can show it while the page still has
+ * the older hash. One file that names another version is enough, also when
+ * another one cannot be read or has no end.
  */
 export async function checkVersion(
-  { gate, bundles }: Pick<PageData, "gate" | "bundles">,
+  { gate, bundles, shown }: Pick<PageData, "gate" | "bundles" | "shown">,
   { story, app }: Pick<PageItem, "story" | "app">,
   base: string,
   get: Fetch,
@@ -161,8 +173,9 @@ export async function checkVersion(
   const checks = [
     checkGate(gate, story, base, getNow),
     checkBundle(gate, bundles.get(app.id), app, base, getNow),
+    checkShown(shown, app, base, getNow),
   ];
-  const both = Promise.all(checks).then(
+  const together = Promise.all(checks).then(
     (all): VersionCheck =>
       all.find(({ kind }) => kind === "newer") ??
       all.find(({ kind }) => kind === "failed") ?? { kind: "same" },
@@ -182,7 +195,7 @@ export async function checkVersion(
   try {
     return await Promise.race([
       ...checks.map((check) =>
-        check.then((found) => (found.kind === "newer" ? found : both)),
+        check.then((found) => (found.kind === "newer" ? found : together)),
       ),
       late,
     ]);
@@ -238,6 +251,19 @@ async function checkBundle(
     : { kind: "newer" };
 }
 
+/** Someone can edit the files of a bundle, and `review.json` stays the same. */
+async function checkShown(
+  before: ShownDigests,
+  { id }: GateApp,
+  base: string,
+  get: Fetch,
+): Promise<VersionCheck> {
+  const file = await fetchShown(base, get);
+  if (file.kind === "failed") return unreadable(file.error);
+  const now = file.kind === "text" ? readShown(file.text).get(id) : undefined;
+  return { kind: now === before.get(id) ? "same" : "newer" };
+}
+
 /** One commit can have two builds, and the later one can show something else. */
 const isSameBuild = (a: ReviewBundle, b: ReviewBundle): boolean =>
   a.head === b.head &&
@@ -261,6 +287,9 @@ export const imageFolderOf = (app: GateApp, base: string): string =>
 
 const fetchGate = (base: string, get: Fetch) =>
   readText(new URL("gate.json", base).href, GATE_FILE_LIMITS.characters, get);
+
+const fetchShown = (base: string, get: Fetch) =>
+  readText(new URL(SHOWN_FILE_NAME, base).href, LONGEST_SHOWN, get);
 
 const fetchBundle = (app: GateApp, base: string, get: Fetch) =>
   readText(

@@ -204,9 +204,9 @@ export interface ItemReview {
   code: string;
   /**
    * Approvals that moved an earlier draft with this id away, before this item
-   * came. Empty for almost every item. A comment takes them along. While
-   * Storybook still lists a draft that is gone, a key says that instead, and the
-   * server then decides whether it can take the comment. See `moves.ts`.
+   * came. Empty for almost every item. A comment takes them along. While nobody
+   * can tell which draft Storybook lists, a key says that instead, and the
+   * server refuses the comment. See `moves.ts`.
    */
   earlierMoves: string[];
   /** Items that this one imports directly, and the reverse. */

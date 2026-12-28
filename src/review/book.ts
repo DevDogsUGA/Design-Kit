@@ -246,6 +246,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   let frozen: Snapshot | null = null;
   /** The last snapshot from before another studio or command began. */
   let last: Snapshot | null = null;
+  /**
+   * By item id. The story file and `ItemReview.earlierMoves` of each item from
+   * when its file was last there. Storybook lists a file for a moment after it
+   * is gone, and this tells which draft that was.
+   */
+  const lastDrafts = new Map<
+    string,
+    { file: string; earlierMoves: string[] }
+  >();
 
   // ---- One job at a time
 
@@ -382,11 +391,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       promoted: found.promoted,
       unreadApprovals: found.unread,
       goneItems: Object.fromEntries(
-        placed.items.flatMap(({ id, isBuilt, file, otherFiles }) =>
-          isBuilt && !isThere(file)
-            ? [[id, { hasOtherFile: otherFiles.some(isThere) }]]
-            : [],
-        ),
+        placed.items.flatMap(({ id, isBuilt, file, otherFiles }) => {
+          if (!isBuilt || [file, ...otherFiles].every(isThere)) return [];
+          const known = lastDrafts.get(id);
+          // With two files, the order in Storybook's index says nothing.
+          const isKnown = otherFiles.length === 0 && known?.file === file;
+          return [[id, { earlierMoves: isKnown ? known.earlierMoves : null }]];
+        }),
       ),
       devices: mergeDevices(current.review?.breakpoints),
       colorSchemes:
@@ -489,7 +500,17 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return publish(last ?? snapshot, stored);
     }
     last = snapshot;
-    return publish(snapshot, noted, { isVerified: true });
+    const current = publish(snapshot, noted, { isVerified: true });
+    noteDrafts(current);
+    return current;
+  }
+
+  function noteDrafts({ snapshot: { facts }, state }: Current): void {
+    for (const { id, isBuilt, file } of facts.items) {
+      const found = state.items[id];
+      if (isBuilt && found && !own(facts.goneItems ?? {}, id))
+        lastDrafts.set(id, { file, earlierMoves: found.earlierMoves });
+    }
   }
 
   async function hasSameApprovals({ facts }: Snapshot): Promise<boolean> {

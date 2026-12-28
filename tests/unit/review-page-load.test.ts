@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkVersion, loadPage } from "../../src/review/page/load";
+import { formatShown } from "../../src/review/page/shown";
 
 const BASE = "https://example.github.io/web/pr/12/";
 const HEAD = "1".repeat(40);
@@ -152,32 +153,58 @@ describe("the files of the page", () => {
         ...[{ story: STORY, app: "apps--web", state: "changed", files: [] }],
       ].map((item) => ({ ...item, hash: hash.repeat(64) })),
     });
+    const shownWith = (digit: string, id = "apps--web") =>
+      formatShown(new Map([[id, digit.repeat(64)]]));
     const check = async (
       gate: object | number,
       bundle: object | number,
+      shown: { before?: string | number; now?: string | number } = {},
     ): Promise<unknown> => {
-      const filesOf = (one: object | number, two: object | number) => ({
+      const filesOf = (
+        one: object | number,
+        two: object | number,
+        three: string | number = shownWith("f"),
+      ) => ({
         "gate.json": typeof one === "number" ? one : JSON.stringify(one),
         "bundle/apps--web/review.json":
           typeof two === "number" ? two : JSON.stringify(two),
+        "shown.json": three,
       });
       const loading = await loadPage(
         BASE,
-        serve(filesOf(gateWith("a"), BUNDLE)).get,
+        serve(filesOf(gateWith("a"), BUNDLE, shown.before)).get,
       );
       if (loading.kind !== "read") throw new Error(loading.error);
       const { data } = loading;
       const [app] = data.gate.apps;
       if (!app) throw new Error("There is no app.");
-      const { get, asked } = serve(filesOf(gate, bundle));
+      const { get, asked } = serve(filesOf(gate, bundle, shown.now));
       const found = await checkVersion(data, { story: STORY, app }, BASE, get);
-      expect(asked).toHaveLength(2);
+      expect(asked).toHaveLength(3);
       return found;
     };
 
     it("are the same", async () => {
       expect(await check(gateWith("a"), BUNDLE)).toEqual({ kind: "same" });
+      // Without the file nobody can draw a pin, and everybody can approve.
+      for (const text of [404, "<html>", shownWith("f", "root")])
+        expect(
+          await check(gateWith("a"), BUNDLE, { before: text, now: text }),
+        ).toEqual({ kind: "same" });
     });
+
+    it.each<[string, { before?: string | number; now?: string | number }]>([
+      ["edited files", { now: shownWith("7") }],
+      ["files that nobody can tell any more", { now: 404 }],
+      ["files that nobody could tell before", { before: 500 }],
+    ])(
+      "say that there is a newer version when review.json is the same: %s",
+      async (_, shown) => {
+        expect(await check(gateWith("a"), BUNDLE, shown)).toEqual({
+          kind: "newer",
+        });
+      },
+    );
 
     it.each<[string, object | number, object | number]>([
       ["a new commit in gate.json", gateWith("a", OTHER), BUNDLE],
@@ -231,11 +258,13 @@ describe("the files of the page", () => {
           50,
         );
         // Without this the browser keeps the connection open.
-        expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
+        expect(signals.map((signal) => signal?.aborted)).toEqual([
+          ...[true, true, true],
+        ]);
         return found;
       };
 
-      it.each(["gate.json", "review.json"])(
+      it.each(["gate.json", "review.json", "shown.json"])(
         "stop after a time, and say so: %s",
         async (stalled) => {
           expect(await checkStalled(stalled, gateWith("a"))).toEqual({
@@ -266,6 +295,13 @@ describe("the files of the page", () => {
       expect(await check(gate, bundle)).toEqual({
         kind: "failed",
         error: expect.stringContaining(error),
+      });
+    });
+
+    it("say what is wrong with shown.json", async () => {
+      expect(await check(gateWith("a"), BUNDLE, { now: 500 })).toEqual({
+        kind: "failed",
+        error: expect.stringContaining("status 500"),
       });
     });
   });

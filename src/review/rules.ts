@@ -97,10 +97,11 @@ export interface Facts {
   /** The files of components that `promote` moved without a review. */
   promoted?: ApprovalFile[];
   /**
-   * By item id. Storybook still lists these, and their story file is gone.
-   * `hasOtherFile` is true when it lists a file with the same id that exists.
+   * By item id. Storybook still lists these, and a story file of them is gone.
+   * `earlierMoves` is from when the studio last saw that file, and null when
+   * nobody can tell which draft Storybook lists.
    */
-  goneItems?: Record<string, { hasOtherFile: boolean }>;
+  goneItems?: Record<string, { earlierMoves: string[] | null }>;
   /** Items whose approval file is damaged. */
   unreadApprovals?: string[];
   devices: Record<Device, DeviceSize>;

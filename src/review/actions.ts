@@ -241,7 +241,7 @@ function changeComments(
   const { saved } = review;
   if (action.type === "add-comment") {
     const { item, place, element, text, severity, source } = action;
-    const settled = settleEarlierMoves(action.earlierMoves, review.facts);
+    const settled = settleEarlierMoves(action.earlierMoves);
     if ("error" in settled)
       return refuse(`${settled.error} Pick the element again.`);
     // The item can be gone since the click. Its comment stays.
@@ -263,8 +263,7 @@ function changeComments(
   if (action.type === "report-comment") {
     const { item, text, severity } = action;
     if (!review.item(item)) return refuse(`There is no item "${item}".`);
-    const { earlierMoves } = review.review(item);
-    const settled = settleEarlierMoves(earlierMoves, review.facts);
+    const settled = settleEarlierMoves(review.review(item).earlierMoves);
     if ("error" in settled)
       return refuse(`${settled.error} Then report the comment again.`);
     const about = {

@@ -2,6 +2,11 @@
  * Which draft a comment is about. An approval gives a draft another id, and a
  * later draft can get the old one. So a comment saves the approvals that gave
  * this id away before its draft came, and follows only the others.
+ *
+ * Storybook can list a draft for a moment after its file is gone. The approvals
+ * from before that draft are then the ones from when the studio last saw its
+ * file. A studio that never saw it, or a second file with the same id, makes the
+ * draft unclear, and then the studio saves no comment on it.
  */
 import type { ApprovalFile } from "./contract";
 import type { Facts, SavedReview } from "./rules";
@@ -42,8 +47,8 @@ export function rememberMove(
 const moveKey = ({ item, movedAt }: SavedMove): string => `${item} ${movedAt}`;
 /** Nobody knows which draft an approval moved that cannot be read. */
 const unreadKey = (item: string): string => `${item} unread`;
-/** Storybook still listed the draft that moved, or already a later one. */
-const goneKey = (item: string): string => `${item} gone`;
+/** Nobody knows which draft Storybook listed. No comment is saved with it. */
+const UNCLEAR = " unclear";
 
 export interface Move {
   from: string;
@@ -112,39 +117,30 @@ export function findEarlierMoves(
   moves: readonly Move[],
   { goneItems = {}, unreadApprovals = [] }: Facts,
 ): string[] {
-  const mine = moves.filter(({ from }) => from === id);
-  // Storybook can list the old file for a moment after it moved. Then the item
-  // is still the draft that the approval is about.
-  const isFirst = mine.length > 0 && own(goneItems, id) !== undefined;
-  return [
-    ...(isFirst ? [goneKey(id)] : mine.map(({ key }) => key)),
+  const now = [
+    ...moves.filter(({ from }) => from === id).map(({ key }) => key),
     ...unreadApprovals.map(unreadKey),
   ];
+  const gone = own(goneItems, id);
+  // Without an approval there is only one draft that a comment can be about.
+  if (!gone || now.length === 0) return now;
+  return gone.earlierMoves ?? [id + UNCLEAR];
 }
 
 /**
- * What a new comment saves of the `earlierMoves` that were on screen. While
- * Storybook lists a draft that is gone, a new one with the same id can come.
- * Then nobody knows which of the two was in the preview, and the author has to
- * say it. `error` says why, and the caller adds what to do.
+ * What a new comment saves of the `earlierMoves` that were on screen. When the
+ * draft was unclear, the author has to look again. `error` says why, and the
+ * caller adds what to do.
  */
 export function settleEarlierMoves(
   seen: readonly string[],
-  { items, goneItems = {} }: Facts,
 ): { earlierMoves: string[] } | { error: string } {
-  for (const { id } of items) {
-    if (!seen.includes(goneKey(id))) continue;
-    const gone = own(goneItems, id);
-    if (gone?.hasOtherFile)
-      return {
-        error: `Storybook lists two drafts with the id "${id}", and one of them has moved. So nobody can tell which one the comment is about. Wait until Storybook lists only the new one.`,
-      };
-    if (!gone)
-      return {
-        error: `A new draft has the id "${id}" now, and the earlier one has moved. So nobody can tell which one the comment is about.`,
-      };
-  }
-  return { earlierMoves: seen.filter((key) => !key.endsWith(goneKey(""))) };
+  const unclear = seen.find((key) => key.endsWith(UNCLEAR));
+  if (unclear === undefined) return { earlierMoves: [...seen] };
+  const id = unclear.slice(0, -UNCLEAR.length);
+  return {
+    error: `Storybook listed a story file with the id "${id}" that is gone, and an approval can have moved it. So nobody can tell which draft the comment is about. Wait until Storybook lists only files that exist.`,
+  };
 }
 
 /**
