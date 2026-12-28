@@ -25,6 +25,8 @@ const WORD = /(?:(?!\/[/*]|url\(|[#@]\{)[^\s"';,{}()])+/iy;
 const URL_START = /url\(\s*/iy;
 /** An address, a data URL, or a module of Sass such as "sass:math". */
 const ADDRESS = /^(\/\/|[a-z][a-z\d+.-]*:)/i;
+/** With code or an escape in it. */
+const NO_PLAIN_PATH = /[#@]\{|\\/;
 const LOAD_CSS = /^(\+?)(?:[^.]+\.)?load-css$/;
 
 export function sheetImports(
@@ -32,9 +34,11 @@ export function sheetImports(
   syntax: SheetSyntax,
 ): ModuleSpecifier[] {
   // Most files import nothing.
-  if (!/@(?:use|forward|import)|load-css/.test(text)) return [];
+  if (!/@(?:use|forward|import)|load-css|url\(/i.test(text)) return [];
   const tokens = readTokens(text, syntax);
   const found: ModuleSpecifier[] = [];
+  /** Each `url()` of an `@import`. Any other one is an image or a font. */
+  const imported = new Set<Token>();
 
   function add(
     { content, start, end }: Pick<Token, "content" | "start" | "end">,
@@ -44,7 +48,7 @@ export function sheetImports(
     const skipped = /^pkg:/.exec(content)?.[0].length ?? 0;
     const path = content.slice(skipped);
     if (path === "" || ADDRESS.test(path)) return;
-    const isUnclear = more.isUnclear ?? /[#@]\{|\\/.test(path);
+    const isUnclear = more.isUnclear ?? NO_PLAIN_PATH.test(path);
     found.push({
       ...{ text: path, start: start + skipped, end },
       ...(isUnclear && { isUnclear }),
@@ -83,6 +87,7 @@ export function sheetImports(
           hasMedia = true;
           continue;
         }
+        imported.add(token);
         add(token, {
           isOptional: isOptional || undefined,
           isUnclear: (token.kind === "url" && isExpression(token)) || undefined,
@@ -118,7 +123,15 @@ export function sheetImports(
     );
   }
 
-  for (const [index, { kind, content }] of tokens.entries()) {
+  for (const [index, token] of tokens.entries()) {
+    const { kind, content } = token;
+    // As in CSS, an image that is gone or that only Sass can name blocks nobody.
+    const isAsset =
+      kind === "url" &&
+      !imported.has(token) &&
+      !isExpression(token) &&
+      !NO_PLAIN_PATH.test(content);
+    if (isAsset) add(token, { isOptional: true });
     if (kind !== "word") continue;
     const next = tokens[index + 1];
     if (content === "@import") readImport(index + 1);

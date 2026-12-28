@@ -129,6 +129,13 @@ async function describeItems({
     problems.push(
       `${text}, or the list of files of the items that use it is not complete.`,
     );
+  const unread = new Set(
+    Object.values(sources).flatMap((entry) =>
+      (entry.problems ?? []).map(({ text }) => text),
+    ),
+  );
+  for (const text of unread)
+    problems.push(`${text}. Nobody can approve the items that use it.`);
   const props = readProps(storybook, problems);
   const items = found.flatMap((item): BundleItem[] => {
     const source = sources[item.file];

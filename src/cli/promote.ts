@@ -1052,8 +1052,13 @@ function createImportRewriter(
     const next = file && targets.get(file);
     const query = text.slice(path.length);
     const name = basename(target);
-    if (beside === null && !path.startsWith("."))
-      return next ? imports.specifier("ui", name, dirname(to)) + query : text;
+    if (beside === null && !path.startsWith(".")) {
+      if (!next) return text;
+      // TypeScript finds a sheet only by its whole name.
+      const whole = basename(next);
+      const found = afterMove.specifier("ui", whole, dirname(to), next);
+      return found.slice(0, -whole.length) + name + query;
+    }
     const destination = next ? join(dirname(next), name) : target;
     return resolve(dirname(to), path) === destination
       ? text

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runDoctor } from "../../src/cli/doctor";
 import { hashSource } from "../../src/review/approval-file";
+import { createReviewBook } from "../../src/review/book";
 import { listFileChanges } from "../../src/review/file-changes";
 import { createSourceReader } from "../../src/review/sources";
 import { APPROVAL, CONFIG, STORY, writeOldApp } from "./old-approval-app";
@@ -135,6 +136,56 @@ describe("with Sass, whose imports 0.5.0 did not follow", () => {
     expect(await doctor()).toEqual([
       "approvals.outdated: Card is not the version that Ada approved: src/ui/card.scss changed.",
     ]);
+  });
+
+  it("does not count in the studio while an import leads nowhere", async () => {
+    withSheet('@use "tones";\n');
+    await withStudio(async (reasons) => {
+      expect(await reasons()).toEqual([
+        expect.stringMatching(/^src\/ui\/card\.scss imports "tones", and /),
+      ]);
+      write("src/ui/_tones.scss", ".a { color: red }\n");
+      expect(await reasons()).toEqual(["src/ui/_tones.scss is new"]);
+    });
+  });
+});
+
+/** Calls `check` with the reasons of the studio that name a file. */
+async function withStudio(
+  check: (reasons: () => Promise<string[] | undefined>) => Promise<void>,
+) {
+  const book = createReviewBook({
+    appDir: app,
+    config: { ...CONFIG, colorSchemes: ["light"] },
+    readIndex: () =>
+      Promise.resolve({
+        entries: {
+          "ui-card--default": {
+            ...{ id: "ui-card--default", type: "story", title: "UI/Card" },
+            ...{ name: "Default", importPath: `./${STORY}`, tags: ["agreed"] },
+          },
+        },
+      }),
+  });
+  const reasons = async () =>
+    (await book.readState()).items["ui-card"]?.approval?.outdated.filter(
+      // The approval of this test has one variation.
+      (text) => text.startsWith("src/") || text.startsWith("../"),
+    );
+  try {
+    await check(reasons);
+  } finally {
+    await book.close();
+  }
+}
+
+it("counts in the studio until the code changes", async () => {
+  await withStudio(async (reasons) => {
+    expect(await reasons()).toEqual([]);
+    edit("src/lib/types.ts", '"text-rim" |', '"text-rim" | 5 |');
+    expect(await reasons()).toEqual([]);
+    edit("tsconfig.json", "./src/lib/tone.ts", "./src/lib/size.ts");
+    expect(await reasons()).toEqual(["src/lib/tone.ts is gone"]);
   });
 });
 

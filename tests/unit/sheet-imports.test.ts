@@ -18,7 +18,7 @@ describe("an import in Sass", () => {
     ['@use "./dep.scss";', ["./dep.scss"]],
     ["@use 'dep' as *;", ["dep"]],
     ['@use"dep"', ["dep"]],
-    ['@use "dep" with ($a: "x;y", $b: url("z")); @use "b";', ["dep", "b"]],
+    ['@use "dep" with ($a: "x;y", $b: f("z")); @use "b";', ["dep", "b"]],
     ['@use "dep" with (\n  $a: 1,\n  $b: 2\n);\n@use "b";', ["dep", "b"]],
     ['@forward "dep" show a, $b;', ["dep"]],
     ['@forward "dep" as a-* hide b;', ["dep"]],
@@ -50,7 +50,8 @@ describe("an import in Sass", () => {
     '@import url("https://a.b/css?family=#{$font}");',
     '// @use "a";\n/* @use "b"; */ /* \n @import "c";\n*/',
     '.x { content: "@import \'a\'; @use \\"b\\";"; }',
-    '.x { background: url("./a.png"); src: url(./b.woff2); }',
+    '.x { background: url("#{$base}/a.png"), url($base + "/b.png"), url($c); }',
+    '// url(./a.png)\n.x { content: "url(./b.png)"; }',
     '@user "a"; @imports "b"; @use-me "c";',
     '@mixin load-css($a) { color: $a }\n.x { @include other.load("a") }',
     '$a: load-css("b");',
@@ -141,7 +142,7 @@ describe("an import in Less", () => {
     const text = `@import "https://a.b/c.css"; @import url(//a.b/c.css);
 // @import "a";
 /* @import "b"; */
-.x { content: '@import "c";'; background: url("./d.png"); }
+.x { content: '@import "c";'; background: url("@{base}/d.png"), url(@base); }
 @import-name: "e";
 @import "https://a.b/@{name}.css";`;
     expect(pathsIn(text, "a.less")).toEqual([]);
@@ -161,6 +162,17 @@ describe("an import in Less", () => {
     expect(unclearIn(text, "a.less")).toEqual(["@{base}/a", "@{base}/b.css"]);
   });
 });
+
+it.each(["a.scss", "a.sass", "a.less"])(
+  "finds an image and a font in %s, which can be gone",
+  (file) => {
+    const text = `.x\n  background: url("./a.png")\n  src: url( ../b.woff2?x ), url(//c.d/e)\n  mask: url(data:image/png;base64,AA==)\n`;
+    expect(pathsIn(text, file)).toEqual(["./a.png", "../b.woff2?x"]);
+    expect(unclearIn(text, file)).toEqual([]);
+    for (const specifier of fileSpecifiers(text, file))
+      expect(specifier.isOptional).toBe(true);
+  },
+);
 
 it("leaves CSS as it is, where two slashes start no comment", () => {
   expect(pathsIn('// @import "a.css";\n', "a.css")).toEqual(["a.css"]);

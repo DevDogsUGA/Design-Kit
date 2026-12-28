@@ -1345,8 +1345,10 @@ import "${specifier}";
 @import "../../themes/#{$name}";
 @use "sass:math";
 // @use "shared";
+.a { background: url("../../a.png"), url(shared.png#b), url("#{$name}/b.png"); }
 `,
     );
+    write(`${DRAFT}/shared.png`, "");
     write(`${DRAFT}/card.vars.scss`, "");
     write(`${DRAFT}/_shared.scss`, "");
     write(`${DRAFT}/parts/_index.scss`, "");
@@ -1366,6 +1368,7 @@ import "${specifier}";
 @import "../../themes/#{$name}";
 @use "sass:math";
 // @use "shared";
+.a { background: url("../a.png"), url(../components/ui-draft/shared.png#b), url("#{$name}/b.png"); }
 `,
     );
     expect(read("src/ui/card.print.sass")).toBe(

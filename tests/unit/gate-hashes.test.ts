@@ -1140,6 +1140,10 @@ describe("an import in Sass or Less", () => {
     ["a.less", '@import (inline) url("dep.css");', "dep.css"],
     ["a.module.less", '@import "~/ui/dep";', "dep.less"],
     ["a.css", '@import "./dep.scss";', "dep.scss"],
+    ["a.scss", ".a { background: url(./dep.svg#b) }", "dep.svg"],
+    ["a.scss", '.a { background: url("dep.svg") }', "dep.svg"],
+    ["a.sass", ".a\n  src: url(~/lib/dep.woff2)\n", "../lib/dep.woff2"],
+    ["a.less", ".a { background: url('../lib/dep.svg') }", "../lib/dep.svg"],
   ])("counts in %s with %s for %s", async (entry, text, file) => {
     const files = withSheet(entry, text, {
       ...{ "gone.css": "", "other.sass": "", [file]: ".a { color: red }\n" },

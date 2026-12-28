@@ -570,6 +570,22 @@ for (const [name, size] of [["film.mp4", ${bytes + 1}], ["short.mp4", ${bytes}]]
     ]);
   });
 
+  it("says when an import in Sass leads to no file", async () => {
+    writeProject();
+    write(
+      "src/components/ui/button.tsx",
+      'import "./button.scss";\nexport const Button = () => null;',
+    );
+    write("src/components/ui/button.scss", '@use "tones";\n');
+    writeStorybook();
+    expect((await bundle()).code).toBe(0);
+    expect(written().problems).toEqual([
+      expect.stringMatching(
+        /^src\/components\/ui\/button\.scss imports "tones", and .*\. Nobody can approve the items that use it\.$/,
+      ),
+    ]);
+  });
+
   it("adds the results of the story tests from a report", async () => {
     writeProject();
     writeStorybook();
