@@ -17,6 +17,7 @@ import { build } from "cn/build";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   collectExportedNames,
+  detectColorSchemes,
   type DoctorOptions,
   hasHash,
   localCommand,
@@ -38,6 +39,7 @@ import { KIT_VERSION } from "../../src/core/version";
 import { designKit } from "../../src/eslint/index";
 import { mergeDevices } from "../../src/review/project";
 import { createSourceReader } from "../../src/review/sources";
+import type { DarkSwitch } from "../../src/theme/types";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -1173,11 +1175,21 @@ describe("theme.dark-scope", () => {
 });
 
 describe("readThemeInfo", () => {
-  it("finds dark mode only under .dark, which the theme switcher sets", () => {
-    write(paths.theme, ":root.dark { --a: #000; }\n");
-    expect(readThemeInfo(app, paths.theme).hasDarkMode).toBe(false);
-    write(paths.theme, ".dark { color-scheme: dark; }\n");
-    expect(readThemeInfo(app, paths.theme).hasDarkMode).toBe(true);
+  it.each<[string, DarkSwitch | null]>([
+    [":root.dark { --a: #000; }\n", { kind: "class", name: "dark" }],
+    [".dark { color-scheme: dark; }\n", { kind: "class", name: "dark" }],
+    [
+      '[data-theme="dark"] { --a: #000; }\n',
+      { kind: "attribute", name: "data-theme", value: "dark" },
+    ],
+    [":root { --a: #000; }\n", null],
+    ["@media (prefers-color-scheme: dark) { :root { --a: #000; } }\n", null],
+  ])("finds the same dark theme as the contrast test in %j", (css, found) => {
+    write(paths.theme, css);
+    expect(readThemeInfo(app, paths.theme).darkSwitch).toEqual(found);
+    expect(detectColorSchemes(app, paths.theme)).toEqual(
+      found ? ["light", "dark"] : ["light"],
+    );
   });
 
   it("lists a custom name once when two files import the same tokens", () => {

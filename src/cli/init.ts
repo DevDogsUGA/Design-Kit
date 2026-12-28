@@ -55,9 +55,11 @@ import {
   detectPackageManager,
   detectPackageManagerMetadata,
   findGitRoot,
+  findIndexFolder,
   findMissingAliases,
   formatDesignKitCommand,
   formatLocalCommand,
+  namesFile,
   type PackageManager,
   readComponentsConfig,
   resolveTsconfigAlias,
@@ -242,6 +244,16 @@ async function initialize(
   const existingConfig = existsSync(join(appDir, CONFIG_FILE_NAME))
     ? readDesignKitConfig(appDir)
     : null;
+  const filePaths = existingConfig
+    ? describeFilePaths(appDir, existingConfig.paths)
+    : [];
+  if (filePaths.length > 0) {
+    return failedResult(result, 2, {
+      id: "config.invalid",
+      message: `${filePaths.join(" ")} Correct design-kit.json, and run init again.`,
+      file: CONFIG_FILE_NAME,
+    });
+  }
   const starters = await chooseComponents(options, deps);
   if (starters === null) {
     return failedResult(result, 2, {
@@ -671,6 +683,24 @@ async function promptForColorSchemes(
     initialValues: [...selected],
     required: true,
     output: promptOutput(),
+  });
+}
+
+/**
+ * Describes each component folder of design-kit.json that names a file. An
+ * earlier `init` took such a path from an alias for an index file.
+ */
+function describeFilePaths(
+  appDir: string,
+  paths: DesignKitConfig["paths"],
+): string[] {
+  return (["ui", "draft", "hooks", "components"] as const).flatMap((key) => {
+    const path = paths[key];
+    if (!namesFile(join(appDir, path))) return [];
+    const folder = findIndexFolder(path);
+    return [
+      `paths.${key} in design-kit.json is the file ${path}, but it has to be a folder${folder === null ? "" : `, such as "${toPosixPath(folder)}"`}.`,
+    ];
   });
 }
 

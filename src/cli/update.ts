@@ -50,12 +50,14 @@ import {
   createProjectImports,
   findImportedFile,
   moduleSpecifiers,
+  type ProjectImports,
   relativeSpecifier,
   toPosixPath,
   withoutScriptExtension,
 } from "../core/stories";
 import { SHADCN_VERSION, STORYBOOK_VERSION } from "../core/upstream";
 import { KIT_VERSION } from "../core/version";
+import { createWorkingImports } from "./add";
 import {
   combinedOutput,
   describeMissingUtilsImports,
@@ -460,7 +462,7 @@ function isUntouched(
     .some(
       (original) =>
         sha256(original) === recorded &&
-        imports.forProject(original, folder) === text,
+        imports.projectForms(original, folder).includes(text),
     );
 }
 
@@ -468,17 +470,18 @@ interface ComponentImports {
   /**
    * The source with the import paths that shadcn writes. shadcn imports a
    * component from the draft folder, unless the approved folder already has it.
-   * The list has one text for each of the two folders.
+   * The list has the texts for each of the two folders.
    */
   shadcnForms(source: string, folder: string): string[];
   /**
    * The source with the import paths that `add` and `promote` write, for the
-   * components and hooks that the project has now.
+   * components and hooks that the project has now. The first text has the paths
+   * that `add` writes, and the second one always uses the aliases.
    */
-  forProject(source: string, folder: string): string;
+  projectForms(source: string, folder: string): string[];
   /**
-   * Like `forProject`, and also reports any component dependency that does not
-   * exist in `paths.ui` when updating an approved component.
+   * The text that `add` writes. It also reports any component dependency that
+   * does not exist in `paths.ui` when updating an approved component.
    */
   forProjectChecked(
     source: string,
@@ -520,7 +523,10 @@ function createComponentImports(
 ): ComponentImports {
   const paths = resolveProjectPaths(appDir, config);
   const { ui, draft, hooks } = paths;
-  const imports = createProjectImports(paths, components);
+  const imports = createWorkingImports(paths, components);
+  // Uses the alias also where an import through it finds no file, as `promote`
+  // and earlier versions of `add` do.
+  const aliasImports = createProjectImports(paths, components);
   const draftAlias = readDraftAlias(components, config);
 
   const isInside = (path: string, folder: string): boolean =>
@@ -560,26 +566,32 @@ function createComponentImports(
         : isInside(target, hooks)
           ? relIn(target, hooks)
           : nameOf(target);
-  const approved = (target: string, to: string) => {
-    const sub = subpathOf(target);
-    const isHook = isInside(target, hooks) || nameOf(target).startsWith("use-");
-    return imports.specifier(isHook ? "hooks" : "ui", sub, to);
-  };
+  const isHook = (target: string) =>
+    isInside(target, hooks) || nameOf(target).startsWith("use-");
+  const approved = (from: ProjectImports, target: string) =>
+    from.specifier(isHook(target) ? "hooks" : "ui", subpathOf(target), draft);
 
   const importForms = (source: string, folder: string): string[] => {
     const from = resolve(appDir, folder);
-    return [
+    const specifiers: ((target: string) => string)[] = [
       ...(draftAlias
-        ? [
-            rewrite(
-              source,
-              from,
-              (target) => `${draftAlias}/${subpathOf(target)}`,
-            ),
-          ]
+        ? [(target: string) => `${draftAlias}/${subpathOf(target)}`]
         : []),
-      rewrite(source, from, (target) => approved(target, draft)),
+      (target) => approved(aliasImports, target),
+      // shadcn writes a relative path for an entry without a "*".
+      (target) => approved(imports, target),
     ];
+    const forms = specifiers.flatMap((specifier) => [
+      rewrite(source, from, specifier),
+      // For an entry such as "#ui/*": "./src/ui/*", shadcn keeps the extension.
+      rewrite(source, from, (target) => {
+        const text = specifier(target);
+        return text.startsWith("#")
+          ? `${text}${isHook(target) ? ".ts" : ".tsx"}`
+          : text;
+      }),
+    ]);
+    return [...new Set(forms)];
   };
   const shadcnForms = (source: string, folder: string): string[] => {
     const forms = importForms(source, folder);
@@ -593,6 +605,7 @@ function createComponentImports(
   const forProjectChecked = (
     source: string,
     folder: string,
+    written: ProjectImports = imports,
   ): {
     text: string;
     unresolvedDeps: string[];
@@ -605,11 +618,10 @@ function createComponentImports(
     const text = rewrite(source, draft, (target, specifier) => {
       const name = nameOf(target);
       const isNested = ![ui, draft, hooks].includes(dirname(target));
-      const isHook = isInside(target, hooks) || name.startsWith("use-");
-      if (isHook) {
+      if (isHook(target)) {
         const hookRel = subpathOf(target);
         if (findImportedFile(join(hooks, hookRel))) {
-          return imports.specifier("hooks", hookRel, to);
+          return written.specifier("hooks", hookRel, to);
         }
         if (isApprovedTarget) unresolved.add(hookRel);
         return specifier;
@@ -620,10 +632,10 @@ function createComponentImports(
           ? relIn(target, ui)
           : name;
       if (!isNested && findImportedFile(join(ui, name))) {
-        return imports.specifier("ui", name, to);
+        return written.specifier("ui", name, to);
       }
       if (isNested && findImportedFile(join(ui, subRel))) {
-        return imports.specifier("ui", subRel, to);
+        return written.specifier("ui", subRel, to);
       }
       if (isApprovedTarget) {
         unresolved.add(subRel);
@@ -644,11 +656,13 @@ function createComponentImports(
         : [],
     };
   };
-  const forProject = (source: string, folder: string): string =>
-    forProjectChecked(source, folder).text;
+  const projectForms = (source: string, folder: string): string[] =>
+    [imports, aliasImports].map(
+      (written) => forProjectChecked(source, folder, written).text,
+    );
   return {
     shadcnForms,
-    forProject,
+    projectForms,
     forProjectChecked,
     upstreamForms: (source) =>
       importForms(source, config.paths.draft).flatMap((text) =>

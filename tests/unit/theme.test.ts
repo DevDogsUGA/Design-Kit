@@ -7,11 +7,12 @@ import {
 } from "../../src/theme/contrast";
 import {
   findDarkSelectors,
+  findDarkSwitch,
   hasToken,
   parseTheme,
   resolveToken,
 } from "../../src/theme/parse";
-import type { ContrastPair } from "../../src/theme/types";
+import type { ContrastPair, DarkSwitch } from "../../src/theme/types";
 
 /** The color tokens of UGAHacks web/app/src/styles/app.css on 2026-12-18. */
 const UGAHACKS_COLORS = {
@@ -221,6 +222,50 @@ describe("parseTheme", () => {
     const css = `${LIGHT} .dark { color-scheme: dark; }`;
     expect(findDarkSelectors(css)).toEqual([]);
     expect(parseTheme(css).scopes.dark).toEqual({ card: "#ffffff" });
+  });
+
+  it.each<[string, DarkSwitch | null]>([
+    [".dark { --card: #000; }", { kind: "class", name: "dark" }],
+    [".dark { color-scheme: dark; }", { kind: "class", name: "dark" }],
+    [":root.dark { --card: #000; }", { kind: "class", name: "dark" }],
+    ["html.dark { --card: #000; }", { kind: "class", name: "dark" }],
+    [
+      "@custom-variant dark (.night.deep &); .night.deep { --card: #000; }",
+      { kind: "class", name: "night deep" },
+    ],
+    [
+      ":root[data-theme='dark'] { --card: #000; }",
+      { kind: "attribute", name: "data-theme", value: "dark" },
+    ],
+    [
+      "@custom-variant dark (&:is([data-mode=night] *)); [data-mode=night] { --card: #000; }",
+      { kind: "attribute", name: "data-mode", value: "night" },
+    ],
+    // The tokens decide, and not a rule for something else.
+    [
+      '.dark { color-scheme: dark; } [data-theme="dark"] { --card: #000; }',
+      { kind: "attribute", name: "data-theme", value: "dark" },
+    ],
+    // An app with tokens under .dark keeps the switcher that it has.
+    [
+      "@custom-variant dark (&:is([data-theme=dark] *)); .dark { --card: #000; } [data-theme=dark] { --card: #000; }",
+      { kind: "class", name: "dark" },
+    ],
+    [
+      "@custom-variant dark (&:is([data-dark] *)); [data-dark] { --card: #000; }",
+      { kind: "other", selector: "[data-dark]" },
+    ],
+    [
+      "@custom-variant dark (&:is(.app[data-theme=dark] *)); .app[data-theme=dark] { --card: #000; }",
+      { kind: "other", selector: ".app[data-theme=dark]" },
+    ],
+    ["@media (prefers-color-scheme: dark) { .dark { --card: #000; } }", null],
+    ["body.dark { --card: #000; }", null],
+  ])("says what a page sets for the dark theme in %s", (css, expected) => {
+    expect(findDarkSwitch(`${LIGHT} ${css}`)).toEqual(expected);
+    // The contrast test measures a dark theme for the same CSS.
+    const scopes = Object.keys(parseTheme(`${LIGHT} ${css}`).scopes);
+    expect(scopes.includes("dark")).toBe(expected !== null);
   });
 
   it("gives @theme the lowest precedence in every scope", () => {

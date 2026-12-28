@@ -27,8 +27,10 @@ import {
   writeDesignKitConfig,
 } from "../core/config";
 import {
+  canImportThrough,
   type ComponentsConfig,
   detectPackageManager,
+  findMissingAliases,
   formatDesignKitCommand,
   isYarnClassic,
   type PackageManager,
@@ -326,6 +328,25 @@ async function add(
   }
   if (install.length === 0 && withoutStory.size === 0) return result;
 
+  // shadcn would stop at these aliases too, but its message names no entry. A
+  // component that only needs a story does not need shadcn.
+  const missingAliases =
+    install.length === 0
+      ? []
+      : findMissingAliases(paths.appDir, project.components).filter(
+          ({ stopsShadcn }) => stopsShadcn,
+        );
+  if (missingAliases.length > 0) {
+    return refuse(
+      result,
+      2,
+      ...missingAliases.map(({ message }) => ({
+        ...errorDiagnostic("components.invalid", message),
+        file: "components.json",
+      })),
+    );
+  }
+
   if (options.dryRun) {
     planAdd(options, paths, install, withoutStory, result);
     return result;
@@ -425,7 +446,7 @@ class AddRun {
     this.#paths = project.paths;
     this.#config = project.config;
     this.#components = project.components;
-    this.#imports = createProjectImports(project.paths, project.components);
+    this.#imports = createWorkingImports(project.paths, project.components);
     this.#transaction = transaction;
     this.#result = result;
     this.#packageManager = detectPackageManager(project.paths.appDir);
@@ -1369,6 +1390,33 @@ export function loadProject(
     config,
     paths: resolveProjectPaths(appDir, config),
     components: components.config,
+  };
+}
+
+/**
+ * As `createProjectImports`, but `specifier` gives a relative path when an
+ * import through the alias finds no file, as with the entry
+ * `"#ui": "./src/ui/index.ts"` in package.json.
+ */
+export function createWorkingImports(
+  paths: ResolvedProjectPaths,
+  components: Pick<ComponentsConfig, "aliases" | "resolved">,
+): ProjectImports {
+  const imports = createProjectImports(paths, components);
+  const works = new Map<string, boolean>();
+  const canImport = (alias: string): boolean => {
+    const known = works.get(alias) ?? canImportThrough(paths.appDir, alias);
+    works.set(alias, known);
+    return known;
+  };
+  return {
+    resolve: imports.resolve,
+    specifier(folder, name, fromFolder) {
+      const alias = components.aliases[folder];
+      return alias === undefined || canImport(alias)
+        ? imports.specifier(folder, name, fromFolder)
+        : relativeSpecifier(fromFolder, join(paths[folder], name));
+    },
   };
 }
 

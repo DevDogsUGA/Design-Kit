@@ -17,6 +17,7 @@ import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   emptyResult,
+  renderManagedTemplates,
   type RunCommandFn,
   runDoctor,
   sha256,
@@ -40,6 +41,7 @@ import {
 import { PromptCancelledError } from "../../src/core/notifier";
 import { FileTransaction } from "../../src/core/transaction";
 import { KIT_VERSION } from "../../src/core/version";
+import { readThemeSwitch } from "../../src/review/site-theme";
 import {
   withRunner,
   writeFiles,
@@ -2895,6 +2897,147 @@ describe("a dark theme under another selector than .dark", () => {
     writeProject({ css: LIGHT });
     expect(await report(["light"])).not.toContain("scopes");
   });
+
+  const PREVIEW = ".storybook/preview.ts";
+  const template = () =>
+    readFileSync(join(root, "templates/storybook/preview.ts"), "utf8");
+  const NIGHT =
+    "@custom-variant dark (&:is(.night *));\n:root { --background: #fff; }\n.night { --background: #111; }\n";
+  const MODE =
+    '@custom-variant dark (&:is([data-mode="night"] *));\n:root { --background: #fff; }\n[data-mode="night"] { --background: #111; }\n';
+
+  it.each([
+    DARK_CSS,
+    DARK_CSS.replace(".dark", ":root.dark"),
+    DARK_CSS.replace(".dark", "html.dark"),
+  ])("sets the class dark for %j", async (css) => {
+    writeProject({ css });
+    const run = createRun();
+    await init({}, { run });
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    expect(read(PREVIEW)).toBe(template());
+    expect(installedPackages(run)).toContain("@storybook/addon-themes@11.0.7");
+  });
+
+  it.each([
+    [
+      DARK_CSS.replace(".dark", '[data-theme="dark"]'),
+      `    withThemeByDataAttribute({
+      themes: { light: "light", dark: "dark" },
+      defaultTheme: "light",
+      attributeName: "data-theme",
+    }),`,
+      { attribute: "data-theme", values: { light: "light", dark: "dark" } },
+    ],
+    [
+      MODE,
+      `    withThemeByDataAttribute({
+      themes: { light: "light", dark: "night" },
+      defaultTheme: "light",
+      attributeName: "data-mode",
+    }),`,
+      { attribute: "data-mode", values: { light: "light", dark: "night" } },
+    ],
+    [
+      NIGHT,
+      `    withThemeByClassName({
+      themes: { light: "", dark: "night" },
+      defaultTheme: "light",
+    }),`,
+      { attribute: "class", values: { light: "", dark: "night" } },
+    ],
+  ])(
+    "sets what the theme reads for %j",
+    async (css, decorator, themeSwitch) => {
+      writeProject({ css });
+      const plan = await init({ dryRun: true });
+      const first = await init();
+      expect(plan.created).toEqual(first.created);
+      expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+      const preview = read(PREVIEW);
+      expect(preview).toContain(decorator);
+      expect(await check(preview, { filepath: "preview.ts" })).toBe(true);
+      // The site preview of the studio reads the same file.
+      expect(readThemeSwitch(app)).toEqual({ parent: "html", ...themeSwitch });
+      expect(first.diagnostics.map(({ id }) => id)).not.toContain(
+        "kit.update-available",
+      );
+
+      const before = snapshot();
+      const second = await init();
+      expect([...second.created, ...second.updated, ...second.skipped]).toEqual(
+        [],
+      );
+      expect(snapshot()).toEqual(before);
+    },
+  );
+
+  it("brings an untouched preview from an older version up to date", async () => {
+    writeProject({ css: MODE });
+    await init();
+    const current = read(PREVIEW);
+    expect(current).toContain("data-mode");
+    write(PREVIEW, template());
+    const config = readDesignKitConfig(app);
+    writeDesignKitConfig(app, {
+      ...config,
+      templateHashes: {
+        ...config.templateHashes,
+        [PREVIEW]: sha256(template()),
+      },
+    });
+    const { diagnostics } = await init();
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({ id: "kit.update-available", file: PREVIEW }),
+    );
+    await runUpdate(
+      {
+        ...{ cwd: app, yes: true, json: false, dryRun: false },
+        ...{ onPrepare: false, checkComponents: false, applyComponents: false },
+      },
+      { run: createRun() },
+    );
+    expect(read(PREVIEW)).toBe(current);
+  });
+
+  it("keeps the usual file when the theme cannot be read", async () => {
+    writeProject();
+    await init();
+    for (const css of [":root {", '@import "./app.css" layer(a);\n']) {
+      write("src/styles/app.css", css);
+      const [, preview] = renderManagedTemplates(app, readDesignKitConfig(app));
+      expect(preview).toEqual({ path: PREVIEW, content: template() });
+    }
+  });
+
+  it("says when no decorator can set the dark theme", async () => {
+    writeProject({
+      css: "@custom-variant dark (&:is([data-dark] *));\n:root { --background: #fff; }\n[data-dark] { --background: #111; }\n",
+    });
+    const { diagnostics } = await init();
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    const found = expect.objectContaining({
+      id: "theme.dark-switch",
+      severity: "warning",
+      file: PREVIEW,
+      message: expect.stringContaining("[data-dark]"),
+    });
+    expect(diagnostics).toContainEqual(found);
+    const { colorSchemes: _, ...old } = readDesignKitConfig(app);
+    writeDesignKitConfig(app, old);
+    const { exitCode, diagnostics: again } = await runDoctor(
+      {
+        ...{ cwd: app, yes: true, json: false, dryRun: false },
+        ...{ strict: true, skipStorybook: true },
+      },
+      { run: createRun() },
+    );
+    expect(exitCode).toBe(1);
+    expect(again).toContainEqual(found);
+    // An edited file may set it.
+    write(PREVIEW, `${read(PREVIEW)}// Mine.\n`);
+    expect((await init()).diagnostics).not.toContainEqual(found);
+  });
 });
 
 describe("an alias that tsconfig.json does not have", () => {
@@ -2978,6 +3121,153 @@ describe("an alias that tsconfig.json does not have", () => {
     expect(JSON.parse(read("design-kit.json"))).toMatchObject({
       paths: { ui: "src/parts/ui", hooks: "src/parts/hooks" },
     });
+  });
+
+  const strictDoctor = () =>
+    runDoctor(
+      {
+        ...{ cwd: app, yes: true, json: false, dryRun: false },
+        ...{ strict: true, skipStorybook: true },
+      },
+      { run: createRun() },
+    );
+  const invalidAliases = (diagnostics: CommandResult["diagnostics"]) =>
+    diagnostics.filter(({ id }) => id === "components.invalid");
+  const INDEX = {
+    "#ui": "./src/parts/ui/index.ts",
+    "#hooks": "./src/parts/hooks/index.ts",
+  };
+
+  it.each([
+    INDEX,
+    {
+      ...INDEX,
+      "#ui/*.js": "./src/parts/ui/*.tsx",
+      "#hooks/*.js": "./src/parts/hooks/*.ts",
+    },
+    {
+      "#ui": "./src/index.ts",
+      "#ui/*": "./src/parts/ui/*.tsx",
+      "#hooks/*": "./src/parts/hooks/*.ts",
+    },
+  ])("uses the folder behind the file of an entry in %j", async (imports) => {
+    writeProject({ packageJson: { imports } });
+    writeAliases({ ui: "#ui", hooks: "#hooks" });
+    write("src/index.ts", "export {};\n");
+    write("src/parts/ui/index.ts", 'export * from "./button";\n');
+    write(
+      "src/parts/ui/button.tsx",
+      "export const Button = () => <button />;\n",
+    );
+    const plan = await init({ dryRun: true });
+    const first = await init();
+    expect(first.exitCode).toBe(0);
+    expect(plan.created).toEqual(first.created);
+    expect(readDesignKitConfig(app)).toMatchObject({
+      paths: { ui: "src/parts/ui", hooks: "src/parts/hooks" },
+      storyCoverage: { exclude: ["src/parts/ui/button.tsx"] },
+    });
+    const before = snapshot();
+    const second = await init();
+    expect(second).toMatchObject({ exitCode: 0, created: [], updated: [] });
+    expect(snapshot()).toEqual(before);
+
+    // doctor finds what it finds with the entries that the README names. `add`
+    // writes the relative import when the alias does not lead to the file.
+    const DIALOG = "src/parts/ui/dialog.tsx";
+    const dialog = (specifier: string) =>
+      `import { Button } from "${specifier}";\nexport const Dialog = () => <Button />;\n`;
+    write(DIALOG, dialog("./button"));
+    const strict = await strictDoctor();
+    expect(invalidAliases(strict.diagnostics)).toEqual([]);
+    const manifest = JSON.parse(read("package.json")) as { imports: object };
+    const others = Object.entries(manifest.imports).filter(
+      ([key]) => !/^#(ui|hooks)/.test(key),
+    );
+    writeJson("package.json", {
+      ...manifest,
+      imports: {
+        ...Object.fromEntries(others),
+        "#ui/*": "./src/parts/ui/*.tsx",
+        "#hooks/*": "./src/parts/hooks/*.ts",
+      },
+    });
+    write(DIALOG, dialog("#ui/button"));
+    const usual = await strictDoctor();
+    expect(strict.diagnostics).toEqual(usual.diagnostics);
+    expect(strict.exitCode).toBe(usual.exitCode);
+  });
+
+  it.each([
+    ["ui", { "#ui": "./src/ui.ts" }, "the file src/ui.ts"],
+    [
+      "ui",
+      { "#ui/*.js": "./src/parts/ui/*.tsx" },
+      'Add the entry "#ui/*": "./src/parts/ui/*.tsx"',
+    ],
+    [
+      "hooks",
+      { "#hooks/*.js": "./src/hooks/*.ts" },
+      'Add the entry "#hooks/*": "./src/hooks/*.ts"',
+    ],
+    [
+      "components",
+      { "#components/*.js": "./src/components/*.tsx" },
+      'Add the entry "#components/*": "./src/components/*.tsx"',
+    ],
+  ])("says what to write for %s with %j", async (key, imports, text) => {
+    writeProject({ packageJson: { imports } });
+    writeAliases({ [key]: `#${key}` });
+    const before = snapshot();
+    for (const dryRun of [true, false]) {
+      const result = await init({ dryRun });
+      expect(result).toMatchObject({ ok: false, exitCode: 2 });
+      expect(result.diagnostics[0]?.message).toContain(text);
+      expect(snapshot()).toEqual(before);
+    }
+
+    // In an app that is set up already, doctor says the same.
+    writeAliases({});
+    await init();
+    writeAliases({ [key]: `#${key}` });
+    const { exitCode, diagnostics } = await strictDoctor();
+    expect(exitCode).toBe(1);
+    expect(invalidAliases(diagnostics)).toEqual([
+      expect.objectContaining({
+        // The ui folder is always an error. shadcn stops at the other two.
+        severity: "error",
+        message: expect.stringContaining(text),
+      }),
+    ]);
+  });
+
+  it("stops when design-kit.json names the index file as a folder", async () => {
+    writeProject({ packageJson: { imports: INDEX } });
+    writeAliases({ ui: "#ui", hooks: "#hooks" });
+    write("src/parts/ui/index.ts", "export {};\n");
+    await init();
+    // An earlier version wrote this path, and then failed.
+    const config = readDesignKitConfig(app);
+    writeDesignKitConfig(app, {
+      ...config,
+      paths: { ...config.paths, ui: "src/parts/ui/index.ts" },
+    });
+    const before = snapshot();
+    const result = await init();
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      diagnostics: [
+        {
+          id: "config.invalid",
+          file: "design-kit.json",
+          message: expect.stringMatching(
+            /paths\.ui.*src\/parts\/ui\/index\.ts.*"src\/parts\/ui"/,
+          ),
+        },
+      ],
+    });
+    expect(snapshot()).toEqual(before);
   });
 
   it.each([
