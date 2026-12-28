@@ -100,6 +100,7 @@ import {
   isExcluded,
   loadProject,
   PLAIN_NAME,
+  type Project,
   refuse,
   rollBack,
 } from "./add";
@@ -284,7 +285,7 @@ async function promoteLocked(
   });
   try {
     deps.onStep?.("move");
-    const plan = await planPromotion(selection, paths, imports);
+    const plan = await planPromotion(selection, project);
     result.moved = plan.moves.map(({ from, to }) => ({
       from: displayPath(paths, from),
       to: displayPath(paths, to),
@@ -723,15 +724,14 @@ const MAX_TURN_MS = 25;
 
 async function planPromotion(
   selection: Selection,
-  paths: ResolvedProjectPaths,
-  imports: ProjectImports,
+  { paths, components }: Pick<Project, "paths" | "components">,
 ): Promise<PromotionPlan> {
   const targets = new Map(
     [...selection.files.values()]
       .flat()
       .map((from) => [from, join(paths.ui, basename(from))] as const),
   );
-  const rewrite = createImportRewriter(targets, paths, imports);
+  const rewrite = createImportRewriter(targets, paths, components);
 
   const sources = new Map<string, Buffer>();
   const moves = [...targets].map(([from, to]) => {
@@ -988,19 +988,25 @@ type ImportRewriter = (content: string, from: string, to: string) => string;
 
 /**
  * Returns a function that updates the import paths of one file that moves from
- * `from` to `to`. A file that stays has the same path twice. Alias imports
- * stay aliases, and relative imports stay relative.
+ * `from` to `to`. A file that stays has the same path twice. Relative imports
+ * stay relative. An alias import stays one when it leads to the new file.
  */
 function createImportRewriter(
   targets: ReadonlyMap<string, string>,
   paths: ResolvedProjectPaths,
-  imports: ProjectImports,
+  components: Project["components"],
 ): ImportRewriter {
+  const imports = createWorkingImports(paths, components);
+  // Nothing has moved yet, so no file is at the new path of a draft.
+  const afterMove = createWorkingImports(paths, components, { moves: targets });
   // Imports leave out script extensions, so the lookup does too.
   const moved = new Map(
     [...targets].flatMap(([from, to]) => [
-      [from, to] as const,
-      [withoutScriptExtension(from), withoutScriptExtension(to)] as const,
+      [from, { path: to, file: to }] as const,
+      [
+        withoutScriptExtension(from),
+        { path: withoutScriptExtension(to), file: to },
+      ] as const,
     ]),
   );
 
@@ -1017,17 +1023,17 @@ function createImportRewriter(
     const exact = moved.get(target);
     const next = exact ?? moved.get(base);
     if (isBeside || path.startsWith(".")) {
-      const destination = next ? next + (exact ? "" : extension) : target;
+      const destination = next ? next.path + (exact ? "" : extension) : target;
       // Two files that move together keep the import between them.
       if (at(dirname(to)) === destination) return text;
       return relativeSpecifier(dirname(to), destination) + query;
     }
     if (!next) return text;
-    let file = basename(next) + (exact ? "" : extension);
+    let name = basename(next.path) + (exact ? "" : extension);
     // An alias such as "Widget" may name a file whose extension it leaves out.
-    const stem = withoutScriptExtension(file);
-    if (!path.endsWith(file.slice(stem.length))) file = stem;
-    return imports.specifier("ui", file, dirname(to)) + query;
+    const stem = withoutScriptExtension(name);
+    if (!path.endsWith(name.slice(stem.length))) name = stem;
+    return afterMove.specifier("ui", name, dirname(to), next.file) + query;
   };
 
   return (content, from, to) => {

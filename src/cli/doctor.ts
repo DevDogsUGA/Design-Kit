@@ -34,6 +34,7 @@ import { describeReplacement, findDeprecatedUses } from "../core/deprecations";
 import {
   CN_TABLES,
   type ComponentsConfig,
+  createImportResolver,
   detectPackageManager,
   findGitRoot,
   findMissingAliases,
@@ -50,6 +51,7 @@ import {
   findImportedFile,
   moduleSpecifiers,
   parseSource,
+  relativeSpecifier,
   withoutScriptExtension,
 } from "../core/stories";
 import { compareStoryCss } from "../core/story-css";
@@ -530,10 +532,22 @@ function checkCnInstalled(
       message: 'The file imports "cn", but package.json does not list it.',
       file,
       fix: localUtils
-        ? `Import cn from "${localUtils.specifier}".`
+        ? `Import cn from "${workingSpecifier(appDir, localUtils, dirname(join(appDir, file)))}".`
         : formatDesignKitCommand(appDir, "init", packageManager),
     });
   }
+}
+
+/** The import that `add` would write for the helper. */
+function workingSpecifier(
+  appDir: string,
+  { specifier, file }: LocalUtils,
+  fromFolder: string,
+): string {
+  const match = createImportResolver(appDir).match(specifier, file, fromFolder);
+  return match === "same" || match === "unknown"
+    ? specifier
+    : relativeSpecifier(fromFolder, withoutScriptExtension(file));
 }
 
 function importsCn(source: string, fileName = "file.tsx"): boolean {
@@ -2116,9 +2130,11 @@ function renderSwitcher(template: string, darkSwitch: DarkSwitch | null) {
         `dark: ${JSON.stringify(darkSwitch.name)}`,
       );
     case "attribute": {
-      // The decorator sets the attribute for the light theme too.
+      // The decorator sets the attribute for the light theme too, and the rules
+      // of the dark theme must not match that value.
+      const light = darkSwitch.value === "light" ? "default" : "light";
       const decorator = `withThemeByDataAttribute({
-      themes: { light: "light", dark: ${JSON.stringify(darkSwitch.value)} },
+      themes: { light: ${JSON.stringify(light)}, dark: ${JSON.stringify(darkSwitch.value)} },
       defaultTheme: "light",
       attributeName: ${JSON.stringify(darkSwitch.name)},
     })`;

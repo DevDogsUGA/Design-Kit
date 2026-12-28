@@ -246,9 +246,16 @@ describe("parseTheme", () => {
       '.dark { color-scheme: dark; } [data-theme="dark"] { --card: #000; }',
       { kind: "attribute", name: "data-theme", value: "dark" },
     ],
-    // An app with tokens under .dark keeps the switcher that it has.
+    // The contrast test measures the rule of the variant, so the page shows it.
+    ...[".dark { --card: #000; }", ".dark { --other: 1; }"].map(
+      (rule): [string, DarkSwitch] => [
+        `@custom-variant dark (&:is([data-theme=dark] *)); ${rule} [data-theme=dark] { --card: #000; }`,
+        { kind: "attribute", name: "data-theme", value: "dark" },
+      ],
+    ),
+    // The variant has no tokens here, and .dark has them.
     [
-      "@custom-variant dark (&:is([data-theme=dark] *)); .dark { --card: #000; } [data-theme=dark] { --card: #000; }",
+      "@custom-variant dark (&:is([data-theme=dark] *)); .dark { --card: #000; }",
       { kind: "class", name: "dark" },
     ],
     [

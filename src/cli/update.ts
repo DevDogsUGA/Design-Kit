@@ -47,7 +47,6 @@ import {
 } from "../core/paths";
 import {
   applyTextEdits,
-  createProjectImports,
   findImportedFile,
   moduleSpecifiers,
   type ProjectImports,
@@ -57,7 +56,7 @@ import {
 } from "../core/stories";
 import { SHADCN_VERSION, STORYBOOK_VERSION } from "../core/upstream";
 import { KIT_VERSION } from "../core/version";
-import { createWorkingImports } from "./add";
+import { createWorkingImports, type WorkingImports } from "./add";
 import {
   combinedOutput,
   describeMissingUtilsImports,
@@ -423,7 +422,7 @@ async function syncComponents(
     result.diagnostics.push({
       id: "update.component-upstream-changed",
       severity: "warning",
-      message: `shadcn changed ${name}, and the local file has edits. Port the upstream change by hand. The diff is on stderr.`,
+      message: `shadcn changed ${name}, and the local file has edits or an import that the update would point at another file. Port the upstream change by hand. The diff is on stderr.`,
       file: path,
     });
   }
@@ -445,7 +444,9 @@ function recordUpstream(
  * Reports whether a component has no local edits. `add` and `promote` rewrite
  * imports after shadcn writes the file, so the function puts shadcn's import
  * paths back and compares the hash. The local imports must also be ones that
- * `add` and `promote` write. Any other file counts as edited.
+ * `add` and `promote` write, and lead to the files that an update imports. Any
+ * other file counts as edited. An alias through which TypeScript finds no file
+ * is no edit, because earlier versions of Design-Kit wrote it.
  */
 function isUntouched(
   local: string,
@@ -453,10 +454,11 @@ function isUntouched(
   folder: string,
   imports: ComponentImports | null,
 ): boolean {
-  if (hasHash(local, recorded)) return true;
-  if (!imports) return false;
   // Git on Windows may check a file out with CRLF, which is not an edit.
   const text = local.replaceAll("\r\n", "\n");
+  if (hasHash(local, recorded))
+    return imports === null || imports.keepsTargets(text, folder);
+  if (!imports) return false;
   return imports
     .shadcnForms(text, folder)
     .some(
@@ -476,9 +478,15 @@ interface ComponentImports {
   /**
    * The source with the import paths that `add` and `promote` write, for the
    * components and hooks that the project has now. The first text has the paths
-   * that `add` writes, and the second one always uses the aliases.
+   * that they write now. The second one also has an alias through which
+   * TypeScript finds no file, but never one that leads to another file.
    */
   projectForms(source: string, folder: string): string[];
+  /**
+   * Reports whether each import still leads to the same file after `add` or
+   * `update` rewrites the paths. An import that finds no file does not count.
+   */
+  keepsTargets(source: string, folder: string): boolean;
   /**
    * The text that `add` writes. It also reports any component dependency that
    * does not exist in `paths.ui` when updating an approved component.
@@ -524,9 +532,9 @@ function createComponentImports(
   const paths = resolveProjectPaths(appDir, config);
   const { ui, draft, hooks } = paths;
   const imports = createWorkingImports(paths, components);
-  // Uses the alias also where an import through it finds no file, as earlier
-  // versions of `add` and `promote` did.
-  const aliasImports = createProjectImports(paths, components);
+  const earlierImports = createWorkingImports(paths, components, {
+    withBrokenAliases: true,
+  });
   const draftAlias = readDraftAlias(components, config);
 
   const isInside = (path: string, folder: string): boolean =>
@@ -577,7 +585,7 @@ function createComponentImports(
       ...(draftAlias
         ? [(target: string) => `${draftAlias}/${subpathOf(target)}`]
         : []),
-      (target) => approved(aliasImports, target),
+      (target) => approved(earlierImports, target),
       // shadcn writes a relative path for an entry without a "*".
       (target) => approved(imports, target),
     ];
@@ -596,16 +604,20 @@ function createComponentImports(
   const shadcnForms = (source: string, folder: string): string[] => {
     const forms = importForms(source, folder);
     if (!localUtils) return forms;
-    // shadcn may also have written the alias itself, so both forms stay.
+    const from = resolve(appDir, folder);
+    const { specifier, file } = localUtils;
+    // shadcn may also have written the alias itself, so that form stays.
     return forms.flatMap((form) => [
       form,
-      replaceModuleSpecifier(form, localUtils.specifier, "cn"),
+      ...[imports, earlierImports].map((written) =>
+        replaceModuleSpecifier(form, written.link(specifier, file, from), "cn"),
+      ),
     ]);
   };
   const forProjectChecked = (
     source: string,
     folder: string,
-    written: ProjectImports = imports,
+    written: WorkingImports = imports,
   ): {
     text: string;
     unresolvedDeps: string[];
@@ -648,7 +660,11 @@ function createComponentImports(
     });
     return {
       text: localUtils
-        ? replaceModuleSpecifier(text, "cn", localUtils.specifier)
+        ? replaceModuleSpecifier(
+            text,
+            "cn",
+            written.link(localUtils.specifier, localUtils.file, to),
+          )
         : text,
       unresolvedDeps: [...unresolved].sort(),
       unsupportedUtilsImports: localUtils
@@ -657,12 +673,25 @@ function createComponentImports(
     };
   };
   const projectForms = (source: string, folder: string): string[] =>
-    [imports, aliasImports].map(
+    [imports, earlierImports].map(
       (written) => forProjectChecked(source, folder, written).text,
     );
+  const keepsTargets = (source: string, folder: string): boolean => {
+    const from = resolve(appDir, folder);
+    const targetsOf = (text: string) =>
+      moduleSpecifiers(text, "component.tsx").map((specifier) => {
+        const path = imports.resolve(specifier.text, from);
+        return path && findImportedFile(path);
+      });
+    const next = targetsOf(forProjectChecked(source, folder).text);
+    return targetsOf(source).every(
+      (file, index) => file === null || file === next[index],
+    );
+  };
   return {
     shadcnForms,
     projectForms,
+    keepsTargets,
     forProjectChecked,
     upstreamForms: (source) =>
       importForms(source, config.paths.draft).flatMap((text) =>

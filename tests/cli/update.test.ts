@@ -863,6 +863,150 @@ describe("components", () => {
       await update({ applyComponents: true }, fetches(dialog(raw, 2)));
       expect(read(draftDialog)).toBe(dialog("~/components/ui/button"));
     });
+
+    const LEGACY = "src/legacy/button.tsx";
+    const setAlias = (
+      ui: string,
+      imports: Record<string, string>,
+      aliases: Record<string, string[]> = {},
+    ) => {
+      writeJson("package.json", {
+        imports,
+        scripts: { review: "design-kit review" },
+        devDependencies: { vite: "8.4.4" },
+      });
+      writeJson("tsconfig.json", {
+        compilerOptions: { paths: { "~/*": ["./src/*"], ...aliases } },
+      });
+      writeJson("components.json", {
+        style: "new-york",
+        tailwind: { css: paths.theme },
+        aliases: { components: "~/components", ui },
+      });
+      write(`${paths.ui}/button.tsx`, "");
+      write(LEGACY, "");
+    };
+
+    // Each import of a person leads to another button than the one of shadcn.
+    it.each<[string, string, Record<string, string>, Record<string, string[]>]>(
+      [
+        [
+          "#ui",
+          "../ui/button",
+          { "#ui": `./${paths.ui}/index.ts`, "#ui/button": `./${LEGACY}` },
+          {},
+        ],
+        [
+          "#ui",
+          "../ui/button",
+          { "#ui/*": `./${paths.ui}/*.tsx`, "#ui/button": `./${LEGACY}` },
+          {},
+        ],
+        // TypeScript finds no file here, and the entry still names another one.
+        [
+          "#ui",
+          "../ui/button",
+          {
+            "#ui": `./${paths.ui}/index.ts`,
+            "#ui/button": "./src/legacy/button",
+          },
+          {},
+        ],
+        [
+          "@ui",
+          "../ui/button",
+          {},
+          { "@ui/*": [`./${paths.ui}/*`], "@ui/button": [`./${LEGACY}`] },
+        ],
+      ],
+    )(
+      "keeps an import through %s that leads to another file than %s, with %j and %j",
+      async (ui, raw, imports, aliases) => {
+        setAlias(ui, imports, aliases);
+        recordDialog(dialog(raw));
+        const edited = dialog(`${ui}/button`);
+        write(draftDialog, edited);
+        for (const dryRun of [true, false, false]) {
+          const result = await update(
+            { applyComponents: true, dryRun },
+            fetches(dialog(raw, 2)),
+          );
+          expect(result.updated).not.toContain(draftDialog);
+          expect(result.skipped).toContainEqual({
+            path: draftDialog,
+            reason: "modified",
+          });
+          expect(read(draftDialog)).toBe(edited);
+        }
+        expect(dialogHash()).toBe(sha256(dialog(raw)));
+
+        // The file that Design-Kit wrote gets the change.
+        write(draftDialog, dialog(raw));
+        await update({ applyComponents: true }, fetches(dialog(raw, 2)));
+        expect(read(draftDialog)).toBe(dialog(raw, 2));
+        const again = await update(
+          { applyComponents: true },
+          fetches(dialog(raw, 2)),
+        );
+        expect(again.updated).toEqual([]);
+      },
+    );
+
+    it("writes a relative import when the entry finds no file", async () => {
+      setAlias("#ui", { "#ui/*": `./${paths.ui}/*.ts` });
+      recordDialog(dialog("#ui/button"));
+      write(draftDialog, dialog("../ui/button"));
+      const deps = fetches(dialog("#ui/button", 2));
+      const plan = await update({ applyComponents: true, dryRun: true }, deps);
+      expect(plan.updated).toContain(draftDialog);
+      await update({ applyComponents: true }, deps);
+      expect(read(draftDialog)).toBe(dialog("../ui/button", 2));
+      expect((await update({ applyComponents: true }, deps)).updated).toEqual(
+        [],
+      );
+    });
+  });
+
+  it("keeps an import that leads to a draft, although the approved file exists", async () => {
+    recordDialog(dialog(draftButton));
+    write(`${paths.ui}/button.tsx`, "");
+    write(`${paths.draft}/button.tsx`, "");
+    write(draftDialog, dialog(draftButton));
+    const result = await update(
+      { applyComponents: true },
+      fetches(dialog(draftButton, 2)),
+    );
+    expect(read(draftDialog)).toBe(dialog(draftButton));
+    expect(result.skipped).toContainEqual({
+      path: draftDialog,
+      reason: "modified",
+    });
+  });
+
+  it("writes and recognizes a relative import of the cn helper", async () => {
+    const source = (specifier: string, value: number) =>
+      `import { cn } from "${specifier}";\nexport const Button = [cn, ${value}];\n`;
+    writeJson("package.json", {
+      imports: { "#lib/*": "./src/lib/*" },
+      scripts: { review: "design-kit review" },
+      devDependencies: { vite: "8.4.4" },
+    });
+    writeJson("components.json", {
+      style: "new-york",
+      tailwind: { css: paths.theme },
+      aliases: {
+        ...{ components: "~/components", ui: "~/components/ui" },
+        utils: "#lib/helpers",
+      },
+    });
+    write("src/lib/helpers.ts", "export const cn = String;\n");
+    // An earlier version wrote the alias, which TypeScript does not find.
+    for (const local of ["../../lib/helpers", "#lib/helpers"]) {
+      writeConfig({ upstreamComponents: { button: entry(source("cn", 1)) } });
+      write(file, source(local, 1));
+      await update({ applyComponents: true }, fetches(source("cn", 2)));
+      expect(read(file)).toBe(source("../../lib/helpers", 2));
+    }
   });
 
   it("rewrites export and dynamic import paths", async () => {
