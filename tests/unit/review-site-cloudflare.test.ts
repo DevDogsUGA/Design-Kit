@@ -85,7 +85,9 @@ function run(
   { remoteBindings = false, plugins = "[]" } = {},
 ): { result: unknown; error: string | null } {
   write("config.mjs", config);
-  const source = pathToFileURL("src/review/site-cloudflare.ts").href;
+  const source = pathToFileURL(
+    join(import.meta.dirname, "../../src/review/site-cloudflare.ts"),
+  ).href;
   write(
     "program.mjs",
     `import { wrapCloudflare } from ${JSON.stringify(source)};
@@ -423,7 +425,8 @@ export default [getPlatformProxy(${off}).persist, await stateOf({ dev: ${off} })
 describe("a Worker that the app starts with wrangler", () => {
   /** Also with remote bindings. */
   const OWN = {
-    inspector: false,
+    // Any free port, also in wrangler 3, which reads `false` as port 9229.
+    inspector: { hostname: "127.0.0.1", port: 0 },
     server: { hostname: "127.0.0.1" },
     get persist() {
       return copy();
@@ -503,6 +506,7 @@ const server = async (dev) => (await unstable_startWorker({ dev })).config.input
 export default [
   await server({ tunnel: { enabled: true }, server: { hostname: "0.0.0.0", port: 0 } }),
   await server({ server: { hostname: "localhost" }, inspector: { hostname: "0.0.0.0" } }),
+  await server({ inspector: false }),
 ];`,
         { remoteBindings },
       );
@@ -510,6 +514,7 @@ export default [
       expect(result).toEqual([
         { ...dev, server: { hostname: "127.0.0.1", port: 0 } },
         { ...dev, server: { hostname: "localhost" } },
+        { ...dev, inspector: false },
       ]);
     },
   );

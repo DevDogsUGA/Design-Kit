@@ -349,7 +349,11 @@ function previewDev(input: Options, limits: DevLimits): Options {
       ...{ experimentalMixedMode: false, bindVectorizeToProd: false },
       imagesLocalMode: true,
     }),
-    ...{ tunnel: undefined, inspector: false },
+    tunnel: undefined,
+    // Without a port, each Worker wants 9229, which the app's own server has.
+    // Wrangler 3 does the same with `false`.
+    inspector:
+      dev.inspector === false ? false : { hostname: "127.0.0.1", port: 0 },
     // Without a host, wrangler takes the one in the config of the Worker.
     server: {
       ...server,
