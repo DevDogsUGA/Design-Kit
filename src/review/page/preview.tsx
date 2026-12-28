@@ -10,6 +10,7 @@ import type {
   TrackedElement,
 } from "../frame-messages";
 import { cls, useSize } from "../ui/ui";
+import { visibleText } from "./diff";
 import { type PreviewState, renderOf } from "./seen";
 
 /**
@@ -22,6 +23,8 @@ const SANDBOX = "allow-scripts allow-forms";
 /** What a browser says about such an origin. */
 const OPAQUE_ORIGIN = "null";
 const SLOW_MS = 15_000;
+/** A hostile preview can name any number of files. */
+const MAX_UNLOADED = 5;
 /** From the end of the loading until the page asks for a newer build. */
 const QUIET_MS = 1500;
 
@@ -87,6 +90,7 @@ export function Preview({
   const [isShown, setShown] = useState(false);
   const [isSlow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unloaded, setUnloaded] = useState<readonly string[]>([]);
   const [content, setContent] = useState<ReviewRect | null>(null);
   const [hovered, setHovered] = useState<{
     name: string;
@@ -156,6 +160,15 @@ export function Preview({
         onState("failed");
         ask({ type: "watch-content" });
         break;
+      case "unloaded": {
+        const { address } = message;
+        setUnloaded((known) =>
+          known.length === MAX_UNLOADED || known.includes(address)
+            ? known
+            : [...known, address],
+        );
+        break;
+      }
       case "content":
         setContent(message.rect);
         break;
@@ -220,6 +233,12 @@ export function Preview({
       )}
       {error !== null && (
         <p className="failed">The story reported an error: {error}</p>
+      )}
+      {unloaded.length > 0 && (
+        <p className="failed">
+          The preview could not load {unloaded.map(visibleText).join(", ")}. So
+          it may look different from the app.
+        </p>
       )}
       <div
         className="previewScale"

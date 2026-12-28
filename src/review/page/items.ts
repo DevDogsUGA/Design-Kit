@@ -13,6 +13,7 @@ import { plainText } from "../../gate/decide";
 import type { GateApp, GateFile, GateItem } from "../../gate/gate-file";
 import { formatRecord } from "../../gate/record";
 import { createGraph } from "../graph";
+import { countPaths, fewest } from "./shared-files";
 
 export type BundleState =
   /** It shows the commit whose review hashes `gate.json` has. */
@@ -133,6 +134,17 @@ function listAppItems(
       .map(({ story }) => story)
       .filter((story) => shown.has(story)),
   );
+  const counts = countPaths(
+    items.map(({ files }) => files.map(({ path }) => path)),
+  );
+  // An edit of a shared file changes many items, and an own edit few.
+  const sharedBy = ({ gate: { files } }: PageItem) =>
+    files.length === 0
+      ? 0
+      : fewest(
+          files.map(({ path }) => path),
+          counts,
+        );
   const changedIn = new Map(
     items.map(({ story, files }) => [
       story,
@@ -169,6 +181,7 @@ function listAppItems(
       (a, b) =>
         STATES.indexOf(a.gate.state) - STATES.indexOf(b.gate.state) ||
         Number(b.isOwnChange) - Number(a.isOwnChange) ||
+        sharedBy(a) - sharedBy(b) ||
         a.name.localeCompare(b.name, "en") ||
         (a.story < b.story ? -1 : 1),
     );

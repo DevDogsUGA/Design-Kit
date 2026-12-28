@@ -213,6 +213,27 @@ describe("selectImages", () => {
     ]);
   });
 
+  it("puts an own edit before those of a file that many share", () => {
+    const shared = (name: string, more: Record<string, string> = {}) =>
+      [
+        item(name, { "sdk.ts": "2", ...more }),
+        item(name, {
+          "sdk.ts": "1",
+          ...Object.fromEntries(Object.keys(more).map((path) => [path, "1"])),
+        }),
+      ] as const;
+    const pairs = [
+      shared("button"),
+      shared("card"),
+      shared("tag", { "tag.tsx": "2" }),
+    ];
+    const { wanted } = selectImages(
+      light(...pairs.map(([head]) => head)),
+      light(...pairs.map(([, base]) => base)),
+    );
+    expect(wanted.map(({ story }) => story)).toEqual(["tag", "button", "card"]);
+  });
+
   it("leaves room for each item when one has many variations", () => {
     const slugs = Array.from({ length: 30 }, (_, index) => `s${index}`);
     const { wanted } = selectImages(

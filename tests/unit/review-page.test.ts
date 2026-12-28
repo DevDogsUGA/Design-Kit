@@ -207,9 +207,10 @@ describe("listPageItems", () => {
     expect(
       items.map(({ story, isOwnChange }) => `${story} ${isOwnChange}`),
     ).toEqual([
-      "button.tsx true",
-      "form.tsx true",
       "odd.tsx true",
+      // Nobody else has form.css, and three have button.css.
+      "form.tsx true",
+      "button.tsx true",
       "card.tsx false",
     ]);
     expect(find(items, "card.tsx").because).toEqual(["Button"]);

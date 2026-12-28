@@ -1,5 +1,6 @@
 /** Decides which variations of two bundles get images, and in which order. */
 import type { ColorScheme } from "../theme/types";
+import { countPaths, fewest } from "../review/page/shared-files";
 import type { BundleItem, ReviewBundle } from "./bundle-file";
 import { IMAGE_LIMITS } from "./images-file";
 
@@ -27,7 +28,8 @@ export interface WantedImages {
  * not cover `.storybook` and packages. So the pictures only say whether such an
  * item looks different, and an item with equal hashes gets none.
  *
- * Items that changed themselves come first, then those that only use a changed
+ * Items that changed themselves come first, those with a file that the fewest
+ * others share before the rest. Then come those that only use a changed
  * one, then new ones, because nobody can compare a new one with anything. Within
  * them the order is that of the bundle and of the story file. The first variation
  * of each item comes before the second one of any, so that an item with many
@@ -49,6 +51,14 @@ export function selectImages(
     const rank = rankOf(item, old.has(item.story), changes);
     if (rank !== null) groups[rank].push(item);
   }
+  // One edit of a shared file changes many items. An item with a change that few
+  // others have is more likely the one that somebody worked on.
+  const shared = countPaths(changes.values());
+  groups.own.sort(
+    (a, b) =>
+      fewest(changes.get(a.story) ?? [], shared) -
+      fewest(changes.get(b.story) ?? [], shared),
+  );
   const perItem = [...groups.own, ...groups.used, ...groups.added].map(
     (item) => {
       const before = old.get(item.story);

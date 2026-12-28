@@ -382,7 +382,7 @@ In the folder of an app, the command checks that app. At the root of the reposit
 
 #### The check on GitHub
 
-`npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff. It stops with `update.file-changed` when someone changes a file during the update. When your repository has another file at one of the two paths, `init` leaves it alone, adds only the other workflow, and says so. The check needs both.
+`npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. As every run of `init`, it also adds what the app does not have yet, such as the starter components, the skills and the script `prepare`. To add only the workflows, run it with `--components none --no-skills --no-prepare`. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff. It stops with `update.file-changed` when someone changes a file during the update. When your repository has another file at one of the two paths, `init` leaves it alone, adds only the other workflow, and says so. The check needs both.
 
 | Workflow                              | Starts                                                                                                                      | What it does                                                                                                   |
 | :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
@@ -395,6 +395,8 @@ To set it up:
 2. Decide whether to require the status. It is a help for reviewers and no protection. A person with write access can fake it, and a workflow in a pull request can make a check with the same name. Require it only when you trust everybody with write access. To do that, open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". GitHub's list may lack the name before the first run. Without the rule, a pull request can merge without a review. Design-Kit changes no setting on GitHub. With or without the rule, look at the first run of `design-review.yml` for a pull request before you merge it. [How strong the check is](#how-strong-the-check-is) has the details.
 3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
 4. When your apps import built files of other packages, add their build to `design-build.yml`, for the pull request and for the merge base. Do not add a build to `design-review.yml`.
+
+The build starts for every pull request, also when it changes no file of an app. A required status that never runs would block the merge. In a private repository, these minutes count.
 
 `design-build.yml` also builds the Storybook of the merge base and installs a browser, for the [images before and after](#images-before-and-after). When one of these steps fails, the previews still work and only the images are missing. In a repository with many apps, the ones that the job builds after 15 minutes get no images. The job stops after 90 minutes.
 
@@ -440,7 +442,15 @@ These changes hold nothing back. The notes in the summary name the first six:
 - A file that only `import.meta.glob`, an alias in the Vite config or a build script names.
 - A Git ignore rule that changes in which files Tailwind looks for classes.
 
-A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component. When a component imports a file that another package of the repository builds, every file of that package counts. So an edit anywhere in that package asks for a new review of each component that uses its built files.
+A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component. When a component imports a file that another package of the repository builds, every file of that package counts, except its README, change log, license and tests. So any other edit in that package asks for a new review of each component that uses its built files.
+
+When the theme or `.storybook` imports a built file, that package counts for every component. The words in it can also match the classes of many rules in your theme, and then an edit of one rule opens more components than the ones that use it. Two changes in the repository prevent both. Track a generated style sheet in Git, so that Design-Kit reads the sheet itself. Take constants that `.storybook` needs from a file that Git has, and not from the built package.
+
+#### Stacked pull requests and approval files
+
+The check compares a pull request with the default branch, also when it targets another branch. So the upper pull request of a stack lists the components of the lower ones too, until those are merged. A status belongs to a commit, and anyone with write access can give a pull request another target afterward. With the target as the base, an old status would then pass a change that nobody has reviewed.
+
+A design review of a pull request and [the approval files of the studio](#review-and-approve) are two records, and neither one counts for the other. An approval file is about the component as it is on disk. A comment is about the change. So the check can pass while `doctor --strict` still reports `approvals.outdated`, and a pull request that only adds approval files can wait for a review, because Approve changes the status tag in the story file.
 
 #### How strong the check is
 
@@ -638,7 +648,7 @@ A comment that you have not added yet keeps its story, size, theme and element w
 | There is a newer version of this review.                      | Press "Load the page again"                                                                                 |
 | The page could not find out whether there is a newer version. | Press Approve again when the server of the page answers                                                     |
 
-The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame when it opens, and the two storages keep their entries only until it closes. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks and drafts only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
+The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. An address from the root, such as `/logo.png`, leads to the files of the preview, also in an inline style. An address that a story fetches does not. When an image or another file does not load, the page names it. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame when it opens, and the two storages keep their entries only until it closes. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks and drafts only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
 
 These diagnostics are errors and warnings of the command itself:
 

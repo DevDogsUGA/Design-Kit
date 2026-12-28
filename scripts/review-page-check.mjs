@@ -56,6 +56,10 @@ const BASE = "c".repeat(40);
 const hash = (digit) => digit.repeat(64);
 const HOSTILE = "<img src=x onerror=window.pwned=1>";
 const file = (name) => `${folder}/${name}`;
+/** In the public folder of the app, which Storybook copies to its root. */
+const PUBLIC_FILE = "page-check.svg";
+const publicFolder = join(app, "public");
+const hadPublic = existsSync(publicFolder);
 
 /** Each attack that works adds its name to the text of the story. */
 const files = {
@@ -84,10 +88,25 @@ export default { title: "Check/Tile", component: Tile };
 export const Plain = { args: { title: "Hello" } };
 export const Long = { args: { title: "A longer title" } };
 `,
-  "panel.tsx": `import { Tile } from "./tile";
+  "panel.tsx": `import { useEffect, useState } from "react";
+import { Tile } from "./tile";
 export const Panel = () => <section><Tile title="In a panel" /></section>;
+export function Pictures() {
+  const [loaded, setLoaded] = useState("");
+  useEffect(() => {
+    const image = new Image();
+    image.onload = () => setLoaded("yes");
+    image.src = "/${PUBLIC_FILE}";
+  }, []);
+  return (
+    <div data-loaded={loaded} style={{ backgroundImage: "url(/${PUBLIC_FILE})" }}>
+      <img src="/${PUBLIC_FILE}" alt="From the public folder" />
+      <img src="/page-check-missing.svg" alt="" />
+    </div>
+  );
+}
 `,
-  "panel.stories.tsx": `import { Panel } from "./panel";
+  "panel.stories.tsx": `import { Panel, Pictures } from "./panel";
 export default { title: "Check/Panel", component: Panel };
 export const Plain = {
   play: ({ canvasElement }: { canvasElement: HTMLElement }) => {
@@ -96,6 +115,7 @@ export const Plain = {
     if (document.activeElement !== button) throw new Error("No focus");
   },
 };
+export const FromPublic = { render: () => <Pictures /> };
 `,
   "hostile.tsx": `import { useEffect, useState } from "react";
 const attacks: Record<string, () => void> = {
@@ -152,6 +172,7 @@ export function Hostile() {
   "hostile.stories.tsx": `import { Hostile } from "./hostile";
 export default { title: "Check/${HOSTILE}", component: Hostile };
 export const Plain = {};
+export const Second = {};
 `,
 };
 
@@ -218,6 +239,12 @@ function commitChange() {
       "tile.tsx": tile.replace("padding: 16", "padding: 8"),
     },
     "Add components",
+  );
+  // Git does not have this file, and the build copies it.
+  mkdirSync(publicFolder, { recursive: true });
+  writeFileSync(
+    join(publicFolder, PUBLIC_FILE),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>',
   );
   git("switch", "--quiet", "--create", BRANCH);
   commitFiles(files, "Change a component");
@@ -301,17 +328,12 @@ function writeImages(bundle) {
   const images = config.colorSchemes.flatMap((theme) => {
     const place = { device: "desktop", width: 1280, height: 800, theme };
     const tile = { ...place, story: file("tile.stories.tsx") };
+    const hostile = { ...place, story: file("hostile.stories.tsx") };
     return [
       { ...tile, variation: "plain", state: "changed" },
       { ...tile, variation: "long", state: "same" },
-      {
-        ...{ ...place, story: file("hostile.stories.tsx") },
-        ...{ variation: "plain", state: "added" },
-      },
-      {
-        ...{ ...place, story: file("panel.stories.tsx") },
-        ...{ variation: "plain", state: "failed", reason: HOSTILE },
-      },
+      { ...hostile, variation: "plain", state: "added" },
+      { ...hostile, variation: "second", state: "failed", reason: HOSTILE },
     ];
   });
   const named = images.map((image, index) => {
@@ -578,6 +600,22 @@ try {
     (await page.getByText("It uses Tile").count()) === 0 &&
       (await button("Approve").count()) === 0,
   );
+  await button("From Public").click();
+  const picture = frame().getByAltText("From the public folder");
+  await frame().locator('[data-loaded="yes"]').waitFor();
+  const shownPicture = await picture.evaluate((image) => ({
+    width: image.naturalWidth,
+    behind: getComputedStyle(image.parentElement).backgroundImage,
+  }));
+  check(
+    "A preview shows the pictures of the public folder",
+    shownPicture.width === 20 && shownPicture.behind.includes("/pr/"),
+    JSON.stringify(shownPicture),
+  );
+  await page
+    .getByText("The preview could not load /page-check-missing.svg.")
+    .waitFor();
+  check("The page names a file that a preview could not load", true);
   await others.uncheck();
 
   // ---- The images before and after
@@ -592,6 +630,8 @@ try {
         all.map(({ alt, naturalWidth }) => `${alt} ${naturalWidth}`),
       );
   };
+  await list().getByRole("link", { name: HOSTILE }).click();
+  await button("Second").click();
   check(
     "The reason of a failed image is only text",
     (await pair.innerText()).includes(HOSTILE) &&
@@ -985,7 +1025,9 @@ try {
   );
   await step("Design");
   for (const name of ["Panel", "Tile", HOSTILE]) {
-    await list().getByRole("link", { name }).click();
+    // The link of Panel names Tile too.
+    const link = name === "Tile" ? "Tile Changed" : name;
+    await list().getByRole("link", { name: link }).click();
     await page.getByRole("heading", { name, exact: true }).waitFor();
     if (name === "Panel")
       await page.getByText("It uses Tile, which changed too.").waitFor();
@@ -1133,5 +1175,8 @@ try {
   rmSync(work, { recursive: true, force: true });
   restoreApp();
   rmSync(join(app, folder), { recursive: true, force: true });
+  rmSync(hadPublic ? join(publicFolder, PUBLIC_FILE) : publicFolder, {
+    ...{ recursive: true, force: true },
+  });
 }
 process.exit(results.every(Boolean) ? 0 : 1);

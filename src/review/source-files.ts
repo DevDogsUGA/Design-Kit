@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import {
+  basename,
   dirname,
   join,
   relative,
@@ -59,6 +60,7 @@ import {
 import { stampOf } from "./stamp";
 import { namesIn } from "./theme-names";
 import { createTypeSettings } from "./type-imports";
+import { isRecord } from "./values";
 
 export const STORY_SUFFIX = /\.stories\.[cm]?[jt]sx?$/;
 /** How long a first read may keep the server from other requests. */
@@ -191,6 +193,19 @@ const PACKAGE_NAME = /^(@[a-z\d][\w.-]*\/)?[a-z\d][\w.-]*$/i;
 const QUIET_FILE =
   /(^|\/)(eslint|prettier|stylelint|vitest|jest|playwright|knip|commitlint|lint-staged)\.config\.[cm]?[jt]s$|\.(test|spec)\.[cm]?[jt]sx?$|\.md$/;
 
+/**
+ * A build of a package does not read these. When a file that counts names one of
+ * them, as in `import text from "../README.md?raw"`, it counts too.
+ */
+const UNUSED_FILE =
+  /(^|\/)(readme|changelog|contributing|licen[cs]e)(\.(md|txt))?$|\.(test|spec)\.[cm]?[jt]sx?$/i;
+
+/**
+ * A font or an image as text. It names nothing, and by chance it has the short
+ * words of many classes. No class or path is that long.
+ */
+const EMBEDDED_FILE = /[A-Za-z\d+/]{200,}={0,2}/g;
+
 export function createSourceFiles(
   {
     appDir,
@@ -285,7 +300,7 @@ export function createSourceFiles(
     const source = {
       stamp,
       hash: hashSource(content),
-      ...parse(content, file),
+      ...parse(content, file, commit !== undefined),
     };
     cache.set(file, source);
     return source;
@@ -663,7 +678,9 @@ export function createSourceFiles(
       if (known) return known;
       const { files, outside } = commit!.listAll(folder);
       // An approval of the item would otherwise change its own hash.
-      const counted = files.filter((file) => !isInside(approvals, file));
+      const counted = withoutUnused(
+        files.filter((file) => !isInside(approvals, file)),
+      );
       const isQuiet = (file: string) => QUIET_FILE.test(toPosixPath(file));
       const target: Target = {
         kind: "built",
@@ -677,6 +694,31 @@ export function createSourceFiles(
       };
       built.set(folder, target);
       return target;
+    }
+
+    function withoutUnused(all: string[]): string[] {
+      const unused = new Map<string, string>();
+      const counted = new Set(all);
+      for (const file of all) {
+        if (!UNUSED_FILE.test(toPosixPath(file))) continue;
+        counted.delete(file);
+        const name = basename(file);
+        // An import of a script can leave the extension out.
+        for (const text of [name, withoutScriptExtension(name)])
+          unused.set(text, file);
+      }
+      if (unused.size === 0) return all;
+      const named = new Set(
+        [...counted].flatMap((file) => {
+          const text = commit!.readText(file) ?? "";
+          // `files` of a package.json only says what npm publishes.
+          const read =
+            basename(file) === "package.json" ? scriptsOf(text) : text;
+          return read.match(/[\w.-]+/g) ?? [];
+        }),
+      );
+      for (const [text, file] of unused) if (named.has(text)) counted.add(file);
+      return all.filter((file) => counted.has(file));
     }
 
     /** For an import that leads nowhere, such as an alias in the Vite config. */
@@ -971,9 +1013,24 @@ function markTypes(
   };
 }
 
+/** The scripts of a package.json, or all of a damaged one. */
+function scriptsOf(text: string): string {
+  try {
+    const value: unknown = JSON.parse(text);
+    return JSON.stringify(isRecord(value) ? (value.scripts ?? "") : "");
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Approvals from 0.5.0 have the names of an embedded file too, so only the check
+ * of a commit leaves them out.
+ */
 function parse(
   content: Buffer,
   file: string,
+  isCommit = false,
 ): Omit<SourceFile, "stamp" | "hash"> {
   // An image or a font names nothing.
   const text = content.includes(0) ? null : content.toString("utf8");
@@ -998,7 +1055,12 @@ function parse(
     names:
       text === null
         ? NO_NAMES
-        : namesIn(replaceSpecifiers(text, imports, () => "")),
+        : namesIn(
+            replaceSpecifiers(text, imports, () => "").replace(
+              isCommit ? EMBEDDED_FILE : /$^/,
+              " ",
+            ),
+          ),
     css: isStyle ? text : null,
   };
 }

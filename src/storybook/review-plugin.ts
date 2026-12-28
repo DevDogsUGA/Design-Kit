@@ -6,6 +6,7 @@ import {
   EDIT_EVENT,
   PAGE_ATTRIBUTE,
 } from "../review/frame-messages";
+import { ADDRESS_SCRIPT } from "./frame-addresses";
 import { STORAGE_SCRIPT } from "./frame-storage";
 
 /** `design-kit review` sets this variable when it starts Storybook. */
@@ -152,6 +153,7 @@ export function bundleFramePlugin(origin: string): Plugin {
           injectTo: "head",
         },
         { tag: "script", children: STORAGE_SCRIPT, injectTo: "head-prepend" },
+        { tag: "script", children: ADDRESS_SCRIPT, injectTo: "head-prepend" },
         {
           // In a frame, Storybook copies this variable from the top page, also
           // when that page has none. React Grab then finds the name without a

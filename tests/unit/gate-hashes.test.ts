@@ -524,12 +524,11 @@ describe("packages", () => {
 });
 
 describe("a package that a build writes", () => {
-  it("counts with every file that Git has of it", async () => {
+  it("counts with every file that a build can read", async () => {
     const item = base["apps/web/src/ui/badge.stories.tsx"]!;
     expect(standInsOf(item)).toEqual(["@acme/sdk"]);
     expect(Object.keys(item.files ?? {})).toEqual(
       expect.arrayContaining([
-        "packages/sdk/README.md",
         "packages/sdk/package.json",
         "packages/sdk/src/index.ts",
         "packages/sdk/src/unused.ts",
@@ -552,7 +551,7 @@ describe("a package that a build writes", () => {
   it("changes with its files, its packages and the tokens it names", async () => {
     const edits: Files[] = [
       { "packages/sdk/src/unused.ts": "export const unused = 2;\n" },
-      { "packages/sdk/README.md": "# New\n" },
+      { "packages/sdk/src/words.md": "# New\n" },
       { "packages/sdk/src/added.ts": "" },
       { "packages/shared/src/index.ts": 'export const mark = "m-2";\n' },
       { "apps/web/src/theme.css": THEME.replace("blue", "navy") },
@@ -561,6 +560,58 @@ describe("a package that a build writes", () => {
       expect((await review({ files })).changes).toEqual({
         "ui/badge": "changed",
       });
+  });
+
+  it("does not count its README and its tests, unless another file names them", async () => {
+    const own = {
+      "packages/sdk/README.md": "# New, see src/logo.test.ts\n",
+      "packages/sdk/LICENSE": "MIT\n",
+      "packages/sdk/src/logo.test.ts": "export const logo = 1;\n",
+    };
+    const publishes = {
+      "packages/sdk/package.json": json({ ...SDK, files: ["README.md"] }),
+    };
+    expect((await review({ files: own })).changes).toEqual({});
+    const readers: Files[] = [
+      { "packages/sdk/src/index.ts": 'import text from "../README.md?raw";\n' },
+      { "packages/sdk/src/index.ts": 'export * from "./logo.test";\n' },
+      {
+        "packages/sdk/package.json": json({
+          ...SDK,
+          scripts: { build: "node build.js README.md" },
+        }),
+      },
+      publishes,
+    ];
+    for (const files of readers) {
+      const before = await read(checkout({ files }));
+      const after = await read(checkout({ files: { ...files, ...own } }));
+      expect(
+        compareItems(before, after)["apps/web/src/ui/badge.stories.tsx"],
+      ).toBe(files === publishes ? "unchanged" : "changed");
+    }
+  });
+
+  it("takes no words from a font that a script embeds", async () => {
+    const theme = `${THEME}.kbd { color: red; }\n`;
+    const files = (font: string, color = "red") => ({
+      "apps/web/src/theme.css": theme.replace("color: red", `color: ${color}`),
+      "apps/web/.storybook/preview.ts": 'import "@acme/sdk";\n',
+      "packages/sdk/src/font.ts": `export const font = "${font}";\n`,
+      "apps/web/src/ui/plain.tsx": 'export const Plain = () => "kbd";\n',
+    });
+    const changed = async (font: string) => {
+      const before = await read(checkout({ files: files(font) }));
+      const after = await read(checkout({ files: files(font, "blue") }));
+      return Object.entries(compareItems(before, after)).flatMap(
+        ([story, state]) => (state === "changed" ? [story] : []),
+      );
+    };
+    const text = `${"d09GMgAB".repeat(20)}/Kbd+${"AAAABbQA".repeat(20)}==`;
+    expect(await changed(`data:font/woff2;base64,${text}`)).toEqual([
+      "apps/web/src/ui/plain.stories.tsx",
+    ]);
+    expect(await changed("a Kbd is a key")).toHaveLength(3);
   });
 
   it("counts for the theme with every token that it names", async () => {
@@ -600,7 +651,10 @@ describe("a package that a build writes", () => {
     const { item, changes } = await review({ files });
     expect(item("badge").kind).toBe("known");
     expect(Object.keys(item("badge").files ?? {})).toEqual(
-      expect.arrayContaining(Object.keys(files)),
+      expect.arrayContaining([
+        "packages/sdk/eslint.config.js",
+        "packages/sdk/package.json",
+      ]),
     );
     expect(changes).toEqual({ "ui/badge": "changed" });
     // The settings of a build can decide what is in the built file.
