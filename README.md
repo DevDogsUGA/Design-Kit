@@ -522,7 +522,7 @@ These diagnostics are errors of the command itself:
 npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit>
 ```
 
-The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own when the new one is complete. It refuses a folder with other files, and one where someone changed a file since. When it cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`. The warning `bundle.file-too-large` names a file over 100 MiB, because `design-kit publish` refuses a bundle with one.
+The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own when the new one is complete. It refuses a folder with other files, and one where someone changed a file since. The bundle that it replaced stays next to the new one, in `.review-bundle.old` for the command above, because a program can still save into a file that it has open. The next run deletes that folder. When something changed in it, the command keeps it and names it in the warning `bundle.old-output-changed`. `design-kit review-page` does the same with its page. When `bundle` cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`. The warning `bundle.file-too-large` names a file over 100 MiB, because `design-kit publish` refuses a bundle with one.
 
 - `--page-origin <origin>` names the one origin whose page can use Inspect in the previews, such as `https://review.example.com`. Without it, that is the origin of the bundle. The page must not have the referrer policy `no-referrer`.
 - `--story-tests <report>` adds the results of the story tests. The report comes from `vitest run --project storybook --reporter=json --outputFile=<report>`.
@@ -608,14 +608,15 @@ The previews run the code of the pull request, so each one runs in a frame with 
 
 These diagnostics are errors and warnings of the command itself:
 
-| ID                             | Meaning                                                                                                               |
-| :----------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| `review-page.gate-invalid`     | Nobody can read the file for `--gate`, or it is damaged or from a newer version                                       |
-| `review-page.folders-overlap`  | One of the folders for `--bundle` and `--out` is inside the other                                                     |
-| `review-page.folder-not-empty` | The folder for `--out` has files that this command did not write, or that someone changed                             |
-| `review-page.no-bundle`        | A warning. An app has no bundle, so the page shows no previews of it                                                  |
-| `review-page.bundle-refused`   | A warning. The bundle of an app lacks a file, has a link, or has a `review.json` that is too large, so it is left out |
-| `review-page.images-refused`   | A warning. An image or `images.json` is wrong, so it is left out                                                      |
+| ID                               | Meaning                                                                                                               |
+| :------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
+| `review-page.gate-invalid`       | Nobody can read the file for `--gate`, or it is damaged or from a newer version                                       |
+| `review-page.folders-overlap`    | One of the folders for `--bundle` and `--out` is inside the other                                                     |
+| `review-page.folder-not-empty`   | The folder for `--out` has files that this command did not write, or that someone changed                             |
+| `review-page.no-bundle`          | A warning. An app has no bundle, so the page shows no previews of it                                                  |
+| `review-page.bundle-refused`     | A warning. The bundle of an app lacks a file, has a link, or has a `review.json` that is too large, so it is left out |
+| `review-page.images-refused`     | A warning. An image or `images.json` is wrong, so it is left out                                                      |
+| `review-page.old-output-changed` | A warning. Something changed the page of an earlier run after its replacement, so the command keeps that folder       |
 
 ### Publish a design review
 

@@ -19,6 +19,7 @@ import {
 import { readImageList, refusalOfImageFile } from "../bundle/image-files";
 import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "../bundle/images-file";
 import {
+  describeKept,
   type FileHashes,
   hashFiles,
   measureFolder,
@@ -107,6 +108,8 @@ export async function runReviewPage(
   };
   const replaced = await replaceFolder({ out, refusal: findForeign, write });
   if (replaced.kind === "refused") return refuseFolder(replaced.reason);
+  if (replaced.kind === "written")
+    result.diagnostics.push(...describeKept("review-page", replaced.kept));
   result[isNew ? "created" : "updated"].push(
     toPosixPath(relative(options.cwd, out)) || ".",
   );

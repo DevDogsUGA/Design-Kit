@@ -10,6 +10,7 @@ import { buildStorybook } from "../bundle/build-storybook";
 import { describeBundle } from "../bundle/describe";
 import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "../bundle/images-file";
 import {
+  describeKept,
   formatBundle,
   overlap,
   refusalOfFolder,
@@ -188,6 +189,7 @@ export async function runBundle(
   });
   switch (replaced.kind) {
     case "written":
+      result.diagnostics.push(...describeKept("bundle", replaced.kept));
       return result;
     case "failed":
       return replaced.problem;

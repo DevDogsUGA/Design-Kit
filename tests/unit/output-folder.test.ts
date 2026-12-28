@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -11,6 +13,7 @@ import {
   symlinkSync,
   truncateSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
@@ -172,7 +175,7 @@ describe("replaceFolder", () => {
   /** What is in `root`. A leftover of a run would be there too. */
   const names = () => readdirSync(root).sort();
 
-  it("writes next to the output, and leaves only the output", async () => {
+  it("writes next to the output, and keeps the old one there", async () => {
     write("out/old.txt", "old");
     const answer = await replaceFolder({
       out: path("out"),
@@ -183,9 +186,105 @@ describe("replaceFolder", () => {
         return put("new")(folder);
       },
     });
-    expect(answer).toEqual({ kind: "written" });
+    expect(answer).toEqual({
+      kind: "written",
+      kept: { replaced: path(".out.old"), changed: [] },
+    });
     expect(readdirSync(path("out"))).toEqual(["a.txt"]);
+    expect(readdirSync(path(".out.old"))).toEqual(["old.txt"]);
+    expect(names()).toEqual([".out.old", "out"]);
+  });
+
+  it("keeps nothing of an empty folder", async () => {
+    mkdirSync(path("out"));
+    const options = { out: path("out"), refusal: allow, write: put("new") };
+    expect(await replaceFolder(options)).toEqual({
+      kind: "written",
+      kept: { replaced: null, changed: [] },
+    });
     expect(names()).toEqual(["out"]);
+  });
+
+  describe("with the output of earlier runs", () => {
+    /** Only the text "mine" is of a person. */
+    const refusal = (folder: string) =>
+      existsSync(folder) &&
+      readdirSync(folder).some(
+        (name) => readFileSync(join(folder, name), "utf8") === "mine",
+      )
+        ? "Mine."
+        : null;
+    const run = (text: string, rename?: (from: string, to: string) => void) =>
+      replaceFolder({
+        ...{ out: path("out"), refusal, write: put(text) },
+        ...(rename && { rename }),
+      });
+
+    it("keeps only the last one when nobody changed it", async () => {
+      for (const text of ["1", "2", "3", "4"]) await run(text);
+      expect(names()).toEqual([".out.old", "out"]);
+      expect([read(".out.old/a.txt"), read("out/a.txt")]).toEqual(["3", "4"]);
+    });
+
+    onUnix("keeps a save through a file that was open", async () => {
+      await run("1");
+      const file = openSync(path("out/a.txt"), "w");
+      writeSync(file, "1");
+      expect(await run("2")).toMatchObject({ kind: "written" });
+      writeSync(file, "mine", 0);
+      closeSync(file);
+      const kept = {
+        replaced: path(".out.old-2"),
+        changed: [path(".out.old")],
+      };
+      expect(await run("3")).toEqual({ kind: "written", kept });
+      expect(await run("4")).toEqual({ kind: "written", kept });
+      expect(names()).toEqual([".out.old", ".out.old-2", "out"]);
+      expect(read(".out.old/a.txt")).toBe("mine");
+      expect(read(".out.old-2/a.txt")).toBe("3");
+    });
+
+    it("keeps one that someone changes right before its move", async () => {
+      await run("1");
+      await run("2");
+      const answer = await run("3", (from, to) => {
+        if (from === path(".out.old")) write(".out.old/a.txt", "mine");
+        renameSync(from, to);
+      });
+      const [work = ""] = names();
+      expect(answer).toEqual({
+        kind: "written",
+        kept: {
+          replaced: path(".out.old"),
+          changed: [path(`${work}/earlier`)],
+        },
+      });
+      expect(names()).toEqual([work, ".out.old", "out"]);
+      expect(read(`${work}/earlier/a.txt`)).toBe("mine");
+      expect(read(".out.old/a.txt")).toBe("2");
+    });
+
+    it("says where the old one is when it cannot move it", async () => {
+      await run("1");
+      const answer = await run("2", (from, to) => {
+        if (to === path(".out.old")) throw new Error("It is locked.");
+        renameSync(from, to);
+      });
+      const [work = ""] = names();
+      const kept = { replaced: path(`${work}/old`), changed: [] };
+      expect(answer).toEqual({ kind: "written", kept });
+      expect(read(`${work}/old/a.txt`)).toBe("1");
+      expect(read("out/a.txt")).toBe("2");
+    });
+
+    it("never touches another file with that name", async () => {
+      write(".out.old", "mine");
+      await run("1");
+      expect(await run("2")).toMatchObject({
+        kept: { replaced: path(".out.old-2"), changed: [path(".out.old")] },
+      });
+      expect(read(".out.old")).toBe("mine");
+    });
   });
 
   it("creates the folders above a new output", async () => {

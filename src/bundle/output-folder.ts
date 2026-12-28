@@ -16,9 +16,11 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
 } from "node:fs";
 import nodePath, { basename, dirname, join, resolve } from "node:path";
+import type { Diagnostic } from "../core/cli-types";
 import { sha256 } from "../core/files";
 import { walk } from "../publish/files";
 import {
@@ -184,18 +186,64 @@ function realPlace(path: string): string {
 
 // ---- Replacing a folder
 
+/** False when the folder has anything in it, or is not there. */
+function removeEmpty(folder: string): boolean {
+  try {
+    rmdirSync(folder);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Where the files of earlier runs are now. All of them are whole paths. */
+export interface KeptOutput {
+  /** The output that this run replaced, or null without one. */
+  replaced: string | null;
+  /** Older ones that changed after their run, so Design-Kit deletes none. */
+  changed: string[];
+}
+
 export type Replaced<Problem> =
-  | { kind: "written" }
+  | { kind: "written"; kept: KeptOutput }
   /** `write` said what is wrong. */
   | { kind: "failed"; problem: Problem }
   /** Someone changed the old output meanwhile. `reason` is a whole sentence. */
   | { kind: "refused"; reason: string };
+
+/** `command` is the start of the ids, such as "bundle". */
+export function describeKept(
+  command: string,
+  { replaced, changed }: KeptOutput,
+): Diagnostic[] {
+  return [
+    ...changed.map((folder) => ({
+      id: `${command}.old-output-changed`,
+      severity: "warning" as const,
+      message: `Something changed the output of an earlier run in ${folder}, so Design-Kit keeps it.`,
+      fix: "Take the files that you need from it, and delete the folder yourself.",
+    })),
+    ...(replaced === null
+      ? []
+      : [
+          {
+            id: `${command}.old-output`,
+            severity: "info" as const,
+            message: `The output of the run before is now in ${replaced}. The next run deletes it if nothing changed in it.`,
+          },
+        ]),
+  ];
+}
 
 /**
  * Lets `write` fill a new folder next to `out`, and then puts that one in the
  * place of `out`. The old output stays as it is until then, so a run that stops
  * or fails changes nothing. `refusal` says why nobody may replace the folder that
  * it gets. It looks at the old output before the move and again after it.
+ *
+ * A program can have a file of the old output open and write to it later, and no
+ * look finds that. So the old output stays next to the new one until the next
+ * run, which deletes it only when `refusal` finds nothing in it.
  */
 export async function replaceFolder<Problem>({
   out,
@@ -214,7 +262,8 @@ export async function replaceFolder<Problem>({
   const work = mkdtempSync(join(dirname(out), ".design-kit-"));
   // The rights of `work` are for one person, and those of a new folder are not.
   const [next, old] = [join(work, "new"), join(work, "old")];
-  let isOldLost = false;
+  /** Only what Design-Kit wrote and nobody changed. */
+  const unwanted = [next];
   try {
     mkdirSync(next);
     const problem = await write(next);
@@ -232,21 +281,61 @@ export async function replaceFolder<Problem>({
       if (hasOld) moveBack(error);
       throw error;
     }
-    if (late === null) return { kind: "written" };
+    if (late === null)
+      return {
+        kind: "written",
+        kept: hasOld ? keepOld() : { replaced: null, changed: [] },
+      };
     moveBack(new Error(late));
     return { kind: "refused", reason: late };
   } finally {
-    // The files of the person are worth more than a clean folder.
-    rmSync(isOldLost ? next : work, {
-      ...{ recursive: true, force: true, maxRetries: 5 },
-    });
+    for (const folder of unwanted)
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+    // It stays when it still has files of the person.
+    removeEmpty(work);
+  }
+
+  /** Runs when the new output is in its place, so nothing here may throw. */
+  function keepOld(): KeptOutput {
+    const changed: string[] = [];
+    if (removeEmpty(old)) return { replaced: null, changed };
+    for (let number = 1; ; number++) {
+      const place = join(
+        dirname(out),
+        `.${basename(out)}.old${number === 1 ? "" : `-${number}`}`,
+      );
+      try {
+        if (lstatSync(place, { throwIfNoEntry: false })) {
+          if (!isUntouched(place)) {
+            changed.push(place);
+            continue;
+          }
+          const earlier = join(work, "earlier");
+          rename(place, earlier);
+          // Someone can save a file here too before the move.
+          if (isUntouched(earlier)) unwanted.push(earlier);
+          else changed.push(earlier);
+        }
+        rename(old, place);
+        return { replaced: place, changed };
+      } catch {
+        return { replaced: old, changed };
+      }
+    }
+  }
+
+  function isUntouched(folder: string): boolean {
+    try {
+      return refusal(folder) === null;
+    } catch {
+      return false;
+    }
   }
 
   function moveBack(cause: unknown): void {
     try {
       rename(old, out);
     } catch {
-      isOldLost = true;
       throw new Error(
         `Design-Kit could not replace ${out}. ${cause instanceof Error ? cause.message : String(cause)} The files that were there are now in ${old}. Move them back yourself.`,
         { cause },

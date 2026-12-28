@@ -208,10 +208,24 @@ describe("design-kit review-page", () => {
     await run();
     rmSync(path("bundle/root/storybook/assets/a.js"));
     write("bundle/root/storybook/assets/b.js", "bb");
-    expect(await run()).toMatchObject({ ok: true, updated: ["out"] });
+    const second = await run();
+    expect(second).toMatchObject({ ok: true, updated: ["out"] });
     expect(readdirSync(path("out/bundle/root/storybook/assets"))).toEqual([
       "b.js",
     ]);
+    const old = second.diagnostics.find(
+      ({ id }) => id === "review-page.old-output",
+    );
+    expect(old?.message).toContain(path(".out.old"));
+    // A program that had the file open saves it now.
+    write(".out.old/index.html", "mine");
+    expect((await run()).diagnostics).toContainEqual(
+      expect.objectContaining({
+        ...{ id: "review-page.old-output-changed", severity: "warning" },
+        message: expect.stringContaining(path(".out.old")) as string,
+      }),
+    );
+    expect(read(".out.old/index.html")).toBe("mine");
   });
 
   it.each([
