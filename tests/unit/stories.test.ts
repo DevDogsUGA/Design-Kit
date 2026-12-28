@@ -260,6 +260,75 @@ describe("transformRegistryStory", () => {
     );
   });
 
+  it.each([
+    // The constant is only for the tags, also through another constant.
+    'const status = "agreed";\nexport default { tags: ["x", status] };',
+    'const status = "agreed";\nconst tags = [status];\nconst meta = { tags };\nexport default meta;\nexport const A = { tags: ["y"] };',
+    'const base = ["agreed"];\nconst meta = preview.meta({ tags: [...base] });\nexport default meta;',
+  ])("changes a constant that only the tags use: %j", (story) => {
+    expect(setStoryStatus(story, "proposed")).toBe(
+      story.replace('"agreed"', '"proposed"'),
+    );
+  });
+
+  it.each([
+    [
+      "a label",
+      'const S = "agreed";\nexport default { tags: [S], args: { label: S } };',
+    ],
+    [
+      "a story",
+      'const S = "agreed";\nexport default { tags: [S] };\nexport const A = { args: { S } };',
+    ],
+    [
+      "a constant with another use",
+      'const S = "agreed";\nconst text = `It is ${S}`;\nexport default { tags: [S], title: text };',
+    ],
+    [
+      "the tags of a story",
+      'const tags = ["agreed"];\nexport default { tags };\nexport const A = { tags: [...tags, "x"] };',
+    ],
+    ["an export", 'export const S = "agreed";\nexport default { tags: [S] };'],
+    [
+      "an export list",
+      'const S = "agreed";\nexport default { tags: [S] };\nexport { S };',
+    ],
+    [
+      "a new tag in a shared list",
+      'const list = ["x"];\nexport default { tags: list, args: { list } };',
+    ],
+  ])("changes no constant that is also for %s", (_, story) => {
+    expect(() => setStoryStatus(story, "proposed")).toThrow(
+      "for more than the tags",
+    );
+  });
+
+  it.each([
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { args: { label: meta.tags[0] } };',
+    'const meta = preview.meta({ tags: ["agreed"] });\nexport default meta;\nexport const A = meta.story({ args: { label: meta.input["tags"] } });',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst { tags: list } = meta as Meta;\nexport const A = { args: { list } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst alias = meta;\nexport const A = { args: { label: alias.tags[0] } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst last = () => first.tags;\nconst first = meta;\nexport const A = { render: (args) => last() };',
+  ])("changes no tag that the story shows: %j", (story) => {
+    expect(() => setStoryStatus(story, "proposed")).toThrow(
+      "reads the tags of its meta",
+    );
+    // Nothing changes here, so nothing can go wrong.
+    expect(setStoryStatus(story, "agreed")).toBe(story);
+  });
+
+  it.each([
+    // Another object can have tags too, and a story can add one to its own.
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: (args) => args.tags.join() };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { tags: [...meta.tags, "x"] };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: (meta) => meta.tags.join() };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: ({ meta }) => meta.tags.join() };',
+  ])("changes the tag when the story shows other tags: %j", (story) => {
+    expect(setStoryStatus(story, "proposed")).toBe(
+      story.replace('"agreed"', '"proposed"'),
+    );
+  });
+
   it("flips only the meta tag, and not a negated or story tag", () => {
     const story = `export default preview.meta({ tags: ["autodocs", "proposed"] });
 export const A = meta.story({ tags: ["!proposed"], args: { label: "proposed" } });

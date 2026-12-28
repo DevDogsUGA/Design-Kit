@@ -243,7 +243,8 @@ export function transformRegistryStory(
 
 /**
  * Sets the only status tag of the story meta. Other tags, comments, and
- * formatting stay. Throws `StoryMetaError` when the tags are not literal.
+ * formatting stay. Throws `StoryMetaError` when the tags are not literal, or when
+ * the change would reach more than the tags of the meta.
  */
 export function setStoryStatus(
   content: string,
@@ -295,9 +296,15 @@ export function setStoryStatus(
         text: `${last ? ", " : ""}"${status}"`,
       });
     }
+    assertOnlyTags(ts, file, property, edits);
   }
 
   const result = applyTextEdits(content, edits);
+  if (result !== content && readsTagsOf(ts, file, meta)) {
+    throw new StoryMetaError(
+      "The story reads the tags of its meta, and uses them for more than the tags.",
+    );
+  }
   const tags = readMetaTags(result, fileName);
   if (STATUS_TAGS.some((tag) => tags.has(tag) !== (tag === status))) {
     throw new StoryMetaError(
@@ -305,6 +312,161 @@ export function setStoryStatus(
     );
   }
   return result;
+}
+
+/**
+ * A tag can come from a constant. An edit of that constant would also change a
+ * label, an export or another story that uses it. Throws for such a constant, and
+ * for one that a constant like that is made of.
+ */
+function assertOnlyTags(
+  ts: Ts,
+  file: SourceFile,
+  tags: Node,
+  edits: readonly TextEdit[],
+): void {
+  const holds = (node: Node, position: number) =>
+    position >= node.getStart(file) && position <= node.getEnd();
+  const constants = file.statements.flatMap((statement) =>
+    ts.isVariableStatement(statement)
+      ? statement.declarationList.declarations.map((node) => ({
+          node,
+          isExported: statement.modifiers?.some(
+            ({ kind }) => kind === ts.SyntaxKind.ExportKeyword,
+          ),
+        }))
+      : [],
+  );
+  const constantAt = (position: number) =>
+    constants.find(({ node }) => holds(node, position));
+  const uses = identifiersOf(ts, file);
+  // It grows while the loop runs.
+  const changed = new Set(
+    edits
+      .filter(({ start }) => !holds(tags, start))
+      .map(({ start }) => constantAt(start)),
+  );
+  for (const constant of changed) {
+    const name = constant?.node.name;
+    if (!constant || !name || !ts.isIdentifier(name)) {
+      throw new StoryMetaError("The story meta tags are not in one place.");
+    }
+    const places = uses
+      .filter((use) => use !== name && use.text === name.text)
+      .map((use) => use.getStart(file))
+      .filter((position) => !holds(tags, position))
+      .map(constantAt);
+    if (constant.isExported || places.includes(undefined)) {
+      throw new StoryMetaError(
+        `The tag comes from the constant "${name.text}", and the story uses that for more than the tags.`,
+      );
+    }
+    for (const place of places) changed.add(place);
+  }
+}
+
+/**
+ * True for `meta.tags` or `const { tags } = meta` anywhere but in other tags. The
+ * new tag would then change what the story shows.
+ */
+function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
+  const name = file.statements
+    .flatMap((statement) =>
+      ts.isVariableStatement(statement)
+        ? [...statement.declarationList.declarations]
+        : [],
+    )
+    .find(
+      (node) =>
+        node.getStart(file) <= meta.getStart(file) &&
+        meta.getEnd() <= node.getEnd(),
+    )?.name;
+  if (!name || !ts.isIdentifier(name)) return false;
+
+  const isTags = (node: Node | undefined) =>
+    node !== undefined &&
+    (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+    node.text === "tags";
+  const hasName = (binding: TsMorph.ts.BindingName, text: string): boolean =>
+    ts.isIdentifier(binding)
+      ? binding.text === text
+      : binding.elements.some(
+          (part) => ts.isBindingElement(part) && hasName(part.name, text),
+        );
+  /** A parameter of a function around it with the name of the meta. */
+  const isParameter = (node: TsMorph.ts.Identifier): boolean => {
+    for (let around: Node = node; around !== file; around = around.parent)
+      if (
+        ts.isFunctionLike(around) &&
+        around.parameters.some((one) => hasName(one.name, node.text))
+      )
+        return true;
+    return false;
+  };
+  const names = new Set([name.text]);
+  /** Also for `meta.input`, `(meta as Meta)`, and another name of the meta. */
+  const isOfMeta = (node: Node): boolean =>
+    ts.isIdentifier(node)
+      ? names.has(node.text) && !isParameter(node)
+      : (ts.isPropertyAccessExpression(node) ||
+          ts.isElementAccessExpression(node) ||
+          ts.isParenthesizedExpression(node) ||
+          ts.isAsExpression(node) ||
+          ts.isSatisfiesExpression(node) ||
+          ts.isNonNullExpression(node)) &&
+        isOfMeta(node.expression);
+  const addNames = (node: Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined &&
+      isOfMeta(node.initializer)
+    )
+      names.add(node.name.text);
+    ts.forEachChild(node, addNames);
+  };
+  // A name can come from another one that a later line declares.
+  for (let count = 0; count < names.size;) {
+    count = names.size;
+    addNames(file);
+  }
+  const visit = (node: Node): boolean => {
+    if (ts.isPropertyAssignment(node) && isTags(node.name)) return false;
+    const isRead =
+      (ts.isPropertyAccessExpression(node) &&
+        isTags(node.name) &&
+        isOfMeta(node.expression)) ||
+      (ts.isElementAccessExpression(node) &&
+        isTags(node.argumentExpression) &&
+        isOfMeta(node.expression)) ||
+      (ts.isVariableDeclaration(node) &&
+        ts.isObjectBindingPattern(node.name) &&
+        node.initializer !== undefined &&
+        isOfMeta(node.initializer) &&
+        node.name.elements.some((part) =>
+          isTags(part.propertyName ?? part.name),
+        ));
+    return isRead || (ts.forEachChild(node, visit) ?? false);
+  };
+  return visit(file);
+}
+
+/** Every name that stands for a value, and no key of an object. */
+function identifiersOf(ts: Ts, file: SourceFile): TsMorph.ts.Identifier[] {
+  const found: TsMorph.ts.Identifier[] = [];
+  const visit = (node: Node): void => {
+    if (ts.isIdentifier(node)) {
+      const { parent } = node;
+      const isKey =
+        (ts.isPropertyAssignment(parent) ||
+          ts.isPropertyAccessExpression(parent)) &&
+        parent.name === node;
+      if (!isKey) found.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
 }
 
 /** Finds the status tags of an array, and of the literal arrays it spreads. */

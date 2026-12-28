@@ -192,6 +192,23 @@ describe("A switch of the branch during a call", () => {
     });
   });
 
+  it("fails when it comes while the branch is read again", async () => {
+    commit("Start");
+    git("branch", "other");
+    let hasBase = false;
+    const client = open({
+      uncommitted: true,
+      runCommand: switchBefore((args) => {
+        hasBase ||= args[0] === "merge-base";
+        return hasBase && args[0] === "rev-parse";
+      }),
+    });
+    await expectProblem(client.getChange(), {
+      kind: "invalid",
+      reason: "outdated",
+    });
+  });
+
   it("saves no comment after it", async () => {
     commit("Start");
     git("branch", "other");
@@ -203,6 +220,43 @@ describe("A switch of the branch during a call", () => {
       reason: "outdated",
     });
     expect(existsSync(fileOf("main"))).toBe(false);
+  });
+
+  it("saves no comment when it comes while the file is written", async () => {
+    commit("Start");
+    git("branch", "other");
+    const client = open({
+      // The file for the new comments is there only right before the end.
+      runCommand: switchBefore(
+        () =>
+          existsSync(reviews()) &&
+          readdirSync(reviews()).some((name) => name.endsWith(".tmp")),
+      ),
+    });
+    await expectProblem(add(client, "For main."), {
+      kind: "invalid",
+      reason: "outdated",
+    });
+    expect(readdirSync(reviews())).toEqual([]);
+  });
+});
+
+describe("A new commit during a call", () => {
+  it("gives uncommitted work the base of the new commit", async () => {
+    commit("Start");
+    git("switch", "--create", "feat/card");
+    let later = "";
+    const run: RunCommand = (command, args, options) => {
+      if (later === "" && args[0] === "merge-base") {
+        git("switch", "main");
+        later = commit("Later");
+        git("switch", "feat/card");
+        git("merge", "--ff-only", "main");
+      }
+      return runCommand(command, args, options);
+    };
+    const client = open({ uncommitted: true, runCommand: run });
+    expect((await client.getChange()).base.commit).toBe(later);
   });
 });
 

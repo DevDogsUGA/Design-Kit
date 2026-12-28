@@ -27,6 +27,7 @@ import {
   FileConflict,
   type FileTransaction,
   type RunCommand,
+  sha256,
   withFileTransaction,
 } from "../core/transaction";
 import { LOADED_STORY } from "../vitest/story-coverage";
@@ -56,7 +57,7 @@ import type { ReviewItem } from "./items";
 import { fileAt } from "./repository";
 import { readReviewer } from "./reviewer";
 import { createSourceReader, type ItemSources } from "./sources";
-import { planWithdrawalEdits } from "./withdrawals";
+import { type FileEdit, planWithdrawalEdits } from "./withdrawals";
 
 export interface ApprovalOptions {
   appDir: string;
@@ -568,12 +569,14 @@ export async function planWithdrawal(
   options: ApprovalOptions,
   item: Pick<ReviewItem, "file" | "kind">,
   approval: ApprovalFile,
-): Promise<Omit<ApprovalPlan, "version">> {
+): Promise<ApprovalPlan> {
+  const failed = (problem: string) => ({ files: [], problem, version: "" });
   const path = approvalPath(approval.item);
-  if (path === null) return { files: [], problem: badId(approval.item) };
+  if (path === null) return failed(badId(approval.item));
   try {
     const { edits } = await planWithdrawalEdits(options, item, approval);
     return {
+      version: versionOfEdits(edits),
       files: [
         ...edits.map((edit) => ({
           path: edit.path,
@@ -584,20 +587,26 @@ export async function planWithdrawal(
       problem: null,
     };
   } catch (error) {
-    return { files: [], problem: messageOf(error) };
+    return failed(messageOf(error));
   }
 }
+
+/** It changes with the list of files in the dialog. */
+const versionOfEdits = (edits: readonly FileEdit[]): string =>
+  sha256(JSON.stringify(edits.map(({ path }) => path)));
 
 /**
  * Deletes the approval file, unless it differs from `approval`, and takes back
  * the tag that belongs to it. `beforeCommit` saves the review that stays, and
  * gets the changes of the item's own files. When it fails, every file is back.
- * Returns why nothing was withdrawn, or null.
+ * `plan` is the version from `planWithdrawal` that the person agreed to. Returns
+ * why nothing was withdrawn, or null.
  */
 export async function removeApproval(
   options: ApprovalOptions,
   item: Pick<ReviewItem, "file" | "kind">,
   approval: ApprovalFile,
+  plan: string,
   beforeCommit: (changes: readonly FileChange[]) => Promise<void>,
 ): Promise<string | null> {
   const { appDir } = options;
@@ -625,6 +634,8 @@ export async function removeApproval(
         item,
         approval,
       );
+      if (versionOfEdits(edits) !== plan)
+        return "Withdraw would now change other files than the ones in its list, so nothing was withdrawn. Open the list again.";
       await withFileTransaction(
         [],
         async (transaction) => {

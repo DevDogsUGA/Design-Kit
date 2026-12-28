@@ -15,6 +15,7 @@ import {
   detectPackageManager,
   findGitRoot,
   findImportedFile,
+  findMissingAliases,
   readComponentsConfig,
   resolveProjectPaths,
   resolveTsconfigAlias,
@@ -292,6 +293,38 @@ describe("readComponentsConfig", () => {
       expect(result.config.resolved.hooks).toBeNull();
       expect(result.config.unresolvedAliases).toEqual(["hooks"]);
     }
+  });
+
+  it("resolves aliases through imports in package.json", () => {
+    write("package.json", {
+      imports: {
+        "#ui/*": "./src/ui/*.tsx",
+        "#lib/*": "./src/lib/*.ts",
+        "#shared/*": "@acme/ui/*",
+        // The folder of each file differs, so this names no folder.
+        "#hooks/*": "./src/hooks/*/index.ts",
+      },
+    });
+    write("components.json", {
+      tailwind: { css: "src/styles/app.css" },
+      aliases: {
+        ui: "#ui",
+        utils: "#lib/utils",
+        components: "#shared",
+        hooks: "#hooks",
+      },
+    });
+    const result = readComponentsConfig(dir);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.config.resolved).toEqual({
+      ui: "src/ui",
+      utils: "src/lib/utils.ts",
+      components: null,
+      hooks: null,
+    });
+    expect(
+      findMissingAliases(dir, result.config).map(({ key }) => key),
+    ).toEqual(["hooks"]);
   });
 });
 

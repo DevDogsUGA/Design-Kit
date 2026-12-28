@@ -1865,7 +1865,7 @@ describe("agents", () => {
       isWaived: true,
     },
     approve: { type: "approve", item: "x", source: "s", plan: "p" },
-    withdraw: { type: "withdraw", item: "x", approvedAt: "t" },
+    withdraw: { type: "withdraw", item: "x", approvedAt: "t", plan: "p" },
     "report-checks": {
       type: "report-checks",
       item: "x",

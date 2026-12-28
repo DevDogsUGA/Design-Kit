@@ -7,6 +7,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +15,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index";
 import { runReviewPage } from "../../src/cli/review-page";
+import { BASE, reviewFile, writeImages } from "../unit/publish-samples";
 
 const GATE = {
   designKitGate: 1,
@@ -21,7 +23,7 @@ const GATE = {
   repository: null,
   change: {
     ...{ id: "feat/card", url: null, head: "1".repeat(40), author: null },
-    base: { branch: "main", commit: "2".repeat(40) },
+    base: { branch: "main", commit: BASE },
   },
   createdAt: "2026-12-27T10:00:00.000Z",
   authorCanApprove: false,
@@ -96,6 +98,80 @@ describe("design-kit review-page", () => {
     expect(read("out/gate.json")).toBe(read("gate.json"));
   });
 
+  describe("the images before and after", () => {
+    beforeEach(() => {
+      const review = JSON.stringify(reviewFile());
+      write("bundle/root/review.json", review);
+      writeImages(path("bundle"));
+    });
+
+    it("come along", async () => {
+      expect((await run()).diagnostics).toEqual([]);
+      expect(filesOf("out/bundle/root/images")).toEqual([
+        "out/bundle/root/images/1-after.png",
+        "out/bundle/root/images/1-before.png",
+      ]);
+      expect(read("out/bundle/root/images.json")).toBe(
+        read("bundle/root/images.json"),
+      );
+      // The next run knows its own files.
+      expect((await run()).ok).toBe(true);
+    });
+
+    it("leave out only the one that is wrong, and what nobody named", async () => {
+      write("bundle/root/images/1-before.png", "<svg>");
+      write("bundle/root/images/9-after.png", "extra");
+      expect(await run()).toMatchObject({
+        ok: true,
+        diagnostics: [
+          {
+            ...{ id: "review-page.images-refused", severity: "warning" },
+            message:
+              "The image 1-before.png of the app at the root is left out, because it is no PNG image.",
+          },
+        ],
+      });
+      expect(readdirSync(path("out/bundle/root/images"))).toEqual([
+        "1-after.png",
+      ]);
+    });
+
+    it("stay out when they are of another commit", async () => {
+      const other = JSON.stringify(reviewFile("", null));
+      write("bundle/root/review.json", other);
+      expect(await run()).toMatchObject({
+        ok: true,
+        diagnostics: [
+          {
+            id: "review-page.images-refused",
+            message: expect.stringContaining("it is for another commit"),
+          },
+        ],
+      });
+      expect(readdirSync(path("out/bundle/root")).sort()).toEqual([
+        ...["review.json", "storybook"],
+      ]);
+    });
+
+    it.skipIf(process.platform === "win32")("follow no link", async () => {
+      write("secret/1-after.png", read("bundle/root/images/1-after.png"));
+      write("secret/1-before.png", "secret");
+      rmSync(path("bundle/root/images/1-after.png"));
+      symlinkSync(
+        path("secret/1-after.png"),
+        path("bundle/root/images/1-after.png"),
+      );
+      expect((await run()).diagnostics).toHaveLength(1);
+      expect(readdirSync(path("out/bundle/root/images"))).toEqual([
+        "1-before.png",
+      ]);
+      rmSync(path("bundle/root/images"), { recursive: true });
+      symlinkSync(path("secret"), path("bundle/root/images"));
+      await run();
+      expect(existsSync(path("out/bundle/root/images"))).toBe(false);
+    });
+  });
+
   it("leaves out an app without a bundle, and says so", async () => {
     rmSync(path("bundle/root"), { recursive: true });
     expect(await run()).toMatchObject({
@@ -132,10 +208,24 @@ describe("design-kit review-page", () => {
     await run();
     rmSync(path("bundle/root/storybook/assets/a.js"));
     write("bundle/root/storybook/assets/b.js", "bb");
-    expect(await run()).toMatchObject({ ok: true, updated: ["out"] });
+    const second = await run();
+    expect(second).toMatchObject({ ok: true, updated: ["out"] });
     expect(readdirSync(path("out/bundle/root/storybook/assets"))).toEqual([
       "b.js",
     ]);
+    const old = second.diagnostics.find(
+      ({ id }) => id === "review-page.old-output",
+    );
+    expect(old?.message).toContain(path(".out.old"));
+    // A program that had the file open saves it now.
+    write(".out.old/index.html", "mine");
+    expect((await run()).diagnostics).toContainEqual(
+      expect.objectContaining({
+        ...{ id: "review-page.old-output-changed", severity: "warning" },
+        message: expect.stringContaining(path(".out.old")) as string,
+      }),
+    );
+    expect(read(".out.old/index.html")).toBe("mine");
   });
 
   it.each([
@@ -152,6 +242,67 @@ describe("design-kit review-page", () => {
     });
     expect(filesOf("out")).toEqual(before);
     expect(read(name)).toContain("mine");
+  });
+
+  it.each(["index.html", "bundle/root/storybook/assets/a.js"])(
+    "refuses a folder where %s has an edit of the same length",
+    async (name) => {
+      await run();
+      const text = read(`out/${name}`).replace(/^./, "X");
+      write(`out/${name}`, text);
+      expect((await run()).exitCode).toBe(4);
+      expect(read(`out/${name}`)).toBe(text);
+    },
+  );
+
+  it("refuses a folder with a changed list of its files", async () => {
+    await run();
+    const list = read("out/written-files.json").replace("{", '{"mine":"1",');
+    write("out/written-files.json", list);
+    expect((await run()).exitCode).toBe(4);
+    expect(read("out/written-files.json")).toBe(list);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "never walks through a link that leads back",
+    async () => {
+      symlinkSync(root, path("bundle/root/storybook/up"));
+      expect((await run()).diagnostics).toMatchObject([
+        { id: "review-page.bundle-refused" },
+      ]);
+      symlinkSync(root, path("out/up"));
+      expect((await run()).diagnostics).toMatchObject([
+        {
+          id: "review-page.folder-not-empty",
+          message: expect.stringContaining('"up"'),
+        },
+      ]);
+    },
+  );
+
+  it("leaves out an app whose folder is a file, and goes on", async () => {
+    rmSync(path("bundle/root"), { recursive: true });
+    write("bundle/root", "No folder.");
+    expect(await run()).toMatchObject({
+      ok: true,
+      diagnostics: [{ id: "review-page.bundle-refused" }],
+    });
+    expect(readdirSync(path("out/bundle"))).toEqual(["apps--web"]);
+  });
+
+  it("does not read a review.json that is over the limit", async () => {
+    // The file has no content on the disk, and only its size counts.
+    write("bundle/root/review.json", "");
+    truncateSync(path("bundle/root/review.json"), 60_000_001);
+    expect(await run()).toMatchObject({
+      ok: true,
+      diagnostics: [
+        {
+          id: "review-page.bundle-refused",
+          message: expect.stringContaining("too large"),
+        },
+      ],
+    });
   });
 
   it("refuses a folder that it never wrote", async () => {
@@ -179,6 +330,17 @@ describe("design-kit review-page", () => {
     expect(existsSync(path("out/bundle/root/review.json"))).toBe(true);
     expect(existsSync(path("bundle/root/review.json"))).toBe(true);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "finds the bundles behind a link too",
+    async () => {
+      symlinkSync(root, path("link"));
+      expect(await run({ out: "link/bundle/root/out" })).toMatchObject({
+        exitCode: 2,
+        diagnostics: [{ id: "review-page.folders-overlap" }],
+      });
+    },
+  );
 
   it("refuses a gate.json that the page could not read", async () => {
     write("gate.json", '{ "designKitGate": 1 }');

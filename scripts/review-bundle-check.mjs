@@ -41,6 +41,11 @@ if (shots) mkdirSync(shots, { recursive: true });
 const { readBundle } = (
   await runnerImport(join(kit, "src/bundle/bundle-file.ts"))
 ).module;
+const { readImages } = (
+  await runnerImport(join(kit, "src/bundle/images-file.ts"))
+).module;
+const { decodePng } = (await runnerImport(join(kit, "src/bundle/png.ts")))
+  .module;
 const config = JSON.parse(readFileSync(join(app, "design-kit.json"), "utf8"));
 const folder = posix.join(config.paths.components, "bundle-check");
 if (existsSync(join(app, folder)))
@@ -72,8 +77,44 @@ export const Broken = {
 };
 `,
 };
+const CALM = Array.from({ length: 19 }, (_, index) => `Calm${index + 1}`);
+/**
+ * A component before and after a change of one color and with a new story. Its
+ * time, random number and animation must make no difference, and `site` must get
+ * no request.
+ */
+const cardFiles = (isAfter, site) => ({
+  "card.tsx": `import { useEffect } from "react";
+export function Card({ tone }: { tone: "calm" | "loud" | "broken" }) {
+  useEffect(() => {
+    void fetch("${site}/spy").catch(() => {});
+  }, []);
+  if (tone === "broken") throw new Error("The story failed on purpose.");
+  const background = tone === "loud" ? "${isAfter ? "#0000ff" : "#ff0000"}" : "#cccccc";
+  return (
+    <section style={{ width: 300, padding: 40, background }}>
+      <style>{"@keyframes check-move { to { transform: translateX(90px); } }"}</style>
+      <p style={{ animation: "check-move 1s infinite alternate" }}>Moves</p>
+      <p>{new Date().toISOString()} {Math.random()}</p>
+    </section>
+  );
+}
+`,
+  "card.stories.tsx": `import { Card } from "./card";
+export default { title: "Check/Card", component: Card };
+export const Loud = { args: { tone: "loud" } };
+${isAfter ? 'export const Added = { args: { tone: "calm" } };' : ""}
+export const Broken = { args: { tone: "broken" } };
+${CALM.map((name) => `export const ${name} = { args: { tone: "calm" } };`).join("\n")}
+`,
+});
+const BASE = "b".repeat(40);
 const STORY = "check-notice--plain";
 const HEAD = "a".repeat(40);
+/** Storybook puts a dash before the number. */
+const slugOf = (name) => name.toLowerCase().replace(/(\d+)$/, "-$1");
+const stateOf = (slug) =>
+  ({ loud: "changed", added: "added", broken: "failed" })[slug] ?? "same";
 /** The place of the bundle on the server. */
 const PLACE = "/pr/12/bundle";
 const CHANNEL = "design-kit-review";
@@ -345,6 +386,111 @@ try {
     now === undefined && (await answers()).length === 0,
   );
   await page.close();
+
+  // ---- The images before and after
+  const asked = [];
+  const spy = createServer((request, response) => {
+    asked.push(request.url);
+    response.end();
+  }).listen(0, "127.0.0.1");
+  await once(spy, "listening");
+  servers.push({ server: spy, missing: [] });
+  const spyOrigin = `http://127.0.0.1:${spy.address().port}`;
+  const writeCard = (isAfter) => {
+    for (const [name, text] of Object.entries(cardFiles(isAfter, spyOrigin)))
+      writeFileSync(join(app, folder, name), text);
+  };
+  const before = join(work, "before");
+  writeCard(false);
+  bundle(before, "--head", BASE);
+  writeCard(true);
+  const after = join(work, "after");
+  const commits = ["--head", HEAD, "--base", BASE];
+  /** The pictures of a run, with the seconds that they took. */
+  const take = () => {
+    const { output } = bundle(
+      after,
+      ...[...commits, "--images", "--base-bundle", before],
+    );
+    const list = join(after, "images.json");
+    if (!existsSync(list)) throw new Error(JSON.stringify(output.diagnostics));
+    const read = readImages(readFileSync(list, "utf8"));
+    if (read.kind !== "read") throw new Error(read.error);
+    const names = readdirSync(join(after, "images")).sort();
+    const fileOf = (name) => readFileSync(join(after, "images", name));
+    return {
+      ...{ ...read.images, output },
+      pictures: new Map(names.map((name) => [name, fileOf(name)])),
+      seconds:
+        (statSync(list).mtimeMs - statSync(join(after, "images")).birthtimeMs) /
+        1000,
+    };
+  };
+  const taken = take();
+  const schemes = config.colorSchemes;
+  const expected = ["loud", "added", "broken", ...CALM.map(slugOf)].flatMap(
+    (slug) => schemes.map((theme) => `${slug} ${theme} ${stateOf(slug)}`),
+  );
+  check(
+    "The images show the changed color, the new story and those without a difference",
+    taken.images
+      .map(({ variation, theme, state }) => `${variation} ${theme} ${state}`)
+      .join() === expected.slice(0, 20).join() &&
+      taken.leftOut === expected.length - 20,
+    `${taken.images.length} pairs, ${taken.leftOut} left out, ${taken.seconds.toFixed(1)} s`,
+  );
+  const loud = taken.images[0];
+  const colorOf = (name) => {
+    const { width, height, pixels } = decodePng(taken.pictures.get(name));
+    // Near the corner, where the card has no text.
+    const at = ((Math.min(height, 30) - 1) * width + 30) * 4;
+    return [...pixels.subarray(at, at + 3)].join();
+  };
+  check(
+    "The image before has the old color, and the image after the new one",
+    loud?.state === "changed" &&
+      colorOf(loud.before) === "255,0,0" &&
+      colorOf(loud.after) === "0,0,255",
+    loud?.state === "changed"
+      ? `${colorOf(loud.before)} and ${colorOf(loud.after)}`
+      : JSON.stringify(loud),
+  );
+  const same = taken.images.filter(({ state }) => state === "same");
+  const isEqual = (one, two) => Boolean(one && two && one.equals(two));
+  check(
+    "Two builds of the same story give the same image, to the byte",
+    same.length > 0 &&
+      same.every((image) =>
+        isEqual(
+          taken.pictures.get(image.before),
+          taken.pictures.get(image.after),
+        ),
+      ),
+    `${same.length} pairs`,
+  );
+  check(
+    "One broken story is a warning and stops nothing",
+    taken.output.diagnostics.some(
+      ({ id, severity, message }) =>
+        id === "bundle.images-incomplete" &&
+        severity === "warning" &&
+        message.includes("broken"),
+    ),
+    taken.images.find(({ state }) => state === "failed")?.reason,
+  );
+  const second = take();
+  check(
+    "A second run gives the same images, to the byte",
+    second.pictures.size === taken.pictures.size &&
+      [...taken.pictures].every(([name, file]) =>
+        isEqual(file, second.pictures.get(name)),
+      ),
+    `${second.pictures.size} images, ${second.seconds.toFixed(1)} s`,
+  );
+  check("No story reached another site", asked.length === 0, asked.join(", "));
+  if (shots)
+    for (const [name, file] of taken.pictures)
+      writeFileSync(join(shots, `image-${name}`), file);
 
   const missing = servers.flatMap((entry) => entry.missing);
   check("The page finds every file", missing.length === 0, missing.join(", "));

@@ -15,16 +15,30 @@ import { count } from "../ui/context";
 import { Tooltips } from "../ui/tooltips";
 import { Code } from "./code";
 import { ItemList, ItemPanel } from "./design";
+import { type DraftStore, formatDrafts, readDrafts } from "./drafts";
 import { AuthorNote, changeName, Finish } from "./finish";
 import {
   type BundleState,
+  closeApprovals,
   listPageItems,
   type PageItem,
   pathText,
   shortCommit,
 } from "./items";
-import { type Loading, loadPage, type PageData } from "./load";
-import { type Marks, readMarks, storageKey, writeMarks } from "./marks";
+import {
+  checkVersion,
+  type Loading,
+  loadPage,
+  type PageData,
+  type VersionCheck,
+} from "./load";
+import {
+  approve,
+  type Marks,
+  readMarks,
+  storageKey,
+  writeMarks,
+} from "./marks";
 import { placeLink, type Step, STEPS, usePlace } from "./place";
 
 const darkQuery = () => matchMedia("(prefers-color-scheme: dark)");
@@ -34,12 +48,14 @@ function watchScheme(listener: () => void): () => void {
   return () => query.removeEventListener("change", listener);
 }
 
+/** Asks the server each time, because each publish writes the same names again. */
+const get = (address: string, signal?: AbortSignal) =>
+  fetch(address, { cache: "no-cache", ...(signal && { signal }) });
+
 export function ReviewPage() {
   const isDark = useSyncExternalStore(watchScheme, () => darkQuery().matches);
   const [loading, setLoading] = useState<Loading | null>(null);
   useEffect(() => {
-    // Each publish writes the same names again.
-    const get = (address: string) => fetch(address, { cache: "no-cache" });
     void loadPage(document.baseURI, get).then(setLoading);
   }, []);
   return (
@@ -61,25 +77,61 @@ export function ReviewPage() {
   );
 }
 
-function useMarks(gate: GateFile, items: readonly PageItem[]) {
-  const key = storageKey(gate);
-  const [marks, setMarks] = useState<Marks>(() => {
-    try {
-      return readMarks(sessionStorage.getItem(key), items);
-    } catch {
-      // The browser keeps nothing. The marks then last until a reload.
-      return new Map();
-    }
-  });
-  function change(next: Marks) {
-    setMarks(next);
-    try {
-      sessionStorage.setItem(key, writeMarks(next));
-    } catch {
-      // As above.
-    }
+const reload = () => location.reload();
+
+/** A browser can keep nothing. Marks and drafts then last until a reload. */
+function readStored(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return [marks, change] as const;
+}
+function writeStored(key: string, text: string): void {
+  try {
+    sessionStorage.setItem(key, text);
+  } catch {
+    // As above.
+  }
+}
+
+function useMarks(gate: GateFile, items: readonly PageItem[]) {
+  const key = storageKey(gate, "marks");
+  const [marks, setMarks] = useState<Marks>(() =>
+    readMarks(readStored(key), items),
+  );
+  // An approval waits for the server, and the person can comment meanwhile.
+  const latest = useRef(marks);
+  function change(next: Marks) {
+    latest.current = next;
+    setMarks(next);
+    writeStored(key, writeMarks(next));
+  }
+  return [marks, change, latest] as const;
+}
+
+function openDrafts({
+  gate,
+  bundles,
+}: Pick<PageData, "gate" | "bundles">): DraftStore {
+  const key = storageKey(gate, "drafts");
+  const apps = new Map(gate.items.map(({ story, app }) => [story, app]));
+  // Two commits can have the same previews, and then the element is the same.
+  const versionOf = (story: string) => {
+    const state = bundles.get(apps.get(story) ?? "");
+    return !state || state.kind === "none"
+      ? null
+      : state.bundle.digests.storybook;
+  };
+  const drafts = new Map(readDrafts(readStored(key), versionOf));
+  return {
+    get: (story) => drafts.get(story) ?? null,
+    set(story, draft) {
+      if (draft) drafts.set(story, draft);
+      else drafts.delete(story);
+      writeStored(key, formatDrafts(drafts, versionOf));
+    },
+  };
 }
 
 const STEP_NAMES = {
@@ -88,10 +140,33 @@ const STEP_NAMES = {
   finish: "Finish",
 } as const satisfies Record<Step, string>;
 
-function Review({ data: { gate, bundles } }: { data: PageData }) {
-  const items = useMemo(() => listPageItems(gate, bundles), [gate, bundles]);
-  const [marks, change] = useMarks(gate, items);
-  const drafts = useRef(new Map<string, string>());
+const OUTDATED =
+  "There is a newer version of this review, so you cannot approve anything here. Load the page again.";
+
+function Review({ data }: { data: PageData }) {
+  const { gate, bundles, images } = data;
+  const [isOutdated, setOutdated] = useState(false);
+  const items = useMemo(() => {
+    const all = listPageItems(gate, bundles);
+    return isOutdated ? closeApprovals(all, OUTDATED) : all;
+  }, [gate, bundles, isOutdated]);
+  const [marks, change, latestMarks] = useMarks(gate, items);
+  const [drafts] = useState(() => openDrafts(data));
+  // An older answer of the server can come after the one that says "newer".
+  const wasOutdated = useRef(false);
+  async function look(item: PageItem): Promise<VersionCheck> {
+    const found = await checkVersion(data, item, document.baseURI, get);
+    if (found.kind === "newer") {
+      wasOutdated.current = true;
+      setOutdated(true);
+    }
+    return wasOutdated.current ? { kind: "newer" } : found;
+  }
+  async function approveNow(item: PageItem): Promise<VersionCheck> {
+    const found = await look(item);
+    if (found.kind === "same") change(approve(latestMarks.current, item));
+    return found;
+  }
   const { step, story } = usePlace();
   const item = items.find((one) => one.story === story) ?? null;
   const open = items.filter(
@@ -128,12 +203,24 @@ function Review({ data: { gate, bundles } }: { data: PageData }) {
           </div>
         </nav>
       </header>
+      {isOutdated && step !== "finish" && (
+        <div className="notice row outdated" role="alert">
+          <span>
+            There is a newer version of this review. Your comments, and your
+            approvals of components that did not change again, stay when you
+            load it.
+          </span>
+          <button type="button" onClick={reload}>
+            Load the page again
+          </button>
+        </div>
+      )}
       <main className="pageBody">
         {step === "finish" ? (
           <Finish
-            {...{ gate, items, marks }}
-            drafts={drafts.current}
+            {...{ gate, items, marks, drafts, isOutdated }}
             onChange={change}
+            onReload={reload}
           />
         ) : step === "code" ? (
           <Code {...{ gate, items, story }} />
@@ -145,12 +232,14 @@ function Review({ data: { gate, bundles } }: { data: PageData }) {
             {item ? (
               <ItemPanel
                 key={item.story}
-                {...{ item, marks }}
-                drafts={drafts.current}
+                {...{ item, marks, drafts }}
                 bundle={bundles.get(item.app.id) ?? null}
+                images={images.get(item.app.id) ?? { kind: "none" }}
                 base={document.baseURI}
                 next={open.find((one) => one !== item) ?? null}
                 onChange={change}
+                onRendered={() => look(item)}
+                onApprove={() => approveNow(item)}
               />
             ) : (
               <Overview {...{ gate, bundles, items, marks }} />

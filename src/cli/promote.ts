@@ -589,8 +589,10 @@ function checkStory(
       ...errorDiagnostic("promote.not-proposed", message),
       file,
     });
+  let step = "read from";
   try {
     const tags = readMetaTags(content, file);
+    step = "changed in";
     const found = STATUS_TAGS.filter((tag) => tags.has(tag));
     if (staysInPlace && found.length === 1 && found[0] === "agreed") {
       diagnostics.push({
@@ -605,11 +607,14 @@ function checkStory(
       notProposed(
         `The story meta of ${name} must have "proposed" as its only status tag. It has ${found.length === 0 ? "none" : found.map((tag) => `"${tag}"`).join(", ")}.`,
       );
+    } else {
+      // The plan makes this change later, and an error there names no component.
+      setStoryStatus(content, "agreed", file);
     }
   } catch (error) {
     if (!(error instanceof StoryMetaError)) throw error;
     notProposed(
-      `The status of ${name} cannot be read from its story. ${error.message}`,
+      `The status of ${name} cannot be ${step} its story. ${error.message}`,
     );
   }
   for (const { name: exported, readable } of openStories(content, story)) {

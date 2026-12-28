@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
 import type { BundleItem, ReviewBundle } from "../../src/bundle/bundle-file";
 import type { GateFile, GateItem } from "../../src/gate/gate-file";
 import { formatRecord, readRecord } from "../../src/gate/record";
+import { Finish } from "../../src/review/page/finish";
 import {
   type BundleState,
   bundleStateOf,
+  closeApprovals,
   listPageItems,
   type PageItem,
 } from "../../src/review/page/items";
@@ -21,6 +25,13 @@ import {
   withdraw,
   writeMarks,
 } from "../../src/review/page/marks";
+import type * as Shortcuts from "../../src/review/ui/shortcuts";
+
+// The real hook has no answer for a render without a browser.
+vi.mock("../../src/review/ui/shortcuts", async (importOriginal) => ({
+  ...(await importOriginal<typeof Shortcuts>()),
+  useIsHeld: () => false,
+}));
 
 const HEAD = "1".repeat(40);
 const OLD = "3".repeat(40);
@@ -63,9 +74,10 @@ const item = (
 const bundle = (
   items: BundleItem[],
   head: string | null = HEAD,
+  path = "",
 ): ReviewBundle => ({
   ...{ designKitBundle: 1, kitVersion: "0.6.0", head, base: null, items },
-  app: { name: "web", path: "" },
+  app: { name: "web", path },
   colorSchemes: ["light", "dark"],
   devices: {
     desktop: { width: 1280, height: 800 },
@@ -74,16 +86,20 @@ const bundle = (
   },
   ...{ design: null, storyTests: null, problems: [] },
   storybook: { files: 1, bytes: 1 },
+  digests: { file: hash("d"), storybook: hash("e"), images: null },
 });
 const bundles = (
   file: GateFile,
   entries: Record<string, ReviewBundle>,
 ): Map<string, BundleState> =>
   new Map(
-    Object.entries(entries).map(([app, one]) => [
-      app,
-      bundleStateOf(file, { kind: "read", bundle: one }),
-    ]),
+    Object.entries(entries).map(([id, one]) => {
+      const folder = file.apps.find((app) => app.id === id)?.folder ?? ".";
+      return [
+        id,
+        bundleStateOf(file, { folder }, { kind: "read", bundle: one }),
+      ];
+    }),
   );
 const namesOf = (items: readonly PageItem[]) =>
   items.map(({ place, story }) => `${place} ${story}`);
@@ -246,11 +262,18 @@ describe("listPageItems", () => {
     );
     const items = listPageItems(
       file,
-      bundles(file, { b: bundle([item("b/y.tsx")]) }),
+      bundles(file, {
+        // It names another app than the one in its place.
+        a: bundle([item("a/x.tsx")], HEAD, "b"),
+        b: bundle([item("b/y.tsx")], HEAD, "b"),
+      }),
     );
     expect(find(items, "a/x.tsx")).toMatchObject({
       shown: null,
-      approval: { kind: "closed" },
+      approval: {
+        kind: "closed",
+        reason: expect.stringContaining("another app"),
+      },
       canRequest: true,
     });
     expect(find(items, "b/y.tsx").approval.kind).toBe("open");
@@ -366,14 +389,83 @@ describe("the marks", () => {
     ).toBe(1);
   });
 
-  it("belong to one commit of one pull request", () => {
+  it("belong to one pull request, whatever its commit is", () => {
+    const newer = { ...file, change: { ...file.change, head: OLD } };
+    expect(storageKey(newer, "marks")).toBe(storageKey(file, "marks"));
     const keys = [
-      storageKey(file),
-      storageKey({ ...file, repository: "acme/other" }),
-      storageKey({ ...file, change: { ...file.change, id: "13" } }),
-      storageKey({ ...file, change: { ...file.change, head: OLD } }),
+      storageKey(file, "marks"),
+      storageKey(file, "drafts"),
+      storageKey({ ...file, repository: "acme/other" }, "marks"),
+      storageKey({ ...file, change: { ...file.change, id: "13" } }, "marks"),
     ];
     expect(new Set(keys).size).toBe(4);
+  });
+
+  it("outlive a new commit, except approvals of another version", () => {
+    const newer = gate(
+      [
+        { ...gateItem("a.tsx", "changed"), state: "changed", hash: hash("a") },
+        { ...gateItem("b.tsx", "changed"), state: "changed", hash: hash("9") },
+        gateItem("same.tsx", "unchanged"),
+      ],
+      { change: { ...file.change, head: OLD } },
+    );
+    // The build of the new commit still runs.
+    const now = listPageItems(
+      newer,
+      bundles(newer, { root: bundle([item("a.tsx"), item("b.tsx")]) }),
+    );
+    expect(find(now, "a.tsx").approval.kind).toBe("closed");
+    const approved = approve(approve(none, a), b);
+    const marks = addComment(approved, find(items, "same.tsx"), {
+      text: "Hm.",
+    });
+    expect([...readMarks(writeMarks(marks), now)]).toEqual([
+      ["a.tsx", { verdict: "approved", hash: hash("a") }],
+      ["same.tsx", { verdict: "changes", comments: [{ text: "Hm." }] }],
+    ]);
+  });
+
+  it("get no approval after the page found a newer version", () => {
+    const closed = closeApprovals(items, "There is a newer version.");
+    expect(approve(none, find(closed, "a.tsx")).size).toBe(0);
+    expect(find(closed, "a.tsx").approval).toEqual({
+      ...{ kind: "closed", reason: "There is a newer version." },
+    });
+    // It keeps the more exact reason of the others.
+    expect(find(closed, "same.tsx")).toEqual(find(items, "same.tsx"));
+    const older = mergeRecord(none, closed, {
+      head: HEAD,
+      items: [{ story: "a.tsx", verdict: "approved", hash: hash("a") }],
+    });
+    expect(older).toMatchObject({ added: 0, dropped: ["a.tsx"] });
+  });
+
+  it("give a review to copy only while the page is up to date", () => {
+    const show = (isOutdated: boolean) =>
+      renderToStaticMarkup(
+        createElement(Finish, {
+          ...{ gate: file, items, isOutdated },
+          marks: approve(none, a),
+          drafts: { get: () => null, set: () => {} },
+          onChange: () => {},
+          onReload: () => {},
+        }),
+      );
+    const current = show(false);
+    expect(current).toContain("Copy the review");
+    expect(current).toContain(hash("a"));
+    expect(current).not.toContain("Load the page again");
+    const outdated = show(true);
+    expect(current).toContain("You can post the review now");
+    expect(outdated).not.toContain("You can post the review now");
+    expect(outdated).not.toContain("Copy the review");
+    // The text of the review is not there to select either.
+    expect(outdated).not.toContain(hash("a"));
+    expect(outdated).toContain("so you cannot copy this one");
+    expect(outdated).toContain("Load the page again");
+    // The person still sees what they decided.
+    expect(outdated).toContain("You approve");
   });
 
   it("take over an older review, and keep the new marks", () => {

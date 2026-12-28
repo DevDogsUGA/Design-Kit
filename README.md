@@ -64,13 +64,15 @@ When the app has no `components.json`, `init` looks at your CSS files first.
 - If one CSS file only loads Tailwind CSS, and no other file sets variables or names that import, `init` runs `shadcn init` with the preset `nova`. That adds packages, writes the variables of the preset to the file, and can load its font in the root layout. Look at those files before you commit. To choose another preset, run `shadcn init` yourself before `init`.
 - In any other case `init` stops, says why, and changes nothing. Create `components.json` yourself then.
 
+When `components.json` has an alias that `tsconfig.json` does not have, `init` stops before it creates `design-kit.json`, and names both. In an app that is set up already, `doctor` reports the alias. An alias that starts with `#` may come from `imports` in `package.json` instead. `utils` and `components` may also name a package of the app.
+
 In a repository with several apps, run each command in the folder of the app, or pass `--cwd <folder>`. Each app has its own `design-kit.json`, Storybook, and approvals. Unless you pass `--no-skills`, Storybook installs its skills once, usually in the root of the repository.
 
 In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.
 
 When `paths.theme` uses unconditional `@import` rules for local or package `.css` files, `init`, `doctor`, and the Vitest contrast checks follow those imports in cascade order. A file that the cascade applies twice counts twice, and the later copy wins. As in a browser, an `@import` after any rule other than `@charset`, another `@import`, or `@layer a, b;` does not count. An `@import` of a theme file with `layer` or `layer(name)` stops the check with an error, because Design-Kit cannot measure the precedence of cascade layers. List those files in `cssFiles` instead, or remove the `layer` modifier.
 
-The contrast checks find a dark theme only under the selector `.dark`. For another one, such as `:root.dark`, pass `scopes: { base: [":root"], dark: [":root", ":root.dark"] }` to `defineDesignKitTests()`. Without it, they measure the light theme only and can pass. `init` names the selector when it finds one.
+The contrast checks find a dark theme under the selector of `@custom-variant dark`, `.dark`, or `[data-theme="dark"]`, alone or after `:root` or `html`, and not inside `@media`. For another one, such as `body.dark`, pass `scopes: { base: [":root"], dark: [":root", "body.dark"] }` to `defineDesignKitTests()`. When `colorSchemes` lists both schemes and the contrast test finds no dark theme, it fails, and `doctor` warns. To measure only the light theme, pass `scopes: { base: [":root"] }`.
 
 When `components.json` points `aliases.utils` at an existing local helper file that exports `cn` and does not import `cn`, and `package.json` does not declare `cn`, `init` skips installing the `cn` package. `add` and `update --apply-components` then rewrite bare `cn` imports in drafts, hooks, and downloaded registry stories to `aliases.utils`. Every name that a file imports from `cn` must be exported by the helper. Otherwise `add` rolls back with `add.unsupported-utils-import`, and `update` skips the component with `update.unsupported-utils-import`.
 
@@ -175,7 +177,7 @@ The Review tab lists every item without an approval that counts. An item goes th
 
 The variations of a story with a blocking comment get no approval until you resolve the comment. Approve & Next skips them.
 
-Approve writes an approval file with your `user.name` from Git, in the field `proposedBy`. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file, keeps your decisions in the review, and changes the story's tag from `agreed` back to `proposed`. A component in the `ui` folder also goes back into `storyCoverage.exclude`, because the story coverage test needs it there. The component stays in its folder. The window lists the files first, and if a step fails, every file stays as it was. When the default branch has the approval, it keeps it until you merge the change.
+Approve writes an approval file with your `user.name` from Git, in the field `proposedBy`. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file, keeps your decisions in the review, and changes the story's tag from `agreed` back to `proposed`. A component in the `ui` folder also goes back into `storyCoverage.exclude`, because the story coverage test needs it there. The component stays in its folder. The window lists the files first, and if a step fails, every file stays as it was. When Design-Kit cannot read or change the story's tags, it withdraws nothing and says what to correct. When the default branch has the approval, it keeps it until you merge the change.
 
 A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`, and to the approvals of other items that share a decision with it. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
 
@@ -287,6 +289,7 @@ Site preview, in the top bar, shows the app's own pages at the size of each devi
 - Send feedback in that panel sends the comments that it lists, and Send all feedback includes the comments on pages. Agents get the path, the route and the file of the page.
 - A link to another site does not open. The studio shows where it leads.
 - The site gets the environment of the command, so `with-env design-kit review` works. With the Vite plugin of Cloudflare, also set `CLOUDFLARE_INCLUDE_PROCESS_ENV=true`, or the Worker does not get those variables. The preview does not sign in for you. When your own dev server on `127.0.0.1` gives you a session cookie, the preview uses it too, because a cookie counts for every port of a host. A form can change real data that the app reaches. With Cloudflare, it works on a copy of the local data from its start.
+- Remote bindings of Cloudflare, such as one with `"remote": true` in `wrangler.jsonc`, are off in the preview, because they reach the real service. They are not part of the copy. D1, KV, R2, queues and email then work locally, without the real data. A service works only while its Worker runs on your computer. A binding without a local form, such as `ai`, fails when a page uses it. To use the real services, set `review.remoteBindings` to `true` in `design-kit.json` and run the command again. This also covers a Worker that a Vite plugin starts with `unstable_startWorker` or `unstable_dev` of wrangler, whatever the name of its config file. While they are off, wrangler cannot call Cloudflare's API from the preview. When the preview cannot turn a binding off, it does not start and says why.
 - The theme sets `prefers-color-scheme` and the class or attribute that `.storybook/preview` sets. The studio reads that from the source, so `withThemeByClassName` or `withThemeByDataAttribute` needs its `themes` written out in the call. It does not change a theme that the app keeps in local storage.
 
 The preview does not support a Vite `base` other than `/`, and does not list the `@slot` pages of vinext. A form that sends data with POST adds a history entry of its own. While you type in a field that changes the address, the other devices load the page again.
@@ -372,39 +375,47 @@ In the folder of an app, the command checks that app. At the root of the reposit
 
 #### The check on GitHub
 
-`npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff.
+`npx --no -- design-kit init --github-workflows` adds two workflows at the root of the repository, also to an app that has a `design-kit.json` already. `design-kit update` keeps them current. It leaves a file alone that you edited, and prints the diff. It stops with `update.file-changed` when someone changes a file during the update. When your repository has another file at one of the two paths, `init` leaves it alone, adds only the other workflow, and says so. The check needs both.
 
-| Workflow                              | Starts                                                                                                                | What it does                                                                                                   |
-| :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
-| `.github/workflows/design-build.yml`  | With each push to a pull request                                                                                      | Runs the code of the pull request to build its Storybook. Its token can only read                              |
-| `.github/workflows/design-review.yml` | After the build, after a comment with a review, after a deleted comment, once a day, and by hand from the Actions tab | Reads the pull request as data, runs nothing from it, and sets the status "Design review" on its newest commit |
+| Workflow                              | Starts                                                                                                                      | What it does                                                                                                   |
+| :------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
+| `.github/workflows/design-build.yml`  | With each push to a pull request                                                                                            | Runs the code of the pull request to build its Storybook. Its token can only read                              |
+| `.github/workflows/design-review.yml` | After the build, after someone adds, edits or deletes a comment with a review, once a day, and by hand from the Actions tab | Reads the pull request as data, runs nothing from it, and sets the status "Design review" on its newest commit |
 
 To set it up:
 
 1. Merge both files into the default branch. GitHub runs `design-review.yml` only from there.
-2. Open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". Until you do that, a pull request can merge without a review. Design-Kit changes no setting on GitHub. GitHub's list may lack the name before the first run.
+2. Decide whether to require the status. It is a help for reviewers and no protection. A person with write access can fake it, and a workflow in a pull request can make a check with the same name. Require it only when you trust everybody with write access. To do that, open Settings, Rules, Rulesets on GitHub. Add a rule for the default branch with "Require status checks to pass", and add the status "Design review". GitHub's list may lack the name before the first run. Without the rule, a pull request can merge without a review. Design-Kit changes no setting on GitHub. With or without the rule, look at the first run of `design-review.yml` for a pull request before you merge it. [How strong the check is](#how-strong-the-check-is) has the details.
 3. When the lockfile is not at the root of the repository, change the line under "Install the packages" in both workflows to its folder.
-4. When your apps import built files of other packages, add their build to `design-build.yml`. Do not add a build to `design-review.yml`.
+4. When your apps import built files of other packages, add their build to `design-build.yml`, for the pull request and for the merge base. Do not add a build to `design-review.yml`.
+
+`design-build.yml` also builds the Storybook of the merge base and installs a browser, for the [images before and after](#images-before-and-after). When one of these steps fails, the previews still work and only the images are missing. In a repository with many apps, the ones that the job builds after 15 minutes get no images. The job stops after 90 minutes.
 
 A person then reviews with [a comment that has a record](#the-record-of-a-review). The status links to the review page when you [publish one](#publish-a-design-review), and otherwise to the run. The summary of the run has a line for each component, the components without an approval file, and notes about changes that the check cannot see. The status has one of these results:
 
-| Status    | When                                                   | Text                                                                  |
-| :-------- | :----------------------------------------------------- | :-------------------------------------------------------------------- |
-| `success` | No component changed                                   | No component changed.                                                 |
-| `success` | Each changed component has an approval                 | 3 components reviewed.                                                |
-| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                           |
-| `pending` | Someone asked for a change                             | card needs a change, says ada.                                        |
-| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited. |
-| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                         |
-| `pending` | A run started and then failed after a success          | The design review is checked again.                                   |
+| Status    | When                                                   | Text                                                                                                         |
+| :-------- | :----------------------------------------------------- | :----------------------------------------------------------------------------------------------------------- |
+| `success` | No component changed                                   | No component changed.                                                                                        |
+| `success` | Each changed component has an approval                 | 3 components reviewed.                                                                                       |
+| `pending` | Some have none                                         | 2 of 3 components wait for a design review.                                                                  |
+| `pending` | Someone asked for a change                             | card needs a change, says ada.                                                                               |
+| `pending` | The newest review of a person was edited or is damaged | ada has to post the review again or delete it, because it was edited.                                        |
+| `pending` | Design-Kit cannot check a component                    | Design-Kit cannot check card.                                                                                |
+| `pending` | A run is not at its end, or it failed                  | The check runs. / The check runs again.                                                                      |
+| `pending` | Something changed during each of three tries           | The pull request, its reviews or its merge base changed during each try. Run the check again.                |
+| `pending` | Another open pull request has the same newest commit   | Close all but one of the pull requests 7 and 9, which have the same newest commit. Then run the check again. |
 
-A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. It takes back an old success before it reads the comments, so a later failure does not leave one. When it fails before that, for example during the install, the old status stays. Run the workflow again then.
+A review that waits never fails the status, because it waits for a person. When GitHub or Design-Kit fails, the job fails. Its first step takes back an old success, before the install. So a later failure leaves `pending`, and a success that is right comes back at the end of the next run. The old status stays only when GitHub refuses the first requests. The job then fails with a message, and you run the workflow again.
 
-The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. It also exits with 0, and sets no status, when someone pushed during the run, because the new commit has a run of its own. Every error exits with 1 or 2.
+A comment starts a check only when it has a review, or had one before an edit, and when its author has write access. A damaged review counts here too. For a deleted comment, write access of the person who deleted it is enough too. A commit takes at most 1,000 statuses with one name, and without this rule any person could use them up.
+
+The daily run checks an open pull request when it has no status, when it changed after its last status, or when its last check stopped more than 30 minutes ago. It also checks one whose status waited for another pull request with the same commit, once only one is open. A finished check sets a new status, so the next daily run leaves that pull request alone until it changes again. The daily run looks at the 200 pull requests with the newest change, and a warning says when there are more.
+
+The workflow runs `design-kit gate --host github --pull <number> --repository <owner/name> --head-dir <folder> --base-dir <folder>` in a checkout of the default branch. The two folders have the files of the newest commit and of the merge base, and the token comes from `GITHUB_TOKEN`. The command exits with 0 when it set the status, also when the review waits. When someone pushes or the merge base changes during the run, it fetches the new commits and starts again, at most twice. It also fetches them when the two folders have older commits at the start. Right before a success, it reads the comments once more, and starts again when other reviews count by then. After that it leaves `pending` and exits with 0. With `--out <file>`, it writes `gate.json` before it sets the result, and sets none when that fails. Every error exits with 1 or 2.
 
 A pull request has one status and one record for all apps. The list of apps comes from the default branch:
 
-- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder.
+- An app that only the pull request has is not checked until it is merged. A note says so. The same holds for an app that moves to another folder. When the new app is inside another app, only its new stories belong to it. A story that is on the default branch stays with its app and is still checked. When a pull request adds an app with stories and also deletes a story of another app, the deleted story waits. It could have moved into the new app with a change that nobody sees. Add the new app in a pull request of its own first, and then move or delete the component.
 - An app without a valid `design-kit.json` in the pull request holds the status back while other files of the app are there. Delete the whole folder to remove the app. To remove Design-Kit from an app that stays, first stop requiring the status.
 - A pull request from before the app had Design-Kit waits in the same way. Merge the default branch into it.
 - The author's own approval counts only when each checked app has `review.authorCanApprove` on the default branch.
@@ -428,8 +439,8 @@ A change in `.storybook` counts for every component. When a component imports a 
 The check prevents mistakes of people whom you trust. It does not stop a person with write access who wants to get around it:
 
 - Such a person can set any status by hand, and so can another workflow of the repository.
-- While the real status is missing, GitHub may accept a job with the name "Design review" in its place. When both are there, both have to pass.
-- Two pull requests with the same newest commit share one status.
+- The name of a required check says nothing about who set it. A workflow that a pull request changes can report a job with the name "Design review". GitHub asks for both while the status of the trusted job exists. Before the first run of the trusted workflow, that job alone is enough for the rule. So look at that run, and at each change to `.github/workflows/`, before you merge a pull request. This holds for forks too. A separate GitHub App for the status would close this, and it is not in this version.
+- GitHub keeps a status for a commit, and not for a pull request. So while two open pull requests have the same newest commit, neither one passes and neither one gets a preview. Close all but one. Then run the workflow "Design build" again, which also starts the check. The daily run starts only the check.
 
 On a private repository, GitHub needs a paid plan for required checks. A required check that never ran blocks the merge on GitHub. On GitLab a missing status does not block, and nobody has tested the GitLab part. The workflows are for GitHub only.
 
@@ -472,10 +483,10 @@ One comment holds the whole design review of one person. It can start with any t
 2. The newest review of a person replaces their older ones, so each review has to be complete. A normal comment replaces nothing.
 3. The approval of the author does not count, but their request for a change does. When one person maintains the repository alone, set `review.authorCanApprove` to `true` in `design-kit.json` on the default branch. The value in the pull request changes nothing. A local change has no known author, so this rule does not apply to it.
 4. A component needs one approval with its current review hash. When its files change, it needs a new one.
-5. A request for a change holds its component back, also after new commits and when someone else approves. It ends when that person posts a new review without it, or when the comment is deleted. A request for a component that the change does not touch holds nothing back, and becomes a note.
+5. A request for a change holds its component back, also after new commits and when someone else approves. It ends when that person posts a new review without it, or when the comment is deleted. An edit that removes the whole review from a comment has the same effect as deleting it. A request for a component that the change does not touch holds nothing back, and becomes a note.
 6. When the newest review of a person is edited, damaged or of another version, it approves nothing and nothing passes. A request for a change could be in it.
 7. A component that Design-Kit cannot check waits, and nobody can approve it.
-8. Without a changed component, the gate passes at once. A removed component needs no approval.
+8. Without a changed component, the gate passes at once. A removed component needs no approval. A page whose file is still there counts as removed only when `stories` in the Storybook config names its paths as text.
 
 | Message                                                               | What to do                                                                                                                       |
 | :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
@@ -500,6 +511,7 @@ These diagnostics are errors of the command itself:
 | `gate.no-app`                                | No folder on the default branch has a `design-kit.json`                                                                          |
 | `gate.no-token`                              | Only on GitHub. The variable `GITHUB_TOKEN` is not set                                                                           |
 | `gate.host-failed`                           | Only on GitHub. A request to GitHub failed, so the run set no result                                                             |
+| `gate.no-summary`                            | A warning. The status is set, and the page of the run has no summary                                                             |
 | `gate.failed`                                | Another error, such as a damaged file in `.design-kit/reviews/`, or a wrong commit in the folder of `--head-dir` or `--base-dir` |
 
 ### Bundle a pull request
@@ -510,7 +522,7 @@ These diagnostics are errors of the command itself:
 npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit>
 ```
 
-The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own, and refuses a folder with other files. When it cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`.
+The folder gets a full build of Storybook in `storybook/`, and `review.json` with the items, their files and props, the designs, and the preview sizes. It works from any subfolder of a site. The command replaces a bundle of its own when the new one is complete. It refuses a folder with other files, and one where someone changed a file since. The bundle that it replaced stays next to the new one, in `.review-bundle.old` for the command above, because a program can still save into a file that it has open. The next run deletes that folder. When something changed in it, the command keeps it and names it in the warning `bundle.old-output-changed`. `design-kit review-page` does the same with its page. When `bundle` cannot read a part of the app, it leaves that part out and reports it as `bundle.incomplete`. The warning `bundle.file-too-large` names a file over 100 MiB, because `design-kit publish` refuses a bundle with one.
 
 - `--page-origin <origin>` names the one origin whose page can use Inspect in the previews, such as `https://review.example.com`. Without it, that is the origin of the bundle. The page must not have the referrer policy `no-referrer`.
 - `--story-tests <report>` adds the results of the story tests. The report comes from `vitest run --project storybook --reporter=json --outputFile=<report>`.
@@ -519,6 +531,31 @@ The folder gets a full build of Storybook in `storybook/`, and `review.json` wit
 The previews run the code of the pull request, and `review.json` can say anything. Put bundles on an origin without cookies or logins. If your own page with a login shows them, give them another origin and name your page with `--page-origin`. Never let a bundle decide whether a pull request can merge. A page that shows the previews can also change props through Storybook's own messages, which every built Storybook takes from any origin.
 
 A build is a production build of React, so Inspect names the element, its text and its path, but not the component or the line of the source. A normal `storybook build` stays as it is.
+
+#### Images before and after
+
+With the bundle of the merge base, the command also takes images of the changed components:
+
+```sh
+npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit> --images --base-bundle base-bundle
+```
+
+Run `design-kit bundle --out base-bundle --head <commit>` in a checkout of the merge base first. The images go to `images/`, and `images.json` says which story each one shows and whether the two differ.
+
+- The command uses the package `playwright` and the Chromium of your app. Without them, the bundle has no images.
+- A component gets images when one of its files changed. A change only in `.storybook` or in a package gives none.
+- It takes at most 20 pairs, one for each story and theme, at the desktop size. Components that changed themselves come first, then those that use a changed one, then new ones. A new story has only an image after.
+- It stops a story after 20 seconds, and the whole work after 5 minutes. A story that fails does not stop the others.
+- Animations are off, the clock stands still, and a story reaches no other site.
+- Two images count as the same when fewer than 0.1% of their pixels differ.
+
+The images only help a person to look. They change no result of the design review. A problem with them is a warning, and the exit code stays 0:
+
+| ID                         | Meaning                                                                      |
+| :------------------------- | :--------------------------------------------------------------------------- |
+| `bundle.no-images`         | The bundle has no images. The message says why                               |
+| `bundle.images-incomplete` | Some stories failed or were over the limit                                   |
+| `bundle.folders-overlap`   | An error. One of the folders `--base-bundle` and `--out` is inside the other |
 
 ### Review page of a pull request
 
@@ -535,7 +572,7 @@ The first command exits with 1 while components wait for a review, and it still 
 
 - `--gate <file>` is the `gate.json` that `design-kit gate` writes. It names the changed components and their review hashes.
 - `--bundle <folder>` has the output of `design-kit bundle` for each app. The name of a subfolder is `root` for an app at the root of the repository, and otherwise the path of the app with `--` for each slash, such as `apps--web`. An app without a bundle gets no previews, and the others still work.
-- `--out <folder>` gets the page. The command replaces a page of its own, and refuses a folder with any other file.
+- `--out <folder>` gets the page. The command replaces a page of its own, and refuses a folder with any other file or with one that someone changed since.
 
 ![The Design step with the list of changed components, the preview of an event card, and a comment on one of its elements](docs/review-page.png)
 
@@ -547,27 +584,39 @@ The page works from any subfolder of a site. It has three steps:
 
 Your newest review replaces the older one completely. To keep what the older one says, paste it in the last step, or let the page look for it on GitHub. The page asks GitHub only when you press that button, without a token, so it works for public repositories.
 
-You can approve a component only when the previews show the newest commit of the pull request. Until the next build is ready, you can still ask for a change.
+When the bundle has [images before and after](#images-before-and-after), the Design step shows them below the live preview, for the story and the theme that you chose. The page says when they are missing or failed, and shows none when their base is another commit than the one that the check compared with. The code of the pull request made the images and the result of the comparison, so look at the live preview before you approve.
 
-| Message                                     | What to do                                                                                                  |
-| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
-| The previews show the commit 0f3c1d2b.      | Wait for the build of the newest commit, then reload the page                                               |
-| There are no previews of this app yet.      | Look at the build of the pull request. It may still run, or have failed                                     |
-| Design-Kit cannot check this component.     | Read the reasons on the page. Nobody can approve the component before they are gone                         |
-| The preview did not start.                  | Let the web server send the header `Access-Control-Allow-Origin: *` with every file. GitHub Pages does that |
-| The build has no preview of this component. | Give the component a story that the build can render                                                        |
+You can approve a component only when the previews show the newest commit of the pull request, and after at least one of its stories has rendered on the page. Until the next build is ready, you can still ask for a change. The path below the name is what you approve, and the preview is only what the build of the pull request says that it is.
 
-The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame and keep nothing. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
+The page looks for a newer version after each preview has rendered and when you press Approve. A second build of the same commit counts as a newer version too. When it finds one, you cannot approve anything or copy your review until you load the page again. Your comments, your drafts, and your approvals of components that did not change again stay in the tab. A draft about an element keeps its text, and asks you to pick the element again in the new previews.
+
+A comment that you have not added yet keeps its story, size, theme and element while you look at another one.
+
+| Message                                                       | What to do                                                                                                  |
+| :------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
+| The previews show the commit 0f3c1d2b.                        | Wait for the build of the newest commit, then reload the page                                               |
+| There are no previews of this app yet.                        | Look at the build of the pull request. It may still run, or have failed                                     |
+| Design-Kit cannot check this component.                       | Read the reasons on the page. Nobody can approve the component before they are gone                         |
+| The preview did not start.                                    | Let the web server send the header `Access-Control-Allow-Origin: *` with every file. GitHub Pages does that |
+| The build has no preview of this component.                   | Give the component a story that the build can render                                                        |
+| The story reported an error.                                  | Look at another story of the component, or ask for a change                                                 |
+| The preview shows another story.                              | Look at another story of the component, or ask for a change                                                 |
+| There is a newer version of this review.                      | Press "Load the page again"                                                                                 |
+| The page could not find out whether there is a newer version. | Press Approve again when the server of the page answers                                                     |
+
+The previews run the code of the pull request, so each one runs in a frame with `sandbox="allow-scripts allow-forms"`. The browser then gives it an origin of its own. It cannot read or press anything on the page, and cannot read the page's storage or cookies. In a bundle, `localStorage`, `sessionStorage` and `document.cookie` are empty in such a frame when it opens, and the two storages keep their entries only until it closes. A preview can still show a wrong picture, or send requests to other sites. So read the code too, and check the list in the last step before you post it. The page takes no token. It keeps your marks and drafts only in the tab. Do not put it on an origin where people log in to something else, because someone can also open the preview files directly.
 
 These diagnostics are errors and warnings of the command itself:
 
-| ID                             | Meaning                                                                         |
-| :----------------------------- | :------------------------------------------------------------------------------ |
-| `review-page.gate-invalid`     | Nobody can read the file for `--gate`, or it is damaged or from a newer version |
-| `review-page.folders-overlap`  | One of the folders for `--bundle` and `--out` is inside the other               |
-| `review-page.folder-not-empty` | The folder for `--out` has files that this command did not write                |
-| `review-page.no-bundle`        | A warning. An app has no bundle, so the page shows no previews of it            |
-| `review-page.bundle-refused`   | A warning. The bundle of an app lacks a file or has a link, so it is left out   |
+| ID                               | Meaning                                                                                                               |
+| :------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
+| `review-page.gate-invalid`       | Nobody can read the file for `--gate`, or it is damaged or from a newer version                                       |
+| `review-page.folders-overlap`    | One of the folders for `--bundle` and `--out` is inside the other                                                     |
+| `review-page.folder-not-empty`   | The folder for `--out` has files that this command did not write, or that someone changed                             |
+| `review-page.no-bundle`          | A warning. An app has no bundle, so the page shows no previews of it                                                  |
+| `review-page.bundle-refused`     | A warning. The bundle of an app lacks a file, has a link, or has a `review.json` that is too large, so it is left out |
+| `review-page.images-refused`     | A warning. An image or `images.json` is wrong, so it is left out                                                      |
+| `review-page.old-output-changed` | A warning. Something changed the page of an earlier run after its replacement, so the command keeps that folder       |
 
 ### Publish a design review
 
@@ -581,8 +630,9 @@ It writes `site/pr/12/` and replaces that folder as a whole. `--bundle` has one 
 
 The code of the pull request wrote the bundle, so the command checks all of it before it copies a file:
 
-- It refuses the whole bundle for a link, a special file, a name with a control character, a quote, a colon or a backslash, more than 5,000 files or 150 MB, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
+- It refuses the whole bundle for a link, a special file, a name with a control character, a quote, a colon or a backslash, more than 5,000 files or 150 MB, a file over 100 MiB, which GitHub does not take, a wrong `review.json`, or a bundle of another commit than the one in `gate.json`.
 - It leaves out other files and names them: a folder that is no app in `gate.json`, a hidden name such as `.assetsignore` or `.git`, and a file with an ending that Design-Kit does not know.
+- It leaves out an image that is no complete PNG file, is a link, has more than 2 MB or more than 4,000 by 10,000 pixels, or is not in `images.json`. A wrong `images.json`, or one that compares other commits than `gate.json`, leaves out all images of the app.
 - It stops before the site has more than 900 MB, and names the largest pull requests.
 
 `--artifact <file>` takes the zip file of a GitHub artifact in the place of `--bundle`, and checks every entry before it unpacks one.
@@ -600,8 +650,10 @@ An empty list removes nothing and exits with 2. When no pull request is open, pa
 The job "publish" in `design-review.yml` does this after each build. It is off until you turn it on:
 
 1. Open Settings, Secrets and variables, Actions, Variables. Add the variable `DESIGN_REVIEW_PAGES` with the address that the site will have, such as `https://owner.github.io/name`.
-2. Push to a pull request. The job then makes the branch `design-review-pages`.
-3. Open Settings, Pages. Choose "Deploy from a branch", with that branch and its root folder.
+2. Push to a pull request. The job then makes the branch `design-review-pages`. While GitHub Pages is off, this job and the daily run may fail with `publish.build-not-requested`.
+3. Open Settings, Pages. Choose "Deploy from a branch", with that branch and its root folder. When the job failed, run it again.
+
+The job owns the branch `design-review-pages` and replaces its history at each publish. Do not keep anything else there.
 
 The page of a pull request is at `<address>/pr/<number>/`, and the status links to it. The link works as soon as GitHub has built the site, some minutes after the build of the previews.
 
@@ -616,8 +668,8 @@ npx --no -- design-kit publish --host github --repository owner/name --sweep
 
 - `--run-head` is the commit of the build, from the event of the workflow. The command publishes only when GitHub names an open pull request with the number in `gate.json` and this commit as its newest one. Otherwise it says why and exits with 0.
 - Each run also removes the folder of every pull request that GitHub calls closed. `--sweep` does only that. `--sweep --remove 12` also removes the preview of pull request 12 while it is open, and its next build publishes it again.
-- Each push replaces the branch with one commit without a parent. The branch belongs to the job, but other files in it, such as `CNAME`, stay. When another job pushes first, the command starts again from the new branch, at most three times.
-- After a push, it asks GitHub to build the site. When GitHub refuses, you get the warning `publish.build-not-requested`.
+- Each push replaces the branch with one commit without a parent. The settings file `CNAME` of GitHub Pages stays. When another job pushes first, the command starts again from the new branch, at most three times.
+- After a push, it asks GitHub to build the site. When GitHub refuses, the command exits with 1 and `publish.build-not-requested`. Run it again with the same files, and it asks again. `--sweep` asks each time when the branch exists.
 
 A preview is public as soon as the job ends, also for a fork whose code nobody has read. All previews and pages share one origin, so a script in one preview can read and change the pages of the others. Never put a token or a login into a page there.
 
@@ -630,7 +682,7 @@ A preview is public as soon as the job ends, also for a fork whose code nobody h
 | `publish.site-full`                                              | The site would have more than 900 MB                                           |
 | `publish.no-token`, `publish.host-failed`, `publish.push-failed` | The token is missing, or GitHub or Git failed                                  |
 | `publish.no-bundle`, `publish.unknown-pull`                      | Warnings. An app has no bundle, or GitHub does not know the number of a folder |
-| `publish.build-not-requested`                                    | A warning. The files are on the branch, and GitHub took no request for a build |
+| `publish.build-not-requested`                                    | The files are on the branch, and GitHub took no request for a build            |
 
 ### After a killed command
 
@@ -681,7 +733,7 @@ In an entry, `*` matches one or more characters. An entry also matches the class
 
 `createStorybookMain()` accepts `disableTelemetry: true`, which stops Storybook from sending usage data.
 
-Storybook takes its plugins and CSS options from your Vite config. A package of components without a `vite.config.ts` needs one with the plugin of Tailwind CSS. Without it, stories have no styles in the studio, although the story tests load Tailwind CSS by themselves.
+Storybook takes its plugins and CSS options from your Vite config. A package of components without a `vite.config.ts` needs one with the plugin of Tailwind CSS. Without it, stories have no styles in the studio, although the story tests load Tailwind CSS by themselves. The story tests do not read the CSS options, so pass the same `css` to their project: `{ ...createStorybookTestProject({ ... }), css: { ... } }`. `doctor` warns about both cases, unless only running the config would show them.
 
 `createStorybookPreview()` accepts `docsBackground` (for example `"#101010"`) to set the docs preview canvas color (`appContentBg`) while keeping your light or dark docs base theme.
 

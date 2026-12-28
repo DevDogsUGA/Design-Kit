@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { detectColorSchemes } from "../cli/doctor";
 import { describeRunning, recoverProject } from "../cli/recover";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
@@ -638,7 +639,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       case "approve":
         return approve(action);
       case "withdraw":
-        return enqueue(() => withdraw(action.item, action.approvedAt));
+        return enqueue(() => withdraw(action));
       default:
         return enqueue(() => save(action, actor));
     }
@@ -976,10 +977,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  async function withdraw(
-    id: string,
-    approvedAt: string,
-  ): Promise<ActionResult> {
+  async function withdraw({
+    item: id,
+    approvedAt,
+    plan,
+  }: Extract<BookAction, { type: "withdraw" }>): Promise<ActionResult> {
     const lock = approving ? null : await store.lockApproval(null);
     if (!lock) {
       const current = await refresh();
@@ -996,21 +998,28 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (!approval) return fail(current, noApprovalText(item));
       if (approval.approvedAt !== approvedAt)
         return fail(current, changedText(item));
+      const undo: ((now: SavedReview) => SavedReview)[] = [];
       const problem = await files.removeApproval(
         { appDir, config: snapshot.config },
         item,
         approval,
+        plan,
         async (changes) => {
           if (!lock.isHeld()) throw new Error(LOST_LOCK);
-          await store.update((saved) =>
+          await store.update((saved) => {
             // Only the tag of the story changes, so the marks still count.
-            moveSources(
+            const moved = moveSources(
               keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
               sourcesAfter(snapshot.facts, changes),
-            ),
-          );
+            );
+            undo.push((now) => (isDeepStrictEqual(now, moved) ? saved : now));
+            return moved;
+          });
         },
       );
+      // The last look at the files can still find an edit. Every file then has
+      // its old text again, so the marks have to be of that text too.
+      if (problem !== null) for (const back of undo) await store.update(back);
       const next = await refresh();
       return problem === null
         ? { ok: true, state: next.state }
@@ -1134,7 +1143,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         const options = { appDir, config: snapshot.config };
         return approval
           ? files.planWithdrawal(options, item, approval)
-          : { files: [], problem: noApprovalText(item) };
+          : { files: [], problem: noApprovalText(item), version: "" };
       }),
     saveSettings: (request) =>
       track(() => enqueue(() => writeSettings(request))),

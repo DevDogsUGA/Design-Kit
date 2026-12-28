@@ -55,6 +55,7 @@ import {
   detectPackageManager,
   detectPackageManagerMetadata,
   findGitRoot,
+  findMissingAliases,
   formatDesignKitCommand,
   formatLocalCommand,
   type PackageManager,
@@ -80,8 +81,10 @@ import {
   resolvePackageCss,
   resolveThemeCssEntries,
 } from "../core/theme-files";
+import { FileConflict, withFileTransaction } from "../core/transaction";
 import { KIT_VERSION } from "../core/version";
 import { hasToken, parseTheme } from "../theme/parse";
+import { hasCode } from "../review/lock";
 import { findStories } from "../vitest/story-coverage";
 import {
   CN_MODULE,
@@ -117,7 +120,11 @@ import {
   type ThemeInfo,
   toAppPath,
 } from "./doctor";
-import { listWorkflowSteps, renderWorkflows } from "./workflows";
+import {
+  describeKeptWorkflow,
+  listWorkflowSteps,
+  renderWorkflows,
+} from "./workflows";
 
 export interface InitOptions extends SharedCliOptions {
   /** Starter components. Without it, an interactive run shows a checklist. */
@@ -259,6 +266,18 @@ async function initialize(
   );
 
   let components = readComponentsConfig(appDir);
+  // A new design-kit.json gets its folders from these aliases.
+  const missingAliases =
+    components.ok && !existingConfig
+      ? findMissingAliases(appDir, components.config)
+      : [];
+  if (missingAliases.length > 0) {
+    return failedResult(result, 2, {
+      id: "components.invalid",
+      message: `${missingAliases.map(({ message }) => message).join(" ")} Add the entry or change the alias in components.json, and run init again.`,
+      file: "components.json",
+    });
+  }
   const plan =
     !components.ok && components.reason === "missing"
       ? planComponentsFile(appDir, framework, existingConfig?.paths.theme)
@@ -454,7 +473,6 @@ async function initialize(
     path.startsWith(`${normalizePath(config.paths.foundations)}/`),
   );
   await checkContrastExports(files, config, result);
-  if (!theme.hasDarkMode) checkDarkSelector(files, config, result);
 
   // 10. Create both component folders. createConfig did step 11.
   for (const folder of [config.paths.ui, config.paths.draft]) {
@@ -510,11 +528,19 @@ async function initialize(
   }
 
   if (hasWorkflows) {
-    for (const workflow of workflows)
-      writeTemplate(files, config, workflow, result);
+    // A hash of an earlier run does not say what is in the file now.
+    const kept = workflows.filter(
+      (workflow) =>
+        writeTemplate(files, config, workflow, result) === "modified",
+    )[0];
     files.writeConfig(config);
-    if (workflows.some(({ path }) => result.created.includes(path)))
-      result.nextSteps.push(...listWorkflowSteps(appDir, packageManager));
+    if (workflows.some(({ path }) => result.created.includes(path))) {
+      result.nextSteps.push(
+        ...(kept
+          ? [describeKeptWorkflow(kept.path)]
+          : listWorkflowSteps(appDir, packageManager)),
+      );
+    }
   }
 
   if (readManifest(appDir).devDependencies?.prettier && !dryRun) {
@@ -737,6 +763,55 @@ export class ProjectFiles {
     writeFileSync(file, content);
   }
 
+  /** Creates a file. False when one is there by now, which stays as it is. */
+  create(path: string, content: string): boolean {
+    if (this.dryRun) {
+      if (this.exists(path)) return false;
+      this.planned.set(path, content);
+    } else {
+      const file = join(this.appDir, path);
+      mkdirSync(dirname(file), { recursive: true });
+      try {
+        writeFileSync(file, content, { flag: "wx" });
+      } catch (error) {
+        if (hasCode(error, "EEXIST")) return false;
+        throw error;
+      }
+    }
+    this.record(path, true);
+    return true;
+  }
+
+  /**
+   * Replaces a file whose text was `compared` when someone decided about it.
+   * Returns the conflict when it has another text by the moment of the write.
+   * That text stays, at the path or in the `copy` of the conflict.
+   */
+  async replace(
+    path: string,
+    compared: string,
+    content: string,
+  ): Promise<FileConflict | null> {
+    if (this.dryRun) {
+      this.write(path, content);
+      return null;
+    }
+    try {
+      await withFileTransaction([], (transaction) =>
+        transaction.write(
+          join(this.appDir, path),
+          content,
+          Buffer.from(compared),
+        ),
+      );
+    } catch (error) {
+      if (error instanceof FileConflict) return error;
+      throw error;
+    }
+    this.record(path, false);
+    return null;
+  }
+
   /** Keeps the comments and formatting of an existing design-kit.json. */
   writeConfig(config: DesignKitConfig): void {
     const before = this.read(CONFIG_FILE_NAME);
@@ -775,13 +850,14 @@ function sortKeys(value: unknown): unknown {
 /**
  * Creates a generated file and records its hash. It never records the hash of
  * a file with other content, because `update` would then overwrite that file.
+ * Returns why it left such a file alone, or null when the template is in place.
  */
 function writeTemplate(
   files: ProjectFiles,
   config: DesignKitConfig,
   { path, content }: RenderedTemplate,
   result: CommandResult,
-): void {
+): "outdated" | "modified" | null {
   // .storybook/main.js and .storybook/main.ts must not both exist.
   const stem = path.startsWith(".storybook/") ? path.replace(/\.ts$/, "") : "";
   const other = stem ? findConfigFile(files.appDir, stem) : null;
@@ -792,14 +868,16 @@ function writeTemplate(
   const recorded = config.templateHashes?.[path];
   if (current !== null && !(target === path && hasHash(current, hash))) {
     const untouched = recorded !== undefined && hasHash(current, recorded);
-    result.skipped.push({
-      path: target,
-      reason: untouched ? "outdated" : "modified",
-    });
-    return;
+    const reason = untouched ? "outdated" : "modified";
+    result.skipped.push({ path: target, reason });
+    return reason;
   }
-  if (current === null) files.write(path, content);
+  if (current === null && !files.create(path, content)) {
+    result.skipped.push({ path, reason: "modified" });
+    return "modified";
+  }
   config.templateHashes = { ...config.templateHashes, [path]: hash };
+  return null;
 }
 
 interface WantedPackage {
@@ -2428,24 +2506,6 @@ function writeDesignFiles(
   createOnce(
     posix.join(foundations, "contrast.ts"),
     renderContrast(readThemeCss(files, theme)),
-  );
-}
-
-const OTHER_DARK_SELECTOR =
-  /((?::root|html)\.dark|(?::root|html)?\[data-[\w-]+=["']?dark["']?\])\s*\{/;
-
-/** Without `scopes`, the contrast test finds a dark theme only under `.dark`. */
-function checkDarkSelector(
-  files: ProjectFiles,
-  { paths }: DesignKitConfig,
-  result: CommandResult,
-): void {
-  const css = readThemeCss(files, paths.theme)?.join("\n") ?? "";
-  const selector = OTHER_DARK_SELECTOR.exec(css)?.[1];
-  const test = posix.join(paths.foundations, "design-kit.test.ts");
-  if (!selector || files.read(test)?.includes("scopes")) return;
-  result.nextSteps.push(
-    `The contrast test does not measure the dark theme, because its selector is ${selector} and not .dark. In ${test}, pass scopes: { base: [":root"], dark: [":root", ${JSON.stringify(selector)}] } to defineDesignKitTests().`,
   );
 }
 

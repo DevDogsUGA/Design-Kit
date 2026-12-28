@@ -149,9 +149,9 @@ const files: AppFiles = {
   planWithdrawal: (_, __, { item }) =>
     Promise.resolve({
       files: [{ path: `design-approvals/${item}.json`, change: "delete" }],
-      problem: null,
+      ...{ problem: null, version: "p" },
     }),
-  removeApproval: async (_, __, { item }, beforeCommit) => {
+  removeApproval: async (_, __, { item }, ___, beforeCommit) => {
     try {
       await beforeCommit([]);
     } catch (error) {
@@ -1013,7 +1013,10 @@ describe("approve", () => {
     expect(await book.readLastEvent()).toBe(0);
     expect(
       await book.act(
-        { type: "withdraw", item: "button", approvedAt: file.approvedAt },
+        {
+          ...{ type: "withdraw", item: "button", plan: "p" },
+          approvedAt: file.approvedAt,
+        },
         reviewer,
       ),
     ).toMatchObject({
@@ -1262,12 +1265,15 @@ describe("with the app's real files", () => {
     async function withdraw(meanwhile: () => void, atEnd = () => {}) {
       const book = open({
         ...real,
-        removeApproval: (options, item, approval, beforeCommit) => {
+        removeApproval: (options, item, approval, plan, beforeCommit) => {
           meanwhile();
-          return real.removeApproval(options, item, approval, async (found) => {
-            await beforeCommit(found);
-            atEnd();
-          });
+          return real.removeApproval(
+            ...([options, item, approval, plan] as const),
+            async (found) => {
+              await beforeCommit(found);
+              atEnd();
+            },
+          );
         },
       });
       await finish(book, "button");
@@ -1330,6 +1336,8 @@ describe("with the app's real files", () => {
       });
       expect(read(file)).toContain('"Grace Hopper"');
       expect(statusOf(await book.readState(), "button")).toBe("approved");
+      // The marks from the withdrawal go away with it.
+      expect(hasMarks()).toBe(false);
     });
 
     it("waits for a command that changes the files", async () => {
@@ -1425,6 +1433,7 @@ describe("with the app's real files", () => {
         expect(await book.planWithdrawal("button")).toEqual({
           files: [],
           problem: "Button has no approval to withdraw.",
+          version: "",
         });
         await finish(book, "button");
         await act(book, { type: "approve", item: "button" });
@@ -1434,7 +1443,26 @@ describe("with the app's real files", () => {
             { path: file, change: "delete" },
           ],
           problem: null,
+          version: expect.stringMatching(/^[0-9a-f]{64}$/),
         });
+      });
+
+      it("changes only the files that the reviewer saw", async () => {
+        const book = open(real);
+        await finish(book, "button");
+        await act(book, { type: "approve", item: "button" });
+        const agreed = read(story);
+        write(story, agreed.replace('"agreed"', '"proposed"'));
+        const plan = (await book.planWithdrawal("button"))?.version;
+        write(story, agreed);
+        const action = { type: "withdraw", item: "button" } as const;
+        expect(await ask(book, { ...action, plan })).toMatchObject({
+          ok: false,
+          error: expect.stringContaining("Open the list again."),
+        });
+        expect(read(story)).toBe(agreed);
+        expect(existsSync(join(app, file))).toBe(true);
+        expect(await ask(book, action)).toMatchObject({ ok: true });
       });
     });
   });
@@ -1889,7 +1917,7 @@ describe("a withdrawal", () => {
     await finish(two, "button");
     await act(two, { type: "approve", item: "button" });
     const late = { type: "withdraw", item: "button", approvedAt } as const;
-    expect(await one.act(late, reviewer)).toMatchObject({
+    expect(await one.act({ ...late, plan: "p" }, reviewer)).toMatchObject({
       ok: false,
       error: "Button changed after you opened it. Look at it again.",
     });

@@ -185,6 +185,11 @@ describe("A comment without a record", () => {
     ["indented code with a tab", `\t\`\`\`json\n\t${json}\n\t\`\`\``],
     ["the key deeper in the JSON", block({ review: withItems(approval) })],
     ["the key in __proto__", fence(`{"__proto__":${json}}`)],
+    [
+      "damaged JSON that only mentions the key",
+      fence('{"note": "The key designKitReview is new",}'),
+    ],
+    ["another block in an HTML comment", `<!--\n${fence("{}")}\n-->`],
   ])("%s", (_name, body) => {
     expect(readRecord(body)).toEqual({ kind: "none" });
   });
@@ -209,6 +214,18 @@ describe("A record", () => {
       `>>>\n${old}\n>>>\n\n${own}`,
       `${own}\n>>>`,
       `>>>\n${own}`,
+    ])
+      expect(read(body).items).toEqual([approval]);
+  });
+
+  it("can follow an HTML comment that has ended", () => {
+    const own = block(withItems(approval));
+    for (const body of [
+      `<!-- one line -->\n${own}`,
+      `<!--\n\`\`\`\n-->\n${own}`,
+      `See \`<!--\` and\n\`\`\`html\n<!--\n\`\`\`\n${own}`,
+      `<details>\n<summary>Review</summary>\n\n${own}\n</details>`,
+      `<https://example.com>\n${own}`,
     ])
       expect(read(body).items).toEqual([approval]);
   });
@@ -262,6 +279,32 @@ describe("A damaged record", () => {
     ["a cut block", `\`\`\`json\n${good.slice(0, -5)}`, "has no end"],
     ["a block without an end", `\`\`\`json\n${good}`, "has no end"],
     ["a mistake in the JSON", fence(`${good},`), "not valid JSON"],
+    [
+      "a mistake after a key with an escape",
+      fence(`${good.replace("Review", "\\u0052eview")},`),
+      "not valid JSON",
+    ],
+    ["a key without quotes", fence("{designKitReview: 1}"), "not valid JSON"],
+    ["a cut key", '```json\n{ "designKitReview', "has no end"],
+    ["a comment around it", `<!--\n${fence(good)}\n-->`, "inside HTML"],
+    ["a comment in a list", `- <!--\n  ${fence(good)}\n  -->`, "inside HTML"],
+    ["a comment without an end", `<!-- a\n${fence(good)}`, "inside HTML"],
+    [
+      "a comment that ends in the block",
+      `<!--\n${fence(good).replace(/\n```$/, "\n-->")}`,
+      "inside HTML",
+    ],
+    [
+      "a script and a tag with a question mark",
+      `<?x\n${fence(good)}\n?>\n<script>\n</script>`,
+      "inside HTML",
+    ],
+    [
+      "a tag without an empty line after it",
+      `<div>\n${fence(good)}\n</div>`,
+      "inside HTML",
+    ],
+    ["a style", `<style>\n\n${fence(good)}\n</style>`, "inside HTML"],
     [
       "a key twice",
       fence(

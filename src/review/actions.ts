@@ -1003,6 +1003,7 @@ function readAction(body: unknown): StudioAction {
           readId,
           "the time of the approval on screen",
         ),
+        plan: field("plan", readId, "the version of the list on screen"),
       };
     default:
       throw new InvalidAction("The action has an unknown type.");

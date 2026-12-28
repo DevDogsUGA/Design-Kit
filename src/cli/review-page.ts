@@ -6,12 +6,26 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
-import { BUNDLE_FILE_NAME, STORYBOOK_FOLDER } from "../bundle/bundle-file";
-import { measureFolder } from "../bundle/output-folder";
+import { join, relative, resolve } from "node:path";
+import {
+  BUNDLE_FILE_NAME,
+  BUNDLE_LIMITS,
+  longestInBytes,
+  readBundle,
+  STORYBOOK_FOLDER,
+} from "../bundle/bundle-file";
+import { readImageList, refusalOfImageFile } from "../bundle/image-files";
+import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "../bundle/images-file";
+import {
+  describeKept,
+  type FileHashes,
+  hashFiles,
+  measureFolder,
+  overlap,
+  replaceFolder,
+} from "../bundle/output-folder";
 import type {
   CommandResult,
   Diagnostic,
@@ -26,7 +40,7 @@ import { createResult, errorDiagnostic, refuse } from "./add";
 const PAGE_FILES = ["index.html", "page.js", "page.css", "studio.css"] as const;
 const GATE_FILE = "gate.json";
 const BUNDLES = "bundle";
-/** Path to size of every file that the command wrote, for its next run. */
+/** Path to SHA-256 of every file that the command wrote, for its next run. */
 const LIST = "written-files.json";
 
 export interface ReviewPageOptions extends SharedCliOptions {
@@ -56,7 +70,7 @@ export async function runReviewPage(
       fix: "Pass the gate.json that the check of the pull request wrote.",
     });
   // Replacing the output would delete the bundles, or copy them into themselves.
-  if (isInside(out, bundles) || isInside(bundles, out))
+  if (overlap(out, bundles))
     return refuse(result, 2, {
       ...errorDiagnostic(
         "review-page.folders-overlap",
@@ -64,37 +78,38 @@ export async function runReviewPage(
       ),
       fix: "Pass two separate folders.",
     });
-  const foreign = findForeign(out);
-  if (foreign !== null)
-    return refuse(result, 4, {
+  const refuseFolder = (reason: string) =>
+    refuse(result, 4, {
       ...errorDiagnostic(
         "review-page.folder-not-empty",
-        `The folder ${options.out} has files that this command did not write. ${foreign}`,
+        `The folder ${options.out} has files that this command did not write, or that someone changed. ${reason}`,
       ),
       fix: "Pass an empty or a new folder as --out, or delete this one yourself.",
     });
+  const foreign = findForeign(out);
+  if (foreign !== null) return refuseFolder(foreign);
 
   const isNew = !existsSync(out);
-  let isComplete = false;
-  try {
-    clear(out);
-    mkdirSync(out, { recursive: true });
+  const write = async (page: string): Promise<null> => {
     for (const name of PAGE_FILES)
-      copyFileSync(join(assets, name), join(out, name));
-    writeFileSync(join(out, GATE_FILE), gate.text);
+      copyFileSync(join(assets, name), join(page, name));
+    writeFileSync(join(page, GATE_FILE), gate.text);
     for (const { id, folder } of gate.file.apps) {
-      const problem = copyBundle(join(bundles, id), join(out, BUNDLES, id));
+      const [from, to] = [join(bundles, id), join(page, BUNDLES, id)];
+      const problem = copyBundle(from, to);
       if (problem) result.diagnostics.push(describe(problem, folder, id));
+      else {
+        const { commit } = gate.file.change.base;
+        result.diagnostics.push(...copyImages(from, to, folder, commit));
+      }
     }
-    const sizes = Object.fromEntries(listFiles(out));
-    writeFileSync(join(out, LIST), `${JSON.stringify(sizes)}\n`);
-    isComplete = true;
-  } finally {
-    if (!isComplete) {
-      if (isNew) rmSync(out, { recursive: true, force: true });
-      else clear(out);
-    }
-  }
+    writeFileSync(join(page, LIST), formatList(hashFiles(page)));
+    return null;
+  };
+  const replaced = await replaceFolder({ out, refusal: findForeign, write });
+  if (replaced.kind === "refused") return refuseFolder(replaced.reason);
+  if (replaced.kind === "written")
+    result.diagnostics.push(...describeKept("review-page", replaced.kept));
   result[isNew ? "created" : "updated"].push(
     toPosixPath(relative(options.cwd, out)) || ".",
   );
@@ -116,10 +131,6 @@ function readGate(path: string): { text: string; file: GateFile } | string {
   return reading.kind === "read" ? { text, file: reading.gate } : reading.error;
 }
 
-const isInside = (path: string, folder: string): boolean =>
-  path === folder ||
-  path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
-
 // ---- The bundles
 
 /**
@@ -129,13 +140,15 @@ const isInside = (path: string, folder: string): boolean =>
 function copyBundle(from: string, to: string): "absent" | "refused" | null {
   const found = lstatSync(from, { throwIfNoEntry: false });
   if (!found) return "absent";
+  // Node throws when a file is in the place of the folder of another one.
+  if (!found.isDirectory()) return "refused";
   const file = lstatSync(join(from, BUNDLE_FILE_NAME), {
     throwIfNoEntry: false,
   });
   const storybook = join(from, STORYBOOK_FOLDER);
   if (
-    !found.isDirectory() ||
     !file?.isFile() ||
+    file.size > longestInBytes(BUNDLE_LIMITS.characters) ||
     !existsSync(storybook) ||
     !measureFolder(storybook)
   )
@@ -149,12 +162,59 @@ function copyBundle(from: string, to: string): "absent" | "refused" | null {
   return null;
 }
 
+/** Copies the images before and after. A wrong one leaves out only itself. */
+function copyImages(
+  from: string,
+  to: string,
+  folder: string,
+  /** The commit that the check compared with. */
+  base: string,
+): Diagnostic[] {
+  const reading = readBundle(
+    readFileSync(join(from, BUNDLE_FILE_NAME), "utf8"),
+  );
+  // The page says what is wrong with such a file.
+  if (reading.kind !== "read") return [];
+  const list = readImageList(from, { head: reading.bundle.head, base });
+  if (list.kind === "none") return [];
+  if (list.kind === "refused")
+    return [
+      describeImages(
+        `The images of ${nameApp(folder)} are left out. About ${IMAGES_FILE_NAME}: ${list.reason}.`,
+      ),
+    ];
+  copyFileSync(join(from, IMAGES_FILE_NAME), join(to, IMAGES_FILE_NAME));
+  mkdirSync(join(to, IMAGES_FOLDER));
+  return [...list.names].flatMap((name) => {
+    const reason = refusalOfImageFile(from, name, list.names);
+    if (reason !== null)
+      return [
+        describeImages(
+          `The image ${name} of ${nameApp(folder)} is left out, because ${reason}.`,
+        ),
+      ];
+    const path = join(IMAGES_FOLDER, name);
+    copyFileSync(join(from, path), join(to, path));
+    return [];
+  });
+}
+
+const describeImages = (message: string): Diagnostic => ({
+  id: "review-page.images-refused",
+  severity: "warning",
+  message,
+  fix: "Build the bundle again with design-kit bundle --images.",
+});
+
+const nameApp = (folder: string): string =>
+  folder === "." ? "the app at the root" : `the app ${folder}`;
+
 function describe(
   problem: "absent" | "refused",
   folder: string,
   id: string,
 ): Diagnostic {
-  const app = folder === "." ? "the app at the root" : `the app ${folder}`;
+  const app = nameApp(folder);
   return problem === "absent"
     ? {
         id: "review-page.no-bundle",
@@ -165,19 +225,22 @@ function describe(
     : {
         id: "review-page.bundle-refused",
         severity: "warning",
-        message: `The bundle for ${app} is left out. It lacks ${BUNDLE_FILE_NAME} or ${STORYBOOK_FOLDER}, or has a link in it.`,
+        message: `The bundle for ${app} is left out. It is no folder, lacks ${BUNDLE_FILE_NAME} or ${STORYBOOK_FOLDER}, has a link in it, or its ${BUNDLE_FILE_NAME} is too large.`,
         fix: "Build the bundle again with design-kit bundle.",
       };
 }
 
 // ---- The output folder
 
-/** Deletes only what `findForeign` has allowed. */
-function clear(out: string): void {
-  // Without its list, a half-deleted folder is not the one of this command.
-  for (const name of [LIST, ...PAGE_FILES, GATE_FILE, BUNDLES])
-    rmSync(join(out, name), { recursive: true, force: true });
-}
+/** The text of `written-files.json`. A folder has only one for its files. */
+const formatList = (files: FileHashes): string =>
+  `${JSON.stringify(
+    Object.fromEntries(
+      [...files]
+        .filter(([path]) => path !== LIST)
+        .toSorted(([a], [b]) => (a < b ? -1 : 1)),
+    ),
+  )}\n`;
 
 /** Why the command must not write to `out`, or null when it may. */
 function findForeign(out: string): string | null {
@@ -185,31 +248,31 @@ function findForeign(out: string): string | null {
   if (!found) return null;
   if (!found.isDirectory()) return "It is not a folder.";
   if (readdirSync(out).length === 0) return null;
-  const list = readList(join(out, LIST));
+  const text = readList(join(out, LIST));
+  const list = text === null ? null : parseList(text);
   if (!list) return `It has no ${LIST} from this command.`;
-  const other = listFiles(out).find(
-    ([path, size]) => path !== LIST && list.get(path) !== size,
+  const files = hashFiles(out);
+  const other = [...files].find(
+    ([path, hash]) =>
+      path !== LIST && (hash === null || list.get(path) !== hash),
   );
-  return other ? `It did not write ${JSON.stringify(other[0])}.` : null;
+  if (other)
+    return `The command did not write ${JSON.stringify(other[0])} like this.`;
+  return text === formatList(files)
+    ? null
+    : `Something changed ${LIST}, or deleted a file that it names.`;
 }
 
-function readList(file: string): Map<string, unknown> | null {
-  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+const readList = (file: string): string | null =>
+  lstatSync(file, { throwIfNoEntry: false })?.isFile()
+    ? readFileSync(file, "utf8")
+    : null;
+
+function parseList(text: string): Map<string, unknown> | null {
   try {
-    const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+    const value: unknown = JSON.parse(text);
     return isRecord(value) ? new Map(Object.entries(value)) : null;
   } catch {
     return null;
   }
 }
-
-/** Every file with its size. A link has the size -1, which no file has. */
-const listFiles = (root: string): [path: string, size: number][] =>
-  readdirSync(root, { recursive: true, withFileTypes: true }).flatMap(
-    (entry) => {
-      if (entry.isDirectory()) return [];
-      const path = join(entry.parentPath, entry.name);
-      const size = entry.isFile() ? lstatSync(path).size : -1;
-      return [[toPosixPath(relative(root, path)), size]];
-    },
-  );

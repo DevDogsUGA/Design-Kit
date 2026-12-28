@@ -209,11 +209,12 @@ export function ApproveStep({
           item={item}
           standing={review.approval?.standing ?? "proposed"}
           onClose={() => setWithdrawn(null)}
-          onWithdraw={() =>
+          onWithdraw={(plan) =>
             void run({
               type: "withdraw",
               item: item.id,
               approvedAt: withdrawn,
+              plan,
             })
           }
         />
@@ -263,7 +264,7 @@ function WithdrawDialog({
   item: ReviewItem;
   standing: ApprovalState["standing"];
   onClose: () => void;
-  onWithdraw: () => void;
+  onWithdraw: (plan: string) => void;
 }) {
   const plan = useWithdrawalPlan(item.id);
   return (
@@ -284,9 +285,10 @@ function WithdrawDialog({
               className="danger"
               disabled={plan.status !== "ready" || plan.value.problem !== null}
               onClick={() => {
+                if (plan.status !== "ready") return;
                 // An error shows next to the approval that is there now.
                 close();
-                onWithdraw();
+                onWithdraw(plan.value.version);
               }}
             >
               Withdraw approval

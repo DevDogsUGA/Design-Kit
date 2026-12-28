@@ -172,7 +172,7 @@ function readFiles(
     ),
     bundle: checkBundle(
       bundleFolder,
-      { apps, head: change.head },
+      { apps, head: change.head, base: change.base.commit },
       PUBLISH_LIMITS,
     ),
   };
@@ -242,11 +242,16 @@ async function runOnGitHub(
   });
   const described = job.kind === "publish" && describeBundle(job.files.bundle);
   const report = describeJob(done, { ...result, ...described });
-  if (!done.isPushed) return report;
-  const warning = await requestBuild(pulls);
-  return warning
-    ? { ...report, diagnostics: [...report.diagnostics, warning] }
-    : report;
+  if (!done.needsBuild) return report;
+  const problem = await requestBuild(pulls);
+  return problem === null
+    ? report
+    : {
+        ...report,
+        ok: false,
+        exitCode: report.exitCode === 0 ? 1 : report.exitCode,
+        diagnostics: [...report.diagnostics, problem],
+      };
 }
 
 function describeJob(
@@ -299,8 +304,8 @@ function describeJob(
 
 /**
  * GitHub documents that a push with the token of a workflow starts no build of
- * a site from a branch. The files are on the branch by now, so a failed request
- * is only a warning.
+ * a site from a branch. The files are on the branch by now, but nobody sees them
+ * without the build. The next run asks again, also when it changes no file.
  */
 async function requestBuild(pulls: PullSource): Promise<Diagnostic | null> {
   try {
@@ -309,10 +314,11 @@ async function requestBuild(pulls: PullSource): Promise<Diagnostic | null> {
   } catch (error) {
     if (!(error instanceof HostError)) throw error;
     return {
-      id: "publish.build-not-requested",
-      severity: "warning",
-      message: `The files are on the branch, but GitHub took no request to build the site. ${error.message}`,
-      fix: "Turn GitHub Pages on for the branch design-review-pages, and give the job pages: write.",
+      ...errorDiagnostic(
+        "publish.build-not-requested",
+        `The files are on the branch, but GitHub took no request to build the site. ${error.message}`,
+      ),
+      fix: "Turn GitHub Pages on for the branch design-review-pages, and give the job pages: write. Then run the job again.",
     };
   }
 }

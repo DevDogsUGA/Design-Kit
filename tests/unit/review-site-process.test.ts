@@ -11,7 +11,7 @@ import {
 /** Stands in for the program that runs the app's Vite. */
 const PROGRAM = `import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-const { port, appDir } = JSON.parse(process.argv[2]);
+const { port, appDir, remoteBindings } = JSON.parse(process.argv[2]);
 if (appDir.endsWith("broken")) {
   console.error("The config has an error.");
   process.exit(1);
@@ -19,6 +19,7 @@ if (appDir.endsWith("broken")) {
 const helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
 createServer((request, response) => {
   if (request.url === "/helper") return response.end(String(helper.pid));
+  if (request.url === "/remote") return response.end(String(remoteBindings));
   response.end(process.env.FROM_THE_COMMAND);
   if (request.url === "/crash") process.exit(1);
 }).listen(port, "127.0.0.1");
@@ -37,8 +38,12 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, maxRetries: 5 });
 });
 
-const create = async (appDir = dir) => {
+const create = async (
+  appDir = dir,
+  options: { allowsRemoteBindings?: () => boolean } = {},
+) => {
   site = await createSiteProcess({
+    ...options,
     ...{ appDir, studioOrigin: "http://127.0.0.1:4400" },
     program: join(dir, "program.mjs"),
     script: join(dir, "script.js"),
@@ -96,6 +101,27 @@ it("shows the last output of a server that failed, and starts again", async () =
   });
   site.start();
   expect(site.state()).toMatchObject({ status: "starting", error: null });
+});
+
+it("allows remote bindings only when the project does, and asks at each start", async () => {
+  const answers = [false, true];
+  const { origin } = await create(dir, {
+    allowsRemoteBindings() {
+      const answer = answers.shift();
+      if (answer === undefined) throw new Error("The config is not valid.");
+      return answer;
+    },
+  });
+  for (const answer of ["false", "true"]) {
+    site.start();
+    await settled();
+    expect(await (await fetch(`${origin}/remote`)).text()).toBe(answer);
+    await site.stop();
+  }
+  site.start();
+  expect(await settled()).toMatchObject({
+    ...{ status: "failed", error: "The config is not valid." },
+  });
 });
 
 it("notices a server that stops by itself, and ends what it started", async () => {

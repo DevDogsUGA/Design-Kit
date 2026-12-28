@@ -54,8 +54,8 @@ export function findPreviewFiles(
     const file = join(appDir, ".storybook", name);
     const text = commit.readText(file) ?? "";
     const paths = [
-      ...[...text.matchAll(ATTRIBUTE)].map(
-        ([, double, single, plain]) => double ?? single ?? plain ?? "",
+      ...[...text.matchAll(ATTRIBUTE)].map(([, double, single, plain]) =>
+        decodeReferences(double ?? single ?? plain ?? ""),
       ),
       ...fileSpecifiers(text, "page.css").map((specifier) => specifier.text),
       ...[...text.matchAll(INLINE_SCRIPT)].flatMap(([, script = ""]) =>
@@ -90,6 +90,38 @@ const scriptPaths = (text: string): string[] =>
   moduleSpecifiers(text, "page.js")
     .map((specifier) => specifier.text)
     .filter((path) => /^\.{0,2}\//.test(path));
+
+/** The names that HTML has for characters of a path or an address. */
+const REFERENCES = new Map([
+  ["amp", "&"],
+  ["apos", "'"],
+  ["colon", ":"],
+  ["commat", "@"],
+  ["equals", "="],
+  ["lowbar", "_"],
+  ["num", "#"],
+  ["percnt", "%"],
+  ["period", "."],
+  ["plus", "+"],
+  ["quest", "?"],
+  ["quot", '"'],
+  ["sol", "/"],
+]);
+
+/**
+ * A browser reads `&#46;` in an attribute as a dot. An unknown name stays, and
+ * then the path has no file and becomes a note.
+ */
+function decodeReferences(text: string): string {
+  return text.replace(
+    /&(?:#x([\da-f]+);?|#(\d+);?|([a-z]+);)/gi,
+    (all: string, hex?: string, decimal?: string, name?: string) => {
+      if (name !== undefined) return REFERENCES.get(name) ?? all;
+      const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    },
+  );
+}
 
 /**
  * A path without its query and without the dots at its start. Empty for an
@@ -129,18 +161,10 @@ export function readStoriesConfig(
   onNote: OnNote,
 ): (file: string) => boolean {
   const folder = join(appDir, ".storybook");
-  const configs = commit
-    .list(folder)
-    .filter(
-      (file) =>
-        dirname(file) === folder &&
-        /^main\.[cm]?[jt]sx?$/.test(posix.basename(toPosixPath(file))),
-    );
-  const matchers = configs.flatMap((config) => {
+  const matchers = listMainFiles(commit, appDir).flatMap((config) => {
     const name = commit.nameOf(config);
-    const text = commit.readText(config);
-    const entries = text === undefined ? null : readStories(text, config);
-    if (entries === null) {
+    const entries = readEntries(commit, config)?.entries;
+    if (entries === undefined) {
       onNote(
         `Nobody can read the stories in ${name} without running it, so a story or a document outside the usual folders may be missing here.`,
       );
@@ -178,6 +202,36 @@ export function readStoriesConfig(
     matchers.some((isMatch) => isMatch(file));
 }
 
+/**
+ * The config whose stories only code can name, from the root. That includes one
+ * that code can replace. Null for none.
+ */
+export function findUnreadConfig(
+  commit: CommitFiles,
+  appDir: string,
+): string | null {
+  const config = listMainFiles(commit, appDir).find(
+    (file) => readEntries(commit, file)?.isFinal !== true,
+  );
+  return config === undefined ? null : commit.nameOf(config);
+}
+
+function listMainFiles(commit: CommitFiles, appDir: string): string[] {
+  const folder = join(appDir, ".storybook");
+  return commit
+    .list(folder)
+    .filter(
+      (file) =>
+        dirname(file) === folder &&
+        /^main\.[cm]?[jt]sx?$/.test(posix.basename(toPosixPath(file))),
+    );
+}
+
+function readEntries(commit: CommitFiles, config: string) {
+  const text = commit.readText(config);
+  return text === undefined ? null : readStories(text, config);
+}
+
 /** Splits a pattern as Storybook does. */
 function splitPattern(
   pattern: string,
@@ -192,15 +246,17 @@ function splitPattern(
 
 /**
  * The entries of every `stories` in a config. Null when code decides them. A
- * config that Design-Kit makes and that names none has the usual stories.
+ * config that Design-Kit makes and that names none has the usual stories. The
+ * list is not final when `...options` after it can bring another one.
  */
 function readStories(
   text: string,
   fileName: string,
-): (string | StoriesEntry)[] | null {
+): { entries: (string | StoriesEntry)[]; isFinal: boolean } | null {
   const ts = loadTs();
   const entries: (string | StoriesEntry | null)[] = [];
   let isFromKit = false;
+  let isFinal = true;
 
   const plain = (node: Node): Node =>
     ts.isAsExpression(node) ||
@@ -244,6 +300,17 @@ function readStories(
       if (ts.isArrayLiteralExpression(value))
         entries.push(...value.elements.map(readEntry));
       else entries.push(null);
+      const { properties } = node.parent;
+      if (
+        properties
+          .slice(properties.indexOf(node) + 1)
+          .some(
+            (other) =>
+              ts.isSpreadAssignment(other) &&
+              !ts.isObjectLiteralExpression(plain(other.expression)),
+          )
+      )
+        isFinal = false;
       return;
     }
     // `{ stories }`, `stories() {}`, and `config.stories = []`.
@@ -275,10 +342,10 @@ function readStories(
   visit(parseSource(ts, text, fileName));
   if (entries.length === 0 && !isFromKit) return null;
   const known = entries.filter((entry) => entry !== null);
-  return known.length < entries.length
-    ? null
-    : // A pattern that leaves stories out makes the list no longer.
-      known.filter(
-        (entry) => typeof entry !== "string" || !entry.startsWith("!"),
-      );
+  if (known.length < entries.length) return null;
+  // A pattern that leaves stories out makes the list no longer.
+  const named = known.filter(
+    (entry) => typeof entry !== "string" || !entry.startsWith("!"),
+  );
+  return { entries: named, isFinal };
 }

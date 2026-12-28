@@ -3,12 +3,20 @@
  * text, because a comment about a rule is no proof that the rule holds.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderWorkflows } from "../../src/cli/workflows";
 import type { PackageManager } from "../../src/core/paths";
+import { readRecord } from "../../src/gate/record";
 import { jobsOf, stepsOf, withoutComments } from "./workflow-text";
 
 let folder: string;
@@ -183,6 +191,40 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
     expect(build).not.toMatch(/--ignore-scripts|skip-build/);
   });
 
+  it("build the previews also when a step for the images fails", () => {
+    const job = jobsOf(texts().build).build ?? "";
+    const steps = stepsOf(job);
+    const names = steps.map((step) => step.name);
+    const forImages = steps.slice(
+      names.indexOf("Install the packages") + 1,
+      names.indexOf("Build the Storybook of each app"),
+    );
+    expect(forImages.map((step) => step.name)).toEqual([
+      "Check out the merge base",
+      "Move the merge base out of the pull request",
+      "Install the merge base",
+      "Build the Storybook of the merge base",
+      "Install the browser for the images",
+    ]);
+    const minutesOf = (text: string) =>
+      Number(/^ +timeout-minutes: (\d+)$/m.exec(text)?.[1] ?? 0);
+    for (const { text } of forImages)
+      expect(text).toMatch(/^ {8}continue-on-error: true$/m);
+    // No app starts with its images after 15 minutes, and one takes 5 at most.
+    const minutes = forImages.reduce(
+      (sum, step) => sum + minutesOf(step.text),
+      15 + 5,
+    );
+    expect(minutes).toBe(45);
+    // The previews keep the rest.
+    expect(minutesOf(job)).toBe(minutes + 45);
+    const others = steps.filter((step) => !forImages.includes(step));
+    for (const { text } of others) expect(text).not.toContain("continue-on-");
+    const runOf = (name: string) =>
+      steps.find((step) => step.name === name)?.run;
+    expect(runOf("Install the merge base")).toBe(runOf("Install the packages"));
+  });
+
   it("give the token only to steps that need it", () => {
     const { gate, build } = texts();
     const withToken = [gate, build].flatMap((text) =>
@@ -194,12 +236,143 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
     );
     expect(withToken).toEqual([
       "Find the number",
+      "End an old success",
       "Fetch the files of the pull request as data",
       "Check the design review",
       "Download the build and the results of the check",
       "Publish the previews, and remove those of closed pull requests",
       "Find the merge base",
     ]);
+  });
+});
+
+// The job runs on Linux, and Windows has no such script.
+const itOnUnix = it.skipIf(process.platform === "win32");
+const [HEAD, BASE] = ["a".repeat(40), "b".repeat(40)];
+
+/** Runs a step of the build in a repository with these apps, as GitHub does. */
+function runBuildStep(step: string, apps: string[], before = "") {
+  const temp = join(folder, "temp");
+  const programs = join(folder, "programs");
+  mkdirSync(temp);
+  mkdirSync(programs);
+  // It stands for the package manager, and one app has no Storybook.
+  writeFileSync(
+    join(programs, "npx"),
+    `#!/bin/sh\necho "$PWD $*" >> "$RUNNER_TEMP/calls"\ncase "$PWD" in */broken) exit 1;; esac\n`,
+    { mode: 0o755 },
+  );
+  for (const app of apps) {
+    mkdirSync(join(folder, "apps", app), { recursive: true });
+    writeFileSync(join(folder, "apps", app, "design-kit.json"), "{}");
+  }
+  execFileSync("git", ["-C", folder, "add", "apps"]);
+  const script = stepsOf(jobsOf(render("npm").build.content).build ?? "").find(
+    ({ name }) => name === step,
+  )?.run;
+  const { status, stdout, stderr } = spawnSync(
+    "bash",
+    [
+      ...["--noprofile", "--norc", "-eo", "pipefail", "-c"],
+      `${before}\n${script ?? "exit 9"}`,
+    ],
+    {
+      ...{ cwd: folder, encoding: "utf8" },
+      env: {
+        ...process.env,
+        ...{ RUNNER_TEMP: temp, HEAD, BASE },
+        PATH: `${programs}:${process.env.PATH ?? ""}`,
+      },
+    },
+  );
+  expect(stderr).toBe("");
+  const calls = readFileSync(join(temp, "calls"), "utf8");
+  return { status, stdout, calls, temp };
+}
+
+itOnUnix("builds the other apps of the merge base when one fails", () => {
+  const { status, stdout, calls, temp } = runBuildStep(
+    "Build the Storybook of the merge base",
+    ["broken", "web"],
+  );
+  expect(status).toBe(0);
+  expect(stdout).toContain("::warning::");
+  expect(calls).toContain(
+    `/apps/web --no -- design-kit bundle --out ${temp}/base-bundle/apps--web --head ${BASE}\n`,
+  );
+});
+
+itOnUnix.each([
+  ["with images", 0, " --images --base-bundle TEMP/base-bundle/apps--web"],
+  ["without images after 15 minutes", 900, ""],
+])("builds the previews %s", (_, seconds, images) => {
+  const { status, calls, temp } = runBuildStep(
+    "Build the Storybook of each app",
+    ["web"],
+    `SECONDS=${seconds}`,
+  );
+  expect(status).toBe(0);
+  expect(calls).toBe(
+    `${folder}/apps/web --no -- design-kit bundle --out ${temp}/bundle/apps--web --head ${HEAD} --base ${BASE}${images.replace("TEMP", temp)}\n`,
+  );
+});
+
+describe("A comment", () => {
+  /** Runs the condition of the first job as GitHub reads it. */
+  const starts = (action: string, body: string, before?: string): boolean => {
+    const find = jobsOf(render("npm").gate.content).find ?? "";
+    const condition = /^ {4}if: >-\n((?: {6}.*\n)+)/m.exec(find)?.[1] ?? "";
+    const code = condition
+      .replace(/github[.\w]+/g, (path) => path.replaceAll(".", "?."))
+      .replace(/'([^']*)'/g, (_, text: string) => JSON.stringify(text));
+    const event = {
+      ...{ action, comment: { body } },
+      issue: { state: "open", pull_request: {} },
+      ...(before !== undefined && { changes: { body: { from: before } } }),
+    };
+    const result: unknown = runInNewContext(code, {
+      github: { event_name: "issue_comment", event },
+      // It ignores the case, and a missing value is an empty text.
+      contains: (text: string | undefined, part: string) =>
+        (text ?? "").toLowerCase().includes(part.toLowerCase()),
+    });
+    return Boolean(result);
+  };
+  const block = (text: string, mark = "```json") =>
+    `Hello\n\n${mark}\n${text}\n${mark.slice(0, 3)}\n`;
+  const key = [..."designKitReview"]
+    .map((letter) => `\\u00${letter.charCodeAt(0).toString(16)}`)
+    .join("");
+
+  it.each([
+    ["a whole one", block('{ "designKitReview": 1, "items": [] }')],
+    ["one with another version", block('{ "designKitReview": 9 }')],
+    ["one without an end", '```json\n{ "designKitReview": 1, "items": ['],
+    ["broken JSON", block("{ designKitReview: 1, }")],
+    ["another fence", block('{ "designKitReview": 1 }', "~~~ JSON")],
+    ["a key with one code", block('{ "design\\u004BitReview": 1 }')],
+    ["a key with only codes", block(`{ "${key}": 1, "items": [] }`)],
+    ["one in HTML", `<!--\n${block('{ "designKitReview": 1 }')}-->`],
+  ])("starts a check when it has a review: %s", (_, body) => {
+    // The parser and the condition have to agree on this.
+    expect(readRecord(body).kind).not.toBe("none");
+    expect(starts("created", body)).toBe(true);
+    expect(starts("edited", body, "Nice!")).toBe(true);
+    expect(starts("edited", "Nice!", body)).toBe(true);
+    expect(starts("deleted", body)).toBe(true);
+  });
+
+  it.each([
+    "Nice!",
+    "",
+    "What is designKitReview?",
+    "The path is C:\\users\\ada.",
+    block('{ "name": "web" }'),
+  ])("starts none without a review: %j", (body) => {
+    expect(readRecord(body).kind).toBe("none");
+    expect(starts("created", body)).toBe(false);
+    expect(starts("edited", body, "Hello")).toBe(false);
+    expect(starts("deleted", body)).toBe(false);
   });
 });
 

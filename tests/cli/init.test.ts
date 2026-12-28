@@ -22,7 +22,12 @@ import {
   sha256,
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
-import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
+import {
+  type InitDeps,
+  type InitOptions,
+  ProjectFiles,
+  runInit,
+} from "../../src/cli/init";
 import { runSkill } from "../../src/cli/skill";
 import { runUpdate } from "../../src/cli/update";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
@@ -33,6 +38,7 @@ import {
   writeDesignKitConfig,
 } from "../../src/core/config";
 import { PromptCancelledError } from "../../src/core/notifier";
+import { FileTransaction } from "../../src/core/transaction";
 import { KIT_VERSION } from "../../src/core/version";
 import {
   withRunner,
@@ -2549,6 +2555,116 @@ describe("the workflows of the design review", () => {
   const createRepository = (folder = app) =>
     spawnSync("git", ["init", "--quiet", folder]);
   const hashes = () => readDesignKitConfig(app).templateHashes ?? {};
+  /** An editor saves the file right after the command read it. */
+  const saveAfterRead = (path: string, text: string) =>
+    vi.spyOn(ProjectFiles.prototype, "read").mockImplementation((name) => {
+      const before = exists(name) ? read(name) : null;
+      if (name === path) write(path, text);
+      return before;
+    });
+  const update = () =>
+    runUpdate(
+      {
+        ...{ cwd: app, yes: true, json: false, dryRun: false },
+        ...{ onPrepare: false, checkComponents: false },
+        applyComponents: false,
+      },
+      { run: createRun(), terminal, stderr: () => undefined },
+    );
+
+  /** Saves the file directly before Design-Kit writes it. */
+  const saveBeforeWrite = (path: string, text: string) => {
+    const change = FileTransaction.prototype.write;
+    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
+      this: FileTransaction,
+      ...args
+    ) {
+      if (args[0] === join(app, path)) write(path, text);
+      change.apply(this, args);
+    });
+    const plain = ProjectFiles.prototype.write;
+    vi.spyOn(ProjectFiles.prototype, "write").mockImplementation(function (
+      this: ProjectFiles,
+      ...args
+    ) {
+      if (args[0] === path) write(path, text);
+      plain.apply(this, args);
+    });
+  };
+
+  it.each([
+    ["after update read it", saveAfterRead],
+    ["directly before the write", saveBeforeWrite],
+  ])("stops an update when someone edits the file %s", async (_, save) => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    const old = "name: Older\n";
+    write(REVIEW, old);
+    const config = readDesignKitConfig(app);
+    writeDesignKitConfig(app, {
+      ...config,
+      kitVersion: "0.5.0",
+      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
+    });
+    save(REVIEW, "name: Mine\n");
+    const result = await update();
+    vi.restoreAllMocks();
+    expect(result.updated).not.toContain(REVIEW);
+    expect(readdirSync(dirname(join(app, REVIEW))).sort()).toEqual([
+      "design-build.yml",
+      "design-review.yml",
+    ]);
+    expect(result).toMatchObject({
+      ...{ ok: false, exitCode: 1 },
+      diagnostics: [{ id: "update.file-changed", file: REVIEW }],
+    });
+    expect(read(REVIEW)).toBe("name: Mine\n");
+    expect(hashes()[REVIEW]).toBe(sha256(old));
+    // So the next command still says that an update is due.
+    expect(readDesignKitConfig(app).kitVersion).toBe("0.5.0");
+  });
+
+  it("names the file with an edit that could not stay at its path", async () => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    const old = "name: Older\n";
+    write(REVIEW, old);
+    writeDesignKitConfig(app, {
+      ...readDesignKitConfig(app),
+      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
+    });
+    const folder = dirname(REVIEW);
+    const others = () =>
+      readdirSync(join(app, folder))
+        .map((name) => `${folder}/${name}`)
+        .filter((path) => path !== REVIEW && path !== BUILD);
+    const change = FileTransaction.prototype.write;
+    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
+      this: FileTransaction,
+      ...args
+    ) {
+      change.apply(this, args);
+      // One program still has the old file open, and another saves the new one.
+      for (const path of others()) write(path, "name: Late\n");
+      write(REVIEW, "name: Mine\n");
+    });
+    const result = await update();
+    vi.restoreAllMocks();
+    const [copy, ...rest] = others();
+    expect(rest).toEqual([]);
+    expect([read(REVIEW), read(copy!)].sort()).toEqual([
+      "name: Late\n",
+      "name: Mine\n",
+    ]);
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostics: [
+        { id: "update.file-changed", message: expect.stringContaining(copy!) },
+      ],
+    });
+  });
 
   it("adds none without the flag, and says nothing about them", async () => {
     createRepository();
@@ -2571,6 +2687,14 @@ describe("the workflows of the design review", () => {
     });
     const steps = result.nextSteps.join("\n");
     expect(steps).toContain('require the status "Design review"');
+    // It is no protection against a person with write access.
+    for (const text of [steps, read(REVIEW).replace(/\n# ?/g, " ")]) {
+      expect(text).toContain("is a help for reviewers");
+      expect(text).toContain("A person with write access can fake it");
+      expect(text).toContain("a check with the same name");
+      expect(text).toContain("only when you trust everybody with write access");
+      expect(text).toMatch(/Before a merge, look at the first run of/);
+    }
     expect(steps).toContain("Design-Kit changes no setting on GitHub.");
     expect(steps).not.toContain("has no lockfile");
     // A second run has nothing to add.
@@ -2579,13 +2703,72 @@ describe("the workflows of the design review", () => {
     expect(again.nextSteps.join()).not.toContain("Design review");
   });
 
-  it("keeps a file of the project with the same name", async () => {
+  it.each([
+    [REVIEW, BUILD],
+    [BUILD, REVIEW],
+  ])("keeps %s of the project, and says that both are needed", async (own) => {
     createRepository();
     writeProject();
-    write(REVIEW, "name: Mine\n");
+    write(own, "name: Mine\n");
     const result = await init({ githubWorkflows: true });
+    expect(read(own)).toBe("name: Mine\n");
+    expect(result.skipped).toContainEqual({ path: own, reason: "modified" });
+    expect(Object.keys(hashes())).not.toContain(own);
+    const steps = result.nextSteps.filter((step) => step.includes(".yml"));
+    expect(steps).toEqual([expect.stringContaining(`${own} was there`)]);
+    expect(steps[0]).toContain("needs both");
+    expect(result.nextSteps.join()).not.toContain("Settings, Rules");
+
+    // With both in place, the steps follow.
+    rmSync(join(app, own));
+    const again = await init({ githubWorkflows: true });
+    expect(again.created).toEqual([own]);
+    expect(again.nextSteps.join()).toContain("Settings, Rules");
+    expect(again.nextSteps.join()).toContain("owns the branch");
+  });
+
+  it.each([
+    [REVIEW, BUILD],
+    [BUILD, REVIEW],
+  ])("says so too when an earlier run wrote %s", async (own, other) => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    write(own, "name: Mine\n");
+    rmSync(join(app, other));
+    const result = await init({ githubWorkflows: true });
+    expect(result.created).toEqual([other]);
+    expect(read(own)).toBe("name: Mine\n");
+    const steps = result.nextSteps.filter((step) => step.includes(".yml"));
+    expect(steps).toEqual([expect.stringContaining(`${own} was there`)]);
+    expect(result.nextSteps.join()).not.toContain("Settings, Rules");
+  });
+
+  it("gives the setup when the other file is one of an older version", async () => {
+    createRepository();
+    writeProject();
+    await init({ githubWorkflows: true });
+    const old = "name: Older\n";
+    write(REVIEW, old);
+    writeDesignKitConfig(app, {
+      ...readDesignKitConfig(app),
+      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
+    });
+    rmSync(join(app, BUILD));
+    const result = await init({ githubWorkflows: true });
+    expect(result.created).toEqual([BUILD]);
+    expect(result.nextSteps.join()).toContain("Settings, Rules");
+  });
+
+  it("never replaces a file that appears during the run", async () => {
+    createRepository();
+    writeProject();
+    const reading = saveAfterRead(REVIEW, "name: Mine\n");
+    const result = await init({ githubWorkflows: true });
+    reading.mockRestore();
     expect(read(REVIEW)).toBe("name: Mine\n");
     expect(result.skipped).toContainEqual({ path: REVIEW, reason: "modified" });
+    expect(result.created).not.toContain(REVIEW);
     expect(Object.keys(hashes())).not.toContain(REVIEW);
   });
 
@@ -2645,15 +2828,6 @@ describe("the workflows of the design review", () => {
       expect(result.nextSteps.join()).toContain("has no lockfile of pnpm");
       const current = readFileSync(file, "utf8");
 
-      const update = () =>
-        runUpdate(
-          {
-            ...{ cwd: app, yes: true, json: false, dryRun: false },
-            ...{ onPrepare: false, checkComponents: false },
-            applyComponents: false,
-          },
-          { run: createRun(), terminal, stderr: () => undefined },
-        );
       const old = "name: Older\n";
       writeFileSync(file, old);
       writeDesignKitConfig(app, {
@@ -2676,31 +2850,158 @@ describe("the workflows of the design review", () => {
 });
 
 describe("a dark theme under another selector than .dark", () => {
-  const nextSteps = async (css: string) => {
-    writeProject({ css });
-    return (await init()).nextSteps.join("\n");
+  /** What init says about the dark theme. The doctor at its end finds it. */
+  const report = async (colorSchemes?: ColorScheme[]) => {
+    const { nextSteps, diagnostics } = await init({ colorSchemes });
+    return [...nextSteps, ...diagnostics.map(({ message }) => message)].join(
+      "\n",
+    );
   };
+  const TEST = "src/design/design-kit.test.ts";
+  const LIGHT = ":root { --background: #fff; }\n";
+
+  it.each([".dark", ":root.dark", "html.dark", '[data-theme="dark"]'])(
+    "says nothing about %s, which the contrast test measures",
+    async (selector) => {
+      writeProject({ css: DARK_CSS.replace(".dark", selector) });
+      expect(await report(["light", "dark"])).not.toContain("scopes");
+    },
+  );
 
   it.each([
-    [":root.dark", ":root.dark"],
-    ["html.dark", "html.dark"],
-    ['[data-theme="dark"]', '[data-theme=\\"dark\\"]'],
-  ])("names %s and what the contrast test needs", async (selector, text) => {
-    const css = DARK_CSS.replace(".dark", selector);
-    expect(await nextSteps(css)).toContain(`dark: [":root", "${text}"]`);
-
-    write(
-      "src/design/design-kit.test.ts",
-      `${read("src/design/design-kit.test.ts")}// scopes\n`,
+    "@media (prefers-color-scheme: dark) { :root.dark { --background: #111; } }\n",
+    '.preview[data-theme="dark"] { --background: #111; }\n',
+    '[data-theme="dark"] { color-scheme: dark; }\n',
+    '@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));\n',
+  ])("says when the contrast test finds no dark theme: %#", async (css) => {
+    writeProject({ css: LIGHT + css });
+    expect(await report(["light", "dark"])).toContain(
+      `In ${TEST}, pass scopes`,
     );
-    expect((await init()).nextSteps.join("\n")).not.toContain("scopes");
+    // A comment is no option.
+    write(TEST, `${read(TEST)}// scopes\n`);
+    expect(await report()).toContain("pass scopes");
+    write(
+      TEST,
+      read(TEST).replace(
+        "rootDir:",
+        'scopes: { base: [":root"] },\n  rootDir:',
+      ),
+    );
+    expect(await report()).not.toContain("scopes");
+  });
+
+  it("says nothing for an app with only a light theme", async () => {
+    writeProject({ css: LIGHT });
+    expect(await report(["light"])).not.toContain("scopes");
+  });
+});
+
+describe("an alias that tsconfig.json does not have", () => {
+  const writeAliases = (aliases: Record<string, string>) =>
+    writeJson("components.json", {
+      style: "new-york",
+      tailwind: { css: "src/styles/app.css" },
+      aliases: { ui: "~/components/ui", ...aliases },
+    });
+
+  it.each([
+    ["ui", "@/components/ui"],
+    ["hooks", "@/hooks"],
+    ["components", "@/components"],
+    ["utils", "@/lib/utils"],
+    ["hooks", "#hooks"],
+  ])("stops for %s with %s and changes nothing", async (key, alias) => {
+    writeProject();
+    writeAliases({ [key]: alias });
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      diagnostics: [{ id: "components.invalid", file: "components.json" }],
+    });
+    const { message } = result.diagnostics[0]!;
+    expect(message).toContain(`${key} alias "${alias}"`);
+    expect(message).toContain("components.json");
+    expect(message).toContain("tsconfig.json");
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("names every such alias at once, also in a dry run", async () => {
+    writeProject();
+    writeAliases({ ui: "@/ui", hooks: "@/hooks" });
+    const { diagnostics } = await init({ dryRun: true });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.message).toMatch(/"@\/ui".*"@\/hooks"/);
+  });
+
+  it("goes on when design-kit.json already names the folders", async () => {
+    writeProject();
+    await init();
+    writeAliases({ hooks: "@/hooks" });
+    const result = await init();
+    expect(result.exitCode).toBe(0);
+    // The doctor at the end of init names the alias.
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: "components.invalid",
+        severity: "warning",
+        message: expect.stringContaining('hooks alias "@/hooks"'),
+      }),
+    );
+  });
+
+  it("accepts utils from a package that the app has", async () => {
+    writeProject({
+      packageJson: {
+        dependencies: { "@acme/ui": "workspace:*" },
+        devDependencies: { vite: "8.4.4" },
+      },
+    });
+    writeAliases({ utils: "@acme/ui/lib/utils" });
+    expect((await init()).exitCode).toBe(0);
   });
 
   it.each([
-    DARK_CSS,
-    ':root { --background: #fff; }\n@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));\n',
-  ])("says nothing without one: %#", async (css) => {
-    expect(await nextSteps(css)).not.toContain("scopes");
+    { "#ui": "./src/parts/ui", "#hooks": "./src/parts/hooks" },
+    { "#ui/*": "./src/parts/ui/*", "#hooks/*": "./src/parts/hooks/*.ts" },
+    { "#*": { types: "./types/*", default: "./src/parts/*" } },
+  ])("takes the folders from the package imports %j", async (imports) => {
+    writeProject({ packageJson: { imports } });
+    writeAliases({ ui: "#ui", hooks: "#hooks" });
+    const { exitCode, diagnostics } = await init();
+    expect(exitCode).toBe(0);
+    expect(diagnostics.map(({ id }) => id)).not.toContain("components.invalid");
+    expect(JSON.parse(read("design-kit.json"))).toMatchObject({
+      paths: { ui: "src/parts/ui", hooks: "src/parts/hooks" },
+    });
+  });
+
+  it.each([
+    ["utils", "#lib/utlis"],
+    ["components", "#component"],
+    // Design-Kit cannot use a folder of another package.
+    ["ui", "#shared"],
+  ])("stops for %s with %s, which no import has", async (key, alias) => {
+    writeProject({
+      packageJson: {
+        imports: {
+          "#lib/utils": "./src/lib/utils.ts",
+          "#components/*": "./src/components/*",
+          "#shared/*": "@acme/ui/*",
+        },
+      },
+    });
+    writeAliases({ [key]: alias });
+    const before = snapshot();
+    const { exitCode, diagnostics } = await init();
+    expect(exitCode).toBe(2);
+    expect(diagnostics[0]?.message).toContain(`${key} alias "${alias}"`);
+    expect(diagnostics[0]?.message).toContain("imports in package.json");
+    expect(snapshot()).toEqual(before);
   });
 });
 

@@ -608,7 +608,7 @@ export const Route = createFileRoute("/events/$id")({ component: () => null });
         isWaived: true,
       },
       approve: { type: "approve", item, source, plan: "p" },
-      withdraw: { type: "withdraw", item, approvedAt: "x" },
+      withdraw: { type: "withdraw", item, approvedAt: "x", plan: "p" },
       "add-comment": {
         ...{ type: "add-comment", item, source, element: null, text: "x" },
         place: { view: "site", path: "/", device: "phone", theme: "dark" },

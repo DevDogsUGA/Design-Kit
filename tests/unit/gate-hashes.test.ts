@@ -800,6 +800,36 @@ describe("the entries of development and production", () => {
     const { changes } = await between({}, edit, installed);
     expect(changes).toMatchObject({ "ui/card": "changed" });
   });
+
+  it("both count for the private imports of a package", async () => {
+    const token = (name: string) =>
+      `export const tone = "var(--color-${name})";\n`;
+    const installed = checkout({
+      ...INSTALL,
+      untracked: {
+        ...INSTALL.untracked,
+        "apps/web/node_modules/tones/package.json": json({
+          name: "tones",
+          imports: {
+            "#tone": { development: "./dev.js", default: "fades" },
+          },
+        }),
+        "apps/web/node_modules/tones/index.js":
+          'export { tone } from "#tone";\n',
+        "apps/web/node_modules/tones/dev.js": token("brand"),
+        "apps/web/node_modules/fades/package.json": json({ name: "fades" }),
+        "apps/web/node_modules/fades/index.js": token("edge"),
+      },
+    });
+    for (const [from, to] of [
+      ["red", "pink"],
+      ["blue", "navy"],
+    ] as const) {
+      const edit = { "apps/web/src/theme.css": THEME.replace(from, to) };
+      const { changes } = await between({}, edit, installed);
+      expect(changes).toMatchObject({ "ui/card": "changed" });
+    }
+  });
 });
 
 describe("an alias of a package", () => {
@@ -922,6 +952,25 @@ describe("an index file", () => {
       expect([name, (await between(files, edit)).changes]).toEqual([name, {}]);
     }
   });
+
+  it("does not count with the style sheets behind a type", async () => {
+    const files = {
+      ...plainWith('import { a } from "~/parts";'),
+      "apps/web/src/parts/index.ts":
+        'export { a } from "./a";\nexport type { B } from "./b";\nexport { c } from "./c";\n',
+      "apps/web/src/parts/a.ts": "export const a = 1;\n",
+      "apps/web/src/parts/b.ts": 'import "./b.css";\nexport type B = 1;\n',
+      "apps/web/src/parts/b.css": "",
+      "apps/web/src/parts/c.ts":
+        'import type { D } from "./d";\nexport const c: D = 1;\n',
+      "apps/web/src/parts/d.ts": 'import "./d.css";\nexport type D = 1;\n',
+      "apps/web/src/parts/d.css": "",
+    };
+    for (const name of ["b.css", "d.css"]) {
+      const edit = { [`apps/web/src/parts/${name}`]: "/* New */\n" };
+      expect([name, (await between(files, edit)).changes]).toEqual([name, {}]);
+    }
+  });
 });
 
 describe("an unused export of an index file", () => {
@@ -1026,9 +1075,96 @@ describe("a local package", () => {
 
     const { "packages/two/package.json": _, ...single } = files;
     const edit = { "packages/one/index.js": "export const one = 2;\n" };
-    const { changes, after } = await between(single, edit, copied(single));
-    expect(after[PLAIN_STORY]?.kind).toBe("known");
-    expect(changes).toEqual({ "ui/plain": "changed" });
+    for (const install of [copied, linked]) {
+      const { changes, after } = await between(single, edit, install(single));
+      expect(after[PLAIN_STORY]?.kind).toBe("known");
+      expect(changes).toEqual({ "ui/plain": "changed" });
+    }
+  });
+
+  it("makes an item unknown when a copy can come from two folders", async () => {
+    const files = { ...LOCAL, ...asks("file:../../packages/one") };
+    // Some package managers make a link for "file:", and others a copy.
+    const { before } = await between(files, {}, linked(files));
+    expect(before[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
+    expect(reasonsOf(before[PLAIN_STORY]!).join()).toContain(
+      "2 folders have a package with the name @acme/local",
+    );
+  });
+
+  it("is the same behind a path into node_modules", async () => {
+    const path = "node_modules/@acme/local/index.js";
+    const range = "link:../../packages/one";
+    const users: [name: string, files: Files][] = [
+      [
+        "an alias in tsconfig.json",
+        {
+          ...plainWith('import "local";'),
+          "apps/web/tsconfig.json": json({
+            compilerOptions: {
+              paths: { "~/*": ["./src/*"], local: [`./${path}`] },
+            },
+          }),
+        },
+      ],
+      ["a relative path", plainWith(`import "../../${path}";`)],
+    ];
+    for (const [name, user] of users) {
+      const files = { ...LOCAL, ...user, ...asks(range) };
+      const installed = linked(files);
+      const edit = { "packages/one/index.js": "export const one = 2;\n" };
+      const { before, changes } = await between(files, edit, installed);
+      expect([name, before[PLAIN_STORY]?.kind, changes]).toEqual([
+        name,
+        "known",
+        { "ui/plain": "changed" },
+      ]);
+      const hidden: Edit[] = [
+        { links: { "apps/web/node_modules/@acme/local": "../../two" } },
+        { links: { "apps/web/node_modules/@acme": "../two" } },
+        { links: { "apps/web/node_modules": "../two" } },
+        { files: asks("link:../../packages/two") },
+      ];
+      for (const change of hidden) {
+        const root = checkout({
+          ...change,
+          files: { ...files, ...change.files },
+        });
+        const items = await read(root, installed);
+        expect([name, change, items[PLAIN_STORY]]).toMatchObject([
+          name,
+          change,
+          { kind: "unknown", files: null },
+        ]);
+      }
+    }
+  });
+
+  it("counts on each step of a path through several packages", async () => {
+    const files = plainWith(
+      'import "../../node_modules/@acme/sdk/node_modules/@acme/shared/src/index.ts";',
+    );
+    const before = await read(checkout({ files }));
+    expect(before[PLAIN_STORY]?.kind).toBe("known");
+    const links = { "apps/web/node_modules/@acme/sdk": "../../two" };
+    const after = await read(checkout({ files, links }));
+    expect(after[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
+  });
+
+  it("is the same behind a path in the imports of package.json", async () => {
+    const web = webWith(
+      {
+        imports: { "#local": "./node_modules/@acme/local/index.js" },
+      },
+      { "@acme/local": "link:../../packages/one" },
+    );
+    const files = { ...LOCAL, ...plainWith('import "#local";'), ...web };
+    const installed = linked(files);
+    const before = await read(checkout({ files }), installed);
+    expect(before[PLAIN_STORY]?.kind).toBe("known");
+    const links = { "apps/web/node_modules/@acme": "../two" };
+    const after = await read(checkout({ files, links }), installed);
+    expect(after[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
   });
 
   it("is a package like any other when it is an archive", async () => {
@@ -1147,6 +1283,21 @@ describe("the HTML of Storybook's preview", () => {
         reasons: ["apps/web/static/setup.js is a link"],
         files: null,
       });
+  });
+
+  it("can spell a path with character references", async () => {
+    const spelled = {
+      ...files,
+      "apps/web/.storybook/preview-head.html":
+        '<link href="&sol;look/pre&#118;iew&#x2E;css?a=1&amp;b=2">\n',
+    };
+    const edit = { "apps/web/public/look/preview.css": "* { top: 0 }\n" };
+    expect(Object.keys((await between(spelled, edit)).changes)).toEqual([
+      "ui/badge",
+      "ui/card",
+      "ui/plain",
+    ]);
+    expect((await notesOf(spelled)).notes).toEqual([]);
   });
 
   it("gives a note for a path without a file", async () => {

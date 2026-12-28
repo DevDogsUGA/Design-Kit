@@ -105,6 +105,10 @@
         "authorCanApprove": {
           "description": "True counts the approvals that authors of pull requests give their own changes. `design-kit gate` reads it from the default branch only, so a pull request cannot turn it on for itself. Default: false.",
           "type": "boolean"
+        },
+        "remoteBindings": {
+          "description": "True lets the site preview use the remote bindings of Cloudflare, such as one with `\"remote\": true` in wrangler.jsonc. A form in the preview can then send real email or change real data. Default: false.",
+          "type": "boolean"
         }
       }
     },

@@ -60,6 +60,7 @@ const valid: [name: string, config: unknown][] = [
         },
         pages: { "/events/[id]": "/events/42?tab=map#where" },
         authorCanApprove: true,
+        remoteBindings: true,
       },
       templateHashes: { ".storybook/main.ts": HASH },
       upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
@@ -86,6 +87,10 @@ const valid: [name: string, config: unknown][] = [
   [
     "authors whose approval does not count",
     { ...createConfig(), review: { authorCanApprove: false } },
+  ],
+  [
+    "remote bindings turned off",
+    { ...createConfig(), review: { remoteBindings: false } },
   ],
   ["no breakpoints", withBreakpoints({})],
   [
@@ -196,6 +201,11 @@ const invalid: [name: string, config: unknown, error: string][] = [
     `an authorCanApprove of ${JSON.stringify(authorCanApprove)}`,
     { ...createConfig(), review: { authorCanApprove } },
     "review.authorCanApprove must be true or false",
+  ]),
+  ...["true", 1, null].map((remoteBindings): [string, unknown, string] => [
+    `a remoteBindings of ${JSON.stringify(remoteBindings)}`,
+    { ...createConfig(), review: { remoteBindings } },
+    "review.remoteBindings must be true or false",
   ]),
   ["breakpoints that are a list", withBreakpoints([]), "review.breakpoints"],
   [
