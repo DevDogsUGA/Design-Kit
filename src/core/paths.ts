@@ -9,6 +9,7 @@ import {
   posix,
   relative,
   resolve,
+  sep,
 } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
@@ -324,6 +325,18 @@ function loadTs(): typeof TsMorph.ts {
   return (createRequire(import.meta.url)("ts-morph") as typeof TsMorph).ts;
 }
 
+/**
+ * As `ts.readConfigFile`. For a damaged file, TypeScript compares the path with
+ * its own form of it, and throws when the path has the separator of Windows.
+ */
+export function readConfigFile(
+  ts: typeof TsMorph.ts,
+  file: string,
+  readFile: (path: string) => string | undefined,
+): ReturnType<typeof TsMorph.ts.readConfigFile> {
+  return ts.readConfigFile(file.split(sep).join("/"), readFile);
+}
+
 /** Lists the `paths` of a tsconfig file, then those of the projects it references. */
 function readTsconfigPaths(
   file: string,
@@ -354,7 +367,7 @@ function readTsconfigPaths(
     readDirectory: () => [],
   };
   const parsed = ts.parseJsonConfigFileContent(
-    ts.readConfigFile(file, sys.readFile).config ?? {},
+    readConfigFile(ts, file, sys.readFile).config ?? {},
     sys,
     folder,
     undefined,
@@ -389,7 +402,7 @@ function configReferences(
   file: string,
   text: string,
 ): string[] {
-  const config: unknown = ts.parseConfigFileTextToJson(file, text).config;
+  const config: unknown = readConfigFile(ts, file, () => text).config;
   if (typeof config !== "object" || config === null) return [];
   const bases: unknown[] = "extends" in config ? [config.extends].flat() : [];
   const projects: unknown[] =

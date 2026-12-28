@@ -5,7 +5,7 @@
  */
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { FileHost } from "../core/paths";
+import { type FileHost, readConfigFile } from "../core/paths";
 import { loadTs } from "../core/stories";
 import { isInside } from "./commit-files";
 
@@ -81,7 +81,7 @@ export function createTypeSettings(
       // Only compilerOptions matter here, so skip the search for source files.
       readDirectory: () => [],
     };
-    const { config: json, error } = ts.readConfigFile(config, sys.readFile);
+    const { config: json, error } = readConfigFile(ts, config, sys.readFile);
     const { options, errors, projectReferences } =
       ts.parseJsonConfigFileContent(
         json ?? {},

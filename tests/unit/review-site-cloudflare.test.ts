@@ -491,7 +491,7 @@ for (const name of ["existsSync", "lstatSync"]) {
   const look = fs[name];
   fs[name] = (path, ...rest) => {
     const found = look(path, ...rest);
-    if (String(path).endsWith("d1/a.sqlite-journal") && ++looks === 1)
+    if (/d1.a\\.sqlite-journal$/.test(path) && ++looks === 1)
       fs.unlinkSync(path);
     return found;
   };

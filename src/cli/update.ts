@@ -43,6 +43,7 @@ import {
   detectPackageManager,
   formatDesignKitCommand,
   readComponentsConfig,
+  readConfigFile,
   resolveProjectPaths,
 } from "../core/paths";
 import {
@@ -836,7 +837,7 @@ function flattenTsconfig(appDir: string, stagedApp: string): void {
   const file = join(appDir, "tsconfig.json");
   if (!existsSync(file)) return;
   const { ts } = createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
-  const { config } = ts.readConfigFile(file, ts.sys.readFile) as {
+  const { config } = readConfigFile(ts, file, ts.sys.readFile) as {
     config?: { extends?: unknown };
   };
   if (!config?.extends) return;
