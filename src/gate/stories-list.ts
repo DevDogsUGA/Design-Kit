@@ -1,7 +1,7 @@
 /**
- * Says if the text of a Storybook config alone decides which stories Storybook
- * shows. It follows the config that the file exports. Each form that it does not
- * know can bring another list, so it answers false for that.
+ * Finds the list of stories that Storybook shows, when the text of its config
+ * alone decides that. It follows the config that the file exports. Each form that
+ * it does not know can bring another list, so it answers null for that.
  */
 import type * as TsMorph from "ts-morph";
 import { isTyped, readBindings, withoutTypes } from "../core/bindings";
@@ -9,11 +9,10 @@ import { isTyped, readBindings, withoutTypes } from "../core/bindings";
 type Ts = typeof TsMorph.ts;
 type Node = TsMorph.ts.Node;
 
-/**
- * What a value says about `stories`: a list as text, nothing, the usual list of
- * `createStorybookMain`, or something that only code knows.
- */
-type Stories = "list" | "none" | "usual" | "unknown";
+/** The usual list is the one of `createStorybookMain`. */
+export type FinalList = TsMorph.ts.ArrayLiteralExpression | "usual";
+/** What a value says about `stories`. Only code knows an unknown one. */
+type Stories = FinalList | "none" | "unknown";
 
 /** Functions that return the list of their argument, and where they come from. */
 const HELPERS = new Map([
@@ -21,7 +20,10 @@ const HELPERS = new Map([
   ["defineMain", /^@storybook\//],
 ]);
 
-export function isListFinal(ts: Ts, file: TsMorph.ts.SourceFile): boolean {
+export function findFinalList(
+  ts: Ts,
+  file: TsMorph.ts.SourceFile,
+): FinalList | null {
   const bindings = readBindings(ts, file);
   const open = new Set<Node>();
   /** Copies of a constant, and the ones that are a part of the config. */
@@ -81,11 +83,10 @@ export function isListFinal(ts: Ts, file: TsMorph.ts.SourceFile): boolean {
       // `["stories"]` and `[key]` can name it too.
       if (key === null || key === "__proto__") stories = "unknown";
       if (key !== "stories") continue;
-      stories =
-        ts.isPropertyAssignment(property) &&
-        ts.isArrayLiteralExpression(plain(property.initializer))
-          ? "list"
-          : "unknown";
+      const list = ts.isPropertyAssignment(property)
+        ? plain(property.initializer)
+        : property;
+      stories = ts.isArrayLiteralExpression(list) ? list : "unknown";
     }
     return stories;
   }
@@ -185,9 +186,9 @@ export function isListFinal(ts: Ts, file: TsMorph.ts.SourceFile): boolean {
     );
   }
   const [config = null, ...others] = exported;
-  if (config === null || others.length > 0) return false;
+  if (config === null || others.length > 0) return null;
   const stories = read(config);
   // A copy has the same list, so code can change the list through another copy.
-  if ([...copies].some((copy) => !ownCopies.has(copy))) return false;
-  return stories === "list" || stories === "usual";
+  if ([...copies].some((copy) => !ownCopies.has(copy))) return null;
+  return stories === "none" || stories === "unknown" ? null : stories;
 }

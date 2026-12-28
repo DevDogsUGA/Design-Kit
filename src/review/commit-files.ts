@@ -40,6 +40,11 @@ export interface CommitFiles extends FileHost {
   hiddenBy: (path: string) => string | null;
   /** Git's id of a link or a submodule. Null for a file. */
   idOf: (path: string) => string | null;
+  /**
+   * The links from `path` on, and the file of the commit at their end. Null when
+   * `path` is no link of the commit, or leads to something else.
+   */
+  follow: (path: string) => { links: string[]; file: string } | null;
   /** Everything that the commit has in a folder, sorted. */
   list: (folder: string) => string[];
   /**
@@ -188,6 +193,17 @@ export async function readCommitFiles(options: {
     idOf(path) {
       const entry = entries.get(path);
       return entry && entry.kind !== "file" ? entry.id : null;
+    },
+    follow(path) {
+      const links: string[] = [];
+      let at = path;
+      while (entries.get(at)?.kind === "link" && !links.includes(at)) {
+        links.push(at);
+        at = resolve(dirname(at), readLink(at));
+      }
+      return links.length > 0 && isSource(at) && kindOf(at) === "file"
+        ? { links, file: at }
+        : null;
     },
     listAll(folder) {
       const files = new Set(list(folder));

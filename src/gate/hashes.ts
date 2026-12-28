@@ -19,7 +19,7 @@
  * names, stories outside the app, and paths in the preview HTML without a file.
  */
 import { readFileSync } from "node:fs";
-import { extname, join, posix } from "node:path";
+import { extname, join, posix, relative } from "node:path";
 import {
   CONFIG_FILE_NAME,
   type DesignKitConfig,
@@ -127,24 +127,44 @@ export async function readReviewHashes({
   const config = readDesignKitConfig(appDir);
 
   const all = listItems(commit, appDir, config, onNote);
-  const items = all.filter(({ file }) => isReadableStory(file));
+  /** Storybook runs the file behind a link, with the imports from there. */
+  const behind = new Map(
+    all.flatMap(({ file }) => {
+      const found = commit.follow(join(appDir, file));
+      return found ? [[file, found]] : [];
+    }),
+  );
+  const own = all.filter(
+    ({ file }) => !behind.has(file) && isReadableStory(file),
+  );
+  const linked = all.flatMap((item): SourceItem[] => {
+    const real = behind.get(item.file)?.file;
+    return real && isReadableStory(real)
+      ? [{ ...item, file: toPosixPath(relative(appDir, real)) }]
+      : [];
+  });
   const preview = findPreviewFiles(commit, appDir, onNote);
-  const sources = await createSourceReader({
+  const reader = createSourceReader({
     ...{ appDir, config, commit, preview },
-  }).read(items);
+  });
+  const sources = {
+    ...(await reader.read(own)),
+    // The file can be a story of its own too, so these are no items beside it.
+    ...(linked.length > 0 && (await reader.read(linked))),
+  };
   const place = commit.nameOf(appDir);
   return Object.fromEntries(
     all.map(({ file }): [string, ReviewHash] => {
       const path = posix.join(place, file);
-      const link = commit.hiddenBy(join(appDir, file));
-      if (link !== null)
-        return [path, { kind: "unknown", reasons: [link], files: null }];
-      return [
-        path,
-        isReadableStory(file)
-          ? describe(sources[file]!, place)
-          : describeOnlyStory(path, readFileSync(join(appDir, file))),
-      ];
+      const link = behind.get(file);
+      const real = link?.file ?? join(appDir, file);
+      const hidden = link ? null : commit.hiddenBy(real);
+      if (hidden !== null)
+        return [path, { kind: "unknown", reasons: [hidden], files: null }];
+      const hash = isReadableStory(real)
+        ? describe(sources[file]!, place)
+        : describeOnlyStory(commit.nameOf(real), readFileSync(real));
+      return [path, link ? describeLinked(commit, link, hash) : hash];
     }),
   );
 }
@@ -185,6 +205,31 @@ function listItems(
         kind: file.endsWith(".mdx") ? "docs" : "component",
       };
     });
+}
+
+/**
+ * An approval belongs to one file, so nobody can approve a story behind a link.
+ * One that did not change needs no approval.
+ */
+function describeLinked(
+  commit: CommitFiles,
+  { links, file }: { links: string[]; file: string },
+  hash: ReviewHash,
+): ReviewHash {
+  const [link = "", ...others] = links;
+  const ids = [link, ...others].map((path) => [
+    commit.nameOf(path),
+    `link ${commit.idOf(path)}`,
+  ]);
+  return {
+    kind: "unknown",
+    reasons: [
+      `${commit.nameOf(link)} is a link to ${commit.nameOf(file)}, and nobody can approve a story behind a link. Put the story there as a file`,
+      ...(hash.kind === "unknown" ? hash.reasons : []),
+    ],
+    files: hash.files && { ...hash.files, ...Object.fromEntries(ids) },
+    ...(hash.kind === "unknown" && hash.isOnlyStory && { isOnlyStory: true }),
+  };
 }
 
 /** Without this item, the story could take the place of one that needs a review. */

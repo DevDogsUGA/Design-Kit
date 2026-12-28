@@ -540,16 +540,20 @@ describe("design-kit gate --host local", () => {
     );
 
     it.each([
-      ["names none", "[]"],
-      ["leaves its other files out", '["../src/**/*.stories.tsx"]'],
+      ["names none", "{ stories: [] }"],
+      [
+        "leaves its other files out",
+        '{ stories: ["../src/**/*.stories.tsx"] }',
+      ],
+      [
+        "replaces a list with none",
+        '{ ...{ stories: ["../docs/*.mdx"] }, stories: [] }',
+      ],
     ])(
       "lets a component go when the config of the new app %s",
-      async (_, stories) => {
+      async (_, config) => {
         write("design-kit.json", "{}");
-        write(
-          ".storybook/main.ts",
-          `export default { stories: ${stories} };\n`,
-        );
+        write(".storybook/main.ts", `export default ${config};\n`);
         write("docs/setup.mdx", "# Setup\n");
         git("rm", "--quiet", BADGE);
         commit("An app at the root, and no badge");

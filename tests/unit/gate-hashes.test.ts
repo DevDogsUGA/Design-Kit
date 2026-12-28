@@ -743,14 +743,84 @@ describe("the files of the commit", () => {
     }
   });
 
-  it("make an item unknown when its story is a link", async () => {
-    const { item } = await review({
+  it("make an item unknown when its story becomes a link", async () => {
+    const { item, changes } = await review({
       links: { "apps/web/src/ui/plain.stories.tsx": "card.stories.tsx" },
     });
-    expect(item("plain")).toEqual({
+    expect(item("plain")).toMatchObject({
       kind: "unknown",
-      reasons: ["apps/web/src/ui/plain.stories.tsx is a link"],
-      files: null,
+      reasons: [
+        expect.stringContaining(
+          "apps/web/src/ui/plain.stories.tsx is a link to apps/web/src/ui/card.stories.tsx",
+        ),
+      ],
+    });
+    expect(changes).toEqual({ "ui/plain": "unknown" });
+  });
+
+  describe("a story that was a link before", () => {
+    const LINK = "apps/web/src/ui/old.stories.tsx";
+    const TAG = "apps/web/src/ui/tag.stories.svelte";
+    const files: Files = {
+      "apps/web/.storybook/main.ts":
+        'export default { stories: ["../src/**/*.stories.@(tsx|svelte)"] };\n',
+      "shared/tag.svelte": "<p>One</p>\n",
+      "shared/link.svelte": "<p>One</p>\n",
+    };
+    const links: Files = {
+      [LINK]: "card.stories.tsx",
+      [TAG]: "../../../../shared/link.svelte",
+      "shared/link.svelte": "tag.svelte",
+    };
+    const edit = async (edit: Edit) =>
+      listChanges(
+        await read(checkout({ files, links })),
+        await read(
+          checkout({
+            files: { ...files, ...edit.files },
+            links: { ...links, ...edit.links },
+          }),
+        ),
+      );
+
+    it("holds nothing back while nothing behind it changes", async () => {
+      expect(await edit({ files: { "README.md": "New\n" } })).toEqual({});
+    });
+
+    it("waits when a file behind it changes, and so does the other story", async () => {
+      expect(
+        await edit({
+          files: { "apps/web/src/ui/card.tsx": `${CARD}// New\n` },
+        }),
+      ).toEqual({ "ui/card": "changed", "ui/old": "unknown" });
+      expect(
+        await edit({ files: { "shared/tag.svelte": "<p>2</p>\n" } }),
+      ).toEqual({ "ui/tag.stories.svelte": "unknown" });
+    });
+
+    it("waits when a link leads to another file", async () => {
+      expect(await edit({ links: { [LINK]: "plain.stories.tsx" } })).toEqual({
+        "ui/old": "unknown",
+      });
+      expect(
+        await edit({
+          files: { "shared/same.svelte": "<p>One</p>\n" },
+          links: { "shared/link.svelte": "same.svelte" },
+        }),
+      ).toEqual({ "ui/tag.stories.svelte": "unknown" });
+    });
+
+    it.each([
+      ["nothing", "gone.stories.tsx"],
+      ["a place outside", "../../../../../card.stories.tsx"],
+      ["itself", "old.stories.tsx"],
+    ])("waits each time when it leads to %s", async (_, target) => {
+      expect(
+        await edit({
+          links: { [LINK]: target },
+          files: { "README.md": "New\n" },
+        }),
+      ).toEqual({ "ui/old": "unknown" });
     });
   });
 
@@ -1795,6 +1865,32 @@ describe("the stories in Storybook's config", () => {
       reasons: [expect.stringContaining('a story of the type ".svelte"')],
       files: { "apps/web/src/ui/tag.stories.svelte": expect.any(String) },
     });
+  });
+
+  it("count only from the list that the config ends with", async () => {
+    const { notes, paths } = await notesOf(
+      main(
+        'const shared = { stories: ["../docs/**/*.mdx"] };\nexport default { ...shared, stories: ["../guides/*.mdx"] };\n',
+      ),
+    );
+    expect(paths.filter((path) => path.endsWith(".mdx"))).toEqual([
+      "apps/web/guides/Guide.mdx",
+    ]);
+    expect(notes).toEqual([]);
+  });
+
+  it("give a note when code can add to them", async () => {
+    const { notes, paths } = await notesOf(
+      main(
+        'const config = { stories: ["../docs/**/*.mdx"] };\nconst copy = { ...config };\nchange(copy);\nexport default config;\n',
+      ),
+    );
+    expect(paths).toContain("apps/web/docs/start/Intro.mdx");
+    expect(notes).toEqual([
+      expect.stringContaining(
+        "Code in apps/web/.storybook/main.ts can change its list of stories",
+      ),
+    ]);
   });
 
   it("give a note when they lead out of the app", async () => {

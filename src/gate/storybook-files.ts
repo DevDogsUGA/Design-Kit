@@ -14,7 +14,7 @@ import {
   toPosixPath,
 } from "../core/stories";
 import { type CommitFiles, isInside } from "../review/commit-files";
-import { isListFinal } from "./stories-list";
+import { findFinalList } from "./stories-list";
 
 type Node = TsMorph.ts.Node;
 
@@ -169,13 +169,18 @@ export function readStoriesConfig(
   const folder = join(appDir, ".storybook");
   const matchers = listMainFiles(commit, appDir).flatMap((config) => {
     const name = commit.nameOf(config);
-    const entries = readEntries(commit, config)?.entries;
-    if (entries === undefined) {
+    const reading = readEntries(commit, config);
+    if (reading === null) {
       onNote(
         `Nobody can read the stories in ${name} without running it, so a story or a document outside the usual folders may be missing here.`,
       );
       return [];
     }
+    const { entries } = reading;
+    if (!reading.isFinal)
+      onNote(
+        `Code in ${name} can change its list of stories, so a story that only the code names may be missing here.`,
+      );
     const known = entries.map((entry) => {
       const { directory, files } =
         typeof entry === "string"
@@ -272,7 +277,11 @@ interface StoriesReading {
   isUsual: boolean;
 }
 
-/** The entries of every `stories` in a config. Null when code decides them. */
+/**
+ * The entries of the list that Storybook shows. When code can bring another list,
+ * these are the entries of every `stories` in the config, or null when one of
+ * them is no text.
+ */
 function readStories(text: string, fileName: string): StoriesReading | null {
   const ts = loadTs();
   const entries: (string | StoriesEntry | null)[] = [];
@@ -351,8 +360,12 @@ function readStories(text: string, fileName: string): StoriesReading | null {
   }
 
   const file = parseSource(ts, text, fileName);
-  visit(file);
-  if (entries.length === 0 && !hasList && !isFromKit) return null;
+  const final = findFinalList(ts, file);
+  // Storybook never sees a list that another one replaces.
+  if (final === null) visit(file);
+  else if (final !== "usual") entries.push(...final.elements.map(readEntry));
+  if (final === null && entries.length === 0 && !hasList && !isFromKit)
+    return null;
   const known = entries.filter((entry) => entry !== null);
   if (known.length < entries.length) return null;
   // A pattern that leaves stories out makes the list no longer.
@@ -361,7 +374,8 @@ function readStories(text: string, fileName: string): StoriesReading | null {
   );
   return {
     entries: named,
-    isFinal: isListFinal(ts, file),
-    isUsual: entries.length === 0 && !hasList,
+    isFinal: final !== null,
+    isUsual:
+      final === null ? entries.length === 0 && !hasList : final === "usual",
   };
 }
