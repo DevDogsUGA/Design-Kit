@@ -48,6 +48,7 @@ const SUFFIXES = {
   script: ["", ".js", ".mjs", ".cjs", ".ts", ".tsx", "/index.js", "/index.ts"],
   css: ["", ".css"],
 };
+const SASS_LOADERS: readonly Loader[] = ["sass", "sass-use", "sass-import"];
 
 interface ScannedFile {
   tokens: string[];
@@ -101,8 +102,12 @@ export function createPackageScanner(
 
   const findTargets = (path: string, from: string, loader: Loader) => [
     ...new Set(
-      modes.flatMap(
-        (isProduction) => findTarget(path, from, loader, isProduction) ?? [],
+      // The names of an import-only file count for an `@use` too. A name too many
+      // can only ask for a review that nobody needs.
+      (loader === "sass" ? SASS_LOADERS : [loader]).flatMap((each) =>
+        modes.flatMap(
+          (isProduction) => findTarget(path, from, each, isProduction) ?? [],
+        ),
       ),
     ),
   ];

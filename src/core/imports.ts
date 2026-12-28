@@ -15,14 +15,33 @@ export const STYLE_FILE = /\.css$/;
 /** Sass or Less, which a build turns into CSS. */
 export const SHEET_FILE = /\.(scss|sass|less)$/;
 
-/** Who follows the imports of a file. Each one looks for other files. */
-export type Loader = "script" | "css" | "sass" | "less";
+/**
+ * Who follows the imports of a file. Each one looks for other files. "sass" is
+ * Vite for a Sass file. "sass-use" and "sass-import" are Sass itself, whose
+ * `@import` looks for import-only files such as `_colors.import.scss` first.
+ */
+export type Loader =
+  "script" | "css" | "less" | "sass" | "sass-use" | "sass-import";
 
 export function loaderOf(file: string): Loader {
   if (STYLE_FILE.test(file)) return "css";
   const syntax = syntaxOf(file);
   if (syntax === null) return "script";
   return syntax === "less" ? "less" : "sass";
+}
+
+/**
+ * Everyone who can load the import of a sheet, with Vite first. Vite's own
+ * versions differ in their order for Sass, and tools without Vite leave the
+ * choice to Sass. So the file of each one counts.
+ */
+export function loadersOf(
+  file: string,
+  { rule }: Pick<ModuleSpecifier, "rule"> = {},
+): Loader[] {
+  const loader = loaderOf(file);
+  if (loader !== "sass" || rule === "asset") return [loader];
+  return [loader, rule === "import" ? "sass-import" : "sass-use"];
 }
 
 function syntaxOf(file: string): SheetSyntax | null {
@@ -179,17 +198,17 @@ export function withoutQuery(specifier: string): string {
  * webpack. In Vite, such a project has an alias for it.
  */
 export const withoutTilde = (specifier: string, loader: Loader): string =>
-  loader === "sass" || loader === "less"
-    ? specifier.replace(/^~(?=[^/])/, "")
-    : specifier;
+  loader === "script" || loader === "css"
+    ? specifier
+    : specifier.replace(/^~(?=[^/])/, "");
 
 /** A style sheet may leave out the `./` of a file beside it. */
 export function besideStyle(
   specifier: string,
   file: string,
   isFile?: FileHost["isFile"],
+  loader = loaderOf(file),
 ): string | null {
-  const loader = loaderOf(file);
   if (loader === "script" || /^[./]/.test(specifier)) return null;
   const path = join(dirname(file), specifier);
   return findLoadedFile(path, loader, isFile) && path;
@@ -220,6 +239,9 @@ export function findLoadedFile(
         ],
         isFile,
       );
+    case "sass-use":
+    case "sass-import":
+      return findFirst(sassPaths(path, loader === "sass-import"), isFile);
     default: {
       const _exhaustive: never = loader;
       return _exhaustive;
@@ -242,17 +264,27 @@ const partialOf = (path: string): string =>
   join(dirname(path), `_${basename(path)}`);
 
 /**
- * For `@use "colors"`, Vite 8 loads `colors/_index.scss` before `_colors.scss`.
- * Sass itself and older versions of Vite load the other one. This finds the
- * second file, so that both can count.
+ * Where Sass itself looks, in its order. It stops with an error when two of the
+ * files are equally good, such as `a.scss` and `_a.scss`. Then Vite's choice is
+ * the first one here.
  */
-export function findOtherPartial(
-  file: string,
-  isFile?: FileHost["isFile"],
-): string | null {
-  return /^_?index\.(scss|sass|css)$/.test(basename(file))
-    ? findFirst(withSassEnding(partialOf(dirname(file))), isFile)
-    : null;
+function sassPaths(path: string, isImport: boolean): string[] {
+  const extension = /\.(scss|sass|css)$/.exec(path)?.[0] ?? "";
+  const start = path.slice(0, path.length - extension.length);
+  const starts = extension === "" ? [start, join(start, "index")] : [start];
+  // The browser loads `@import "a.css"`, so Sass looks for no other file.
+  const hasMark = isImport && extension !== ".css";
+  return starts
+    .flatMap((name) => (hasMark ? [`${name}.import`, name] : [name]))
+    .map((name) => [name, partialOf(name)])
+    .flatMap((names) =>
+      extension === ""
+        ? [
+            ...names.flatMap((name) => [`${name}.scss`, `${name}.sass`]),
+            ...names.map((name) => `${name}.css`),
+          ]
+        : names.map((name) => name + extension),
+    );
 }
 
 /**

@@ -35,6 +35,8 @@ const CONDITIONS: Record<Loader, readonly string[]> = {
   script: SCRIPT_CONDITIONS,
   css: STYLE_CONDITIONS,
   sass: ["sass", ...STYLE_CONDITIONS],
+  "sass-use": ["sass", ...STYLE_CONDITIONS],
+  "sass-import": ["sass", ...STYLE_CONDITIONS],
   less: ["less", ...STYLE_CONDITIONS],
 };
 
@@ -55,6 +57,8 @@ function mainFieldsOf(loader: Loader): string[] {
       return ["less", "style", "main"];
     // `main` is a script, and Vite does not look there.
     case "sass":
+    case "sass-use":
+    case "sass-import":
       return ["sass", "style"];
     default: {
       const _exhaustive: never = loader;
@@ -204,7 +208,7 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
       .map((name) => manifest[name])
       .find((entry) => typeof entry === "string");
     // Without a field for it, Sass gets the index file of the folder.
-    const other = loader === "sass" ? "." : "index.js";
+    const other = loader.startsWith("sass") ? "." : "index.js";
     return { target: join(folder, main ?? other), isType: false };
   }
 

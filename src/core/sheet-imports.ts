@@ -1,7 +1,8 @@
 /**
  * Finds the files that a Sass or a Less file loads. This is no parser of either
  * language. It knows comments, texts, `url()` and code inside a text, because an
- * import can stand in or behind each of them.
+ * import can stand in or behind each of them. The test `sheet-compilers.test.ts`
+ * compares the result with the files that the real compilers load.
  */
 import type { ModuleSpecifier } from "./stories";
 
@@ -19,22 +20,29 @@ interface Token {
   end: number;
   from: number;
   to: number;
+  /** Only for `url()`. In quotes, a space or a bracket belongs to the path. */
+  isQuoted?: boolean;
 }
 
-const WORD = /(?:(?!\/[/*]|url\(|[#@]\{)[^\s"';,{}()])+/iy;
-const URL_START = /url\(\s*/iy;
+const WORD = /(?:(?!\/[/*]|(?<![\w-])url\(|[#@]\{)[^\s"';,{}()])+/iy;
+const URL_START = /(?<![\w-])url\(\s*/iy;
 /** An address, a data URL, or a module of Sass such as "sass:math". */
 const ADDRESS = /^(\/\/|[a-z][a-z\d+.-]*:)/i;
-/** With code or an escape in it. */
-const NO_PLAIN_PATH = /[#@]\{|\\/;
-const LOAD_CSS = /^(\+?)(?:[^.]+\.)?load-css$/;
+const CODE_IN_PATH = /[#@]\{/;
+/** In Sass, `_` and `-` are the same in the name of a mixin. */
+const LOAD_CSS = /^\+?(?:([^.]+)\.)?load[-_]css$/;
+/** These take the path of an image as a text. Less puts the image into the CSS. */
+const IMAGE_SET = /^(?:-webkit-)?image-set$/i;
+const LESS_IMAGE = /^(?:data-uri|image-(?:size|width|height))$/i;
+const MAY_LOAD =
+  /@(?:use|forward|import)|load[-_]css|url\(|image-(?:set|size|width|height)|data-uri/i;
 
 export function sheetImports(
   text: string,
   syntax: SheetSyntax,
 ): ModuleSpecifier[] {
   // Most files import nothing.
-  if (!/@(?:use|forward|import)|load-css|url\(/i.test(text)) return [];
+  if (!MAY_LOAD.test(text)) return [];
   const tokens = readTokens(text, syntax);
   const found: ModuleSpecifier[] = [];
   /** Each `url()` of an `@import`. Any other one is an image or a font. */
@@ -42,18 +50,35 @@ export function sheetImports(
 
   function add(
     { content, start, end }: Pick<Token, "content" | "start" | "end">,
+    rule: NonNullable<ModuleSpecifier["rule"]>,
     more: Pick<ModuleSpecifier, "isUnclear" | "isOptional"> = {},
   ) {
     // Node's own way to name a package in Sass.
     const skipped = /^pkg:/.exec(content)?.[0].length ?? 0;
     const path = content.slice(skipped);
     if (path === "" || ADDRESS.test(path)) return;
-    const isUnclear = more.isUnclear ?? NO_PLAIN_PATH.test(path);
+    const isUnclear = more.isUnclear ?? CODE_IN_PATH.test(path);
     found.push({
-      ...{ text: path, start: start + skipped, end },
+      ...{ text: isUnclear ? path : decodePath(path), rule },
+      ...{ start: start + skipped, end },
       ...(isUnclear && { isUnclear }),
       ...(more.isOptional && { isOptional: true }),
     });
+  }
+
+  /** As in CSS, an image that is gone or that only code can name blocks nobody. */
+  function addAsset(token: Token, offset = 0) {
+    const { content, start, end } = token;
+    if (CODE_IN_PATH.test(content) || isExpression(token, syntax)) return;
+    const place = { start: start + offset, end: end + offset };
+    add({ content, ...place }, "asset", { isOptional: true });
+  }
+
+  /** `~"url(a.png)"` is an image too, and Vite looks into every text for one. */
+  function addAssetsIn({ content, start }: Token) {
+    if (!/url\(/i.test(content)) return;
+    for (const token of readTokens(content, syntax))
+      if (token.kind === "url") addAsset(token, start);
   }
 
   const isMark = (token: Token | undefined, ...marks: string[]) =>
@@ -88,66 +113,147 @@ export function sheetImports(
           continue;
         }
         imported.add(token);
-        add(token, {
+        add(token, "import", {
           isOptional: isOptional || undefined,
-          isUnclear: (token.kind === "url" && isExpression(token)) || undefined,
+          isUnclear: isExpression(token, syntax) || undefined,
         });
         if (syntax === "less") return;
       }
     }
   }
 
-  /** The first argument, or the one with the name `$url`. */
-  function readLoadCss(start: number) {
+  /** The arguments of a call. `start` is the place behind its first bracket. */
+  function readArguments(start: number): Token[][] {
+    const all: Token[][] = [[]];
     let depth = 0;
-    let end = start;
-    let first = start;
-    const commas: number[] = [];
-    for (; end < tokens.length; end += 1) {
-      const token = tokens[end]!;
+    for (let at = start; at < tokens.length; at += 1) {
+      const token = tokens[at]!;
       if (depth === 0 && isMark(token, ")")) break;
+      if (depth === 0 && isMark(token, ",")) {
+        all.push([]);
+        continue;
+      }
       if (isMark(token, "(")) depth += 1;
       else if (isMark(token, ")")) depth -= 1;
-      else if (depth === 0 && isMark(token, ",")) commas.push(end);
-      else if (depth === 0 && token.content === "$url:") first = end + 1;
+      all.at(-1)!.push(token);
     }
-    const last = commas.find((comma) => comma > first) ?? end;
-    const [token] = tokens.slice(first, last);
-    const final = tokens[last - 1];
-    if (!token || !final) return;
-    if (token === final && token.kind === "text") return add(token);
-    const [from, to] = [token.from, final.to];
-    add(
-      { content: text.slice(from, to), start: from, end: to },
-      { isUnclear: true },
-    );
+    return all;
+  }
+
+  /** The first argument, or the one with the name `$url`. */
+  function readLoadCss(start: number, isSure: boolean) {
+    const all = readArguments(start);
+    const named = all.find(([name]) => /^\$url:?$/.test(name?.content ?? ""));
+    const argument = named ?? all[0] ?? [];
+    const names = named ? (named[1]?.content === ":" ? 2 : 1) : 0;
+    const [token, ...others] = argument.slice(names);
+    if (!token) return;
+    const isText = others.length === 0 && token.kind === "text";
+    if (!isSure) {
+      if (isText && !CODE_IN_PATH.test(token.content))
+        add(token, "guess", { isOptional: true });
+      return;
+    }
+    if (isText) return add(token, "use");
+    const [from, to] = [token.from, (others.at(-1) ?? token).to];
+    add({ content: text.slice(from, to), start: from, end: to }, "use", {
+      isUnclear: true,
+    });
+  }
+
+  /** The names that `sass:meta` has in this file, and "*" for none. */
+  const metaNames = new Set<string>();
+  let hasOwnLoadCss = false;
+  for (const [index, { kind, content }] of tokens.entries()) {
+    if (kind !== "word") continue;
+    const [first, second, third] = tokens.slice(index + 1, index + 4);
+    if (content === "@use" && first?.content === "sass:meta")
+      metaNames.add(second?.content === "as" ? (third?.content ?? "") : "meta");
+    const name = content === "@mixin" ? `=${first?.content}` : content;
+    hasOwnLoadCss ||= /^=load[-_]css$/.test(name);
+  }
+
+  /**
+   * Who has the mixin `load-css`. A module can pass on the one of `sass:meta`, so
+   * for a name from elsewhere the argument may be a path, and may be anything.
+   */
+  function readMixin(content: string, start: number) {
+    const [isLoad, module = "*"] = LOAD_CSS.exec(content) ?? [];
+    if (!isLoad) return;
+    const isMeta = metaNames.has(module);
+    // Sass takes the mixin of the file before the one of a module.
+    const isOwn = module === "*" && hasOwnLoadCss;
+    if (isMeta || !isOwn) readLoadCss(start, isMeta && !isOwn);
   }
 
   for (const [index, token] of tokens.entries()) {
     const { kind, content } = token;
-    // As in CSS, an image that is gone or that only Sass can name blocks nobody.
-    const isAsset =
-      kind === "url" &&
-      !imported.has(token) &&
-      !isExpression(token) &&
-      !NO_PLAIN_PATH.test(content);
-    if (isAsset) add(token, { isOptional: true });
+    if (kind === "url" && !imported.has(token)) addAsset(token);
+    if (kind === "text") addAssetsIn(token);
     if (kind !== "word") continue;
     const next = tokens[index + 1];
+    const isCall = isMark(next, "(");
     if (content === "@import") readImport(index + 1);
-    if (syntax === "less") continue;
-    if (/^@(use|forward)$/.test(content) && next?.kind === "text") add(next);
-    const [isLoad, plus] = LOAD_CSS.exec(content) ?? [];
+    if (isCall && IMAGE_SET.test(content))
+      for (const token of readArguments(index + 2).flatMap(withoutCalls))
+        if (token.kind === "text") addAsset(token);
+    if (syntax === "less") {
+      // The first text can be the type of the image.
+      const last = isCall && LESS_IMAGE.test(content);
+      const path = last ? readArguments(index + 2).at(-1)?.[0] : undefined;
+      if (path?.kind === "text") addAsset(path);
+      continue;
+    }
+    if (/^@(use|forward)$/.test(content) && next?.kind === "text")
+      add(next, "use");
     const isIncluded =
-      plus === "+" || tokens[index - 1]?.content === "@include";
-    if (isLoad && isIncluded && isMark(next, "(")) readLoadCss(index + 2);
+      content.startsWith("+") || tokens[index - 1]?.content === "@include";
+    if (isCall && isIncluded) readMixin(content, index + 2);
   }
   return found;
 }
 
+/** The texts of `type("image/png")` in an `image-set()` are no paths. */
+function withoutCalls(argument: readonly Token[]): Token[] {
+  const end = argument.findIndex(
+    ({ kind, content }) => kind === "mark" && content === "(",
+  );
+  return argument.slice(0, end === -1 ? undefined : end);
+}
+
 /** `url($base)`, `url(@base)` or `url($base + "/a.css")`. */
-const isExpression = ({ content }: Token): boolean =>
-  /^\$|^@[\w-]+$|["'\s]/.test(content);
+function isExpression(
+  { kind, content, isQuoted }: Token,
+  syntax: SheetSyntax,
+): boolean {
+  if (kind !== "url" || isQuoted) return false;
+  const plain = content.replace(/\\./gs, "");
+  // Less leaves a path with spaces as it is, and Vite loads the file.
+  return syntax === "less"
+    ? /^@[\w-]+$|["']/.test(plain)
+    : /[$"'\s]/.test(plain);
+}
+
+/**
+ * The name of the file, as Sass and Vite read it. `\ ` is a space, `\28` is a
+ * bracket, and `%20` is a space.
+ */
+function decodePath(path: string): string {
+  const name = path.replace(
+    /\\(?:([\da-f]{1,6})\s?|(\r?\n)|(.))/gi,
+    (_, code: string | undefined, line: string | undefined, sign: string) => {
+      if (code === undefined) return line === undefined ? sign : "";
+      const point = Number.parseInt(code, 16);
+      return point > 0x10ffff ? "\ufffd" : String.fromCodePoint(point);
+    },
+  );
+  try {
+    return decodeURI(name);
+  } catch {
+    // The percent sign is a part of the name, as in "100%.svg".
+    return name;
+  }
+}
 
 /** Leaves out comments and spaces. */
 function readTokens(text: string, syntax: SheetSyntax): Token[] {
@@ -157,10 +263,28 @@ function readTokens(text: string, syntax: SheetSyntax): Token[] {
     kind: Token["kind"],
     [start, end]: readonly [number, number],
     [from, to]: readonly [number, number] = [start, end],
+    isQuoted = false,
   ) =>
     tokens.push({
       ...{ kind, content: text.slice(start, end), start, end, from, to },
+      ...(isQuoted && { isQuoted }),
     });
+
+  function readUrl(from: number, start: number): number {
+    const end = endOfUrl(text, start, opening);
+    const last = start + text.slice(start, end).trimEnd().length - 1;
+    // In Less, `~"a"` is the text without a change.
+    const quote = start + (syntax === "less" && text[start] === "~" ? 1 : 0);
+    const isQuoted =
+      /["']/.test(text[quote] ?? "") &&
+      quote < last &&
+      endOfText(text, quote, opening) === last;
+    const path: readonly [number, number] = isQuoted
+      ? [quote + 1, last]
+      : [start, last + 1];
+    push("url", path, [from, end + 1], isQuoted);
+    return end + 1;
+  }
 
   let at = 0;
   while (at < text.length) {
@@ -177,16 +301,7 @@ function readTokens(text: string, syntax: SheetSyntax): Token[] {
       push("text", [at + 1, end], [at, end + 1]);
       at = end + 1;
     } else if (matchAt(URL_START, text, at) !== null) {
-      const start = at + matchAt(URL_START, text, at)!.length;
-      const end = endOfUrl(text, start, opening);
-      const raw = text.slice(start, end).trimEnd();
-      const isQuoted = /^(["'])[^"']*\1$/.test(raw);
-      const range = [start, start + raw.length] as const;
-      push("url", isQuoted ? [range[0] + 1, range[1] - 1] : range, [
-        at,
-        end + 1,
-      ]);
-      at = end + 1;
+      at = readUrl(at, at + matchAt(URL_START, text, at)!.length);
     } else {
       const isCode = text.startsWith(opening, at);
       const word = isCode ? null : matchAt(WORD, text, at);

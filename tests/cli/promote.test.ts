@@ -1384,6 +1384,52 @@ import "${specifier}";
     expect(result.updated).toEqual([`${DRAFT}/dialog.scss`, "src/page.less"]);
   });
 
+  it("keeps a path in Sass with spaces, escapes or percent codes", async () => {
+    configure("src/ui", "~/ui");
+    draft("card");
+    write(
+      `${DRAFT}/card.module.scss`,
+      `@use "my dep" as a;
+@use "my%20dep" as b;
+.a { background: url("../../a (1).png"), url(../../a\\ \\(1\\).png), url("./gone\\ .png"); }
+.b { background: url("card.a b.png"), url(card.a\\ b.png); }
+`,
+    );
+    write(`${DRAFT}/card.a b.png`, "");
+    write(`${DRAFT}/_my dep.scss`, "");
+    await promote("card");
+    expect(read("src/ui/card.module.scss")).toBe(
+      `@use "../components/ui-draft/my dep" as a;
+@use "../components/ui-draft/my%20dep" as b;
+.a { background: url("../a (1).png"), url(../a%20%281%29.png), url("../components/ui-draft/gone%20.png"); }
+.b { background: url("card.a b.png"), url(card.a\\ b.png); }
+`,
+    );
+  });
+
+  it("changes only a text that is an import in Sass", async () => {
+    configure("src/ui", "~/ui");
+    draft("card");
+    write(
+      `${DRAFT}/card.module.scss`,
+      `@use "lib";
+@import "only";
+@mixin load-css($a) { content: $a; }
+.a { @include load-css("shared"); @include lib.load-css("shared"); }
+`,
+    );
+    for (const file of ["_lib.scss", "_only.import.scss", "_shared.scss"])
+      write(`${DRAFT}/${file}`, "");
+    await promote("card");
+    expect(read("src/ui/card.module.scss")).toBe(
+      `@use "../components/ui-draft/lib";
+@import "../components/ui-draft/only";
+@mixin load-css($a) { content: $a; }
+.a { @include load-css("shared"); @include lib.load-css("shared"); }
+`,
+    );
+  });
+
   it("never creates ui/index.ts", async () => {
     draft("button");
     await promote("button");

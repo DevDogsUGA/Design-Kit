@@ -21,7 +21,7 @@ import {
   besideStyle,
   fileSpecifiers,
   findLoadedFile,
-  loaderOf,
+  loadersOf,
   MDX_FILE,
   SCRIPT_FILE,
   SHEET_FILE,
@@ -51,6 +51,7 @@ import {
   fileExports,
   findImportedFile,
   isFallbackStory,
+  type ModuleSpecifier,
   openStories,
   type ProjectImports,
   relativeSpecifier,
@@ -1043,12 +1044,21 @@ function createImportRewriter(
    * A path in Sass or Less can leave out the extension and the `_` of a file, so
    * only the file shows whether it moves. The new path leaves out the same.
    */
-  const nextInSheet = (text: string, from: string, to: string): string => {
+  const nextInSheet = (
+    { text, rule }: ModuleSpecifier,
+    from: string,
+    to: string,
+  ): string => {
     const path = withoutQuery(text);
-    const beside = besideStyle(path, from);
-    const target = beside ?? imports.resolve(path, dirname(from));
-    if (!target) return text;
-    const file = findLoadedFile(target, loaderOf(from));
+    // Without Vite, Sass can find a file where Vite finds none.
+    const places = loadersOf(from, { rule }).map((loader) => {
+      const beside = besideStyle(path, from, undefined, loader);
+      const target = beside ?? imports.resolve(path, dirname(from));
+      return { beside, target, file: target && findLoadedFile(target, loader) };
+    });
+    const place = places.find(({ file }) => file) ?? places[0];
+    if (!place?.target) return text;
+    const { beside, target, file } = place;
     const next = file && targets.get(file);
     const query = text.slice(path.length);
     const name = basename(target);
@@ -1066,18 +1076,34 @@ function createImportRewriter(
   };
 
   return (content, from, to) => {
-    const rewrite = SHEET_FILE.test(from) ? nextInSheet : nextSpecifier;
+    const isSheet = SHEET_FILE.test(from);
     // A tsconfig alias may have any name, so the text alone does not show
     // whether a file imports a promoted component.
     const edits: TextEdit[] = fileSpecifiers(content, from).flatMap(
-      ({ text, start, end, isUnclear }) => {
-        const next = isUnclear ? text : rewrite(text, from, to);
-        return next === text ? [] : [{ start, end, text: next }];
+      (specifier) => {
+        const { text, start, end, isUnclear, rule } = specifier;
+        if (isUnclear || rule === "guess") return [];
+        const next = isSheet
+          ? nextInSheet(specifier, from, to)
+          : nextSpecifier(text, from, to);
+        if (next === text) return [];
+        const isPlain = content.slice(start, end) === text;
+        return [{ start, end, text: isPlain ? next : encodePath(next) }];
       },
     );
     return applyTextEdits(content, edits);
   };
 }
+
+/**
+ * For a path that has escapes in Sass or Less, where a space or a bracket can end
+ * it. Sass, Less and Vite all read percent codes.
+ */
+const encodePath = (path: string): string =>
+  encodeURI(path).replace(
+    /['()]/g,
+    (sign) => `%${sign.charCodeAt(0).toString(16)}`,
+  );
 
 /** Adds `export * from` lines in alphabetical order. */
 function addIndexExports(content: string, names: readonly string[]): string {

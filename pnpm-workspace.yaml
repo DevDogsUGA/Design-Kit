@@ -1,6 +1,8 @@
 # The kit is one package. The fixtures are standalone apps with their own
 # lockfiles, so nothing under fixtures/ is listed here.
 #
-# esbuild finds its prebuilt binary without its install script.
+# esbuild finds its prebuilt binary without its install script. Only the watch
+# mode of the `sass` command uses @parcel/watcher.
 allowBuilds:
+  "@parcel/watcher": false
   esbuild: false

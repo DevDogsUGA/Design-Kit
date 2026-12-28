@@ -1494,7 +1494,10 @@ export function applyTextEdits(
   return result;
 }
 
-/** Text of a module specifier. The positions leave out its quotes. */
+/**
+ * Text of a module specifier. The positions leave out its quotes. In Sass and
+ * Less, the file can have the path with escapes, and `text` is without them.
+ */
 export interface ModuleSpecifier {
   text: string;
   start: number;
@@ -1514,11 +1517,17 @@ export interface ModuleSpecifier {
    */
   isInlineType?: true;
   /**
+   * Only in Sass and Less. An `@import` in Sass looks for other files than `@use`
+   * does. "asset" is an image or a font. "guess" is a text that is a path only
+   * when a file is there, because nothing shows who has the mixin that takes it.
+   */
+  rule?: "use" | "import" | "asset" | "guess";
+  /**
    * Only in Sass and Less, for a path that no file has as it stands there. It
-   * has a variable or an escape, or it is code that makes a path.
+   * has a variable, or it is code that makes a path.
    */
   isUnclear?: true;
-  /** Only in Less, for a file that may be missing. */
+  /** Only in Sass and Less, for a file that may be missing. */
   isOptional?: true;
 }
 

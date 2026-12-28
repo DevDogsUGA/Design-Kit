@@ -15,9 +15,9 @@ import {
   besideStyle,
   fileSpecifiers,
   findLoadedFile,
-  findOtherPartial,
   type Loader,
   loaderOf,
+  loadersOf,
   MDX_FILE,
   SCRIPT_FILE,
   SHEET_FILE,
@@ -351,29 +351,64 @@ export function createSourceFiles(
       from: string,
       isType = false,
     ): Target[] {
+      const sheet = sheetImport(specifier, from);
+      const others = sheet ? findOthers(specifier, from, sheet.loaders) : [];
+      const isOnlyThere =
+        others.length > 0 && resolveAny(specifier, from, false) === null;
+      const all = isOnlyThere ? [] : resolveModes(specifier, from, isType);
+      for (const other of others) {
+        const isKnown = all.some((target) =>
+          target.kind === "file" && other.kind === "file"
+            ? target.file === other.file
+            : target.kind === other.kind,
+        );
+        if (!isKnown) all.push(other);
+      }
+      // A guess with nothing behind it is no path. A hidden file is something.
+      return sheet?.isGuess
+        ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
+        : all;
+    }
+
+    /** What Vite loads, for the studio and for a build. */
+    function resolveModes(
+      specifier: string,
+      from: string,
+      isType: boolean,
+    ): Target[] {
       const target = resolve(specifier, from, isType);
-      const other = findOther(target, from);
-      if (other) return [target, other];
       // Only a package.json has another answer for a build.
       if (!commit || /^[./]/.test(specifier)) return [target];
       const inBuild = resolve(specifier, from, isType, true);
       return isSameTarget(target, inBuild) ? [target] : [target, inBuild];
     }
 
-    /** The second file that another version of Vite loads for a Sass import. */
-    function findOther(target: Target, from: string): Target | null {
-      if (target.kind !== "file" || loaderOf(from) !== "sass") return null;
-      const other = findOtherPartial(target.file, commit?.isFile);
-      return other === null ? null : follow(other);
-    }
+    /**
+     * What someone else than Vite loads for an import in Sass. A link in a commit
+     * can hide such a file, and then the item is unknown.
+     */
+    const findOthers = (
+      specifier: string,
+      from: string,
+      loaders: readonly Loader[],
+    ): Target[] =>
+      loaders.flatMap((loader): Target[] => {
+        if (loader === loaderOf(from)) return [];
+        if (resolveAny(specifier, from, false, loader) === null) return [];
+        const target = resolve(specifier, from, false, false, loader);
+        if (target.kind === "file")
+          return [{ kind: "file", file: target.file }];
+        return target.kind === "unknown" ? [target] : [];
+      });
 
     function resolve(
       specifier: string,
       from: string,
       isType = false,
       isProduction = false,
+      loader = loaderOf(from),
     ): Target {
-      const target = resolveAny(specifier, from, isProduction);
+      const target = resolveAny(specifier, from, isProduction, loader);
       if (target === null) return describeNowhere(specifier, from);
       if (!commit) return target;
       // A build leaves the import of a type out, so its version is no problem.
@@ -389,17 +424,17 @@ export function createSourceFiles(
       specifier: string,
       from: string,
       isProduction: boolean,
+      loader = loaderOf(from),
     ): Target | null {
       if (sheetImport(specifier, from)?.isUnclear) return null;
       const path = withoutQuery(specifier);
-      const loader = loaderOf(from);
       // Vite looks in package.json first. An alias in tsconfig.json with the same
       // name can be there for the types.
       const mapped = path.startsWith("#")
         ? finder.findImport(path, from, loader, isProduction)
         : null;
       if (mapped) return resolveMapped(mapped, loader, isProduction);
-      const wanted = findWanted(path, from);
+      const wanted = findWanted(path, from, loader);
       const file = wanted && findFile(wanted, loader);
       if (wanted !== null && file !== null) {
         const target = followPath(wanted, file, from, loader);
@@ -421,11 +456,23 @@ export function createSourceFiles(
       return resolveInPackage(entry, path, from, loader, wanted);
     }
 
-    /** What the reader of Sass and Less says about an import. */
-    const sheetImport = (specifier: string, from: string) =>
-      SHEET_FILE.test(from)
-        ? load(from)?.imports.find(({ text }) => text === specifier)
-        : undefined;
+    /**
+     * What the reader of Sass and Less says about a path. The same path can stand
+     * in an `@use` and in a `url()`.
+     */
+    function sheetImport(specifier: string, from: string) {
+      if (!SHEET_FILE.test(from)) return null;
+      const all = (load(from)?.imports ?? []).filter(
+        ({ text }) => text === specifier,
+      );
+      if (all.length === 0) return null;
+      return {
+        isUnclear: all.some((entry) => entry.isUnclear),
+        isOptional: all.every((entry) => entry.isOptional),
+        isGuess: all.every(({ rule }) => rule === "guess"),
+        loaders: all.flatMap((entry) => loadersOf(from, entry)),
+      };
+    }
 
     /**
      * An import in Sass or Less that is no file of the app. Null when it leads
@@ -732,8 +779,12 @@ export function createSourceFiles(
     }
 
     /** The path behind an import, which may still lack its extension. */
-    function findWanted(path: string, from: string): string | null {
-      const beside = besideStyle(path, from, commit?.isFile);
+    function findWanted(
+      path: string,
+      from: string,
+      loader: Loader,
+    ): string | null {
+      const beside = besideStyle(path, from, commit?.isFile, loader);
       // Sass and Less look there first, and Vite does it for them.
       if (beside !== null && SHEET_FILE.test(from)) return beside;
       // An alias or a path from the root is about the app's own files.
@@ -742,11 +793,11 @@ export function createSourceFiles(
           ? resolvePath(dirname(from), path)
           : ((commit && findOutsideAlias(commit, path, from)) ??
               beside ??
-              (commit ? findRootFile(path, from) : null));
+              (commit ? findRootFile(path, from, loader) : null));
       return (
         imports.resolve(path, dirname(from)) ??
         beside ??
-        findRootFile(path, from)
+        findRootFile(path, from, loader)
       );
     }
 
@@ -779,11 +830,14 @@ export function createSourceFiles(
     }
 
     /** In Vite, "/src/a.ts" starts at the app folder, and "/a.png" at `public`. */
-    function findRootFile(path: string, from: string): string | null {
+    function findRootFile(
+      path: string,
+      from: string,
+      loader: Loader,
+    ): string | null {
       if (!path.startsWith("/")) return null;
       const inApp = join(paths.appDir, path);
-      const loader = SHEET_FILE.test(from) ? loaderOf(from) : "script";
-      return findFile(inApp, loader)
+      return findFile(inApp, SHEET_FILE.test(from) ? loader : "script")
         ? inApp
         : join(paths.appDir, "public", path);
     }
@@ -1041,6 +1095,8 @@ function parse(
     (isScript || isStyle || SHEET_FILE.test(file) || MDX_FILE.test(file))
       ? fileSpecifiers(text, file)
       : [];
+  // A guess can be the name of a token, and a promotion does not change it.
+  const paths = imports.filter(({ rule }) => rule !== "guess");
   return {
     imports,
     exports:
@@ -1056,7 +1112,7 @@ function parse(
       text === null
         ? NO_NAMES
         : namesIn(
-            replaceSpecifiers(text, imports, () => "").replace(
+            replaceSpecifiers(text, paths, () => "").replace(
               isCommit ? EMBEDDED_FILE : /$^/,
               " ",
             ),
