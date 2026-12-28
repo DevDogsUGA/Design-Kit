@@ -832,30 +832,87 @@ try {
   publish("17", gateFile());
   await open("17");
   await list().getByRole("link", { name: "Tile" }).click();
-  await frame().getByRole("heading", { name: "Hello" }).waitFor();
-  await button("Pick an element").click();
-  await frame().getByRole("heading", { name: "Hello" }).click();
-  await page.getByText('On the element h2 with the text "Hello".').waitFor();
+  const outlines = page.locator(".pickOutline");
+  const comment = page.getByRole("textbox", { name: "Comment" });
+  const lost = page.getByText("in another version of the previews.");
+  const title = () => frame().getByRole("heading", { name: "Hello" });
+  const pickTitle = async () => {
+    await button("Pick an element").click();
+    await title().click();
+    await page.getByText('On the element h2 with the text "Hello".').waitFor();
+  };
+  const openPhone = async () => {
+    await button("Phone").click();
+    await title().waitFor();
+  };
+  await openPhone();
+  await pickTitle();
+  await page.keyboard.type("Too bold.");
+  await button("Ask for this change").click();
+  await outlines.waitFor();
+  await page.reload();
+  await openPhone();
+  await outlines.waitFor();
+  check("A comment has its outline again after a reload", true);
+  await pickTitle();
   await page.keyboard.type("Too large.");
-  await page.locator('button:text-is("Approve"):enabled').waitFor();
+  await page.waitForFunction(
+    () => document.querySelectorAll(".pickOutline").length === 2,
+  );
+  // Someone edits a built file, and review.json still has the old digest.
   const second = join(work, "second-bundles");
   cpSync(bundles, second, { recursive: true });
-  const secondFile = join(second, "root/review.json");
-  const other = JSON.parse(readFileSync(secondFile, "utf8"));
-  other.digests.storybook = hash("7");
-  writeFileSync(secondFile, JSON.stringify(other));
+  const built = join(second, "root/storybook/iframe.html");
+  writeFileSync(built, `${readFileSync(built, "utf8")}<!-- edited -->`);
   publish("17", gateFile(), second);
-  await button("Approve").click();
-  await button("Load the page again").click();
-  const lost = page.getByText("in another version of the previews.");
+  await button("Desktop").click();
+  await openPhone();
+  await button("Load the page again").waitFor();
   await lost.waitFor();
   check(
+    "An open page outlines nothing on a newer build, and asks for the element again",
+    (await comment.inputValue()) === "Too large." &&
+      (await outlines.count()) === 0 &&
+      (await button("Ask for this change").isDisabled()),
+    await lost.innerText(),
+  );
+  await shoot(page, "newer-draft");
+  await button("Load the page again").click();
+  await openPhone();
+  await lost.waitFor();
+  await page.waitForTimeout(500);
+  check(
     "After another build a draft keeps its text, and asks for its element again",
-    (await page.getByRole("textbox", { name: "Comment" }).inputValue()) ===
-      "Too large." && (await page.locator(".pickOutline").count()) === 0,
+    (await comment.inputValue()) === "Too large." &&
+      (await outlines.count()) === 0 &&
+      (await page.getByText("Too bold.").isVisible()),
     await lost.innerText(),
   );
   await shoot(page, "draft-again");
+  await pickTitle();
+  await outlines.waitFor();
+  check(
+    "The element counts again after the person picked it again",
+    (await lost.count()) === 0 &&
+      (await outlines.count()) === 1 &&
+      (await button("Ask for this change").isEnabled()),
+  );
+  // Another size of a device, with the same built files.
+  const secondFile = join(second, "root/review.json");
+  const other = JSON.parse(readFileSync(secondFile, "utf8"));
+  other.devices.phone.width += 200;
+  writeFileSync(secondFile, JSON.stringify(other));
+  publish("17", gateFile(), second);
+  await page.reload();
+  await openPhone();
+  await lost.waitFor();
+  await page.waitForTimeout(500);
+  check(
+    "Another size of the phone counts as another version",
+    (await comment.inputValue()) === "Too large." &&
+      (await outlines.count()) === 0,
+    await lost.innerText(),
+  );
   await button("Not about an element").click();
   await lost.waitFor({ state: "hidden" });
 

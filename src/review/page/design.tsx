@@ -32,6 +32,7 @@ import {
 import { Preview } from "./preview";
 import { placeLink } from "./place";
 import { NOTHING_SEEN, type PreviewState, reasonToWait, see } from "./seen";
+import { isLost, pinsOf, type PreviewVersion } from "./version";
 
 /** One name for each state, in the list and next to the name of the item. */
 const STATE_NAMES = {
@@ -156,6 +157,8 @@ export function ItemPanel({
   item,
   bundle,
   images,
+  shownDigest,
+  version,
   base,
   marks,
   drafts,
@@ -168,6 +171,10 @@ export function ItemPanel({
   bundle: BundleState | null;
   /** Of the whole app. */
   images: ImagesState;
+  /** Of the whole app. Null when nobody can tell which files it shows. */
+  shownDigest: string | null;
+  /** Of the previews of this item. */
+  version: PreviewVersion;
   /** The address of the page. */
   base: string;
   marks: Marks;
@@ -196,6 +203,15 @@ export function ItemPanel({
     const found = await question();
     if (own === questions.current)
       setProblem(found.kind === "failed" ? found.error : null);
+    return found;
+  }
+  /** Counts the previews, so that a late answer never counts for the next one. */
+  const previews = useRef(0);
+  const [isConfirmed, setConfirmed] = useState(false);
+  async function confirmPreview() {
+    const own = previews.current;
+    const { kind } = await ask(onRendered);
+    if (own === previews.current) setConfirmed(kind === "same");
   }
   async function pressApprove() {
     if (isAsking) return;
@@ -311,9 +327,14 @@ export function ItemPanel({
         )}
         <Variations
           {...{ item, marks, drafts, onChange, field, images }}
+          {...{ shownDigest, version, isConfirmed }}
           onPreview={(state) => {
             setSeen((before) => see(before, state));
-            if (state === "rendered") void ask(onRendered);
+            if (state === "loading") {
+              previews.current += 1;
+              setConfirmed(false);
+            }
+            if (state === "rendered") void confirmPreview();
           }}
           bundle={!bundle || bundle.kind === "none" ? null : bundle.bundle}
           storybook={storybookOf(item.app, base)}
@@ -331,6 +352,9 @@ function Variations({
   images,
   imageFolder,
   storybook,
+  shownDigest,
+  version,
+  isConfirmed,
   marks,
   drafts,
   field,
@@ -340,6 +364,10 @@ function Variations({
   item: PageItem;
   bundle: ReviewBundle | null;
   images: ImagesState;
+  shownDigest: string | null;
+  version: PreviewVersion;
+  /** As in `pinsOf`. */
+  isConfirmed: boolean;
   imageFolder: string;
   storybook: string;
   marks: Marks;
@@ -366,7 +394,6 @@ function Variations({
   const variation = story
     ? `${story.slug}/${shown.device}/${shown.theme}`
     : null;
-  const picked = draft?.variation === variation ? draft?.element : null;
   const beforeAfter = story && imagesOf(images, item, story.slug, shown.theme);
   const mark = marks.get(item.story);
   const comments = mark?.verdict === "changes" ? mark.comments : [];
@@ -449,30 +476,18 @@ function Variations({
           )}
           <Preview
             key={variation}
-            storybook={storybook}
+            {...{ storybook, shownDigest }}
             storyId={story.id}
             viewMode={item.shown?.kind === "docs" ? "docs" : "story"}
             theme={schemes.length > 1 ? shown.theme : null}
             device={bundle.devices[shown.device]}
             title={`${item.name}, ${story.name}, ${DEVICES[shown.device].name}, ${shown.theme}`}
             isInspecting={isInspecting}
-            pins={[
-              ...comments.flatMap(({ pin, variation: of }, index) =>
-                pin && of === variation
-                  ? [{ id: String(index), label: String(index + 1), ...pin }]
-                  : [],
-              ),
-              ...(picked
-                ? [
-                    {
-                      ...{ id: "picked", label: "New comment" },
-                      ...{ path: picked.path, name: picked.name },
-                    },
-                  ]
-                : []),
-            ]}
+            pins={pinsOf({
+              ...{ comments, draft, variation, version, isConfirmed },
+            })}
             onPick={(element) => {
-              changeDraft(pickElement(draft, element, variation));
+              changeDraft(pickElement(draft, element, variation, version));
               setInspecting(false);
               field.current?.focus();
             }}
@@ -494,7 +509,7 @@ function Variations({
       )}
       {item.canRequest && item.gate.state !== "removed" && (
         <Comments
-          {...{ item, marks, onChange, field, draft, variation }}
+          {...{ item, marks, onChange, field, draft, variation, version }}
           onDraft={changeDraft}
         />
       )}
@@ -507,6 +522,7 @@ function Comments({
   marks,
   draft,
   variation,
+  version,
   field,
   onDraft,
   onChange,
@@ -516,16 +532,17 @@ function Comments({
   draft: Draft | null;
   /** What the preview shows, such as "outline/phone/dark". */
   variation: string | null;
+  version: PreviewVersion;
   field: RefObject<HTMLTextAreaElement | null>;
   onDraft: (draft: Draft | null) => void;
   onChange: (marks: Marks) => void;
 }) {
   const mark = marks.get(item.story);
   const comments = mark?.verdict === "changes" ? mark.comments : [];
-  const comment = draft && commentOf(draft);
+  const comment = draft && commentOf(draft, version);
   const elsewhere = placeElsewhere(draft, variation);
   /** Nobody can add the draft until the person says what it is about. */
-  const isLost = draft?.lost !== undefined;
+  const waits = draft !== null && isLost(draft, version);
   function add() {
     if (!comment) return;
     onChange(addComment(marks, item, comment));
@@ -566,7 +583,7 @@ function Comments({
               <button
                 type="button"
                 className="link"
-                onClick={() => onDraft(moveDraft(draft, variation))}
+                onClick={() => onDraft(moveDraft(draft, variation, version))}
               >
                 Use the one on the screen
               </button>
@@ -575,25 +592,16 @@ function Comments({
         )}
         {draft?.element && (
           <p className="row">
-            <span>{describePin(draft.element)}.</span>
+            <span>
+              {describePin(draft.element)}
+              {waits && ", in another version of the previews"}.
+            </span>
             <button
               type="button"
               className="link"
               onClick={() => onDraft(forgetElement(draft))}
             >
-              Not about this element
-            </button>
-          </p>
-        )}
-        {isLost && (
-          <p className="row">
-            <span>{draft.lost}, in another version of the previews.</span>
-            <button
-              type="button"
-              className="link"
-              onClick={() => onDraft(forgetElement(draft))}
-            >
-              Not about an element
+              {waits ? "Not about an element" : "Not about this element"}
             </button>
           </p>
         )}
@@ -612,11 +620,11 @@ function Comments({
           <button
             type="submit"
             disabled={!comment}
-            aria-describedby={isLost ? "why-comment-waits" : undefined}
+            aria-describedby={waits ? "why-comment-waits" : undefined}
           >
             Ask for this change
           </button>
-          {isLost && (
+          {waits && (
             <small id="why-comment-waits">
               You cannot add this comment yet. Pick the element again, or press
               "Not about an element".

@@ -21,10 +21,11 @@ export type Mark =
 
 export interface PageComment extends RecordComment {
   /**
-   * The element for the outline in the preview: its selector and its tag. The
-   * record leaves it out, because `text` names the element in words.
+   * The element for the outline in the preview: its selector, its tag, and the
+   * version of the preview that the person picked it in. The record leaves it
+   * out, because `text` names the element in words.
    */
-  pin?: { path: string; name: string };
+  pin?: { path: string; name: string; version: string };
 }
 
 /** By `story`. A story of an older review can be missing in the page. */
@@ -155,25 +156,17 @@ export const storageKey = (
 ): string =>
   `design-kit.review-page.${what} ${JSON.stringify([host, repository, change.id])}`;
 
-/** Names the previews of an item. Null when there are none. */
-export type VersionOf = (story: string) => string | null;
-
-export const writeMarks = (marks: Marks, versionOf: VersionOf): string =>
-  JSON.stringify(
-    [...marks].map(([story, mark]) => [story, mark, versionOf(story)]),
-  );
+export const writeMarks = (marks: Marks): string => JSON.stringify([...marks]);
 
 /**
  * Leaves out each mark that the page itself would not have made for this
  * version. The build of a new commit can still run while `gate.json` has it
  * already. So an approval stays when its hash is right, also without a preview.
- * A comment stays too, but its pin goes when the previews are other ones,
- * because the selector can lead to another element there.
+ * A comment stays too, and `pinsOf` decides whether its element still counts.
  */
 export function readMarks(
   text: string | null,
   items: readonly PageItem[],
-  versionOf: VersionOf,
 ): Marks {
   const marks = new Map<string, Mark>();
   let entries: unknown;
@@ -185,16 +178,15 @@ export function readMarks(
   if (!Array.isArray(entries)) return marks;
   for (const entry of entries) {
     if (!Array.isArray(entry)) continue;
-    const [story, value, version]: unknown[] = entry;
+    const [story, value]: unknown[] = entry;
     if (typeof story !== "string") continue;
-    const now = versionOf(story);
-    const mark = readMark(value, now !== null && version === now);
+    const mark = readMark(value);
     if (mark && isPossible(items, story, mark)) marks.set(story, mark);
   }
   return marks;
 }
 
-function readMark(value: unknown, hasPins: boolean): Mark | null {
+function readMark(value: unknown): Mark | null {
   if (!isRecord(value)) return null;
   const { verdict, hash, comments } = value;
   if (verdict === "approved")
@@ -203,13 +195,14 @@ function readMark(value: unknown, hasPins: boolean): Mark | null {
   const read = comments.flatMap((comment: unknown): PageComment[] => {
     if (!isRecord(comment) || typeof comment.text !== "string") return [];
     const { text, variation, pin } = comment;
-    const { path, name } = hasPins && isRecord(pin) ? pin : {};
+    const { path, name, version } = isRecord(pin) ? pin : {};
     return [
       {
         text,
         ...(typeof variation === "string" && { variation }),
         ...(typeof path === "string" &&
-          typeof name === "string" && { pin: { path, name } }),
+          typeof name === "string" &&
+          typeof version === "string" && { pin: { path, name, version } }),
       },
     ];
   });

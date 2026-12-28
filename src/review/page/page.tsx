@@ -37,10 +37,10 @@ import {
   type Marks,
   readMarks,
   storageKey,
-  type VersionOf,
   writeMarks,
 } from "./marks";
 import { placeLink, type Step, STEPS, usePlace } from "./place";
+import { OUTDATED_VERSION, versionOf } from "./version";
 
 const darkQuery = () => matchMedia("(prefers-color-scheme: dark)");
 function watchScheme(listener: () => void): () => void {
@@ -96,46 +96,30 @@ function writeStored(key: string, text: string): void {
   }
 }
 
-/** Two commits can have the same previews, and then each element is the same. */
-function versionsOf({
-  gate,
-  bundles,
-}: Pick<PageData, "gate" | "bundles">): VersionOf {
-  const apps = new Map(gate.items.map(({ story, app }) => [story, app]));
-  return (story) => {
-    const state = bundles.get(apps.get(story) ?? "");
-    return !state || state.kind === "none"
-      ? null
-      : state.bundle.digests.storybook;
-  };
-}
-
-function useMarks(data: PageData, items: readonly PageItem[]) {
-  const key = storageKey(data.gate, "marks");
-  const versionOf = useMemo(() => versionsOf(data), [data]);
+function useMarks({ gate }: PageData, items: readonly PageItem[]) {
+  const key = storageKey(gate, "marks");
   const [marks, setMarks] = useState<Marks>(() =>
-    readMarks(readStored(key), items, versionOf),
+    readMarks(readStored(key), items),
   );
   // An approval waits for the server, and the person can comment meanwhile.
   const latest = useRef(marks);
   function change(next: Marks) {
     latest.current = next;
     setMarks(next);
-    writeStored(key, writeMarks(next, versionOf));
+    writeStored(key, writeMarks(next));
   }
   return [marks, change, latest] as const;
 }
 
-function openDrafts(data: PageData): DraftStore {
-  const key = storageKey(data.gate, "drafts");
-  const versionOf = versionsOf(data);
-  const drafts = new Map(readDrafts(readStored(key), versionOf));
+function openDrafts({ gate }: PageData): DraftStore {
+  const key = storageKey(gate, "drafts");
+  const drafts = new Map(readDrafts(readStored(key)));
   return {
     get: (story) => drafts.get(story) ?? null,
     set(story, draft) {
       if (draft) drafts.set(story, draft);
       else drafts.delete(story);
-      writeStored(key, formatDrafts(drafts, versionOf));
+      writeStored(key, formatDrafts(drafts));
     },
   };
 }
@@ -150,7 +134,7 @@ const OUTDATED =
   "There is a newer version of this review, so you cannot approve anything here. Load the page again.";
 
 function Review({ data }: { data: PageData }) {
-  const { gate, bundles, images } = data;
+  const { gate, bundles, images, shown } = data;
   const [isOutdated, setOutdated] = useState(false);
   const items = useMemo(() => {
     const all = listPageItems(gate, bundles);
@@ -241,6 +225,16 @@ function Review({ data }: { data: PageData }) {
                 {...{ item, marks, drafts }}
                 bundle={bundles.get(item.app.id) ?? null}
                 images={images.get(item.app.id) ?? { kind: "none" }}
+                shownDigest={shown.get(item.app.id) ?? null}
+                version={
+                  isOutdated
+                    ? OUTDATED_VERSION
+                    : versionOf(
+                        item,
+                        bundles.get(item.app.id),
+                        shown.get(item.app.id),
+                      )
+                }
                 base={document.baseURI}
                 next={open.find((one) => one !== item) ?? null}
                 onChange={change}

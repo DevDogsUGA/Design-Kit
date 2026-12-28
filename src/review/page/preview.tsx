@@ -40,6 +40,7 @@ export type PickedElement = (FrameReport & { type: "pick" })["element"];
  */
 export function Preview({
   storybook,
+  shownDigest,
   storyId,
   viewMode,
   theme,
@@ -53,6 +54,8 @@ export function Preview({
 }: {
   /** Address of the folder with the built Storybook. */
   storybook: string;
+  /** Null when nobody can tell which files the folder has. */
+  shownDigest: string | null;
   storyId: string;
   viewMode: "story" | "docs";
   /** Null when the app has one color scheme. */
@@ -73,6 +76,9 @@ export function Preview({
     url.searchParams.set("viewMode", viewMode);
     url.searchParams.set("id", storyId);
     if (theme) url.searchParams.set("globals", `theme:${theme}`);
+    // Each build has the same address, and GitHub Pages lets a browser keep a
+    // file for ten minutes. Without this the page can show an older build.
+    if (shownDigest) url.searchParams.set("build", shownDigest.slice(0, 16));
     return url.href;
   });
   const hasRendered = useRef(false);
