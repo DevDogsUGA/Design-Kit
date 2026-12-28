@@ -19,7 +19,7 @@
     },
     "framework": { "enum": ["vite", "vinext"] },
     "colorSchemes": {
-      "description": "Color schemes that the app supports. Storybook gets a theme switcher for both, and a dark docs page for dark alone. Without this key, a .dark rule in the theme file means both.",
+      "description": "Color schemes that the app supports. Storybook gets a theme switcher for both, and a dark docs page for dark alone. Without this key, a dark theme in the theme file means both.",
       "type": "array",
       "items": { "type": "string", "enum": ["light", "dark"] },
       "minItems": 1,

@@ -45,7 +45,6 @@ import {
 } from "../core/paths";
 import {
   applyTextEdits,
-  createProjectImports,
   fileExports,
   findImportedFile,
   isFallbackStory,
@@ -93,6 +92,7 @@ import {
   changeProject,
   CommandFailure,
   createResult,
+  createWorkingImports,
   describeOutput,
   displayPath,
   errorDiagnostic,
@@ -228,7 +228,7 @@ async function promoteLocked(
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
 
   const { paths } = project;
-  const imports = createProjectImports(paths, project.components);
+  const imports = createWorkingImports(paths, project.components);
   const names: string[] = [];
   const inPlace = new Set<string>();
   for (const name of new Set(options.components)) {

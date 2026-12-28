@@ -1192,6 +1192,22 @@ export const X = [A, B, styles, load, computed, cn];
     );
   });
 
+  // TypeScript adds no extension to an entry of "imports".
+  it.each([
+    [{ "#ui": `./${UI}/index.ts` }, "./components/ui/button"],
+    [{ "#ui/*": `./${UI}/*` }, "./components/ui/button"],
+    [{ "#ui/*": `./${UI}/*.tsx` }, "#ui/button"],
+  ])("writes an import that works for %j", async (imports, expected) => {
+    configure(UI, "#ui");
+    write("package.json", {
+      ...{ name: "app", packageManager: "pnpm@12.21.0", imports },
+    });
+    draft("button");
+    write("src/app.tsx", 'import { X } from "~/components/ui-draft/button";\n');
+    await promote("button");
+    expect(read("src/app.tsx")).toBe(`import { X } from "${expected}";\n`);
+  });
+
   it("rewrites module code in MDX, and leaves examples and text alone", async () => {
     draft("button");
     const page = (specifier: string) => `---

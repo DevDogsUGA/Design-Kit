@@ -33,7 +33,7 @@ export interface DesignKitConfig {
   schemaVersion: 1;
   kitVersion: string;
   framework: Framework;
-  /** Missing in a config from 0.1.0. Then a `.dark` rule in the theme decides. */
+  /** Missing in a config from 0.1.0. Then a dark theme in the CSS decides. */
   colorSchemes?: ColorScheme[];
   paths: DesignKitPaths;
   storyCoverage?: { exclude?: string[] };

@@ -524,8 +524,8 @@ function createComponentImports(
   const paths = resolveProjectPaths(appDir, config);
   const { ui, draft, hooks } = paths;
   const imports = createWorkingImports(paths, components);
-  // Uses the alias also where an import through it finds no file, as `promote`
-  // and earlier versions of `add` do.
+  // Uses the alias also where an import through it finds no file, as earlier
+  // versions of `add` and `promote` did.
   const aliasImports = createProjectImports(paths, components);
   const draftAlias = readDraftAlias(components, config);
 
