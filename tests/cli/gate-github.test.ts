@@ -664,8 +664,10 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     });
 
     it("sets no success when it cannot write the file", async () => {
-      const result = await run("--out", join(folder, "missing", "gate.json"));
-      expect(result.exitCode).toBe(1);
+      // A file is where its folder would be.
+      writeFileSync(join(folder, "blocked"), "");
+      const result = await run("--out", join(folder, "blocked", "gate.json"));
+      expect(result.exitCode).toBe(2);
       expect(github.allStatesOf()).toEqual(["pending"]);
     });
 
@@ -1071,7 +1073,7 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     fetchFolders();
     git(join(temporary, "head"), "rm", "--quiet", "--cached", "README.md");
     const result = await check();
-    expect(result.exitCode).toBe(1);
+    expect(result.exitCode).toBe(2);
     expect(result.diagnostics[0]?.message).toContain("--head-dir");
     expect(github.allStatesOf()).toEqual(["pending"]);
   });

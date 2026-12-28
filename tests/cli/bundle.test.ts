@@ -730,11 +730,12 @@ exports.chromium = {
         ...[variation, theme, state],
       ]),
     ).toEqual([
+      // The first one of each item comes before the others.
       ["plain", "light", "changed"],
+      ["plain", "light", "failed"],
       ["plain", "dark", "changed"],
       ["loud", "light", "same"],
       ["loud", "dark", "same"],
-      ["plain", "light", "failed"],
       ["plain", "dark", "failed"],
     ]);
     expect(readdirSync(join(out, "images"))).toHaveLength(8);
