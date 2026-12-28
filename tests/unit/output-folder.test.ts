@@ -172,6 +172,11 @@ describe("replaceFolder", () => {
       writeFileSync(join(folder, "a.txt"), text);
       return Promise.resolve(problem);
     };
+  /** The name of a kept output with only the file `name`. */
+  const keptName = (text: string, name = "a.txt") => {
+    const hash = createHash("sha256").update(text).digest("hex");
+    return `.out.old-${digestOfFiles(new Map([[name, hash]]))?.slice(0, 16)}`;
+  };
   /** What is in `root`. A leftover of a run would be there too. */
   const names = () => readdirSync(root).sort();
 
@@ -188,11 +193,10 @@ describe("replaceFolder", () => {
     });
     expect(answer).toEqual({
       kind: "written",
-      kept: { replaced: path(".out.old"), changed: [] },
+      kept: { replaced: path(keptName("old", "old.txt")), changed: [] },
     });
     expect(readdirSync(path("out"))).toEqual(["a.txt"]);
-    expect(readdirSync(path(".out.old"))).toEqual(["old.txt"]);
-    expect(names()).toEqual([".out.old", "out"]);
+    expect(names()).toEqual([keptName("old", "old.txt"), "out"]);
   });
 
   it("keeps nothing of an empty folder", async () => {
@@ -222,52 +226,59 @@ describe("replaceFolder", () => {
 
     it("keeps only the last one when nobody changed it", async () => {
       for (const text of ["1", "2", "3", "4"]) await run(text);
-      expect(names()).toEqual([".out.old", "out"]);
-      expect([read(".out.old/a.txt"), read("out/a.txt")]).toEqual(["3", "4"]);
+      expect(names()).toEqual([keptName("3"), "out"]);
+      expect(read(`${keptName("3")}/a.txt`)).toBe("3");
+      expect(read("out/a.txt")).toBe("4");
+    });
+
+    it("keeps one when two runs write the same", async () => {
+      for (const text of ["1", "1", "1"]) await run(text);
+      expect(names()).toEqual([keptName("1"), "out"]);
     });
 
     onUnix("keeps a save through a file that was open", async () => {
       await run("1");
-      const file = openSync(path("out/a.txt"), "w");
-      writeSync(file, "1");
+      const file = openSync(path("out/a.txt"), "r+");
       expect(await run("2")).toMatchObject({ kind: "written" });
       writeSync(file, "mine", 0);
       closeSync(file);
-      const kept = {
-        replaced: path(".out.old-2"),
-        changed: [path(".out.old")],
-      };
-      expect(await run("3")).toEqual({ kind: "written", kept });
-      expect(await run("4")).toEqual({ kind: "written", kept });
-      expect(names()).toEqual([".out.old", ".out.old-2", "out"]);
-      expect(read(".out.old/a.txt")).toBe("mine");
-      expect(read(".out.old-2/a.txt")).toBe("3");
+      const changed = [path(keptName("1"))];
+      expect(await run("3")).toEqual({
+        ...{ kind: "written" },
+        kept: { replaced: path(keptName("2")), changed },
+      });
+      expect(await run("4")).toEqual({
+        ...{ kind: "written" },
+        kept: { replaced: path(keptName("3")), changed },
+      });
+      expect(read(`${keptName("1")}/a.txt`)).toBe("mine");
+      expect(names()).toEqual([keptName("1"), keptName("3"), "out"].toSorted());
     });
 
     it("keeps one that someone changes right before its move", async () => {
       await run("1");
       await run("2");
       const answer = await run("3", (from, to) => {
-        if (from === path(".out.old")) write(".out.old/a.txt", "mine");
+        if (from === path(keptName("1")))
+          write(`${keptName("1")}/a.txt`, "mine");
         renameSync(from, to);
       });
       const [work = ""] = names();
       expect(answer).toEqual({
         kind: "written",
         kept: {
-          replaced: path(".out.old"),
-          changed: [path(`${work}/earlier`)],
+          replaced: path(keptName("2")),
+          changed: [path(`${work}/${keptName("1")}`)],
         },
       });
-      expect(names()).toEqual([work, ".out.old", "out"]);
-      expect(read(`${work}/earlier/a.txt`)).toBe("mine");
-      expect(read(".out.old/a.txt")).toBe("2");
+      expect(names()).toEqual([work, keptName("2"), "out"]);
+      expect(read(`${work}/${keptName("1")}/a.txt`)).toBe("mine");
     });
 
     it("says where the old one is when it cannot move it", async () => {
       await run("1");
       const answer = await run("2", (from, to) => {
-        if (to === path(".out.old")) throw new Error("It is locked.");
+        if (to === path(keptName("1"))) throw new Error("It is locked.");
         renameSync(from, to);
       });
       const [work = ""] = names();
@@ -277,13 +288,12 @@ describe("replaceFolder", () => {
       expect(read("out/a.txt")).toBe("2");
     });
 
-    it("never touches another file with that name", async () => {
-      write(".out.old", "mine");
-      await run("1");
-      expect(await run("2")).toMatchObject({
-        kept: { replaced: path(".out.old-2"), changed: [path(".out.old")] },
-      });
-      expect(read(".out.old")).toBe("mine");
+    it("never touches a folder of a person with a similar name", async () => {
+      const others = [".out.old", ".out.old-2", ".out.old-0123456789abcdef"];
+      for (const name of others) write(`${name}/a.txt`, "1");
+      for (const text of ["1", "2", "3"]) await run(text);
+      expect(names()).toEqual([...others, keptName("2"), "out"].toSorted());
+      for (const name of others) expect(read(`${name}/a.txt`)).toBe("1");
     });
   });
 

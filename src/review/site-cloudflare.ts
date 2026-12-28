@@ -36,9 +36,11 @@ const WRAPPER = "design-kit-site:";
  * Wrangler sends each call of Cloudflare's API to the address in its variable,
  * also in the programs that a plugin starts. Up to at least 4.40 it calls the
  * API for `ai` with remote bindings off. Before such a call it can renew the
- * sign-in of the person at a second address. Nothing connects to port 1.
+ * sign-in of the person at a second address, and first it asks the host of that
+ * one whether it needs a login. Nothing connects to port 1.
  */
-const NO_API = "http://127.0.0.1:1/remote-bindings-are-off";
+const NO_HOST = "127.0.0.1:1";
+const NO_API = `http://${NO_HOST}/remote-bindings-are-off`;
 
 export function wrapCloudflare({
   appDir,
@@ -54,6 +56,7 @@ export function wrapCloudflare({
   if (!remoteBindings) {
     process.env.CLOUDFLARE_API_BASE_URL = NO_API;
     process.env.WRANGLER_TOKEN_URL = NO_API;
+    process.env.WRANGLER_AUTH_DOMAIN = NO_HOST;
   }
   let isReached = false;
   function limit(options: Options): Options {

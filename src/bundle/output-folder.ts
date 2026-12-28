@@ -186,6 +186,19 @@ function realPlace(path: string): string {
 
 // ---- Replacing a folder
 
+/**
+ * Names the files of a folder and their content. A kept folder has it in its
+ * name, so no other folder counts as one, and an edit shows. Null when nobody can
+ * read the folder, or when it has a link.
+ */
+function codeOf(folder: string): string | null {
+  try {
+    return digestOfFiles(hashFiles(folder))?.slice(0, 16) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** False when the folder has anything in it, or is not there. */
 function removeEmpty(folder: string): boolean {
   try {
@@ -243,7 +256,7 @@ export function describeKept(
  *
  * A program can have a file of the old output open and write to it later, and no
  * look finds that. So the old output stays next to the new one until the next
- * run, which deletes it only when `refusal` finds nothing in it.
+ * run, which deletes it only when nothing in it changed.
  */
 export async function replaceFolder<Problem>({
   out,
@@ -299,36 +312,29 @@ export async function replaceFolder<Problem>({
   function keepOld(): KeptOutput {
     const changed: string[] = [];
     if (removeEmpty(old)) return { replaced: null, changed };
-    for (let number = 1; ; number++) {
-      const place = join(
-        dirname(out),
-        `.${basename(out)}.old${number === 1 ? "" : `-${number}`}`,
-      );
-      try {
-        if (lstatSync(place, { throwIfNoEntry: false })) {
-          if (!isUntouched(place)) {
-            changed.push(place);
-            continue;
-          }
-          const earlier = join(work, "earlier");
-          rename(place, earlier);
-          // Someone can save a file here too before the move.
-          if (isUntouched(earlier)) unwanted.push(earlier);
-          else changed.push(earlier);
-        }
-        rename(old, place);
-        return { replaced: place, changed };
-      } catch {
-        return { replaced: old, changed };
-      }
-    }
-  }
-
-  function isUntouched(folder: string): boolean {
+    const [parent, start] = [dirname(out), `.${basename(out)}.old-`];
     try {
-      return refusal(folder) === null;
+      for (const name of readdirSync(parent)) {
+        const code = name.startsWith(start) ? name.slice(start.length) : "";
+        if (!/^[0-9a-f]{16}$/.test(code)) continue;
+        const place = join(parent, name);
+        if (codeOf(place) !== code) {
+          changed.push(place);
+          continue;
+        }
+        const earlier = join(work, name);
+        rename(place, earlier);
+        // Someone can save a file here too before the move.
+        if (codeOf(earlier) === code) unwanted.push(earlier);
+        else changed.push(earlier);
+      }
+      const code = codeOf(old);
+      if (code === null) return { replaced: old, changed };
+      const place = join(parent, start + code);
+      rename(old, place);
+      return { replaced: place, changed };
     } catch {
-      return false;
+      return { replaced: old, changed };
     }
   }
 

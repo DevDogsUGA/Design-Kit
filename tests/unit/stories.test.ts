@@ -308,6 +308,8 @@ describe("transformRegistryStory", () => {
     'const meta = preview.meta({ tags: ["agreed"] });\nexport default meta;\nexport const A = meta.story({ args: { label: meta.input["tags"] } });',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nconst { tags: list } = meta as Meta;\nexport const A = { args: { list } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nconst alias = meta;\nexport const A = { args: { label: alias.tags[0] } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst label = (meta) => meta.tags[0];\nexport const A = { args: { label: label(meta) } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst label = (one) => one.tags[0];\nexport const A = { args: { label: label(meta as Meta) } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nconst last = () => first.tags;\nconst first = meta;\nexport const A = { render: (args) => last() };',
   ])("changes no tag that the story shows: %j", (story) => {
     expect(() => setStoryStatus(story, "proposed")).toThrow(
@@ -322,6 +324,7 @@ describe("transformRegistryStory", () => {
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: (args) => args.tags.join() };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { tags: [...meta.tags, "x"] };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: (meta) => meta.tags.join() };',
+    'const meta = { tags: ["agreed"], component: Card };\nexport default meta;\nexport const A = { args: { name: nameOf(meta.component) } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: ({ meta }) => meta.tags.join() };',
   ])("changes the tag when the story shows other tags: %j", (story) => {
     expect(setStoryStatus(story, "proposed")).toBe(
