@@ -366,8 +366,8 @@ function assertOnlyTags(
 }
 
 /**
- * True for `meta.tags` or `const { tags } = meta` anywhere but in other tags. The
- * new tag would then change what the story shows.
+ * True for `meta.tags`, `const { tags } = meta` or `label(meta)` anywhere but in
+ * other tags. The new tag could then change what the story shows.
  */
 function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
   const name = file.statements
@@ -415,6 +415,17 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
           ts.isSatisfiesExpression(node) ||
           ts.isNonNullExpression(node)) &&
         isOfMeta(node.expression);
+  /** The meta itself, and not one of its parts such as `meta.component`. */
+  const isWholeMeta = (node: Node): boolean =>
+    ts.isPropertyAccessExpression(node)
+      ? node.name.text === "input" && isWholeMeta(node.expression)
+      : ts.isIdentifier(node)
+        ? isOfMeta(node)
+        : (ts.isParenthesizedExpression(node) ||
+            ts.isAsExpression(node) ||
+            ts.isSatisfiesExpression(node) ||
+            ts.isNonNullExpression(node)) &&
+          isWholeMeta(node.expression);
   const addNames = (node: Node): void => {
     if (
       ts.isVariableDeclaration(node) &&
@@ -446,7 +457,11 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
         node.name.elements.some((part) =>
           isTags(part.propertyName ?? part.name),
         ));
-    return isRead || (ts.forEachChild(node, visit) ?? false);
+    // Nothing here follows the meta into a function, which can read the tags.
+    const isPassed =
+      (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
+      (node.arguments ?? []).some(isWholeMeta);
+    return isRead || isPassed || (ts.forEachChild(node, visit) ?? false);
   };
   return visit(file);
 }

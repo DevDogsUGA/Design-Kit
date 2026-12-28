@@ -216,16 +216,19 @@ describe("design-kit review-page", () => {
     const old = second.diagnostics.find(
       ({ id }) => id === "review-page.old-output",
     );
-    expect(old?.message).toContain(path(".out.old"));
+    const [kept = ""] = readdirSync(path(".")).filter((name) =>
+      name.startsWith(".out.old-"),
+    );
+    expect(old?.message).toContain(path(kept));
     // A program that had the file open saves it now.
-    write(".out.old/index.html", "mine");
+    write(`${kept}/index.html`, "mine");
     expect((await run()).diagnostics).toContainEqual(
       expect.objectContaining({
         ...{ id: "review-page.old-output-changed", severity: "warning" },
-        message: expect.stringContaining(path(".out.old")) as string,
+        message: expect.stringContaining(path(kept)) as string,
       }),
     );
-    expect(read(".out.old/index.html")).toBe("mine");
+    expect(read(`${kept}/index.html`)).toBe("mine");
   });
 
   it.each([

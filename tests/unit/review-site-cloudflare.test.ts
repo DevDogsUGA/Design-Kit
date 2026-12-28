@@ -313,25 +313,28 @@ export default [(await unstable_startWorker(${WORKER})).config.input, await star
   });
 });
 
-// The second one renews the sign-in of the person.
-describe.each(["CLOUDFLARE_API_BASE_URL", "WRANGLER_TOKEN_URL"])(
-  "the address of Cloudflare in %s",
-  (variable) => {
-    // Another program than this one, such as `wrangler dev`, gets it too.
-    const config = `import { execFileSync } from "node:child_process";
+// The last two are for the sign-in of the person. The host gets "https://".
+describe.each([
+  ["CLOUDFLARE_API_BASE_URL", "", "http://127.0.0.1:1/remote-bindings-are-off"],
+  ["WRANGLER_TOKEN_URL", "", "http://127.0.0.1:1/remote-bindings-are-off"],
+  ["WRANGLER_AUTH_DOMAIN", "https://", "127.0.0.1:1"],
+])("the address of Cloudflare in %s", (variable, protocol, address) => {
+  // Another program than this one, such as `wrangler dev`, gets it too.
+  const config = `import { execFileSync } from "node:child_process";
 export default execFileSync(process.execPath, ["-p", "process.env.${variable}"], { encoding: "utf8" }).trim();`;
 
-    it("leads nowhere, for the bindings that ignore the setting", async () => {
-      const { result } = run(config);
-      expect(result).toBe("http://127.0.0.1:1/remote-bindings-are-off");
-      await expect(fetch(String(result))).rejects.toThrow("fetch failed");
-    });
+  it("leads nowhere, for the bindings that ignore the setting", async () => {
+    const { result } = run(config);
+    expect(result).toBe(address);
+    await expect(fetch(protocol + String(result))).rejects.toThrow(
+      "fetch failed",
+    );
+  });
 
-    it("stays when the project allows remote bindings", () => {
-      expect(run(config, { remoteBindings: true }).result).toBe("undefined");
-    });
-  },
-);
+  it("stays when the project allows remote bindings", () => {
+    expect(run(config, { remoteBindings: true }).result).toBe("undefined");
+  });
+});
 
 describe("a binding that the preview cannot turn off", () => {
   it("stops the start, and the message names it", () => {
