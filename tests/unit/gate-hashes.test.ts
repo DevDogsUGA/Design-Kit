@@ -9,7 +9,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { DEFAULT_PATHS, DesignKitConfigError } from "../../src/core/config";
 import {
   compareItems,
@@ -124,13 +132,23 @@ const INSTALL: Edit = {
 let folder: string;
 let trusted: string;
 let base: ReviewHashes;
+/** The checkouts of the test that runs. A hook such as `beforeAll` keeps its own. */
+let made: string[] = [];
 
 beforeAll(async () => {
   folder = mkdtempSync(join(tmpdir(), "design-kit-gate-"));
   trusted = checkout(INSTALL);
   base = await read(checkout());
 });
-afterAll(() => rmSync(folder, { recursive: true, force: true }));
+// Windows needs more than 30 seconds to delete the checkouts of all tests at once.
+beforeEach(() => {
+  made = [];
+});
+afterEach(() => made.forEach(remove));
+afterAll(() => remove(folder));
+
+const remove = (path: string) =>
+  rmSync(path, { recursive: true, force: true, maxRetries: 5 });
 
 function git(cwd: string, args: string[], input?: string): string {
   return execFileSync("git", ["-c", "core.autocrlf=false", ...args], {
@@ -155,6 +173,7 @@ function checkout({
   submodules = [],
 }: Edit = {}): string {
   const root = mkdtempSync(join(folder, "repo-"));
+  made.push(root);
   git(root, ["init", "-q"]);
   for (const [path, content] of Object.entries({ ...MAIN, ...files }))
     if (content !== null) write(root, path, content);
