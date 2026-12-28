@@ -3171,8 +3171,31 @@ describe("an alias that tsconfig.json does not have", () => {
     const second = await init();
     expect(second).toMatchObject({ exitCode: 0, created: [], updated: [] });
     expect(snapshot()).toEqual(before);
-    const { diagnostics } = await strictDoctor();
-    expect(invalidAliases(diagnostics)).toEqual([]);
+
+    // doctor finds what it finds with the entries that the README names. `add`
+    // writes the relative import when the alias does not lead to the file.
+    const DIALOG = "src/parts/ui/dialog.tsx";
+    const dialog = (specifier: string) =>
+      `import { Button } from "${specifier}";\nexport const Dialog = () => <Button />;\n`;
+    write(DIALOG, dialog("./button"));
+    const strict = await strictDoctor();
+    expect(invalidAliases(strict.diagnostics)).toEqual([]);
+    const manifest = JSON.parse(read("package.json")) as { imports: object };
+    const others = Object.entries(manifest.imports).filter(
+      ([key]) => !/^#(ui|hooks)/.test(key),
+    );
+    writeJson("package.json", {
+      ...manifest,
+      imports: {
+        ...Object.fromEntries(others),
+        "#ui/*": "./src/parts/ui/*.tsx",
+        "#hooks/*": "./src/parts/hooks/*.ts",
+      },
+    });
+    write(DIALOG, dialog("#ui/button"));
+    const usual = await strictDoctor();
+    expect(strict.diagnostics).toEqual(usual.diagnostics);
+    expect(strict.exitCode).toBe(usual.exitCode);
   });
 
   it.each([
@@ -3210,7 +3233,11 @@ describe("an alias that tsconfig.json does not have", () => {
     const { exitCode, diagnostics } = await strictDoctor();
     expect(exitCode).toBe(1);
     expect(invalidAliases(diagnostics)).toEqual([
-      expect.objectContaining({ message: expect.stringContaining(text) }),
+      expect.objectContaining({
+        // The ui folder is always an error. shadcn stops at the other two.
+        severity: "error",
+        message: expect.stringContaining(text),
+      }),
     ]);
   });
 

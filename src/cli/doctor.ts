@@ -260,14 +260,14 @@ function checkComponentsJson(
     return;
   }
   const { aliases, resolved, isRadixBase, style } = components.config;
-  for (const { key, message } of findMissingAliases(
+  for (const { key, message, stopsShadcn } of findMissingAliases(
     appDir,
     components.config,
   )) {
     diagnostics.push({
       id: "components.invalid",
-      // `add` and `promote` need the ui folder.
-      severity: key === "ui" ? "error" : "warning",
+      // `add` and `promote` need the ui folder, and `add` needs shadcn.
+      severity: key === "ui" || stopsShadcn ? "error" : "warning",
       message,
       file: "components.json",
     });
