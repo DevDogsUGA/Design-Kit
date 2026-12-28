@@ -24,8 +24,9 @@ on:
   issue_comment:
     types: [created, edited, deleted]
   # A pull request can change its own "Design build", and then nothing starts this
-  # workflow. This run looks for open pull requests without the status, for those
-  # that changed after it, and for those whose last run stopped before its end.
+  # workflow. Nothing starts it either when a person loses the write access. This
+  # run looks for open pull requests that passed, that have no status or that
+  # changed after it, and for those whose last run stopped before its end.
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
@@ -122,20 +123,24 @@ jobs:
               if [ "$(grep --count . <<< "$list" || true)" -gt 200 ]; then
                 echo "::warning::There are more than 200 open pull requests. This run looks at the 200 with the newest change."
               fi
-              # A status needs a new run in three cases:
-              # 1. The pull request changed after it. A comment is a change too,
+              # A status needs a new run in four cases:
+              # 1. It is a success. The person who approved can have lost the write
+              #    access, or the run after a deleted approval can have failed, and
+              #    the pull request shows neither.
+              # 2. The pull request changed after it. A comment is a change too,
               #    and its run can have failed. A new status is newer than the
               #    change, so the next day finds nothing to do.
-              # 2. Its run stopped before the end and left one of three texts. No
+              # 3. Its run stopped before the end and left one of three texts. No
               #    run takes 30 minutes.
-              # 3. It waits for the end of another pull request with this commit,
-              #    and that one is closed now.
+              # 4. It waits for the end of another pull request with this commit,
+              #    and that one is closed now. The end of that one starts a run
+              #    too, but that can have failed.
               while read -r number commit updated; do
                 if [ -z "$number" ]; then continue; fi
                 owners="$(grep --count " $commit " <<< "$list")"
                 if ! found="$(UPDATED="$updated" OWNERS="$owners" gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '
                   .statuses[] | select(.context == "Design review") | (.description // "") as $text |
-                  if env.UPDATED >= .updated_at then "again"
+                  if .state == "success" or env.UPDATED >= .updated_at then "again"
                   elif .state != "pending" then "done"
                   elif ($text == "The check runs." or $text == "The check runs again." or $text == "The pull request, its reviews or its merge base changed during each try. Run the check again.") and (.updated_at | fromdateiso8601) < now - 1800 then "again"
                   elif env.OWNERS == "1" and ($text | startswith("Close all but one of the pull requests ")) then "again"

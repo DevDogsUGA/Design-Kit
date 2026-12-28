@@ -11,6 +11,7 @@ import {
 import { fileURLToPath } from "node:url";
 import type * as TsMorph from "ts-morph";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
+import { readBindings, withoutTypes } from "./bindings";
 import {
   type ComponentsConfig,
   type ResolvedProjectPaths,
@@ -367,7 +368,8 @@ function assertOnlyTags(
 
 /**
  * True for `meta.tags`, `const { tags } = meta` or `label(meta)` anywhere but in
- * other tags. The new tag could then change what the story shows.
+ * other tags. The new tag could then change what the story shows. It follows the
+ * meta to other names, and each use that it does not know may read the tags.
  */
 function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
   const name = file.statements
@@ -383,87 +385,86 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
     )?.name;
   if (!name || !ts.isIdentifier(name)) return false;
 
-  const isTags = (node: Node | undefined) =>
+  const bindings = readBindings(ts, file);
+  const keyOf = (node: Node | undefined): string | null =>
     node !== undefined &&
-    (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
-    node.text === "tags";
-  const hasName = (binding: TsMorph.ts.BindingName, text: string): boolean =>
-    ts.isIdentifier(binding)
-      ? binding.text === text
-      : binding.elements.some(
-          (part) => ts.isBindingElement(part) && hasName(part.name, text),
-        );
-  /** A parameter of a function around it with the name of the meta. */
-  const isParameter = (node: TsMorph.ts.Identifier): boolean => {
-    for (let around: Node = node; around !== file; around = around.parent)
-      if (
-        ts.isFunctionLike(around) &&
-        around.parameters.some((one) => hasName(one.name, node.text))
-      )
-        return true;
-    return false;
-  };
-  const names = new Set([name.text]);
-  /** Also for `meta.input`, `(meta as Meta)`, and another name of the meta. */
-  const isOfMeta = (node: Node): boolean =>
-    ts.isIdentifier(node)
-      ? names.has(node.text) && !isParameter(node)
-      : (ts.isPropertyAccessExpression(node) ||
-          ts.isElementAccessExpression(node) ||
-          ts.isParenthesizedExpression(node) ||
-          ts.isAsExpression(node) ||
-          ts.isSatisfiesExpression(node) ||
-          ts.isNonNullExpression(node)) &&
-        isOfMeta(node.expression);
-  /** The meta itself, and not one of its parts such as `meta.component`. */
-  const isWholeMeta = (node: Node): boolean =>
-    ts.isPropertyAccessExpression(node)
-      ? node.name.text === "input" && isWholeMeta(node.expression)
-      : ts.isIdentifier(node)
-        ? isOfMeta(node)
-        : (ts.isParenthesizedExpression(node) ||
-            ts.isAsExpression(node) ||
-            ts.isSatisfiesExpression(node) ||
-            ts.isNonNullExpression(node)) &&
-          isWholeMeta(node.expression);
-  const addNames = (node: Node): void => {
+    (ts.isIdentifier(node) || ts.isStringLiteralLike(node))
+      ? node.text
+      : null;
+  /** In the tags of a story, and not in a value such as `args: { tags }`. */
+  const isInTags = (node: Node): boolean =>
+    !ts.isSourceFile(node) &&
+    ((ts.isPropertyAssignment(node) &&
+      keyOf(node.name) === "tags" &&
+      !ts.isPropertyAssignment(withoutTypes(ts, node.parent).parent)) ||
+      isInTags(node.parent));
+  /** Every name of the meta. It grows while the loop runs. */
+  const names = new Set<Node>([name]);
+
+  /** Follows one use of the meta. True when the tags can be read there. */
+  function isReadAt(use: Node): boolean {
+    const node = withoutTypes(ts, use);
+    const { parent } = node;
     if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer !== undefined &&
-      isOfMeta(node.initializer)
+      (ts.isPropertyAccessExpression(parent) ||
+        ts.isElementAccessExpression(parent)) &&
+      parent.expression === node
+    ) {
+      const key = ts.isPropertyAccessExpression(parent)
+        ? parent.name.text
+        : ts.isStringLiteralLike(parent.argumentExpression)
+          ? parent.argumentExpression.text
+          : null;
+      // `meta.input` is the same object.
+      return key === "input"
+        ? isReadAt(parent)
+        : key === null || key === "tags";
+    }
+    if (
+      (ts.isVariableDeclaration(parent) ||
+        ts.isParameter(parent) ||
+        ts.isBindingElement(parent)) &&
+      parent.initializer === node
     )
-      names.add(node.name.text);
-    ts.forEachChild(node, addNames);
-  };
-  // A name can come from another one that a later line declares.
-  for (let count = 0; count < names.size;) {
-    count = names.size;
-    addNames(file);
+      return isReadBy(parent.name);
+    if (
+      ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      // `alias = other` says nothing about the meta.
+      if (parent.left === node) return false;
+      const target = ts.isIdentifier(parent.left)
+        ? bindings.find(parent.left)
+        : undefined;
+      return target === undefined || isReadBy(target);
+    }
+    return !(
+      ts.isExportAssignment(parent) ||
+      ts.isExportSpecifier(parent) ||
+      ts.isTypeQueryNode(parent) ||
+      ts.isExpressionStatement(parent)
+    );
   }
-  const visit = (node: Node): boolean => {
-    if (ts.isPropertyAssignment(node) && isTags(node.name)) return false;
-    const isRead =
-      (ts.isPropertyAccessExpression(node) &&
-        isTags(node.name) &&
-        isOfMeta(node.expression)) ||
-      (ts.isElementAccessExpression(node) &&
-        isTags(node.argumentExpression) &&
-        isOfMeta(node.expression)) ||
-      (ts.isVariableDeclaration(node) &&
-        ts.isObjectBindingPattern(node.name) &&
-        node.initializer !== undefined &&
-        isOfMeta(node.initializer) &&
-        node.name.elements.some((part) =>
-          isTags(part.propertyName ?? part.name),
-        ));
-    // Nothing here follows the meta into a function, which can read the tags.
-    const isPassed =
-      (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
-      (node.arguments ?? []).some(isWholeMeta);
-    return isRead || isPassed || (ts.forEachChild(node, visit) ?? false);
-  };
-  return visit(file);
+
+  /** The same for the names that get the meta. */
+  function isReadBy(target: TsMorph.ts.BindingName): boolean {
+    if (ts.isIdentifier(target)) {
+      names.add(target);
+      return false;
+    }
+    if (ts.isArrayBindingPattern(target)) return true;
+    return target.elements.some((part) => {
+      const key = keyOf(part.propertyName ?? part.name);
+      if (part.dotDotDotToken || key === null || key === "tags") return true;
+      return key === "input" && isReadBy(part.name);
+    });
+  }
+
+  const uses = bindings.uses.filter((use) => !isInTags(use));
+  for (const one of names)
+    if (uses.some((use) => bindings.find(use) === one && isReadAt(use)))
+      return true;
+  return false;
 }
 
 /** Every name that stands for a value, and no key of an object. */

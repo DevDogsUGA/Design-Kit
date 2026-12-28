@@ -14,6 +14,7 @@ import {
   toPosixPath,
 } from "../core/stories";
 import { type CommitFiles, isInside } from "../review/commit-files";
+import { isListFinal } from "./stories-list";
 
 type Node = TsMorph.ts.Node;
 
@@ -247,7 +248,7 @@ function splitPattern(
 /**
  * The entries of every `stories` in a config. Null when code decides them. A
  * config that Design-Kit makes and that names none has the usual stories. The
- * list is not final when `...options` after it can bring another one.
+ * list is not final when code can still bring another one.
  */
 function readStories(
   text: string,
@@ -256,7 +257,6 @@ function readStories(
   const ts = loadTs();
   const entries: (string | StoriesEntry | null)[] = [];
   let isFromKit = false;
-  let isFinal = true;
 
   const plain = (node: Node): Node =>
     ts.isAsExpression(node) ||
@@ -300,17 +300,6 @@ function readStories(
       if (ts.isArrayLiteralExpression(value))
         entries.push(...value.elements.map(readEntry));
       else entries.push(null);
-      const { properties } = node.parent;
-      if (
-        properties
-          .slice(properties.indexOf(node) + 1)
-          .some(
-            (other) =>
-              ts.isSpreadAssignment(other) &&
-              !ts.isObjectLiteralExpression(plain(other.expression)),
-          )
-      )
-        isFinal = false;
       return;
     }
     // `{ stories }`, `stories() {}`, and `config.stories = []`.
@@ -339,7 +328,8 @@ function readStories(
     ts.forEachChild(node, visit);
   }
 
-  visit(parseSource(ts, text, fileName));
+  const file = parseSource(ts, text, fileName);
+  visit(file);
   if (entries.length === 0 && !isFromKit) return null;
   const known = entries.filter((entry) => entry !== null);
   if (known.length < entries.length) return null;
@@ -347,5 +337,5 @@ function readStories(
   const named = known.filter(
     (entry) => typeof entry !== "string" || !entry.startsWith("!"),
   );
-  return { entries: named, isFinal };
+  return { entries: named, isFinal: isListFinal(ts, file) };
 }

@@ -12,6 +12,9 @@
  * 6. Before a success it reads the comments and the roles again. When other
  *    reviews count now, it starts again from step 1.
  * 7. It sets the status on the commit that it read the files of.
+ * 8. After a success it reads the comments once more, because a person can take an
+ *    approval back while the host gets the status. When they changed, the status
+ *    becomes pending again, and the job starts again from step 1.
  *
  * Each error ends the job. None of them becomes a result.
  */
@@ -131,8 +134,12 @@ export async function runGateJob<Files>({
       return { kind: "shared", text };
     }
     const { state, text, lines } = result.decision;
+    const set = () =>
+      gatekeeper.setGate(head, { name: GATE_NAME, state, text, ...link });
     if (state === "passed") {
       const comments = await client.listComments();
+      const isSame = async () =>
+        isDeepStrictEqual(await client.listComments(), comments);
       const now = decide({
         ...{ comments, roles: await readRoles(gatekeeper, comments) },
         ...{ items: result.files.items, settings: result.files.settings },
@@ -141,9 +148,17 @@ export async function runGateJob<Files>({
       // Each line names the people whose reviews count for it.
       if (now.state !== state || !isDeepStrictEqual(now.lines, lines)) continue;
       // A person can take an approval back while the job reads the roles.
-      if (!isDeepStrictEqual(await client.listComments(), comments)) continue;
-    }
-    await gatekeeper.setGate(head, { name: GATE_NAME, state, text, ...link });
+      if (!(await isSame())) continue;
+      await set();
+      let isRight = false;
+      try {
+        isRight = await isSame();
+      } finally {
+        // Also when nobody can read them, because this success could be wrong.
+        if (!isRight) await setPending(head, RUNNING_AGAIN);
+      }
+      if (!isRight) continue;
+    } else await set();
     return { kind: "set", ...result };
   }
   const head = await readHead();

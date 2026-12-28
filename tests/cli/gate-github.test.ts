@@ -693,8 +693,8 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     // The newest commit, its status, "pending", the pull request with its merge
     // base, the comments, the role of Ada, the pull request with its merge base
     // again, the open pull requests, the comments and the role of Ada again, the
-    // comments once more, and the result.
-    expect(count).toBe(14);
+    // comments once more, the result, and the comments after it.
+    expect(count).toBe(15);
 
     // Only 404 has a meaning of its own here. host-github.test.ts has the others.
     for (const status of [404, 500])
@@ -719,7 +719,13 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
         if (!isDone)
           expect(result.diagnostics[0]?.id, label).toBe("gate.host-failed");
         // Only the first three can leave the old status.
-        const after = isRole ? ["pending"] : isLateRole ? ["success"] : [];
+        const after = isRole
+          ? ["pending"]
+          : isLateRole
+            ? ["success"]
+            : failing === 15
+              ? ["success", "pending"]
+              : [];
         expect(github.allStatesOf().slice(1), label).toEqual(
           failing <= 3 ? [] : ["pending", ...after],
         );
@@ -861,10 +867,34 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       });
       await check();
       expect(github.statesOf()).toEqual(["success"]);
-      // One for the first decision, and two before the success.
+      // One for the first decision, two before the success, and one after it.
       expect(requests.filter(({ path }) => path === "/graphql")).toHaveLength(
-        3,
+        4,
       );
+    });
+
+    it("takes a success back when someone deletes the approval while GitHub gets it", async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      github.start();
+      fetchFolders();
+      github.before = ({ method, body }) => {
+        if (method === "POST" && recordOf(body, "").state === "success")
+          github.comments = [];
+        return undefined;
+      };
+      expect((await check()).gate?.state).toBe("pending");
+      expect(github.statuses).toMatchObject([
+        { state: "pending", description: RUNNING },
+        { state: "success" },
+        { state: "pending", description: RUNNING_AGAIN },
+        {
+          state: "pending",
+          description: "1 of 1 component waits for a design review.",
+        },
+      ]);
+      expectNoFolders();
     });
 
     it("stops after three tries when the reviews change each time", async () => {
@@ -1732,8 +1762,14 @@ esac`,
         { ["a".repeat(40)]: status },
       ).output;
 
+    it("takes every pull request that passed, whenever it changed", () => {
+      // Nothing tells GitHub's workflows that a person lost write access.
+      expect(seven(statusOf("success", "1 component reviewed.", 30))).toBe(
+        "pulls=[7]\n",
+      );
+    });
+
     it.each([
-      ["success", "1 component reviewed."],
       ["pending", "1 of 1 component waits for a design review."],
       ["failure", "Someone set this by hand."],
     ])(

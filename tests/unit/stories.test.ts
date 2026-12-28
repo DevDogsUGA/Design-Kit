@@ -311,6 +311,13 @@ describe("transformRegistryStory", () => {
     'const meta = { tags: ["agreed"] };\nexport default meta;\nconst label = (meta) => meta.tags[0];\nexport const A = { args: { label: label(meta) } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nconst label = (one) => one.tags[0];\nexport const A = { args: { label: label(meta as Meta) } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nconst last = () => first.tags;\nconst first = meta;\nexport const A = { render: (args) => last() };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nlet alias;\nalias = meta;\nexport const A = { args: { label: alias.tags[0] } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst all = { meta };\nexport const A = { args: { label: all.meta.tags[0] } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst [first] = [meta];\nexport const A = { args: { label: first.tags[0] } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst copy = { ...meta };\nexport const A = { args: { label: copy.tags[0] } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nfunction label(alias = meta) { return alias.tags[0]; }\nexport const A = { args: { label: label() } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { args: { tags: meta.tags } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nif (true) { var late = meta; }\nexport const A = { args: { label: late.tags[0] } };',
   ])("changes no tag that the story shows: %j", (story) => {
     expect(() => setStoryStatus(story, "proposed")).toThrow(
       "reads the tags of its meta",
@@ -326,6 +333,12 @@ describe("transformRegistryStory", () => {
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: (meta) => meta.tags.join() };',
     'const meta = { tags: ["agreed"], component: Card };\nexport default meta;\nexport const A = { args: { name: nameOf(meta.component) } };',
     'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: ({ meta }) => meta.tags.join() };',
+    // Two functions can use one name for different things.
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst title = () => { const alias = meta; return alias.title; };\nconst list = (post) => { const alias = post; return alias.tags.join(); };\nexport const A = { render: (args) => title() + list(args) };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst title = () => { const alias = meta; return alias.title; };\nexport const A = { render: () => { const alias = usePost(); return alias.tags; } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nconst alias = meta;\nexport const A = { render: () => posts.map((alias) => alias.tags) };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: () => { for (const meta of posts) show(meta); try { run(); } catch (meta) { show(meta); } } };',
+    'const meta = { tags: ["agreed"] };\nexport default meta;\nexport const A = { render: function meta() { return label(meta); } };',
   ])("changes the tag when the story shows other tags: %j", (story) => {
     expect(setStoryStatus(story, "proposed")).toBe(
       story.replace('"agreed"', '"proposed"'),

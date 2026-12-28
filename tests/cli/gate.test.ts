@@ -283,6 +283,8 @@ describe("design-kit gate --host local", () => {
       "[...more]",
       // These options can have another list.
       '["../src/**/*.stories.tsx"], ...options',
+      '["../src/**/*.stories.tsx"], ...{ ...options, addons: [] }',
+      '["../src/**/*.stories.tsx"], ["stories"]: more',
     ])("waits when only code names the stories: %s", async (stories) => {
       writeMain(stories);
       commit("Names in code");
@@ -292,6 +294,47 @@ describe("design-kit gate --host local", () => {
         reasons: [expect.stringContaining("apps/web/.storybook/main.ts names")],
       });
     });
+
+    const LIST = '{ stories: ["../src/**/*.stories.tsx"] }';
+    it.each([
+      `const fallback = ${LIST};\nexport default { ...fallback, ...options };`,
+      `export default { ...${LIST}, ...options };`,
+      `export default { ...${LIST}, ...{ ...options } };`,
+      `const config = ${LIST};\nObject.assign(config, options);\nexport default config;`,
+      `const config = ${LIST};\nconfig["stories"] = more;\nexport default config;`,
+      `let config = ${LIST};\nconfig = options;\nexport default config;`,
+      `export default change(${LIST});`,
+      `export default createStorybookMain({ ...${LIST}, ...options });`,
+      `module.exports = { ...${LIST}, ...options };`,
+      `const fallback = ${LIST};\nexport default options;`,
+    ])("waits when code can replace the list: %s", async (text) => {
+      write(`${APP}/.storybook/main.ts`, `${text}\n`);
+      commit("Names in code");
+      const { gate } = await runJson();
+      expect(gate?.items.find(({ story }) => story === PAGE)).toMatchObject({
+        state: "unknown",
+      });
+    });
+
+    it.each([
+      `const config: StorybookConfig = ${LIST};\nexport default config;`,
+      `const base = { ...options };\nexport default { ...base, ...${LIST} };`,
+      `export default { ...options, ...${LIST} } satisfies StorybookConfig;`,
+      `export default { ...${LIST}, typescript: { ...options }, viteFinal: (config) => ({ ...config, ...options }) };`,
+      `const config = ${LIST};\nconfig.viteFinal = (vite) => vite;\nexport default config;`,
+      `export default defineMain(${LIST});`,
+      `const config = ${LIST};\nexport = config;`,
+      `module.exports = ${LIST};`,
+      `export default createStorybookMain({ addons: ["x"] });`,
+    ])(
+      "counts as removed when nothing can replace the list: %s",
+      async (text) => {
+        write(`${APP}/.storybook/main.ts`, `${text}\n`);
+        commit("No guide");
+        const { gate } = await runJson();
+        expect(gate?.items.map(({ story }) => story)).not.toContain(PAGE);
+      },
+    );
 
     it.each([
       '["../src/**/*.stories.tsx"]',
@@ -399,6 +442,68 @@ describe("design-kit gate --host local", () => {
       expect(result.gate?.notes.join()).toContain(
         "apps/web/src/ui has a design-kit.json",
       );
+    });
+
+    /** Moves the badge into the new app apps/web/new, with this config. */
+    const moveBadge = (to: string, main: string) => {
+      git("mv", "apps/web/src/ui/badge.tsx", "apps/web/src/badge.tsx");
+      write("apps/web/new/design-kit.json", "{}");
+      write("apps/web/new/.storybook/main.ts", `export default ${main};\n`);
+      mkdirSync(dirname(join(root, to)), { recursive: true });
+      git("mv", BADGE, to);
+      commit("Move the badge into a new app");
+    };
+    const badgeOf = ({ gate }: CommandResult) =>
+      gate?.items.find(({ story }) => story === BADGE);
+
+    it.each([
+      [
+        "in the app",
+        "apps/web/new/ui/badge-preview.tsx",
+        "../ui/*-preview.tsx",
+      ],
+      [
+        "outside it",
+        "shared/ui/badge-preview.tsx",
+        "../../../../shared/ui/*.tsx",
+      ],
+    ])(
+      "holds a component back when only the config of a new app names its story %s",
+      async (_, to, pattern) => {
+        moveBadge(to, `{ stories: ["${pattern}"] }`);
+        const result = await runJson();
+        expect(result.exitCode).toBe(1);
+        expect(badgeOf(result)).toMatchObject({ state: "unknown" });
+      },
+    );
+
+    it("holds a component back when nobody can read the stories of a new app", async () => {
+      moveBadge("apps/web/new/ui/badge-preview.tsx", "{ stories: list() }");
+      expect(badgeOf(await runJson())).toMatchObject({
+        state: "unknown",
+        reasons: [expect.stringContaining("apps/web/new/.storybook/main.ts")],
+      });
+    });
+
+    it("lets a story go when a new app around the old one has no story of its own", async () => {
+      write("design-kit.json", "{}");
+      git("rm", "--quiet", BADGE, "apps/web/src/ui/badge.tsx");
+      commit("A new app at the root, and no badge");
+      const result = await runJson();
+      expect(storiesOf(result)).toEqual([CARD]);
+      expect(result.gate?.notes.join()).toContain(". has a design-kit.json");
+    });
+
+    it("holds a removed story back when a new app takes over old files that no app had", async () => {
+      git("switch", "main");
+      write("extra/panel.stories.tsx", "export default {};\n");
+      commit("Stories without an app");
+      git("switch", "feat/card");
+      git("merge", "--quiet", "--no-edit", "main");
+      write("extra/design-kit.json", "{}");
+      git("rm", "--quiet", BADGE);
+      commit("An app for them");
+      expect(badgeOf(await runJson())).toMatchObject({ state: "unknown" });
     });
 
     it.each(["badge.stories.tsx", "label.stories.tsx"])(
