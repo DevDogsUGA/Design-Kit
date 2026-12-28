@@ -100,6 +100,7 @@ import {
   isExcluded,
   loadProject,
   PLAIN_NAME,
+  type Project,
   refuse,
   rollBack,
 } from "./add";
