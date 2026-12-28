@@ -24,6 +24,9 @@ const HELPERS = new Map([
 export function isListFinal(ts: Ts, file: TsMorph.ts.SourceFile): boolean {
   const bindings = readBindings(ts, file);
   const open = new Set<Node>();
+  /** Copies of a constant, and the ones that are a part of the config. */
+  const copies = new Set<Node>();
+  const ownCopies = new Set<Node>();
 
   const plain = (node: Node): Node =>
     isTyped(ts, node) ? plain(node.expression) : node;
@@ -63,6 +66,7 @@ export function isListFinal(ts: Ts, file: TsMorph.ts.SourceFile): boolean {
     let stories: Stories = "none";
     for (const property of object.properties) {
       if (ts.isSpreadAssignment(property)) {
+        ownCopies.add(property);
         const more = read(property.expression);
         if (more !== "none") stories = more;
         continue;
@@ -123,8 +127,11 @@ export function isListFinal(ts: Ts, file: TsMorph.ts.SourceFile): boolean {
         ts.isTaggedTemplateExpression(call);
       return parent.name.text !== "stories" && !isMethod;
     }
+    if (ts.isSpreadAssignment(parent)) {
+      copies.add(parent);
+      return true;
+    }
     return (
-      ts.isSpreadAssignment(parent) ||
       ts.isExportAssignment(parent) ||
       ts.isExportSpecifier(parent) ||
       ts.isTypeQueryNode(parent) ||
@@ -180,5 +187,7 @@ export function isListFinal(ts: Ts, file: TsMorph.ts.SourceFile): boolean {
   const [config = null, ...others] = exported;
   if (config === null || others.length > 0) return false;
   const stories = read(config);
+  // A copy has the same list, so code can change the list through another copy.
+  if ([...copies].some((copy) => !ownCopies.has(copy))) return false;
   return stories === "list" || stories === "usual";
 }

@@ -307,6 +307,9 @@ describe("design-kit gate --host local", () => {
       `export default createStorybookMain({ ...${LIST}, ...options });`,
       `module.exports = { ...${LIST}, ...options };`,
       `const fallback = ${LIST};\nexport default options;`,
+      // The copy has the same array.
+      `const config = ${LIST};\nconst copy = { ...config };\ncopy.stories.push(more[0]);\nexport default config;`,
+      `const config = ${LIST};\nchange({ ...config });\nexport default { ...config };`,
     ])("waits when code can replace the list: %s", async (text) => {
       write(`${APP}/.storybook/main.ts`, `${text}\n`);
       commit("Names in code");
@@ -326,6 +329,8 @@ describe("design-kit gate --host local", () => {
       `const config = ${LIST};\nexport = config;`,
       `module.exports = ${LIST};`,
       `export default createStorybookMain({ addons: ["x"] });`,
+      `const shared = ${LIST};\nexport default { ...shared, addons: [] };`,
+      "export default { stories: [] };",
     ])(
       "counts as removed when nothing can replace the list: %s",
       async (text) => {
@@ -522,6 +527,24 @@ describe("design-kit gate --host local", () => {
           state: "unknown",
           reasons: [expect.stringContaining("the new app apps/web/new has")],
         });
+      },
+    );
+
+    it.each([
+      ["names none", "[]"],
+      ["leaves its other files out", '["../src/**/*.stories.tsx"]'],
+    ])(
+      "lets a component go when the config of the new app %s",
+      async (_, stories) => {
+        write("design-kit.json", "{}");
+        write(
+          ".storybook/main.ts",
+          `export default { stories: ${stories} };\n`,
+        );
+        write("docs/setup.mdx", "# Setup\n");
+        git("rm", "--quiet", BADGE);
+        commit("An app at the root, and no badge");
+        expect(storiesOf(await runJson())).toEqual([CARD]);
       },
     );
 

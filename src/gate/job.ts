@@ -16,7 +16,13 @@
  *    approval back while the host gets the status. When they changed, the status
  *    becomes pending again, and the job starts again from step 1.
  *
- * Each error ends the job. None of them becomes a result.
+ * A recheck leaves an old success alone in step 1, and writes nothing in step 7
+ * when that success is still right. A commit takes only 1,000 statuses with one
+ * name, and the old one can link to the review page.
+ *
+ * Each error ends the job. None of them becomes a result. When a success could be
+ * on the commit that nobody has proved, the job first sets it to pending. That
+ * includes a success whose answer never came.
  */
 import { isDeepStrictEqual } from "node:util";
 import type { Change, Gatekeeper, ReviewClient } from "../host/types";
@@ -59,6 +65,8 @@ export interface GateJobOptions<Files> {
   gatekeeper: Gatekeeper;
   /** The link of the status. */
   url: string | undefined;
+  /** Leaves an old success alone when it is still right. */
+  isRecheck: boolean;
   /**
    * Gives `use` the files of both commits for as long as it runs. It rejects when
    * it cannot get those commits. `attempt` starts at 1.
@@ -91,77 +99,92 @@ export async function runGateJob<Files>({
   listOthers,
   gatekeeper,
   url,
+  isRecheck,
   withFiles,
   save,
 }: GateJobOptions<Files>): Promise<GateJobResult<Files>> {
   const link = url !== undefined && { url };
+  /** The commit that can have a success which this job has not proved. */
+  let unproved: string | null = null;
   const setPending = (head: string, text: string) =>
     gatekeeper.setGate(head, {
       ...{ name: GATE_NAME, state: "pending", text },
       ...link,
     });
 
-  for (let attempt = 1; attempt <= TRIES; attempt++) {
-    const head = await readHead();
-    // A commit takes only 1,000 statuses with one name.
-    const old = (await gatekeeper.readGate?.(head, GATE_NAME)) ?? null;
-    if (old !== "pending")
-      await setPending(head, old === null ? RUNNING : RUNNING_AGAIN);
-
-    const change = await client.getChange();
-    if (change.head !== head) continue;
-    const comments = await client.listComments();
-    const roles = await readRoles(gatekeeper, comments);
-    const read: ReadChange = { ...change, head };
-    const result = await withFiles(read, attempt, async (files) => {
-      const { items, settings } = files;
-      const decision = decide({
-        ...{ items, comments, roles, settings },
-        author: read.author,
-      });
-      const decided = { change: read, decision, files };
-      await save(decided);
-      return decided;
-    });
-
-    const last = await client.getChange();
-    if (last.head !== head || last.base.commit !== read.base.commit) continue;
-    // Also before a result that waits, because its text would hide the reason.
-    const others = await listOthers(head);
-    if (others.length > 0) {
-      const text = describeShared([Number(read.id), ...others]);
-      await setPending(head, text);
-      return { kind: "shared", text };
-    }
-    const { state, text, lines } = result.decision;
-    const set = () =>
-      gatekeeper.setGate(head, { name: GATE_NAME, state, text, ...link });
-    if (state === "passed") {
-      const comments = await client.listComments();
-      const isSame = async () =>
-        isDeepStrictEqual(await client.listComments(), comments);
-      const now = decide({
-        ...{ comments, roles: await readRoles(gatekeeper, comments) },
-        ...{ items: result.files.items, settings: result.files.settings },
-        author: read.author,
-      });
-      // Each line names the people whose reviews count for it.
-      if (now.state !== state || !isDeepStrictEqual(now.lines, lines)) continue;
-      // A person can take an approval back while the job reads the roles.
-      if (!(await isSame())) continue;
-      await set();
-      let isRight = false;
-      try {
-        isRight = await isSame();
-      } finally {
-        // Also when nobody can read them, because this success could be wrong.
-        if (!isRight) await setPending(head, RUNNING_AGAIN);
-      }
-      if (!isRight) continue;
-    } else await set();
-    return { kind: "set", ...result };
+  try {
+    return await run();
+  } catch (error) {
+    // The first error says what went wrong, also when this fails too.
+    if (unproved !== null)
+      await setPending(unproved, RUNNING_AGAIN).catch(() => undefined);
+    throw error;
   }
-  const head = await readHead();
-  await setPending(head, TOO_MANY_CHANGES);
-  return { kind: "changed", head };
+
+  async function run(): Promise<GateJobResult<Files>> {
+    for (let attempt = 1; attempt <= TRIES; attempt++) {
+      const head = await readHead();
+      // A commit takes only 1,000 statuses with one name.
+      const old = (await gatekeeper.readGate?.(head, GATE_NAME)) ?? null;
+      unproved = isRecheck && old === "passed" ? head : null;
+      if (old !== "pending" && unproved === null)
+        await setPending(head, old === null ? RUNNING : RUNNING_AGAIN);
+
+      const change = await client.getChange();
+      if (change.head !== head) continue;
+      const comments = await client.listComments();
+      const roles = await readRoles(gatekeeper, comments);
+      const read: ReadChange = { ...change, head };
+      const result = await withFiles(read, attempt, async (files) => {
+        const { items, settings } = files;
+        const decision = decide({
+          ...{ items, comments, roles, settings },
+          author: read.author,
+        });
+        const decided = { change: read, decision, files };
+        await save(decided);
+        return decided;
+      });
+
+      const last = await client.getChange();
+      if (last.head !== head || last.base.commit !== read.base.commit) continue;
+      // Also before a result that waits, because its text would hide the reason.
+      const others = await listOthers(head);
+      if (others.length > 0) {
+        const text = describeShared([Number(read.id), ...others]);
+        await setPending(head, text);
+        return { kind: "shared", text };
+      }
+      const { state, text, lines } = result.decision;
+      const set = () =>
+        gatekeeper.setGate(head, { name: GATE_NAME, state, text, ...link });
+      if (state === "passed") {
+        const comments = await client.listComments();
+        const isSame = async () =>
+          isDeepStrictEqual(await client.listComments(), comments);
+        const now = decide({
+          ...{ comments, roles: await readRoles(gatekeeper, comments) },
+          ...{ items: result.files.items, settings: result.files.settings },
+          author: read.author,
+        });
+        // Each line names the people whose reviews count for it.
+        if (now.state !== state || !isDeepStrictEqual(now.lines, lines))
+          continue;
+        // A person can take an approval back while the job reads the roles.
+        if (!(await isSame())) continue;
+        if (unproved === null) {
+          unproved = head;
+          await set();
+          if (!(await isSame())) {
+            await setPending(head, RUNNING_AGAIN);
+            continue;
+          }
+        }
+      } else await set();
+      return { kind: "set", ...result };
+    }
+    const head = await readHead();
+    await setPending(head, TOO_MANY_CHANGES);
+    return { kind: "changed", head };
+  }
 }

@@ -133,6 +133,7 @@ export async function runGitHubGate(
           .map(({ number }) => number),
       gatekeeper: createGitHubGatekeeper(host),
       url: options.pageUrl ?? runUrlOf(env),
+      isRecheck: options.recheck === true,
       save,
       withFiles: async (change, attempt, use) => {
         const commits = { base: change.base.commit, head: change.head };
@@ -185,7 +186,7 @@ export async function runGitHubGate(
       fix:
         problem.kind === "rate-limited"
           ? `GitHub takes requests again at ${problem.retryAt}. Run the job again then.`
-          : "Run the job again. This run set no result.",
+          : "Run the job again. This run has no result. Look at the status before you merge, because GitHub may still show an old one.",
     });
   } finally {
     // The page must not show a result that no status stands for.

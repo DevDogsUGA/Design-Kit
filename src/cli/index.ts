@@ -397,12 +397,16 @@ export function createCli(
       "GitHub: the address of the review page, for the link of the status.",
       parsePageUrl,
     )
+    .option(
+      "--recheck",
+      "GitHub: leave a success alone when it is still right.",
+    )
     .addOption(cwd())
     .addOption(json())
     .action(async (flags: SharedFlags & GateFlags, command: Command) => {
       const shared = readShared(flags);
       const { host, add, out, app: apps = [] } = flags;
-      const { pull, repository, headDir, baseDir, pageUrl } = flags;
+      const { pull, repository, headDir, baseDir, pageUrl, recheck } = flags;
       const wrong = findWrongGateFlag(flags);
       if (wrong !== null) command.error(`error: ${wrong}`);
       await execute("gate", shared, async () => {
@@ -415,7 +419,7 @@ export function createCli(
         const { runGitHubGate } = await import("./gate-github");
         return runGitHubGate({
           ...{ ...shared, host, apps, out, pull },
-          ...{ repository, headDir, baseDir, pageUrl },
+          ...{ repository, headDir, baseDir, pageUrl, recheck },
         });
       });
     });
@@ -758,6 +762,7 @@ interface GateFlags {
   headDir?: string;
   baseDir?: string;
   pageUrl?: string;
+  recheck?: boolean;
 }
 
 /** Each host has flags of its own. Null when they fit. */
@@ -778,6 +783,7 @@ function findWrongGateFlag(flags: GateFlags): string | null {
   const extra = Object.entries({
     ...required,
     "--page-url": flags.pageUrl,
+    "--recheck": flags.recheck,
   }).find(([, value]) => value !== undefined);
   return extra ? `${extra[0]} works only with --host github.` : null;
 }

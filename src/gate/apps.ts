@@ -16,7 +16,11 @@ import type { DecideItem, GateSettings } from "./decide";
 import { type GateApp, idOfApp, isAppId } from "./gate-file";
 import type { ReviewHashes } from "./hashes";
 import { readBaseHashes, readDecideItems, readGateSettings } from "./items";
-import { findUnreadConfig, readStoriesConfig } from "./storybook-files";
+import {
+  findUnreadConfig,
+  namesAllStories,
+  readStoriesConfig,
+} from "./storybook-files";
 
 export interface AppsOptions {
   /** A checkout of the merge base, and one of the head. */
@@ -321,13 +325,17 @@ function findUnchecked(
 ): string | null {
   const appDir = join(commit.root, folder);
   const isNamed = readStoriesConfig(commit, appDir, () => undefined);
+  // Without such a config, every file that looks like a story could be one.
+  const isUsual = namesAllStories(commit, appDir)
+    ? () => false
+    : (path: string) =>
+        isInside(appDir, path) && /\.mdx$|\.stories\.[^./]+$/.test(path);
   const hasStory = commit
     .list(commit.root)
     .some(
       (path) =>
         commit.isSource(path) &&
-        ((isInside(appDir, path) && /\.mdx$|\.stories\.[^./]+$/.test(path)) ||
-          isNamed(path)) &&
+        (isUsual(path) || isNamed(path)) &&
         !isKnown(commit.nameOf(path)),
     );
   const config = hasStory ? null : findUnreadConfig(commit, appDir);

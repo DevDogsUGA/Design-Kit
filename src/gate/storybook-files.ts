@@ -246,17 +246,33 @@ function splitPattern(
 }
 
 /**
- * The entries of every `stories` in a config. Null when code decides them. A
- * config that Design-Kit makes and that names none has the usual stories. The
- * list is not final when code can still bring another one.
+ * True when text alone names every story of the app, also when it names none. A
+ * config with the usual stories does not name them.
  */
-function readStories(
-  text: string,
-  fileName: string,
-): { entries: (string | StoriesEntry)[]; isFinal: boolean } | null {
+export function namesAllStories(commit: CommitFiles, appDir: string): boolean {
+  const configs = listMainFiles(commit, appDir).map((file) =>
+    readEntries(commit, file),
+  );
+  return (
+    configs.length > 0 &&
+    configs.every((config) => config?.isFinal === true && !config.isUsual)
+  );
+}
+
+interface StoriesReading {
+  entries: (string | StoriesEntry)[];
+  /** False when code can still bring another list. */
+  isFinal: boolean;
+  /** Design-Kit makes the config, and it names no stories. */
+  isUsual: boolean;
+}
+
+/** The entries of every `stories` in a config. Null when code decides them. */
+function readStories(text: string, fileName: string): StoriesReading | null {
   const ts = loadTs();
   const entries: (string | StoriesEntry | null)[] = [];
   let isFromKit = false;
+  let hasList = false;
 
   const plain = (node: Node): Node =>
     ts.isAsExpression(node) ||
@@ -297,9 +313,10 @@ function readStories(
   function visit(node: Node): void {
     if (ts.isPropertyAssignment(node) && nameOf(node.name) === "stories") {
       const value = plain(node.initializer);
-      if (ts.isArrayLiteralExpression(value))
+      if (ts.isArrayLiteralExpression(value)) {
+        hasList = true;
         entries.push(...value.elements.map(readEntry));
-      else entries.push(null);
+      } else entries.push(null);
       return;
     }
     // `{ stories }`, `stories() {}`, and `config.stories = []`.
@@ -330,12 +347,16 @@ function readStories(
 
   const file = parseSource(ts, text, fileName);
   visit(file);
-  if (entries.length === 0 && !isFromKit) return null;
+  if (entries.length === 0 && !hasList && !isFromKit) return null;
   const known = entries.filter((entry) => entry !== null);
   if (known.length < entries.length) return null;
   // A pattern that leaves stories out makes the list no longer.
   const named = known.filter(
     (entry) => typeof entry !== "string" || !entry.startsWith("!"),
   );
-  return { entries: named, isFinal: isListFinal(ts, file) };
+  return {
+    entries: named,
+    isFinal: isListFinal(ts, file),
+    isUsual: entries.length === 0 && !hasList,
+  };
 }

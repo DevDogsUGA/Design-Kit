@@ -581,6 +581,67 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     });
   });
 
+  describe("with --recheck, once a day", () => {
+    const PAGE = `https://example.github.io/web/pr/7/`;
+    beforeEach(async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      await run("--page-url", PAGE);
+      expect(github.allStatesOf()).toEqual(["pending", "success"]);
+    });
+
+    it("writes nothing when the success is still right", async () => {
+      const result = await run("--recheck");
+      expect(result).toMatchObject({ exitCode: 0, gate: { state: "passed" } });
+      expect(github.allStatesOf()).toEqual(["pending", "success"]);
+      expect(github.statuses.at(-1)?.target_url).toBe(PAGE);
+    });
+
+    it("ends the success of a person who lost write access", async () => {
+      github.comments = github.comments.map((comment) => ({
+        ...comment,
+        by: { ...comment.by, permission: "read" },
+      }));
+      expect((await run("--recheck")).gate?.state).toBe("pending");
+      expect(github.statuses.slice(2)).toMatchObject([
+        {
+          state: "pending",
+          description: "1 of 1 component waits for a design review.",
+        },
+      ]);
+    });
+
+    it("ends the success when it cannot tell", async () => {
+      github.start();
+      fetchFolders();
+      github.before = ({ path }) =>
+        path === "/graphql" ? { status: 502, body: {} } : undefined;
+      expect((await check("--recheck")).exitCode).toBe(1);
+      expect(github.statuses.slice(2)).toMatchObject([
+        { state: "pending", description: RUNNING_AGAIN },
+      ]);
+    });
+
+    it("ends the success when someone deletes the approval during the run", async () => {
+      const requests = github.start();
+      fetchFolders();
+      github.before = ({ path }) => {
+        const count = requests.filter((one) => one.path === "/graphql").length;
+        if (path === "/graphql" && count === 2) github.comments = [];
+        return undefined;
+      };
+      expect((await check("--recheck")).gate?.state).toBe("pending");
+      expect(github.allStatesOf().at(-1)).toBe("pending");
+    });
+
+    it("sets a result on a commit that has none", async () => {
+      github.statuses = [];
+      await run("--recheck");
+      expect(github.allStatesOf()).toEqual(["pending", "success"]);
+    });
+  });
+
   describe("with --out", () => {
     beforeEach(() => {
       write("README.md", "# Hello\n");
@@ -718,14 +779,17 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
         expect(result.exitCode, label).toBe(isDone ? 0 : 1);
         if (!isDone)
           expect(result.diagnostics[0]?.id, label).toBe("gate.host-failed");
-        // Only the first three can leave the old status.
+        // Only the first three can leave the old status. After the 14th,
+        // GitHub can have the success, so "pending" follows.
         const after = isRole
           ? ["pending"]
           : isLateRole
             ? ["success"]
             : failing === 15
               ? ["success", "pending"]
-              : [];
+              : failing === 14
+                ? ["pending"]
+                : [];
         expect(github.allStatesOf().slice(1), label).toEqual(
           failing <= 3 ? [] : ["pending", ...after],
         );
@@ -896,6 +960,31 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       ]);
       expectNoFolders();
     });
+
+    it.each([502, 0])(
+      "leaves no success when the answer to it is lost, with status %s",
+      async (status) => {
+        writeComponent("card", '"bg-card p-2"');
+        push();
+        await approve(ADA);
+        github.start();
+        fetchFolders();
+        github.before = ({ method, path, body }) => {
+          if (method !== "POST" || recordOf(body, "").state !== "success")
+            return undefined;
+          // GitHub takes the status, and its answer never comes.
+          github.comments = [];
+          github.statuses.push({
+            ...{ commit: path.slice(-40), context: "Design review" },
+            ...{ state: "success", description: "" },
+          });
+          if (status === 0) throw new TypeError("fetch failed");
+          return { status, body: {} };
+        };
+        expect((await check()).exitCode).toBe(1);
+        expect(github.allStatesOf()).toEqual(["pending", "success", "pending"]);
+      },
+    );
 
     it("stops after three tries when the reviews change each time", async () => {
       writeComponent("card", '"bg-card p-2"');
@@ -1393,6 +1482,47 @@ describe.runIf(canPlay)("the other steps of the template", () => {
     },
   );
 
+  it.each([
+    ["schedule ", "https://example.github.io/web/pr/7/", true, true],
+    ["schedule ", "https://github.com/acme/site/actions/runs/9", false, true],
+    ["schedule ", "", false, true],
+    ["workflow_dispatch ", "https://example.github.io/web/pr/7/", true, false],
+    [
+      "workflow_run failure",
+      "https://example.github.io/web/pr/7/",
+      true,
+      false,
+    ],
+  ])(
+    "keep the link of the status after %j when it was %j: %s",
+    (CAUSE, link, keeps, isDaily) => {
+      // The folder of the head names the commit.
+      write("README.md", "# Work\n");
+      push();
+      github.start();
+      fetchFolders();
+      const { status, stdout } = runStep(
+        "gate",
+        "Check the design review",
+        {
+          npx: 'printf "%s\\n" "$@"',
+          gh: `
+case "$*" in
+  *"/commits/${github.head}/status?"*)
+    echo '{"statuses":[{"context":"CI","target_url":"x"},{"context":"Design review","target_url":"${link}"}]}' |
+      jq --raw-output "\${@: -1}" ;;
+  *) exit 1 ;;
+esac`,
+        },
+        { CAUSE, PAGES: "https://example.github.io/web" },
+      );
+      expect(status).toBe(0);
+      const page = "--page-url\nhttps://example.github.io/web/pr/7/\n";
+      expect(stdout.includes(page)).toBe(keeps);
+      expect(stdout.includes("--recheck\n")).toBe(isDaily);
+    },
+  );
+
   const HEAD = "a".repeat(40);
   const publish = (
     variables: Record<string, string>,
@@ -1534,6 +1664,25 @@ esac`,
           `target_url=https://github.com/${REPOSITORY}/actions/runs/99`,
         ]),
       );
+    });
+
+    it("keeps the link to a review page", () => {
+      const page = "https://example.github.io/web/pr/7/";
+      const run = "https://github.com/acme/site/actions/runs/9";
+      const linkOf = (target_url: string | null) =>
+        end([{ ...own("success"), target_url }]).sent.find((line) =>
+          line.startsWith("target_url="),
+        );
+      expect(linkOf(page)).toBe(`target_url=${page}`);
+      for (const other of [run, null])
+        expect(linkOf(other)).toBe(
+          `target_url=https://github.com/${REPOSITORY}/actions/runs/99`,
+        );
+    });
+
+    it("leaves the success alone once a day, until the check has a result", () => {
+      const [first] = stepsOf(jobsOf(template).gate ?? "");
+      expect(first?.text).toContain("if: github.event_name != 'schedule'");
     });
 
     it.each([

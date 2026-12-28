@@ -183,8 +183,10 @@ jobs:
     steps:
       # The checkout and the install can fail. Without this step, the success of
       # an approval that someone withdrew would then stay. A success that is right
-      # comes back at the end of the job.
+      # comes back at the end of the job. The daily run looks at a success that
+      # nobody touched, so it leaves it alone until the check has a result.
       - name: End an old success
+        if: github.event_name != 'schedule'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -196,14 +198,19 @@ jobs:
           }
           commit="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" --jq '.head.sha')" ||
             stop "GitHub did not name the newest commit of the pull request."
-          state="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | .state')" ||
+          old="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | "\(.state) \(.target_url // "")"')" ||
             stop "GitHub did not say which status the newest commit has."
-          if [ "$state" = success ]; then
+          # A link to the review page stays. The one to an old run does not.
+          link="${old#* }"
+          case "$link" in
+            "" | "$GITHUB_SERVER_URL"/*) link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" ;;
+          esac
+          if [ "${old%% *}" = success ]; then
             gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$commit" \
               --raw-field state=pending \
               --raw-field context="Design review" \
               --raw-field description="The check runs again." \
-              --raw-field target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+              --raw-field target_url="$link" \
               > /dev/null || stop "GitHub did not take the status \"pending\"."
           fi
       - name: Check out the default branch
@@ -257,17 +264,27 @@ jobs:
           app="$(git ls-files -- design-kit.json '*/design-kit.json' | sed -n 1p)"
           cd "$(dirname "$app")"
           # The status links to the review page when there is one, and otherwise
-          # to this run. The job "publish" puts it there a little later.
-          page=()
-          case "$CAUSE" in
-            "workflow_run success" | issue_comment*)
-              if [ -n "$PAGES" ]; then page=(--page-url "${PAGES%/}/pr/$PULL/"); fi
-              ;;
-          esac
+          # to this run. The job "publish" puts it there a little later. Without a
+          # new build, only the old status says if there is a page.
+          options=()
+          if [ -n "$PAGES" ]; then
+            page="${PAGES%/}/pr/$PULL/"
+            case "$CAUSE" in
+              "workflow_run success" | issue_comment*) link="$page" ;;
+              *)
+                # Without an answer, the status links to this run.
+                commit="$(git -C "$RUNNER_TEMP/head" rev-parse HEAD)" &&
+                  link="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | .target_url')" ||
+                  link=""
+                ;;
+            esac
+            if [ "$link" = "$page" ]; then options=(--page-url "$page"); fi
+          fi
+          case "$CAUSE" in schedule*) options+=(--recheck) ;; esac
           npx --no -- design-kit gate --host github \
             --pull "$PULL" --repository "$GITHUB_REPOSITORY" \
             --head-dir "$RUNNER_TEMP/head" --base-dir "$RUNNER_TEMP/base" \
-            --out "$RUNNER_TEMP/gate.json" "${page[@]}"
+            --out "$RUNNER_TEMP/gate.json" "${options[@]}"
       - name: Keep the result for the review page
         if: github.event_name == 'workflow_run' && vars.DESIGN_REVIEW_PAGES != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
