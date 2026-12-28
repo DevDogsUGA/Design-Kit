@@ -8,6 +8,7 @@ const pathsIn = (text: string, file: string) =>
     expect(text.slice(specifier.start, specifier.end)).toBe(specifier.text);
     return specifier.text;
   });
+const META = '@use "sass:meta";';
 const unclearIn = (text: string, file: string) =>
   fileSpecifiers(text, file).flatMap(({ text: path, isUnclear }) =>
     isUnclear ? [path] : [],
@@ -31,10 +32,13 @@ describe("an import in Sass", () => {
       [...["a.css", "b.css", "c.css"]],
     ],
     ['.x { @import "a" }\n@import "b";', ["a", "b"]],
-    ['@include meta.load-css("a");', ["a"]],
-    ['@include m.load-css("a", $with: ("b": "c"));', ["a"]],
-    ['@include load-css($url: "a");', ["a"]],
-    ['.x { @include meta.load-css(\n  "a"\n); }', ["a"]],
+    [`${META} @include meta.load-css("a");`, ["a"]],
+    [
+      '@use "sass:meta" as m; @include m.load-css("a", $with: ("b": "c"));',
+      ["a"],
+    ],
+    ['@use "sass:meta" as *; @include load-css($url: "a");', ["a"]],
+    [`${META} .x { @include meta.load-css(\n  "a"\n); }`, ["a"]],
     ["@use /* 'gone' */ 'dep';", ["dep"]],
     ["@use // 'gone'\n 'dep';", ["dep"]],
   ])("is found in %j", (text, expected) => {
@@ -51,9 +55,12 @@ describe("an import in Sass", () => {
     '// @use "a";\n/* @use "b"; */ /* \n @import "c";\n*/',
     '.x { content: "@import \'a\'; @use \\"b\\";"; }',
     '.x { background: url("#{$base}/a.png"), url($base + "/b.png"), url($c); }',
-    '// url(./a.png)\n.x { content: "url(./b.png)"; }',
+    '// url(./a.png)\n.x { content: "b.png"; }',
     '@user "a"; @imports "b"; @use-me "c";',
     '@mixin load-css($a) { color: $a }\n.x { @include other.load("a") }',
+    '@mixin load-css($a) { color: $a }\n.x { @include load-css("a") }',
+    '@use "sass:meta" as *; @mixin load-css($a) {}\n@include load-css($b);',
+    "@include lib.load-css($a); @include load-css(red);",
     '$a: load-css("b");',
     "@import ;",
     "@use",
@@ -89,8 +96,8 @@ describe("an import in Sass", () => {
     ["@import dep // gone\n", ["dep"]],
     ["@import dep.css screen, print\n", ["dep.css"]],
     ['@use "a" with (\n  $b: 1\n)\n@use "c"\n', ["a", "c"]],
-    ['.x\n  +meta.load-css("a")\n  +other("b")\n', ["a"]],
-    ['.x\n  @include meta.load-css("a")\n', ["a"]],
+    [`${META}\n.x\n  +meta.load-css("a")\n  +other("b")\n`, ["a"]],
+    [`${META}\n.x\n  @include meta.load-css("a")\n`, ["a"]],
     // A comment goes on for as long as the lines are indented further.
     ['// a\n  @import b\n\n  @import c\n@import "d"\n', ["d"]],
     ['.x\n  /* a\n    @import b\n  @import "d"\n', ["d"]],
@@ -106,14 +113,34 @@ describe("an import in Sass", () => {
     ['@import "themes/#{$name}";', "themes/#{$name}"],
     ['@import url("#{$base}/a.css");', "#{$base}/a.css"],
     ["@import url($base);", "$base"],
-    ["@include meta.load-css($path);", "$path"],
-    ['@include meta.load-css("a/" + $path, $with: ());', '"a/" + $path'],
-    ['@include meta.load-css($url: f("a", "b"));', 'f("a", "b")'],
-    ['@include meta.load-css("a/#{$path}");', "a/#{$path}"],
-    ['@use "./d\\65p";', "./d\\65p"],
+    [`${META} @include meta.load-css($path);`, "$path"],
+    [
+      `${META} @include meta.load-css("a/" + $path, $with: ());`,
+      '"a/" + $path',
+    ],
+    [`${META} @include meta.load-css($url: f("a", "b"));`, 'f("a", "b")'],
+    [`${META} @include meta.load-css("a/#{$path}");`, "a/#{$path}"],
   ])("is not clear in %j", (text, path) => {
     expect(pathsIn(text, "a.scss")).toEqual([path]);
     expect(unclearIn(text, "a.scss")).toEqual([path]);
+  });
+
+  it("is only a guess when another module has the mixin", () => {
+    const text = '@use "lib"; @include lib.load-css("a");';
+    expect(fileSpecifiers(text, "a.scss")).toMatchObject([
+      { text: "lib", rule: "use" },
+      { text: "a", rule: "guess", isOptional: true },
+    ]);
+  });
+
+  it.each([
+    ['@use "./d\\65p";', "./dep"],
+    ['@use "./my%20dep";', "./my dep"],
+    [".x { background: url(my\\ a\\(1\\).png) }", "my a(1).png"],
+    ['.x { background: url("a\\\nb.png") }', "ab.png"],
+    ['.x { background: url("100%.png") }', "100%.png"],
+  ])("has no escape in the path of %j", (text, path) => {
+    expect(fileSpecifiers(text, "a.scss")).toMatchObject([{ text: path }]);
   });
 });
 

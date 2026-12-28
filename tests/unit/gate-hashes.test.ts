@@ -1144,9 +1144,19 @@ describe("an import in Sass or Less", () => {
     ["a.scss", '.a { background: url("dep.svg") }', "dep.svg"],
     ["a.sass", ".a\n  src: url(~/lib/dep.woff2)\n", "../lib/dep.woff2"],
     ["a.less", ".a { background: url('../lib/dep.svg') }", "../lib/dep.svg"],
+    ["a.scss", '@import "dep";', "_dep.import.scss"],
+    ["a.scss", '@import "dep";', "dep/_index.import.scss"],
+    ["a.scss", '@use "./my%20dep" as d;', "_my dep.scss"],
+    ["a.scss", '@use "lib"; @include lib.load-css("dep");', "_dep.scss"],
+    ["a.scss", '.a { background: url("./my dep (1).svg") }', "my dep (1).svg"],
+    ["a.scss", ".a { background: url(my\\ dep.svg) }", "my dep.svg"],
+    ["a.sass", ".a\n  background: url(my%20dep.svg)\n", "my dep.svg"],
+    ["a.scss", '.a { background: image-set("my dep.svg" 1x) }', "my dep.svg"],
+    ["a.less", '.a { background: data-uri("my dep.svg") }', "my dep.svg"],
   ])("counts in %s with %s for %s", async (entry, text, file) => {
     const files = withSheet(entry, text, {
-      ...{ "gone.css": "", "other.sass": "", [file]: ".a { color: red }\n" },
+      ...{ "gone.css": "", "other.sass": "", "_lib.scss": "" },
+      [file]: ".a { color: red }\n",
     });
     const path = join(UI, file).replaceAll("\\", "/");
     const { before, changes } = await between(files, {
@@ -1185,6 +1195,22 @@ describe("an import in Sass or Less", () => {
       ).toEqual({ "ui/plain": "changed" });
   });
 
+  it("is unknown when a link hides the file that only Sass loads", async () => {
+    const files = withSheet("a.scss", '@import "dep";', {
+      "_dep.scss": ".a { b: 1 }",
+    });
+    const { item } = await review({
+      files,
+      links: { [`${UI}/_dep.import.scss`]: "_unused.scss" },
+    });
+    expect(item("plain")).toMatchObject({
+      kind: "unknown",
+      reasons: [
+        `${UI}/_dep.import.scss is a link, and ${UI}/a.scss imports it`,
+      ],
+    });
+  });
+
   it("counts behind an unused export of an index file", async () => {
     const files = {
       ...withSheet("a.scss", '@use "dep";', { "_dep.scss": ".a { b: 1 }" }),
@@ -1206,6 +1232,8 @@ describe("an import in Sass or Less", () => {
     ["a.scss", ".a { content: \"@import 'gone';\" }"],
     ["a.scss", '@import "https://a.b/c.css", url(//a.b/c.css);'],
     ["a.scss", '.a { background: url("#{$base}/gone.png"), url(gone.png) }'],
+    ["a.scss", "@mixin load-css($a) { b: $a } .a { @include load-css($c) }"],
+    ["a.scss", '.a { @include b.load-css("gone"); @include b.load-css($c) }'],
     ["a.sass", "// a\n  @import gone\n.a\n  color: red\n"],
     ["a.less", '@import (optional) "gone"; // @import "gone";'],
   ])("makes no item unknown in %s with %j", async (entry, text) => {
