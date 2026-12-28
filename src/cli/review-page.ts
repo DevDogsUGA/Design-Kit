@@ -103,11 +103,7 @@ export async function runReviewPage(
   if (isMountPoint(out))
     return refuse(result, 2, describeMountPoint("review-page", options.out));
   result.diagnostics.push(
-    ...describeRecovered(
-      "review-page",
-      options.out,
-      recoverOutput(out, findForeign),
-    ),
+    ...describeRecovered("review-page", options.out, recoverOutput(out)),
   );
   const foreign = findForeign(out);
   if (foreign !== null) return refuseFolder(foreign);

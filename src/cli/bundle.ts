@@ -109,11 +109,7 @@ export async function runBundle(
   if (isMountPoint(out))
     return refuse(result, 2, describeMountPoint("bundle", options.out));
   result.diagnostics.push(
-    ...describeRecovered(
-      "bundle",
-      options.out,
-      recoverOutput(out, refusalOfFolder),
-    ),
+    ...describeRecovered("bundle", options.out, recoverOutput(out)),
   );
   const refusal = refusalOfFolder(out);
   if (refusal !== null) return refuseFolder(refusal);

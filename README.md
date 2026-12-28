@@ -541,21 +541,21 @@ A build is a production build of React, so Inspect names the element, its text a
 
 `bundle` and `review-page` replace the folder for `--out` as a whole, when the new output is complete. They refuse a folder with files or empty folders that they did not write, and one where someone changed a file since.
 
-- The old output stays next to the new one, in a folder such as `.review-bundle.old-1f0c9a52d37be846`, because a program can still save into a file that it has open. The end of its name is a code of its content. The next run deletes that folder. When something changed in it, the command keeps it and names it in a warning.
-- The new folder has the permissions of the old one. The files in it are new and have the usual permissions. When you had changed those of a file, the message about the old output says that they differ.
-- When something kills a run while it replaces the folder, the next run with the same `--out` puts the old output back first. It also deletes what the killed run left, except files that someone changed. It leaves the folder of a run that is still at work alone. When it cannot tell, for example because the run was on another computer, it only names the folder.
+- The old output stays next to the new one, in a folder such as `.review-bundle.old-1f0c9a52d37be846`, because a program can still save into a file that it has open. The end of its name is a code of its content. The next run looks at the content before it moves that folder and again after that, and then deletes it. When the content does not fit the name, the command keeps the folder and names it in a warning. A program that still has a file of it open can write to it between the last look and the deletion, and then that text is lost. So close the files of an old output before you run the command again.
+- The new folder has the permissions of the old one. The files in it are new and have the usual permissions. The message about the old output says when a file had other permissions there. It compares only the files that both outputs have.
+- Ctrl+C removes what the run wrote. When something kills a run, its files stay in a folder such as `.design-kit-1f0c9a52-…` next to the output. The next run with the same `--out` deletes nothing in it, and names it in a warning until you delete it. When the killed run had moved the old output away, the next run puts it back first. When the run may still be at work, for example on another computer, the next run only names the folder.
 - The folder cannot be a mount point, such as a volume of a container, because the system does not move one. Pass a folder inside it.
 
 The IDs start with the name of the command, such as `bundle.old-output`:
 
-| ID                     | Meaning                                                                                                           |
-| :--------------------- | :---------------------------------------------------------------------------------------------------------------- |
-| `*.folder-not-empty`   | An error. The folder has something that the command did not write, or that someone changed                        |
-| `*.out-is-mount-point` | An error. The folder is a mount point                                                                             |
-| `*.old-output`         | The message names the folder that has the old output now                                                          |
-| `*.output-restored`    | A killed run had moved the output away, and it is back                                                            |
-| `*.old-output-changed` | A warning. Something changed the output of an earlier run after its replacement, so the command keeps that folder |
-| `*.old-output-found`   | A warning. Another run moved an old output away, and the command cannot tell whether that run is still at work    |
+| ID                     | Meaning                                                                                                              |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------- |
+| `*.folder-not-empty`   | An error. The folder has something that the command did not write, or that someone changed                           |
+| `*.out-is-mount-point` | An error. The folder is a mount point                                                                                |
+| `*.old-output`         | The message names the folder that has the old output now                                                             |
+| `*.output-restored`    | A killed run had moved the output away, and it is back                                                               |
+| `*.old-output-changed` | A warning. A folder has a name like that of an old output and other content than its name says. The command keeps it |
+| `*.stopped-run`        | A warning. A run was stopped, or may still be at work, and the message names the folder with its files               |
 
 #### Images before and after
 
