@@ -155,6 +155,18 @@ export default [
     ]);
   });
 
+  it("are on one object for every way to load wrangler", () => {
+    write("old.cjs", 'module.exports = require("wrangler");');
+    write("module.mjs", 'export { default } from "wrangler";');
+    const { result } = run(`import { createRequire } from "node:module";
+import wrangler from "wrangler";
+import old from "./old.cjs";
+const require = createRequire(import.meta.url);
+export default [old, require("wrangler"), require("./old.cjs"), require("./module.mjs").default]
+  .map((loaded) => loaded === wrangler);`);
+    expect(result).toEqual([true, true, true, true]);
+  });
+
   it("stay as the app has them when the project allows remote bindings", () => {
     write("wrangler.jsonc", EMAIL);
     const options = { remoteBindings: true };

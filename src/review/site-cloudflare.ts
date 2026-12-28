@@ -8,8 +8,9 @@
  * `review.remoteBindings` in design-kit.json turns it on.
  */
 import { cpSync, existsSync, readFileSync, rmSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse } from "jsonc-parser";
 
 export interface CloudflareTools {
@@ -63,7 +64,10 @@ export function wrapCloudflare({
     isReached = true;
     return remoteBindings ? options : withoutRemoteBindings(options);
   }
+  /** By the address of the file. Every way to import it gets one object. */
+  const wranglers = new Map<string, Options>();
   const change = {
+    wranglers,
     cloudflare: (options: Options = {}) =>
       copyState(appDir, folder, limit(options)),
     wrangler: ({ getPlatformProxy, ...real }: Options): Options => ({
@@ -98,22 +102,32 @@ export function wrapCloudflare({
       if (!url.startsWith(WRAPPER)) return next(url, context);
       const found = decodeURIComponent(url.slice(WRAPPER.length));
       const real = JSON.stringify(found);
-      const change = `globalThis[Symbol.for("${WRAPPER}")]`;
-      const names = ["getPlatformProxy", ...SESSIONS, ...STARTERS].join(", ");
-      return {
-        format: "module",
-        shortCircuit: true,
-        // Wrangler is CommonJS. A default import and `require` get one object.
-        source: `import * as real from ${real};
+      const shared = `globalThis[Symbol.for("${WRAPPER}")]`;
+      if (!found.endsWith(WRANGLER_ENTRY))
+        return {
+          format: "module",
+          shortCircuit: true,
+          source: `import * as real from ${real};
 export * from ${real};
-${
-  found.endsWith(WRANGLER_ENTRY)
-    ? `const all = ${change}.wrangler(real.default);
-export const { ${names} } = all;
-export { all as default, all as "module.exports" };`
-    : `export const cloudflare = (options) =>
-  real.cloudflare(${change}.cloudflare(options));`
-}`,
+export const cloudflare = (options) =>
+  real.cloudflare(${shared}.cloudflare(options));`,
+        };
+      // Wrangler is CommonJS, and so is this. In Node 22.20, a CommonJS file that
+      // a module imports can `require` nothing else.
+      let all = wranglers.get(found);
+      if (!all) {
+        all = change.wrangler(createRequire(found)(fileURLToPath(found)));
+        wranglers.set(found, all);
+      }
+      const names = ["getPlatformProxy", ...SESSIONS, ...STARTERS];
+      return {
+        format: "commonjs",
+        shortCircuit: true,
+        // Node finds the names for `import` in the text, and runs none of it.
+        source: `${[...new Set([...names, ...Object.keys(all)])]
+          .map((name) => `0 && (exports[${JSON.stringify(name)}] = 0);`)
+          .join("\n")}
+module.exports = ${shared}.wranglers.get(${real});`,
       };
     },
   });
