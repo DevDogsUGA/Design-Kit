@@ -7,10 +7,19 @@
  * A remote binding reaches the real service instead, so it is off until
  * `review.remoteBindings` in design-kit.json turns it on.
  */
-import { cpSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "jsonc-parser";
 
 export interface CloudflareTools {
@@ -49,7 +58,7 @@ export function wrapCloudflare({
   remoteBindings,
 }: {
   appDir: string;
-  /** Holds the copy of the local data. */
+  /** Holds the copy of the local data. A file for wrangler is beside it. */
   folder: string;
   /** True leaves the remote bindings as the app has them. */
   remoteBindings: boolean;
@@ -66,6 +75,7 @@ export function wrapCloudflare({
   }
   /** By the address of the file. Every way to import it gets one object. */
   const wranglers = new Map<string, Options>();
+  const wrappers = new Map<string, string>();
   const change = {
     wranglers,
     cloudflare: (options: Options = {}) =>
@@ -80,17 +90,53 @@ export function wrapCloudflare({
     }),
   };
   Reflect.set(globalThis, Symbol.for(WRAPPER), change);
+  const shared = `globalThis[Symbol.for("${WRAPPER}")]`;
+
+  /**
+   * Writes the module that stands in for wrangler, and returns its address. It
+   * is CommonJS like wrangler, because in Node 22.20 a CommonJS file that a
+   * module imports can `require` nothing else. It is a file, because Node 26
+   * looks for a CommonJS module on the disk.
+   */
+  function wrapWrangler(found: string): string {
+    const known = wrappers.get(found);
+    if (known !== undefined) return known;
+    const all = change.wrangler(createRequire(found)(fileURLToPath(found)));
+    wranglers.set(found, all);
+    const names = ["getPlatformProxy", ...SESSIONS, ...STARTERS];
+    const lines = [...new Set([...names, ...Object.keys(all)])].map(
+      // Node finds the names for `import` in the text, and runs none of these.
+      (name) => `0 && (exports[${JSON.stringify(name)}] = 0);`,
+    );
+    const place = `${shared}.wranglers.get(${JSON.stringify(found)})`;
+    // `copyState` empties the folder itself.
+    mkdirSync(dirname(folder), { recursive: true });
+    const id = createHash("sha256").update(found).digest("hex").slice(0, 16);
+    const file = join(
+      realpathSync.native(dirname(folder)),
+      `${basename(folder)}-${id}.cjs`,
+    );
+    writeFileSync(file, [...lines, `module.exports = ${place};\n`].join("\n"));
+    const url = pathToFileURL(file).href;
+    wrappers.set(found, url);
+    return url;
+  }
+
   registerHooks({
     resolve(specifier, context, next) {
       const found = next(specifier, context);
       const parent = context.parentURL ?? "";
-      // `require` puts a folder in front of the wrapper's address.
       const isOutside = ![WRAPPER, VITE_PLUGIN, WRANGLER].some((part) =>
         parent.includes(part),
       );
-      const isTool =
-        found.url.includes(VITE_PLUGIN) || found.url.endsWith(WRANGLER_ENTRY);
-      return isTool && isOutside
+      if (!isOutside) return found;
+      if (found.url.endsWith(WRANGLER_ENTRY))
+        return {
+          url: wrapWrangler(found.url),
+          format: "commonjs",
+          shortCircuit: true,
+        };
+      return found.url.includes(VITE_PLUGIN)
         ? {
             url: WRAPPER + encodeURIComponent(found.url),
             format: "module",
@@ -100,34 +146,16 @@ export function wrapCloudflare({
     },
     load(url, context, next) {
       if (!url.startsWith(WRAPPER)) return next(url, context);
-      const found = decodeURIComponent(url.slice(WRAPPER.length));
-      const real = JSON.stringify(found);
-      const shared = `globalThis[Symbol.for("${WRAPPER}")]`;
-      if (!found.endsWith(WRANGLER_ENTRY))
-        return {
-          format: "module",
-          shortCircuit: true,
-          source: `import * as real from ${real};
+      const real = JSON.stringify(
+        decodeURIComponent(url.slice(WRAPPER.length)),
+      );
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `import * as real from ${real};
 export * from ${real};
 export const cloudflare = (options) =>
   real.cloudflare(${shared}.cloudflare(options));`,
-        };
-      // Wrangler is CommonJS, and so is this. In Node 22.20, a CommonJS file that
-      // a module imports can `require` nothing else.
-      let all = wranglers.get(found);
-      if (!all) {
-        all = change.wrangler(createRequire(found)(fileURLToPath(found)));
-        wranglers.set(found, all);
-      }
-      const names = ["getPlatformProxy", ...SESSIONS, ...STARTERS];
-      return {
-        format: "commonjs",
-        shortCircuit: true,
-        // Node finds the names for `import` in the text, and runs none of it.
-        source: `${[...new Set([...names, ...Object.keys(all)])]
-          .map((name) => `0 && (exports[${JSON.stringify(name)}] = 0);`)
-          .join("\n")}
-module.exports = ${shared}.wranglers.get(${real});`,
       };
     },
   });
