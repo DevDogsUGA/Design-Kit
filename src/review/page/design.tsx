@@ -524,6 +524,8 @@ function Comments({
   const comments = mark?.verdict === "changes" ? mark.comments : [];
   const comment = draft && commentOf(draft);
   const elsewhere = placeElsewhere(draft, variation);
+  /** Nobody can add the draft until the person says what it is about. */
+  const isLost = draft?.lost !== undefined;
   function add() {
     if (!comment) return;
     onChange(addComment(marks, item, comment));
@@ -583,12 +585,9 @@ function Comments({
             </button>
           </p>
         )}
-        {draft?.lost !== undefined && (
+        {isLost && (
           <p className="row">
-            <span>
-              {draft.lost}, in another version of the previews. Pick the element
-              again.
-            </span>
+            <span>{draft.lost}, in another version of the previews.</span>
             <button
               type="button"
               className="link"
@@ -610,9 +609,19 @@ function Comments({
           }
         />
         <div className="row">
-          <button type="submit" disabled={!comment}>
+          <button
+            type="submit"
+            disabled={!comment}
+            aria-describedby={isLost ? "why-comment-waits" : undefined}
+          >
             Ask for this change
           </button>
+          {isLost && (
+            <small id="why-comment-waits">
+              You cannot add this comment yet. Pick the element again, or press
+              "Not about an element".
+            </small>
+          )}
           {mark?.verdict === "approved" && (
             <small>This takes your approval back.</small>
           )}

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { BundleItem, ReviewBundle } from "../../src/bundle/bundle-file";
 import type { GateFile, GateItem } from "../../src/gate/gate-file";
 import { formatRecord, readRecord } from "../../src/gate/record";
+import { ItemPanel } from "../../src/review/page/design";
 import { Finish } from "../../src/review/page/finish";
 import {
   type BundleState,
@@ -365,13 +366,34 @@ describe("the marks", () => {
       variation: "plain/phone/dark",
       pin: { path: "main > h2", name: "h2" },
     });
-    expect(readMarks(writeMarks(marks), items)).toEqual(marks);
+    const version = () => "1";
+    expect(readMarks(writeMarks(marks, version), items, version)).toEqual(
+      marks,
+    );
+  });
+
+  it("keep the text of a comment, and drop its pin, in other previews", () => {
+    const said = { text: "On the element h2: Why?", variation: "plain/phone" };
+    const pin = { path: "main > h2", name: "h2" };
+    const marks = addComment(none, b, { ...said, pin });
+    const kept = new Map([["b.tsx", { verdict: "changes", comments: [said] }]]);
+    const old = writeMarks(marks, () => "1");
+    for (const now of ["2", null])
+      expect(readMarks(old, items, () => now)).toEqual(kept);
+    // An older page stored no version.
+    const older = JSON.stringify([...marks]);
+    for (const now of ["1", null])
+      expect(readMarks(older, items, () => now)).toEqual(kept);
+    // Without previews, no pin can be right.
+    const none1 = writeMarks(marks, () => null);
+    expect(readMarks(none1, items, () => null)).toEqual(kept);
   });
 
   it("drop what the storage must not say", () => {
-    const stored = (value: unknown) => readMarks(JSON.stringify(value), items);
-    expect(readMarks("{", items).size).toBe(0);
-    expect(readMarks(null, items).size).toBe(0);
+    const readNow = (text: string | null) => readMarks(text, items, () => "1");
+    const stored = (value: unknown) => readNow(JSON.stringify(value));
+    expect(readNow("{").size).toBe(0);
+    expect(readNow(null).size).toBe(0);
     for (const mark of [
       ["a.tsx", { verdict: "approved", hash: hash("b") }],
       ["same.tsx", { verdict: "approved", hash: hash("a") }],
@@ -420,7 +442,8 @@ describe("the marks", () => {
     const marks = addComment(approved, find(items, "same.tsx"), {
       text: "Hm.",
     });
-    expect([...readMarks(writeMarks(marks), now)]).toEqual([
+    const text = writeMarks(marks, () => "1");
+    expect([...readMarks(text, now, () => "2")]).toEqual([
       ["a.tsx", { verdict: "approved", hash: hash("a") }],
       ["same.tsx", { verdict: "changes", comments: [{ text: "Hm." }] }],
     ]);
@@ -466,6 +489,34 @@ describe("the marks", () => {
     expect(outdated).toContain("Load the page again");
     // The person still sees what they decided.
     expect(outdated).toContain("You approve");
+  });
+
+  it("take no draft that lost its element, and the page says why", () => {
+    const show = (lost?: string) =>
+      renderToStaticMarkup(
+        createElement(ItemPanel, {
+          ...{ item: b, bundle: null, images: { kind: "none" }, next: null },
+          ...{ base: "https://example.com/", marks: none },
+          drafts: {
+            get: () => ({
+              ...{ text: "Why?", variation: null, element: null },
+              ...(lost !== undefined && { lost }),
+            }),
+            set: () => {},
+          },
+          onChange: () => {},
+          onRendered: () => Promise.resolve({ kind: "same" }),
+          onApprove: () => Promise.resolve({ kind: "same" }),
+        }),
+      );
+    const button = (html: string) =>
+      /<button type="submit"[^>]*>Ask for this change/.exec(html)?.[0];
+    expect(button(show())).not.toContain("disabled");
+    const waiting = show("On the element h2");
+    expect(button(waiting)).toContain("disabled");
+    expect(button(waiting)).toContain('aria-describedby="why-comment-waits"');
+    expect(waiting).toContain("You cannot add this comment yet.");
+    expect(show()).not.toContain("You cannot add this comment yet.");
   });
 
   it("take over an older review, and keep the new marks", () => {

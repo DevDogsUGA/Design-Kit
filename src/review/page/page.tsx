@@ -37,6 +37,7 @@ import {
   type Marks,
   readMarks,
   storageKey,
+  type VersionOf,
   writeMarks,
 } from "./marks";
 import { placeLink, type Step, STEPS, usePlace } from "./place";
@@ -95,34 +96,39 @@ function writeStored(key: string, text: string): void {
   }
 }
 
-function useMarks(gate: GateFile, items: readonly PageItem[]) {
-  const key = storageKey(gate, "marks");
+/** Two commits can have the same previews, and then each element is the same. */
+function versionsOf({
+  gate,
+  bundles,
+}: Pick<PageData, "gate" | "bundles">): VersionOf {
+  const apps = new Map(gate.items.map(({ story, app }) => [story, app]));
+  return (story) => {
+    const state = bundles.get(apps.get(story) ?? "");
+    return !state || state.kind === "none"
+      ? null
+      : state.bundle.digests.storybook;
+  };
+}
+
+function useMarks(data: PageData, items: readonly PageItem[]) {
+  const key = storageKey(data.gate, "marks");
+  const versionOf = useMemo(() => versionsOf(data), [data]);
   const [marks, setMarks] = useState<Marks>(() =>
-    readMarks(readStored(key), items),
+    readMarks(readStored(key), items, versionOf),
   );
   // An approval waits for the server, and the person can comment meanwhile.
   const latest = useRef(marks);
   function change(next: Marks) {
     latest.current = next;
     setMarks(next);
-    writeStored(key, writeMarks(next));
+    writeStored(key, writeMarks(next, versionOf));
   }
   return [marks, change, latest] as const;
 }
 
-function openDrafts({
-  gate,
-  bundles,
-}: Pick<PageData, "gate" | "bundles">): DraftStore {
-  const key = storageKey(gate, "drafts");
-  const apps = new Map(gate.items.map(({ story, app }) => [story, app]));
-  // Two commits can have the same previews, and then the element is the same.
-  const versionOf = (story: string) => {
-    const state = bundles.get(apps.get(story) ?? "");
-    return !state || state.kind === "none"
-      ? null
-      : state.bundle.digests.storybook;
-  };
+function openDrafts(data: PageData): DraftStore {
+  const key = storageKey(data.gate, "drafts");
+  const versionOf = versionsOf(data);
   const drafts = new Map(readDrafts(readStored(key), versionOf));
   return {
     get: (story) => drafts.get(story) ?? null,
@@ -150,7 +156,7 @@ function Review({ data }: { data: PageData }) {
     const all = listPageItems(gate, bundles);
     return isOutdated ? closeApprovals(all, OUTDATED) : all;
   }, [gate, bundles, isOutdated]);
-  const [marks, change, latestMarks] = useMarks(gate, items);
+  const [marks, change, latestMarks] = useMarks(data, items);
   const [drafts] = useState(() => openDrafts(data));
   // An older answer of the server can come after the one that says "newer".
   const wasOutdated = useRef(false);

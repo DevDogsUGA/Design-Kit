@@ -101,7 +101,8 @@ describe("a draft", () => {
         ...{ text: "Too large.", variation: PHONE, element: null },
         lost: 'On the element h2 with the text "Hello"',
       });
-      expect(commentOf(lost)).toEqual({ text: "Too large.", variation: PHONE });
+      // Nobody can add it before the person says what it is about.
+      expect(commentOf(lost)).toBeNull();
       // It says so until the person answers, also after one more reload.
       const later = writeDraft(lost, "Too large!", PHONE);
       if (!later) throw new Error("There is no draft.");
@@ -109,9 +110,38 @@ describe("a draft", () => {
       expect(readDrafts(again, () => now).get("a.tsx")).toEqual({
         ...{ ...lost, text: "Too large!" },
       });
-      expect(pickElement(later, HEADING, PHONE).lost).toBeUndefined();
-      expect(forgetElement(later)?.lost).toBeUndefined();
+      const again2 = pickElement(later, HEADING, PHONE);
+      expect(again2.lost).toBeUndefined();
+      expect(commentOf(again2)?.pin?.path).toBe("main > h2");
+      const without = forgetElement(later);
+      expect(without?.lost).toBeUndefined();
+      expect(without && commentOf(without)).toEqual({
+        ...{ text: "Too large!", variation: PHONE },
+      });
     }
+  });
+
+  it("waits for an answer about its lost element, whatever else the person does", () => {
+    const lost = {
+      ...{ text: "Too large.", variation: PHONE, element: null },
+      lost: "On the element h2",
+    };
+    // To write the whole text again is no answer.
+    const empty = writeDraft(lost, "", PHONE);
+    expect(empty).toEqual({ ...lost, text: "" });
+    const rewritten = writeDraft(empty, "Too small.", PHONE);
+    expect(rewritten?.lost).toBe("On the element h2");
+    expect(rewritten && commentOf(rewritten)).toBeNull();
+    // To move it to another variation is none either.
+    const moved = moveDraft(lost, DESKTOP);
+    expect(moved).toEqual({ ...lost, variation: DESKTOP });
+    expect(moved && commentOf(moved)).toBeNull();
+    const stored = new Map<string, Draft>([
+      ["a.tsx", { ...lost, text: "" }],
+      ["b.tsx", { ...lost, variation: DESKTOP }],
+    ]);
+    const version = () => "2";
+    expect(readDrafts(formatDrafts(stored, version), version)).toEqual(stored);
   });
 
   it("does not come back when the page would not have written it", () => {

@@ -155,17 +155,25 @@ export const storageKey = (
 ): string =>
   `design-kit.review-page.${what} ${JSON.stringify([host, repository, change.id])}`;
 
-export const writeMarks = (marks: Marks): string =>
-  JSON.stringify([...marks.entries()]);
+/** Names the previews of an item. Null when there are none. */
+export type VersionOf = (story: string) => string | null;
+
+export const writeMarks = (marks: Marks, versionOf: VersionOf): string =>
+  JSON.stringify(
+    [...marks].map(([story, mark]) => [story, mark, versionOf(story)]),
+  );
 
 /**
  * Leaves out each mark that the page itself would not have made for this
  * version. The build of a new commit can still run while `gate.json` has it
  * already. So an approval stays when its hash is right, also without a preview.
+ * A comment stays too, but its pin goes when the previews are other ones,
+ * because the selector can lead to another element there.
  */
 export function readMarks(
   text: string | null,
   items: readonly PageItem[],
+  versionOf: VersionOf,
 ): Marks {
   const marks = new Map<string, Mark>();
   let entries: unknown;
@@ -177,15 +185,16 @@ export function readMarks(
   if (!Array.isArray(entries)) return marks;
   for (const entry of entries) {
     if (!Array.isArray(entry)) continue;
-    const [story, value]: unknown[] = entry;
+    const [story, value, version]: unknown[] = entry;
     if (typeof story !== "string") continue;
-    const mark = readMark(value);
+    const now = versionOf(story);
+    const mark = readMark(value, now !== null && version === now);
     if (mark && isPossible(items, story, mark)) marks.set(story, mark);
   }
   return marks;
 }
 
-function readMark(value: unknown): Mark | null {
+function readMark(value: unknown, hasPins: boolean): Mark | null {
   if (!isRecord(value)) return null;
   const { verdict, hash, comments } = value;
   if (verdict === "approved")
@@ -194,7 +203,7 @@ function readMark(value: unknown): Mark | null {
   const read = comments.flatMap((comment: unknown): PageComment[] => {
     if (!isRecord(comment) || typeof comment.text !== "string") return [];
     const { text, variation, pin } = comment;
-    const { path, name } = isRecord(pin) ? pin : {};
+    const { path, name } = hasPins && isRecord(pin) ? pin : {};
     return [
       {
         text,
