@@ -2619,10 +2619,12 @@ describe("a comment on a draft that got another id", () => {
     expect(await about(open())).toEqual([[to, to]]);
   });
   it("still follows it while Storybook lists the moved file twice", async () => {
+    list(from, draft);
+    const book = open();
+    await book.readState();
     promoteDraft();
     index = { ...index, ...entry(from, "Chip", `./${draft}`) };
     rmSync(join(app, draft), { force: true });
-    const book = open();
     await add(book);
     drop(from);
     expect(await about(book)).toEqual([[to, to]]);
@@ -2713,34 +2715,123 @@ describe("a comment on a draft that got another id", () => {
       await add(book);
       expect(await about(open())).toEqual([[from, from]]);
     });
-    it("is refused while Storybook lists a new draft too", async () => {
+    const second = {
+      id: `${from}--large`,
+      ...{ type: "story", title: "Chip", name: "Large", tags: [] },
+      importPath: `./${later}`,
+    };
+    /** Storybook's index names the draft that is gone first, or the new one. */
+    const orders = [["the old one"], ["the new one"]];
+    const listBoth = (first: string | undefined) => {
       write(later, "1");
-      const second = {
-        id: `${from}--large`,
-        ...{ type: "story", title: "Chip", name: "Large", tags: [] },
-        importPath: `./${later}`,
-      };
-      index = { ...index, [second.id]: second };
+      const old = entry(from, "Chip", `./${draft}`);
+      const { [`${from}--default`]: _, ...others } = index;
+      index =
+        first === "the old one"
+          ? { ...others, ...old, [second.id]: second }
+          : { ...others, [second.id]: second, ...old };
+    };
+
+    /** An approval that moved the later draft away. */
+    const approveLater = () => {
+      list("library-tag", "src/ui/tag.stories.tsx");
+      write(
+        "design-approvals/library-tag.json",
+        JSON.stringify({
+          ...approvalOf("library-tag"),
+          ...{ movedFrom: from, approvedAt: "2099-01-01T00:00:00.000Z" },
+        }),
+      );
+    };
+
+    it("follows the later draft when that one moved too", async () => {
       const book = open();
-      await expect(add(book)).rejects.toThrow("lists two drafts");
-      expect(
-        await ask(
-          book,
-          {
-            ...{ type: "report-comment", item: from },
-            ...{ text: "Too small.", severity: "blocking" },
-          },
-          { role: "agent", name: "Codex" },
-        ),
-      ).toMatchObject({
-        ok: false,
-        error: expect.stringContaining("Then report the comment again."),
-      });
-      drop(from);
-      list(from, later);
+      list(from, draft);
+      const { items } = await book.readState();
+      expect(items[from]?.earlierMoves).toHaveLength(1);
+      approveLater();
+      rmSync(join(app, draft));
+      await add(book);
+      expect(await about(open())).toEqual([["library-tag", "library-tag"]]);
+    });
+    it("follows the first draft when both approvals came at once", async () => {
+      rmSync(join(app, `design-approvals/${to}.json`));
+      list(from, draft);
+      const book = open();
+      await book.readState();
+      approveBuilt({ movedFrom: from });
+      approveLater();
+      rmSync(join(app, draft));
+      await add(book);
+      expect(await about(open())).toEqual([[to, to]]);
+    });
+    it("stays when someone deleted the later draft", async () => {
+      const book = open();
+      list(from, draft);
+      await book.readState();
+      rmSync(join(app, draft));
       await add(book);
       expect(await about(open())).toEqual([[from, from]]);
     });
+    it.each([[1], [2]])(
+      "is refused when the studio never saw that draft, after %i moves",
+      async (moves) => {
+        if (moves === 2) approveLater();
+        const book = open();
+        await expect(add(book)).rejects.toThrow("Pick the element again");
+        expect(await about(book)).toEqual([]);
+      },
+    );
+    it("is refused when the studio saw another file with that id", async () => {
+      rmSync(join(app, `design-approvals/${to}.json`));
+      drop(from);
+      list(from, later);
+      const book = open();
+      await book.readState();
+      approveBuilt({ movedFrom: from });
+      drop(from);
+      list(from, draft);
+      rmSync(join(app, draft));
+      await expect(add(book)).rejects.toThrow("Pick the element again");
+    });
+    it.each(orders)(
+      "is saved while a story file has two names, first %s, when no draft moved",
+      async (first) => {
+        rmSync(join(app, `design-approvals/${to}.json`));
+        listBoth(first);
+        const book = open();
+        await add(book);
+        expect(await about(book)).toEqual([[from, from]]);
+      },
+    );
+    it.each(orders)(
+      "is refused next to a new draft, first %s",
+      async (first) => {
+        list(from, draft);
+        const book = open();
+        await book.readState();
+        rmSync(join(app, draft));
+        listBoth(first);
+        await expect(add(book)).rejects.toThrow("Pick the element again");
+        expect(
+          await ask(
+            book,
+            {
+              ...{ type: "report-comment", item: from },
+              ...{ text: "Too small.", severity: "blocking" },
+            },
+            { role: "agent", name: "Codex" },
+          ),
+        ).toMatchObject({
+          ok: false,
+          error: expect.stringContaining("Then report the comment again."),
+        });
+        drop(from);
+        list(from, later);
+        await add(book);
+        expect(await about(open())).toEqual([[from, from]]);
+      },
+    );
   });
 });
 

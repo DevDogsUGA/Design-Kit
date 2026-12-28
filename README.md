@@ -235,7 +235,7 @@ Inspect works as in the developer tools of a browser. Click Inspect in the upper
 
 Agents see a comment only after you click Send feedback. The button sends the comments that the item's panel lists, and the item's requested changes. Send all feedback, in the search with Ctrl+K, sends those of every item. When the app loses an item, the item list gets a button that opens its comments, and Send all feedback leaves them out. The studio shows a message when an agent replies or says that it addressed a comment. You still resolve the comment yourself.
 
-When Approve gives a draft a new id, its comments follow. A comment that someone saves later follows too, also after you withdrew the approval in the studio. A comment on a later draft with the same id stays with that draft. For a moment, Storybook can still list the draft that moved. When a new draft with the same id comes in that moment, nobody can tell which of the two a comment is about. The studio then does not save the comment. It keeps your text in the box and asks you to pick the element again.
+When Approve gives a draft a new id, its comments follow. A comment that someone saves later follows too, also after you withdrew the approval in the studio. A comment on a later draft with the same id stays with that draft, and follows it when that draft gets a new id too. For a moment, Storybook can still list a draft whose file is gone. The studio then knows the draft from when it last saw the file. When it never saw that file, or when Storybook lists a second file with the same id, nobody can tell which draft a comment is about. The studio then does not save the comment. It keeps your text in the box and asks you to pick the element again.
 
 ### Designs to choose from
 
