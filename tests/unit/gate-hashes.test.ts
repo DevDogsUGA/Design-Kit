@@ -34,6 +34,9 @@ interface Edit {
   submodules?: string[];
 }
 
+/** Windows has no names with a line break or a backslash. */
+const onUnix = it.skipIf(process.platform === "win32");
+
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 const WEB = {
@@ -244,6 +247,28 @@ describe("the review hash", () => {
       expect(Object.keys(changes)).toEqual(expected);
       expect(new Set(Object.values(changes))).toEqual(new Set(["changed"]));
     }
+  });
+});
+
+describe("an import", () => {
+  it("leads to the index file of a folder, with settings from another file", async () => {
+    const { item } = await review({
+      files: {
+        "apps/web/tsconfig.json": json({ extends: "./base.json" }),
+        "apps/web/base.json": json({
+          compilerOptions: { paths: { "~/*": ["./src/*"] } },
+        }),
+        "apps/web/src/ui/plain.tsx":
+          'import { a } from "~/parts";\nexport const Plain = () => a;\n',
+        "apps/web/src/parts/index.ts": "export const a = 1;\n",
+      },
+    });
+    expect(standInsOf(item("plain"))).toEqual([]);
+    expect(Object.keys(item("plain").files ?? {})).toEqual([
+      "apps/web/src/parts/index.ts",
+      "apps/web/src/ui/plain.stories.tsx",
+      "apps/web/src/ui/plain.tsx",
+    ]);
   });
 });
 
@@ -660,8 +685,6 @@ describe("the files of the commit", () => {
     }
   });
 
-  // Windows has no such names.
-  const onUnix = it.skipIf(process.platform === "win32");
   onUnix("make an item unknown when a name has a line break", async () => {
     const path = "apps/web/src/ui/a\nb.stories.tsx";
     const { items } = await review({

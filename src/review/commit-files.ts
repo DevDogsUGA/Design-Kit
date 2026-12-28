@@ -15,7 +15,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import type { FileHost } from "../core/paths";
 import { toPosixPath } from "../core/stories";
 import { runCommand } from "../core/transaction";
@@ -109,7 +109,10 @@ export async function readCommitFiles(options: {
     return kind;
   }
 
-  function locate(path: string): string {
+  function locate(anyPath: string): string {
+    // On Windows, TypeScript and import suffixes such as "/index.ts" bring
+    // forward slashes, and Git's list has the other ones.
+    const path = normalize(anyPath);
     if (isSource(path)) return path;
     const inCommit =
       isInside(root, path) && !(isNested && isInside(installed, path));
