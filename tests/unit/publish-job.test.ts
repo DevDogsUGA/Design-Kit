@@ -153,6 +153,7 @@ describe("runPublishJob", () => {
       "pr/12/bundle/root/storybook/iframe.html",
       "pr/12/gate.json",
       "pr/12/index.html",
+      "pr/12/shown.json",
     ]);
     const others = git("for-each-ref")
       .split("\n")

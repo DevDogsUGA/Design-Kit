@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { digestOfStorybook } from "../../src/bundle/output-folder";
 import { toPosixPath } from "../../src/core/stories";
 import { checkBundle } from "../../src/publish/bundle-check";
 import { PUBLISH_LIMITS } from "../../src/publish/files";
@@ -20,6 +21,7 @@ import {
   sweepSite,
   writePull,
 } from "../../src/publish/site";
+import { readShown } from "../../src/review/page/shown";
 import {
   gateFile,
   HEAD,
@@ -72,8 +74,25 @@ describe("writePull", () => {
       "pr/12/bundle/root/storybook/iframe.html",
       "pr/12/gate.json",
       "pr/12/index.html",
+      "pr/12/shown.json",
     ]);
     expect(JSON.parse(read("pr/12/gate.json"))).toEqual(gateFile());
+  });
+
+  it("names the Storybook files that it copied, for the pins of the page", () => {
+    const shown = () => {
+      publish();
+      return readShown(read("pr/12/shown.json")).get("root");
+    };
+    const first = shown();
+    expect(first).toBe(digestOfStorybook(join(site, "pr/12/bundle/root")));
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    // Nothing copies this one, so the page shows the same.
+    write(join(root, "bundle/root"), "storybook/.assetsignore", "x");
+    write(join(root, "bundle/root"), "shown.json", "evil");
+    expect(shown()).toBe(first);
+    write(join(root, "bundle/root"), "storybook/iframe.html", "new");
+    expect(shown()).not.toBe(first);
   });
 
   it("replaces the whole folder, and touches nothing else", () => {
@@ -82,7 +101,7 @@ describe("writePull", () => {
     write(site, "pr/12/bundle/root/storybook/old.js", "old");
     write(site, ".design-kit-publish/new/index.html", "from a killed run");
     expect(publish()).toEqual({ pull: 12, isNew: false });
-    expect(filesOf(join(site, "pr/12"))).toHaveLength(5);
+    expect(filesOf(join(site, "pr/12"))).toHaveLength(6);
     expect(read("pr/13/index.html")).toBe("other");
     expect(read("CNAME")).toBe("review.example.com");
     expect(readdirSync(site).sort()).toEqual([".nojekyll", "CNAME", "pr"]);
@@ -166,6 +185,9 @@ describe("readGate and readPage", () => {
     write(page, "gate.json", "{}");
     expect(() => readPage(page)).toThrow("has a gate.json of its own");
     rmSync(join(page, "gate.json"));
+    write(page, "shown.json", "{}");
+    expect(() => readPage(page)).toThrow("has a shown.json of its own");
+    rmSync(join(page, "shown.json"));
     rmSync(join(page, "index.html"));
     expect(() => readPage(page)).toThrow("no index.html");
   });
