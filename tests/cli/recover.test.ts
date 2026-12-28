@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -566,6 +567,36 @@ describe("while another process works", () => {
       "promote.checks-skipped",
     ]);
   });
+
+  // A file without permissions stands in for one that Windows is deleting.
+  describe.skipIf(process.platform === "win32")(
+    "while Windows deletes the file of a lock",
+    () => {
+      const platform = process.platform;
+      const setPlatform = (value: string) =>
+        Object.defineProperty(process, "platform", { value });
+      beforeEach(() => {
+        write(`${LOCK}/${process.ppid}-0a`, "");
+        chmodSync(join(dir, `${LOCK}/${process.ppid}-0a`), 0);
+        setPlatform("win32");
+      });
+      afterEach(() => setPlatform(platform));
+
+      it("waits longer than one read of it does", async () => {
+        const remove = () => rmSync(join(dir, LOCK), { recursive: true });
+        setTimeout(remove, 700);
+        expect(
+          await withFilesLock(dir, "add", async (_, isHeld) => isHeld()),
+        ).toBe(true);
+      });
+
+      it("says what is wrong when that takes too long", async () => {
+        await expect(
+          withFilesLock(dir, "add", async () => null),
+        ).rejects.toThrow("EACCES");
+      });
+    },
+  );
 
   it("does not wait for a lock whose owner is dead", async () => {
     const start = process.platform === "win32" ? "" : "earlier";
