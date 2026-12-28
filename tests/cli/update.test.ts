@@ -867,7 +867,7 @@ describe("components", () => {
     const LEGACY = "src/legacy/button.tsx";
     const setAlias = (
       ui: string,
-      imports: Record<string, string>,
+      imports: Record<string, unknown> | undefined,
       aliases: Record<string, string[]> = {},
     ) => {
       writeJson("package.json", {
@@ -888,38 +888,46 @@ describe("components", () => {
     };
 
     // Each import of a person leads to another button than the one of shadcn.
-    it.each<[string, string, Record<string, string>, Record<string, string[]>]>(
+    const IN_BUILD = {
+      "#ui/*": {
+        production: "./src/legacy/*.tsx",
+        default: `./${paths.ui}/*.tsx`,
+      },
+    };
+    it.each<
+      [string, string, Record<string, unknown>, Record<string, string[]>]
+    >([
+      // Only a build loads the other one.
+      ["#ui", "../ui/button", IN_BUILD, {}],
       [
-        [
-          "#ui",
-          "../ui/button",
-          { "#ui": `./${paths.ui}/index.ts`, "#ui/button": `./${LEGACY}` },
-          {},
-        ],
-        [
-          "#ui",
-          "../ui/button",
-          { "#ui/*": `./${paths.ui}/*.tsx`, "#ui/button": `./${LEGACY}` },
-          {},
-        ],
-        // TypeScript finds no file here, and the entry still names another one.
-        [
-          "#ui",
-          "../ui/button",
-          {
-            "#ui": `./${paths.ui}/index.ts`,
-            "#ui/button": "./src/legacy/button",
-          },
-          {},
-        ],
-        [
-          "@ui",
-          "../ui/button",
-          {},
-          { "@ui/*": [`./${paths.ui}/*`], "@ui/button": [`./${LEGACY}`] },
-        ],
+        "#ui",
+        "../ui/button",
+        { "#ui": `./${paths.ui}/index.ts`, "#ui/button": `./${LEGACY}` },
+        {},
       ],
-    )(
+      [
+        "#ui",
+        "../ui/button",
+        { "#ui/*": `./${paths.ui}/*.tsx`, "#ui/button": `./${LEGACY}` },
+        {},
+      ],
+      // TypeScript finds no file here, and the entry still names another one.
+      [
+        "#ui",
+        "../ui/button",
+        {
+          "#ui": `./${paths.ui}/index.ts`,
+          "#ui/button": "./src/legacy/button",
+        },
+        {},
+      ],
+      [
+        "@ui",
+        "../ui/button",
+        {},
+        { "@ui/*": [`./${paths.ui}/*`], "@ui/button": [`./${LEGACY}`] },
+      ],
+    ])(
       "keeps an import through %s that leads to another file than %s, with %j and %j",
       async (ui, raw, imports, aliases) => {
         setAlias(ui, imports, aliases);
@@ -951,6 +959,22 @@ describe("components", () => {
         expect(again.updated).toEqual([]);
       },
     );
+
+    // shadcn wrote this text, and a build loads the other button for it.
+    it("keeps an import whose file would change only in a build", async () => {
+      setAlias("#ui", IN_BUILD);
+      recordDialog(dialog("#ui/button"));
+      write(draftDialog, dialog("#ui/button"));
+      const result = await update(
+        { applyComponents: true },
+        fetches(dialog("#ui/button", 2)),
+      );
+      expect(result.skipped).toContainEqual({
+        path: draftDialog,
+        reason: "modified",
+      });
+      expect(read(draftDialog)).toBe(dialog("#ui/button"));
+    });
 
     it("writes a relative import when the entry finds no file", async () => {
       setAlias("#ui", { "#ui/*": `./${paths.ui}/*.ts` });

@@ -131,19 +131,26 @@ export async function filesInReview(
   );
 }
 
-/** Where an import in `from` leads in both modes. Null for no file. */
+/**
+ * Where an import in `from` leads in both modes. Null when Vite finds no file, or
+ * stops with an error because no entry of `imports` matches.
+ */
 export async function resolveInVite(
   dir: string,
   specifier: string,
   from: string,
 ): Promise<{ inBuild: string | null; inServer: string | null }> {
   const importer = join(dir, from);
-  const pathOf = (id: string | undefined) => (id ? pathIn(dir, id) : null);
+  const pathOf = (answer: Promise<{ id: string } | null>) =>
+    answer.then(
+      (found) => found && pathIn(dir, found.id),
+      () => null,
+    );
   let inBuild: string | null = null;
   await buildWith(dir, [from], {
     name: "resolve-in-vite",
     async buildStart() {
-      inBuild = pathOf((await this.resolve(specifier, importer))?.id);
+      inBuild = await pathOf(this.resolve(specifier, importer));
     },
   });
   const inServer = await withMode("development", async () => {
@@ -154,8 +161,8 @@ export async function resolveInVite(
     });
     try {
       const { client } = server.environments;
-      return pathOf(
-        (await client.pluginContainer.resolveId(specifier, importer))?.id,
+      return await pathOf(
+        client.pluginContainer.resolveId(specifier, importer),
       );
     } finally {
       await server.close();

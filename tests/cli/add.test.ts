@@ -517,7 +517,7 @@ describe("corrections", () => {
   });
 
   describe("an alias from imports in package.json", () => {
-    const setImports = (imports: Record<string, string>) => {
+    const setImports = (imports: Record<string, unknown>) => {
       write("package.json", {
         name: "app",
         type: "module",
@@ -547,8 +547,26 @@ describe("corrections", () => {
       return resolvedModule && normalize(resolvedModule.resolvedFileName);
     };
 
-    it.each<[string, Record<string, string>]>([
+    it.each<[string, Record<string, unknown>]>([
       ["#ui/button", { "#ui/*": `./${UI}/*.tsx` }],
+      [
+        "#ui/button",
+        {
+          "#ui/*": {
+            production: `./${UI}/*.tsx`,
+            default: `./${UI}/*.tsx`,
+          },
+        },
+      ],
+      [
+        "../ui/button",
+        {
+          "#ui/*": {
+            production: "./src/legacy/*.tsx",
+            default: `./${UI}/*.tsx`,
+          },
+        },
+      ],
       ["#ui/button", { "#ui": `./${UI}/index.ts`, "#ui/*": `./${UI}/*.tsx` }],
       ["../ui/button", { "#ui/*": `./${UI}/*` }],
       ["../ui/button", { "#ui": `./${UI}` }],

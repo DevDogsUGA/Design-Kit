@@ -620,14 +620,16 @@ export function parseComponentsConfig(
   };
 }
 
-/** The conditions of Vite for a script. */
-const IMPORT_CONDITIONS = [
+/** The conditions of Vite for a script, in the dev server or in a build. */
+const conditionsIn = (mode: "development" | "production") => [
   "browser",
   "module",
   "import",
-  "development",
+  mode,
   "default",
 ];
+const IMPORT_CONDITIONS = conditionsIn("development");
+const BUILD_CONDITIONS = conditionsIn("production");
 
 /** A file name that stands for any file of a folder. */
 const ANY_FILE = "design-kit-any-file";
@@ -681,6 +683,7 @@ function resolveAlias(
     : resolveImportsFolder(appDir, key, alias, imports, host);
 }
 
+/** The entry of the dev server. The folders of an app come from it. */
 const findImportsEntry = (
   imports: Record<string, unknown>,
   name: string,
@@ -805,11 +808,14 @@ export const findIndexFolder = (file: string): string | null =>
 
 /** What an import leads to, compared with the file that it should lead to. */
 export type ImportMatch =
-  /** TypeScript and Vite both find the file. */
+  /** TypeScript finds the file, and so does Vite in the dev server and a build. */
   | "same"
-  /** An entry names another file, which may not exist, or a package. */
+  /**
+   * For one of them, an entry names another file, which may not exist, or a
+   * package.
+   */
   | "other"
-  /** An entry covers the import or its alias, but TypeScript finds no file. */
+  /** An entry covers the import or its alias, but one of them finds no file. */
   | "none"
   /** No entry covers it. The alias may come from the Vite config. */
   | "unknown";
@@ -817,7 +823,8 @@ export type ImportMatch =
 export interface ImportResolver {
   /**
    * The absolute path that an entry of tsconfig.json or of `imports` in
-   * package.json gives an import. The path may lack a file extension, and the
+   * package.json gives an import in the dev server. A build can have another one,
+   * and only `match` looks at both. The path may lack a file extension, and the
    * file may not exist. Null for a package, and undefined without an entry.
    */
   resolve(specifier: string): string | null | undefined;
@@ -825,11 +832,19 @@ export interface ImportResolver {
   match(specifier: string, file: string, fromFolder: string): ImportMatch;
 }
 
+/** What the entries of an app say about an import. */
+type EntryAnswer =
+  /** Absolute paths. The first one with a file counts. */
+  { kind: "paths"; paths: string[] } | { kind: "package" } | { kind: "none" };
+
 /**
  * Answers where the imports of an app lead. `moves` maps the old path of a file
- * to its new one, and `match` answers as if the files had moved already. It asks
- * TypeScript, because TypeScript is stricter than Vite: it adds no extension to
- * an entry of `imports`, so `"#ui/*": "./src/ui/*"` finds no "#ui/button".
+ * to its new one, and `match` answers as if the files had moved already. `match`
+ * asks TypeScript, and it follows the rules of Vite once for the dev server and
+ * once for a build, because an entry of `imports` can have a file for each. All
+ * three differ. TypeScript reads tsconfig.json first and knows no `production`.
+ * It also adds no extension to an entry of `imports`, so
+ * `"#ui/*": "./src/ui/*"` finds no "#ui/button". Vite reads `imports` first.
  */
 export function createImportResolver(
   appDir: string,
@@ -843,10 +858,34 @@ export function createImportResolver(
   };
   const findFile = (path: string) => findImportedFile(path, undefined, isFile);
   const findAliases = createAliasFinder(root);
-  let imports: Record<string, unknown> | undefined;
-  const readImports = () => (imports ??= readImportsMap(root));
-  const findEntry = (name: string): string | null =>
-    name.startsWith("#") ? findImportsEntry(readImports(), name) : null;
+  let imports: Record<string, unknown> | null | undefined;
+  /** Null when package.json has no `imports`. */
+  const readImports = () =>
+    imports === undefined ? (imports = readImportsMap(root)) : imports;
+  const findEntry = (
+    name: string,
+    conditions: readonly string[] = IMPORT_CONDITIONS,
+  ): string | null => {
+    const map = name.startsWith("#") ? readImports() : null;
+    return map && resolveImportsEntry(map, name, conditions);
+  };
+
+  /** Where Vite looks for a file. */
+  const askEntries = (
+    specifier: string,
+    conditions: readonly string[],
+  ): EntryAnswer => {
+    if (specifier.startsWith("#") && readImports()) {
+      // Vite then stops with an error, also when tsconfig.json has the alias.
+      const entry = findEntry(specifier, conditions);
+      if (entry === null) return { kind: "none" };
+      return entry.startsWith("./")
+        ? { kind: "paths", paths: [resolve(root, entry)] }
+        : { kind: "package" };
+    }
+    const paths = findAliases(specifier);
+    return paths.length > 0 ? { kind: "paths", paths } : { kind: "none" };
+  };
 
   /** The file that TypeScript finds. It tries the entries of tsconfig.json first. */
   const findTyped = (specifier: string, fromFolder: string): string | null => {
@@ -875,61 +914,84 @@ export function createImportResolver(
 
   /** An entry for "#ui" covers "#ui/button", although it does not match it. */
   const isCovered = (specifier: string): boolean => {
-    if (findAliases(specifier).length > 0 || findEntry(specifier) !== null)
-      return true;
-    if (specifier.startsWith("#") && findHiddenEntry(readImports(), specifier))
-      return true;
+    if (findAliases(specifier).length > 0) return true;
+    const map = specifier.startsWith("#") ? readImports() : null;
+    if (map) {
+      // An entry covers the import also when none of its conditions holds.
+      const keys = Object.fromEntries(
+        Object.keys(map).map((key) => [key, "./any"]),
+      );
+      if (findImportsEntry(keys, specifier) !== null) return true;
+      if (findHiddenEntry(keys, specifier)) return true;
+    }
     const parent = posix.dirname(specifier);
     return parent !== specifier && parent !== "." && isCovered(parent);
   };
 
   return {
     resolve(specifier) {
-      const aliases = findAliases(specifier);
-      const aliased = chooseAliasTarget(aliases);
-      if (aliases.some((target) => findImportedFile(target) !== null))
-        return aliased;
       const entry = findEntry(specifier);
-      if (entry === null) return aliased ?? undefined;
+      if (entry === null)
+        return chooseAliasTarget(findAliases(specifier)) ?? undefined;
       return entry.startsWith("./") ? resolve(root, entry) : null;
     },
     match(specifier, file, fromFolder) {
-      const entry = findEntry(specifier);
-      const targets = [
-        ...findAliases(specifier),
-        ...(entry?.startsWith("./") ? [resolve(root, entry)] : []),
-      ];
       const stem = withoutScriptExtension(file);
-      const loaded = targets.map(findFile).find((found) => found !== null);
       const typed = findTyped(specifier, fromFolder);
       // Null for a file that has no types, such as a style sheet.
       const wanted = findTyped(stem, fromFolder);
+      const answers = [IMPORT_CONDITIONS, BUILD_CONDITIONS].map((conditions) =>
+        askEntries(specifier, conditions),
+      );
+      const loadedBy = (paths: readonly string[]) =>
+        paths.map(findFile).find((found) => found !== null);
+      const isOther = (answer: EntryAnswer): boolean => {
+        switch (answer.kind) {
+          case "paths": {
+            const loaded = loadedBy(answer.paths);
+            return loaded
+              ? !isSameFile(loaded, file)
+              : !answer.paths.some(
+                  (path) => withoutScriptExtension(path) === stem,
+                );
+          }
+          case "package":
+            return true;
+          case "none":
+            return false;
+        }
+      };
       if (
-        (loaded && !isSameFile(loaded, file)) ||
-        (typed !== null && !isSameFile(typed, wanted ?? file)) ||
-        (!loaded &&
-          typed === null &&
-          (entry !== null || targets.length > 0) &&
-          !targets.some((target) => withoutScriptExtension(target) === stem))
+        answers.some(isOther) ||
+        (typed !== null && !isSameFile(typed, wanted ?? file))
       )
         return "other";
-      // TypeScript cannot judge here. `loaded` alone is too lenient, because
-      // `findImportedFile` ignores a wrong extension that the entry adds.
-      const isExact = targets.some(
-        (target) =>
-          file.startsWith(target) &&
-          SUFFIXES.includes(file.slice(target.length)),
+      const isFound = answers.every(
+        (answer) =>
+          answer.kind === "paths" &&
+          loadedBy(answer.paths) &&
+          // TypeScript cannot judge a file without types, and `findImportedFile`
+          // ignores a wrong extension that the entry adds.
+          (wanted !== null ||
+            answer.paths.some(
+              (path) =>
+                file.startsWith(path) &&
+                SUFFIXES.includes(file.slice(path.length)),
+            )),
       );
-      if (typed !== null || (wanted === null && loaded && isExact))
+      // A path or the name of a package needs no entry.
+      const needsNone =
+        !specifier.startsWith("#") && findAliases(specifier).length === 0;
+      if (typed === null ? wanted === null && isFound : isFound || needsNone)
         return "same";
       return isCovered(specifier) ? "none" : "unknown";
     },
   };
 }
 
-function readImportsMap(appDir: string): Record<string, unknown> {
+function readImportsMap(appDir: string): Record<string, unknown> | null {
   const imports = readJson(join(appDir, "package.json"))?.imports;
-  return isObject(imports) ? imports : {};
+  return isObject(imports) ? imports : null;
 }
 
 /** One file can have two paths, because pnpm links packages. */

@@ -1202,6 +1202,16 @@ export const X = [A, B, styles, load, computed, cn];
       { "#ui/*": `./${UI}/*.tsx`, "#ui/button": "./src/legacy/button.tsx" },
       "./components/ui/button",
     ],
+    // A build loads another file than the dev server.
+    [
+      {
+        "#ui/*": {
+          production: "./src/legacy/*.tsx",
+          default: `./${UI}/*.tsx`,
+        },
+      },
+      "./components/ui/button",
+    ],
   ])("writes an import that works for %j", async (imports, expected) => {
     configure(UI, "#ui");
     write("package.json", {

@@ -446,8 +446,8 @@ function recordUpstream(
  * imports after shadcn writes the file, so the function puts shadcn's import
  * paths back and compares the hash. The local imports must also be ones that
  * `add` and `promote` write, and lead to the files that an update imports. Any
- * other file counts as edited. An alias through which TypeScript finds no file
- * is no edit, because earlier versions of Design-Kit wrote it.
+ * other file counts as edited. An alias through which TypeScript or Vite finds no
+ * file is no edit, because earlier versions of Design-Kit wrote it.
  */
 function isUntouched(
   local: string,
@@ -480,12 +480,13 @@ interface ComponentImports {
    * The source with the import paths that `add` and `promote` write, for the
    * components and hooks that the project has now. The first text has the paths
    * that they write now. The second one also has an alias through which
-   * TypeScript finds no file, but never one that leads to another file.
+   * TypeScript or Vite finds no file, but never one that leads to another file.
    */
   projectForms(source: string, folder: string): string[];
   /**
    * Reports whether each import still leads to the same file after `add` or
-   * `update` rewrites the paths. An import that finds no file does not count.
+   * `update` rewrites the paths, in the dev server and in a build. An import that
+   * finds no file does not count.
    */
   keepsTargets(source: string, folder: string): boolean;
   /**
@@ -679,15 +680,21 @@ function createComponentImports(
     );
   const keepsTargets = (source: string, folder: string): boolean => {
     const from = resolve(appDir, folder);
-    const targetsOf = (text: string) =>
-      moduleSpecifiers(text, "component.tsx").map((specifier) => {
-        const path = imports.resolve(specifier.text, from);
-        return path && findImportedFile(path);
+    const targetsOf = (source: string) =>
+      moduleSpecifiers(source, "component.tsx").map(({ text }) => {
+        const path = imports.resolve(text, from);
+        return { text, file: path ? findImportedFile(path) : null };
       });
     const next = targetsOf(forProjectChecked(source, folder).text);
-    return targetsOf(source).every(
-      (file, index) => file === null || file === next[index],
-    );
+    return targetsOf(source).every(({ text, file }, index) => {
+      if (file === null || text === next[index]?.text) return true;
+      // `resolve` knows only the file of the dev server, and a build can load
+      // another one for the old import. The new one leads to one file.
+      return (
+        file === next[index]?.file &&
+        earlierImports.link(text, file, from) === text
+      );
+    });
   };
   return {
     shadcnForms,

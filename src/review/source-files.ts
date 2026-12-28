@@ -147,10 +147,12 @@ export interface OpenFiles {
   /** True when a build writes types that the file imports into its code. */
   writesTypes: (file: string) => boolean;
   /**
-   * `isType` is true for an import that a build leaves out. For a commit, a
-   * second target is what a build loads, when a package.json has another one for
-   * it. The gate reads both, because the studio shows one and the published
-   * Storybook the other.
+   * `isType` is true for an import that a build leaves out. A second target is
+   * what a build loads, when a package.json has another one for it. Both count,
+   * because the studio shows one and the published Storybook the other. Without a
+   * commit, only a file of the app that its own `imports` name is a second
+   * target. A package often names its source for the dev server and its built file
+   * for a build, and a review must not wait for that file.
    */
   resolveAll: (specifier: string, from: string, isType?: boolean) => Target[];
   /** False for a file of the app that an approval does not cover. */
@@ -344,9 +346,15 @@ export function createSourceFiles(
       const other = findOther(target, from);
       if (other) return [target, other];
       // Only a package.json has another answer for a build.
-      if (!commit || /^[./]/.test(specifier)) return [target];
+      if (/^[./]/.test(specifier)) return [target];
+      if (!commit && !(specifier.startsWith("#") && isInApp(from)))
+        return [target];
       const inBuild = resolve(specifier, from, isType, true);
-      return isSameTarget(target, inBuild) ? [target] : [target, inBuild];
+      const counts =
+        !isSameTarget(target, inBuild) &&
+        (commit !== undefined ||
+          (inBuild.kind === "file" && isInApp(inBuild.file)));
+      return counts ? [target, inBuild] : [target];
     }
 
     /** The second file that another version of Vite loads for a Sass import. */
