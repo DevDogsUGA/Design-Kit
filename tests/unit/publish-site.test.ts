@@ -9,8 +9,9 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { toPosixPath } from "../../src/core/stories";
 import { checkBundle } from "../../src/publish/bundle-check";
 import { PUBLISH_LIMITS } from "../../src/publish/files";
 import {
@@ -57,7 +58,8 @@ const read = (path: string) => readFileSync(join(site, path), "utf8");
 const filesOf = (folder: string) =>
   readdirSync(folder, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(folder.length + 1))
+    .map((entry) => relative(folder, join(entry.parentPath, entry.name)))
+    .map(toPosixPath)
     .sort();
 
 describe("writePull", () => {
