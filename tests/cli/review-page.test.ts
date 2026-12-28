@@ -15,12 +15,20 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatBundle } from "../../src/bundle/output-folder";
+import {
+  digestOfStorybook,
+  formatBundle,
+  hashFiles,
+  replaceFolder,
+} from "../../src/bundle/output-folder";
 import { runCli } from "../../src/cli/index";
 import { runReviewPage } from "../../src/cli/review-page";
+import type { CommandResult } from "../../src/core/cli-types";
 import { BASE, reviewFile, writeImages } from "../unit/publish-samples";
 import { toPosixPath } from "../../src/core/stories";
+import { readShown } from "../../src/review/page/shown";
 
 const GATE = {
   designKitGate: 1,
@@ -68,9 +76,10 @@ const copyFolder = (from: string, to: string) =>
 const run = (
   change: { gate?: string; bundle?: string; out?: string } = {},
   copy = copyFolder,
+  hash = hashFiles,
 ) =>
   runReviewPage({
-    ...{ cwd: root, yes: false, json: true, dryRun: false, copy },
+    ...{ cwd: root, yes: false, json: true, dryRun: false, copy, hash },
     gate: path(change.gate ?? "gate.json"),
     bundle: path(change.bundle ?? "bundle"),
     out: path(change.out ?? "out"),
@@ -103,6 +112,7 @@ describe("design-kit review-page", () => {
       [
         ...PAGE,
         "gate.json",
+        "shown.json",
         "written-files.json",
         "bundle/apps--web/review.json",
         "bundle/apps--web/storybook/iframe.html",
@@ -164,6 +174,86 @@ describe("design-kit review-page", () => {
       expect(got()).toEqual(["2", "2", true]);
     });
 
+    /** A run of `bundle` that has moved the old output away. `end` ends it. */
+    async function startRun() {
+      let end = () => {};
+      let hasMoved = () => {};
+      const moved = new Promise<void>((done) => (hasMoved = done));
+      const waiting = new Promise<void>((done) => (end = done));
+      const run = replaceFolder({
+        out: path("bundle/root"),
+        refusal: () => null,
+        async write(folder) {
+          rmSync(path("bundle/root"), { recursive: true });
+          hasMoved();
+          await waiting;
+          cpSync(path("next"), folder, { recursive: true });
+          return null;
+        },
+      });
+      await moved;
+      return { end, run };
+    }
+
+    it("is waited for while its run is at work, however long that takes", async () => {
+      build("2");
+      copyFolder(path("bundle/root"), path("next"));
+      build("1");
+      const { end, run: other } = await startRun();
+      let result: CommandResult | null = null;
+      const page = run().then((answer) => (result = answer));
+      // Much longer than the pause between two looks.
+      await sleep(1500);
+      expect(result).toBeNull();
+      end();
+      await other;
+      expect(await page).toMatchObject({ ok: true, diagnostics: [] });
+      expect(got()).toEqual(["2", "2", true]);
+    });
+
+    it("is waited for only until a stop signal", async () => {
+      const { end, run: other } = await startRun();
+      const page = run();
+      await sleep(50);
+      process.emit("SIGTERM");
+      expect(await page).toMatchObject({
+        ...{ ok: false, exitCode: 1 },
+        diagnostics: [{ id: "review-page.stopped", severity: "error" }],
+      });
+      expect(existsSync(path("out"))).toBe(false);
+      expect(
+        readdirSync(root).filter((name) => name.startsWith(".design-kit-")),
+      ).toEqual([]);
+      mkdirSync(path("next"));
+      end();
+      await other;
+    });
+
+    it("is copied again when a mixed copy fits a mixed look at it", async () => {
+      let copies = 0;
+      // The command has the review.json of build 1, and gets the files of 2.
+      const copy = (from: string, to: string) => {
+        if (from.includes(join("bundle", "root"))) copies += 1;
+        if (copies === 1) build("2");
+        copyFolder(from, to);
+      };
+      let looks = 0;
+      const hash = (folder: string) => {
+        if (folder !== path("bundle/root")) return hashFiles(folder);
+        looks += 1;
+        if (looks > 1) return hashFiles(folder);
+        build("1");
+        const file = hashFiles(folder).get("review.json") ?? null;
+        build("2");
+        return new Map([...hashFiles(folder), ["review.json", file]]);
+      };
+      expect(await run({}, copy, hash)).toMatchObject({
+        ...{ ok: true, diagnostics: [] },
+      });
+      expect(looks).toBe(1);
+      expect(got()).toEqual(["2", "2", true]);
+    });
+
     it("stops the command when it never stands still", async () => {
       await run();
       const before = filesOf("out");
@@ -198,6 +288,27 @@ describe("design-kit review-page", () => {
         ],
       });
       expect(read("out/bundle/root/storybook/index.html")).toBe("edited");
+    });
+
+    it("has a digest of the files that the page got, whatever it says", async () => {
+      const shown = () => readShown(read("out/shown.json"));
+      const claimed = () =>
+        JSON.parse(read("out/bundle/root/review.json")).digests.storybook;
+      await run();
+      const first = claimed();
+      expect([...shown().keys()]).toEqual(["root", "apps--web"]);
+      expect(shown().get("root")).toBe(first);
+      write("bundle/root/storybook/index.html", "edited");
+      expect((await run()).ok).toBe(true);
+      expect(claimed()).toBe(first);
+      expect(shown().get("root")).not.toBe(first);
+      expect(shown().get("root")).toBe(
+        digestOfStorybook(path("out/bundle/root")),
+      );
+      // The page shows no previews of an app without a bundle.
+      rmSync(path("bundle/root"), { recursive: true });
+      expect((await run()).ok).toBe(true);
+      expect([...shown().keys()]).toEqual(["apps--web"]);
     });
   });
 

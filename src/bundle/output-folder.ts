@@ -128,6 +128,15 @@ function digestOfPart(
   return own.length === 0 ? null : digestOfFiles(new Map(own));
 }
 
+/**
+ * The digest of the Storybook files that a bundle really has, for `shown.json`.
+ * Null without any, or with a link.
+ */
+export const digestOfStorybook = (bundle: string): string | null =>
+  existsSync(join(bundle, STORYBOOK_FOLDER))
+    ? digestOfPart(hashFiles(bundle), "storybook")
+    : null;
+
 /** The text of `review.json`, with the digests of everything in `folder`. */
 export function formatBundle(folder: string, bundle: ReviewBundle): string {
   const files = hashFiles(folder);
@@ -264,12 +273,14 @@ export const describeMountPoint = (
 // ---- Replacing a folder
 
 /**
- * Names the files of a folder and their content. A kept folder has it in its
- * name, so no other folder counts as one, and an edit shows. Null when nobody can
- * read the folder, or when it has a link.
+ * Names the files of a folder and their content. A kept output has it in its
+ * name, so a change in it shows. Null for what no kept output can be: a link, a
+ * folder with a link or an empty folder in it, and one that nobody can read.
  */
 function codeOf(folder: string): string | null {
   try {
+    if (!lstatSync(folder).isDirectory() || findEmptyFolder(folder) !== null)
+      return null;
     return digestOfFiles(hashFiles(folder))?.slice(0, 16) ?? null;
   } catch {
     return null;
@@ -290,9 +301,12 @@ function removeEmpty(folder: string): boolean {
 export interface KeptOutput {
   /** The output that this run replaced, or null without one. */
   replaced: string | null;
-  /** Older ones that changed after their run, so Design-Kit deletes none. */
+  /**
+   * Folders with the name of an older one and other content. A person may have
+   * made them, so Design-Kit deletes none.
+   */
   changed: string[];
-  /** Files of the replaced output had other permissions than the new ones. */
+  /** Files that both outputs have had other permissions in the replaced one. */
   hasOtherModes?: true;
 }
 
@@ -309,29 +323,23 @@ export function describeKept(
   { replaced, changed, hasOtherModes }: KeptOutput,
 ): Diagnostic[] {
   return [
-    ...describeChanged(command, changed),
+    ...changed.map((folder) => ({
+      id: `${command}.old-output-changed`,
+      severity: "warning" as const,
+      message: `The content of ${folder} is not the one that its name says. The folder may be yours, so Design-Kit keeps it.`,
+      fix: "Take the files that you need from it, and delete the folder yourself. A folder of yours can stay.",
+    })),
     ...(replaced === null
       ? []
       : [
           {
             id: `${command}.old-output`,
             severity: "info" as const,
-            message: `The output of the run before is now in ${replaced}. The next run deletes it if nothing changed in it.${hasOtherModes ? " Some of its files have other permissions than the new ones. Set them again if you need them." : ""}`,
+            message: `The output of the run before is now in ${replaced}. The next run deletes it if nothing changed in it.${hasOtherModes ? " Some files that both outputs have had other permissions there. Set them again if you need them." : ""}`,
           },
         ]),
   ];
 }
-
-const describeChanged = (
-  command: string,
-  changed: readonly string[],
-): Diagnostic[] =>
-  changed.map((folder) => ({
-    id: `${command}.old-output-changed`,
-    severity: "warning" as const,
-    message: `Something changed the output of an earlier run in ${folder}, so Design-Kit keeps it.`,
-    fix: "Take the files that you need from it, and delete the folder yourself.",
-  }));
 
 // ---- The work folder of a run
 
@@ -351,7 +359,9 @@ const workStart = (out: string): string =>
 
 /**
  * A process id means nothing on another computer, or in another container that
- * has the same folder. So the name of a work folder has the computer too.
+ * has the same folder. So the name of a work folder has the name of the computer
+ * too. Two containers can have one name, and then a run at work can look like a
+ * stopped one. That is one reason why no run deletes the files of another one.
  */
 const here = (): string => shortHash(hostname());
 
@@ -395,34 +405,42 @@ function listWork(out: string): WorkFolder[] {
   });
 }
 
+/** True while a run of this computer fills or replaces the folder `out`. */
+export const isRunAtWork = (out: string): boolean =>
+  listWork(out).some(({ state }) => state === "at work");
+
 export interface Recovered {
   /** The output was missing, and it is back now. */
   isRestored: boolean;
-  /** Whole paths of what Design-Kit keeps, because someone changed it. */
-  changed: string[];
-  /** Whole paths of old outputs whose run may still be at work. */
-  unsure: string[];
+  /** The work folders of other runs that still have something in them. */
+  left: LeftFolder[];
+}
+
+interface LeftFolder {
+  /** A whole path. */
+  path: string;
+  /** What is in it. A run makes "new" and "old". */
+  names: string[];
+  /** Nobody can tell whether its run was stopped. */
+  mayBeAtWork: boolean;
 }
 
 /**
- * Cleans up after runs for `out` that something killed. Call it before the first
- * look at `out`, because the old output can still be in the folder of such a run.
- * It then goes back as it is, also with an edit. Two runs can do this at once: a
- * move works for one of them, and both delete only what nobody changed.
+ * Puts the old output back when something stopped a run for `out` between its
+ * two moves. Call it before the first look at `out`. The old output goes back as
+ * it is, also with an edit. Two runs can do this at once, and the move works for
+ * one of them.
+ *
+ * It deletes no file of another run, because a person can have opened the folder
+ * and changed something. It only removes a folder that is empty.
  */
-export function recoverOutput(
-  out: string,
-  /** As in `replaceFolder`. */
-  refusal: (folder: string) => string | null,
-): Recovered {
+export function recoverOutput(out: string): Recovered {
   let isRestored = false;
-  const changed: string[] = [];
-  const unsure: string[] = [];
+  const left: LeftFolder[] = [];
   for (const { path: work, state } of listWork(out)) {
+    if (state === "at work") continue;
     const old = join(work, "old");
-    if (state === "unsure" && existsSync(old)) unsure.push(old);
-    if (state !== "abandoned") continue;
-    if (!existsSync(out) && existsSync(old))
+    if (state === "abandoned" && !existsSync(out) && existsSync(old))
       try {
         renameSync(old, out);
         isRestored = true;
@@ -434,27 +452,18 @@ export function recoverOutput(
           { cause: error },
         );
       }
-    for (const name of namesIn(work)) {
-      const folder = join(work, name);
-      const code = codeOfKept(out, name);
-      const isOwn =
-        // Nobody has seen the output of a run that did not end.
-        name === "new" ||
-        (name === "old" && hasNoRefusal(refusal, folder)) ||
-        (code !== null && codeOf(folder) === code);
-      if (isOwn) removeAll(folder);
-      else if (existsSync(folder)) changed.push(folder);
-    }
-    removeEmpty(work);
+    if (state === "abandoned") removeEmpty(work);
+    const names = namesIn(work).toSorted();
+    if (names.length > 0)
+      left.push({ path: work, names, mayBeAtWork: state === "unsure" });
   }
   return {
     isRestored,
-    changed: changed.toSorted(),
-    unsure: unsure.toSorted(),
+    left: left.toSorted((a, b) => (a.path < b.path ? -1 : 1)),
   };
 }
 
-/** Another run can delete the folder meanwhile. */
+/** Its run can remove the folder meanwhile. */
 function namesIn(folder: string): string[] {
   try {
     return readdirSync(folder);
@@ -463,38 +472,28 @@ function namesIn(folder: string): string[] {
   }
 }
 
-/** False when nobody can read the folder. */
-function hasNoRefusal(
-  refusal: (folder: string) => string | null,
-  folder: string,
-): boolean {
-  try {
-    return refusal(folder) === null;
-  } catch {
-    return false;
-  }
-}
-
-/** The next run tries again when a program still uses a file. */
-function removeAll(folder: string): void {
-  try {
-    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
-  } catch {
-    // As above.
-  }
-}
-
 /** `command` is the start of the ids, such as "bundle". */
 export const describeRecovered = (
   command: string,
   out: string,
-  { isRestored, changed, unsure }: Recovered,
+  { isRestored, left }: Recovered,
 ): Diagnostic[] => [
-  ...unsure.map((folder) => ({
-    id: `${command}.old-output-found`,
+  ...left.map(({ path, names, mayBeAtWork }) => ({
+    id: `${command}.stopped-run`,
     severity: "warning" as const,
-    message: `Another run moved an old output of ${out} to ${folder}. Design-Kit cannot tell whether that run is still at work, for example on another computer. So it leaves the folder alone.`,
-    fix: "When no other run is at work, take the files that you need from it, and delete the folder yourself.",
+    message: [
+      mayBeAtWork
+        ? `Another run for ${out} left files in ${path}. Design-Kit cannot tell whether it was stopped or is still at work, for example on another computer.`
+        : `An earlier run for ${out} was stopped or could not finish, and left files in ${path}.`,
+      ...(names.includes("new")
+        ? ["The folder new in it is an output that is not complete."]
+        : []),
+      ...(names.includes("old")
+        ? ["The folder old in it is the output from before that run."]
+        : []),
+      "Design-Kit deletes nothing there.",
+    ].join(" "),
+    fix: "When no other run for this output is at work, take the files that you need, and delete the folder yourself.",
   })),
   ...(isRestored
     ? [
@@ -505,10 +504,11 @@ export const describeRecovered = (
         },
       ]
     : []),
-  ...describeChanged(command, changed),
 ];
 
 // ---- The replacement
+
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 const startOfKept = (out: string): string => `.${basename(out)}.old-`;
 
@@ -538,9 +538,12 @@ const haveOtherModes = (a: string, b: string): boolean =>
  * or fails changes nothing. `refusal` says why nobody may replace the folder that
  * it gets. It looks at the old output before the move and again after it.
  *
- * A program can have a file of the old output open and write to it later, and no
- * look finds that. So the old output stays next to the new one until the next
- * run, which deletes it only when nothing in it changed.
+ * A program can have a file of the old output open and write to it later. So the
+ * old output stays next to the new one until the next run, which looks at its
+ * content before it moves the folder and again after that, and then deletes it.
+ * That is all that a run deletes of an earlier one. A program that still has a
+ * file open can write to it between the last look and the deletion, and then the
+ * text is lost. Nothing here can rule that out.
  */
 export async function replaceFolder<Problem>({
   out,
@@ -550,8 +553,11 @@ export async function replaceFolder<Problem>({
 }: {
   out: string;
   refusal: (folder: string) => string | null;
-  /** Returns null when the folder is complete. */
-  write: (folder: string) => Promise<Problem | null>;
+  /**
+   * Returns null when the folder is complete. `signal` says that someone stopped
+   * the command. It then returns a problem, so the run leaves nothing.
+   */
+  write: (folder: string, signal: AbortSignal) => Promise<Problem | null>;
   /** A test passes its own. */
   rename?: (from: string, to: string) => void;
 }): Promise<Replaced<Problem>> {
@@ -559,11 +565,12 @@ export async function replaceFolder<Problem>({
   const work = createWork(out);
   // The rights of `work` are for one person, and those of a new folder are not.
   const [next, old] = [join(work, "new"), join(work, "old")];
-  /** Only what Design-Kit wrote and nobody changed. */
-  const unwanted = [next];
+  const stopping = new AbortController();
+  const stop = () => stopping.abort();
+  for (const name of STOP_SIGNALS) process.on(name, stop);
   try {
     mkdirSync(next);
-    const problem = await write(next);
+    const problem = await write(next, stopping.signal);
     if (problem !== null) return { kind: "failed", problem };
     removeEmptyFolders(next);
     // Before the looks, so a save after the last one does not fit this code.
@@ -593,9 +600,10 @@ export async function replaceFolder<Problem>({
     moveBack(new Error(late));
     return { kind: "refused", reason: late };
   } finally {
-    for (const folder of unwanted)
-      rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
-    // It stays when it still has files of the person.
+    for (const name of STOP_SIGNALS) process.off(name, stop);
+    // This run made it a moment ago, and it is not complete.
+    rmSync(next, { recursive: true, force: true, maxRetries: 5 });
+    // It stays when it still has the old output.
     removeEmpty(work);
     working.delete(work);
   }
@@ -623,16 +631,8 @@ export async function replaceFolder<Problem>({
       for (const name of readdirSync(parent)) {
         const earlierCode = codeOfKept(out, name);
         if (earlierCode === null) continue;
-        const place = join(parent, name);
-        if (codeOf(place) !== earlierCode) {
-          changed.push(place);
-          continue;
-        }
-        const earlier = join(work, name);
-        rename(place, earlier);
-        // Someone can save a file here too before the move.
-        if (codeOf(earlier) === earlierCode) unwanted.push(earlier);
-        else changed.push(earlier);
+        const kept = removeKept(join(parent, name), earlierCode);
+        if (kept !== null) changed.push(kept);
       }
       if (code === null) return { replaced: old, changed, ...modes };
       const place = join(parent, startOfKept(out) + code);
@@ -640,6 +640,33 @@ export async function replaceFolder<Problem>({
       return { replaced: place, changed, ...modes };
     } catch {
       return { replaced: old, changed, ...modes };
+    }
+  }
+
+  /** Returns where the folder is when its content does not fit its name. */
+  function removeKept(place: string, code: string): string | null {
+    if (codeOf(place) !== code) return place;
+    const moved = join(work, basename(place));
+    try {
+      rename(place, moved);
+    } catch {
+      // A program uses it, so the next run tries again.
+      return null;
+    }
+    // Someone can save a file here too before the move.
+    if (codeOf(moved) === code) {
+      try {
+        rmSync(moved, { recursive: true, force: true, maxRetries: 5 });
+      } catch {
+        // The next run names the work folder with what is left.
+      }
+      return null;
+    }
+    try {
+      rename(moved, place);
+      return place;
+    } catch {
+      return moved;
     }
   }
 

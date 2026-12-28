@@ -292,8 +292,8 @@ Site preview, in the top bar, shows the app's own pages at the size of each devi
 - The Details panel lists the comments on the pages on screen, and below them those on every other page. A click on the place of a comment opens its page. The item list has a button that leads there. Comments on `/events/1` and `/events/2` are in one list when one route opens both. When a page is gone, its comments stay in the panel, under the paths that the page selector does not have.
 - Send feedback in that panel sends the comments that it lists, and Send all feedback includes the comments on pages. Agents get the path, the route and the file of the page.
 - A link to another site does not open. The studio shows where it leads.
-- The site gets the environment of the command, so `with-env design-kit review` works. With the Vite plugin of Cloudflare, also set `CLOUDFLARE_INCLUDE_PROCESS_ENV=true`, or the Worker does not get those variables. The preview does not sign in for you. When your own dev server on `127.0.0.1` gives you a session cookie, the preview uses it too, because a cookie counts for every port of a host. A form can change real data that the app reaches. With Cloudflare, it works on a copy of the local data from its start. The Vite plugin, `getPlatformProxy` and a Worker that a plugin starts through wrangler share that copy when they share the data in your app. When a version of wrangler does not let the preview give a Worker the copy, the Worker does not start and the error says why. A program that a plugin starts, such as `wrangler dev`, uses the app's own data.
-- The preview answers only on your computer. It opens no Cloudflare tunnel, also when the config of the app asks for one, and it ignores a public `server.host`.
+- The site gets the environment of the command, so `with-env design-kit review` works. With the Vite plugin of Cloudflare, also set `CLOUDFLARE_INCLUDE_PROCESS_ENV=true`, or the Worker does not get those variables. The preview does not sign in for you. When your own dev server on `127.0.0.1` gives you a session cookie, the preview uses it too, because a cookie counts for every port of a host. A form can change real data that the app reaches. With Cloudflare, it works on a copy of the local data from its start. The Vite plugin, `getPlatformProxy` and a Worker that a plugin starts through wrangler share that copy when they share the data in your app, also through a link. The copy leaves out the traces of requests in `observability` and the preview's own cache. When another program keeps changing the data during the copy, the preview does not start, and the error names the folder. When a version of wrangler does not let the preview give a Worker the copy, the Worker does not start and the error says why. A program that a plugin starts, such as `wrangler dev`, uses the app's own data.
+- The preview answers only on your computer. It opens no Cloudflare tunnel, also when the config of the app asks for one. Vite, its WebSocket and every server that a plugin starts in the same process listen on `127.0.0.1` or `::1`, whatever host the config or a plugin sets. A program that a plugin starts, such as `wrangler dev`, has the address that the app gives it.
 - Remote bindings of Cloudflare, such as one with `"remote": true` in `wrangler.jsonc`, are off in the preview, because they reach the real service. They are not part of the copy. D1, KV, R2, queues and email then work locally, without the real data. A service works only while its Worker runs on your computer. A binding without a local form, such as `ai`, fails when a page uses it. To use the real services, set `review.remoteBindings` to `true` in `design-kit.json` and run the command again. This also covers a Worker that a Vite plugin starts with `unstable_startWorker` or `unstable_dev` of wrangler, whatever the name of its config file. While they are off, wrangler cannot call Cloudflare's API from the preview. When the preview cannot turn a binding off, it does not start and says why.
 - The theme sets `prefers-color-scheme` and the class or attribute that `.storybook/preview` sets. The studio reads that from the source, so `withThemeByClassName` or `withThemeByDataAttribute` needs its `themes` written out in the call. It does not change a theme that the app keeps in local storage.
 
@@ -542,21 +542,21 @@ A build is a production build of React, so Inspect names the element, its text a
 
 `bundle` and `review-page` replace the folder for `--out` as a whole, when the new output is complete. They refuse a folder with files or empty folders that they did not write, and one where someone changed a file since.
 
-- The old output stays next to the new one, in a folder such as `.review-bundle.old-1f0c9a52d37be846`, because a program can still save into a file that it has open. The end of its name is a code of its content. The next run deletes that folder. When something changed in it, the command keeps it and names it in a warning.
-- The new folder has the permissions of the old one. The files in it are new and have the usual permissions. When you had changed those of a file, the message about the old output says that they differ.
-- When something kills a run while it replaces the folder, the next run with the same `--out` puts the old output back first. It also deletes what the killed run left, except files that someone changed. It leaves the folder of a run that is still at work alone. When it cannot tell, for example because the run was on another computer, it only names the folder.
+- The old output stays next to the new one, in a folder such as `.review-bundle.old-1f0c9a52d37be846`, because a program can still save into a file that it has open. The end of its name is a code of its content. The next run looks at the content before it moves that folder and again after that, and then deletes it. When the content does not fit the name, the command keeps the folder and names it in a warning. A program that still has a file of it open can write to it between the last look and the deletion, and then that text is lost. So close the files of an old output before you run the command again.
+- The new folder has the permissions of the old one. The files in it are new and have the usual permissions. The message about the old output says when a file had other permissions there. It compares only the files that both outputs have.
+- Ctrl+C removes what the run wrote. When something kills a run, its files stay in a folder such as `.design-kit-1f0c9a52-…` next to the output. The next run with the same `--out` deletes nothing in it, and names it in a warning until you delete it. When the killed run had moved the old output away, the next run puts it back first. When the run may still be at work, for example on another computer, the next run only names the folder.
 - The folder cannot be a mount point, such as a volume of a container, because the system does not move one. Pass a folder inside it.
 
 The IDs start with the name of the command, such as `bundle.old-output`:
 
-| ID                     | Meaning                                                                                                           |
-| :--------------------- | :---------------------------------------------------------------------------------------------------------------- |
-| `*.folder-not-empty`   | An error. The folder has something that the command did not write, or that someone changed                        |
-| `*.out-is-mount-point` | An error. The folder is a mount point                                                                             |
-| `*.old-output`         | The message names the folder that has the old output now                                                          |
-| `*.output-restored`    | A killed run had moved the output away, and it is back                                                            |
-| `*.old-output-changed` | A warning. Something changed the output of an earlier run after its replacement, so the command keeps that folder |
-| `*.old-output-found`   | A warning. Another run moved an old output away, and the command cannot tell whether that run is still at work    |
+| ID                     | Meaning                                                                                                              |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------- |
+| `*.folder-not-empty`   | An error. The folder has something that the command did not write, or that someone changed                           |
+| `*.out-is-mount-point` | An error. The folder is a mount point                                                                                |
+| `*.old-output`         | The message names the folder that has the old output now                                                             |
+| `*.output-restored`    | A killed run had moved the output away, and it is back                                                               |
+| `*.old-output-changed` | A warning. A folder has a name like that of an old output and other content than its name says. The command keeps it |
+| `*.stopped-run`        | A warning. A run was stopped, or may still be at work, and the message names the folder with its files               |
 
 #### Images before and after
 
@@ -600,7 +600,9 @@ The first command exits with 1 while components wait for a review, and it still 
 - `--bundle <folder>` has the output of `design-kit bundle` for each app. The name of a subfolder is `root` for an app at the root of the repository, and otherwise the path of the app with `--` for each slash, such as `apps--web`. An app without a bundle gets no previews, and the others still work.
 - `--out <folder>` gets the page. The rules for [the output folder](#the-output-folder) hold for it too.
 
-You can build a bundle again while the command copies it. The command notices that and copies the new one, so the page never has parts of two builds.
+You can build a bundle again with `design-kit bundle` while the command copies it. The command notices that and copies the new one, so the page has the files of one build. When an app has no bundle yet and `design-kit bundle` is at work on it on the same computer, the command waits until that run has ended. It does not see a run on another computer or in another container.
+
+The command also writes `shown.json`, with a digest of the Storybook files that it copied for each app. The page uses it to tell whether a comment on an element belongs to the previews on screen.
 
 ![The Design step with the list of changed components, the preview of an event card, and a comment on one of its elements](docs/review-page.png)
 
@@ -638,15 +640,16 @@ The previews run the code of the pull request, so each one runs in a frame with 
 
 These diagnostics are errors and warnings of the command itself:
 
-| ID                            | Meaning                                                                                                               |
-| :---------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| `review-page.gate-invalid`    | Nobody can read the file for `--gate`, or it is damaged or from a newer version                                       |
-| `review-page.folders-overlap` | One of the folders for `--bundle` and `--out` is inside the other                                                     |
-| `review-page.bundle-changing` | The bundle of an app changed each of the four times that the command copied it. Run it again after the build          |
-| `review-page.bundle-changed`  | A warning. The bundle of an app does not fit its `review.json`, because someone changed it after the build            |
-| `review-page.no-bundle`       | A warning. An app has no bundle, so the page shows no previews of it                                                  |
-| `review-page.bundle-refused`  | A warning. The bundle of an app lacks a file, has a link, or has a `review.json` that is too large, so it is left out |
-| `review-page.images-refused`  | A warning. An image or `images.json` is wrong, so it is left out                                                      |
+| ID                            | Meaning                                                                                                                                     |
+| :---------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------ |
+| `review-page.gate-invalid`    | Nobody can read the file for `--gate`, or it is damaged or from a newer version                                                             |
+| `review-page.folders-overlap` | One of the folders for `--bundle` and `--out` is inside the other                                                                           |
+| `review-page.bundle-changing` | The bundle of an app changed each of the four times that the command copied it. Run it again after the build                                |
+| `review-page.bundle-changed`  | A warning. The bundle of an app does not fit its `review.json`, so something changed it after the build. The page has the files as they are |
+| `review-page.stopped`         | A stop signal, such as Ctrl+C, ended the command, so there is no new page                                                                   |
+| `review-page.no-bundle`       | A warning. An app has no bundle, so the page shows no previews of it                                                                        |
+| `review-page.bundle-refused`  | A warning. The bundle of an app lacks a file, has a link, or has a `review.json` that is too large, so it is left out                       |
+| `review-page.images-refused`  | A warning. An image or `images.json` is wrong, so it is left out                                                                            |
 
 ### Publish a design review
 

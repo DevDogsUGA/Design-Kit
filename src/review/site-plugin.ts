@@ -47,10 +47,7 @@ export function sitePlugin({
         server: { open: false, watch: { ignored: REVIEW_FILES } },
       };
     },
-    configResolved({ plugins, server }) {
-      // A plugin of the app can set another host, and then other computers
-      // could open the preview.
-      server.host = "127.0.0.1";
+    configResolved({ plugins }) {
       check(plugins);
     },
     configureServer({ middlewares }) {

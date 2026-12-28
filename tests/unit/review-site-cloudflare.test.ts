@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -12,14 +14,18 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { walk } from "../../src/publish/files";
 import { findRemoteBindings } from "../../src/review/site-cloudflare";
 
 /** Windows needs a right for links. */
 const onUnix = it.skipIf(process.platform === "win32");
 
+/** `cache/design` stands in for the cache of the preview in that of the app. */
+const CACHE = "cache/design/copy";
+
 let app: string;
 beforeEach(() => {
-  app = mkdtempSync(join(tmpdir(), "design-kit-cloudflare-"));
+  app = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-cloudflare-")));
 });
 afterEach(() => rmSync(app, { recursive: true, maxRetries: 5 }));
 
@@ -94,7 +100,7 @@ function run(
   write(
     "program.mjs",
     `import { wrapCloudflare } from ${JSON.stringify(source)};
-const tools = wrapCloudflare(${JSON.stringify({ appDir: app, folder: join(app, "copy"), remoteBindings })});
+const tools = wrapCloudflare(${JSON.stringify({ appDir: app, folder: join(app, CACHE), remoteBindings })});
 const { default: result } = await import("./config.mjs");
 let error = null;
 try { tools.check(${plugins}); } catch (thrown) { error = thrown.message; }
@@ -114,7 +120,7 @@ const OFF = { remoteBindings: false, experimental: { remoteBindings: false } };
 /** The Vite plugin always gets these. */
 const CLOSED = { tunnel: false, inspectorPort: false };
 /** The first folder of local data that a tool asked for. */
-const copy = (path = "") => join(app, "copy/1", path);
+const copy = (path = "") => join(app, CACHE, "1", path);
 const copied = () => ({ persist: { path: copy("v3") } });
 const EMAIL = '{ "send_email": [{ "name": "EMAIL", "remote": true }] }';
 
@@ -357,16 +363,164 @@ export default [
     write(STATE, "rows");
     write("data/d1/data.sqlite", "other rows");
     write("shared/v3/d1/data.sqlite", "shared rows");
-    write("shared/v3/observability/trace", "");
     const { result } = run(`${IMPORTS}
 export default [proxy(), proxy({ persist: { path: "data" } }), own({ persistState: { path: "shared" } }),
   proxy({ persist: { path: "shared/v3" } })];`);
-    const at = (path: string) => ({ path: join(app, "copy", path) });
+    const at = (path: string) => ({ path: join(app, CACHE, path) });
     expect(result).toEqual([at("1/v3"), at("2/v3"), at("3"), at("3/v3")]);
-    expect(read(join(app, "copy/1/v3/d1/data.sqlite"))).toBe("rows");
-    expect(read(join(app, "copy/2/v3/d1/data.sqlite"))).toBe("other rows");
-    expect(read(join(app, "copy/3/v3/d1/data.sqlite"))).toBe("shared rows");
-    expect(existsSync(join(app, "copy/3/v3/observability"))).toBe(false);
+    const rows = (folder: number) =>
+      read(join(app, CACHE, `${folder}/v3/d1/data.sqlite`));
+    expect([1, 2, 3].map(rows)).toEqual(["rows", "other rows", "shared rows"]);
+  });
+
+  it("leaves out only the traces of requests, by their place", () => {
+    writePackages(DEV_API);
+    write(".wrangler/state/v3/observability/trace", "");
+    write(".wrangler/state/v3/kv/observability/blob", "blob");
+    run(`${IMPORTS}\nexport default own();`);
+    expect(existsSync(copy("v3/observability"))).toBe(false);
+    expect(read(copy("v3/kv/observability/blob"))).toBe("blob");
+  });
+
+  onUnix(
+    "comes along when it is in the folder with the preview's cache",
+    () => {
+      writePackages(DEV_API);
+      write(".wrangler/state/v3/kv/blob", "blob");
+      write("cache/data.sqlite", "rows");
+      write("cache/other/blob", "other");
+      symlinkSync("../../../cache", join(app, ".wrangler/state/v3/d1"));
+      run(`${IMPORTS}\nexport default own();`);
+      expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
+      expect(read(copy("v3/d1/other/blob"))).toBe("other");
+      expect(existsSync(copy("v3/d1/design"))).toBe(false);
+    },
+  );
+
+  describe("that two folders of the app share through a link", () => {
+    it.each([
+      ["the folder first", "own({ persistState: { path: 'a' } }), proxied()"],
+      ["the link first", "proxied(), own({ persistState: { path: 'a' } })"],
+    ])("is shared in the copy too, with %s", (_, calls) => {
+      writePackages(DEV_API);
+      write("a/v3/d1/data.sqlite", "rows");
+      mkdirSync(join(app, "b"));
+      symlinkSync(join(app, "a/v3/d1"), join(app, "b/d1"), "junction");
+      const { result } = run(`${IMPORTS}
+import { readFileSync, writeFileSync } from "node:fs";
+const proxied = () => proxy({ persist: { path: "b" } });
+const [first, second] = [${calls}].map(({ path }) =>
+  path.endsWith("v3") ? path : path + "/v3");
+const seen = [readFileSync(second + "/d1/data.sqlite", "utf8")];
+writeFileSync(first + "/d1/data.sqlite", "by the first");
+seen.push(readFileSync(second + "/d1/data.sqlite", "utf8"));
+writeFileSync(second + "/d1/data.sqlite", "by the second");
+seen.push(readFileSync(first + "/d1/data.sqlite", "utf8"));
+export default seen;`);
+      expect(result).toEqual(["rows", "by the first", "by the second"]);
+      expect(read(join(app, "a/v3/d1/data.sqlite"))).toBe("rows");
+    });
+
+    it("is one copy when a tool asks for a folder inside another", () => {
+      writePackages(DEV_API);
+      write("data/inner/d1/data.sqlite", "rows");
+      const { result } = run(`${IMPORTS}
+import { readFileSync, writeFileSync } from "node:fs";
+const [inner, outer] = ["data/inner", "data"].map((path) => proxy({ persist: { path } }).path);
+writeFileSync(inner + "/d1/data.sqlite", "changed");
+export default readFileSync(outer + "/inner/d1/data.sqlite", "utf8");`);
+      expect(result).toBe("changed");
+      expect(read(join(app, "data/inner/d1/data.sqlite"))).toBe("rows");
+    });
+  });
+
+  onUnix("has the newest rows of a database behind a link", () => {
+    writePackages(DEV_API);
+    write("shared/one.sqlite", "rows");
+    // SQLite looks for the log beside the file that the link leads to.
+    write("shared/one.sqlite-wal", "newest rows");
+    mkdirSync(join(app, ".wrangler/state/v3/d1"), { recursive: true });
+    symlinkSync(
+      "../../../../shared/one.sqlite",
+      join(app, ".wrangler/state/v3/d1/data.sqlite"),
+    );
+    run(`${IMPORTS}\nexport default own();`);
+    const place = realpathSync(copy("v3/d1/data.sqlite"));
+    expect(read(place)).toBe("rows");
+    expect(read(`${place}-wal`)).toBe("newest rows");
+  });
+
+  describe("that another program changes during the copy", () => {
+    /** Runs `code` after each copy of a file. `times` counts them. */
+    const during = (code: string) => `${IMPORTS}
+import fs, { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const { copyFileSync } = fs;
+let times = 0;
+fs.copyFileSync = (...args) => {
+  copyFileSync(...args);
+  times += 1;
+  ${code}
+};
+syncBuiltinESMExports();
+const errorOf = (job) => { try { job(); return null; } catch (error) { return [error.name, error.message]; } };`;
+    const D1 = ".wrangler/state/v3/d1";
+
+    it("is of one moment", () => {
+      writePackages(DEV_API);
+      write(`${D1}/a.sqlite`, "old");
+      write(`${D1}/b.sqlite`, "old");
+      const { result } =
+        run(`${during(`if (times === 1) for (const name of ["a", "b", "c"])
+    writeFileSync("${D1}/" + name + ".sqlite", "new rows");`)}
+own();
+export default times;`);
+      for (const name of ["a", "b", "c"])
+        expect(read(copy(`v3/d1/${name}.sqlite`))).toBe("new rows");
+      expect(result).toBe(5);
+    });
+
+    it("can lose a file, and the copy has it no more", () => {
+      writePackages(DEV_API);
+      write(`${D1}/a.sqlite`, "rows");
+      write(`${D1}/a.sqlite-journal`, "journal");
+      const { result } = run(`${during("")}
+// It goes right after the first look at it.
+let looks = 0;
+for (const name of ["existsSync", "lstatSync"]) {
+  const look = fs[name];
+  fs[name] = (path, ...rest) => {
+    const found = look(path, ...rest);
+    if (String(path).endsWith("d1/a.sqlite-journal") && ++looks === 1)
+      fs.unlinkSync(path);
+    return found;
+  };
+}
+syncBuiltinESMExports();
+export default errorOf(own);`);
+      expect(result).toBeNull();
+      expect(read(copy("v3/d1/a.sqlite"))).toBe("rows");
+      expect(existsSync(copy("v3/d1/a.sqlite-journal"))).toBe(false);
+    });
+
+    it("stops the start with its path when it never stands still", () => {
+      writePackages(DEV_API);
+      write(`${D1}/a.sqlite`, "rows");
+      const { result } =
+        run(`${during(`writeFileSync("${D1}/a.sqlite", "rows " + times);`)}
+export default errorOf(own);`);
+      expect(result).toEqual([
+        "SiteStartError",
+        expect.stringContaining(join(app, ".wrangler/state/v3")),
+      ]);
+    });
+
+    it("is copied once when nothing changes it", () => {
+      writePackages(DEV_API);
+      write(`${D1}/a.sqlite`, "rows");
+      const { result } = run(`${during("")}\nown();\nexport default times;`);
+      expect(result).toBe(1);
+    });
   });
 
   onUnix("is a copy behind links too, so no page changes the app's own", () => {
@@ -393,7 +547,7 @@ export default path;`,
     expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
   });
 
-  onUnix("has no link that leads nowhere, around, or to the copy", () => {
+  onUnix("has only links that lead to the copy, also in a circle", () => {
     writePackages(DEV_API);
     write(STATE, "rows");
     write(".wrangler/state/v3/kv/blob", "blob");
@@ -401,20 +555,34 @@ export default path;`,
       symlinkSync(to, join(app, ".wrangler/state/v3", from));
     link("nowhere", "gone");
     link("nowhere", "d1/gone");
+    link("around", "around");
     link("..", "d1/up");
     link("../kv", "d1/kv");
     link("../d1", "kv/d1");
     link(app, "app");
     link(app, "d1/app");
-    expect(run(`${IMPORTS}\nexport default own();`).result).toEqual({
-      path: copy(),
-    });
+    const { result } = run(`${IMPORTS}
+import { writeFileSync } from "node:fs";
+const { path } = own();
+writeFileSync(path + "/v3/app/.wrangler/state/v3/d1/up/kv/d1/kv/blob", "changed");
+export default { path };`);
+    expect(result).toEqual({ path: copy() });
     expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
-    expect(read(copy("v3/d1/kv/blob"))).toBe("blob");
-    const missing = ["gone", "app", "d1/gone", "d1/up", "d1/app", "d1/kv/d1"];
-    expect(missing.filter((name) => existsSync(copy(`v3/${name}`)))).toEqual(
-      [],
-    );
+    expect(read(copy("v3/d1/kv/blob"))).toBe("changed");
+    expect(read(copy("v3/kv/blob"))).toBe("changed");
+    expect(read(join(app, ".wrangler/state/v3/kv/blob"))).toBe("blob");
+    for (const name of ["gone", "around", "d1/gone"])
+      expect(lstatSync(copy(`v3/${name}`), { throwIfNoEntry: false })).toBe(
+        undefined,
+      );
+    const root = realpathSync(join(app, CACHE));
+    const links = [...walk(root)]
+      .filter(({ kind }) => kind === "other")
+      .map(({ path }) => realpathSync(join(root, path)));
+    expect(links.length).toBeGreaterThan(3);
+    for (const target of links) expect(target.startsWith(root)).toBe(true);
+    // The preview's own cache is not in the copy of itself.
+    expect(existsSync(copy("v3/app/cache/design"))).toBe(false);
   });
 
   it("comes from the other folder that version 2 of the Vite plugin uses", () => {
@@ -428,10 +596,10 @@ export default path;`,
     const { result } = run(`${IMPORTS}\nexport default [own(), proxy()];`);
     expect(result).toEqual([
       { path: copy() },
-      { path: join(app, "copy/2/v3") },
+      { path: join(app, CACHE, "2/v3") },
     ]);
     expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
-    expect(read(join(app, "copy/2/v3/d1/data.sqlite"))).toBe("old rows");
+    expect(read(join(app, CACHE, "2/v3/d1/data.sqlite"))).toBe("old rows");
   });
 
   it("is beside the config of a Worker, as wrangler has it", () => {
@@ -446,7 +614,7 @@ export default [
   await stateOf({ entrypoint: "workers/api/src/index.js" }),
   await stateOf({}),
 ];`);
-    expect(result).toEqual([...[copy(), copy(), copy(), join(app, "copy/2")]]);
+    expect(result).toEqual([copy(), copy(), copy(), join(app, CACHE, "2")]);
     expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
   });
 
@@ -570,17 +738,25 @@ export default [
     },
   );
 
-  it("does not start when the preview cannot copy its data", () => {
+  it("does not start when the preview cannot copy its data, whatever the project allows", () => {
     writePackages("exports.unstable_dev = () => {};");
-    const { result } = run(
-      `import { unstable_dev } from "wrangler";
+    const [off, on] = [false, true].map(
+      (remoteBindings) =>
+        run(
+          `import { unstable_dev } from "wrangler";
 export default ${errorOf("unstable_dev()")};`,
-      { remoteBindings: true },
+          { remoteBindings },
+        ).result,
     );
-    expect(result).toEqual([
-      "RemoteBindingsError",
-      expect.stringMatching(/unstable_dev of wrangler[^]*local data/),
+    expect(off).toEqual([
+      "SiteStartError",
+      expect.stringMatching(
+        /unstable_dev of wrangler[^]*local data[^]*version of wrangler/,
+      ),
     ]);
+    // The setting for remote bindings does not help.
+    expect(on).toEqual(off);
+    expect(JSON.stringify(off)).not.toContain("review.remoteBindings");
   });
 
   it("gets no session for remote bindings", () => {
@@ -594,8 +770,10 @@ export default [
     expect(result).toEqual([
       null,
       [
-        "RemoteBindingsError",
-        expect.stringContaining("startRemoteProxySession"),
+        "SiteStartError",
+        expect.stringMatching(
+          /startRemoteProxySession of wrangler[^]*review\.remoteBindings/,
+        ),
       ],
     ]);
   });
@@ -625,10 +803,8 @@ export default [
     // An app that only reads its config with wrangler can still start.
     expect(error).toBeNull();
     const refusal = (name: string) => [
-      "RemoteBindingsError",
-      expect.stringMatching(
-        new RegExp(`${name} of wrangler[^]*review\\.remoteBindings`),
-      ),
+      "SiteStartError",
+      expect.stringMatching(new RegExp(`${name} of wrangler[^]*local data`)),
     ];
     expect(result).toEqual([
       refusal("unstable_startWorker"),

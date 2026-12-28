@@ -34,8 +34,6 @@ import { OWN_ORIGIN } from "../storybook/review-plugin";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
 import { canLock, withFilesLock } from "./recover";
 
-const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-
 export interface BundleOptions extends SharedCliOptions {
   /** Paths are relative to the current directory of the shell. */
   out: string;
@@ -109,26 +107,24 @@ export async function runBundle(
   if (isMountPoint(out))
     return refuse(result, 2, describeMountPoint("bundle", options.out));
   result.diagnostics.push(
-    ...describeRecovered(
-      "bundle",
-      options.out,
-      recoverOutput(out, refusalOfFolder),
-    ),
+    ...describeRecovered("bundle", options.out, recoverOutput(out)),
   );
   const refusal = refusalOfFolder(out);
   if (refusal !== null) return refuseFolder(refusal);
 
   const isUpdate = existsSync(join(out, BUNDLE_FILE_NAME));
-  const stopping = new AbortController();
   /** Fills a new folder. Returns the result of the command after a problem. */
-  const write = async (folder: string): Promise<CommandResult | null> => {
+  const write = async (
+    folder: string,
+    signal: AbortSignal,
+  ): Promise<CommandResult | null> => {
     const storybook = join(folder, STORYBOOK_FOLDER);
     const build = await buildStorybook({
       appDir,
       program,
       output: storybook,
       origin: options.pageOrigin ?? OWN_ORIGIN,
-      signal: stopping.signal,
+      signal,
     });
     if (build.kind === "failed")
       return refuse(
@@ -152,13 +148,13 @@ export async function runBundle(
           })
         : null;
     const images =
-      bundle && base !== null && !stopping.signal.aborted
+      bundle && base !== null && !signal.aborted
         ? await addImages({
-            ...{ appDir, out: folder, bundle, signal: stopping.signal },
+            ...{ appDir, out: folder, bundle, signal },
             baseBundle: base,
           })
         : null;
-    if (!bundle || stopping.signal.aborted)
+    if (!bundle || signal.aborted)
       return refuse(
         result,
         1,
@@ -193,12 +189,8 @@ export async function runBundle(
     return null;
   };
 
-  const stop = () => stopping.abort();
-  for (const name of STOP_SIGNALS) process.on(name, stop);
   const replaced = await replaceFolder({
     ...{ out, refusal: refusalOfFolder, write },
-  }).finally(() => {
-    for (const name of STOP_SIGNALS) process.off(name, stop);
   });
   switch (replaced.kind) {
     case "written":

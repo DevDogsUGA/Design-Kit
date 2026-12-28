@@ -1,12 +1,25 @@
-import { createServer, type Server, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import {
+  createServer,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
+import { Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createViteServer } from "vite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listenOnlyHere } from "../../src/review/site-host";
 import { letStudioFrame, sitePlugin } from "../../src/review/site-plugin";
 
 const STUDIO = "http://127.0.0.1:4400";
-let server: Server | null = null;
+function portOf(one: Server): number {
+  const address = one.address();
+  if (typeof address !== "object" || !address) throw new Error("No port.");
+  return address.port;
+}
+let server: HttpServer | null = null;
 afterEach(() => server?.close());
 
 /** Asks for a page of an app that answers with `answer`. */
@@ -63,30 +76,117 @@ it("checks the app's plugins before one of them starts anything", async () => {
   expect(hasStarted).toBe(false);
 });
 
-it("stays on this computer when a plugin of the app sets a public host", async () => {
-  const vite = await createViteServer({
-    ...{ configFile: false, envFile: false, logLevel: "silent" },
-    root: import.meta.dirname,
-    server: { host: "127.0.0.1", port: 0, ws: false, watch: null },
-    plugins: [
-      {
-        name: "app",
-        config: () => ({ server: { host: "0.0.0.0" } }),
-      },
-      sitePlugin({
-        ...{ script: "", cacheDir: join(tmpdir(), "design-kit-vite") },
-        writes: { find: () => null },
-        frame: { origin: STUDIO, theme: null },
-        check: () => {},
-      }),
-    ],
+describe("a server of the preview", () => {
+  let allow = () => {};
+  beforeEach(() => {
+    allow = listenOnlyHere();
   });
-  try {
-    await vite.listen();
-    expect(vite.httpServer?.address()).toMatchObject({ address: "127.0.0.1" });
-  } finally {
-    await vite.close();
-  }
+  afterEach(() => allow());
+
+  it("stays on this computer, whatever a plugin of the app sets last", async () => {
+    const listen = vi.spyOn(Server.prototype, "listen");
+    const free = createServer().listen(0);
+    await once(free, "listening");
+    const port = portOf(free);
+    await new Promise((done) => free.close(done));
+    listen.mockClear();
+    const vite = await createViteServer({
+      ...{ configFile: false, envFile: false, logLevel: "silent" },
+      root: import.meta.dirname,
+      server: { host: "127.0.0.1", port: 0, watch: null },
+      plugins: [
+        sitePlugin({
+          ...{ script: "", cacheDir: join(tmpdir(), "design-kit-vite") },
+          writes: { find: () => null },
+          frame: { origin: STUDIO, theme: null },
+          check: () => {},
+        }),
+        {
+          name: "app",
+          enforce: "post",
+          config: () => ({ server: { host: "0.0.0.0" } }),
+          configResolved({ server }) {
+            server.host = true;
+            // Vite then starts a server of its own for its WebSocket.
+            server.ws = { port, host: "0.0.0.0" };
+          },
+        },
+      ],
+    });
+    /** The addresses of every server that listens now. */
+    const addresses = () => {
+      const servers = new Set(listen.mock.contexts);
+      return [...servers].flatMap((one) => {
+        const address = one instanceof Server ? one.address() : null;
+        return typeof address === "object" && address ? [address] : [];
+      });
+    };
+    const isHere = () => {
+      const own = vite.httpServer?.address();
+      expect(own).toMatchObject({ address: "127.0.0.1" });
+      expect(addresses()).toContainEqual(own);
+      expect(addresses().map((one) => one.port)).toContain(port);
+      for (const { address } of addresses()) expect(address).toBe("127.0.0.1");
+    };
+    try {
+      await vite.listen();
+      await vi.waitFor(isHere);
+      await vite.restart();
+      await vi.waitFor(isHere);
+    } finally {
+      await vite.close();
+      listen.mockRestore();
+    }
+  });
+
+  it.each<[string, (server: Server) => void, string]>([
+    ["a port", (one) => one.listen(0), "127.0.0.1"],
+    ["a port as text", (one) => one.listen("0"), "127.0.0.1"],
+    ["nothing", (one) => one.listen(), "127.0.0.1"],
+    ["a public host", (one) => one.listen(0, "0.0.0.0", 5), "127.0.0.1"],
+    ["a public host of IPv6", (one) => one.listen(0, "::"), "127.0.0.1"],
+    ["a port and a backlog", (one) => one.listen(0, 5), "127.0.0.1"],
+    ["options", (one) => one.listen({ port: 0 }), "127.0.0.1"],
+    [
+      "options with a host",
+      (one) => one.listen({ port: 0, host: "0.0.0.0", exclusive: true }),
+      "127.0.0.1",
+    ],
+  ])("that gets %s listens on this computer", async (_, start, wanted) => {
+    const one = createServer();
+    start(one);
+    await once(one, "listening");
+    expect(one.address()).toMatchObject({ address: wanted });
+    one.close();
+  });
+
+  it("still calls the function that waits for it", async () => {
+    for (const start of [
+      (one: Server, done: () => void) => one.listen(done),
+      (one: Server, done: () => void) => one.listen(0, done),
+      (one: Server, done: () => void) => one.listen({ port: 0 }, done),
+    ]) {
+      const one = createServer();
+      await new Promise<void>((done) => start(one, done));
+      expect(one.address()).toMatchObject({ address: "127.0.0.1" });
+      one.close();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "that listens on a file keeps it",
+    async () => {
+      const folder = mkdtempSync(join(tmpdir(), "design-kit-socket-"));
+      const file = join(folder, "a.sock");
+      for (const target of [file, { path: file }]) {
+        const one = createServer().listen(target);
+        await once(one, "listening");
+        expect(one.address()).toBe(file);
+        await new Promise((done) => one.close(done));
+      }
+      rmSync(folder, { recursive: true });
+    },
+  );
 });
 
 describe("the headers of a page", () => {
