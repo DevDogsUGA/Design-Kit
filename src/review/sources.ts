@@ -2,6 +2,7 @@
 import { basename, dirname, join } from "node:path";
 import type { DesignKitConfig } from "../core/config";
 import { STYLE_FILE, withoutQuery } from "../core/imports";
+import type { ReExport } from "../core/stories";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
 import { createItemTheme } from "./item-theme";
@@ -248,25 +249,31 @@ export function createSourceReader({
           found.add(file);
           continue;
         }
+        const values = reExports.filter((entry) => !entry.isType);
         const holdersOf = (name: string) => {
-          const named = reExports.find((entry) => entry.name === name);
+          const named = values.find((entry) => entry.name === name);
           if (named) return [named];
-          const stars = reExports.filter((entry) => entry.name === null);
-          // The answer is the same for a single one, whether it has the name.
-          if (stars.length < 2) return stars;
-          const holders = stars.filter(({ specifier }) =>
+          const hasName = ({ specifier }: ReExport) =>
             filesBehind(specifier, file).some((target) =>
               hasExport(target, name),
-            ),
+            );
+          const isType = reExports.some(
+            (entry) =>
+              entry.isType &&
+              (entry.name === name || (entry.name === null && hasName(entry))),
           );
-          return holders.length > 0 ? holders : stars;
+          const stars = values.filter((entry) => entry.name === null);
+          // The answer is the same for a single one, whether it has the name.
+          if (stars.length < 2 && !isType) return stars;
+          const holders = stars.filter(hasName);
+          return holders.length > 0 || isType ? holders : stars;
         };
         for (const name of wanted ?? [null]) {
           const key = `${file}\n${name ?? ""}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          const holders = name === null ? reExports : holdersOf(name);
-          // A name that is gone needs a line too.
+          const holders = name === null ? values : holdersOf(name);
+          // A name that is gone or only a type needs a line too.
           if (holders.length === 0) links.push([file, `${name}`]);
           for (const { specifier, name: exported, source } of holders) {
             // `export *` passes the name on.
@@ -390,9 +397,10 @@ export function createSourceReader({
       const reached = new Set<string>();
       const targets = (load(file)?.imports ?? []).flatMap(
         ({ text, names, isSearched, isType }, place) =>
-          isSearched
+          // A build leaves the import of a type out.
+          isSearched || isType
             ? []
-            : files.resolveAll(text, file, isType).map((target, index) => ({
+            : files.resolveAll(text, file).map((target, index) => ({
                 ...{ target, text, names },
                 // A promotion can change the text of the import, but not its
                 // place.

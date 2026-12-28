@@ -752,6 +752,8 @@ export function createSourceFiles(
       for (const file of found) {
         const source = files.load(file);
         state.push(file, source?.stamp ?? "");
+        // The files behind a type are in no item. This reads them because their
+        // names decide which export of an index file counts.
         const targets = (source?.imports ?? []).flatMap(
           ({ text, isSearched, isType }) =>
             files

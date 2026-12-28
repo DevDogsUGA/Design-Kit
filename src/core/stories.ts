@@ -1613,6 +1613,8 @@ export interface ReExport {
   name: string | null;
   /** Its name in the other module. Null for every name. */
   source: string | null;
+  /** Set for `export type`, which a build leaves out. */
+  isType?: true;
 }
 
 export interface FileExports {
@@ -1638,7 +1640,10 @@ export function fileExports(content: string, fileName: string): FileExports {
       const add = (name: string | null, source: string | null) => {
         if (name !== null) names.add(name);
         if (specifier !== undefined)
-          reExports.push({ specifier, name, source });
+          reExports.push({
+            ...{ specifier, name, source },
+            ...(statement.isTypeOnly && { isType: true }),
+          });
       };
       if (!clause) add(null, null);
       else if (ts.isNamespaceExport(clause)) add(clause.name.text, null);

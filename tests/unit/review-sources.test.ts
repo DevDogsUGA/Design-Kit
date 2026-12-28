@@ -138,7 +138,7 @@ describe("files", () => {
       `import "react";
 import { a } from "~/lib/a";
 import "#lib/date";
-import type { x } from "../lib/folder";
+import { x } from "../lib/folder";
 import "./card.css";
 import logo from "./logo.png?url";
 import "./missing";
@@ -158,6 +158,109 @@ const load = () => import("../lib/lazy");`,
         "src/ui/logo.png",
       ],
       uses: [],
+    });
+  });
+
+  describe("with an import of a type", () => {
+    beforeEach(() => {
+      write("src/lib/types.ts", 'import "./deep";\nexport type T = 1;\n');
+      write("src/lib/deep.ts", "");
+      write("src/lib/a.ts", "export const a = 1;\n");
+      write("src/lib/b.ts", "export const b = 1;\n");
+    });
+    /** Leaves out the component, and the index file, whose exports count. */
+    const filesOf = async (code: string) =>
+      (await read(component("card", code))).card!.files.filter(
+        (file) => !["src/ui/card.tsx", "src/lib/index.ts"].includes(file),
+      );
+
+    it.each([
+      'import type { T } from "../lib/types";',
+      'import type T from "../lib/types";',
+      'import type * as types from "../lib/types";',
+      'export type { T } from "../lib/types";',
+      'export type * from "../lib/types";',
+      'export const size: import("../lib/types").T = 1;',
+      'export const size: typeof import("../lib/types") = {};',
+    ])("leaves out the file and what it imports: %s", async (code) => {
+      expect(await filesOf(code)).toEqual([]);
+    });
+
+    it.each([
+      'import { type T } from "../lib/types";',
+      'import { T } from "../lib/types";',
+      'export { type T } from "../lib/types";',
+      // The name of the default import is "type".
+      'import type from "../lib/types";',
+      'import type { T } from "../lib/types";\nimport "../lib/types";',
+      'import type { T } from "../lib/types";\nconst load = () => import("../lib/types");',
+    ])("has the file when a build can keep the import: %s", async (code) => {
+      expect(await filesOf(code)).toEqual([
+        "src/lib/deep.ts",
+        "src/lib/types.ts",
+      ]);
+    });
+
+    it.each<[code: string, index: string, files: string[]]>([
+      ['import "../lib";', 'export type { T } from "./types";', ["a"]],
+      [
+        'import * as lib from "../lib";',
+        'export type * from "./types";',
+        ["a"],
+      ],
+      ['import { T } from "../lib";', 'export type { T } from "./types";', []],
+      ['import { type T } from "../lib";', 'export type * from "./types";', []],
+      [
+        'import { T } from "../lib";',
+        'export type * from "./types";\nexport * from "./b";',
+        [],
+      ],
+      [
+        'import { b, T } from "../lib";',
+        'export type { T } from "./types";\nexport * from "./b";',
+        ["b"],
+      ],
+      // At runtime the name is the value.
+      [
+        'import { b } from "../lib";',
+        'export type { b } from "./types";\nexport * from "./b";',
+        ["b"],
+      ],
+      [
+        'import { T } from "../lib";',
+        'export { type T } from "./types";',
+        ["deep", "types"],
+      ],
+    ])(
+      "follows %s through an index file with %s",
+      async (code, index, names) => {
+        write("src/lib/index.ts", `export * from "./a";\n${index}\n`);
+        expect(await filesOf(code)).toEqual(
+          names.map((name) => `src/lib/${name}.ts`),
+        );
+      },
+    );
+
+    it("notices when an index file exports the type as a value", async () => {
+      const card = component("card", 'import { T } from "../lib";');
+      write("src/lib/index.ts", 'export type { T } from "./types";\n');
+      const before = (await reader.read([card])).card!.files;
+      write("src/lib/index.ts", 'export { T } from "./types";\n');
+      const after = (await reader.read([card])).card!.files;
+      expect(after).not.toEqual(before);
+      expect(Object.keys(after)).toContain("src/lib/types.ts");
+    });
+
+    it("does not use the component that the type belongs to", async () => {
+      const button = component("button");
+      const card = component(
+        "card",
+        'import type { ButtonProps } from "./button";',
+      );
+      const tabs = component("tabs", 'import { Button } from "./button";');
+      const found = await read(button, card, tabs);
+      expect(found.card).toEqual({ files: ["src/ui/card.tsx"], uses: [] });
+      expect(found.tabs!.uses).toEqual(["button"]);
     });
   });
 
@@ -234,7 +337,7 @@ const load = () => import("../lib/lazy");`,
       expect(found).toContain("src/live.js");
       expect(found).not.toContain("src/tone.d.ts");
       // The alias still counts for what package.json does not have.
-      const tabs = component("tabs", 'import type { size } from "#size";');
+      const tabs = component("tabs", 'import { size } from "#size";');
       expect(Object.keys(await files(tabs))).toContain("src/size.d.ts");
     });
 
@@ -732,7 +835,7 @@ describe("a package of the same repository", () => {
   it("gives its files, also those that Git ignores", async () => {
     const card = component(
       "card",
-      'import { Logo } from "@acme/sdk";\nimport "@acme/sdk/palette.css";\nimport type { T } from "@acme/sdk/types";',
+      'import { Logo } from "@acme/sdk";\nimport "@acme/sdk/palette.css";\nimport { type T } from "@acme/sdk/types";',
     );
     expect((await read(card)).card!.files).toEqual([
       "../packages/sdk/dist/palette.css",
@@ -741,6 +844,15 @@ describe("a package of the same repository", () => {
       "../packages/sdk/src/logo.tsx",
       "src/ui/card.tsx",
     ]);
+    expect(await missing(card)).toEqual([undefined]);
+  });
+
+  it("misses no built file that only gives a type", async () => {
+    rmSync(join(dir, PALETTE));
+    const card = component(
+      "card",
+      'import type { P } from "@acme/sdk/palette.css";',
+    );
     expect(await missing(card)).toEqual([undefined]);
   });
 

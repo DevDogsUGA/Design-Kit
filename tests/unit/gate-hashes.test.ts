@@ -289,6 +289,46 @@ describe("an import", () => {
   });
 });
 
+describe("an import of a type", () => {
+  const TYPES = "apps/web/src/lib/types.ts";
+  const withCode = (code: string) => ({
+    "apps/web/src/ui/plain.tsx": `${code}\n${PLAIN}`,
+    "apps/web/src/lib/index.ts":
+      'export { size } from "./size";\nexport type { T } from "./types";\n',
+    [TYPES]: "export type T = 1;\n",
+  });
+  const edit = { [TYPES]: "export type T = 2;\n" };
+
+  it.each([
+    'import type { T } from "~/lib/types";',
+    'export type { T } from "~/lib/types";',
+    'export const a: import("~/lib/types").T = 1;',
+    'import * as lib from "~/lib";',
+    'import { type T } from "~/lib";',
+  ])("asks for no new review after an edit there: %s", async (code) => {
+    const { before, changes } = await between(withCode(code), edit);
+    expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
+    expect(changes).toEqual({});
+  });
+
+  it("counts when the file is also imported for its code", async () => {
+    const code = 'import type { T } from "~/lib/types";\nimport "~/lib/types";';
+    expect((await between(withCode(code), edit)).changes).toEqual({
+      "ui/plain": "changed",
+    });
+  });
+
+  it("makes no item unknown when the file is hidden", async () => {
+    const { item } = await review({
+      files: {
+        "apps/web/src/ui/plain.tsx": `import type { T } from "./linked";\n${PLAIN}`,
+      },
+      links: { "apps/web/src/ui/linked.ts": "../../../../linked.ts" },
+    });
+    expect(item("plain").kind).toBe("known");
+  });
+});
+
 describe("the items", () => {
   it("are the stories of the app and the MDX files in its source", async () => {
     const { changes } = await review({
