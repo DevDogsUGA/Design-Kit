@@ -620,6 +620,9 @@ export function parseComponentsConfig(
   };
 }
 
+/** What Storybook adds to the conditions of Vite. */
+export const STORYBOOK_CONDITIONS = ["storybook", "stories", "test"];
+
 /** The conditions of Vite for a script, in the dev server or in a build. */
 const conditionsIn = (mode: "development" | "production") => [
   "browser",
@@ -629,7 +632,11 @@ const conditionsIn = (mode: "development" | "production") => [
   "default",
 ];
 const IMPORT_CONDITIONS = conditionsIn("development");
-const BUILD_CONDITIONS = conditionsIn("production");
+/** The dev server and a build, of the app and then of its Storybook. */
+const ALL_CONDITIONS = [[], STORYBOOK_CONDITIONS].flatMap((added) => [
+  [...added, ...IMPORT_CONDITIONS],
+  [...added, ...conditionsIn("production")],
+]);
 
 /** A file name that stands for any file of a folder. */
 const ANY_FILE = "design-kit-any-file";
@@ -808,7 +815,10 @@ export const findIndexFolder = (file: string): string | null =>
 
 /** What an import leads to, compared with the file that it should lead to. */
 export type ImportMatch =
-  /** TypeScript finds the file, and so does Vite in the dev server and a build. */
+  /**
+   * TypeScript finds the file, and so do the dev server and a build of the app
+   * and of its Storybook.
+   */
   | "same"
   /**
    * For one of them, an entry names another file, which may not exist, or a
@@ -823,8 +833,9 @@ export type ImportMatch =
 export interface ImportResolver {
   /**
    * The absolute path that an entry of tsconfig.json or of `imports` in
-   * package.json gives an import in the dev server. A build can have another one,
-   * and only `match` looks at both. The path may lack a file extension, and the
+   * package.json gives an import in the dev server of the app. A build and
+   * Storybook can have another one, and only `match` looks at all of them. The
+   * path may lack a file extension, and the
    * file may not exist. Null for a package, and undefined without an entry.
    */
   resolve(specifier: string): string | null | undefined;
@@ -840,9 +851,9 @@ type EntryAnswer =
 /**
  * Answers where the imports of an app lead. `moves` maps the old path of a file
  * to its new one, and `match` answers as if the files had moved already. `match`
- * asks TypeScript, and it follows the rules of Vite once for the dev server and
- * once for a build, because an entry of `imports` can have a file for each. All
- * three differ. TypeScript reads tsconfig.json first and knows no `production`.
+ * asks TypeScript, and it follows the rules of Vite for the dev server and for a
+ * build, of the app and of its Storybook, because an entry of `imports` can have
+ * a file for each. TypeScript reads tsconfig.json first and knows no `production`.
  * It also adds no extension to an entry of `imports`, so
  * `"#ui/*": "./src/ui/*"` finds no "#ui/button". Vite reads `imports` first.
  */
@@ -940,7 +951,7 @@ export function createImportResolver(
       const typed = findTyped(specifier, fromFolder);
       // Null for a file that has no types, such as a style sheet.
       const wanted = findTyped(stem, fromFolder);
-      const answers = [IMPORT_CONDITIONS, BUILD_CONDITIONS].map((conditions) =>
+      const answers = ALL_CONDITIONS.map((conditions) =>
         askEntries(specifier, conditions),
       );
       const loadedBy = (paths: readonly string[]) =>

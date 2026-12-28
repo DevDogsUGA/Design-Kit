@@ -199,6 +199,38 @@ describe("with an import that only runs its file", () => {
   });
 });
 
+describe("with an entry in package.json for a build", () => {
+  const imports = (entry: unknown) =>
+    write("package.json", JSON.stringify({ imports: { "#tone": entry } }));
+  const TONE = "./src/lib/tone.ts";
+  /** 0.5.0 read only the entry of the dev server, as for one path. */
+  const approve = async () => {
+    edit("src/ui/card.tsx", "export", 'import "#tone";\nexport');
+    write("src/lib/live.ts", "export const tone = 2;\n");
+    imports(TONE);
+    return (await readNow()).files;
+  };
+
+  it("ends for the file that only a build loads", async () => {
+    const files = await approve();
+    imports({ production: "./src/lib/live.ts", default: TONE });
+    expect(listFileChanges(files, await readNow())).toEqual([
+      { path: "package.json", kind: "changed" },
+      { path: "src/lib/live.ts", kind: "new" },
+    ]);
+  });
+
+  it.each([
+    { production: TONE, default: TONE },
+    { default: TONE, production: "./src/lib/live.ts" },
+    { production: "./src/lib/gone.ts", default: TONE },
+  ])("still counts when a build has no other file: %j", async (entry) => {
+    const files = await approve();
+    imports(entry);
+    expect(listFileChanges(files, await readNow())).toEqual([]);
+  });
+});
+
 /** Calls `check` with the reasons of the studio that name a file. */
 async function withStudio(
   check: (reasons: () => Promise<string[] | undefined>) => Promise<void>,

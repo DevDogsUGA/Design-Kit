@@ -400,6 +400,23 @@ export function createSourceReader({
       return running;
     }
 
+    /**
+     * The file, and when it is an index file, everything that it exports from,
+     * also through other index files. `uses` finds the nearest items there.
+     */
+    function throughIndexes(start: string): Set<string> {
+      const found = new Set([start]);
+      // A set also visits what the loop adds.
+      for (const file of found) {
+        const source = load(file);
+        if (!source?.exports.isIndex || owners(file)) continue;
+        for (const { text, isType } of source.imports)
+          for (const target of isType ? [] : filesBehind(text, file))
+            if (!themeFiles.has(target)) found.add(target);
+      }
+      return found;
+    }
+
     /** The settings file that decided where an import leads. */
     function choiceOf(target: Target): Choice | undefined {
       if (target.kind === "missing") return undefined;
@@ -520,7 +537,7 @@ export function createSourceReader({
         const next = behind(target.file, names, owners);
         for (const entry of next.files) reached.add(entry);
         if (onlyRuns) {
-          reached.add(target.file);
+          for (const entry of throughIndexes(target.file)) reached.add(entry);
           for (const entry of runsWith(target.file)) running.add(entry);
         } else if (commit && !next.files.includes(target.file)) {
           const styles = stylesBehind(target.file);
@@ -539,7 +556,12 @@ export function createSourceReader({
       return found;
     }
 
-    /** Every file that the start files lead to. */
+    /**
+     * The start files, and every file that counts for their imports at any depth.
+     * A build can load more. An import of a name from an index file counts only
+     * the files that have the name, and not the ones of the other exports. An
+     * import that only runs its file counts all of them.
+     */
     function reach(starts: Iterable<string>): Set<string> {
       const reached = new Set(starts);
       // A set also visits what the loop adds.

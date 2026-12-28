@@ -1,7 +1,8 @@
 /**
  * Compares the imports that `add`, `update` and `promote` write with what the
- * installed Vite and TypeScript load for them. An alias is right only when the
- * dev server, a build and TypeScript all find the component through it.
+ * installed Vite and TypeScript load for them. An alias is right only when all of
+ * them find the component through it: TypeScript, and the dev server and a build
+ * of both the app and its Storybook.
  */
 import { rmSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -68,6 +69,9 @@ const CONDITIONS = [
   "browser",
   "import",
   "module",
+  "storybook",
+  "stories",
+  "test",
 ] as const;
 
 describe("an alias in a written import", () => {
@@ -184,15 +188,18 @@ describe("an alias in a written import", () => {
 
   it.each(cases)("leads %s to the component: %j", async (specifier, maps) => {
     const dir = appWith(maps);
-    const { inBuild, inServer } = await resolveInVite(dir, specifier, DRAFT);
+    const inApp = await resolveInVite(dir, specifier, DRAFT, "app");
+    const inBook = await resolveInVite(dir, specifier, DRAFT, "storybook");
     const inTypes = resolveInTypeScript(dir, specifier, maps);
-    const isRight = [inBuild, inServer, inTypes].every(
-      (file) => file === BUTTON,
-    );
+    const isRight = [
+      ...Object.values(inApp),
+      ...Object.values(inBook),
+      inTypes,
+    ].every((file) => file === BUTTON);
     const expected = isRight ? specifier : "../ui/button";
     expect(
       writtenIn(dir, specifier),
-      JSON.stringify({ inBuild, inServer, inTypes }),
+      JSON.stringify({ inApp, inBook, inTypes }),
     ).toEqual([expected, expected]);
   });
 
@@ -203,7 +210,7 @@ describe("an alias in a written import", () => {
     async (production) => {
       const maps = { imports: { "#ui/*": { production, default: UI } } };
       const dir = appWith(maps);
-      const { inBuild } = await resolveInVite(dir, "#ui/button", DRAFT);
+      const { inBuild } = await resolveInVite(dir, "#ui/button", DRAFT, "app");
       expect(inBuild).toBe(BUTTON);
       expect(new Set(writtenIn(dir, "#ui/button"))).toEqual(
         new Set(["../ui/button"]),
@@ -217,7 +224,8 @@ describe("the files of an item with an alias", () => {
     { production: LEGACY, default: UI },
     { development: LEGACY, default: UI },
     { default: UI, production: LEGACY },
-  ])("are what both modes load for %j", async (entry) => {
+    { storybook: LEGACY, default: UI },
+  ])("are what Storybook loads in both modes for %j", async (entry) => {
     const item = "src/routes/page.ts";
     const files = {
       "package.json": JSON.stringify({ imports: { "#ui/*": entry } }),
@@ -226,7 +234,8 @@ describe("the files of an item with an alias", () => {
       [item]: 'import { Button } from "#ui/button";\nexport default Button;\n',
     };
     const dir = writeApp(files);
-    const { inServer } = await resolveInVite(dir, "#ui/button", item);
+    const specifier = "#ui/button";
+    const { inServer } = await resolveInVite(dir, specifier, item, "storybook");
     const loaded = new Set([
       ...(await filesInBuild(dir, [item]))[item]!,
       ...(inServer ? [inServer] : []),

@@ -8,7 +8,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { build, createServer, type InlineConfig, type Plugin } from "vite";
+import {
+  build,
+  createServer,
+  defaultClientConditions,
+  type InlineConfig,
+  type Plugin,
+} from "vite";
 import { vi } from "vitest";
 import { DEFAULT_PATHS, type DesignKitConfig } from "../../src/core/config";
 import { toPosixPath } from "../../src/core/stories";
@@ -47,11 +53,20 @@ export function writeApp(files: AppFiles): string {
 export const pathIn = (dir: string, file: string): string =>
   toPosixPath(relative(dir, file));
 
-const optionsFor = (root: string): InlineConfig => ({
+/** Who runs Vite: the app itself, or its Storybook. */
+export type Runner = "app" | "storybook";
+
+const optionsFor = (root: string, runner: Runner): InlineConfig => ({
   root,
   configFile: false,
   logLevel: "silent",
-  resolve: { tsconfigPaths: true },
+  resolve: {
+    tsconfigPaths: true,
+    // As in @storybook/builder-vite.
+    ...(runner === "storybook" && {
+      conditions: ["storybook", "stories", "test", ...defaultClientConditions],
+    }),
+  },
 });
 
 /** Vite takes the mode from here, and Vitest sets it to "test". */
@@ -67,10 +82,15 @@ async function withMode<Result>(
   }
 }
 
-const buildWith = (dir: string, entries: readonly string[], plugin: Plugin) =>
+const buildWith = (
+  dir: string,
+  runner: Runner,
+  entries: readonly string[],
+  plugin: Plugin,
+) =>
   withMode("production", () =>
     build({
-      ...optionsFor(dir),
+      ...optionsFor(dir, runner),
       plugins: [plugin],
       build: {
         write: false,
@@ -85,7 +105,7 @@ const buildWith = (dir: string, entries: readonly string[], plugin: Plugin) =>
   );
 
 /**
- * The files that a build of the app loads for each entry, without the entry. A
+ * The files that a build of Storybook loads for each entry, without the entry. A
  * file that only runs is there too.
  */
 export async function filesInBuild(
@@ -93,7 +113,7 @@ export async function filesInBuild(
   entries: readonly string[],
 ): Promise<Record<string, string[]>> {
   const loaded: Record<string, string[]> = {};
-  await buildWith(dir, entries, {
+  await buildWith(dir, "storybook", entries, {
     name: "files-in-build",
     buildEnd() {
       for (const path of entries) {
@@ -139,6 +159,7 @@ export async function resolveInVite(
   dir: string,
   specifier: string,
   from: string,
+  runner: Runner,
 ): Promise<{ inBuild: string | null; inServer: string | null }> {
   const importer = join(dir, from);
   const pathOf = (answer: Promise<{ id: string } | null>) =>
@@ -147,7 +168,7 @@ export async function resolveInVite(
       () => null,
     );
   let inBuild: string | null = null;
-  await buildWith(dir, [from], {
+  await buildWith(dir, runner, [from], {
     name: "resolve-in-vite",
     async buildStart() {
       inBuild = await pathOf(this.resolve(specifier, importer));
@@ -155,7 +176,7 @@ export async function resolveInVite(
   });
   const inServer = await withMode("development", async () => {
     const server = await createServer({
-      ...optionsFor(dir),
+      ...optionsFor(dir, runner),
       server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       optimizeDeps: { noDiscovery: true },
     });

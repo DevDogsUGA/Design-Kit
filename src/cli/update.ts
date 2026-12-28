@@ -485,8 +485,8 @@ interface ComponentImports {
   projectForms(source: string, folder: string): string[];
   /**
    * Reports whether each import still leads to the same file after `add` or
-   * `update` rewrites the paths, in the dev server and in a build. An import that
-   * finds no file does not count.
+   * `update` rewrites the paths, in each place that `createImportResolver` checks.
+   * An import that finds no file does not count.
    */
   keepsTargets(source: string, folder: string): boolean;
   /**
@@ -688,8 +688,8 @@ function createComponentImports(
     const next = targetsOf(forProjectChecked(source, folder).text);
     return targetsOf(source).every(({ text, file }, index) => {
       if (file === null || text === next[index]?.text) return true;
-      // `resolve` knows only the file of the dev server, and a build can load
-      // another one for the old import. The new one leads to one file.
+      // `resolve` knows only the file of the dev server. A build or Storybook can
+      // load another one for the old import. The new one leads to one file.
       return (
         file === next[index]?.file &&
         earlierImports.link(text, file, from) === text

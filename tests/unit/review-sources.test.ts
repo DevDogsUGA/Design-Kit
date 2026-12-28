@@ -424,7 +424,16 @@ const load = () => import("../lib/lazy");`,
       it("names only the nearest items that it uses", async () => {
         const icon = component("icon");
         const button = component("button", 'import "./icon";');
-        write("src/ui/index.ts", 'export * from "./button";\n');
+        const tabs = component("tabs");
+        write(
+          "src/ui/index.ts",
+          'export * from "./button";\nexport { a } from "./more";\n',
+        );
+        // The import takes no name, so this index file runs as a whole.
+        write(
+          "src/ui/more/index.ts",
+          'export { a } from "../../lib/a";\nexport * from "../tabs";\n',
+        );
         const page = component(
           "page",
           'import { type ButtonProps } from "~/ui";',
@@ -434,14 +443,17 @@ const load = () => import("../lib/lazy");`,
           "tsconfig.json",
           '{ "compilerOptions": { "verbatimModuleSyntax": true, "paths": { "~/*": ["./src/*"] } } }',
         );
-        expect((await read(icon, button, page)).page).toEqual({
+        expect((await read(icon, button, tabs, page)).page).toEqual({
           files: [
+            "src/lib/a.ts",
             "src/routes/page.tsx",
             "src/ui/button.tsx",
             "src/ui/icon.tsx",
             "src/ui/index.ts",
+            "src/ui/more/index.ts",
+            "src/ui/tabs.tsx",
           ],
-          uses: ["button"],
+          uses: ["button", "tabs"],
         });
       });
     });
