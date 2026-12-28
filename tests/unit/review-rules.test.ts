@@ -987,6 +987,42 @@ describe("a file of another package that is missing", () => {
   });
 });
 
+describe("an import that nobody can follow", () => {
+  const TEXT = 'src/card.scss imports "colors", and Design-Kit finds no file';
+  const files = { "src/card.scss": "1", "src/card.tsx": "1" };
+  const given = (isApproved: boolean, unread?: string[]) =>
+    facts({
+      items: [item("card", "Card")],
+      sources: {
+        card: { uses: [], files, source: "2", ...(unread && { unread }) },
+      },
+      approvals: isApproved ? { card: { ...approval("card"), files } } : {},
+    });
+
+  it("suspends an approval until someone changes the import", () => {
+    expect(show(given(true), "card").approval?.outdated).toEqual([]);
+    const shown = show(given(true, [TEXT]), "card");
+    expect(shown.approval).toMatchObject({
+      ...{ outdated: [TEXT], reasons: ["blocked"] },
+    });
+    expect(shown.status).not.toBe("approved");
+    expect(shown.missing).toContainEqual({ step: "changes", text: `${TEXT}.` });
+  });
+
+  it("stops the first approval, and still shows the previews", () => {
+    const [before, after] = [given(false), given(false, [TEXT])].map((entry) =>
+      show(entry, "card"),
+    );
+    expect(before!.missing).not.toContainEqual({
+      ...{ step: "changes", text: `${TEXT}.` },
+    });
+    expect(after!.missing).toContainEqual({
+      ...{ step: "changes", text: `${TEXT}.` },
+    });
+    expect(after!.variations).toEqual(before!.variations);
+  });
+});
+
 describe("an action while the files may have changed", () => {
   it("says nothing about a decision that its studio does not know yet", () => {
     const now = facts({ decisions: [banner] });

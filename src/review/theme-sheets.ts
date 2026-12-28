@@ -83,7 +83,7 @@ export function createThemeSheetReader({
               result.packages.push({
                 path: target.chosen?.path ?? withoutQuery(path),
                 from: target.chosen?.by ?? file,
-                isStyle: true,
+                loader: "css",
               });
           }
           const found = all.flatMap((target) =>

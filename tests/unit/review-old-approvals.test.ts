@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runDoctor } from "../../src/cli/doctor";
+import { hashSource } from "../../src/review/approval-file";
 import { listFileChanges } from "../../src/review/file-changes";
 import { createSourceReader } from "../../src/review/sources";
 import { APPROVAL, CONFIG, STORY, writeOldApp } from "./old-approval-app";
@@ -79,6 +80,62 @@ it("gets no warning from doctor until the code changes", async () => {
   expect(await doctor()).toEqual([
     "approvals.outdated: Card is not the version that Ada approved: src/lib/tone.ts is not used any more.",
   ]);
+});
+
+describe("with Sass, whose imports 0.5.0 did not follow", () => {
+  /** What 0.5.0 wrote: the sheet that the card imports, and nothing behind it. */
+  function approve() {
+    const paths = ["src/ui/card.tsx", "src/ui/card.scss"];
+    const files = {
+      ...APPROVAL.files,
+      ...Object.fromEntries(
+        paths.map((path) => [path, hashSource(readFileSync(join(app, path)))]),
+      ),
+    };
+    write(
+      "design-approvals/ui-card.json",
+      JSON.stringify({ ...APPROVAL, files }),
+    );
+    return files;
+  }
+  const withSheet = (text: string) => {
+    // After the others, because the hash of a package.json has their places.
+    edit("src/ui/card.tsx", "export", 'import "./card.scss";\nexport');
+    write("src/ui/card.scss", text);
+    return approve();
+  };
+
+  it("needs a new review for the files behind it, and for no type", async () => {
+    const files = withSheet('@use "tones";\n');
+    write("src/ui/_tones.scss", ".a { color: red }\n");
+    const now = await readNow();
+    // The card also has types, so both rules are at work here.
+    expect(now.withTypes?.files).toHaveProperty(["src/ui/_tones.scss"]);
+    expect(listFileChanges(files, now)).toEqual([
+      { path: "src/ui/_tones.scss", kind: "new" },
+    ]);
+    expect(await doctor()).toEqual([
+      "approvals.outdated: Card is not the version that Ada approved: src/ui/_tones.scss is new.",
+    ]);
+  });
+
+  it("still counts when the Sass imports nothing", async () => {
+    withSheet(".card { color: red }\n");
+    expect(await doctor()).toEqual([]);
+  });
+
+  it("cannot be checked while an import leads nowhere", async () => {
+    withSheet('@use "tones";\n');
+    expect(await doctor()).toEqual([
+      expect.stringMatching(
+        /^approvals\.unreadable: The approval of Card cannot be checked\. src\/ui\/card\.scss imports "tones", and Design-Kit finds no file for it\. Write .+ in the Vite config\.$/,
+      ),
+    ]);
+    write("src/ui/card.scss", ".card { color: blue }\n");
+    expect(await doctor()).toEqual([
+      "approvals.outdated: Card is not the version that Ada approved: src/ui/card.scss changed.",
+    ]);
+  });
 });
 
 describe("while a file that only gives types is not built", () => {

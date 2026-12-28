@@ -538,6 +538,108 @@ const load = () => import("../lib/lazy");`,
     ).toEqual(["src/ui/base.css", "src/ui/card.css", "src/ui/card.tsx"]);
   });
 
+  describe("with an import in Sass or Less", () => {
+    const withSheet = (entry: string, text: string) => {
+      write(`src/ui/${entry}`, text);
+      return component("card", `import "./${entry}";`);
+    };
+    const filesOf = async (card: ReviewItem) =>
+      (await reader.read([card])).card!;
+
+    it.each<[entry: string, text: string, file: string]>([
+      ["a.scss", '@use "dep";', "src/ui/_dep.scss"],
+      ["a.scss", '@forward "./dep.scss";', "src/ui/dep.scss"],
+      ["a.scss", '@import "b", "dep";', "src/ui/dep/_index.scss"],
+      ["a.scss", '@import url("dep.css");', "src/ui/dep.css"],
+      ["a.scss", '@include meta.load-css("~/lib/dep");', "src/lib/_dep.sass"],
+      ["a.module.scss", '@use "/src/lib/dep";', "src/lib/_dep.scss"],
+      ["a.sass", "@import dep\n", "src/ui/_dep.sass"],
+      ["a.less", '@import (reference) "dep";', "src/ui/dep.less"],
+      ["a.module.less", '@import "~/lib/dep";', "src/lib/dep.less"],
+    ])("counts the file: %s with %s for %s", async (entry, text, file) => {
+      write("src/ui/_b.scss", "");
+      write(file, ".a { color: red }");
+      write("src/ui/_unused.scss", ".b { color: red }");
+      const card = withSheet(entry, text);
+      const before = await filesOf(card);
+      expect(before.files).toHaveProperty([file]);
+      expect(before.files).not.toHaveProperty(["src/ui/_unused.scss"]);
+      expect(before.problems).toBeUndefined();
+      write("src/ui/_unused.scss", ".b { color: blue }");
+      expect((await filesOf(card)).files).toEqual(before.files);
+      write(file, ".a { color: blue }");
+      expect(listFileChanges(before.files, await filesOf(card))).toEqual([
+        { path: file, kind: "changed" },
+      ]);
+    });
+
+    it("says why nobody can approve the item, until the file is there", async () => {
+      const card = withSheet("a.scss", '@use "abstracts/colors";');
+      const button = component("button");
+      const read = async () => {
+        const found = await reader.read([card, button]);
+        expect(found.button!.problems).toBeUndefined();
+        return (found.card!.problems ?? []).map(({ text }) => text);
+      };
+      expect(await read()).toEqual([
+        'src/ui/a.scss imports "abstracts/colors", and Design-Kit finds no file for it. Write the path from src/ui/a.scss, such as "../styles/colors", or use an alias from tsconfig.json. Design-Kit does not read loadPaths, includePaths, paths or aliases in the Vite config',
+      ]);
+      write("src/ui/a.scss", '@use "abstracts/#{$name}";');
+      expect(await read()).toEqual([
+        expect.stringContaining('imports "abstracts/#{$name}"'),
+      ]);
+      write("src/ui/abstracts/_colors.scss", "");
+      write("src/ui/a.scss", '@use "abstracts/colors";');
+      expect(await read()).toEqual([]);
+    });
+
+    it("asks for nothing when a normal project imports", async () => {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      write(".gitignore", "node_modules\n_generated.scss\n");
+      write("node_modules/grid/package.json", '{ "name": "grid" }');
+      write("node_modules/grid/scss/_all.scss", "");
+      write("node_modules/@acme/kit/package.json", '{ "main": "a.js" }');
+      write("node_modules/@acme/kit/_index.scss", "");
+      write("node_modules/@acme/kit/a.js", "");
+      write("src/ui/_generated.scss", "");
+      const card = withSheet(
+        "a.scss",
+        `@use "sass:map";
+@use "grid/scss/all" with ($a: map.get((b: 1), b));
+@use "@acme/kit" as kit;
+@import "~grid/scss/all", "generated";
+@import url("https://fonts.a.b/css?family=A:400,700");
+@import url("https://fonts.a.b/css?family=#{$font}");
+.a { background: url("#{$path}/b.png"); @include kit.load("c"); }
+`,
+      );
+      const { files, problems } = await filesOf(card);
+      expect(problems).toBeUndefined();
+      expect(Object.keys(files)).toEqual([
+        "src/ui/a.scss",
+        "src/ui/card.stories.tsx",
+        "src/ui/card.tsx",
+      ]);
+    });
+
+    it("blocks no item for an import of .storybook", async () => {
+      write(".storybook/preview.ts", 'import "./frame.scss";\n');
+      write(".storybook/frame.scss", '@use "gone";');
+      expect((await filesOf(component("card"))).problems).toBeUndefined();
+    });
+
+    it("blocks the items that a sheet of the theme brings it to", async () => {
+      write("src/theme.css", '@import "./frame.scss";\n');
+      write("src/frame.scss", '@use "dep";');
+      const card = component("card");
+      expect((await filesOf(card)).problems).toHaveLength(1);
+      write("src/_dep.scss", ":root { --a: red }");
+      const { files, problems } = await filesOf(card);
+      expect(problems).toBeUndefined();
+      expect(Object.keys(files)).toContain("src/_dep.scss");
+    });
+  });
+
   describe("with an import through the app's package.json", () => {
     const setMap = (imports: object, more: object = {}) =>
       write("package.json", JSON.stringify({ ...more, imports }));

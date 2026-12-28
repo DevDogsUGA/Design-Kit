@@ -13,11 +13,16 @@ import type { DesignKitConfig } from "../core/config";
 import {
   besideStyle,
   fileSpecifiers,
+  findLoadedFile,
+  findOtherPartial,
+  type Loader,
+  loaderOf,
   MDX_FILE,
   SCRIPT_FILE,
+  SHEET_FILE,
   STYLE_FILE,
-  STYLE_SUFFIXES,
   withoutQuery,
+  withoutTilde,
 } from "../core/imports";
 import {
   CN_TABLES,
@@ -32,7 +37,6 @@ import {
   createProjectImports,
   type FileExports,
   fileExports,
-  findImportedFile,
   hasDecorators,
   type ModuleSpecifier,
   type ProjectImports,
@@ -106,7 +110,7 @@ export type Target =
       problems: Problem[];
       chosen?: Choice;
     }
-  /** Only in a commit. */
+  /** Without a commit, only for an import in Sass or Less that leads nowhere. */
   | { kind: "unknown"; problem: Problem; chosen?: Choice }
   /** Nothing that an approval covers. */
   | { kind: "none"; chosen?: Choice };
@@ -333,10 +337,19 @@ export function createSourceFiles(
       isType = false,
     ): Target[] {
       const target = resolve(specifier, from, isType);
+      const other = findOther(target, from);
+      if (other) return [target, other];
       // Only a package.json has another answer for a build.
       if (!commit || /^[./]/.test(specifier)) return [target];
       const inBuild = resolve(specifier, from, isType, true);
       return isSameTarget(target, inBuild) ? [target] : [target, inBuild];
+    }
+
+    /** The second file that another version of Vite loads for a Sass import. */
+    function findOther(target: Target, from: string): Target | null {
+      if (target.kind !== "file" || loaderOf(from) !== "sass") return null;
+      const other = findOtherPartial(target.file, commit?.isFile);
+      return other === null ? null : follow(other);
     }
 
     function resolve(
@@ -346,6 +359,7 @@ export function createSourceFiles(
       isProduction = false,
     ): Target {
       const target = resolveAny(specifier, from, isProduction);
+      if (target === null) return describeNowhere(specifier, from);
       if (!commit) return target;
       // A build leaves the import of a type out, so its version is no problem.
       if (isType && target.kind !== "file") return NO_TARGET;
@@ -355,23 +369,25 @@ export function createSourceFiles(
       );
     }
 
+    /** Null for an import in Sass or Less that leads nowhere. */
     function resolveAny(
       specifier: string,
       from: string,
       isProduction: boolean,
-    ): Target {
+    ): Target | null {
+      if (sheetImport(specifier, from)?.isUnclear) return null;
       const path = withoutQuery(specifier);
-      const isStyle = STYLE_FILE.test(from);
+      const loader = loaderOf(from);
       // Vite looks in package.json first. An alias in tsconfig.json with the same
       // name can be there for the types.
       const mapped = path.startsWith("#")
-        ? finder.findImport(path, from, isStyle, isProduction)
+        ? finder.findImport(path, from, loader, isProduction)
         : null;
-      if (mapped) return resolveMapped(mapped, isStyle, isProduction);
+      if (mapped) return resolveMapped(mapped, loader, isProduction);
       const wanted = findWanted(path, from);
-      const file = wanted && findFile(wanted, isStyle);
+      const file = wanted && findFile(wanted, loader);
       if (wanted !== null && file !== null) {
-        const target = followPath(wanted, file, from, isStyle);
+        const target = followPath(wanted, file, from, loader);
         if (!commit || target.kind !== "package" || /^[./]/.test(path))
           return target;
         const folder = findSettingsFolder(commit, from);
@@ -379,13 +395,68 @@ export function createSourceFiles(
         const chosen = `./${toPosixPath(relative(folder, place))}`;
         return withChoice(join(folder, "tsconfig.json"), chosen, target);
       }
+      if (SHEET_FILE.test(from))
+        return resolveFromSheet(path, from, loader, isProduction, wanted);
       if (/^[./#]/.test(path)) {
         if (wanted !== null) return describeMissing(wanted);
         // In a style sheet, `url(#x)` is an element of the page.
-        return commit && !isStyle ? builtBeside(from) : NO_TARGET;
+        return commit && loader === "script" ? builtBeside(from) : NO_TARGET;
       }
-      const entry = finder.find(path, from, isStyle, isProduction);
-      return resolveInPackage(entry, path, from, isStyle, wanted);
+      const entry = finder.find(path, from, loader, isProduction);
+      return resolveInPackage(entry, path, from, loader, wanted);
+    }
+
+    /** What the reader of Sass and Less says about an import. */
+    const sheetImport = (specifier: string, from: string) =>
+      SHEET_FILE.test(from)
+        ? load(from)?.imports.find(({ text }) => text === specifier)
+        : undefined;
+
+    /**
+     * An import in Sass or Less that is no file of the app. Null when it leads
+     * nowhere. A package without a style sheet there is no answer, because
+     * `@use "colors"` can mean a file, through `loadPaths` in the Vite config.
+     */
+    function resolveFromSheet(
+      path: string,
+      from: string,
+      loader: Loader,
+      isProduction: boolean,
+      wanted: string | null,
+    ): Target | null {
+      if (wanted !== null && !isInApp(wanted)) {
+        const target = describeMissing(wanted);
+        if (target.kind !== "none") return target;
+      }
+      if (/^[./#]/.test(path)) return null;
+      const specifier = withoutTilde(path, loader);
+      const { name, subpath } = splitPackageSpecifier(specifier) ?? {};
+      if (name === undefined || subpath === undefined) return null;
+      const entry = finder.find(specifier, from, loader, isProduction);
+      if (!entry && !finder.versions?.isAsked(name, from)) return null;
+      const manifest = entry && join(entry.folder, "package.json");
+      const isSource =
+        entry &&
+        (commit?.isSource(entry.folder) ??
+          (repository !== null && isPackageFile(manifest!, repository)));
+      const hasSheet = [entry?.target, entry && join(entry.folder, subpath)]
+        .map((at) => at && findLoadedFile(at, loader, commit?.isFile))
+        .some((file) => file && loaderOf(file) !== "script");
+      return entry && !isSource && !hasSheet
+        ? null
+        : resolveInPackage(entry, specifier, from, loader, null);
+    }
+
+    /** Nobody may approve an item by accident while a file of it is unknown. */
+    function describeNowhere(specifier: string, from: string): Target {
+      const { isUnclear, isOptional } = sheetImport(specifier, from) ?? {};
+      if (isOptional && !isUnclear) return NO_TARGET;
+      const place = commit ? commit.nameOf(from) : keyOf(from);
+      return hidden(
+        isUnclear
+          ? `${place} imports ${quote(specifier)}, and Design-Kit cannot tell which file that is. Write the whole path as one text, without a variable`
+          : `${place} imports ${quote(specifier)}, and Design-Kit finds no file for it. Write the path from ${place}, such as "../styles/colors", or use an alias from tsconfig.json. Design-Kit does not read loadPaths, includePaths, paths or aliases in the Vite config`,
+      );
     }
 
     /**
@@ -394,20 +465,20 @@ export function createSourceFiles(
      */
     function resolveMapped(
       { target, from }: { target: string; from: string },
-      isStyle: boolean,
+      loader: Loader,
       isProduction: boolean,
     ): Target {
       if (!/^\.{1,2}\//.test(target)) {
-        const entry = finder.find(target, from, isStyle, isProduction);
-        const found = resolveInPackage(entry, target, from, isStyle, null);
+        const entry = finder.find(target, from, loader, isProduction);
+        const found = resolveInPackage(entry, target, from, loader, null);
         return withChoice(from, target, found);
       }
       const wanted = join(dirname(from), target);
-      const file = findFile(wanted, isStyle);
+      const file = findFile(wanted, loader);
       const found =
         file === null
           ? describeMissing(wanted)
-          : followPath(wanted, file, from, isStyle);
+          : followPath(wanted, file, from, loader);
       return withChoice(from, target, found);
     }
 
@@ -434,7 +505,7 @@ export function createSourceFiles(
       wanted: string,
       file: string,
       from: string,
-      isStyle: boolean,
+      loader: Loader,
     ): Target {
       const target = follow(file);
       if (!commit) return target;
@@ -456,7 +527,7 @@ export function createSourceFiles(
         if (reason) return hidden(reason);
       }
       return target.kind === "package"
-        ? describeInstalled(name, from, isStyle)
+        ? describeInstalled(name, from, loader)
         : target;
     }
 
@@ -484,10 +555,10 @@ export function createSourceFiles(
     function describeInstalled(
       name: string,
       from: string,
-      isStyle: boolean,
+      loader: Loader,
     ): Target {
       if (commit!.hasOwnCopy(name, from)) return ownCopy(name);
-      const isPlain = isPlainPackage(name, isStyle);
+      const isPlain = isPlainPackage(name, loader);
       const folders = isPlain ? null : finder.versions?.foldersOf(name, from);
       if (folders)
         return hidden(
@@ -507,14 +578,14 @@ export function createSourceFiles(
       entry: FoundPackage | null,
       path: string,
       from: string,
-      isStyle: boolean,
+      loader: Loader,
       wanted: string | null,
     ): Target {
       if (commit)
-        return resolveInCommit(commit, entry, path, from, isStyle, wanted);
+        return resolveInCommit(commit, entry, path, from, loader, wanted);
       if (!entry) return wanted ? describeMissing(wanted) : NO_TARGET;
       const manifest = join(entry.folder, "package.json");
-      const target = entry.target && findFile(entry.target, isStyle);
+      const target = entry.target && findFile(entry.target, loader);
       if (target) return chosenBy(manifest, follow(target));
       const isSource =
         repository !== null && isPackageFile(manifest, repository);
@@ -538,18 +609,18 @@ export function createSourceFiles(
       entry: FoundPackage | null,
       path: string,
       from: string,
-      isStyle: boolean,
+      loader: Loader,
       wanted: string | null,
     ): Target {
       const name = splitPackageSpecifier(path)?.name ?? path;
-      const isPlain = isPlainPackage(name, isStyle);
+      const isPlain = isPlainPackage(name, loader);
       if (!entry) {
         const isAsked = finder.versions?.isAsked(name, from) ?? false;
         if (wanted !== null && !isAsked) return describeMissing(wanted);
         if (isPlain || isBuiltin(path)) return NO_TARGET;
         if (!PACKAGE_NAME.test(name)) return builtBeside(from);
         const types = `@types/${name.replace(/^@/, "").replace("/", "__")}`;
-        if (finder.find(types, from, false)) return NO_TARGET;
+        if (finder.find(types, from, "script")) return NO_TARGET;
         // Nobody asks for such a package, so it is an alias in the Vite config.
         if (!isAsked) return builtBeside(from);
         return {
@@ -562,8 +633,7 @@ export function createSourceFiles(
         };
       }
       if (hasOwnCopy(name, from)) return ownCopy(name);
-      if (!isSource(entry.folder))
-        return describeInstalled(name, from, isStyle);
+      if (!isSource(entry.folder)) return describeInstalled(name, from, loader);
       const manifest = join(entry.folder, "package.json");
       if (!isFile(manifest))
         return hidden(
@@ -577,7 +647,7 @@ export function createSourceFiles(
         return hidden(
           `${nameOf(manifest)} names a file outside the repository`,
         );
-      const target = entry.target && findFile(entry.target, isStyle);
+      const target = entry.target && findFile(entry.target, loader);
       if (target) return chosenBy(manifest, follow(target));
       return entry.isType ? NO_TARGET : builtIn(entry);
     }
@@ -621,18 +691,20 @@ export function createSourceFiles(
 
     /** The path behind an import, which may still lack its extension. */
     function findWanted(path: string, from: string): string | null {
-      const isFile = commit?.isFile;
+      const beside = besideStyle(path, from, commit?.isFile);
+      // Sass and Less look there first, and Vite does it for them.
+      if (beside !== null && SHEET_FILE.test(from)) return beside;
       // An alias or a path from the root is about the app's own files.
       if (!isInApp(from))
         return /^\.{1,2}(\/|$)/.test(path)
           ? resolvePath(dirname(from), path)
           : ((commit && findOutsideAlias(commit, path, from)) ??
-              besideStyle(path, from, isFile) ??
-              (commit ? findRootFile(path) : null));
+              beside ??
+              (commit ? findRootFile(path, from) : null));
       return (
         imports.resolve(path, dirname(from)) ??
-        besideStyle(path, from, isFile) ??
-        findRootFile(path)
+        beside ??
+        findRootFile(path, from)
       );
     }
 
@@ -665,28 +737,28 @@ export function createSourceFiles(
     }
 
     /** In Vite, "/src/a.ts" starts at the app folder, and "/a.png" at `public`. */
-    function findRootFile(path: string): string | null {
+    function findRootFile(path: string, from: string): string | null {
       if (!path.startsWith("/")) return null;
       const inApp = join(paths.appDir, path);
-      return findFile(inApp, false)
+      const loader = SHEET_FILE.test(from) ? loaderOf(from) : "script";
+      return findFile(inApp, loader)
         ? inApp
         : join(paths.appDir, "public", path);
     }
 
-    function findFile(wanted: string, isStyle: boolean): string | null {
+    function findFile(wanted: string, loader: Loader): string | null {
       // The settings of a trusted package can name a path in its own checkout.
       const path =
         commit && !isInside(commit.root, wanted)
           ? commit.locate(wanted)
           : wanted;
-      const key = `${isStyle ? "css" : ""} ${path}`;
+      const key = `${loader} ${path}`;
       let file = found.get(key);
       if (file === undefined) {
-        const suffixes = isStyle ? STYLE_SUFFIXES : undefined;
         file =
           commit && !isInside(commit.root, path)
             ? null
-            : findImportedFile(path, suffixes, commit?.isFile);
+            : findLoadedFile(path, loader, commit?.isFile);
         found.set(key, file);
       }
       return file;
@@ -857,6 +929,10 @@ export function createSourceFiles(
   };
 }
 
+/** The path can be code with quotes of its own. */
+const quote = (text: string): string =>
+  text.includes('"') ? text : `"${text}"`;
+
 /** The target of one built package is always the same object. */
 const isSameTarget = (a: Target, b: Target): boolean =>
   a === b || (a.kind === b.kind && JSON.stringify(a) === JSON.stringify(b));
@@ -904,7 +980,8 @@ function parse(
   const isScript = SCRIPT_FILE.test(file);
   const isStyle = STYLE_FILE.test(file);
   const imports =
-    text !== null && (isScript || isStyle || MDX_FILE.test(file))
+    text !== null &&
+    (isScript || isStyle || SHEET_FILE.test(file) || MDX_FILE.test(file))
       ? fileSpecifiers(text, file)
       : [];
   return {

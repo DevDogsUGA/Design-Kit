@@ -1513,6 +1513,13 @@ export interface ModuleSpecifier {
    * settings of the app decide whether a build leaves it out.
    */
   isInlineType?: true;
+  /**
+   * Only in Sass and Less, for a path that no file has as it stands there. It
+   * has a variable or an escape, or it is code that makes a path.
+   */
+  isUnclear?: true;
+  /** Only in Less, for a file that may be missing. */
+  isOptional?: true;
 }
 
 const MOCK_METHODS =

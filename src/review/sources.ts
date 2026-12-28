@@ -2,7 +2,7 @@
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DesignKitConfig } from "../core/config";
-import { STYLE_FILE, withoutQuery } from "../core/imports";
+import { loaderOf, withoutQuery } from "../core/imports";
 import type { ReExport } from "../core/stories";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
@@ -38,12 +38,15 @@ export interface ItemSources {
    * has everything that the commit has of them. Left out without one.
    */
   standIns?: string[];
-  /** Only for a commit. Why `files` is not complete. Left out without one. */
+  /**
+   * Why `files` is not complete. Without a commit, only an import in Sass or Less
+   * can be the reason, and nobody can approve the item. Left out without one.
+   */
   problems?: Problem[];
   /**
-   * The same with every import of a type, as Design-Kit 0.5.0 counted them, so
-   * an approval from then has these hashes. Left out when both are the same, and
-   * for a commit.
+   * The same with every import of a type, as Design-Kit 0.5.0 counted them. An
+   * approval from then has these hashes, without the files behind Sass and Less.
+   * Left out when both are the same, and for a commit.
    */
   withTypes?: Pick<ItemSources, "files" | "missing">;
 }
@@ -446,7 +449,7 @@ export function createSourceReader({
               target.kind === "file" ? [target.file] : note(target, more);
             problems.push(...more.problems.filter((entry) => entry.isHidden));
             for (const entry of behindIt) {
-              if (STYLE_FILE.test(entry)) {
+              if (loaderOf(entry) !== "script") {
                 if (!themeFiles.has(entry)) found.add(entry);
               } else if (target.kind === "file") seen.add(entry);
             }
@@ -555,7 +558,8 @@ export function createSourceReader({
     const problemsForAll = [
       ...theme.problems,
       ...theme.built.flatMap((target) => target.problems),
-      ...[...setup].flatMap((file) => importsOf(file).problems),
+      // An approval does not cover these files, and a commit does.
+      ...(commit ? [...setup].flatMap((file) => importsOf(file).problems) : []),
       ...[...storybook, ...preview].flatMap((file) => {
         const text = commit?.hiddenBy(file);
         return text ? [{ text, isHidden: true }] : [];

@@ -1158,7 +1158,7 @@ async function checkApprovals(
   };
   const bytesOf = (
     paths: string[],
-  ): Pick<ItemSources, "files" | "missing"> => ({
+  ): Pick<ItemSources, "files" | "missing" | "problems"> => ({
     files: Object.fromEntries(
       paths.flatMap((path) => {
         const hash = hashOf(path);
@@ -1227,6 +1227,12 @@ async function checkApprovals(
       if (missing.length > 0)
         warn("approvals.unbuilt", {
           message: `The approval of ${name} cannot be checked. ${missing.join(". ")}.`,
+          file,
+        });
+      const unread = (now.problems ?? []).map(({ text }) => text);
+      if (unread.length > 0)
+        warn("approvals.unreadable", {
+          message: `The approval of ${name} cannot be checked. ${unread.join(". ")}.`,
           file,
         });
       continue;
