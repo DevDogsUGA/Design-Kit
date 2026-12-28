@@ -370,6 +370,27 @@ describe("an import of a type", () => {
       expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
       expect(Object.keys(changes)).toEqual(expected);
     });
+
+    it.each([
+      ["with the setting", true, ["ui/plain"]],
+      ["without it", false, []],
+    ])(
+      "counts what else the index file runs %s",
+      async (_, verbatimModuleSyntax, expected) => {
+        const path = "apps/web/src/lib/init.ts";
+        const files = {
+          ...withCode('import { type T } from "~/lib";'),
+          ...settings({ verbatimModuleSyntax }),
+          "apps/web/src/lib/index.ts":
+            'export type { T } from "./types";\nexport { config } from "./init";\n',
+          [path]: 'export const config = { color: "red" };\n',
+        };
+        const { changes } = await between(files, {
+          [path]: 'export const config = { color: "blue" };\n',
+        });
+        expect(Object.keys(changes)).toEqual(expected);
+      },
+    );
   });
 
   it("counts when the file is also imported for its code", async () => {

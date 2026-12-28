@@ -70,7 +70,8 @@ export interface SourceFile {
   hash: string;
   /**
    * From `OpenFiles.load`, `isType` is set here and in `exports` for everything
-   * that a build of the app leaves out, and `isInlineType` nowhere.
+   * that a build of the app leaves out. `inlineTypes` is then set only for an
+   * import that the settings of the app keep, so its file runs.
    */
   imports: ModuleSpecifier[];
   exports: FileExports;
@@ -138,7 +139,10 @@ export interface Problem {
 
 export interface OpenFiles {
   load: (file: string) => SourceFile | null;
-  /** The same files with every import of a type as an import of its code. */
+  /**
+   * The same files with every import of a type as an import of its code. An
+   * import that only runs its file still does.
+   */
   withTypes: () => OpenFiles;
   /** True when a build writes types that the file imports into its code. */
   writesTypes: (file: string) => boolean;
@@ -309,7 +313,7 @@ export function createSourceFiles(
       if (source === undefined) {
         source = readSource(file);
         // The settings can change without the file, so they are not in its cache.
-        source &&= markTypes(source, () => !settingsFor(file).keepsInline);
+        source &&= markTypes(source, () => settingsFor(file).keepsInline);
         sources.set(file, source);
       }
       return source;
@@ -323,7 +327,7 @@ export function createSourceFiles(
           let source = known.get(file);
           if (source === undefined) {
             source = load(file);
-            source &&= markTypes(source, () => false, true);
+            source &&= unmarkTypes(source);
             known.set(file, source);
           }
           return source;
@@ -873,8 +877,8 @@ export function createSourceFiles(
         // their names decide which export of an index file counts, and because an
         // approval from 0.5.0 has them.
         const targets = (source?.imports ?? []).flatMap(
-          ({ text, isSearched, isType }) => {
-            state.push(isType ? "type" : "");
+          ({ text, isSearched, isType, inlineTypes }) => {
+            state.push(isType ? "type" : (inlineTypes ?? ""));
             return files
               .resolveAll(text, file, isType)
               .map((target) => ({ target, isSearched, isType }));
@@ -942,24 +946,38 @@ const NO_NAMES: ReadonlySet<string> = new Set();
 const NO_CONTENT = Buffer.alloc(0);
 
 /**
- * Decides about each import and export that has only types. `isLeftOut` answers
- * for `import { type T }`. With `keepsAll`, `import type` counts as code too.
+ * Decides about each import and export that has only types. `keepsInline` says
+ * whether a build keeps `import { type T }`.
  */
-function markTypes(
+function markTypes(source: SourceFile, keepsInline: () => boolean): SourceFile {
+  return changeMarks(source, ({ isType, inlineTypes }) => {
+    if (isType) return { isType };
+    if (inlineTypes === undefined) return {};
+    if (!keepsInline()) return inlineTypes === "none" ? {} : { isType: true };
+    // Vite 8 leaves out the export, and TypeScript keeps it. So the file that
+    // has the type counts, and not everything that would run with it.
+    return inlineTypes === "export" ? {} : { inlineTypes };
+  });
+}
+
+/** Makes every import of a type an import of its code. */
+const unmarkTypes = (source: SourceFile): SourceFile =>
+  changeMarks(source, ({ inlineTypes }) =>
+    inlineTypes ? { inlineTypes } : {},
+  );
+
+type TypeMarks = Pick<ModuleSpecifier, "isType" | "inlineTypes">;
+
+function changeMarks(
   source: SourceFile,
-  isLeftOut: () => boolean,
-  keepsAll = false,
+  change: (marks: TypeMarks) => TypeMarks,
 ): SourceFile {
   const { imports } = source;
-  if (!imports.some((entry) => entry.isType || entry.isInlineType))
+  if (!imports.some((entry) => entry.isType || entry.inlineTypes))
     return source;
-  function mark<Entry extends Pick<ModuleSpecifier, "isType" | "isInlineType">>(
-    entry: Entry,
-  ) {
-    const { isType, isInlineType, ...rest } = entry;
-    return !keepsAll && (isType || (isInlineType && isLeftOut()))
-      ? { ...rest, isType: true as const }
-      : rest;
+  function mark<Entry extends TypeMarks>(entry: Entry) {
+    const { isType: _type, inlineTypes: _inline, ...rest } = entry;
+    return { ...rest, ...change(entry) };
   }
   return {
     ...source,

@@ -1509,10 +1509,12 @@ export interface ModuleSpecifier {
   /** Set for `import type` and `export type`, which a build leaves out. */
   isType?: true;
   /**
-   * Set for `import { type A }`, where each name has a `type` of its own. The
-   * settings of the app decide whether a build leaves it out.
+   * Set when each name has a `type` of its own: "import" for
+   * `import { type A } from`, and "export" for `export { type A } from`. The
+   * settings of the app decide whether a build leaves it out. "none" is for
+   * `import {} from`, which Vite always keeps.
    */
-  isInlineType?: true;
+  inlineTypes?: "import" | "export" | "none";
   /**
    * Only in Sass and Less, for a path that no file has as it stands there. It
    * has a variable or an escape, or it is code that makes a path.
@@ -1598,9 +1600,9 @@ function isFileUrl(ts: Ts, node: Node): node is TsMorph.ts.NewExpression {
   );
 }
 
-type TypeMark = Pick<ModuleSpecifier, "isType" | "isInlineType">;
+type TypeMark = Pick<ModuleSpecifier, "isType" | "inlineTypes">;
 
-/** Empty when the statement also takes a value, or no name at all. */
+/** Empty when the statement also takes a value, or names nothing in braces. */
 function typeMark(
   ts: Ts,
   node: TsMorph.ts.ImportDeclaration | TsMorph.ts.ExportDeclaration,
@@ -1613,12 +1615,13 @@ function typeMark(
       ? node.importClause?.namedBindings
       : undefined
     : node.exportClause;
-  const isInlineType =
-    names !== undefined &&
-    (ts.isNamedImports(names) || ts.isNamedExports(names)) &&
-    names.elements.length > 0 &&
-    [...names.elements].every(({ isTypeOnly }) => isTypeOnly);
-  return isInlineType ? { isInlineType } : {};
+  if (!names || !(ts.isNamedImports(names) || ts.isNamedExports(names)))
+    return {};
+  if (names.elements.length === 0)
+    return isImport ? { inlineTypes: "none" } : {};
+  return [...names.elements].every(({ isTypeOnly }) => isTypeOnly)
+    ? { inlineTypes: isImport ? "import" : "export" }
+    : {};
 }
 
 /** True when a class in the file has a decorator, such as `@prop size: T`. */
