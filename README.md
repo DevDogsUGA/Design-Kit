@@ -66,6 +66,8 @@ When the app has no `components.json`, `init` looks at your CSS files first.
 
 When `components.json` has an alias that `tsconfig.json` does not have, `init` stops before it creates `design-kit.json`, and names both. In an app that is set up already, `doctor` reports the alias. An alias that starts with `#` may come from `imports` in `package.json` instead. `utils` and `components` may also name a package of the app.
 
+For the alias `#ui`, write the entry `"#ui/*": "./src/ui/*.tsx"` in `imports`. Then `#ui/button` works in TypeScript, Vite and Node. An entry for a folder or its index file, such as `"#ui": "./src/ui/index.ts"`, also gives Design-Kit the folder. With such an entry, or with `"#ui/*": "./src/ui/*"`, TypeScript does not find `#ui/button`, so `add` and `update` write relative imports. shadcn ignores an entry with text after the `*`, such as `"#ui/*.js"`. When there is no other entry for the alias, or an entry names a file that is not an index file, `init` stops and names the entry to add.
+
 In a repository with several apps, run each command in the folder of the app, or pass `--cwd <folder>`. Each app has its own `design-kit.json`, Storybook, and approvals. Unless you pass `--no-skills`, Storybook installs its skills once, usually in the root of the repository.
 
 In an interactive terminal, `init` asks which color schemes the app supports. Select `light`, `dark`, or both. Pass `--color-schemes` to answer without the prompt. When `dark` is the only scheme, Storybook's docs pages use the dark theme.

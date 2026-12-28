@@ -11,11 +11,14 @@ import { createServer } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import {
+  canImportThrough,
   detectFramework,
   detectPackageManager,
+  type FileHost,
   findGitRoot,
   findImportedFile,
   findMissingAliases,
+  parseComponentsConfig,
   readComponentsConfig,
   resolveProjectPaths,
   resolveTsconfigAlias,
@@ -325,6 +328,198 @@ describe("readComponentsConfig", () => {
     expect(
       findMissingAliases(dir, result.config).map(({ key }) => key),
     ).toEqual(["hooks"]);
+  });
+
+  /** Reads an app whose only aliases are `ui` and the given ones. */
+  const readAliases = (
+    { imports = {}, paths = {} }: { imports?: object; paths?: object },
+    aliases: Record<string, string>,
+  ) => {
+    write("package.json", { imports });
+    write("tsconfig.json", { compilerOptions: { paths } });
+    write("components.json", {
+      tailwind: { css: "src/styles/app.css" },
+      aliases,
+    });
+    const result = readComponentsConfig(dir);
+    if (!result.ok) throw new Error(result.message);
+    return {
+      resolved: result.config.resolved,
+      messages: findMissingAliases(dir, result.config).map(
+        ({ message }) => message,
+      ),
+    };
+  };
+
+  const INDEX = { "#ui": "./src/ui/index.ts" };
+  it.each([
+    // shadcn also takes the folder of an index file.
+    INDEX,
+    { "#ui": "./src/ui/index.js" },
+    { "#ui": "./src/ui" },
+    { ...INDEX, "#ui/*": "./src/ui/*" },
+    { ...INDEX, "#ui/*": "./src/ui/*.tsx" },
+    { ...INDEX, "#ui/*.js": "./src/ui/*.tsx" },
+    { ...INDEX, "#ui/*": "./src/ui/*/index.ts" },
+    // The components are imported through the pattern.
+    { "#ui": "./src/index.ts", "#ui/*": "./src/ui/*.tsx" },
+    { "#ui": "./src/ui.ts", "#ui/*": "./src/ui/*.js" },
+    { "#ui/*": "./src/ui/*.tsx", "#ui/*.js": "./src/ui/*.tsx" },
+    { "#*": "./src/*.tsx" },
+  ])("finds the folder src/ui through the imports %j", (imports) => {
+    const { resolved, messages } = readAliases({ imports }, { ui: "#ui" });
+    expect(messages).toEqual([]);
+    expect(resolved.ui).toBe("src/ui");
+  });
+
+  it("asks the disk whether an entry names a file or a folder", () => {
+    write("src/ui.v2/");
+    write("src/parts.ts/");
+    write("src/entry", "");
+    const find = (target: string) =>
+      readAliases({ imports: { "#ui": target } }, { ui: "#ui" }).resolved.ui;
+    expect(find("./src/ui.v2")).toBe("src/ui.v2");
+    expect(find("./src/parts.ts")).toBe("src/parts.ts");
+    expect(find("./src/entry")).toBeNull();
+  });
+
+  it.each([
+    [{ "#ui": "./src/ui.ts" }, ['"#ui"', "the file src/ui.ts", "index.ts"]],
+    [
+      { "#ui/*.js": "./src/ui/*.tsx" },
+      ['"#ui/*.js"', 'Add the entry "#ui/*": "./src/ui/*.tsx"'],
+    ],
+    [
+      { "#ui/*.js": "./src/ui/*" },
+      ['"#ui/*.js"', 'Add the entry "#ui/*": "./src/ui/*.tsx"'],
+    ],
+    [
+      { "#*.js": "./src/*.tsx" },
+      ['"#*.js"', 'Add the entry "#ui/*": "./src/ui/*.tsx"'],
+    ],
+    [
+      { "#ui/*": "./src/ui/*/index.ts" },
+      ["folder of its own", '"#ui/*": "./src/ui/*.tsx"'],
+    ],
+  ])("says which form works in place of %j", (imports, texts) => {
+    const { resolved, messages } = readAliases({ imports }, { ui: "#ui" });
+    expect(resolved.ui).toBeNull();
+    expect(messages).toHaveLength(1);
+    for (const text of ['ui alias "#ui"', ...texts])
+      expect(messages[0]).toContain(text);
+  });
+
+  it("accepts each form that it names", () => {
+    for (const imports of [
+      { "#ui/*.js": "./src/ui/*.tsx" },
+      { "#*.js": "./src/*.tsx" },
+      { "#ui/*": "./src/ui/*/index.ts" },
+    ]) {
+      const [message = ""] = readAliases({ imports }, { ui: "#ui" }).messages;
+      const [, key = "", target] = /"(#ui\/\*)": "([^"]+)"/.exec(message) ?? [];
+      const fixed = { ...imports, [key]: target };
+      expect(readAliases({ imports: fixed }, { ui: "#ui" })).toMatchObject({
+        resolved: { ui: "src/ui" },
+        messages: [],
+      });
+    }
+  });
+
+  it("reads an alias of utils with the extension of the pattern", () => {
+    const imports = {
+      "#ui/*": "./src/ui/*.tsx",
+      "#lib/*.js": "./src/lib/*.ts",
+    };
+    const read = (utils: string) =>
+      readAliases({ imports }, { ui: "#ui", utils });
+    expect(read("#lib/utils.js")).toMatchObject({
+      resolved: { utils: "src/lib/utils.ts" },
+      messages: [],
+    });
+    expect(read("#lib/utils").messages).toEqual([
+      expect.stringContaining('Write the alias as "#lib/utils.js"'),
+    ]);
+  });
+
+  it("names a lib alias that stops shadcn", () => {
+    const imports = {
+      "#ui/*": "./src/ui/*.tsx",
+      "#lib/*.js": "./src/lib/*.ts",
+    };
+    const aliases = { ui: "#ui", lib: "#lib", utils: "#lib/utils.js" };
+    expect(readAliases({ imports }, aliases).messages).toEqual([
+      expect.stringContaining('Add the entry "#lib/*": "./src/lib/*.ts"'),
+    ]);
+    // Design-Kit does not use the folder, so any other entry is fine.
+    expect(
+      readAliases({ imports: { ...imports, "#lib": "./src/lib.ts" } }, aliases)
+        .messages,
+    ).toEqual([]);
+  });
+
+  it("takes the folder of an exact entry in tsconfig.json too", () => {
+    const find = (paths: object) => readAliases({ paths }, { ui: "@ui" });
+    const index = { "@ui": ["./src/ui/index.ts"] };
+    expect(find(index).resolved.ui).toBe("src/ui");
+    expect(find({ ...index, "@ui/*": ["./src/parts/*"] }).resolved.ui).toBe(
+      "src/parts",
+    );
+    const { resolved, messages } = find({ "@ui": ["./src/ui.ts"] });
+    expect(resolved.ui).toBeNull();
+    expect(messages).toEqual([
+      expect.stringContaining('"@ui/*": ["./src/ui/*"]'),
+    ]);
+  });
+
+  it("asks the given host, and not the disk", () => {
+    const text = JSON.stringify({ imports: { "#ui": "./src/ui.v2" } });
+    write("src/ui.v2/");
+    const host = (isFile: boolean): FileHost => ({
+      isFile: (path) => isFile && path.endsWith("ui.v2"),
+      isFolder: () => false,
+      readText: (path) => (path.endsWith("package.json") ? text : undefined),
+      realPath: (path) => path,
+      checkReference: () => {},
+    });
+    const find = (isFile: boolean) => {
+      const result = parseComponentsConfig(
+        dir,
+        '{ "tailwind": { "css": "a.css" }, "aliases": { "ui": "#ui" } }',
+        host(isFile),
+      );
+      return result.ok && result.config.resolved.ui;
+    };
+    expect(find(false)).toBe("src/ui.v2");
+    expect(find(true)).toBeNull();
+  });
+});
+
+describe("canImportThrough", () => {
+  const check = (imports: object, paths: object, alias: string) => {
+    write("package.json", { imports });
+    write("tsconfig.json", { compilerOptions: { paths } });
+    return canImportThrough(dir, alias);
+  };
+
+  // What TypeScript resolves for "#ui/button" with src/ui/button.tsx.
+  it.each<[boolean, Record<string, string>]>([
+    [true, { "#ui/*": "./src/ui/*.tsx" }],
+    [true, { "#ui/*": "./src/ui/*.js" }],
+    [true, { "#*": "./src/*.tsx" }],
+    [false, { "#ui/*": "./src/ui/*" }],
+    [false, { "#ui/*": "./src/ui/*/index.ts" }],
+    [false, { "#ui": "./src/ui" }],
+    [false, { "#ui": "./src/ui/index.ts" }],
+    [false, { "#ui": "./src/ui/index.ts", "#ui/*.js": "./src/ui/*.tsx" }],
+  ])("is %s for the imports %j", (expected, imports) => {
+    expect(check(imports, {}, "#ui")).toBe(expected);
+  });
+
+  it("reads tsconfig.json, and trusts an alias that only Vite may know", () => {
+    expect(check({}, { "~/*": ["./src/*"] }, "~/ui")).toBe(true);
+    expect(check({}, { "#*": ["./src/*"] }, "#ui")).toBe(true);
+    expect(check({}, { "@ui": ["./src/ui/index.ts"] }, "@ui")).toBe(false);
+    expect(check({}, {}, "@/ui")).toBe(true);
   });
 });
 

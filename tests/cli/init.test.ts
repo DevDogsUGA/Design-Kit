@@ -3123,6 +3123,126 @@ describe("an alias that tsconfig.json does not have", () => {
     });
   });
 
+  const strictDoctor = () =>
+    runDoctor(
+      {
+        ...{ cwd: app, yes: true, json: false, dryRun: false },
+        ...{ strict: true, skipStorybook: true },
+      },
+      { run: createRun() },
+    );
+  const invalidAliases = (diagnostics: CommandResult["diagnostics"]) =>
+    diagnostics.filter(({ id }) => id === "components.invalid");
+  const INDEX = {
+    "#ui": "./src/parts/ui/index.ts",
+    "#hooks": "./src/parts/hooks/index.ts",
+  };
+
+  it.each([
+    INDEX,
+    {
+      ...INDEX,
+      "#ui/*.js": "./src/parts/ui/*.tsx",
+      "#hooks/*.js": "./src/parts/hooks/*.ts",
+    },
+    {
+      "#ui": "./src/index.ts",
+      "#ui/*": "./src/parts/ui/*.tsx",
+      "#hooks/*": "./src/parts/hooks/*.ts",
+    },
+  ])("uses the folder behind the file of an entry in %j", async (imports) => {
+    writeProject({ packageJson: { imports } });
+    writeAliases({ ui: "#ui", hooks: "#hooks" });
+    write("src/index.ts", "export {};\n");
+    write("src/parts/ui/index.ts", 'export * from "./button";\n');
+    write(
+      "src/parts/ui/button.tsx",
+      "export const Button = () => <button />;\n",
+    );
+    const plan = await init({ dryRun: true });
+    const first = await init();
+    expect(first.exitCode).toBe(0);
+    expect(plan.created).toEqual(first.created);
+    expect(readDesignKitConfig(app)).toMatchObject({
+      paths: { ui: "src/parts/ui", hooks: "src/parts/hooks" },
+      storyCoverage: { exclude: ["src/parts/ui/button.tsx"] },
+    });
+    const before = snapshot();
+    const second = await init();
+    expect(second).toMatchObject({ exitCode: 0, created: [], updated: [] });
+    expect(snapshot()).toEqual(before);
+    const { diagnostics } = await strictDoctor();
+    expect(invalidAliases(diagnostics)).toEqual([]);
+  });
+
+  it.each([
+    ["ui", { "#ui": "./src/ui.ts" }, "the file src/ui.ts"],
+    [
+      "ui",
+      { "#ui/*.js": "./src/parts/ui/*.tsx" },
+      'Add the entry "#ui/*": "./src/parts/ui/*.tsx"',
+    ],
+    [
+      "hooks",
+      { "#hooks/*.js": "./src/hooks/*.ts" },
+      'Add the entry "#hooks/*": "./src/hooks/*.ts"',
+    ],
+    [
+      "components",
+      { "#components/*.js": "./src/components/*.tsx" },
+      'Add the entry "#components/*": "./src/components/*.tsx"',
+    ],
+  ])("says what to write for %s with %j", async (key, imports, text) => {
+    writeProject({ packageJson: { imports } });
+    writeAliases({ [key]: `#${key}` });
+    const before = snapshot();
+    for (const dryRun of [true, false]) {
+      const result = await init({ dryRun });
+      expect(result).toMatchObject({ ok: false, exitCode: 2 });
+      expect(result.diagnostics[0]?.message).toContain(text);
+      expect(snapshot()).toEqual(before);
+    }
+
+    // In an app that is set up already, doctor says the same.
+    writeAliases({});
+    await init();
+    writeAliases({ [key]: `#${key}` });
+    const { exitCode, diagnostics } = await strictDoctor();
+    expect(exitCode).toBe(1);
+    expect(invalidAliases(diagnostics)).toEqual([
+      expect.objectContaining({ message: expect.stringContaining(text) }),
+    ]);
+  });
+
+  it("stops when design-kit.json names the index file as a folder", async () => {
+    writeProject({ packageJson: { imports: INDEX } });
+    writeAliases({ ui: "#ui", hooks: "#hooks" });
+    write("src/parts/ui/index.ts", "export {};\n");
+    await init();
+    // An earlier version wrote this path, and then failed.
+    const config = readDesignKitConfig(app);
+    writeDesignKitConfig(app, {
+      ...config,
+      paths: { ...config.paths, ui: "src/parts/ui/index.ts" },
+    });
+    const before = snapshot();
+    const result = await init();
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      diagnostics: [
+        {
+          id: "config.invalid",
+          file: "design-kit.json",
+          message: expect.stringMatching(
+            /paths\.ui.*src\/parts\/ui\/index\.ts.*"src\/parts\/ui"/,
+          ),
+        },
+      ],
+    });
+    expect(snapshot()).toEqual(before);
+  });
+
   it.each([
     ["utils", "#lib/utlis"],
     ["components", "#component"],

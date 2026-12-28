@@ -821,6 +821,50 @@ describe("components", () => {
     expect(stderr).toEqual([]);
   });
 
+  describe("an alias from imports in package.json", () => {
+    // What shadcn 4.24.1 writes for each entry, and what `add` writes.
+    it.each<[Record<string, string>, string, string]>([
+      [{ "#ui/*": `./${paths.ui}/*.tsx` }, "#ui/button", "#ui/button"],
+      [{ "#ui/*": `./${paths.ui}/*` }, "#ui/button.tsx", "../ui/button"],
+      [{ "#ui": `./${paths.ui}/index.ts` }, "../ui/button", "../ui/button"],
+    ])("applies a change with the imports %j", async (imports, raw, own) => {
+      writeJson("package.json", {
+        imports,
+        scripts: { review: "design-kit review" },
+        devDependencies: { vite: "8.4.4" },
+      });
+      writeJson("components.json", {
+        style: "new-york",
+        tailwind: { css: paths.theme },
+        aliases: { components: "~/components", ui: "#ui" },
+      });
+      write(`${paths.ui}/button.tsx`, "");
+      // An earlier version wrote the alias, also when it finds no file.
+      for (const local of new Set([own, "#ui/button", raw])) {
+        recordDialog(dialog(raw));
+        write(draftDialog, dialog(local));
+        const same = await update(
+          { applyComponents: true },
+          fetches(dialog(raw)),
+        );
+        expect(same.updated).toEqual([]);
+        const result = await update(
+          { applyComponents: true },
+          fetches(dialog(raw, 2)),
+        );
+        expect(updateDiagnostics(result)).toEqual([]);
+        expect(read(draftDialog)).toBe(dialog(own, 2));
+        expect(dialogHash()).toBe(sha256(dialog(raw, 2)));
+      }
+
+      // An import that a person wrote stays.
+      recordDialog(dialog(raw));
+      write(draftDialog, dialog("~/components/ui/button"));
+      await update({ applyComponents: true }, fetches(dialog(raw, 2)));
+      expect(read(draftDialog)).toBe(dialog("~/components/ui/button"));
+    });
+  });
+
   it("rewrites export and dynamic import paths", async () => {
     const source = (specifier: string, value: number) =>
       `export { Button } from "${specifier}";\nexport const load = () => import("${specifier}");\nexport const a = ${value};\n`;
