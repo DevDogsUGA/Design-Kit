@@ -884,6 +884,37 @@ describe("an approval of 0.5.0 that has the files behind types", () => {
   });
 });
 
+describe("an approval of 0.5.0 with a type that is not built", () => {
+  const TYPES = "../../packages/sdk/types.ts";
+  const missing = [{ file: "packages/sdk/types.ts", package: "@acme/sdk" }];
+  const shown = (now: Record<string, string>) =>
+    show(
+      facts({
+        items: [item("card", "Card")],
+        sources: {
+          card: {
+            ...{ uses: [], files: now, source: "2" },
+            withTypes: { files: now, missing },
+          },
+        },
+        approvals: {
+          card: {
+            ...approval("card"),
+            files: { "src/card.tsx": "1", [TYPES]: "1" },
+          },
+        },
+      }),
+      "card",
+    ).approval?.outdated;
+
+  it("waits for the build, and a new approval does not need it", () => {
+    expect(shown({ "src/card.tsx": "1" })).toEqual([
+      "packages/sdk/types.ts is missing. Build @acme/sdk, and the approval counts again",
+    ]);
+    expect(shown({ "src/card.tsx": "2" })).toEqual(["src/card.tsx changed"]);
+  });
+});
+
 describe("a file of another package that is missing", () => {
   const PALETTE = "../../packages/sdk/palette.css";
   const missing = [{ file: "packages/sdk/palette.css", package: "@acme/sdk" }];

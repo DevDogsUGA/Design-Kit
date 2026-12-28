@@ -56,15 +56,22 @@ it.each([
   expect(await changes()).toEqual([]);
 });
 
+it("ends after an edit that takes an import out of a file with types", async () => {
+  // Nothing says whether the card itself used the file, through an alias.
+  write("src/lib/types.ts", 'export type Edge = "text-rim";\n');
+  expect(await changes()).toEqual(["src/lib/deep.ts gone"]);
+});
+
+const doctor = async () => {
+  const { diagnostics } = await runDoctor({
+    ...{ cwd: app, json: true, dryRun: false, yes: true },
+    ...{ strict: false, allowBaseline: false, skipStorybook: true },
+    approvalsOnly: true,
+  });
+  return diagnostics.map(({ id, message }) => `${id}: ${message}`);
+};
+
 it("gets no warning from doctor until the code changes", async () => {
-  const doctor = async () => {
-    const { diagnostics } = await runDoctor({
-      ...{ cwd: app, json: true, dryRun: false, yes: true },
-      ...{ strict: false, allowBaseline: false, skipStorybook: true },
-      approvalsOnly: true,
-    });
-    return diagnostics.map(({ id, message }) => `${id}: ${message}`);
-  };
   expect(await doctor()).toEqual([]);
   edit("src/lib/types.ts", '"text-rim" |', '"text-rim" | 5 |');
   expect(await doctor()).toEqual([]);
@@ -80,9 +87,26 @@ describe("while a file that only gives types is not built", () => {
     rmSync(join(root, "packages/sdk/dist"), { recursive: true }),
   );
 
-  it("counts", async () => {
-    expect((await readNow()).withTypes?.missing).toHaveLength(1);
+  // As in 0.5.0. A package.json can choose another file that the approval has
+  // for its types, and until the build nothing shows that.
+  it.each([
+    ["nothing else changed", "./src/index.ts"],
+    ["the package gives a file that has types", "./src/types.ts"],
+  ])("asks for the build when %s", async (_, entry) => {
+    edit(`${SDK}/package.json`, "./src/index.ts", entry);
     expect(await changes()).toEqual([]);
+    expect(await doctor()).toEqual([
+      "approvals.unbuilt: The approval of Card cannot be checked. packages/sdk/dist/built.ts is missing. Build @acme/sdk, and the approval counts again.",
+    ]);
+  });
+
+  it("asks for no build when the approval is from now", async () => {
+    const { files } = await readNow();
+    write(
+      "design-approvals/ui-card.json",
+      JSON.stringify({ ...APPROVAL, files }),
+    );
+    expect(await doctor()).toEqual([]);
   });
 
   it("ends after an edit of code in the package", async () => {

@@ -64,7 +64,11 @@ import {
 } from "../review/approval-file";
 import { type ApprovalFile, DESIGN_FILE_NAME } from "../review/contract";
 import { parseDesignFile } from "../review/design-file";
-import { listFileChanges, missingTexts } from "../review/file-changes";
+import {
+  listFileChanges,
+  missingFor,
+  missingTexts,
+} from "../review/file-changes";
 import { fileAt } from "../review/repository";
 import type { ItemSources } from "../review/sources";
 import { readStorySources } from "../review/story-files";
@@ -1219,7 +1223,7 @@ async function checkApprovals(
     });
     const file = approvalPath(item) ?? undefined;
     if (changes.length === 0) {
-      const missing = missingTexts(now.missing, true);
+      const missing = missingTexts(missingFor(files, now), true);
       if (missing.length > 0)
         warn("approvals.unbuilt", {
           message: `The approval of ${name} cannot be checked. ${missing.join(". ")}.`,

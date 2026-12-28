@@ -51,19 +51,48 @@ function isFromTypes(
   path: string,
   before: Hashes,
   after: Hashes,
-  { files, missing }: NonNullable<CurrentFiles["withTypes"]>,
+  withTypes: NonNullable<CurrentFiles["withTypes"]>,
 ): boolean {
   if (!Object.hasOwn(before, path)) return false;
   // Such as the hash of an index file, which has a line for each name.
-  if (before[path] === files[path]) return true;
-  // While a file with types is not built, nobody knows which files of other
-  // packages it leads to. The hash of a package.json covers the files that it
-  // chose. When it chooses another one for the code, that one is new.
-  const isUnbuilt = !!missing?.length;
-  if (Object.hasOwn(after, path))
-    return isUnbuilt && /(^|\/)package\.json$/.test(path);
+  if (before[path] === withTypes.files[path]) return true;
   // An edit of a type changes nothing in a build.
-  return Object.hasOwn(files, path) || (isUnbuilt && leavesApp(path));
+  if (!Object.hasOwn(after, path) && Object.hasOwn(withTypes.files, path))
+    return true;
+  return isUnbuilt(path, before, after, withTypes);
+}
+
+/**
+ * True when only a build can say if the path changed. While a file with types is
+ * not built, nobody knows which files of other packages it leads to. The hash of
+ * a package.json covers the files that it chose, also for types.
+ */
+function isUnbuilt(
+  path: string,
+  before: Hashes,
+  after: Hashes,
+  { files, missing }: NonNullable<CurrentFiles["withTypes"]>,
+): boolean {
+  if (!missing?.length || !Object.hasOwn(before, path)) return false;
+  return Object.hasOwn(after, path)
+    ? before[path] !== files[path] && /(^|\/)package\.json$/.test(path)
+    : !Object.hasOwn(files, path) && leavesApp(path);
+}
+
+/**
+ * The files that have to be there before anyone can check this approval. One of
+ * 0.5.0 can also need a file that only gives types.
+ */
+export function missingFor(
+  before: Hashes,
+  { files, missing, withTypes }: CurrentFiles,
+): readonly MissingFile[] {
+  if (missing?.length || !withTypes) return missing ?? [];
+  return changedFiles(before, files).some((path) =>
+    isUnbuilt(path, before, files, withTypes),
+  )
+    ? (withTypes.missing ?? [])
+    : [];
 }
 
 const isOwnCode = (path: string): boolean =>
