@@ -10,10 +10,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index";
 import { runReviewPage } from "../../src/cli/review-page";
+import { toPosixPath } from "../../src/core/stories";
 
 const GATE = {
   designKitGate: 1,
@@ -67,7 +68,8 @@ const run = (change: { gate?: string; bundle?: string; out?: string } = {}) =>
 const filesOf = (folder: string) =>
   readdirSync(path(folder), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(root.length + 1))
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)))
+    .map(toPosixPath)
     .sort();
 
 describe("design-kit review-page", () => {
