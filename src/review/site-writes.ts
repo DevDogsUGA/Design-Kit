@@ -26,6 +26,12 @@ const OPEN_FOLDERS = [
   "node_modules/.cache",
   "node_modules/.vite-temp",
 ];
+/**
+ * In the folder of any Worker. Wrangler writes the start of a Worker there, and
+ * esbuild and workerd read it. They are programs of their own, so they would not
+ * find a private file, and the Worker would never answer.
+ */
+const OPEN_ANYWHERE = [".wrangler/tmp", ".cloudflare/tmp"];
 
 /**
  * How a function uses a path. "tree" is a write that can also reach every file
@@ -120,7 +126,10 @@ export function keepWritesOut({
     const inside = relative(root, path);
     if (!inside || inside.startsWith("..") || isAbsolute(inside)) return false;
     const name = `${inside.replaceAll(sep, "/")}/`;
-    return !OPEN_FOLDERS.some((open) => name.startsWith(`${open}/`));
+    return !(
+      OPEN_FOLDERS.some((open) => name.startsWith(`${open}/`)) ||
+      OPEN_ANYWHERE.some((open) => `/${name}`.includes(`/${open}/`))
+    );
   }
   function hasPrivate(path: string): boolean {
     const time = written.get(path);
