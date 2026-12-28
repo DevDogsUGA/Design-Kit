@@ -40,6 +40,7 @@ import {
 import { createGraph, type ItemGraph } from "./graph";
 import { listFileChanges, missingTexts } from "./file-changes";
 import type { ReviewItem, ReviewStory } from "./items";
+import { findEarlierMoves, listMoves, type SavedMove } from "./moves";
 import {
   applyAnswer,
   isTesting,
@@ -95,8 +96,11 @@ export interface Facts {
   merged?: string[];
   /** The files of components that `promote` moved without a review. */
   promoted?: ApprovalFile[];
-  /** By item id, as `ItemReview.earlierMoves`. Missing for most items. */
-  earlierMoves?: Record<string, string[]>;
+  /**
+   * By item id. Storybook still lists these, and their story file is gone.
+   * `hasOtherFile` is true when it lists a file with the same id that exists.
+   */
+  goneItems?: Record<string, { hasOtherFile: boolean }>;
   /** Items whose approval file is damaged. */
   unreadApprovals?: string[];
   devices: Record<Device, DeviceSize>;
@@ -118,6 +122,8 @@ export interface SavedReview extends SavedThreads {
   waived: Record<string, SavedWaivers>;
   /** Approvals that a decision or new code ended. Their files stay. */
   ended: Record<string, EndedApproval>;
+  /** Of approvals that someone withdrew. The others are in their files. */
+  moves: SavedMove[];
   /** The newest ones, the oldest first. */
   events: ReviewEvent[];
   /** The id of the last event, also when the list is empty. */
@@ -207,6 +213,7 @@ export const EMPTY_REVIEW: SavedReview = {
   checks: {},
   waived: {},
   ended: {},
+  moves: [],
   comments: [],
   lastNumber: 0,
   events: [],
@@ -318,6 +325,7 @@ function applyRules(
     [...items.keys()],
     (id) => own(facts.sources, id)?.uses ?? [],
   );
+  const moves = listMoves(facts.approvals, saved.moves);
   const recorded = newestChoices(facts.approvals);
   const progress = new Map(
     facts.decisions.map((decision) => [
@@ -688,7 +696,7 @@ function applyRules(
       status,
       source: found.source,
       code: found.code,
-      earlierMoves: own(facts.earlierMoves ?? {}, item.id) ?? [],
+      earlierMoves: findEarlierMoves(item.id, moves, facts),
       uses: uses(item.id),
       usedBy: usedBy(item.id),
       decisions: mine.map(({ id }) => id),

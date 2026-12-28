@@ -83,7 +83,7 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
-import { findEarlierMoves, followMoves, waitingComments } from "./moves";
+import { followMoves, waitingComments } from "./moves";
 import { own } from "./values";
 
 const UNVERIFIED =
@@ -356,9 +356,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         !isBuilt && built.has(file) ? [id] : [],
       ),
     );
-    const fileOf = new Map(
-      placed.items.map(({ id, isBuilt, file }) => [id, isBuilt ? file : null]),
-    );
+    const isThere = (file: string) => existsSync(join(appDir, file));
     const facts: Facts = {
       items: placed.items,
       designs: placed.designs,
@@ -383,16 +381,12 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       ),
       promoted: found.promoted,
       unreadApprovals: found.unread,
-      earlierMoves: findEarlierMoves(
-        placed.items,
-        Object.values(found.approvals),
-        {
-          unread: found.unread,
-          isGone: (id) => {
-            const file = fileOf.get(id);
-            return !!file && !existsSync(join(appDir, file));
-          },
-        },
+      goneItems: Object.fromEntries(
+        placed.items.flatMap(({ id, isBuilt, file, otherFiles }) =>
+          isBuilt && !isThere(file)
+            ? [[id, { hasOtherFile: otherFiles.some(isThere) }]]
+            : [],
+        ),
       ),
       devices: mergeDevices(current.review?.breakpoints),
       colorSchemes:
@@ -542,7 +536,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   function followPromotions(saved: SavedReview, facts: Facts): SavedReview {
-    const comments = followMoves(saved.comments, facts);
+    const comments = followMoves(saved, facts);
     return comments === saved.comments ? saved : { ...saved, comments };
   }
 
@@ -910,7 +904,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   ): SavedReview {
     const { [id]: mine, ...others } = sourcesAfter(facts, changes);
     const moved = { ...others, ...(mine && { [item]: mine }) };
-    const waiting = waitingComments(saved.comments, id, facts);
+    const waiting = waitingComments(saved, id, facts);
     return moveSources(renameItem(saved, id, item, waiting), moved);
   }
 

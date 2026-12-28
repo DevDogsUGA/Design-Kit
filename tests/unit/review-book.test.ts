@@ -2627,6 +2627,121 @@ describe("a comment on a draft that got another id", () => {
     drop(from);
     expect(await about(book)).toEqual([[to, to]]);
   });
+
+  describe("after someone withdrew that approval", () => {
+    /** Returns the page from before the approval. */
+    async function moveAndWithdraw(book: ReviewBook) {
+      list(from, draft);
+      const seen = await book.readState();
+      promoteDraft("2026-01-01T00:00:00.000Z");
+      await act(book, { type: "withdraw", item: to });
+      expect(existsSync(join(app, `design-approvals/${to}.json`))).toBe(false);
+      return seen;
+    }
+
+    it("follows it when it is saved later", async () => {
+      const book = open();
+      const seen = await moveAndWithdraw(book);
+      await add(book, seen);
+      expect(await about(book)).toEqual([[to, to]]);
+      expect(await about(open())).toEqual([[to, to]]);
+      expect(statusOf(await book.readState(), to)).toBe("feedback");
+    });
+    it("stays on a later draft with the same id", async () => {
+      const book = open();
+      const seen = await moveAndWithdraw(book);
+      list(from, draft);
+      await add(book, seen);
+      await add(book);
+      expect(await about(open())).toEqual([
+        [to, to],
+        [from, from],
+      ]);
+    });
+    it("knows the approval of the later draft from the first one", async () => {
+      const book = open();
+      const seen = await moveAndWithdraw(book);
+      list(from, draft);
+      const second = await book.readState();
+      drop(from);
+      list("library-tag", "src/ui/tag.stories.tsx");
+      write(
+        "design-approvals/library-tag.json",
+        JSON.stringify({
+          ...approvalOf("library-tag"),
+          ...{ movedFrom: from, approvedAt: "2026-02-01T00:00:00.000Z" },
+        }),
+      );
+      await add(book, seen);
+      await add(book, second);
+      expect(await about(open())).toEqual([
+        [to, to],
+        ["library-tag", "library-tag"],
+      ]);
+    });
+    it("remembers nothing when the withdrawal fails at the end", async () => {
+      const book = open({
+        ...files,
+        removeApproval: async (_, __, ___, ____, beforeCommit) => {
+          await beforeCommit([]);
+          return "A file changed.";
+        },
+      });
+      list(from, draft);
+      promoteDraft();
+      await book.readState();
+      const result = await ask(book, { type: "withdraw", item: to });
+      expect(result).toMatchObject({ ok: false, error: "A file changed." });
+      expect(JSON.parse(savedText())).toMatchObject({ moves: [] });
+    });
+  });
+
+  describe("while Storybook still lists the draft that is gone", () => {
+    const later = "src/draft/new-chip.stories.tsx";
+    beforeEach(() => {
+      promoteDraft();
+      list(from, draft);
+      rmSync(join(app, draft));
+    });
+
+    it("is refused when a new draft came before the save", async () => {
+      const book = open();
+      const seen = await book.readState();
+      list(from, later);
+      await expect(add(book, seen)).rejects.toThrow("Pick the element again");
+      expect(await about(book)).toEqual([]);
+      await add(book);
+      expect(await about(open())).toEqual([[from, from]]);
+    });
+    it("is refused while Storybook lists a new draft too", async () => {
+      write(later, "1");
+      const second = {
+        id: `${from}--large`,
+        ...{ type: "story", title: "Chip", name: "Large", tags: [] },
+        importPath: `./${later}`,
+      };
+      index = { ...index, [second.id]: second };
+      const book = open();
+      await expect(add(book)).rejects.toThrow("lists two drafts");
+      expect(
+        await ask(
+          book,
+          {
+            ...{ type: "report-comment", item: from },
+            ...{ text: "Too small.", severity: "blocking" },
+          },
+          { role: "agent", name: "Codex" },
+        ),
+      ).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("lists two drafts"),
+      });
+      drop(from);
+      list(from, later);
+      await add(book);
+      expect(await about(open())).toEqual([[from, from]]);
+    });
+  });
 });
 
 describe("an agent", () => {
