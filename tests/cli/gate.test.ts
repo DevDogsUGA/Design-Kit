@@ -724,6 +724,38 @@ describe("design-kit gate --host local --add", () => {
   });
 });
 
+describe("a branch on top of another one", () => {
+  it("takes the approvals from below for the same content", async () => {
+    writeComponent("card", '"bg-card p-2"');
+    commit("Card");
+    await save({
+      ...{ story: CARD, verdict: "approved", hash: await hashOf(CARD) },
+    });
+    git("switch", "--create", "feat/badge");
+    writeComponent("badge", '"p-2"');
+    commit("Badge");
+    const result = await runJson();
+    expect(result.gate).toMatchObject({
+      state: "pending",
+      items: [
+        { story: BADGE, state: "waiting" },
+        {
+          story: CARD,
+          state: "approved",
+          reasons: ["Ada approved it in the branch feat/card."],
+        },
+      ],
+    });
+
+    writeComponent("card", '"bg-card p-3"');
+    commit("Another card");
+    expect((await runJson()).gate?.items).toMatchObject([
+      { state: "waiting" },
+      { state: "waiting" },
+    ]);
+  });
+});
+
 describe("a story of a type that the check cannot read", () => {
   const TAG = `${APP}/src/ui/tag.stories.svelte`;
   beforeEach(() => {

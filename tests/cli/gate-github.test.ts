@@ -94,6 +94,8 @@ class FakeGitHub {
   }[] = [];
   /** The other open pull requests. */
   others: { number: number; head: string }[] = [];
+  /** The pull request 6, whose branch is then the target of this one. */
+  below: { by: Commenter; body: string; isEdited: boolean }[] | null = null;
   /** Runs before each answer. A result replaces the answer. */
   before: (request: FakeRequest, count: number) => FakeAnswer | undefined =
     () => undefined;
@@ -129,8 +131,21 @@ class FakeGitHub {
       number: 7,
       html_url: `https://github.com/${REPOSITORY}/pull/7`,
       user: { id, login, type: "User" },
-      head: { sha: this.head, repo: { id: 11 } },
-      base: { repo: { id: 10, default_branch: "main" } },
+      state: "open",
+      head: { ref: "feat/card", sha: this.head, repo: { id: 11 } },
+      base: {
+        ref: this.below ? "feat/below" : "main",
+        repo: { id: 10, default_branch: "main" },
+      },
+    };
+  }
+
+  private pullBelow() {
+    return {
+      ...{ number: 6, state: "open" },
+      user: { id: 9, login: "below", type: "User" },
+      head: { ref: "feat/below", sha: "6".repeat(40), repo: { id: 10 } },
+      base: { ref: "main", repo: { id: 10, default_branch: "main" } },
     };
   }
 
@@ -141,6 +156,8 @@ class FakeGitHub {
   private answer({ method, path, body }: FakeRequest): FakeAnswer {
     const [start = ""] = path.split("?");
     if (path === `${API}/pulls/7`) return { body: this.pull() };
+    if (path.startsWith(`${API}/pulls?state=open&head=acme%3Afeat%2Fbelow`))
+      return { body: this.below ? [this.pullBelow()] : [] };
     if (start === `${API}/pulls`)
       return {
         body: [
@@ -152,9 +169,14 @@ class FakeGitHub {
       };
     if (start === `${API}/compare/main...${this.head}`)
       return { body: this.compare() };
-    if (path === "/graphql") return { body: this.page() };
+    if (path === "/graphql") {
+      const isBelow = JSON.stringify(body).includes('"number":6');
+      return { body: this.page(isBelow ? (this.below ?? []) : this.comments) };
+    }
     const login = /\/collaborators\/(.+)\/permission$/.exec(start)?.[1];
-    const person = this.comments.find(({ by }) => by.login === login)?.by;
+    const person = [...this.comments, ...(this.below ?? [])].find(
+      ({ by }) => by.login === login,
+    )?.by;
     if (person)
       return {
         body: { permission: person.permission, user: { id: person.id } },
@@ -180,14 +202,14 @@ class FakeGitHub {
     return { status: 404, body: { message: "Not Found" } };
   }
 
-  private page() {
+  private page(comments: FakeGitHub["comments"]) {
     return {
       data: {
         repository: {
           pullRequest: {
             comments: {
               pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: this.comments.map(({ by, body, isEdited }, index) => ({
+              nodes: comments.map(({ by, body, isEdited }, index) => ({
                 fullDatabaseId: String(index + 1),
                 url: `https://github.com/${REPOSITORY}/pull/7#issuecomment-${index + 1}`,
                 body,
@@ -581,6 +603,76 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     });
   });
 
+  describe("on top of another pull request", () => {
+    beforeEach(async () => {
+      writeComponent("card", '"bg-card p-2"');
+      push();
+      await approve(ADA);
+      // The approval is only in the lower one.
+      github.below = github.comments;
+      github.comments = [];
+    });
+
+    it("takes an approval from there", async () => {
+      const { gate } = await run();
+      expect(gate).toMatchObject({
+        state: "passed",
+        items: [{ reasons: ["ada approved it in pull request 6."] }],
+      });
+      expect(github.statesOf()).toEqual(["success"]);
+    });
+
+    it("takes none for other content", async () => {
+      writeComponent("card", '"bg-card p-3"');
+      push();
+      expect((await run()).gate?.state).toBe("pending");
+    });
+
+    it("takes none of a person who lost write access", async () => {
+      github.below = (github.below ?? []).map((one) => ({
+        ...one,
+        by: { ...ADA, permission: "read" },
+      }));
+      expect((await run()).gate?.state).toBe("pending");
+    });
+
+    it("waits after the lower one is closed or its approval is gone", async () => {
+      await run();
+      github.below = [];
+      expect((await run()).gate?.state).toBe("pending");
+      expect(github.statesOf().at(-1)).toBe("pending");
+    });
+
+    it.each(["before", "while"])(
+      "does not pass when someone deletes the approval there %s GitHub gets the success",
+      async (when) => {
+        github.start();
+        fetchFolders();
+        let reads = 0;
+        github.before = ({ method, path, body }) => {
+          if (path === "/graphql") reads += 1;
+          const isNow =
+            when === "before"
+              ? reads === 3
+              : method === "POST" && recordOf(body, "").state === "success";
+          if (isNow) github.below = [];
+          return undefined;
+        };
+        expect((await check()).gate?.state).toBe("pending");
+        expect(github.allStatesOf().at(-1)).toBe("pending");
+      },
+    );
+
+    it("sets no success when GitHub does not list the lower ones", async () => {
+      github.start();
+      fetchFolders();
+      github.before = ({ path }) =>
+        path.includes("head=acme") ? { status: 502, body: {} } : undefined;
+      expect((await check()).exitCode).toBe(1);
+      expect(github.statesOf()).not.toContain("success");
+    });
+  });
+
   describe("with --recheck, once a day", () => {
     const PAGE = `https://example.github.io/web/pr/7/`;
     beforeEach(async () => {
@@ -754,10 +846,11 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     expect(github.statesOf()).toEqual(["success"]);
     const count = requests.length;
     // The newest commit, its status, "pending", the pull request with its merge
-    // base, the comments, the role of Ada, the pull request with its merge base
-    // again, the open pull requests, the comments and the role of Ada again, the
-    // comments once more, the result, and the comments after it.
-    expect(count).toBe(15);
+    // base, the comments, the target, the role of Ada, the pull request with its
+    // merge base again, the open pull requests, the comments, the target and the
+    // role of Ada again, the comments and the target once more, the result, and
+    // the comments and the target after it.
+    expect(count).toBe(19);
 
     // Only 404 has a meaning of its own here. host-github.test.ts has the others.
     for (const status of [404, 500])
@@ -774,22 +867,22 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
         const result = await check();
         const label = `${status} at request ${failing}`;
         // An account that is gone has no role, so its approval does not count.
-        const isRole = status === 404 && failing === 7;
+        const isRole = status === 404 && failing === 8;
         // Without the role at the end, the job starts again, and then has it.
-        const isLateRole = status === 404 && failing === 12;
+        const isLateRole = status === 404 && failing === 14;
         const isDone = isRole || isLateRole;
         expect(result.exitCode, label).toBe(isDone ? 0 : 1);
         if (!isDone)
           expect(result.diagnostics[0]?.id, label).toBe("gate.host-failed");
-        // Only the first three can leave the old status. After the 14th,
+        // Only the first three can leave the old status. After the 17th,
         // GitHub can have the success, so "pending" follows.
         const after = isRole
           ? ["pending"]
           : isLateRole
             ? ["success"]
-            : failing === 15
+            : failing >= 18
               ? ["success", "pending"]
-              : failing === 14
+              : failing === 17
                 ? ["pending"]
                 : [];
         expect(github.allStatesOf().slice(1), label).toEqual(
@@ -1889,6 +1982,91 @@ esac`,
       output: readFileSync(output, "utf8"),
     };
   };
+
+  describe("find the pull requests above the one with the comment", () => {
+    const ROLE = `
+case "$2" in
+  */permission) echo "$ROLE_ANSWER"; exit ;;
+esac
+if [ -n "$NO_LIST" ]; then echo "gh: No (HTTP 502)" >&2; exit 1; fi
+jq --raw-output "$5" < "$FAKE/stack.json"`;
+    const place = (
+      number: number,
+      branch: string,
+      target: string,
+      repo = 10,
+    ) => ({
+      number,
+      head: { ref: branch, repo: { id: repo } },
+      base: { ref: target, repo: { id: 10, default_branch: "main" } },
+    });
+    const list = (pulls: object[], variables: Record<string, string> = {}) => {
+      const event = join(folder, "event.json");
+      writeFileSync(
+        event,
+        JSON.stringify({
+          action: "created",
+          comment: { user: { login: "a" } },
+        }),
+      );
+      writeFileSync(join(folder, "stack.json"), JSON.stringify(pulls));
+      const output = join(folder, "output");
+      writeFileSync(output, "");
+      const { status, stderr, stdout } = runStep(
+        "find",
+        "Find the number",
+        { gh: ROLE },
+        {
+          ...{ EVENT: "issue_comment", COMMENTED: "12", ROLE_ANSWER: "true" },
+          ...{ GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, NO_LIST: "" },
+          ...variables,
+        },
+      );
+      expect(status, stderr).toBe(0);
+      return { pulls: readFileSync(output, "utf8"), stdout };
+    };
+    const STACK = [
+      place(12, "one", "main"),
+      place(13, "two", "one"),
+      // From a fork, so nothing can be above it.
+      place(14, "main-like", "two", 11),
+      place(15, "x", "main-like"),
+      place(16, "three", "two"),
+      place(17, "beside", "main"),
+    ];
+
+    it("takes all of them, and none beside or below", () => {
+      expect(list(STACK).pulls).toBe("pulls=[12,13,14,16]\n");
+      expect(list(STACK, { COMMENTED: "16" }).pulls).toBe("pulls=[16]\n");
+    });
+
+    it("takes nothing above the default branch", () => {
+      const pulls = [place(12, "main", "release"), place(13, "a", "main")];
+      expect(list(pulls).pulls).toBe("pulls=[12]\n");
+    });
+
+    it("ends when the targets go in a circle", () => {
+      const pulls = [place(12, "a", "b"), place(13, "b", "a")];
+      expect(list(pulls).pulls).toBe("pulls=[12,13]\n");
+    });
+
+    it("takes a pull request whose fork is gone", () => {
+      const gone = { ...place(13, "a", "one"), head: { ref: "a", repo: null } };
+      expect(list([place(12, "one", "main"), gone]).pulls).toBe(
+        "pulls=[12,13]\n",
+      );
+    });
+
+    it("still checks the one with the comment when GitHub gives no list", () => {
+      const { pulls, stdout } = list(STACK, { NO_LIST: "1" });
+      expect(pulls).toBe("pulls=[12]\n");
+      expect(stdout).toContain("::warning::");
+    });
+
+    it("takes none for a comment of a person without write access", () => {
+      expect(list(STACK, { ROLE_ANSWER: "false" }).pulls).toBe("pulls=[]\n");
+    });
+  });
 
   describe("find what the last run left, once a day", () => {
     const minutesAgo = (minutes: number) =>

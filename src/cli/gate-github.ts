@@ -21,6 +21,7 @@ import {
 import {
   createGitHubClient,
   createGitHubGatekeeper,
+  listGitHubBelow,
   readGitHubHead,
 } from "../host/github";
 import { HostError } from "../host/types";
@@ -133,6 +134,7 @@ export async function runGitHubGate(
             ({ number, head }) => head === commit && number !== options.pull,
           )
           .map(({ number }) => number),
+      listBelow: () => listGitHubBelow(pull),
       gatekeeper: createGitHubGatekeeper(host),
       url: options.pageUrl ?? runUrlOf(env),
       isRecheck: options.recheck === true,

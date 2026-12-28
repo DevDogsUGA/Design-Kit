@@ -109,6 +109,25 @@
         "remoteBindings": {
           "description": "True lets the site preview use the remote bindings of Cloudflare, such as one with `\"remote\": true` in wrangler.jsonc. A form in the preview can then send real email or change real data. Default: false.",
           "type": "boolean"
+        },
+        "packageSources": {
+          "description": "For the check of a pull request: where the files come from that a build writes and that Git does not have. The first key is the name of a package of the repository, and every path starts at its folder. A `*` stands for the same text on both sides, as in `\"dist/*.js\": \"src/*\"`. A source can be a file, a folder or a list of both. Without an entry, every file of the package counts. `design-kit gate` reads it from the default branch only.",
+          "type": "object",
+          "propertyNames": { "pattern": "^(@[\\w.-]+/)?[\\w.-]+$" },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": { "$ref": "#/definitions/sourcePattern" },
+            "additionalProperties": {
+              "anyOf": [
+                { "$ref": "#/definitions/sourcePattern" },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "$ref": "#/definitions/sourcePattern" }
+                }
+              ]
+            }
+          }
         }
       }
     },
@@ -149,6 +168,12 @@
       "description": "Relative path with forward slashes that stays inside the app directory.",
       "type": "string",
       "pattern": "^(?!/)(?![A-Za-z]:)(?!(.*/)?\\.\\.(/|$))[^\\\\]+$"
+    },
+    "sourcePattern": {
+      "description": "Relative path with forward slashes that stays inside the package, with at most one `*`.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!(.*/)?\\.\\.(/|$))[^\\\\*]*(\\*[^\\\\*]*)?$"
     },
     "sitePage": {
       "description": "Path of the app's own site, with its query.",

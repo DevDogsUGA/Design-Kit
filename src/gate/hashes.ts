@@ -33,6 +33,7 @@ import {
   isInside,
   readCommitFiles,
 } from "../review/commit-files";
+import type { PackageSources } from "../review/package-sources";
 import {
   createSourceReader,
   type ItemSources,
@@ -90,6 +91,11 @@ export interface ReviewHashOptions {
    */
   installed: string;
   /**
+   * `review.packageSources` of the app on the default branch. The value of a head
+   * could name a file without the change.
+   */
+  packageSources?: PackageSources;
+  /**
    * Gets a whole sentence for each thing that the reader cannot see and that
    * makes no item unknown, such as a story that only code names. Show them to
    * the person who reads the result.
@@ -114,6 +120,7 @@ export async function readReviewHashes({
   root,
   app,
   installed,
+  packageSources = {},
   onNote = () => {},
 }: ReviewHashOptions): Promise<ReviewHashes> {
   const commit = await readCommitFiles({ root, installed });
@@ -145,7 +152,7 @@ export async function readReviewHashes({
   });
   const preview = findPreviewFiles(commit, appDir, onNote);
   const reader = createSourceReader({
-    ...{ appDir, config, commit, preview },
+    ...{ appDir, config, commit, preview, packageSources, onNote },
   });
   const sources = {
     ...(await reader.read(own, linked)),

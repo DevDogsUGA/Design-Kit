@@ -98,6 +98,17 @@ export interface HostComment {
   isEdited: boolean;
 }
 
+/**
+ * An open change that this one stands on, in a stack. Its branch is the target of
+ * this one, or of another one below it.
+ */
+export interface ChangeBelow {
+  /** For a text, such as "pull request 12". */
+  name: string;
+  author: Person | null;
+  comments: HostComment[];
+}
+
 export interface InlineComment extends HostComment {
   /** For `threads`. Each host has a format of its own. */
   thread: string;

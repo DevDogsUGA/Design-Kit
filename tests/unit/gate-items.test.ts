@@ -149,12 +149,17 @@ describe("readRoles", () => {
           return "write";
         },
       },
-      [comment("1", RECORD), comment("2", RECORD), comment("3", "Hello")],
+      [
+        [comment("1", RECORD), comment("2", RECORD), comment("3", "Hello")],
+        // The pull request below. Nobody is asked about twice.
+        [comment("1", RECORD), comment("4", RECORD)],
+      ],
     );
-    expect(asked).toEqual(["1", "2"]);
+    expect(asked).toEqual(["1", "2", "4"]);
     expect([...roles]).toEqual([
       ["1", "write"],
       ["2", "none"],
+      ["4", "write"],
     ]);
   });
 
@@ -162,7 +167,7 @@ describe("readRoles", () => {
     const getRole = () =>
       Promise.reject(new HostError({ kind: "network" }, "No answer."));
     await expect(
-      readRoles({ getRole }, [comment("1", RECORD)]),
+      readRoles({ getRole }, [[], [comment("1", RECORD)]]),
     ).rejects.toThrow("No answer.");
   });
 });

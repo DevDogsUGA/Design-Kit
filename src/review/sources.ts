@@ -9,6 +9,7 @@ import type { CommitFiles } from "./commit-files";
 import { createItemTheme } from "./item-theme";
 import type { ReviewItem } from "./items";
 import { createPackageScanner } from "./package-names";
+import type { PackageSources } from "./package-sources";
 import { createPackageFinder } from "./packages";
 import type { MissingFile } from "./repository";
 import {
@@ -135,16 +136,26 @@ export function createSourceReader({
   config,
   commit,
   preview = [],
+  packageSources,
+  onNote,
 }: {
   appDir: string;
   config: DesignKitConfig;
   commit?: CommitFiles;
   preview?: readonly string[];
+  /** For files that the commit lacks, from a commit that someone trusts. */
+  packageSources?: PackageSources;
+  onNote?: (note: string) => void;
 }): SourceReader & PageSourceReader {
   const finder = createPackageFinder(commit);
   const scanner = createPackageScanner(finder, commit?.locate);
   const sourceFiles = createSourceFiles(
-    { appDir, config, ...(commit && { commit }) },
+    {
+      ...{ appDir, config },
+      ...(commit && { commit }),
+      ...(commit && packageSources && { packageSources }),
+      ...(onNote && { onNote }),
+    },
     finder,
   );
   const { paths, keyOf, pathInHash } = sourceFiles;

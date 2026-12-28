@@ -3,7 +3,8 @@
  *
  * 1. It reads the newest commit, and sets its status to pending. When a later
  *    step fails, no old success stays after a withdrawn approval.
- * 2. It reads the merge base, the comments and the roles, and then the files.
+ * 2. It reads the merge base, the comments and the roles, and then the files. The
+ *    comments of the pull requests below this one in a stack belong to that.
  * 3. It decides, and saves the result for the review page.
  * 4. It reads the newest commit and the merge base again. When one of them is
  *    another one now, it starts again from step 1.
@@ -25,7 +26,12 @@
  * includes a success whose answer never came.
  */
 import { isDeepStrictEqual } from "node:util";
-import type { Change, Gatekeeper, ReviewClient } from "../host/types";
+import type {
+  Change,
+  ChangeBelow,
+  Gatekeeper,
+  ReviewClient,
+} from "../host/types";
 import {
   decide,
   type DecideItem,
@@ -62,6 +68,8 @@ export interface GateJobOptions<Files> {
   readHead: () => Promise<string>;
   /** Every other open pull request whose newest commit is `head`. */
   listOthers: (head: string) => Promise<number[]>;
+  /** The open pull requests below this one, with their comments. */
+  listBelow: () => Promise<ChangeBelow[]>;
   gatekeeper: Gatekeeper;
   /** The link of the status. */
   url: string | undefined;
@@ -97,6 +105,7 @@ export async function runGateJob<Files>({
   client,
   readHead,
   listOthers,
+  listBelow,
   gatekeeper,
   url,
   isRecheck,
@@ -111,6 +120,14 @@ export async function runGateJob<Files>({
       ...{ name: GATE_NAME, state: "pending", text },
       ...link,
     });
+
+  const readReviews = async () => {
+    const comments = await client.listComments();
+    return { comments, below: await listBelow() };
+  };
+  type Reviews = Awaited<ReturnType<typeof readReviews>>;
+  const readAllRoles = ({ comments, below }: Reviews) =>
+    readRoles(gatekeeper, [comments, ...below.map((one) => one.comments)]);
 
   try {
     return await run();
@@ -132,13 +149,13 @@ export async function runGateJob<Files>({
 
       const change = await client.getChange();
       if (change.head !== head) continue;
-      const comments = await client.listComments();
-      const roles = await readRoles(gatekeeper, comments);
+      const reviews = await readReviews();
+      const roles = await readAllRoles(reviews);
       const read: ReadChange = { ...change, head };
       const result = await withFiles(read, attempt, async (files) => {
         const { items, settings } = files;
         const decision = decide({
-          ...{ items, comments, roles, settings },
+          ...{ ...reviews, items, roles, settings },
           author: read.author,
         });
         const decided = { change: read, decision, files };
@@ -159,11 +176,11 @@ export async function runGateJob<Files>({
       const set = () =>
         gatekeeper.setGate(head, { name: GATE_NAME, state, text, ...link });
       if (state === "passed") {
-        const comments = await client.listComments();
+        const reviews = await readReviews();
         const isSame = async () =>
-          isDeepStrictEqual(await client.listComments(), comments);
+          isDeepStrictEqual(await readReviews(), reviews);
         const now = decide({
-          ...{ comments, roles: await readRoles(gatekeeper, comments) },
+          ...{ ...reviews, roles: await readAllRoles(reviews) },
           ...{ items: result.files.items, settings: result.files.settings },
           author: read.author,
         });

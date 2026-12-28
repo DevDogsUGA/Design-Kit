@@ -442,13 +442,49 @@ These changes hold nothing back. The notes in the summary name the first six:
 - A file that only `import.meta.glob`, an alias in the Vite config or a build script names.
 - A Git ignore rule that changes in which files Tailwind looks for classes.
 
-A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component, except in the `manager` files that no other file there imports. They change Storybook's own page, which no review shows. When a component imports a file that another package of the repository builds, every file of that package counts. Its README, change log, license and tests count only when another file that counts names them. So any other edit in that package asks for a new review of each component that uses its built files.
+A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component, except in the `manager` files that no other file there imports. They change Storybook's own page, which no review shows. When a component imports a file that another package of the repository builds, every file of that package counts, unless [`review.packageSources`](#built-files-of-a-package) names its source. Its README, change log, license and tests count only when another file that counts names them. So any other edit in that package asks for a new review of each component that uses its built files.
+
+#### Built files of a package
 
 When the theme or `.storybook` imports a built file, that package counts for every component. The words in it can also match the classes of many rules in your theme, and then an edit of one rule opens more components than the ones that use it. Two changes in the repository prevent both. Track a generated style sheet in Git, so that Design-Kit reads the sheet itself. Take constants that `.storybook` needs from a file that Git has, and not from the built package.
 
+To have only the source of a built file count, name it in `review.packageSources` in the `design-kit.json` of the app:
+
+```json
+{
+  "review": {
+    "packageSources": {
+      "@acme/ui": {
+        "dist/*.js": "src/*",
+        "dist/theme.css": ["scripts/theme.ts", "tokens"],
+        "src/icons/generated/*": "scripts/icons.ts"
+      }
+    }
+  }
+}
+```
+
+- The first key is the name of a package of the repository. Every path below it starts at the folder of that package.
+- The left side is a file that a build writes and that Git does not have. The right side is a file, a folder, or a list of both. A `*` stands for the same text on both sides. A path without an extension, such as `src/*`, also finds `.ts`, `.tsx` and an index file.
+- An entry without a `*` wins. Then the one with the longest text before the `*` wins.
+- When a source imports a file that another script generates, add an entry for that file too, as for the icons above.
+- A built file without an entry, or with a source that is not there, still counts with every file of the package. The summary names each missing source.
+- The build config of the package, its `tsconfig.json` and other scripts of its build do not count for a file with an entry. When such a file changes what the component looks like, add it to the list.
+- The check takes the setting from the merge base, for both commits. A pull request that changes the setting is still checked with the old one, and a note says so.
+- The studio does not use the setting. An approval file counts the built files as they are on disk.
+
 #### Stacked pull requests and approval files
 
-The check compares a pull request with the default branch, also when it targets another branch. So the upper pull request of a stack lists the components of the lower ones too, until those are merged. A status belongs to a commit, and anyone with write access can give a pull request another target afterward. With the target as the base, an old status would then pass a change that nobody has reviewed.
+The check compares a pull request with the default branch, also when it targets another branch. So the upper pull request of a stack lists the components of the lower ones too, until those are merged. Nobody has to review them twice: an approval in a lower pull request counts in the upper one too, when the component has the same review hash there. A status belongs to a commit, and anyone with write access can give a pull request another target afterward. With the target as the base, an old status would then pass a change that nobody has reviewed.
+
+These rules hold for approvals from below:
+
+- The lower pull request is open, and its branch is the target of the upper one, or of another one between them. Branches of forks do not count. With more than 20 pull requests below, none of them counts.
+- The person has write access, and is the author of neither the upper nor that lower pull request. With `review.authorCanApprove`, the author counts too.
+- While anyone with write access asks for a change to the component in a pull request below, no approval from below counts for it. While a review there is edited or damaged, none counts for any component. An approval in the upper pull request itself still counts.
+- A new comment, an edit or a deletion in a lower pull request starts the check of those above it too. Merging or closing a lower one does not. The daily run then checks the upper ones again.
+- After a merge of the lower pull request with "Squash and merge", rebase the upper one on the default branch. Otherwise the merge base stays the old one, and the upper one still lists the components of the lower one.
+- With `--host local`, the lower branches are those that are part of the current one, have a local review and are not in the default branch.
 
 A design review of a pull request and [the approval files of the studio](#review-and-approve) are two records, and neither one counts for the other. An approval file is about the component as it is on disk. A comment is about the change. So the check can pass while `doctor --strict` still reports `approvals.outdated`, and a pull request that only adds approval files can wait for a review, because Approve changes the status tag in the story file.
 
@@ -500,7 +536,7 @@ One comment holds the whole design review of one person. It can start with any t
 1. Only people with write access count, and no bots. On this computer, everyone counts.
 2. The newest review of a person replaces their older ones, so each review has to be complete. A normal comment replaces nothing.
 3. The approval of the author does not count, but their request for a change does. When one person maintains the repository alone, set `review.authorCanApprove` to `true` in `design-kit.json` on the default branch. The value in the pull request changes nothing. A local change has no known author, so this rule does not apply to it.
-4. A component needs one approval with its current review hash. When its files change, it needs a new one.
+4. A component needs one approval with its current review hash. When its files change, it needs a new one. In a stack, [an approval of a lower pull request](#stacked-pull-requests-and-approval-files) with the same hash is enough.
 5. A request for a change holds its component back, also after new commits and when someone else approves. It ends when that person posts a new review without it, or when the comment is deleted. An edit that removes the whole review from a comment has the same effect as deleting it. A request for a component that the change does not touch holds nothing back, and becomes a note.
 6. When the newest review of a person is edited, damaged or of another version, it approves nothing and nothing passes. A request for a change could be in it.
 7. A component that Design-Kit cannot check waits, and nobody can approve it.

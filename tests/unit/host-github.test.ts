@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createGitHubClient,
   createGitHubGatekeeper,
+  listGitHubBelow,
 } from "../../src/host/github";
 import {
   type FakeAnswer,
@@ -201,6 +202,105 @@ describe("listComments", () => {
       })).client.listComments(),
       { kind: "not-found" },
     );
+  });
+});
+
+describe("listGitHubBelow", () => {
+  const pull = (number: number, branch: string, target: string, more = {}) => ({
+    ...{ number, state: "open" },
+    user: { id: number, login: `author-${number}`, type: "User" },
+    head: { ref: branch, repo: { id: 5002 } },
+    base: { ref: target, repo: { id: 5002, default_branch: "main" } },
+    ...more,
+  });
+  const list = async (pulls: ReturnType<typeof pull>[]) => {
+    const { fetch, requests } = fakeFetch(({ path }) => {
+      if (path === "/graphql") return { body: github.graphComments };
+      const [start = "", query] = path.split("?");
+      if (query === undefined)
+        return {
+          body: pulls.find(({ number }) => start.endsWith(`/${number}`)),
+        };
+      const head = new URLSearchParams(query).get("head");
+      // GitHub ignores a filter that it cannot read, and forks can have the name.
+      return {
+        body: pulls.filter(({ head: { ref } }) => head?.endsWith(`:${ref}`)),
+      };
+    });
+    const found = await listGitHubBelow({
+      ...{ ...place, number: 1, fetch, token: TOKEN },
+    });
+    return { found, names: found.map(({ name }) => name), requests };
+  };
+
+  it("follows the targets down to the default branch", async () => {
+    const { found, names, requests } = await list([
+      pull(1, "three", "feat/two & more"),
+      pull(2, "feat/two & more", "one"),
+      pull(3, "one", "main"),
+      pull(4, "main", "release"),
+      pull(5, "other", "main"),
+    ]);
+    expect(names).toEqual(["pull request 2", "pull request 3"]);
+    expect(found[0]).toMatchObject({
+      author: { id: "2", name: "author-2" },
+      comments: [{ id: "8113472608" }, { id: "8113505316", isEdited: true }],
+    });
+    expect(requests[1]?.path).toContain(
+      `${root}/pulls?state=open&head=example-owner%3Afeat%2Ftwo%20%26%20more`,
+    );
+    expect(
+      requests.flatMap(({ body, path }) =>
+        path === "/graphql" ? [JSON.stringify(body)] : [],
+      ),
+    ).toEqual([
+      expect.stringMatching(/"number":2\b/),
+      expect.stringMatching(/"number":3\b/),
+    ]);
+  });
+
+  it("asks for nothing more when the target is the default branch", async () => {
+    const { found, requests } = await list([pull(1, "one", "main")]);
+    expect(found).toEqual([]);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("takes no closed one, and none from a fork or without its fork", async () => {
+    const { names } = await list([
+      pull(1, "two", "one"),
+      pull(2, "one", "main", { state: "closed" }),
+      pull(3, "one", "main", { head: { ref: "one", repo: { id: 9 } } }),
+      pull(4, "one", "main", { head: { ref: "one", repo: null } }),
+      pull(5, "one", "main"),
+    ]);
+    expect(names).toEqual(["pull request 5"]);
+  });
+
+  it("ends when the targets go in a circle", async () => {
+    const { names } = await list([pull(1, "a", "b"), pull(2, "b", "a")]);
+    expect(names).toEqual(["pull request 2"]);
+  });
+
+  it("takes 20, and none of a longer stack", async () => {
+    const stack = (size: number) =>
+      Array.from({ length: size }, (_, i) =>
+        pull(i + 1, `b${i}`, i === size - 1 ? "main" : `b${i + 1}`),
+      );
+    expect((await list(stack(21))).names).toHaveLength(20);
+    expect((await list(stack(22))).names).toEqual([]);
+  });
+
+  it("fails when GitHub does not answer or a field is missing", async () => {
+    for (const body of [undefined, { message: "No" }, [{ number: 2 }]]) {
+      const { fetch } = fakeFetch(({ path }) =>
+        path.includes("?")
+          ? { status: body ? 200 : 502, body }
+          : { body: pull(1, "two", "one") },
+      );
+      await failureOf(
+        listGitHubBelow({ ...place, number: 1, fetch, token: TOKEN }),
+      );
+    }
   });
 });
 

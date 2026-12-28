@@ -27,6 +27,7 @@ import {
   commentFileName,
   createLocalClient,
   createLocalGatekeeper,
+  listLocalBelow,
   type LocalOptions,
 } from "../../src/host/local";
 import { expectProblem, failureOf } from "./fake-host";
@@ -394,6 +395,47 @@ describe("The comments", () => {
       undefined,
       undefined,
     ]);
+  });
+});
+
+describe("The branches below", () => {
+  const list = async () =>
+    listLocalBelow({ appDir: app }, await open().getChange());
+
+  it("are those in this one, with a review and not in the default branch", async () => {
+    commit("Start");
+    git("switch", "--create", "old");
+    await add(open(), "Merged already");
+    for (const branch of ["feat/one", "no-review", "feat/two"]) {
+      git("switch", "--create", branch);
+      commit(branch);
+      if (branch !== "no-review") await add(open(), `About ${branch}`);
+    }
+    git("switch", "--create", "beside", "feat/one");
+    commit("Beside");
+    await add(open(), "Beside");
+    git("switch", "feat/two");
+    expect(await list()).toMatchObject([
+      {
+        name: "the branch feat/one",
+        author: null,
+        comments: [{ body: "About feat/one" }],
+      },
+    ]);
+    // Uncommitted work is on top of the same branches.
+    writeFileSync(join(app, "new.txt"), "New\n");
+    expect(await list()).toHaveLength(1);
+  });
+
+  it("fail with a damaged file, because it could have a request", async () => {
+    commit("Start");
+    git("switch", "--create", "one");
+    commit("One");
+    await add(open(), "Review");
+    writeFileSync(fileOf("one"), "{");
+    git("switch", "--create", "two");
+    commit("Two");
+    await failureOf(list());
   });
 });
 

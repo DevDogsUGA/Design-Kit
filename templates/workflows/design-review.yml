@@ -105,6 +105,13 @@ jobs:
               done <<< "$people"
               if [ -z "$pulls" ]; then
                 echo "Nobody who wrote or deleted this comment has write access, so no check runs."
+              # An approval counts for the pull requests above this one too, when
+              # they have the same content. The check looks at most 20 down.
+              elif above="$(gh api --paginate "$open" --jq '.[] | {number, base: .base.ref, branch: (if .head.repo.id == .base.repo.id and .head.ref != .base.repo.default_branch then .head.ref else null end)}' |
+                jq --slurp --raw-output --argjson start "$COMMENTED" '. as $all | reduce range(20) as $step ([$start]; . as $found | [$all[] | select(.number | IN($found[])) | .branch | values] as $branches | $found + [$all[] | select(.base | IN($branches[])) | .number] | unique) | .[]')"; then
+                pulls="$pulls $above"
+              else
+                echo "::warning::GitHub did not list the pull requests above this one, so this run leaves them out."
               fi
               ;;
             workflow_dispatch) pulls="$CHOSEN" ;;

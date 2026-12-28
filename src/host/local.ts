@@ -21,6 +21,7 @@ import {
 } from "../review/lock";
 import {
   type Change,
+  type ChangeBelow,
   type Gatekeeper,
   type HostComment,
   HostError,
@@ -137,6 +138,34 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
 }
 
 /**
+ * The other branches whose newest commit is a part of this change, with their
+ * reviews. The nearest one is not known, and no rule needs it.
+ */
+export function listLocalBelow(
+  { appDir, runCommand: run = runCommand }: LocalOptions,
+  { id, head, base }: Pick<Change, "id" | "head" | "base">,
+): Promise<ChangeBelow[]> {
+  return typed(async () => {
+    // Uncommitted work has no commit of its own, and is on top of HEAD.
+    const branches = await createGit(appDir, run).listBetween(
+      base.commit,
+      head ?? "HEAD",
+    );
+    const found: ChangeBelow[] = [];
+    for (const branch of branches) {
+      if (branch === id) continue;
+      const { comments } = await createCommentFile(appDir, branch).read();
+      if (comments.length > 0)
+        found.push({
+          ...{ name: `the branch ${branch}`, author: null },
+          comments: sortComments(comments),
+        });
+    }
+    return found;
+  });
+}
+
+/**
  * On this computer the gate is a text and an exit code. A gate that waits is not
  * passed, so its exit code is 1 too.
  */
@@ -221,6 +250,17 @@ function createGit(cwd: string, run: RunCommand) {
         /^refs\/heads\//,
         "",
       ) ?? null,
+    /** The local branches that are in `head` and not in `base`. */
+    listBetween: async (base: string, head: string): Promise<string[]> => {
+      const text = await read(
+        ...["for-each-ref", `--merged=${head}`, `--no-merged=${base}`],
+        ...["--format=%(refname)", "refs/heads/"],
+      );
+      return (text ?? "")
+        .split("\n")
+        .filter(Boolean)
+        .map((ref) => ref.replace(/^refs\/heads\//, ""));
+    },
     readUserName: async () => (await read("config", "user.name")) || null,
     readBase: async (
       head: string,

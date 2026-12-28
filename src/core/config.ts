@@ -56,6 +56,13 @@ export interface DesignKitConfig {
      * it can change real data.
      */
     remoteBindings?: boolean;
+    /**
+     * For the check of a pull request: where the files come from that a build
+     * writes and that Git does not have. The first key is the name of a package
+     * of the repository, and every path starts at its folder. A `*` stands for
+     * the same text on both sides. The gate reads it from the default branch.
+     */
+    packageSources?: Record<string, Record<string, string | string[]>>;
   };
   /** SHA-256 hashes of template files written by init/update so untouched wrappers can update safely. */
   templateHashes?: Record<string, string>;
@@ -476,13 +483,47 @@ function checkReview(review: unknown, errors: string[]): void {
     return;
   }
   checkKeys(review, "review.", errors, {
-    optional: ["breakpoints", "pages", "authorCanApprove", "remoteBindings"],
+    optional: [
+      ...["breakpoints", "pages", "authorCanApprove", "remoteBindings"],
+      "packageSources",
+    ],
   });
   if ("breakpoints" in review) checkBreakpoints(review.breakpoints, errors);
   if ("pages" in review) checkPages(review.pages, errors);
+  if ("packageSources" in review)
+    checkPackageSources(review.packageSources, errors);
   for (const key of ["authorCanApprove", "remoteBindings"])
     if (key in review && typeof review[key] !== "boolean")
       errors.push(`review.${key} must be true or false.`);
+}
+
+/** A project path with at most one star. */
+const SOURCE_PATTERN =
+  /^(?!\/)(?![A-Za-z]:)(?!(.*\/)?\.\.(\/|$))[^\\*]*(\*[^\\*]*)?$/;
+const PACKAGE = /^(@[\w.-]+\/)?[\w.-]+$/;
+
+function checkPackageSources(packages: unknown, errors: string[]): void {
+  if (!isRecord(packages)) {
+    errors.push("review.packageSources must be an object of packages.");
+    return;
+  }
+  const isPath = (value: unknown) =>
+    value !== "" && matches(value, SOURCE_PATTERN);
+  for (const [name, entries] of Object.entries(packages)) {
+    const label = `review.packageSources[${JSON.stringify(name)}]`;
+    if (!PACKAGE.test(name)) errors.push(`${label} is no name of a package.`);
+    if (!isRecord(entries)) {
+      errors.push(`${label} must be an object from built files to sources.`);
+      continue;
+    }
+    for (const [built, source] of Object.entries(entries)) {
+      const all = Array.isArray(source) ? source : [source];
+      if (!isPath(built) || all.length === 0 || !all.every(isPath))
+        errors.push(
+          `${label}[${JSON.stringify(built)}] must lead from a path to a path or a list of paths. Each one is relative, has forward slashes and has at most one "*".`,
+        );
+    }
+  }
 }
 
 function checkPages(pages: unknown, errors: string[]): void {

@@ -26,7 +26,11 @@ import { GATE_NAME } from "../gate/job";
 import { readRecord } from "../gate/record";
 import { readRoles } from "../gate/roles";
 import { readChanges, writeGateFile } from "../gate/write-gate-file";
-import { createLocalClient, createLocalGatekeeper } from "../host/local";
+import {
+  createLocalClient,
+  createLocalGatekeeper,
+  listLocalBelow,
+} from "../host/local";
 import { type Change, HostError, type ReviewClient } from "../host/types";
 import { findRepository } from "../review/repository";
 import { createResult, errorDiagnostic, refuse } from "./add";
@@ -145,14 +149,18 @@ export async function runLocalGate(
   const changes = await readChanges(root, commits, reading);
 
   const comments = await client.listComments();
+  const below = await listLocalBelow({ appDir: cwd }, change);
   let exitCode: 0 | 1 = 1;
   const gatekeeper = createLocalGatekeeper((report) => {
     exitCode = report.exitCode;
   });
   const decision = decide({
     items: reading.items,
-    comments,
-    roles: await readRoles(gatekeeper, comments),
+    ...{ comments, below },
+    roles: await readRoles(gatekeeper, [
+      comments,
+      ...below.map((one) => one.comments),
+    ]),
     author,
     settings,
   });

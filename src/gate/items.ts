@@ -1,5 +1,8 @@
 /** Turns the review hashes of two commits into the plain data that `decide` takes. */
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { DesignKitConfigError, readDesignKitConfig } from "../core/config";
+import type { PackageSources } from "../review/package-sources";
 import type { DecideItem, GateSettings } from "./decide";
 import {
   compareItems,
@@ -38,9 +41,19 @@ export async function readDecideItems({
 }: DecideItemsOptions): Promise<ReadItems> {
   // Both commits often have the same text to say.
   const unread = new Set<string>();
-  const onNote = (note: string) => void unread.add(note);
-  const after = await readReviewHashes({ root: head, app, installed, onNote });
-  const before = await readBaseHashes({ root: base, app, installed, onNote });
+  // The merge base is a commit of the default branch. With one value for both
+  // commits, a pull request cannot take a file out of the comparison.
+  const packageSources = readPackageSources(join(base, app));
+  const options = {
+    ...{ app, installed, packageSources },
+    onNote: (note: string) => void unread.add(note),
+  };
+  const after = await readReviewHashes({ ...options, root: head });
+  const before = await readBaseHashes({ ...options, root: base });
+  if (!isDeepStrictEqual(readPackageSources(join(head, app)), packageSources))
+    unread.add(
+      "The pull request changes review.packageSources in design-kit.json. The check uses the value of the default branch, so the new one starts after the merge.",
+    );
   const { items, notes } = listDecideItems(before ?? {}, after);
   return {
     items,
@@ -56,6 +69,16 @@ export async function readDecideItems({
     before: before ?? {},
     after,
   };
+}
+
+/** Empty without a valid design-kit.json. Then each package counts as a whole. */
+function readPackageSources(appDir: string): PackageSources {
+  try {
+    return readDesignKitConfig(appDir).review?.packageSources ?? {};
+  } catch (error) {
+    if (!(error instanceof DesignKitConfigError)) throw error;
+    return {};
+  }
 }
 
 /** Null when the commit has no valid design-kit.json. */

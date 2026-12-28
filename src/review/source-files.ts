@@ -50,6 +50,7 @@ import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside } from "./commit-files";
 import { APPROVALS_FOLDER } from "./contract";
 import { isPlainPackage } from "./package-names";
+import { findPackageSources, type PackageSources } from "./package-sources";
 import { createPackageFinder, type FoundPackage } from "./packages";
 import {
   findRepository,
@@ -227,11 +228,17 @@ export function createSourceFiles(
     appDir,
     config,
     commit,
+    packageSources = {},
+    onNote = () => {},
   }: {
     appDir: string;
     config: DesignKitConfig;
     /** Reads only the files of this commit. */
     commit?: CommitFiles;
+    /** Only with `commit`, and never from a commit that nobody trusts. */
+    packageSources?: PackageSources;
+    /** Gets a whole sentence for each source that is not there. */
+    onNote?: (note: string) => void;
   },
   finder = createPackageFinder(commit),
 ): SourceFiles {
@@ -739,13 +746,69 @@ export function createSourceFiles(
         );
       const target = entry.target && findFile(entry.target, loader);
       if (target) return chosenBy(manifest, follow(target));
-      return entry.isType ? NO_TARGET : builtIn(entry);
+      if (entry.isType) return NO_TARGET;
+      const { target: built } = entry;
+      if (built === null) return builtIn(entry);
+      const chosen = `./${toPosixPath(relative(entry.folder, built))}`;
+      return withChoice(manifest, chosen, builtFile(entry, built, loader));
     }
 
     const hidden = (text: string): Target => ({
       kind: "unknown",
       problem: { text, isHidden: true },
     });
+
+    /**
+     * What `review.packageSources` names for a file that the package builds. A
+     * script behind a script counts as its source, so an import of a name from an
+     * index file leads only to the file with the name. When a source is not there,
+     * the whole package counts.
+     */
+    function builtFile(
+      owner: { name: string; folder: string },
+      wanted: string,
+      loader: Loader,
+    ): Target {
+      const path = toPosixPath(relative(owner.folder, wanted));
+      const sources = findPackageSources(packageSources, owner.name, path);
+      if (sources === null) return builtIn(owner);
+      const files: string[] = [];
+      const outside: string[] = [];
+      for (const source of sources) {
+        const at = join(owner.folder, source);
+        const file = findFile(at, "script") ?? (commit!.isFile(at) ? at : null);
+        const all = file === null ? commit!.listAll(at) : null;
+        if (file !== null) files.push(file);
+        else if (all && all.files.length > 0) {
+          files.push(...all.files);
+          outside.push(...all.outside);
+        } else {
+          onNote(
+            `review.packageSources names ${source} as the source of ${path} in ${owner.name}, and there is no such file. So every file of the package counts.`,
+          );
+          return builtIn(owner);
+        }
+      }
+      const targets = files
+        .filter((file) => !isInside(approvals, file))
+        .map(follow);
+      const problem = targets.find(({ kind }) => kind === "unknown");
+      if (problem) return problem;
+      // The files of `.storybook` count for every item already.
+      const found = targets.filter((target) => target.kind === "file");
+      const [only] = found;
+      const isModule =
+        found.length === 1 &&
+        loader === "script" &&
+        loaderOf(only!.file) === "script";
+      return isModule
+        ? only!
+        : asBuilt(
+            owner.name,
+            found.map(({ file }) => file),
+            outside,
+          );
+    }
 
     /** Stands for a file that the package builds. */
     function builtIn({ name, folder }: { name: string; folder: string }) {
@@ -756,19 +819,27 @@ export function createSourceFiles(
       const counted = withoutUnused(
         files.filter((file) => !isInside(approvals, file)),
       );
+      const target = asBuilt(name, counted, outside);
+      built.set(folder, target);
+      return target;
+    }
+
+    function asBuilt(
+      name: string,
+      files: readonly string[],
+      outside: readonly string[],
+    ): Target {
       const isQuiet = (file: string) => QUIET_FILE.test(toPosixPath(file));
-      const target: Target = {
+      return {
         kind: "built",
         package: name,
-        files: counted.filter((file) => !isQuiet(file)),
-        quiet: counted.filter(isQuiet),
+        files: files.filter((file) => !isQuiet(file)),
+        quiet: files.filter(isQuiet),
         problems: outside.map((file) => ({
           text: `${commit!.nameOf(file)} is a link that leads out of the repository`,
           isHidden: true,
         })),
       };
-      built.set(folder, target);
-      return target;
     }
 
     function withoutUnused(all: string[]): string[] {
@@ -797,14 +868,21 @@ export function createSourceFiles(
       return all.filter((file) => counted.has(file));
     }
 
-    /** For an import that leads nowhere, such as an alias in the Vite config. */
-    function builtBeside(from: string): Target {
+    /**
+     * For an import that leads nowhere, such as an alias in the Vite config.
+     * `wanted` is the file, when its path is known.
+     */
+    function builtBeside(from: string, wanted?: string): Target {
+      const stand = (owner: { name: string; folder: string }) =>
+        wanted === undefined
+          ? builtIn(owner)
+          : builtFile(owner, wanted, loaderOf(wanted));
       const owner = isInApp(from) ? null : finder.packageOf(from);
-      if (owner) return builtIn(owner);
+      if (owner) return stand(owner);
       const folder = isInApp(from) ? paths.appDir : commit!.root;
       const { name = commit!.nameOf(folder) || "the repository" } =
         finder.packageOf(join(folder, "package.json")) ?? {};
-      return builtIn({ name, folder });
+      return stand({ name, folder });
     }
 
     /** The path behind an import, which may still lack its extension. */
@@ -935,7 +1013,7 @@ export function createSourceFiles(
         // only to know which of them exclude each other.
         return isTable || isInside(storybookFolder, wanted)
           ? NO_TARGET
-          : builtBeside(wanted);
+          : builtBeside(wanted, wanted);
       }
       if (!repository || !isPackageFile(wanted, repository)) return NO_TARGET;
       // A path to types leads to nothing in Vite, and nothing is missing.

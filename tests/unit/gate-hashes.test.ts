@@ -25,6 +25,7 @@ import {
   type ReviewHash,
   type ReviewHashes,
 } from "../../src/gate/hashes";
+import { readDecideItems } from "../../src/gate/items";
 import { hashSource } from "../../src/review/approval-file";
 
 type Files = Record<string, string>;
@@ -802,6 +803,163 @@ describe("a package that a build writes", () => {
       },
     });
     expect(standInsOf(item("plain"))).toEqual([]);
+  });
+});
+
+describe("a package whose sources the app names", () => {
+  const SOURCES = {
+    "@acme/sdk": {
+      "dist/*.js": "src/*",
+      "dist/theme.css": "scripts/theme.ts",
+      "src/generated/*": ["scripts/icons.ts", "artwork"],
+    },
+  };
+  const INDEX =
+    'export { Logo } from "./logo";\nexport { other } from "./other";\n';
+  const files = {
+    "packages/sdk/src/index.ts": INDEX,
+    "packages/sdk/src/logo.ts":
+      'import { mark } from "@acme/shared";\nimport { icon } from "./generated/icons.js";\nexport const Logo = () => `${mark} ${icon}`;\n',
+    "packages/sdk/src/other.ts": "export const other = 1;\n",
+    "packages/sdk/scripts/theme.ts": 'import "./colors";\n',
+    "packages/sdk/scripts/colors.ts": "export const red = 1;\n",
+    "packages/sdk/scripts/icons.ts": "export const icons = 1;\n",
+    "packages/sdk/artwork/dog/a.svg": "<svg />\n",
+  };
+  const readWith = async (edit: Edit, packageSources = SOURCES) => {
+    const notes = new Set<string>();
+    const items = await readReviewHashes({
+      ...{ root: checkout(edit), app: "apps/web", installed: trusted },
+      ...{ packageSources, onNote: (note) => void notes.add(note) },
+    });
+    return { items, notes: [...notes] };
+  };
+  const changesOf = async (edit: Files, more: Files = {}, sources = SOURCES) =>
+    listChanges(
+      (await readWith({ files: { ...files, ...more } }, sources)).items,
+      (await readWith({ files: { ...files, ...more, ...edit } }, sources))
+        .items,
+    );
+
+  it("counts what the named source leads to, and nothing else there", async () => {
+    const badge = { "ui/badge": "changed" };
+    const edits: [string, string, object][] = [
+      ["src/logo.ts", "export const Logo = 2;\n", badge],
+      ["src/index.ts", INDEX.replace("./logo", "./other"), badge],
+      // Behind the generated file, which Git does not have.
+      ["scripts/icons.ts", "export const icons = 2;\n", badge],
+      ["artwork/dog/a.svg", "<svg>2</svg>\n", badge],
+      ["artwork/new.svg", "<svg />\n", badge],
+      // Another name of the index file.
+      ["src/other.ts", "export const other = 2;\n", {}],
+      ["src/unused.ts", "export const unused = 2;\n", {}],
+      ["README.md", "# New\n", {}],
+      ["package.json", json({ ...SDK, version: "2.0.0" }), {}],
+    ];
+    for (const [path, content, expected] of edits)
+      expect([
+        path,
+        await changesOf({ [`packages/sdk/${path}`]: content }),
+      ]).toEqual([path, expected]);
+    const shared = "packages/shared/src/index.ts";
+    expect(await changesOf({ [shared]: "export const mark = 2;\n" })).toEqual(
+      badge,
+    );
+  });
+
+  it("notices when exports lead to another built file", async () => {
+    const exports = { ...SDK.exports, ".": "./dist/other.js" };
+    expect(
+      await changesOf({
+        "packages/sdk/package.json": json({ ...SDK, exports }),
+      }),
+    ).toEqual({ "ui/badge": "changed" });
+  });
+
+  it("holds for a style sheet of the theme", async () => {
+    const theme = {
+      "apps/web/src/theme.css": `@import "@acme/sdk/theme.css";\n${THEME}`,
+    };
+    const edit = (path: string, content: string) =>
+      changesOf({ [`packages/sdk/${path}`]: content }, theme);
+    const all = {
+      ...{ "ui/badge": "changed", "ui/card": "changed" },
+      "ui/plain": "changed",
+    };
+    expect(await edit("scripts/colors.ts", "export const red = 2;\n")).toEqual(
+      all,
+    );
+    expect(await edit("src/unused.ts", "export const unused = 2;\n")).toEqual(
+      {},
+    );
+  });
+
+  it("holds for a file that a build of the app writes", async () => {
+    const more = {
+      "apps/web/src/ui/plain.tsx": `import "../made/routes";\n${PLAIN}`,
+      "apps/web/src/pages/a.txt": "a\n",
+    };
+    const sources = { web: { "src/made/routes": "src/pages" } };
+    const edit = (path: string) =>
+      changesOf({ [path]: "new\n" }, more, sources as never);
+    expect(await edit("apps/web/src/pages/a.txt")).toEqual({
+      "ui/plain": "changed",
+    });
+    expect(await edit("apps/web/src/lib/new.ts")).toEqual({});
+  });
+
+  it("counts the whole package when a source is not there", async () => {
+    const gone = { "@acme/sdk": { "dist/*.js": ["src/*", "gone"] } };
+    const unused = {
+      "packages/sdk/src/unused.ts": "export const unused = 2;\n",
+    };
+    expect(await changesOf(unused, {}, gone as never)).toEqual({
+      "ui/badge": "changed",
+    });
+    expect((await readWith({ files }, gone as never)).notes).toEqual([
+      "review.packageSources names gone as the source of dist/index.js in @acme/sdk, and there is no such file. So every file of the package counts.",
+    ]);
+  });
+
+  it("makes an item unknown when a source is a link", async () => {
+    const { items } = await readWith({
+      files,
+      links: { "packages/sdk/src/index.ts": "../../../README.md" },
+    });
+    const item = items["apps/web/src/ui/badge.stories.tsx"]!;
+    expect(reasonsOf(item)[0]).toContain("packages/sdk/src/index.ts is a link");
+  });
+
+  it("comes from the merge base, so a pull request hides no change", async () => {
+    const config = (packageSources?: object) => ({
+      "apps/web/design-kit.json": json({
+        ...(JSON.parse(MAIN["apps/web/design-kit.json"]!) as object),
+        ...(packageSources && { review: { packageSources } }),
+      }),
+    });
+    const compare = async (before: Files, after: Files) => {
+      const { items, notes } = await readDecideItems({
+        base: checkout({ files: { ...files, ...before } }),
+        head: checkout({ files: { ...files, ...before, ...after } }),
+        ...{ app: "apps/web", installed: trusted },
+      });
+      const changed = items.filter(({ state }) => state !== "unchanged");
+      return { stories: changed.map(({ story }) => story), notes };
+    };
+    const badge = "apps/web/src/ui/badge.stories.tsx";
+    const logo = { "packages/sdk/src/logo.ts": "export const Logo = 2;\n" };
+    const harmless = config({ "@acme/sdk": { "dist/*.js": "src/unused" } });
+    const note = expect.stringContaining("changes review.packageSources");
+    expect(
+      await compare(config(SOURCES), { ...harmless, ...logo }),
+    ).toMatchObject({ stories: [badge], notes: [note] });
+    // A pull request that only adds the setting asks for no review.
+    expect(await compare(config(), config(SOURCES))).toMatchObject({
+      ...{ stories: [], notes: [note] },
+    });
+    expect(await compare(config(SOURCES), logo)).toMatchObject({
+      ...{ stories: [badge], notes: [] },
+    });
   });
 });
 
