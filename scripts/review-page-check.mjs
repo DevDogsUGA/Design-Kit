@@ -844,6 +844,13 @@ try {
   const openPhone = async () => {
     await button("Phone").click();
     await title().waitFor();
+    // The page cuts the empty part of the preview off after the story rendered.
+    // That moves the title, and an earlier click can miss it.
+    await page.waitForFunction(() => {
+      const preview = document.querySelector(".preview");
+      const whole = preview?.querySelector("iframe");
+      return whole && preview.clientHeight < whole.clientHeight;
+    });
   };
   await openPhone();
   await pickTitle();
