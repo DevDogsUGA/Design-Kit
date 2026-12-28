@@ -81,6 +81,29 @@
         }
       }
     },
+    "review": {
+      "description": "Settings of `design-kit review`.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "breakpoints": {
+          "description": "Sizes of the preview frames in CSS pixels. A device that is missing here keeps its default size.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "desktop": { "$ref": "#/definitions/deviceSize" },
+            "tablet": { "$ref": "#/definitions/deviceSize" },
+            "phone": { "$ref": "#/definitions/deviceSize" }
+          }
+        },
+        "pages": {
+          "description": "A path that opens each route in the site preview, keyed by the route as the router writes it. A route with parameters needs one, such as \"/events/42\" for \"/events/$id\" or \"/events/[id]\".",
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/sitePage" },
+          "additionalProperties": { "$ref": "#/definitions/sitePage" }
+        }
+      }
+    },
     "templateHashes": {
       "description": "SHA-256 of each generated file as Design-Kit wrote it, keyed by path.",
       "type": "object",
@@ -118,6 +141,20 @@
       "description": "Relative path with forward slashes that stays inside the app directory.",
       "type": "string",
       "pattern": "^(?!/)(?![A-Za-z]:)(?!(.*/)?\\.\\.(/|$))[^\\\\]+$"
+    },
+    "sitePage": {
+      "description": "Path of the app's own site, with its query.",
+      "type": "string",
+      "pattern": "^/(?!/)[^\\\\\\s]*$"
+    },
+    "deviceSize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 240, "maximum": 3840 },
+        "height": { "type": "integer", "minimum": 240, "maximum": 4000 }
+      }
     },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
   }

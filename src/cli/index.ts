@@ -53,6 +53,8 @@ const COMMAND_NAMES: readonly CommandName[] = [
   "update",
   "doctor",
   "skill",
+  "review",
+  "mcp",
 ];
 
 const DEFAULT_HANDLERS: CliHandlers = {
@@ -322,6 +324,36 @@ export function createCli(
     );
 
   program
+    .command("review")
+    .description("Open the review studio. It runs until you press Ctrl+C.")
+    .option(
+      "--port <number>",
+      "Port of the studio. Default: 4400, or a free port when 4400 is in use.",
+      parsePort,
+    )
+    .option("--no-open", "Do not open the studio in a browser.")
+    .addOption(cwd())
+    .addOption(json())
+    .action(async (flags: SharedFlags & { port?: number; open: boolean }) => {
+      const shared = readShared(flags);
+      await execute("review", shared, async () => {
+        const { runReview } = await import("./review");
+        return runReview({ ...shared, port: flags.port, open: flags.open });
+      });
+    });
+
+  program
+    .command("mcp")
+    .description(
+      "Connect an agent to the running review studio. The agent's program starts it.",
+    )
+    .addOption(cwd())
+    .action(async (flags: { cwd?: string }) => {
+      const { runMcp } = await import("./mcp");
+      await runMcp({ cwd: resolve(flags.cwd ?? ".") });
+    });
+
+  program
     .command("skill")
     .description("Print a bundled agent skill.")
     .argument(
@@ -446,6 +478,14 @@ function parseColorSchemes(value: string): ColorScheme[] {
     );
   }
   return schemes;
+}
+
+function parsePort(value: string): number {
+  const port = Number(value);
+  if (!/^\d+$/.test(value) || port < 1 || port > 65_535) {
+    throw new InvalidArgumentError("Pass a number from 1 to 65535.");
+  }
+  return port;
 }
 
 function requireHandler<Handler>(
@@ -599,6 +639,7 @@ export function formatResult(result: CommandResult): string {
     )
     .join("\n");
   if (text) return text;
+  if (result.command === "review") return "The review studio stopped.\n";
   return result.command === "doctor" ? "No problems found.\n" : "No changes.\n";
 }
 

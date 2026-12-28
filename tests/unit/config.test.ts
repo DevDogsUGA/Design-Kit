@@ -27,6 +27,16 @@ function createConfig(): DesignKitConfig {
   };
 }
 
+const withBreakpoints = (breakpoints: unknown) => ({
+  ...createConfig(),
+  review: { breakpoints },
+});
+
+const withPages = (pages: unknown) => ({
+  ...createConfig(),
+  review: { pages },
+});
+
 const withPath = (key: string, value: unknown) => ({
   ...createConfig(),
   paths: { ...createConfig().paths, [key]: value },
@@ -42,6 +52,14 @@ const valid: [name: string, config: unknown][] = [
       framework: "vinext",
       colorSchemes: ["light", "dark"],
       storyCoverage: { exclude: ["src/ui/legacy.tsx"] },
+      review: {
+        breakpoints: {
+          desktop: { width: 1440, height: 900 },
+          tablet: { width: 820, height: 1180 },
+          phone: { width: 390, height: 844 },
+        },
+        pages: { "/events/[id]": "/events/42?tab=map#where" },
+      },
       templateHashes: { ".storybook/main.ts": HASH },
       upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
       disableTelemetry: true,
@@ -63,6 +81,20 @@ const valid: [name: string, config: unknown][] = [
     { ...createConfig(), colorSchemes: ["dark", "light"] },
   ],
   ["an empty storyCoverage", { ...createConfig(), storyCoverage: {} }],
+  ["an empty review", { ...createConfig(), review: {} }],
+  ["no breakpoints", withBreakpoints({})],
+  [
+    "the smallest and the largest breakpoint",
+    withBreakpoints({
+      phone: { width: 240, height: 240 },
+      desktop: { width: 3840, height: 4000 },
+    }),
+  ],
+  ["no pages", withPages({})],
+  [
+    "the start page and a catch-all route",
+    withPages({ "/": "/", "/docs/$": "/docs/guides/start" }),
+  ],
   [
     "a theme outside the app",
     withPath("theme", "../../packages/ui/src/theme.css"),
@@ -145,6 +177,66 @@ const invalid: [name: string, config: unknown, error: string][] = [
     { ...createConfig(), storyCoverage: { exclude: ["a.tsx", "a.tsx"] } },
     "twice",
   ],
+  [
+    "a review that is a list",
+    { ...createConfig(), review: [] },
+    "review must be an object",
+  ],
+  [
+    "an unknown review key",
+    { ...createConfig(), review: { devices: {} } },
+    "review.devices is not a known key",
+  ],
+  ["breakpoints that are a list", withBreakpoints([]), "review.breakpoints"],
+  [
+    "an unknown device",
+    withBreakpoints({ watch: { width: 240, height: 240 } }),
+    "review.breakpoints.watch is not a known key",
+  ],
+  [
+    "a breakpoint that is a number",
+    withBreakpoints({ phone: 375 }),
+    "review.breakpoints.phone must be an object",
+  ],
+  [
+    "a breakpoint without a height",
+    withBreakpoints({ phone: { width: 375 } }),
+    "review.breakpoints.phone.height is missing",
+  ],
+  [
+    "a breakpoint with another key",
+    withBreakpoints({ phone: { width: 375, height: 812, name: "Phone" } }),
+    "review.breakpoints.phone.name is not a known key",
+  ],
+  ...[239, 3841, 375.5, "375", null].map((width): [string, unknown, string] => [
+    `the breakpoint width ${JSON.stringify(width)}`,
+    withBreakpoints({ tablet: { width, height: 812 } }),
+    "review.breakpoints.tablet.width must be a whole number from 240 to 3840",
+  ]),
+  ...[239, 4001].map((height): [string, unknown, string] => [
+    `the breakpoint height ${height}`,
+    withBreakpoints({ desktop: { width: 1280, height } }),
+    "review.breakpoints.desktop.height must be a whole number from 240 to 4000",
+  ]),
+  ["pages that are a list", withPages([]), "review.pages must be an object"],
+  [
+    "a route without a slash",
+    withPages({ "events/$id": "/events/42" }),
+    'review.pages["events/$id"] must start with one slash',
+  ],
+  ...[
+    ["a number", 42],
+    ["a relative path", "events/42"],
+    ["another site", "https://example.com/events/42"],
+    ["another host", "//example.com"],
+    ["a backslash", "/\\example.com"],
+    ["a space", "/events/4 2"],
+    ["nothing", ""],
+  ].map(([name, path]): [string, unknown, string] => [
+    `an example path that is ${name}`,
+    withPages({ "/events/$id": path }),
+    'review.pages["/events/$id"] must be a path of the site, such as "/events/42"',
+  ]),
   [
     "a short template hash",
     { ...createConfig(), templateHashes: { "a.ts": "abc" } },

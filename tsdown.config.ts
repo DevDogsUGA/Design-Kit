@@ -26,7 +26,28 @@ const shared: UserConfig = {
   deps: { onlyBundle: [], onlyImport: declaredPackages },
 };
 
-export default defineConfig([
+/**
+ * Puts the name of its build in front of each shared file. tsdown names such a
+ * file after its source modules only, and all builds write to `dist`. Two
+ * builds that share the same modules but export different parts of them would
+ * otherwise write one file, and the last one would win.
+ */
+function inOwnChunks(build: UserConfig): UserConfig {
+  return {
+    ...build,
+    outputOptions: (options) => {
+      const { chunkFileNames } = options;
+      if (typeof chunkFileNames !== "function")
+        throw new Error("tsdown no longer names its shared files itself.");
+      return {
+        ...options,
+        chunkFileNames: (chunk) => `${build.name}-${chunkFileNames(chunk)}`,
+      };
+    },
+  };
+}
+
+const builds: UserConfig[] = [
   {
     ...shared,
     name: "node",
@@ -35,6 +56,24 @@ export default defineConfig([
       cli: "src/cli/index.ts",
       eslint: "src/eslint/index.ts",
       vitest: "src/vitest/index.ts",
+      // `design-kit review` starts it as a child process.
+      "review-site-server": "src/review/site-server.ts",
+    },
+    deps: {
+      // The tools for agents. Only an `import()` reaches them, so they are in
+      // chunks of their own and no other command loads them.
+      onlyBundle: [
+        "@modelcontextprotocol/sdk",
+        "ajv",
+        "ajv-formats",
+        "content-type",
+        "fast-deep-equal",
+        "fast-uri",
+        "json-schema-traverse",
+        "zod",
+        "zod-to-json-schema",
+      ],
+      onlyImport: declaredPackages,
     },
     banner: ({ fileName }) =>
       fileName === "cli.js" ? "#!/usr/bin/env node" : undefined,
@@ -59,4 +98,58 @@ export default defineConfig([
       prototype: "src/prototype/index.ts",
     },
   },
-]);
+  {
+    // The script for preview frames. It bundles React Grab's element functions,
+    // so an app installs nothing extra.
+    ...shared,
+    name: "review-frame",
+    platform: "browser",
+    entry: {
+      "storybook-review-frame": "src/storybook/review-frame.ts",
+    },
+    deps: {
+      onlyBundle: ["react-grab", "bippy"],
+      onlyImport: declaredPackages,
+    },
+  },
+  {
+    // The script for the app's own pages in the site preview. The child process
+    // reads this file, so it has no imports.
+    ...shared,
+    name: "site-frame",
+    platform: "browser",
+    outDir: "dist/review",
+    entry: { "site-frame": "src/review/site-frame.ts" },
+    dts: false,
+    deps: { onlyBundle: ["react-grab", "bippy"], alwaysBundle: [/./] },
+  },
+  {
+    // Runs in the browser, in the story tests that `design-kit review` starts.
+    ...shared,
+    name: "story-setup",
+    platform: "browser",
+    entry: { "vitest-story-setup": "src/vitest/story-setup.ts" },
+    dts: false,
+  },
+  {
+    // The studio page of `design-kit review`. The review server sends it to the
+    // browser as it is, so the file holds React and the icons.
+    ...shared,
+    name: "review-studio",
+    platform: "browser",
+    outDir: "dist/review",
+    entry: { studio: "src/review/ui/main.tsx" },
+    dts: false,
+    minify: true,
+    define: { "process.env.NODE_ENV": '"production"' },
+    copy: ["src/review/ui/studio.css"],
+    // lucide-react marks its files with "use client", which a page ignores.
+    inputOptions: { checks: { moduleLevelDirective: false } },
+    deps: {
+      onlyBundle: ["react", "react-dom", "scheduler", "lucide-react"],
+      alwaysBundle: [/./],
+    },
+  },
+];
+
+export default defineConfig(builds.map(inOwnChunks));

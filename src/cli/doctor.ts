@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import * as path from "node:path";
 import {
   basename,
   dirname,
@@ -28,9 +30,11 @@ import {
   type DesignKitPaths,
   readDesignKitConfig,
 } from "../core/config";
+import { describeReplacement, findDeprecatedUses } from "../core/deprecations";
 import {
   type ComponentsConfig,
   detectPackageManager,
+  findGitRoot,
   formatDesignKitCommand,
   isYarnClassic,
   localExecPrefix,
@@ -38,6 +42,7 @@ import {
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
+import { STATE_FOLDER } from "../core/recovery";
 import {
   applyTextEdits,
   findImportedFile,
@@ -47,8 +52,20 @@ import {
 } from "../core/stories";
 import { readThemeCssFiles } from "../core/theme-files";
 import { kitDriftNotice } from "../core/version";
+import {
+  approvalPath,
+  hashSource,
+  readApprovalFiles,
+} from "../review/approval-file";
+import { type ApprovalFile, DESIGN_FILE_NAME } from "../review/contract";
+import { parseDesignFile } from "../review/design-file";
+import { listFileChanges, missingTexts } from "../review/file-changes";
+import { fileAt } from "../review/repository";
+import { createSourceReader, type ItemSources } from "../review/sources";
+import { hasLinkedState } from "../review/studio-file";
 import { parseTheme } from "../theme/parse";
 import { checkStoryCoverage } from "../vitest/story-coverage";
+import { describeOpenRecoveries } from "./recover";
 import { renderSkillCommands } from "./skill";
 
 export interface DoctorOptions extends SharedCliOptions {
@@ -88,6 +105,14 @@ export async function runDoctor(
   const run = deps.run ?? runCommand;
   const packageManager = options.packageManager ?? detectPackageManager(appDir);
 
+  diagnostics.push(
+    ...describeOpenRecoveries(
+      appDir,
+      `Run "${formatDesignKitCommand(appDir, "review", packageManager)}". It restores the files first, and so do "promote" and "add".`,
+    ),
+  );
+  await checkReviewFolder(appDir, run, diagnostics);
+  checkDesignFile(appDir, diagnostics);
   const config = checkConfig(appDir, diagnostics);
   if (config) {
     checkKitVersion(appDir, config, packageManager, diagnostics);
@@ -101,6 +126,8 @@ export async function runDoctor(
     checkCnInstalled(appDir, config, packageManager, diagnostics);
     await checkCnTheme(appDir, config, packageManager, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
+    checkDeprecatedUses(appDir, packageManager, diagnostics);
+    await checkApprovals(appDir, config, packageManager, diagnostics);
   }
 
   const failed = diagnostics.some(
@@ -840,6 +867,247 @@ function checkSkillShims(
       fix: formatDesignKitCommand(appDir, "update", packageManager),
     });
   }
+}
+
+function checkDeprecatedUses(
+  appDir: string,
+  packageManager: PackageManager,
+  diagnostics: Diagnostic[],
+): void {
+  const fix = describeReplacement(
+    formatDesignKitCommand(appDir, "review", packageManager),
+  );
+  for (const use of findDeprecatedUses({ fs, path }, appDir))
+    diagnostics.push({ ...use, severity: "warning", fix });
+}
+
+/** How many files one warning names. */
+const MAX_NAMED_FILES = 5;
+
+function nameFiles(files: readonly string[]): string {
+  const more = files.length - MAX_NAMED_FILES;
+  return `${files.slice(0, MAX_NAMED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/**
+ * Checks the folder where `review` keeps its files on this computer. An app
+ * without the folder starts Git only in a repository.
+ */
+async function checkReviewFolder(
+  appDir: string,
+  run: RunCommandFn,
+  diagnostics: Diagnostic[],
+): Promise<void> {
+  if (await hasLinkedState(appDir)) {
+    diagnostics.push({
+      id: "review.state-linked",
+      severity: "error",
+      message: `${STATE_FOLDER} is a link, so "design-kit review" refuses to start. It would show and change the review of another folder.`,
+      file: STATE_FOLDER,
+      fix: `Delete the link ${STATE_FOLDER}. The next review makes a folder.`,
+    });
+    return;
+  }
+  const hasFolder = existsSync(join(appDir, STATE_FOLDER));
+  if (!hasFolder && findGitRoot(appDir) === null) return;
+  const listed = async (...flags: string[]) => {
+    const { exitCode, stdout } = await run(
+      "git",
+      ["ls-files", "-z", ...flags, "--", STATE_FOLDER],
+      { cwd: appDir },
+    );
+    // Without Git or a repository, nothing can take the folder. The file that
+    // ignores the others holds nothing private.
+    return exitCode === 0
+      ? stdout
+          .split("\0")
+          .filter((file) => file && file !== `${STATE_FOLDER}/.gitignore`)
+      : [];
+  };
+  // The next commit has these, also after someone deleted the folder.
+  const added = await listed("--cached");
+  const files = hasFolder
+    ? [...added, ...(await listed("--others", "--exclude-standard"))]
+    : added;
+  if (files.length === 0) return;
+  diagnostics.push({
+    id: "review.not-ignored",
+    severity: "warning",
+    message: `Git does not ignore ${nameFiles(files)}. ${STATE_FOLDER} holds the private review of this computer and the token for agents.`,
+    file: STATE_FOLDER,
+    fix: `Add "${STATE_FOLDER}/" to .gitignore.${added.length > 0 ? ` Then run "git rm -r --cached ${STATE_FOLDER}", which keeps the files on this computer.` : ""}`,
+  });
+}
+
+/** The studio approves nothing while design-review.json has a problem. */
+function checkDesignFile(appDir: string, diagnostics: Diagnostic[]): void {
+  const report = (message: string) =>
+    diagnostics.push({
+      id: "review.designs-invalid",
+      severity: "error",
+      message,
+      file: DESIGN_FILE_NAME,
+    });
+  const file = join(appDir, DESIGN_FILE_NAME);
+  if (!existsSync(file)) return;
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    report(`The file cannot be read. ${errorMessage(error)}`);
+    return;
+  }
+  const result = parseDesignFile(text);
+  if (!result.ok) result.errors.forEach(report);
+}
+
+/**
+ * Compares the files in design-approvals with the app. It works out again which
+ * files each story reaches, because a change can also lead an import to another
+ * file. It needs no Storybook, so the story files on disk stand for its items.
+ */
+async function checkApprovals(
+  appDir: string,
+  config: DesignKitConfig,
+  packageManager: PackageManager,
+  diagnostics: Diagnostic[],
+): Promise<void> {
+  const { approvals, damaged } = await readApprovalFiles(appDir);
+  const warn = (id: string, warning: Omit<Diagnostic, "id" | "severity">) =>
+    diagnostics.push({ id, severity: "warning", ...warning });
+  for (const { file, message } of damaged) {
+    warn("approvals.invalid", { message, file });
+  }
+  if (Object.keys(approvals).length === 0) return;
+
+  const command = formatDesignKitCommand(appDir, "review", packageManager);
+  const hashes = new Map<string, string | null>();
+  const hashOf = (path: string): string | null => {
+    let hash = hashes.get(path);
+    if (hash === undefined) {
+      const file = fileAt(appDir, path);
+      hash = file === null ? null : hashSource(readFileSync(file));
+      hashes.set(path, hash);
+    }
+    return hash;
+  };
+  const bytesOf = (
+    paths: string[],
+  ): Pick<ItemSources, "files" | "missing"> => ({
+    files: Object.fromEntries(
+      paths.flatMap((path) => {
+        const hash = hashOf(path);
+        return hash === null ? [] : [[path, hash]];
+      }),
+    ),
+  });
+  const present: ApprovalFile[] = [];
+  for (const approval of Object.values(approvals)) {
+    const { item, name, storyFile, files } = approval;
+    const file = approvalPath(item) ?? undefined;
+    try {
+      const covered = Object.keys(files);
+      const missing = covered.filter((path) => hashOf(path) === null);
+      const isGone =
+        (storyFile !== undefined && !isFile(join(appDir, storyFile))) ||
+        (covered.length > 0 && missing.length === covered.length);
+      if (!isGone) present.push(approval);
+      else {
+        warn("approvals.orphaned", {
+          message: `The approval of ${name} is for a component that no longer exists at ${storyFile ?? covered[0]}.`,
+          file,
+          fix: `Delete ${file}. If the component moved, review it again with "${command}".`,
+        });
+      }
+    } catch (error) {
+      warn("approvals.invalid", {
+        message: `The approval in ${file} cannot be checked. ${errorMessage(error)}`,
+        file,
+        fix: "Restore the file from Git, or delete it and approve the item again.",
+      });
+    }
+  }
+
+  const reached = await readApprovedFiles(appDir, config, present);
+  for (const { item, name, proposedBy, storyFile, files } of present) {
+    // An old approval names no story. Only the bytes of its files say something.
+    const now =
+      (storyFile === undefined ? undefined : reached[storyFile]) ??
+      bytesOf(Object.keys(files));
+    const changes = listFileChanges(files, now).map(({ path, kind }) => {
+      if (kind !== "gone") return `${path} ${kind === "new" ? "is new" : kind}`;
+      return `${path} is ${hashOf(path) === null ? "gone" : "not used any more"}`;
+    });
+    const file = approvalPath(item) ?? undefined;
+    if (changes.length === 0) {
+      const missing = missingTexts(now.missing, true);
+      if (missing.length > 0)
+        warn("approvals.unbuilt", {
+          message: `The approval of ${name} cannot be checked. ${missing.join(". ")}.`,
+          file,
+        });
+      continue;
+    }
+    warn("approvals.outdated", {
+      message: `${name} is not the version that ${proposedBy} approved: ${nameFiles(changes)}.`,
+      file,
+      fix: `Review it again with "${command}".`,
+    });
+  }
+}
+
+/** The files behind each approved story now, by the path of the story. */
+function readApprovedFiles(
+  appDir: string,
+  config: DesignKitConfig,
+  approvals: readonly ApprovalFile[],
+): Promise<Record<string, ItemSources>> {
+  const stories = new Set([
+    ...listStoryFiles(appDir),
+    ...approvals.flatMap(({ storyFile }) => storyFile ?? []),
+  ]);
+  return createSourceReader({ appDir, config }).read(
+    [...stories].map((file) => ({
+      id: file,
+      file,
+      kind: file.endsWith(".mdx") ? "docs" : "component",
+    })),
+  );
+}
+
+const FOLDERS_WITHOUT_STORIES = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "coverage",
+  "storybook-static",
+]);
+
+/** Paths relative to the app directory, with forward slashes. */
+function listStoryFiles(appDir: string): string[] {
+  const files: string[] = [];
+  const visit = (folder: string) => {
+    for (const entry of readdirSync(join(appDir, folder), {
+      withFileTypes: true,
+    })) {
+      const path = posix.join(folder, entry.name);
+      if (entry.isFile()) {
+        if (/\.stories\.[cm]?[jt]sx?$/.test(entry.name)) files.push(path);
+      } else if (
+        entry.isDirectory() &&
+        !entry.name.startsWith(".") &&
+        !FOLDERS_WITHOUT_STORIES.has(entry.name)
+      ) {
+        visit(path);
+      }
+    }
+  };
+  visit("");
+  return files;
+}
+
+function isFile(file: string): boolean {
+  return statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 function frontmatter(text: string): string | null {

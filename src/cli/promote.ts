@@ -1,11 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, sep } from "node:path";
-import { stripVTControlCharacters } from "node:util";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
-  applyEdits,
-  createScanner,
-  type Edit,
-  findNodeAtLocation,
   type Node as JsonNode,
   parse,
   type ParseError,
@@ -19,6 +16,21 @@ import type {
 } from "../core/cli-types";
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
+  besideStyle,
+  fileSpecifiers,
+  MDX_FILE,
+  SCRIPT_FILE,
+  STYLE_FILE,
+  withoutQuery,
+} from "../core/imports";
+import {
+  findValue,
+  losesComment,
+  removeBeforeComment,
+  removeChild,
+  removeValue,
+} from "../core/json-edit";
+import {
   detectPackageManager,
   formatDesignKitCommand,
   isYarnClassic,
@@ -29,11 +41,9 @@ import {
 import {
   applyTextEdits,
   createProjectImports,
+  fileExports,
   findImportedFile,
-  hasSyntaxErrors,
   isFallbackStory,
-  type ModuleSpecifier,
-  moduleSpecifiers,
   openStories,
   type ProjectImports,
   relativeSpecifier,
@@ -49,14 +59,32 @@ import {
 } from "../core/story-tests";
 import {
   type CommandOutput,
+  FileConflict,
   FileTransaction,
   type FileTransactionOptions,
   type RunCommand,
   runCommand,
 } from "../core/transaction";
+import {
+  approvalPath,
+  type FileChange,
+  followChanges,
+  updateApproval,
+  hashSource,
+  placeOf,
+  readApprovalFiles,
+} from "../review/approval-file";
+import { DESIGN_FILE_NAME } from "../review/contract";
+import { parseDesignFile } from "../review/design-file";
+import {
+  designFileIds,
+  idAfterMove,
+  possibleDraftIds,
+} from "../review/design-ids";
 import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
+  changeProject,
   CommandFailure,
   createResult,
   describeOutput,
@@ -69,6 +97,7 @@ import {
   refuse,
   rollBack,
 } from "./add";
+import { describeKeptFiles } from "./recover";
 
 export interface PromoteOptions extends SharedCliOptions {
   /**
@@ -82,17 +111,58 @@ export interface PromoteOptions extends SharedCliOptions {
   skipChecks: boolean;
 }
 
-/** Replacements for child processes in tests. */
+export type PromoteStep = "move" | "eslint" | "story-tests";
+
+/** Replacements for child processes in tests, and hooks for Approve. */
 export interface PromoteDeps {
   runCommand?: RunCommand;
   /** Progress messages. Default: stderr. */
   log?: (message: string) => void;
   transaction?: FileTransactionOptions;
+  /**
+   * Keeps the story tests out of a Storybook that already runs. The one of the
+   * review studio adds a script to each preview, and the tests fail with it.
+   */
+  noAttach?: boolean;
+  /** Runs at the start of each step. */
+  onStep?: (step: PromoteStep) => void;
+  /** Runs before the first change. An error here changes nothing. */
+  beforeMove?: () => Promise<void>;
+  /** Runs when every file is in its new place, before the checks. */
+  afterMove?: (change: PromotedChange) => Promise<void>;
+  /** Runs after the checks. An error here restores every file too. */
+  beforeCommit?: (change: PromotedChange) => Promise<void>;
+}
+
+export interface PromotedChange {
+  /** Takes further changes, which a failure then also restores. */
+  transaction: FileTransaction;
+  moved: CommandResult["moved"];
+}
+
+/** Every file that the transaction wrote or moved. */
+export function listChanges(
+  { transaction, moved }: PromotedChange,
+  appDir: string,
+): FileChange[] {
+  return [...transaction.writes].flatMap(([file, bytes]) => {
+    // The new path of a file that moved has its own entry.
+    if (bytes === null) return [];
+    const to = displayPath({ appDir }, file);
+    const from = moved.find((move) => move.to === to)?.from ?? to;
+    const before = transaction.original(join(appDir, from));
+    return [
+      {
+        from,
+        to,
+        before: before === null ? "" : hashSource(before),
+        after: hashSource(bytes),
+      },
+    ];
+  });
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
-const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
-const MDX_FILE = /\.mdx$/;
 const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css)$/;
 /** Folders that hold no source files. Other dot folders are skipped too. */
 const SKIPPED_FOLDERS = new Set([
@@ -108,7 +178,8 @@ const SKIPPED_FOLDERS = new Set([
  * updates every import of them, and checks the result. A component that is
  * already in the `ui` folder and in `storyCoverage.exclude` stays in its folder.
  * The command sets the `agreed` tag in its story and removes its entry from the
- * list. A failure restores every file.
+ * list. An approval of another item follows the files that move or get a new
+ * import. A failure restores every file.
  */
 export async function runPromote(
   options: PromoteOptions,
@@ -130,6 +201,17 @@ export async function runPromote(
       ),
     );
   }
+  return changeProject(options, result, (isHeld) =>
+    promoteLocked(options, deps, result, isHeld),
+  );
+}
+
+async function promoteLocked(
+  options: PromoteOptions,
+  deps: PromoteDeps,
+  result: CommandResult,
+  isHeld?: () => boolean,
+): Promise<CommandResult> {
   const project = loadProject(options.cwd);
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
 
@@ -183,9 +265,14 @@ export async function runPromote(
   const unavailable = runsChecks ? findMissingTestSetup(paths) : null;
   if (unavailable) return refuse(result, 1, unavailable);
 
-  const transaction = new FileTransaction(deps.transaction);
+  const transaction = new FileTransaction({
+    journal: { appDir: paths.appDir, command: "promote" },
+    isHeld,
+    ...deps.transaction,
+  });
   try {
-    const plan = planPromotion(selection, paths, imports);
+    deps.onStep?.("move");
+    const plan = await planPromotion(selection, paths, imports);
     result.moved = plan.moves.map(({ from, to }) => ({
       from: displayPath(paths, from),
       to: displayPath(paths, to),
@@ -193,23 +280,35 @@ export async function runPromote(
     result.updated = [...plan.updates.keys()]
       .map((file) => displayPath(paths, file))
       .sort();
+    const moved = [...selection.files.keys()];
     if (options.dryRun) {
+      result.diagnostics.push(...checkDesignIds(moved, paths));
       transaction.commit();
       return result;
     }
 
-    transaction.snapshot(
-      paths.draft,
-      paths.ui,
-      paths.configFile,
-      ...plan.updates.keys(),
+    await deps.beforeMove?.();
+    transaction.prepare(
+      new Map<string, string | Buffer | null>([
+        ...plan.moves.flatMap(
+          ({ from, to, content }) =>
+            [
+              [to, content],
+              [from, null],
+            ] as const,
+        ),
+        ...plan.updates,
+      ]),
     );
+    assertUnchanged(plan, transaction, paths);
     for (const { from, to, content } of plan.moves) {
       transaction.move(from, to, content);
     }
     for (const [file, content] of plan.updates) {
       transaction.write(file, content);
     }
+    const change = { transaction, moved: result.moved };
+    await deps.afterMove?.(change);
 
     if (runsChecks) {
       await runChecks(
@@ -231,14 +330,68 @@ export async function runPromote(
     result.nextSteps.push(
       `Open a pull request with this change. The ${plan.moves.length > 0 ? "move" : "new status tag"} and its review are the approval record.`,
     );
+    await deps.beforeCommit?.(change);
+    const saved = plan.moves.filter(({ from }) => existsSync(from));
+    if (saved.length > 0) {
+      throw filesChanged(
+        saved.map(({ from }) => from),
+        "during the checks, so nothing was promoted",
+        paths,
+      );
+    }
+    result.diagnostics.push(...checkDesignIds(moved, paths));
     transaction.commit();
+    result.diagnostics.push(
+      ...describeKeptFiles(paths.appDir, result.command, transaction.kept),
+    );
     return result;
   } catch (error) {
-    return rollBack(result, transaction, paths, error, {
+    const failure =
+      error instanceof FileConflict
+        ? filesChanged(
+            [error.path],
+            transaction.lateEdits().includes(error.path)
+              ? "during the checks, so nothing was promoted"
+              : "right before Design-Kit changed it, so nothing was promoted",
+            paths,
+          )
+        : error;
+    return rollBack(result, transaction, paths, failure, {
       exitCode: 1,
       id: "promote.failed",
     });
   }
+}
+
+/**
+ * A draft can get another Storybook id with the move, and design-review.json may
+ * still name the old one. Only Storybook knows the new id. Approve asks it, and
+ * edits the file.
+ */
+function checkDesignIds(
+  names: readonly string[],
+  paths: ResolvedProjectPaths,
+): Diagnostic[] {
+  const file = join(paths.appDir, DESIGN_FILE_NAME);
+  if (names.length === 0 || !existsSync(file)) return [];
+  const designs = parseDesignFile(readFileSync(file, "utf8"));
+  // The studio reports the errors of the file.
+  if (!designs.ok) return [];
+  const ids = designFileIds(designs.file);
+  const folders = {
+    draft: displayPath(paths, paths.draft),
+    ui: displayPath(paths, paths.ui),
+  };
+  return names
+    .flatMap((name) => possibleDraftIds(name, folders))
+    .filter((id) => ids.has(id) && idAfterMove(id, folders) !== id)
+    .map((id) => ({
+      id: "promote.design-id",
+      severity: "warning",
+      message: `${DESIGN_FILE_NAME} names "${id}", which looks like the Storybook id of the draft. After the move the id is probably "${idAfterMove(id, folders)}", and then the designs and decisions for the old id do not apply.`,
+      file: DESIGN_FILE_NAME,
+      fix: `Look up the new id in Storybook, and replace "${id}" with it.`,
+    }));
 }
 
 // Preconditions
@@ -432,7 +585,7 @@ function draftImports(
   const found = new Map<string, { from: string; target: string }>();
   for (const from of files) {
     if (!SCRIPT_FILE.test(from) && !MDX_FILE.test(from)) continue;
-    for (const { text } of specifiersOf(readFileSync(from, "utf8"), from)) {
+    for (const { text } of fileSpecifiers(readFileSync(from, "utf8"), from)) {
       const path = imports.resolve(withoutQuery(text), dirname(from));
       if (!path || !isInside(path, paths.draft)) continue;
       const target = findImportedFile(path);
@@ -466,7 +619,9 @@ function draftFile(paths: ResolvedProjectPaths, name: string): string {
  * `storybook tools test run` needs the addon in .storybook/main.* and its
  * project in a Vitest config. Returns an error for the part that is missing.
  */
-function findMissingTestSetup(paths: ResolvedProjectPaths): Diagnostic | null {
+export function findMissingTestSetup(
+  paths: ResolvedProjectPaths,
+): Diagnostic | null {
   const storybook = join(paths.appDir, ".storybook");
   if (
     !existsSync(storybook) ||
@@ -504,13 +659,18 @@ interface PromotionPlan {
   moves: { from: string; to: string; content: string | Buffer }[];
   /** New text of files that stay where they are. */
   updates: Map<string, string>;
+  /** The files as the plan read them. */
+  sources: Map<string, Buffer>;
 }
 
-function planPromotion(
+/** How long the plan may keep the review server from other requests. */
+const MAX_TURN_MS = 25;
+
+async function planPromotion(
   selection: Selection,
   paths: ResolvedProjectPaths,
   imports: ProjectImports,
-): PromotionPlan {
+): Promise<PromotionPlan> {
   const targets = new Map(
     [...selection.files.values()]
       .flat()
@@ -518,11 +678,12 @@ function planPromotion(
   );
   const rewrite = createImportRewriter(targets, paths, imports);
 
+  const sources = new Map<string, Buffer>();
   const moves = [...targets].map(([from, to]) => {
-    if (!REWRITTEN_FILE.test(from)) {
-      return { from, to, content: readFileSync(from) };
-    }
-    const content = rewrite(readFileSync(from, "utf8"), from, to);
+    const bytes = readFileSync(from);
+    sources.set(from, bytes);
+    if (!REWRITTEN_FILE.test(from)) return { from, to, content: bytes };
+    const content = rewrite(bytes.toString("utf8"), from, to);
     return {
       from,
       to,
@@ -533,89 +694,183 @@ function planPromotion(
   });
 
   const updates = new Map<string, string>();
+  /** Applies one more change to a file. `read` is what an earlier read found. */
+  const update = (
+    file: string,
+    change: (content: string) => string,
+    read?: Buffer,
+  ): void => {
+    const bytes = sources.get(file) ?? read ?? readFileSync(file);
+    const content = updates.get(file) ?? bytes.toString("utf8");
+    const next = change(content);
+    if (next === content) return;
+    sources.set(file, bytes);
+    updates.set(file, next);
+  };
   const files = new Set([
     ...sourceFiles(paths.appDir),
     ...sourceFiles(paths.draft),
     ...sourceFiles(paths.ui),
   ]);
+  let turn = performance.now();
   for (const file of files) {
+    if (performance.now() - turn > MAX_TURN_MS) {
+      await nextTurn();
+      turn = performance.now();
+    }
     if (targets.has(file)) continue;
-    const content = readFileSync(file, "utf8");
-    const next = rewrite(content, file, file);
-    if (next !== content) updates.set(file, next);
+    update(file, (content) => rewrite(content, file, file));
   }
 
   for (const name of selection.inPlace.keys()) {
     // The story may also import a draft that moves.
     for (const story of findStories(join(paths.ui, `${name}.tsx`))) {
-      updates.set(
-        story,
-        setStoryStatus(
-          updates.get(story) ?? readFileSync(story, "utf8"),
-          "agreed",
-          story,
-        ),
-      );
+      update(story, (content) => setStoryStatus(content, "agreed", story));
     }
   }
 
   const index = join(paths.ui, "index.ts");
   if (existsSync(index)) {
-    const content = readFileSync(index, "utf8");
-    const next = addIndexExports(updates.get(index) ?? content, [
-      ...selection.files.keys(),
-    ]);
-    if (next !== content) updates.set(index, next);
+    update(index, (content) =>
+      addIndexExports(content, [...selection.files.keys()]),
+    );
   }
 
-  const config = readFileSync(paths.configFile, "utf8");
-  const nextConfig = removeExcludes(
-    config,
-    [...selection.files.keys(), ...selection.inPlace.keys()].flatMap((name) =>
-      [paths.ui, paths.draft].map((folder) =>
-        displayPath(paths, join(folder, `${name}.tsx`)),
-      ),
+  const changes = [
+    ...moves,
+    ...[...updates].map(([file, content]) => ({
+      from: file,
+      to: file,
+      content,
+    })),
+  ].map(({ from, to, content }): FileChange => ({
+    from: displayPath(paths, from),
+    to: displayPath(paths, to),
+    before: hashSource(sources.get(from)!),
+    after: hashSource(Buffer.from(content)),
+  }));
+  /**
+   * The hash of an index file or of the theme is not the one of its bytes, and
+   * it stays. So does the hash of a style sheet that someone changed after the
+   * approval, and then the approval still does not count.
+   */
+  const keepsHash = (path: string) =>
+    STYLE_FILE.test(path) ||
+    (SCRIPT_FILE.test(path) &&
+      fileExports(sources.get(join(paths.appDir, path))!.toString("utf8"), path)
+        .isIndex);
+  const place = placeOf(paths.appDir);
+  const { approvals, contents } = await readApprovalFiles(paths.appDir);
+  for (const approval of Object.values(approvals)) {
+    const isApproved = ({ from, before }: FileChange) =>
+      approval.files[from] === before;
+    // Someone changed the file after the approval, so it does not count.
+    const isStale = changes.some(
+      (change) =>
+        Object.hasOwn(approval.files, change.from) &&
+        !isApproved(change) &&
+        !keepsHash(change.from),
+    );
+    const files = followChanges(approval.files, changes);
+    // Null for a file that a person gave a name that is no item id.
+    const path = approvalPath(approval.item);
+    if (path === null || isStale || isDeepStrictEqual(files, approval.files))
+      continue;
+    update(
+      join(paths.appDir, path),
+      (before) => updateApproval(before, { ...approval, files }, place),
+      contents.get(path),
+    );
+  }
+
+  const promoted = [
+    ...selection.files.keys(),
+    ...selection.inPlace.keys(),
+  ].flatMap((name) =>
+    [paths.ui, paths.draft].map((folder) =>
+      displayPath(paths, join(folder, `${name}.tsx`)),
     ),
   );
-  if (nextConfig !== config) {
-    assertValidConfig(nextConfig, displayPath(paths, paths.configFile));
-    updates.set(paths.configFile, nextConfig);
-  }
-  return { moves, updates };
+  update(paths.configFile, (config) => {
+    const next = removeExcludes(config, promoted);
+    if (next !== config) {
+      assertValidConfig(next, displayPath(paths, paths.configFile));
+    }
+    return next;
+  });
+  return { moves, updates, sources };
+}
+
+/**
+ * The plan takes a while, and it lets other work run. A file that someone saved
+ * since then would lose that change. The transaction stops for later edits.
+ */
+function assertUnchanged(
+  { moves, sources }: PromotionPlan,
+  transaction: FileTransaction,
+  paths: ResolvedProjectPaths,
+): void {
+  const changed = [...sources].flatMap(([file, bytes]) =>
+    transaction.original(file)?.equals(bytes) ? [] : [file],
+  );
+  const created = moves.flatMap(({ to }) =>
+    transaction.original(to) === null ? [] : [to],
+  );
+  if (changed.length + created.length > 0)
+    throw filesChanged(
+      [...changed, ...created],
+      "while Design-Kit prepared the move, so nothing moved",
+      paths,
+    );
+}
+
+function filesChanged(
+  files: readonly string[],
+  when: string,
+  paths: ResolvedProjectPaths,
+): CommandFailure {
+  return new CommandFailure(1, {
+    ...errorDiagnostic(
+      "promote.files-changed",
+      `${files.map((file) => displayPath(paths, file)).join(", ")} changed ${when}.`,
+    ),
+    fix: "Try again.",
+  });
 }
 
 /**
  * Removes components from `storyCoverage.exclude` in the text of
  * design-kit.json, because the story coverage check fails for an entry that has
- * a story. An empty list goes away together with its key. A list without
- * comments goes on one line when it fits, as Prettier formats it.
+ * a story. An empty list goes away together with its key, unless a comment would
+ * go with it. A list without comments goes on one line when it fits, as Prettier
+ * formats it. A comment behind an entry on its line goes with the entry, unless
+ * `keepsComments` is set.
  */
-function removeExcludes(text: string, files: readonly string[]): string {
+export function removeExcludes(
+  text: string,
+  files: readonly string[],
+  { keepsComments = false } = {},
+): string {
+  const remove = keepsComments ? removeBeforeComment : removeChild;
   const isPromoted = ({ value }: JsonNode) =>
     files.includes(posix.normalize(String(value).replaceAll("\\", "/")));
   let result = text;
   for (;;) {
     const root = parseTree(result, [], { allowTrailingComma: true });
-    const list = root && findNodeAtLocation(root, ["storyCoverage", "exclude"]);
+    const list = root && findValue(root, ["storyCoverage", "exclude"]);
     const items = list?.children ?? [];
     const index = items.findIndex(isPromoted);
-    if (index === -1) {
-      return result === text
-        ? text
-        : joinShortArrays(result, ["storyCoverage", "exclude"]);
+    if (index !== -1) {
+      result = remove(result, items, index);
+      continue;
     }
-    if (items.every(isPromoted)) {
+    if (result === text) return text;
+    if (items.length === 0) {
       // `exclude` is the only key that the schema allows in `storyCoverage`.
-      const properties = root!.children!;
-      return removeChild(
-        result,
-        properties,
-        properties.findIndex(
-          ({ children }) => children?.[0]?.value === "storyCoverage",
-        ),
-      );
+      const without = removeValue(result, ["storyCoverage"]);
+      if (!losesComment(result, without)) return without;
     }
-    result = removeChild(result, items, index);
+    return joinShortArrays(result, ["storyCoverage", "exclude"]);
   }
 }
 
@@ -644,120 +899,6 @@ function assertValidConfig(text: string, file: string): void {
   });
 }
 
-/**
- * Deletes one item of an array or one property of an object, with its comma and
- * the comments after it on its line. It keeps every other comment, and the line
- * break that ends a `//` comment. `modify` from jsonc-parser also deletes the
- * comments before the item, and it breaks a one-line array when it removes the
- * last item.
- */
-function removeChild(
-  text: string,
-  children: readonly JsonNode[],
-  index: number,
-): string {
-  const { offset, length, parent } = children[index]!;
-  const previous = children[index - 1];
-  const gapStart = previous
-    ? previous.offset + previous.length
-    : parent!.offset + 1;
-  const gap = readGap(text, gapStart, offset);
-  const after = readGap(text, offset + length);
-
-  const edits: Edit[] = [];
-  const remove = (from: number, to: number) =>
-    edits.push({ offset: from, length: to - from, content: "" });
-
-  let start = offset;
-  if (!after.comma || after.comma.line > 0) {
-    // The comma before the item goes when no comma follows, or when the list
-    // starts its lines with commas.
-    const isAdjacent =
-      gap.comma !== undefined &&
-      text.slice(gap.comma.offset + 1, offset).trim() === "";
-    if (isAdjacent) start = gap.comma!.offset;
-    else if (!after.comma && gap.comma) {
-      remove(gap.comma.offset, gap.comma.offset + 1);
-    }
-    if (after.comma && !isAdjacent) {
-      const { offset: comma } = after.comma;
-      remove(
-        comma,
-        comma + 1 + /^[ \t]*/.exec(text.slice(comma + 1))![0].length,
-      );
-    }
-  }
-
-  const before = /(\r?\n)?[ \t]*$/.exec(text.slice(0, start))!;
-  const lineBreak = before[1] ?? "";
-  if (lineBreak && after.endsLine) {
-    // The item has its own line. The line break after it stays.
-    remove(before.index, after.end);
-  } else if (after.comma?.line === 0) {
-    remove(start, after.end);
-  } else {
-    const endsComment = gap.commentBreaks.has(before.index);
-    remove(before.index + (endsComment ? lineBreak.length : 0), after.end);
-  }
-  return applyEdits(text, edits);
-}
-
-interface Gap {
-  /** The first comma, and the number of line breaks before it. */
-  comma?: { offset: number; line: number };
-  /**
-   * End of what belongs to the item before the gap: spaces, comments, and its
-   * comma, all on the line of that item. A comment between the comma and
-   * another item on the same line belongs to the other item.
-   */
-  end: number;
-  /** True when a line break is at `end`. */
-  endsLine: boolean;
-  /** Offsets of the line breaks that end a `//` comment. */
-  commentBreaks: Set<number>;
-}
-
-/** Reads the text between two items, up to `limit` or the next value. */
-function readGap(text: string, start: number, limit = text.length): Gap {
-  const scanner = createScanner(text, false);
-  scanner.setPosition(start);
-  const gap: Gap = {
-    end: start,
-    endsLine: false,
-    commentBreaks: new Set(),
-  };
-  let line = 0;
-  let afterLineComment = false;
-  for (;;) {
-    scanner.scan();
-    const offset = scanner.getTokenOffset();
-    const end = offset + scanner.getTokenLength();
-    // getTokenValue() is empty for a comma or a bracket.
-    const token = text.slice(offset, end);
-    // The token at the end of the text is empty.
-    if (token === "" || offset >= limit) return gap;
-
-    const isLineComment = token.startsWith("//");
-    if (/^[\r\n]/.test(token)) {
-      if (line === 0) Object.assign(gap, { end: offset, endsLine: true });
-      if (afterLineComment) gap.commentBreaks.add(offset);
-      line += 1;
-    } else if (token === ",") {
-      gap.comma = { offset, line };
-      if (line === 0) gap.end = end;
-    } else if (isLineComment || token.startsWith("/*")) {
-      if (line === 0 && !gap.comma) gap.end = end;
-      line += token.split("\n").length - 1;
-    } else if (/^[ \t]/.test(token)) {
-      // Spaces before a bracket stay, and spaces after the comma go.
-      if (line === 0 && gap.comma && gap.end === offset) gap.end = end;
-    } else {
-      return gap;
-    }
-    afterLineComment = isLineComment;
-  }
-}
-
 type ImportRewriter = (content: string, from: string, to: string) => string;
 
 /**
@@ -781,16 +922,19 @@ function createImportRewriter(
   const nextSpecifier = (text: string, from: string, to: string): string => {
     const path = withoutQuery(text);
     const query = text.slice(path.length);
-    const target = imports.resolve(path, dirname(from));
+    const isBeside = besideStyle(path, from) !== null;
+    const at = (folder: string) =>
+      isBeside ? join(folder, path) : imports.resolve(path, folder);
+    const target = at(dirname(from));
     if (!target) return text;
     const base = withoutScriptExtension(target);
     const extension = target.slice(base.length);
     const exact = moved.get(target);
     const next = exact ?? moved.get(base);
-    if (path.startsWith(".")) {
+    if (isBeside || path.startsWith(".")) {
       const destination = next ? next + (exact ? "" : extension) : target;
       // Two files that move together keep the import between them.
-      if (imports.resolve(path, dirname(to)) === destination) return text;
+      if (at(dirname(to)) === destination) return text;
       return relativeSpecifier(dirname(to), destination) + query;
     }
     if (!next) return text;
@@ -804,7 +948,7 @@ function createImportRewriter(
   return (content, from, to) => {
     // A tsconfig alias may have any name, so the text alone does not show
     // whether a file imports a promoted component.
-    const edits: TextEdit[] = specifiersOf(content, from).flatMap(
+    const edits: TextEdit[] = fileSpecifiers(content, from).flatMap(
       ({ text, start, end }) => {
         const next = nextSpecifier(text, from, to);
         return next === text ? [] : [{ start, end, text: next }];
@@ -812,125 +956,6 @@ function createImportRewriter(
     );
     return applyTextEdits(content, edits);
   };
-}
-
-/** Finds import paths in a script, MDX, or CSS file. */
-function specifiersOf(content: string, file: string): ModuleSpecifier[] {
-  if (SCRIPT_FILE.test(file)) return moduleSpecifiers(content, file);
-  if (MDX_FILE.test(file)) {
-    return mdxModuleBlocks(content).flatMap(({ text, start: offset }) =>
-      moduleSpecifiers(text, "block.tsx").map((specifier) => ({
-        text: specifier.text,
-        start: offset + specifier.start,
-        end: offset + specifier.end,
-      })),
-    );
-  }
-  const pattern =
-    /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(["'])(\.{1,2}\/[^"'\n]+)\2/g;
-  return [...content.matchAll(pattern)].map((match) => {
-    const start = match.index + match[1]!.length + 1;
-    return { text: match[3]!, start, end: start + match[3]!.length };
-  });
-}
-
-/** Opens fenced code. The fence may be inside a quote or a list item. */
-const MDX_FENCE = /^((?:\s|>|[-*+]\s|\d+[.)]\s)*)(`{3,}(?=[^`]*$)|~{3,})/;
-
-function blockquoteDepth(prefix: string): number {
-  let count = 0;
-  for (const ch of prefix) if (ch === ">") count += 1;
-  return count;
-}
-
-function leadingQuoteDepth(line: string): number {
-  const match = /^[\s>]*/.exec(line)?.[0] ?? "";
-  return blockquoteDepth(match);
-}
-
-/**
- * Finds the import and export blocks of an MDX file. As in MDX, a block starts
- * at the beginning of a line and ends at the first blank line before which it
- * is valid code. Fenced code and MDX `{/* ... *\/}` comments are left out.
- */
-function mdxModuleBlocks(content: string): { text: string; start: number }[] {
-  const lines = content.match(/[^\n]*(?:\n|$)/g) ?? [];
-  const blocks: { text: string; start: number }[] = [];
-  let fence: { marker: string; quoteDepth: number } | null = null;
-  let commentState: "none" | "comment" | "closing" = "none";
-  let start = 0;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]!;
-    const lineStart = start;
-    start += line.length;
-
-    if (commentState === "comment") {
-      const endIdx = line.indexOf("*/");
-      if (endIdx !== -1) {
-        commentState = line.slice(endIdx + 2).includes("}")
-          ? "none"
-          : "closing";
-      }
-      continue;
-    }
-    if (commentState === "closing") {
-      if (line.includes("}")) commentState = "none";
-      continue;
-    }
-
-    if (fence) {
-      if (fence.quoteDepth > 0 && leadingQuoteDepth(line) < fence.quoteDepth) {
-        fence = null;
-      } else {
-        const closing = /^[\s>]*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-        if (closing?.startsWith(fence.marker)) fence = null;
-        continue;
-      }
-    }
-
-    const fenceMatch = MDX_FENCE.exec(line);
-    if (fenceMatch) {
-      fence = {
-        marker: fenceMatch[2]!,
-        quoteDepth: blockquoteDepth(fenceMatch[1]!),
-      };
-      continue;
-    }
-
-    const commentOpen = /^\s*\{\s*\/\*/.exec(line);
-    if (commentOpen) {
-      const afterOpen = line.slice(commentOpen[0].length);
-      const endIdx = afterOpen.indexOf("*/");
-      if (endIdx === -1) {
-        commentState = "comment";
-      } else if (!afterOpen.slice(endIdx + 2).includes("}")) {
-        commentState = "closing";
-      }
-      continue;
-    }
-
-    if (!/^(?:import|export)\b/.test(line)) continue;
-
-    let text = line;
-    let first: { text: string; index: number } | undefined;
-    let end = index + 1;
-    for (; end < lines.length; end += 1) {
-      if (lines[end]!.trim() === "" || MDX_FENCE.test(lines[end]!)) {
-        first ??= { text, index: end };
-        if (!hasSyntaxErrors(text, "block.tsx")) break;
-      }
-      text += lines[end]!;
-    }
-    if (end === lines.length && first && hasSyntaxErrors(text, "block.tsx")) {
-      // It is not code, so the rest of the file is not part of it.
-      text = first.text;
-      end = first.index;
-    }
-    blocks.push({ text, start: lineStart });
-    start = lineStart + text.length;
-    index = end - 1;
-  }
-  return blocks;
 }
 
 /** Adds `export * from` lines in alphabetical order. */
@@ -989,14 +1014,19 @@ function sourceFiles(root: string): string[] {
 
 // Checks
 
+/** Vitest reports a missing module of its own setup with the second text. */
+const STALE_MODULE =
+  /Failed to (?:fetch dynamically imported module|import test file)/;
+
 /**
  * Vite may rebuild its dependency cache during the first run, and then the
  * browser asks for a file that no longer exists. A second run finds the new one.
  */
-function hasStaleModule({ stdout, stderr }: CommandOutput): boolean {
-  return stripVTControlCharacters(`${stdout}\n${stderr}`).includes(
-    "Failed to fetch dynamically imported module",
-  );
+export function hasStaleModule({
+  stdout,
+  stderr,
+}: Pick<CommandOutput, "stdout" | "stderr">): boolean {
+  return STALE_MODULE.test(stripVTControlCharacters(`${stdout}\n${stderr}`));
 }
 
 /** Runs ESLint and the story tests on the files in the `ui` folder. */
@@ -1007,19 +1037,17 @@ async function runChecks(
 ): Promise<void> {
   const run = deps.runCommand ?? runCommand;
   const log = deps.log ?? ((message: string) => console.error(message));
-  const manager = detectPackageManager(paths.appDir);
-  const [command, ...prefix] = localRunner(
-    manager,
-    manager === "yarn" && isYarnClassic(paths.appDir),
-  );
+  const [command, ...prefix] = findRunner(paths.appDir);
   const files = promoted.map((file) => displayPath(paths, file));
-  for (const [label, canRetry, args] of [
+  for (const [step, label, canRetry, args] of [
     [
+      "eslint",
       "ESLint",
       false,
       ["eslint", ...files.filter((file) => SCRIPT_FILE.test(file))],
     ],
     [
+      "story-tests",
       "The story tests",
       true,
       [
@@ -1027,13 +1055,15 @@ async function runChecks(
         "tools",
         "test",
         "run",
+        ...(deps.noAttach ? ["--no-attach"] : []),
         ...files.filter((file) => LOADED_STORY.test(file)),
       ],
     ],
   ] as const) {
     const line = [command, ...prefix, ...args].join(" ");
     const start = () =>
-      run(command!, [...prefix, ...args], { cwd: paths.appDir });
+      run(command, [...prefix, ...args], { cwd: paths.appDir });
+    deps.onStep?.(step);
     log(`Running ${line}`);
     let output = await start();
     if (canRetry && failed(output) && hasStaleModule(output)) {
@@ -1045,15 +1075,23 @@ async function runChecks(
         1,
         errorDiagnostic(
           "promote.checks-failed",
-          `${label} failed on the promoted files, so every file is back to its old state.\n${describeOutput(output)}`,
+          `${label} failed on the promoted files, so Design-Kit undid the change.\n${describeOutput(output)}`,
         ),
       );
     }
   }
 }
 
-/** Command that runs a package that the project has installed. */
-function localRunner(manager: PackageManager, yarnClassic: boolean): string[] {
+/** The start of a command that runs a package of the project. */
+export function findRunner(appDir: string): [string, ...string[]] {
+  const manager = detectPackageManager(appDir);
+  return localRunner(manager, manager === "yarn" && isYarnClassic(appDir));
+}
+
+function localRunner(
+  manager: PackageManager,
+  yarnClassic: boolean,
+): [string, ...string[]] {
   switch (manager) {
     case "pnpm":
       return ["pnpm", "--config.verify-deps-before-run=false", "exec"];
@@ -1069,11 +1107,6 @@ function localRunner(manager: PackageManager, yarnClassic: boolean): string[] {
     case "npm":
       return ["npx", "--no", "--"];
   }
-}
-
-/** Removes a Vite query such as `?raw`. */
-function withoutQuery(specifier: string): string {
-  return specifier.replace(/\?.*$/, "");
 }
 
 function isInside(path: string, folder: string): boolean {

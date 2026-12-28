@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
 import {
@@ -149,24 +149,116 @@ export function findGitRoot(startDir: string): string | null {
  * Resolves an import alias such as `~/components/ui` through
  * `compilerOptions.paths`, including paths that tsconfig.json gets from
  * `extends` or `references`. Returns an absolute path without adding a file
- * extension, or null when no pattern matches. When a pattern has several
- * targets, the first one that exists wins, then the first one listed.
+ * extension, or null when no pattern matches. `chooseAliasTarget` picks one of
+ * several targets.
  */
 export function resolveTsconfigAlias(
   appDir: string,
   alias: string,
 ): string | null {
+  return chooseAliasTarget(findAliasTargets(appDir, alias));
+}
+
+/**
+ * As in TypeScript, the first target with a file behind it wins. The file may
+ * have an extension that the import leaves out. Without any file, the first
+ * folder wins, and then the first target.
+ */
+export function chooseAliasTarget(targets: readonly string[]): string | null {
+  if (targets.length < 2) return targets[0] ?? null;
+  return (
+    targets.find((target) => findImportedFile(target) !== null) ??
+    targets.find((target) => existsSync(target)) ??
+    targets[0]!
+  );
+}
+
+/** Every path that `alias` can mean, in the order of tsconfig.json. */
+export function findAliasTargets(appDir: string, alias: string): string[] {
+  return createAliasFinder(appDir)(alias);
+}
+
+/** As `findAliasTargets`. It reads tsconfig.json once, for the first alias. */
+export function createAliasFinder(appDir: string): (alias: string) => string[] {
+  let entries: TsconfigPaths[] | null = null;
+  return (alias) => {
+    entries ??= readTsconfigPaths(join(resolve(appDir), "tsconfig.json"));
+    for (const { base, paths } of entries) {
+      const targets = matchPathPattern(alias, paths)?.map((target) =>
+        resolve(base, target),
+      );
+      if (targets?.length) return targets;
+    }
+    return [];
+  };
+}
+
+/**
+ * The alias of the source folder, such as "~" for `"~/*": ["./src/*"]`. As in
+ * shadcn, the first alias of `src`, `app` or the project folder wins. Returns
+ * null when tsconfig.json has none of them.
+ */
+export function findAliasPrefix(appDir: string): string | null {
+  const root = resolve(appDir);
+  const folders = [root, join(root, "src"), join(root, "app")];
   for (const { base, paths } of readTsconfigPaths(
-    join(resolve(appDir), "tsconfig.json"),
+    join(root, "tsconfig.json"),
   )) {
-    const targets = matchPathPattern(alias, paths)?.map((target) =>
-      resolve(base, target),
-    );
-    if (targets?.length) {
-      return targets.find((target) => existsSync(target)) ?? targets[0]!;
+    for (const [key, targets] of Object.entries(paths)) {
+      const isFolder = targets.some(
+        (target) =>
+          target.endsWith("/*") &&
+          folders.includes(resolve(base, target, "..")),
+      );
+      if (key.endsWith("/*") && isFolder) return key.slice(0, -2);
     }
   }
   return null;
+}
+
+export const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
+
+export function withoutScriptExtension(path: string): string {
+  return path.replace(SCRIPT_EXTENSION, "");
+}
+
+/** Vite's default for `resolve.extensions`, in its order. */
+const VITE_EXTENSIONS = [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json"];
+const SUFFIXES = [
+  "",
+  ...VITE_EXTENSIONS,
+  ...VITE_EXTENSIONS.map((extension) => `/index${extension}`),
+];
+
+/** What a JavaScript path can stand for when it has no file. */
+const COMPILED_FROM: Record<string, string[]> = {
+  ".js": [".ts", ".tsx"],
+  ".jsx": [".ts", ".tsx"],
+  ".mjs": [".mts"],
+  ".cjs": [".cts"],
+};
+
+/**
+ * Finds the file that Vite loads for a resolved import path. `./button.js` can
+ * stand for `button.ts` or `button.tsx`. Nothing reads `resolve.extensions` from
+ * the app's Vite config. Returns null when no file exists.
+ */
+export function findImportedFile(
+  path: string,
+  suffixes: readonly string[] = SUFFIXES,
+): string | null {
+  const isFile = (candidate: string) =>
+    statSync(candidate, { throwIfNoEntry: false })?.isFile();
+  const compiled = COMPILED_FROM[extname(path)] ?? [];
+  const stem = withoutScriptExtension(path);
+  const found = [
+    path,
+    ...compiled.map((extension) => stem + extension),
+    ...suffixes.map((suffix) => path + suffix),
+    // TypeScript also accepts `./button.ts` for a file that is now a TSX file.
+    ...(stem === path ? [] : suffixes.map((suffix) => stem + suffix)),
+  ].find(isFile);
+  return found === undefined ? null : resolve(found);
 }
 
 interface TsconfigPaths {
@@ -296,8 +388,18 @@ export function readComponentsConfig(appDir: string): ComponentsConfigResult {
     };
   }
 
+  return parseComponentsConfig(root, readFileSync(file, "utf8"));
+}
+
+/** As `readComponentsConfig`, for the text of a file that may not exist yet. */
+export function parseComponentsConfig(
+  appDir: string,
+  text: string,
+): ComponentsConfigResult {
+  const root = resolve(appDir);
+  const file = join(root, "components.json");
   const parseErrors: ParseError[] = [];
-  const raw: unknown = parse(readFileSync(file, "utf8"), parseErrors, {
+  const raw: unknown = parse(text, parseErrors, {
     allowTrailingComma: true,
   });
   if (

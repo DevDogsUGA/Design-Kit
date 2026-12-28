@@ -1,13 +1,17 @@
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
+import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type * as JsoncParser from "jsonc-parser";
@@ -22,12 +26,32 @@ import { runAdd } from "../../src/cli/add";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS, readDesignKitConfig } from "../../src/core/config";
 import { renderFallbackStory } from "../../src/core/stories";
-import type { CommandOutput, RunCommand } from "../../src/core/transaction";
+import {
+  type CommandOutput,
+  type RunCommand,
+  sha256,
+} from "../../src/core/transaction";
+import { mergeDevices } from "../../src/review/project";
 import { checkStoryCoverage } from "../../src/vitest/story-coverage";
 import { readMetaTags } from "../../src/vitest/story-meta";
 
-/** When set, every edit of a JSON file returns this text. */
-const fault = vi.hoisted(() => ({ editedJson: null as string | null }));
+const fault = vi.hoisted(() => ({
+  /** When set, every edit of a JSON file returns this text. */
+  editedJson: null as string | null,
+  /** Runs after each asynchronous read of a file. */
+  afterRead: null as ((path: string) => void) | null,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return {
+    ...actual,
+    readFile: async (path: string, options?: BufferEncoding) => {
+      const content = await actual.readFile(path, options);
+      fault.afterRead?.(path);
+      return content;
+    },
+  };
+});
 vi.mock("jsonc-parser", async (importOriginal) => {
   const actual = await importOriginal<typeof JsoncParser>();
   return {
@@ -61,6 +85,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   fault.editedJson = null;
+  fault.afterRead = null;
   vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -1220,7 +1245,22 @@ import "${specifier}";
       `${DRAFT}/dialog.css`,
       '@reference "../../app.css";\n@import "tailwindcss";\n.a { background: url("../../a.png"); }\n',
     );
+    write(`${DRAFT}/shared.png`, "");
+    write(
+      `${DRAFT}/card.css`,
+      ".a { background: url(../../a.png); mask: url(shared.png); }\n",
+    );
+    write(
+      `${DRAFT}/card.icon.ts`,
+      'export const icon = new URL("../../a.png", import.meta.url);\n',
+    );
     await promote(["dialog", "card"]);
+    expect(read("src/ui/card.css")).toBe(
+      ".a { background: url(../a.png); mask: url(../components/ui-draft/shared.png); }\n",
+    );
+    expect(read("src/ui/card.icon.ts")).toBe(
+      'export const icon = new URL("../a.png", import.meta.url);\n',
+    );
     expect(read("src/ui/dialog.tsx")).toBe(
       'import { a } from "../lib/a";\nimport { X as L } from "./label";\nimport { X as C } from "./card";\nimport { X as D } from "~/ui/card";\nexport const X = [a, L, C, D];\n',
     );
@@ -1284,6 +1324,65 @@ import "${specifier}";
     });
     expect(runCommand).not.toHaveBeenCalled();
     expect(readTree()).toEqual(before);
+  });
+});
+
+describe("design-review.json", () => {
+  const designs = (id: string) => ({
+    schemaVersion: 1,
+    designs: [{ id: "round", name: "Round" }],
+    items: [],
+    decisions: [
+      { id: "shape", name: "Shape", items: [id], options: { round: "A pill" } },
+    ],
+  });
+
+  it.each([
+    ["ui-draft-button", "ui-button"],
+    ["components-ui-draft-button", "components-ui-button"],
+  ])("warns when it names %s", async (id, next) => {
+    draft("button");
+    write("design-review.json", designs(id));
+    const before = read("design-review.json");
+    for (const dryRun of [true, false]) {
+      const { ok, diagnostics } = await promote("button", { dryRun });
+      expect(ok).toBe(true);
+      expect(diagnostics).toEqual([
+        {
+          id: "promote.design-id",
+          severity: "warning",
+          message: `design-review.json names "${id}", which looks like the Storybook id of the draft. After the move the id is probably "${next}", and then the designs and decisions for the old id do not apply.`,
+          file: "design-review.json",
+          fix: `Look up the new id in Storybook, and replace "${id}" with it.`,
+        },
+      ]);
+    }
+    expect(read("design-review.json")).toBe(before);
+  });
+
+  it.each(["button", "ui-button", "ui-draft-button-group"])(
+    "says nothing about %s",
+    async (id) => {
+      draft("button");
+      write("design-review.json", designs(id));
+      expect((await promote("button")).diagnostics).toEqual([]);
+    },
+  );
+
+  it("says nothing about an id that the move does not change", async () => {
+    write("design-kit.json", {
+      ...readDesignKitConfig(dir),
+      paths: {
+        ...DEFAULT_PATHS,
+        draft: "src/components",
+        theme: "src/app.css",
+      },
+    });
+    write("src/components/button.tsx", "export const X = () => null;\n");
+    write("src/components/button.stories.tsx", story("button"));
+    write("design-review.json", designs("button"));
+    const { ok, diagnostics } = await promote("button");
+    expect({ ok, diagnostics }).toEqual({ ok: true, diagnostics: [] });
   });
 });
 
@@ -1487,13 +1586,28 @@ describe("storyCoverage.exclude", () => {
     }
   });
 
-  it("removes a key that has a comment before its comma", async () => {
+  it.each([
+    [
+      "before its comma",
+      `{ "exclude": ["${a}"] } /* baseline */`,
+      '{ "exclude": [] } /* baseline */',
+    ],
+    [
+      "above the list",
+      `{\n    // Each entry needs a ticket.\n    "exclude": [\n      "${a}"\n    ]\n  }`,
+      '{\n    // Each entry needs a ticket.\n    "exclude": []\n  }',
+    ],
+    [
+      "in the list",
+      `{\n    "exclude": [\n      // Each entry needs a ticket.\n      "${a}" // The button.\n    ]\n  }`,
+      '{\n    "exclude": [\n      // Each entry needs a ticket.\n    ]\n  }',
+    ],
+  ])("keeps an empty list with a comment %s", async (_, coverage, expected) => {
     draft("button");
-    const before = writeCoverage(`{ "exclude": ["${a}"] } /* baseline */`);
+    const before = writeCoverage(coverage);
     expect((await promote("button")).exitCode).toBe(0);
-    expect(read("design-kit.json")).toBe(
-      before.replace(/ {2}"storyCoverage".*\n/, ""),
-    );
+    expect(read("design-kit.json")).toBe(before.replace(coverage, expected));
+    expect(readDesignKitConfig(dir).storyCoverage).toEqual({ exclude: [] });
   });
 
   it("keeps the line break of a comment before the last key", async () => {
@@ -1980,6 +2094,63 @@ describe("checks", () => {
     );
   });
 
+  it("keeps the edits that someone makes while ESLint runs", async () => {
+    draft("button");
+    write(`${UI}/old.tsx`, "export const Old = 1;\n");
+    write("src/routes/index.tsx", 'import "~/components/ui-draft/button";\n');
+    const result = await promote(
+      "button",
+      {},
+      {
+        runCommand: () => {
+          write(`${UI}/old.tsx`, "// edited\n");
+          write(`${UI}/new.tsx`, "// new\n");
+          write("src/routes/index.tsx", "// edited\n");
+          return { ...OK, status: 1 };
+        },
+      },
+    );
+    expect(ids(result)).toEqual(["promote.checks-failed", "promote.file-kept"]);
+    expect(read(`${UI}/old.tsx`)).toBe("// edited\n");
+    expect(read(`${UI}/new.tsx`)).toBe("// new\n");
+    expect(read("src/routes/index.tsx")).toBe("// edited\n");
+    expect(exists(`${UI}/button.tsx`)).toBe(false);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+    const { file, message } = result.diagnostics[1]!;
+    expect(file).toBe("src/routes/index.tsx");
+    expect(read(/is in (.+)\.$/.exec(message)![1]!)).toBe(
+      'import "~/components/ui-draft/button";\n',
+    );
+  });
+
+  it.each([
+    ["a file that it updates", "src/routes/index.tsx"],
+    ["a draft", `${DRAFT}/button.tsx`],
+    ["the new path of a draft", `${UI}/button.tsx`],
+  ])("changes nothing when someone saves %s meanwhile", async (_, path) => {
+    draft("button");
+    write("src/routes/index.tsx", 'import "~/components/ui-draft/button";\n');
+    let saved: unknown;
+    const result = await promote(
+      "button",
+      {},
+      {
+        beforeMove: async () => {
+          write(path, "// saved now\n");
+          // The folder of the lock is there only while the command runs.
+          saved = Object.fromEntries(
+            Object.entries(readTree()).filter(
+              ([file]) => !file.includes(".design-kit"),
+            ),
+          );
+        },
+      },
+    );
+    expect(ids(result)).toEqual(["promote.files-changed"]);
+    expect(result.diagnostics[0]?.message).toContain(`${path} changed while`);
+    expect(readTree()).toEqual(saved);
+  });
+
   describe("a module that the browser cannot load", () => {
     const STALE = {
       ...OK,
@@ -1999,18 +2170,35 @@ describe("checks", () => {
         args.includes("eslint") ? "eslint" : "storybook",
       );
 
-    it("runs the story tests once more, and then passes", async () => {
-      draft("button");
-      const runCommand = outputs("storybook", [STALE, OK]);
-      const log = vi.fn();
-      const result = await promote("button", {}, { runCommand, log });
-      expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
-      expect(toolsOf(runCommand)).toEqual(["eslint", "storybook", "storybook"]);
-      expect(runCommand.mock.calls[2]).toEqual(runCommand.mock.calls[1]);
-      expect(log).toHaveBeenLastCalledWith(
-        expect.stringContaining("could not load a module"),
-      );
-    });
+    it.each([
+      ["a story", STALE],
+      [
+        "the test setup",
+        {
+          ...OK,
+          status: 1,
+          stdout: "Error: Failed to import test file /app/setup-file.js",
+        },
+      ],
+    ])(
+      "runs once more after %s did not load, and then passes",
+      async (_, stale) => {
+        draft("button");
+        const runCommand = outputs("storybook", [stale, OK]);
+        const log = vi.fn();
+        const result = await promote("button", {}, { runCommand, log });
+        expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+        expect(toolsOf(runCommand)).toEqual([
+          "eslint",
+          "storybook",
+          "storybook",
+        ]);
+        expect(runCommand.mock.calls[2]).toEqual(runCommand.mock.calls[1]);
+        expect(log).toHaveBeenLastCalledWith(
+          expect.stringContaining("could not load a module"),
+        );
+      },
+    );
 
     it.each([
       ["the same failure", STALE],
@@ -2102,6 +2290,100 @@ describe("checks", () => {
       expect(ids(result)).toEqual(["promote.failed"]);
       expect(readTree()).toEqual(before);
     }
+  });
+
+  it("keeps an approval that someone edits while the plan reads it", async () => {
+    draft("button");
+    const file = "design-approvals/ui-card.json";
+    const approval = {
+      schemaVersion: 1,
+      item: "ui-card",
+      name: "Card",
+      proposedBy: "Ada",
+      approvedAt: "2026-12-26T00:00:00.000Z",
+      decisions: [],
+      variations: [],
+      devices: mergeDevices(),
+      waived: [],
+      files: { [`${DRAFT}/button.tsx`]: sha256(read(`${DRAFT}/button.tsx`)) },
+    };
+    write(file, JSON.stringify(approval));
+    const edited = JSON.stringify({ ...approval, proposedBy: "Grace" });
+    fault.afterRead = (path) => {
+      if (path === join(dir, file)) write(file, edited);
+    };
+    const result = await promote("button", { skipChecks: true });
+    expect(ids(result)).toEqual(["promote.files-changed"]);
+    expect(result.diagnostics[0]?.message).toContain(file);
+    expect(read(file)).toBe(edited);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+  });
+
+  it("stops when someone saves the draft at its old place during the checks", async () => {
+    draft("button");
+    const result = await promote(
+      "button",
+      {},
+      {
+        runCommand: () => {
+          write(`${DRAFT}/button.tsx`, "// edited\n");
+          return OK;
+        },
+      },
+    );
+    expect(ids(result)).toEqual(["promote.files-changed", "promote.file-kept"]);
+    expect(read(`${DRAFT}/button.tsx`)).toBe("// edited\n");
+    expect(exists(`${UI}/button.tsx`)).toBe(false);
+  });
+
+  it("stops when a program saves the open draft during the checks", async () => {
+    draft("button");
+    const file = `${DRAFT}/button.tsx`;
+    const descriptor = openSync(join(dir, file), "r+");
+    let isSaved = false;
+    const result = await promote(
+      "button",
+      {},
+      {
+        runCommand: () => {
+          if (!isSaved) writeSync(descriptor, "// ed", 0);
+          isSaved = true;
+          return OK;
+        },
+      },
+    );
+    closeSync(descriptor);
+    expect(ids(result)).toEqual(["promote.files-changed", "promote.file-kept"]);
+    expect(result.diagnostics[0]?.message).toBe(
+      `${file} changed during the checks, so nothing was promoted.`,
+    );
+    expect(read(file)).toMatch(/^\/\/ ed/);
+    expect(exists(`${UI}/button.tsx`)).toBe(false);
+  });
+
+  it("names a file that someone deletes during the checks, and leaves it out", async () => {
+    const ROUTE_FILE = "src/routes/index.tsx";
+    draft("button");
+    write(ROUTE_FILE, 'import "~/components/ui-draft/button";\n');
+    const result = await promote(
+      "button",
+      {},
+      {
+        runCommand: () => {
+          rmSync(join(dir, ROUTE_FILE), { force: true });
+          return { ...OK, status: 1 };
+        },
+      },
+    );
+    expect(exists(ROUTE_FILE)).toBe(false);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+    const kept = result.diagnostics.find(
+      ({ id }) => id === "promote.file-kept",
+    );
+    expect(kept?.file).toBe(ROUTE_FILE);
+    expect(kept?.message).toMatch(
+      `${ROUTE_FILE} was deleted, and Design-Kit did not do that, so it stays deleted. The version from before the command is in .design-kit/recovery/`,
+    );
   });
 
   it("writes nothing to stdout", async () => {

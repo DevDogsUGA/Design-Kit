@@ -1,0 +1,196 @@
+/** Finds the files behind imports of packages, as Vite does. */
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  resolveExportsSubpath,
+  resolveImportsEntry,
+  splitPackageSpecifier,
+} from "../core/theme-files";
+import { stampOf } from "./stamp";
+import { isRecord } from "./values";
+
+/**
+ * Storybook runs Vite's dev server, and adds the first three. The order comes
+ * from the package.
+ */
+const SCRIPT_CONDITIONS = [
+  "storybook",
+  "stories",
+  "test",
+  "browser",
+  "module",
+  "import",
+  "development",
+  "default",
+];
+/** Vite looks for a style sheet with its own list, and without Storybook's. */
+const STYLE_CONDITIONS = ["style", "import", "development", "default"];
+
+export interface FoundPackage {
+  name: string;
+  /** The real folder of the package. */
+  folder: string;
+  /** What the import stands for. Null when the package does not export it. */
+  target: string | null;
+  /** True when the package exports only types under this path. */
+  isType: boolean;
+}
+
+export interface PackageFinder {
+  /** Null when the package is not installed. `path` has no query. */
+  find: (path: string, from: string, isStyle: boolean) => FoundPackage | null;
+  /**
+   * What an import such as "#lib/date" stands for: a path or a package, as seen
+   * from `from`. Null when the nearest `package.json` does not have it.
+   */
+  findImport: (
+    path: string,
+    from: string,
+    isStyle: boolean,
+  ) => { target: string; from: string } | null;
+  /** The folder and the name of the package that a file belongs to. */
+  packageOf: (file: string) => { name: string; folder: string } | null;
+  /**
+   * Looks again at each `package.json` that an answer depends on. After an
+   * install, every answer is new and `version` is another one.
+   */
+  refresh: () => void;
+  version: () => number;
+}
+
+type Manifest = Record<string, unknown>;
+
+export function createPackageFinder(): PackageFinder {
+  /** Every `package.json` that was looked for, also the ones that are not there. */
+  const stamps = new Map<string, string | null>();
+  const manifests = new Map<string, Manifest | null>();
+  const folders = new Map<string, string | null>();
+  const answers = new Map<string, FoundPackage | null>();
+  let version = 0;
+
+  function readManifest(folder: string): Manifest | null {
+    const file = join(folder, "package.json");
+    let manifest = manifests.get(file);
+    if (manifest !== undefined) return manifest;
+    const stamp = stampOf(file);
+    stamps.set(file, stamp);
+    manifest = null;
+    if (stamp !== null) {
+      try {
+        const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+        manifest = isRecord(value) ? value : {};
+      } catch {
+        // Vite reports a damaged file. The folder is still a package.
+        manifest = {};
+      }
+    }
+    manifests.set(file, manifest);
+    return manifest;
+  }
+
+  function packageOf(file: string) {
+    for (let folder = dirname(file); ; folder = dirname(folder)) {
+      const name = readManifest(folder)?.name;
+      if (typeof name === "string") return { name, folder };
+      if (folder === dirname(folder)) return null;
+    }
+  }
+
+  /** Looks in `node_modules` of this folder, and then of each one above it. */
+  function findFolder(name: string, folder: string): string | null {
+    const key = `${name}\n${folder}`;
+    let found = folders.get(key);
+    if (found === undefined) {
+      const candidate = join(folder, "node_modules", name);
+      const above = dirname(folder);
+      found = readManifest(candidate)
+        ? realpathSync.native(candidate)
+        : above === folder
+          ? null
+          : findFolder(name, above);
+      folders.set(key, found);
+    }
+    return found;
+  }
+
+  function findTarget(
+    folder: string,
+    subpath: string,
+    isStyle: boolean,
+  ): Pick<FoundPackage, "target" | "isType"> {
+    const manifest = readManifest(folder) ?? {};
+    const { exports } = manifest;
+    if (exports !== undefined) {
+      const target = resolveExportsSubpath(
+        exports,
+        subpath,
+        isStyle ? STYLE_CONDITIONS : SCRIPT_CONDITIONS,
+      );
+      return target?.startsWith("./")
+        ? { target: join(folder, target), isType: false }
+        : {
+            target: null,
+            isType: resolveExportsSubpath(exports, subpath, ["types"]) !== null,
+          };
+    }
+    if (subpath !== ".")
+      return { target: join(folder, subpath), isType: false };
+    const main = [
+      ...(isStyle ? [manifest.style] : [manifest.module]),
+      manifest.main,
+    ].find((entry) => typeof entry === "string");
+    return { target: join(folder, main ?? "index.js"), isType: false };
+  }
+
+  return {
+    find(path, from, isStyle) {
+      const start = dirname(from);
+      const key = `${isStyle ? "css" : "js"}\n${path}\n${start}`;
+      let answer = answers.get(key);
+      if (answer !== undefined) return answer;
+      const parts = splitPackageSpecifier(path);
+      // A package can import itself by its name.
+      const own = parts && packageOf(from);
+      const folder =
+        own?.name === parts?.name
+          ? own?.folder
+          : parts && findFolder(parts.name, start);
+      answer =
+        parts && folder
+          ? {
+              name: parts.name,
+              folder,
+              ...findTarget(folder, parts.subpath, isStyle),
+            }
+          : null;
+      answers.set(key, answer);
+      return answer;
+    },
+    findImport(path, from, isStyle) {
+      let folder = dirname(from);
+      while (!readManifest(folder) && folder !== dirname(folder))
+        folder = dirname(folder);
+      const imports = readManifest(folder)?.imports;
+      const target = isRecord(imports)
+        ? resolveImportsEntry(
+            imports,
+            path,
+            isStyle ? STYLE_CONDITIONS : SCRIPT_CONDITIONS,
+          )
+        : null;
+      return target === null
+        ? null
+        : { target, from: join(folder, "package.json") };
+    },
+    packageOf,
+    refresh() {
+      const isSame = [...stamps].every(
+        ([file, stamp]) => stampOf(file) === stamp,
+      );
+      if (isSame) return;
+      version += 1;
+      for (const map of [stamps, manifests, folders, answers]) map.clear();
+    },
+    version: () => version,
+  };
+}

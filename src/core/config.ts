@@ -12,6 +12,8 @@ import {
   printParseErrorCode,
   visit,
 } from "jsonc-parser";
+import { DEVICE_IDS, type Device, type DeviceSize } from "../review/project";
+import { SITE_PAGE } from "../review/site";
 import type { ColorScheme } from "../theme/types";
 // paths.ts also imports this module. Both use the imports only inside
 // functions, so the cycle is safe.
@@ -35,6 +37,16 @@ export interface DesignKitConfig {
   colorSchemes?: ColorScheme[];
   paths: DesignKitPaths;
   storyCoverage?: { exclude?: string[] };
+  /** Settings of `design-kit review`. */
+  review?: {
+    /** Sizes of the preview frames. A missing device keeps its default size. */
+    breakpoints?: Partial<Record<Device, DeviceSize>>;
+    /**
+     * A path that opens each route, for the site preview. A route with
+     * parameters needs one, such as "/events/42" for "/events/$id".
+     */
+    pages?: Record<string, string>;
+  };
   /** SHA-256 hashes of template files written by init/update so untouched wrappers can update safely. */
   templateHashes?: Record<string, string>;
   /** Recorded upstream shadcn component hashes from add/update for noise-free upstream change detection. */
@@ -306,6 +318,7 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
       "$schema",
       "colorSchemes",
       "storyCoverage",
+      "review",
       "templateHashes",
       "upstreamComponents",
       "disableTelemetry",
@@ -336,6 +349,7 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
   if ("storyCoverage" in value) {
     checkStoryCoverage(value.storyCoverage, errors);
   }
+  if ("review" in value) checkReview(value.review, errors);
   if ("templateHashes" in value) {
     checkTemplateHashes(value.templateHashes, errors);
   }
@@ -362,9 +376,9 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
 }
 
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
-const SHA_256 = /^[0-9a-f]{64}$/;
-const RELATIVE_PATH = /^(?!\/)(?![A-Za-z]:)[^\\]+$/;
-const PROJECT_PATH = /^(?!\/)(?![A-Za-z]:)(?!(.*\/)?\.\.(\/|$))[^\\]+$/;
+export const SHA_256 = /^[0-9a-f]{64}$/;
+export const RELATIVE_PATH = /^(?!\/)(?![A-Za-z]:)[^\\]+$/;
+export const PROJECT_PATH = /^(?!\/)(?![A-Za-z]:)(?!(.*\/)?\.\.(\/|$))[^\\]+$/;
 
 const PATH_KEYS = [
   "draft",
@@ -437,6 +451,71 @@ function checkStoryCoverage(coverage: unknown, errors: string[]): void {
     );
   } else if (new Set(exclude).size !== exclude.length) {
     errors.push("storyCoverage.exclude must not list a path twice.");
+  }
+}
+
+/** Smallest and largest size of a preview frame, in CSS pixels. */
+const DEVICE_LIMITS = {
+  width: [240, 3840],
+  height: [240, 4000],
+} as const satisfies Record<keyof DeviceSize, readonly [number, number]>;
+
+function checkReview(review: unknown, errors: string[]): void {
+  if (!isRecord(review)) {
+    errors.push("review must be an object.");
+    return;
+  }
+  checkKeys(review, "review.", errors, { optional: ["breakpoints", "pages"] });
+  if ("breakpoints" in review) checkBreakpoints(review.breakpoints, errors);
+  if ("pages" in review) checkPages(review.pages, errors);
+}
+
+function checkPages(pages: unknown, errors: string[]): void {
+  if (!isRecord(pages)) {
+    errors.push("review.pages must be an object from a route to a path.");
+    return;
+  }
+  for (const [route, path] of Object.entries(pages)) {
+    const label = `review.pages[${JSON.stringify(route)}]`;
+    if (!SITE_PAGE.test(route))
+      errors.push(`${label} must start with one slash and have no spaces.`);
+    if (!matches(path, SITE_PAGE))
+      errors.push(`${label} must be a path of the site, such as "/events/42".`);
+  }
+}
+
+function checkBreakpoints(breakpoints: unknown, errors: string[]): void {
+  if (!isRecord(breakpoints)) {
+    errors.push("review.breakpoints must be an object.");
+    return;
+  }
+  checkKeys(breakpoints, "review.breakpoints.", errors, {
+    optional: DEVICE_IDS,
+  });
+  for (const device of DEVICE_IDS) {
+    if (!(device in breakpoints)) continue;
+    const label = `review.breakpoints.${device}`;
+    const size = breakpoints[device];
+    if (!isRecord(size)) {
+      errors.push(`${label} must be an object with a width and a height.`);
+      continue;
+    }
+    checkKeys(size, `${label}.`, errors, { required: ["width", "height"] });
+    for (const key of ["width", "height"] as const) {
+      if (!(key in size)) continue;
+      const value = size[key];
+      const [min, max] = DEVICE_LIMITS[key];
+      if (
+        typeof value !== "number" ||
+        !Number.isInteger(value) ||
+        value < min ||
+        value > max
+      ) {
+        errors.push(
+          `${label}.${key} must be a whole number from ${min} to ${max}.`,
+        );
+      }
+    }
   }
 }
 

@@ -35,6 +35,9 @@ export interface AgentationDecoratorOptions {
  * Returns a decorator that renders the toolbar next to the story. It renders
  * the story alone on a docs page, in a production build, and when `agentation`
  * is not installed.
+ *
+ * @deprecated Use the review studio, which `design-kit review` starts. This
+ * decorator works in 0.5.x.
  */
 export function createAgentationDecorator(
   options: AgentationDecoratorOptions = {},
@@ -49,7 +52,10 @@ export function createAgentationDecorator(
   } = options;
 
   return (Story, context) =>
-    isDev && context?.viewMode === "story" && !isInsidePrototypeCanvas() ? (
+    isDev &&
+    context?.viewMode === "story" &&
+    !isInsidePrototypeCanvas() &&
+    !isInsideReviewStudio() ? (
       <AgentationFrame
         load={loadAgentation}
         storyId={context.id ?? storyIdFromUrl()}
@@ -84,6 +90,14 @@ function isInsidePrototypeCanvas(): boolean {
   } catch {
     return false;
   }
+}
+
+/** review-frame.ts sets this in a preview of `design-kit review`. */
+function isInsideReviewStudio(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    document.documentElement?.dataset?.designKitReview !== undefined
+  );
 }
 
 function storyIdFromUrl(): string {

@@ -18,6 +18,7 @@ import type {
   CommandResult,
   Diagnostic,
   ExitCode,
+  SharedCliOptions,
 } from "../core/cli-types";
 import {
   type DesignKitConfig,
@@ -74,6 +75,12 @@ import {
   missingUtilsImports,
   replaceModuleSpecifier,
 } from "./doctor";
+import {
+  canLock,
+  describeKeptFiles,
+  describeOpenRecoveries,
+  withFilesLock,
+} from "./recover";
 
 /** Replacements for the network and for child processes in tests. */
 export interface AddDeps {
@@ -226,6 +233,17 @@ export async function runAdd(
   deps: AddDeps = {},
 ): Promise<CommandResult> {
   const result = createResult("add");
+  return changeProject(options, result, (isHeld) =>
+    add(options, deps, result, isHeld),
+  );
+}
+
+async function add(
+  options: AddOptions,
+  deps: AddDeps,
+  result: CommandResult,
+  isHeld?: () => boolean,
+): Promise<CommandResult> {
   const project = loadProject(options.cwd);
   const invalid = options.components.filter(
     (spec) =>
@@ -313,12 +331,19 @@ export async function runAdd(
     return result;
   }
 
-  const transaction = new FileTransaction(deps.transaction);
+  const transaction = new FileTransaction({
+    journal: { appDir: paths.appDir, command: "add" },
+    isHeld,
+    ...deps.transaction,
+  });
   try {
     const run = new AddRun(options, deps, project, transaction, result);
     transaction.snapshot(...run.snapshotPaths());
     await run.execute(install, withoutStory);
     transaction.commit();
+    result.diagnostics.push(
+      ...describeKeptFiles(paths.appDir, result.command, transaction.kept),
+    );
     return result;
   } catch (error) {
     return rollBack(result, transaction, paths, error, {
@@ -404,7 +429,12 @@ class AddRun {
     this.#transaction = transaction;
     this.#result = result;
     this.#packageManager = detectPackageManager(project.paths.appDir);
-    this.#run = deps.runCommand ?? runCommand;
+    const run = deps.runCommand ?? runCommand;
+    this.#run = async (...args) => {
+      const output = await run(...args);
+      transaction.recordCommand();
+      return output;
+    };
     this.#fetch = deps.fetch ?? fetch;
     this.#log = deps.log ?? ((message) => console.error(message));
     this.#localUtils = findLocalUtils(project.paths.appDir, project.components);
@@ -1394,6 +1424,34 @@ export function refuse(
 }
 
 /**
+ * Runs a command that changes the app, while no other one does. It first undoes a
+ * killed command. A dry run only reports that one, and takes no lock.
+ */
+export async function changeProject(
+  { cwd, dryRun }: SharedCliOptions,
+  result: CommandResult,
+  change: (isHeld?: () => boolean) => Promise<CommandResult>,
+): Promise<CommandResult> {
+  if (dryRun) {
+    result.diagnostics.push(
+      ...describeOpenRecoveries(
+        cwd,
+        `Run "${formatDesignKitCommand(cwd, result.command)}" without --dry-run. It restores the files first.`,
+      ),
+    );
+    return change();
+  }
+  // The command refuses a folder that is no app, and leaves nothing in it.
+  if (!canLock(cwd)) return change();
+  return withFilesLock(cwd, result.command, async (recovery, isHeld) => {
+    result.diagnostics.push(...recovery);
+    return recovery.some(({ severity }) => severity === "error")
+      ? refuse(result, 1)
+      : change(isHeld);
+  });
+}
+
+/**
  * Restores the files and turns the error into a result. `unexpected` describes
  * an error that is not a `CommandFailure`.
  */
@@ -1423,6 +1481,9 @@ export function rollBack(
       ),
     );
   }
+  diagnostics.push(
+    ...describeKeptFiles(paths.appDir, result.command, transaction.kept),
+  );
   const refused = refuse(result, failure.exitCode, ...diagnostics);
   if (packagesChanged) {
     const manager = detectPackageManager(paths.appDir);

@@ -76,15 +76,23 @@ export function readKitDriftNotice(appDir: string): string | null {
     const recorded = parsed?.kitVersion;
     // Look for the package manager only when there is a notice to print.
     if (typeof recorded !== "string" || !kitDriftNotice(recorded)) return null;
-    const folders = findProjectFolders(host, root);
-    const packageManager = findPackageManager(host, folders);
-    const prefix = localExecPrefix(packageManager, {
-      yarnClassic: packageManager === "yarn" && findYarnClassic(host, folders),
-    });
-    return kitDriftNotice(recorded, KIT_VERSION, `${prefix} design-kit update`);
+    return kitDriftNotice(
+      recorded,
+      KIT_VERSION,
+      `${findRunner(host, root)} design-kit update`,
+    );
   } catch {
     return null;
   }
+}
+
+/** The start of a command in the project of `appDir`, such as `pnpm exec`. */
+export function findRunner(host: DetectionHost, appDir: string): string {
+  const folders = findProjectFolders(host, appDir);
+  const packageManager = findPackageManager(host, folders);
+  return localExecPrefix(packageManager, {
+    yarnClassic: packageManager === "yarn" && findYarnClassic(host, folders),
+  });
 }
 
 /**

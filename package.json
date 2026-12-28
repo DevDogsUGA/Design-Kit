@@ -1,6 +1,6 @@
 {
   "name": "@devdogsuga/design-kit",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Draft, review, and promote shadcn/ui components with Storybook.",
   "license": "BSD-3-Clause",
   "type": "module",
@@ -33,10 +33,15 @@
       "types": "./dist/storybook-next-navigation.d.ts",
       "default": "./dist/storybook-next-navigation.js"
     },
+    "./storybook/review-frame": {
+      "types": "./dist/storybook-review-frame.d.ts",
+      "default": "./dist/storybook-review-frame.js"
+    },
     "./prototype": {
       "types": "./dist/prototype.d.ts",
       "default": "./dist/prototype.js"
     },
+    "./design-review.schema.json": "./design-review.schema.json",
     "./schema.json": "./schema.json",
     "./package.json": "./package.json"
   },
@@ -44,6 +49,7 @@
     "dist",
     "skills",
     "templates",
+    "design-review.schema.json",
     "schema.json",
     "THIRD_PARTY_NOTICES.md"
   ],
@@ -157,6 +163,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@storybook/addon-a11y": "11.0.7",
     "@storybook/addon-docs": "11.0.7",
     "@storybook/addon-themes": "11.0.7",
@@ -172,15 +179,18 @@
     "@vitejs/plugin-react": "6.3.1",
     "@vitest/browser-playwright": "5.1.2",
     "ajv": "8.20.0",
+    "bippy": "0.6.1",
     "cn": "0.5.2",
     "colorjs.io": "0.7.1",
     "eslint": "10.17.0",
     "eslint-v9": "npm:eslint@9.39.5",
     "eslint-v9-minimum": "npm:eslint@9.30.0",
+    "lucide-react": "1.94.0",
     "playwright": "1.65.0",
     "prettier": "3.10.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-grab": "0.2.0",
     "storybook": "11.0.7",
     "storybook-addon-tag-badges": "4.1.2",
     "tailwindcss": "4.3.5",
@@ -188,6 +198,7 @@
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0",
     "vite": "8.4.4",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "zod": "4.6.7"
   }
 }

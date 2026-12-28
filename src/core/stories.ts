@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import {
   basename,
@@ -14,8 +14,13 @@ import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
   type ComponentsConfig,
   type ResolvedProjectPaths,
-  resolveTsconfigAlias,
+  chooseAliasTarget,
+  createAliasFinder,
+  findImportedFile,
+  SCRIPT_EXTENSION,
+  withoutScriptExtension,
 } from "./paths";
+import { STATUS_TAGS, type StatusTag } from "./status-tags";
 import {
   LUCIDE_REACT_VERSION,
   STORY_REGISTRY,
@@ -28,8 +33,7 @@ type Expression = TsMorph.ts.Expression;
 type SourceFile = TsMorph.ts.SourceFile;
 type TypeNode = TsMorph.ts.TypeNode;
 
-export const STATUS_TAGS = ["open", "proposed", "agreed"] as const;
-export type StatusTag = (typeof STATUS_TAGS)[number];
+export { STATUS_TAGS, type StatusTag };
 
 const PREVIEW_IMPORT = "#.storybook/preview";
 const DOWNLOAD_TIMEOUT_MS = 15_000;
@@ -1315,6 +1319,13 @@ export interface ModuleSpecifier {
   text: string;
   start: number;
   end: number;
+  /**
+   * Names that a static import or export takes from the module, such as
+   * "default". Missing when it may use every name.
+   */
+  names?: string[];
+  /** Set for `@source`, whose files Tailwind only searches for class names. */
+  isSearched?: true;
 }
 
 const MOCK_METHODS =
@@ -1322,8 +1333,9 @@ const MOCK_METHODS =
 
 /**
  * Finds every literal module specifier: `import`, `export from`, `import()`,
- * `import("x").Type`, `require()`, and mock calls such as `vi.mock()`. An
- * `import()` with a computed path is left out.
+ * `import("x").Type`, `require()`, `new URL("./x", import.meta.url)`, and mock
+ * calls such as `vi.mock()`. An `import()` with a computed path and
+ * `import.meta.glob()` are left out.
  */
 export function moduleSpecifiers(
   content: string,
@@ -1332,18 +1344,19 @@ export function moduleSpecifiers(
   const ts = loadTs();
   const file = parseSource(ts, content, fileName);
   const found: ModuleSpecifier[] = [];
-  const add = (node: Node | undefined) => {
+  const add = (node: Node | undefined, names?: string[]) => {
     if (node && ts.isStringLiteralLike(node)) {
       found.push({
         text: node.text,
         start: node.getStart(file) + 1,
         end: node.getEnd() - 1,
+        ...(names && { names }),
       });
     }
   };
   const visit = (node: Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      add(node.moduleSpecifier);
+      add(node.moduleSpecifier, namesTaken(ts, node));
     } else if (ts.isExternalModuleReference(node)) {
       add(node.expression);
     } else if (ts.isImportTypeNode(node)) {
@@ -1358,11 +1371,187 @@ export function moduleSpecifiers(
       ) {
         add(node.arguments[0]);
       }
+    } else if (isFileUrl(ts, node)) {
+      add(node.arguments?.[0]);
     }
     ts.forEachChild(node, visit);
   };
   visit(file);
   return found;
+}
+
+/** True for `new URL("./logo.png", import.meta.url)`, which Vite resolves. */
+function isFileUrl(ts: Ts, node: Node): node is TsMorph.ts.NewExpression {
+  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression)) {
+    return false;
+  }
+  const [path, base] = node.arguments ?? [];
+  return (
+    node.expression.text === "URL" &&
+    path !== undefined &&
+    ts.isStringLiteralLike(path) &&
+    /^\.{1,2}\//.test(path.text) &&
+    base !== undefined &&
+    ts.isPropertyAccessExpression(base) &&
+    base.name.text === "url" &&
+    ts.isMetaProperty(base.expression)
+  );
+}
+
+/** Undefined for `import "x"`, `import * as x`, and `export *`. */
+function namesTaken(
+  ts: Ts,
+  node: TsMorph.ts.ImportDeclaration | TsMorph.ts.ExportDeclaration,
+): string[] | undefined {
+  const isImport = ts.isImportDeclaration(node);
+  const clause = isImport ? node.importClause : node.exportClause;
+  if (!clause) return undefined;
+  const bindings = ts.isImportClause(clause) ? clause.namedBindings : clause;
+  const names =
+    ts.isImportClause(clause) && clause.name !== undefined ? ["default"] : [];
+  if (!bindings) return names;
+  if (!ts.isNamedImports(bindings) && !ts.isNamedExports(bindings)) {
+    return undefined;
+  }
+  return [
+    ...names,
+    ...bindings.elements.map(
+      ({ propertyName, name }) => (propertyName ?? name).text,
+    ),
+  ];
+}
+
+/** One `export ... from` entry. */
+export interface ReExport {
+  specifier: string;
+  /** The exported name. Null for `export *`. */
+  name: string | null;
+  /** Its name in the other module. Null for every name. */
+  source: string | null;
+}
+
+export interface FileExports {
+  /** Values and types that the file exports by name. */
+  names: Set<string>;
+  reExports: ReExport[];
+  /** True when the file only exports from other files. */
+  isIndex: boolean;
+}
+
+/** Reads what a script file exports, and which files that comes from. */
+export function fileExports(content: string, fileName: string): FileExports {
+  const ts = loadTs();
+  const file = parseSource(ts, content, fileName);
+  const names = new Set<string>();
+  const reExports: ReExport[] = [];
+  let isIndex = true;
+  for (const statement of file.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      const { exportClause: clause, moduleSpecifier: from } = statement;
+      const specifier =
+        from && ts.isStringLiteralLike(from) ? from.text : undefined;
+      const add = (name: string | null, source: string | null) => {
+        if (name !== null) names.add(name);
+        if (specifier !== undefined)
+          reExports.push({ specifier, name, source });
+      };
+      if (!clause) add(null, null);
+      else if (ts.isNamespaceExport(clause)) add(clause.name.text, null);
+      else {
+        for (const { propertyName, name } of clause.elements) {
+          add(name.text, (propertyName ?? name).text);
+        }
+      }
+      if (specifier === undefined) isIndex = false;
+      continue;
+    }
+    // A directive such as "use client" is not code.
+    if (
+      ts.isExpressionStatement(statement) &&
+      ts.isStringLiteral(statement.expression)
+    ) {
+      continue;
+    }
+    isIndex = false;
+    if (ts.isExportAssignment(statement)) names.add("default");
+    const modifiers = ts.canHaveModifiers(statement)
+      ? (ts.getModifiers(statement) ?? [])
+      : [];
+    if (!modifiers.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)) {
+      continue;
+    }
+    if (modifiers.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)) {
+      names.add("default");
+    } else if (ts.isVariableStatement(statement)) {
+      for (const { name } of statement.declarationList.declarations) {
+        for (const bound of boundNames(ts, name)) names.add(bound);
+      }
+    } else if (
+      ts.isFunctionDeclaration(statement) ||
+      ts.isClassDeclaration(statement) ||
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement) ||
+      ts.isEnumDeclaration(statement) ||
+      ts.isModuleDeclaration(statement)
+    ) {
+      if (statement.name) names.add(statement.name.text);
+    }
+  }
+  return { names, reExports, isIndex: isIndex && reExports.length > 0 };
+}
+
+/**
+ * Finds the import of the component that a story's meta names. `name` is null
+ * for `import * as Card`. Returns null when the meta has no `component`, or when
+ * the story declares it itself.
+ */
+export function storyComponentImport(
+  content: string,
+  fileName: string,
+): { specifier: string; name: string | null } | null {
+  const ts = loadTs();
+  const file = parseSource(ts, content, fileName);
+  const property = findMetaObject(ts, file)?.properties.findLast(
+    (entry) =>
+      entry.name !== undefined &&
+      (ts.isIdentifier(entry.name) || ts.isStringLiteral(entry.name)) &&
+      entry.name.text === "component",
+  );
+  if (!property) return null;
+  let value: Expression | undefined = ts.isPropertyAssignment(property)
+    ? resolveValue(ts, file, property.initializer)
+    : ts.isShorthandPropertyAssignment(property)
+      ? resolveValue(ts, file, property.name)
+      : undefined;
+  // `Card.Root` belongs to the import of `Card`.
+  while (value && ts.isPropertyAccessExpression(value)) {
+    value = value.expression;
+  }
+  if (!value || !ts.isIdentifier(value)) return null;
+  const local = value.text;
+  for (const statement of file.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteralLike(statement.moduleSpecifier)
+    ) {
+      continue;
+    }
+    const specifier = statement.moduleSpecifier.text;
+    const { name, namedBindings } = statement.importClause ?? {};
+    if (name?.text === local) return { specifier, name: "default" };
+    if (!namedBindings) continue;
+    if (ts.isNamespaceImport(namedBindings)) {
+      if (namedBindings.name.text === local) return { specifier, name: null };
+      continue;
+    }
+    const found = namedBindings.elements.find(
+      (element) => element.name.text === local,
+    );
+    if (found) {
+      return { specifier, name: (found.propertyName ?? found.name).text };
+    }
+  }
+  return null;
 }
 
 /** Returns the syntax errors of a TypeScript file. Types are not checked. */
@@ -1385,15 +1574,29 @@ export function syntaxErrors(content: string, fileName: string): string[] {
 }
 
 export function hasSyntaxErrors(content: string, fileName: string): boolean {
-  return syntaxErrors(content, fileName).length > 0;
+  // The parser already has the errors, and `transpileModule` is slow. Its types
+  // leave out this list.
+  const found: unknown = Reflect.get(
+    parseSource(loadTs(), content, fileName),
+    "parseDiagnostics",
+  );
+  return Array.isArray(found)
+    ? found.length > 0
+    : syntaxErrors(content, fileName).length > 0;
 }
+
+/** Several readers look at one file, one after another. */
+let lastParsed: { content: string; fileName: string; file: SourceFile } | null =
+  null;
 
 export function parseSource(
   ts: Ts,
   content: string,
   fileName: string,
 ): SourceFile {
-  return ts.createSourceFile(
+  if (lastParsed?.content === content && lastParsed.fileName === fileName)
+    return lastParsed.file;
+  const file = ts.createSourceFile(
     fileName,
     content,
     ts.ScriptTarget.Latest,
@@ -1401,15 +1604,13 @@ export function parseSource(
     // A `.ts` file may hold `<T>value`, which does not parse as TSX.
     /\.[cm]?ts$/.test(fileName) ? ts.ScriptKind.TS : ts.ScriptKind.TSX,
   );
+  lastParsed = { content, fileName, file };
+  return file;
 }
 
 // Import paths
 
-const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
-
-export function withoutScriptExtension(path: string): string {
-  return path.replace(SCRIPT_EXTENSION, "");
-}
+export { findImportedFile, withoutScriptExtension };
 
 export function toPosixPath(path: string): string {
   return path.replaceAll("\\", "/");
@@ -1434,7 +1635,7 @@ export interface ProjectImports {
 /** Resolves import paths through tsconfig.json and components.json. */
 export function createProjectImports(
   paths: ResolvedProjectPaths,
-  components: ComponentsConfig,
+  components: Pick<ComponentsConfig, "aliases" | "resolved">,
 ): ProjectImports {
   const { aliases, resolved } = components;
   const folders = (
@@ -1444,13 +1645,14 @@ export function createProjectImports(
       [aliases.components, paths.components],
     ] as const
   ).filter((entry): entry is [string, string] => entry[0] !== undefined);
-  const cache = new Map<string, string | null>();
+  const cache = new Map<string, string[]>();
+  const findAliases = createAliasFinder(paths.appDir);
 
-  const resolveAlias = (specifier: string): string | null => {
-    const target = resolveTsconfigAlias(paths.appDir, specifier);
-    if (target) return target;
+  const findTargets = (specifier: string): string[] => {
+    const targets = findAliases(specifier);
+    if (targets.length > 0) return targets;
     const match = folders.find(([alias]) => specifier.startsWith(`${alias}/`));
-    return match ? join(match[1], specifier.slice(match[0].length + 1)) : null;
+    return match ? [join(match[1], specifier.slice(match[0].length + 1))] : [];
   };
 
   return {
@@ -1458,12 +1660,13 @@ export function createProjectImports(
       if (/^\.{1,2}(\/|$)/.test(specifier)) {
         return resolve(fromFolder, specifier);
       }
-      let target = cache.get(specifier);
-      if (target === undefined) {
-        target = resolveAlias(specifier);
-        cache.set(specifier, target);
+      let targets = cache.get(specifier);
+      if (targets === undefined) {
+        targets = findTargets(specifier);
+        cache.set(specifier, targets);
       }
-      return target;
+      // A new file can change which target wins, so the choice is not cached.
+      return chooseAliasTarget(targets);
     },
     specifier(folder, name, fromFolder) {
       const alias = aliases[folder];
@@ -1475,28 +1678,4 @@ export function createProjectImports(
         : relativeSpecifier(fromFolder, join(paths[folder], name));
     },
   };
-}
-
-const RESOLVED_SUFFIXES = [
-  "",
-  ".tsx",
-  ".ts",
-  ".jsx",
-  ".js",
-  "/index.tsx",
-  "/index.ts",
-];
-
-/**
- * Finds the file behind a resolved import path. `./button.js` finds
- * `button.tsx`, as TypeScript does. Returns null when no file exists.
- */
-export function findImportedFile(path: string): string | null {
-  const candidates = [path, withoutScriptExtension(path)].flatMap((base) =>
-    RESOLVED_SUFFIXES.map((suffix) => base + suffix),
-  );
-  const found = candidates.find((candidate) =>
-    statSync(candidate, { throwIfNoEntry: false })?.isFile(),
-  );
-  return found ? resolve(found) : null;
 }

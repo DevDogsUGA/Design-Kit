@@ -1,0 +1,440 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type CheckIssue,
+  type ItemReview,
+  type StudioAction,
+  type ReviewState,
+  UNCHECKED,
+  type VariationKey,
+} from "../../src/review/contract";
+import { mergeDevices } from "../../src/review/project";
+import type { Outcome } from "../../src/review/ui/data";
+import { createReportQueue, issuesOf } from "../../src/review/ui/reports";
+import type { ColorScheme } from "../../src/theme/types";
+
+const phone = "plain/phone/light";
+const desktop = "plain/desktop/light";
+const contrast: CheckIssue = { rule: "contrast", text: "Too pale" };
+const play: CheckIssue = { rule: "play", text: "Expected 1" };
+
+/** A server that answers only when the test says so, and a page that reads it. */
+function start() {
+  let code = "one";
+  let decision = "a";
+  let colorSchemes: ColorScheme[] = ["light"];
+  let revision = 0;
+  let approving: ReviewState["approving"] = null;
+  let isReachable = true;
+  const saved = new Map<VariationKey, CheckIssue[]>();
+  const sourceNow = () => `${code} ${decision}`;
+  const state = (): ReviewState => ({
+    revision,
+    reviewer: null,
+    project: { items: [], devices: mergeDevices(), colorSchemes },
+    designs: [],
+    decisions: [],
+    changes: [],
+    comments: [],
+    hasAgent: false,
+    items: {
+      tag: {
+        status: "ready",
+        ...{ source: sourceNow(), code, earlierMoves: [] },
+        uses: [],
+        usedBy: [],
+        decisions: [],
+        changes: [],
+        variations: [],
+        missing: [],
+        approval: null,
+      } satisfies ItemReview,
+    },
+    approving,
+    problems: [],
+  });
+  const requests: {
+    results: [VariationKey, ...string[]][];
+    asked: VariationKey[];
+    answer: () => void;
+  }[] = [];
+  const failures: (string | null)[] = [];
+  const again: VariationKey[] = [];
+  let refusal: string | null = null;
+  function act(action: StudioAction): Promise<Outcome> {
+    if (action.type !== "report-checks") throw new Error(action.type);
+    return new Promise((done) => {
+      requests.push({
+        results: action.results.map(({ variation, issues }) => [
+          variation,
+          ...issues.map(({ rule }) => rule),
+        ]),
+        asked: action.results
+          .filter(({ isAsked }) => isAsked)
+          .map(({ variation }) => variation),
+        answer() {
+          if (!isReachable) {
+            done({ ok: false, error: "No answer." });
+            return;
+          }
+          revision += 1;
+          const isGone = action.results.some(
+            ({ variation }) =>
+              !colorSchemes.some((scheme) => variation.endsWith(scheme)),
+          );
+          const error =
+            refusal ??
+            (action.source !== sourceNow()
+              ? "Tag changed."
+              : isGone
+                ? "Tag has no such variation."
+                : null);
+          if (error !== null || approving) {
+            done({ ok: false, error: error ?? "Wait.", state: state() });
+            return;
+          }
+          for (const { variation, issues } of action.results)
+            saved.set(variation, issues);
+          done({ ok: true, state: state() });
+        },
+      });
+    });
+  }
+  const queue = createReportQueue(act, {
+    onFailure: (failure) => failures.push(failure && failure.error),
+    onUnsaved: (reports) =>
+      again.push(...reports.map(({ variation }) => variation)),
+  });
+  const read = () => queue.update(state());
+  read();
+  const item = { id: "tag", file: "tag.stories.tsx" };
+  const add = (issues: CheckIssue[], variation: VariationKey = phone) =>
+    queue.add({ item, variation, result: { code, issues } });
+  /** The reviewer runs the check of the phone again. */
+  const rerun = (issues: CheckIssue[]) =>
+    queue.add({
+      ...{ item, variation: phone, isAsked: true },
+      result: { code, issues },
+    });
+  return {
+    ...{ queue, requests, failures, again, read, add, rerun, saved },
+    async report(issues: CheckIssue[], variation?: VariationKey) {
+      add(issues, variation);
+      await vi.advanceTimersByTimeAsync(300);
+    },
+    async answer() {
+      requests.at(-1)?.answer();
+      await vi.advanceTimersByTimeAsync(0);
+    },
+    rulesOf: (key: VariationKey) => saved.get(key)?.map(({ rule }) => rule),
+    edit(next: string) {
+      code = next;
+      saved.clear();
+      revision += 1;
+    },
+    decide(next: string) {
+      decision = next;
+      revision += 1;
+    },
+    /** The settings of the app have other color schemes. */
+    color(next: ColorScheme[]) {
+      colorSchemes = next;
+      revision += 1;
+    },
+    approve(isRunning: boolean) {
+      approving = isRunning ? { item: "chip", step: "Running" } : null;
+      revision += 1;
+    },
+    /** Something else in the review, such as the end of a command. */
+    change: () => (revision += 1),
+    refuse: (error: string | null) => (refusal = error),
+    connect: (isOn: boolean) => (isReachable = isOn),
+  };
+}
+
+describe("the queue of check results", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("sends every result, also one that looks saved already", async () => {
+    const page = start();
+    await page.report([contrast]);
+    await page.answer();
+    page.read();
+    // Another studio saves a pass, and this page has not read it yet.
+    page.saved.set(phone, []);
+    await page.report([contrast]);
+    await page.answer();
+    expect(page.requests).toHaveLength(2);
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+  });
+  it("sends one request at a time, with what came in between", async () => {
+    const page = start();
+    await page.report([]);
+    await page.report([contrast]);
+    await page.report([], desktop);
+    expect(page.requests).toHaveLength(1);
+    await page.answer();
+    expect(page.requests[1]?.results).toEqual([[phone, "contrast"], [desktop]]);
+  });
+  it("keeps the reviewer's request when a preview opens before it is sent", async () => {
+    const page = start();
+    page.rerun([]);
+    await page.report([contrast]);
+    expect(page.requests).toMatchObject([
+      { results: [[phone, "contrast"]], asked: [phone] },
+    ]);
+  });
+  it("keeps the reviewer's request when it is refused and a preview waits", async () => {
+    const page = start();
+    page.rerun([]);
+    await vi.advanceTimersByTimeAsync(300);
+    page.add([contrast]);
+    page.decide("b");
+    await page.answer();
+    expect(page.requests).toHaveLength(2);
+    expect(page.requests[1]).toMatchObject({
+      ...{ results: [[phone, "contrast"]], asked: [phone] },
+    });
+  });
+  it("keeps the reviewer's request of a result that could not be saved", async () => {
+    const page = start();
+    page.refuse("Another command is changing the files.");
+    page.rerun([play]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    page.refuse(null);
+    await page.report([]);
+    expect(page.requests[1]).toMatchObject({
+      ...{ results: [[phone, "play"]], asked: [phone] },
+    });
+  });
+  it("keeps a failed play function that a later preview does not have", async () => {
+    const page = start();
+    page.add([play]);
+    await page.report([contrast]);
+    expect(page.requests[0]?.results).toEqual([[phone, "play", "contrast"]]);
+    await page.answer();
+    // A rerun of the reviewer replaces it.
+    page.add([play]);
+    page.rerun([]);
+    await page.report([]);
+    expect(page.requests[1]).toMatchObject({
+      ...{ results: [[phone]], asked: [phone] },
+    });
+  });
+  it("joins no reports about different code", async () => {
+    const page = start();
+    page.rerun([play]);
+    page.edit("two");
+    page.read();
+    await page.report([]);
+    expect(page.requests).toMatchObject([{ results: [[phone]], asked: [] }]);
+  });
+  it("runs a check again when a decision changed on the way", async () => {
+    const page = start();
+    await page.report([contrast]);
+    page.decide("b");
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(page.requests).toHaveLength(1);
+    expect(page.again).toEqual([phone]);
+    // Nothing failed that the reviewer should know.
+    expect(page.failures).toEqual([null]);
+  });
+  it("sends no result about other code", async () => {
+    const page = start();
+    await page.report([]);
+    page.edit("two");
+    await page.answer();
+    expect(page.requests).toHaveLength(1);
+    expect(page.failures).toEqual([null]);
+    expect(page.rulesOf(phone)).toBeUndefined();
+  });
+  it("drops a result whose color scheme left the app", async () => {
+    const page = start();
+    page.add([]);
+    page.color(["dark"]);
+    page.read();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(page.requests).toEqual([]);
+    expect(await page.queue.flush()).toBeNull();
+    expect(page.again).toEqual([]);
+  });
+  it("lets an approval start when a color scheme left on the way", async () => {
+    const page = start();
+    await page.report([]);
+    page.add([], "plain/phone/dark");
+    // The page has not read the review again.
+    page.color(["dark"]);
+    await page.answer();
+    await page.answer();
+    expect(page.saved.has("plain/phone/dark")).toBe(true);
+    expect(page.failures).toEqual([null]);
+    expect(await page.queue.flush()).toBeNull();
+  });
+  it("runs a check again when the command that held it up has ended", async () => {
+    const page = start();
+    page.refuse("Another command is changing the files.");
+    await page.report([]);
+    await page.report([contrast], desktop);
+    await page.answer();
+    await page.answer();
+    page.read();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(page.again).toEqual([]);
+    expect(page.failures.at(-1)).toBe("Another command is changing the files.");
+    // Another studio saves a newer failure as soon as the command has ended.
+    page.refuse(null);
+    page.saved.set(phone, [contrast]);
+    page.change();
+    page.read();
+    expect(page.again).toEqual([phone, desktop]);
+    expect(page.failures.at(-1)).toBeNull();
+    page.change();
+    page.read();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(page.again).toHaveLength(2);
+    expect(page.requests).toHaveLength(2);
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+  });
+  it("runs a check again a little later when the server gave no answer", async () => {
+    const page = start();
+    page.connect(false);
+    await page.report([contrast]);
+    await page.answer();
+    expect(page.failures).toEqual(["No answer."]);
+    expect(page.again).toEqual([]);
+    page.connect(true);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(page.again).toEqual([phone]);
+    expect(page.requests).toHaveLength(1);
+  });
+  it("lets no approval start before such a check has a new result", async () => {
+    const page = start();
+    const approve = async () => {
+      const done = page.queue.flush();
+      await page.answer();
+      return (await done)?.error ?? null;
+    };
+    page.refuse("Another command is changing the files.");
+    await page.report([contrast]);
+    await page.answer();
+    expect(await approve()).toBe("Another command is changing the files.");
+    page.refuse(null);
+    page.change();
+    page.read();
+    expect(await approve()).toContain("result of tag could not be saved");
+    page.add([], desktop);
+    expect(await approve()).toContain("runs again");
+    page.add([]);
+    expect(await approve()).toBeNull();
+    expect(page.requests).toHaveLength(3);
+    // The new code has no results at all, so the server refuses the approval.
+    page.decide("b");
+    page.add([]);
+    expect(await approve()).toContain("runs again");
+    page.edit("two");
+    page.read();
+    expect(await approve()).toBeNull();
+  });
+  it("says before an approval whether everything is saved", async () => {
+    const page = start();
+    const done = vi.fn();
+    page.add([contrast]);
+    void page.queue.flush().then(done);
+    await vi.advanceTimersByTimeAsync(0);
+    // A result that comes now must be saved first too.
+    page.add([], desktop);
+    await page.answer();
+    expect(done).not.toHaveBeenCalled();
+    await page.answer();
+    expect(done).toHaveBeenCalledExactlyOnceWith(null);
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+    page.connect(false);
+    page.add([]);
+    void page.queue.flush().then(done);
+    await page.answer();
+    expect(done).toHaveBeenLastCalledWith(
+      expect.objectContaining({ error: "No answer." }),
+    );
+  });
+  it("asks for the checks again that an approval interrupted", async () => {
+    const page = start();
+    // The approval starts while this one is on its way.
+    await page.report([]);
+    page.approve(true);
+    await page.answer();
+    await page.report([], desktop);
+    expect(page.requests).toHaveLength(1);
+    expect(page.again).toEqual([]);
+    expect(page.failures.every((failure) => failure === null)).toBe(true);
+    // A draft has other code, and perhaps another id.
+    page.edit("two");
+    page.approve(false);
+    page.read();
+    expect(page.again).toEqual([phone, desktop]);
+    page.read();
+    expect(page.again).toHaveLength(2);
+  });
+  it("opens a check again without a request of the reviewer", async () => {
+    const page = start();
+    page.rerun([play]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    page.queue.takeBack("tag");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(page.requests).toMatchObject([
+      { results: [[phone, "play"]], asked: [phone] },
+      { results: [[phone, UNCHECKED]], asked: [] },
+    ]);
+  });
+  it("opens a check again when an edit comes just after its result", async () => {
+    const page = start();
+    await page.report([]);
+    await page.answer();
+    page.queue.takeBack("chip");
+    page.queue.takeBack("tag");
+    page.queue.takeBack("tag");
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    expect(page.requests).toHaveLength(2);
+    expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
+    await page.report([]);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(6000);
+    page.queue.takeBack("tag");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(page.requests).toHaveLength(3);
+  });
+});
+
+describe("what a finished story says about its checks", () => {
+  const finished = {
+    report: null,
+    failures: [],
+    isDocs: false,
+    isAxeOff: false,
+    isAxeInstalled: true,
+  };
+  const error = { rule: "error", text: "No such component" };
+  it.each([
+    ["a report without a finding", { report: [] }, []],
+    ["a report with a finding", { report: [contrast] }, ["contrast"]],
+    ["no report, with the addon", {}, [UNCHECKED]],
+    ["no report, without the addon", { isAxeInstalled: false }, []],
+    ["no report, because axe is off", { isAxeOff: true }, []],
+    ["a docs page", { isDocs: true }, []],
+    // A waiver of "play" must not close the check that axe left open.
+    ["a failed play function", { failures: [play] }, ["play", UNCHECKED]],
+    [
+      "a failed play function and a report",
+      { failures: [play], report: [] },
+      ["play"],
+    ],
+    // Nothing can waive it, so the story runs again anyway.
+    ["a story that did not render", { failures: [error] }, ["error"]],
+  ])("%s", (_, story, rules) => {
+    const issues = issuesOf({ ...finished, ...story });
+    expect(issues.map(({ rule }) => rule)).toEqual(rules);
+  });
+});
