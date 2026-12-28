@@ -1,17 +1,18 @@
 /**
  * What the site preview changes in Cloudflare's dev tools. Their local databases
  * are files, and another program writes them. So the preview works on a copy
- * from its start. A page shows the data that the app has, and a form in the
- * preview changes only the copy. Two tools that use one folder of the app also
- * use one copy.
+ * from its start. A page shows the data that the app had then, and a form in the
+ * preview changes only the copy. Two tools that share data in the app, also
+ * through a link, share its copy.
  *
  * A remote binding reaches the real service instead, so it is off until
- * `review.remoteBindings` in design-kit.json turns it on. Nothing opens the
- * preview to other computers, whatever that key says.
+ * `review.remoteBindings` in design-kit.json turns it on. Whatever that key
+ * says, no tunnel opens, and a Worker that wrangler starts answers only on this
+ * computer. `site-host.ts` does the same for the servers of Node.
  */
 import { createHash } from "node:crypto";
 import {
-  cpSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -19,6 +20,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
@@ -35,8 +38,8 @@ export interface CloudflareTools {
 }
 
 /** The message is for the reviewer, so nobody needs the stack. */
-export class RemoteBindingsError extends Error {
-  override name = "RemoteBindingsError";
+export class SiteStartError extends Error {
+  override name = "SiteStartError";
 }
 
 type Options = Readonly<Record<string, unknown>>;
@@ -225,7 +228,7 @@ export const cloudflare = (options) =>
         ({ name }) => name === "vite-plugin-cloudflare",
       );
       if (found.length > 0 || isHidden)
-        throw new RemoteBindingsError(messageFor(found));
+        throw new SiteStartError(messageFor(found));
     },
   };
 }
@@ -257,6 +260,9 @@ const STARTERS = [
   "experimental_getWranglerCommands",
 ];
 
+/** A function of wrangler, and what the preview cannot do for it. */
+type Refusal = [name: string, problem: string];
+
 interface WorkerLimits {
   remoteBindings: boolean;
   copyOf: CopyOf;
@@ -275,8 +281,14 @@ function changeWorkers(wrangler: Options, limits: WorkerLimits): Options {
     canForget: isCall(wrangler.createTestHarness),
   });
   const refused = [
-    ...(limits.remoteBindings ? [] : SESSIONS),
-    ...(isChanged ? [] : STARTERS),
+    ...(limits.remoteBindings ? [] : SESSIONS).map(
+      (name) =>
+        [name, `turn off remote bindings there.\n${REASON}`] satisfies Refusal,
+    ),
+    // Without a copy of the data, remote bindings make no difference.
+    ...(isChanged ? [] : STARTERS).map(
+      (name) => [name, NO_COPY] satisfies Refusal,
+    ),
   ];
   return {
     // It opens the tunnel itself, whatever the `DevEnv` has.
@@ -286,15 +298,15 @@ function changeWorkers(wrangler: Options, limits: WorkerLimits): Options {
     }),
     ...Object.fromEntries(
       refused
-        .filter((name) => isCall(wrangler[name]))
-        .map((name) => [
+        .filter(([name]) => isCall(wrangler[name]))
+        .map(([name, problem]) => [
           name,
           // Wrangler answers the same when no binding is remote.
           /maybeStart/i.test(name)
             ? () => Promise.resolve(null)
             : function refuse() {
-                throw new RemoteBindingsError(
-                  messageForStart(name, limits.remoteBindings),
+                throw new SiteStartError(
+                  `The site preview did not start, because the app calls ${name} of wrangler, and the preview cannot ${problem}`,
                 );
               },
         ]),
@@ -414,52 +426,151 @@ function pluginState(address: string): string {
  */
 type CopyOf = (path: string) => string;
 
+/** How often the preview copies data that another program changes meanwhile. */
+const COPY_TURNS = 10;
+const COPY_PAUSE_MS = 50;
+/** Files that SQLite keeps beside a database. The first has its newest rows. */
+const BESIDE = ["-wal", "-journal", "-shm"];
+
+/** Where the private copy of each folder and file is, by its real path. */
+type Places = Map<string, string>;
+
 /**
- * Copies each folder once. A running Worker keeps its files open, so a second
- * tool or a restart of Vite gets the copy that is there.
+ * Copies each folder and file once. A running Worker keeps its files open, so a
+ * second tool or a restart of Vite gets the copy that is there. A second way to
+ * the same data becomes a link to its copy. So two tools share in the preview
+ * what they share in the app, and a circle of links ends. No link leads out of
+ * the copy, because a page would change the app's own data through it.
  */
 function createCopies(folder: string): CopyOf {
   rmSync(folder, { recursive: true, force: true });
   const root = realPath(folder);
+  // The app can have its data in a folder with the preview's own cache.
+  const cache = realPath(dirname(folder));
+  const places: Places = new Map();
   const copies = new Map<string, string>();
   return (path) => {
-    const from = realPath(path);
     // Wrangler gives a Worker its own options back, with the path of the copy.
-    if (from.startsWith(root + sep)) return dirname(from);
+    const parent = dirname(resolve(path));
+    if (isIn(realPath(parent), root)) return parent;
+    const from = realPath(path);
     const known = copies.get(from);
     if (known !== undefined) return known;
     const copy = join(folder, String(copies.size + 1));
-    copies.set(from, copy);
-    mkdirSync(join(copy, "v3"), { recursive: true });
-    const isWanted = (file: string) =>
-      // Traces of old requests, which no page reads.
-      basename(file) !== "observability" && hasEnd(file);
-    for (const name of existsSync(from) ? readdirSync(from) : []) {
-      const entry = join(from, name);
-      // Node looks at the entry itself before it calls the filter.
-      if (isWanted(entry))
-        cpSync(entry, join(copy, "v3", name), {
-          recursive: true,
-          // A page would change the app's own data through a link. Node 22 and
-          // 24 follow the links inside a folder only when there is a filter.
-          dereference: true,
-          filter: isWanted,
-        });
+    for (let turn = 1; turn <= COPY_TURNS; turn += 1) {
+      rmSync(copy, { recursive: true, force: true });
+      mkdirSync(copy, { recursive: true });
+      const made = copyData(from, join(copy, "v3"), { places, cache });
+      if (made) {
+        for (const [real, place] of made) places.set(real, place);
+        copies.set(from, copy);
+        return copy;
+      }
+      // The caller cannot wait for a promise.
+      const nobody = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(nobody, 0, 0, COPY_PAUSE_MS);
     }
-    return copy;
-
-    /** False for a link to nowhere, and for a folder that has itself in it. */
-    function hasEnd(file: string): boolean {
-      const place = existsSync(file) ? realPath(file) : null;
-      // The copies are in it too, and Node refuses to copy a folder into itself.
-      if (place === null || isIn(root, place)) return false;
-      if (!lstatSync(file).isSymbolicLink()) return true;
-      for (let at = dirname(file); at !== from; at = dirname(at))
-        if (isIn(realPath(at), place)) return false;
-      return !isIn(from, place);
-    }
+    throw new SiteStartError(
+      `The site preview did not start, because another program keeps changing the local data in ${from}, so the preview cannot copy it as it is at one moment. Stop that program, such as the app's own dev server, until the preview has started.`,
+    );
   };
 }
+
+/**
+ * Copies the folder `from` to `to`. Returns the places of the new copies, or null
+ * when something changed the data meanwhile. The parts of a database would then
+ * not fit together.
+ */
+function copyData(
+  from: string,
+  to: string,
+  { places, cache }: { places: Places; cache: string },
+): Places | null {
+  const made: Places = new Map();
+  /** How each path was before the copy. */
+  const seen = new Map<string, string>();
+  try {
+    if (existsSync(from)) copyReal(from, to);
+    else mkdirSync(to);
+    return [...seen].every(([path, before]) => stampOf(path) === before)
+      ? made
+      : null;
+  } catch (error) {
+    if (isGone(error)) return null;
+    throw error;
+  }
+
+  function look(path: string): void {
+    if (!seen.has(path)) seen.set(path, stampOf(path));
+  }
+
+  /** `path` can be a link. */
+  function copyEntry(path: string, target: string): void {
+    look(path);
+    if (!lstatSync(path).isSymbolicLink()) {
+      copyReal(path, target);
+      return;
+    }
+    const real = targetOf(path);
+    if (real === null) return;
+    copyReal(real, target);
+    if (statSync(real).isDirectory()) return;
+    // A tool looks for them beside the file that a link leads to.
+    for (const end of BESIDE) {
+      look(real + end);
+      if (seen.get(real + end) !== "") copyReal(real + end, target + end);
+    }
+  }
+
+  function copyReal(real: string, target: string): void {
+    // The second is a file beside a database that is here through a link.
+    if (isIn(real, cache) || stampOf(target) !== "") return;
+    look(real);
+    const stats = statSync(real);
+    const known = made.get(real) ?? places.get(real);
+    if (known !== undefined) {
+      if (stats.isDirectory()) symlinkSync(known, target, "junction");
+      // On Windows, a link to a file needs a right that most people lack.
+      else if (process.platform === "win32") copyFileSync(known, target);
+      else symlinkSync(known, target);
+      return;
+    }
+    if (stats.isDirectory()) {
+      made.set(real, target);
+      mkdirSync(target);
+      for (const name of readdirSync(real))
+        // Only traces of old requests. The app's dev server adds some with each
+        // request, and no page of the app reads them.
+        if (real !== from || name !== "observability")
+          copyEntry(join(real, name), join(target, name));
+    } else if (stats.isFile()) {
+      made.set(real, target);
+      copyFileSync(real, target);
+    }
+  }
+}
+
+/** Another text after each change of a file or a folder. Empty without one. */
+function stampOf(path: string): string {
+  const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return stats
+    ? [stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(":")
+    : "";
+}
+
+/** Null for a link to nowhere, or to itself. */
+function targetOf(link: string): string | null {
+  try {
+    return realpathSync.native(link);
+  } catch {
+    return null;
+  }
+}
+
+const isGone = (error: unknown): boolean =>
+  error instanceof Error &&
+  "code" in error &&
+  (error.code === "ENOENT" || error.code === "ENOTDIR");
 
 /** Both are real paths. True also when they are the same. */
 const isIn = (path: string, folder: string): boolean =>
@@ -593,12 +704,8 @@ function messageFor(found: readonly RemoteBinding[]): string {
 const REASON =
   "A remote binding reaches the real service, so a form in the preview could change real data. To allow that, set review.remoteBindings to true in design-kit.json.";
 
-function messageForStart(name: string, remoteBindings: boolean): string {
-  const start = `The site preview did not start, because the app calls ${name} of wrangler, and the preview cannot`;
-  return remoteBindings
-    ? `${start} give it a copy of the local data in this version of wrangler. A form in the preview could change the app's own data.`
-    : `${start} turn off remote bindings there.\n${REASON}`;
-}
+const NO_COPY =
+  "give it a copy of the local data in this version of wrangler. A form in the preview could change the app's own data. Another version of wrangler may work.";
 
 function isCall(value: unknown): value is (...args: unknown[]) => unknown {
   return typeof value === "function";

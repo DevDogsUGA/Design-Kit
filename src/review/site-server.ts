@@ -8,8 +8,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as Vite from "vite";
 import { stopWithReview } from "../storybook/review-plugin";
-import { RemoteBindingsError, wrapCloudflare } from "./site-cloudflare";
+import { SiteStartError, wrapCloudflare } from "./site-cloudflare";
 import type { SiteFrameOptions } from "./site-frame";
+import { listenOnlyHere } from "./site-host";
 import { sitePlugin } from "./site-plugin";
 import { keepWritesOut } from "./site-writes";
 
@@ -67,6 +68,8 @@ async function run({
   process.once("SIGINT", () => void stop());
   stopWithReview(() => void stop());
 
+  // Before the config of the app runs, because it can start a server too.
+  listenOnlyHere();
   process.env.TSR_TMP_DIR = join(folder, "tanstack");
   process.env.MINIFLARE_CACHE_DIR = join(folder, "miniflare");
   const { check } = wrapCloudflare({
@@ -102,6 +105,6 @@ async function run({
 const [, , options] = process.argv;
 if (options)
   await run(JSON.parse(options)).catch((error: unknown) => {
-    console.error(error instanceof RemoteBindingsError ? error.message : error);
+    console.error(error instanceof SiteStartError ? error.message : error);
     process.exit(1);
   });
