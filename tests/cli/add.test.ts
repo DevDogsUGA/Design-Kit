@@ -557,10 +557,16 @@ describe("corrections", () => {
         "../ui/button",
         { "#ui": `./${UI}/index.ts`, "#ui/*.js": `./${UI}/*.tsx` },
       ],
+      ["../ui/button", { "#ui/*": `./${UI}/*.ts` }],
+      [
+        "../ui/button",
+        { "#ui/*": `./${UI}/*.tsx`, "#ui/button": "./src/legacy/button.tsx" },
+      ],
     ])("imports %s with the imports %j", async (specifier, imports) => {
       setImports(imports);
       write(`${UI}/index.ts`, 'export * from "./button";\n');
       write(`${UI}/button.tsx`, component("button"));
+      write("src/legacy/button.tsx", component("button"));
       // shadcn leaves an import that it cannot place.
       const source = component(
         "dialog",
@@ -577,6 +583,41 @@ describe("corrections", () => {
           `import { Button } from "${specifier}";`,
         );
       expect(resolveType(specifier)).toBe(join(dir, UI, "button.tsx"));
+    });
+
+    it("corrects an import from shadcn that finds no file", async () => {
+      setImports({
+        "#ui/*": `./${UI}/*.ts`,
+        "#hooks/*": "./src/hooks/*",
+        "#lib/*": "./src/lib/*",
+      });
+      write("components.json", {
+        style: "radix-nova",
+        tailwind: { css: THEME },
+        aliases: {
+          ...{ components: "~/components", ui: "#ui" },
+          ...{ hooks: "#hooks", utils: "#lib/helpers" },
+        },
+      });
+      write("src/lib/helpers.ts", "export const cn = String;\n");
+      write("src/hooks/use-x.ts", "export const useX = 1;\n");
+      write(`${UI}/button.tsx`, component("button"));
+      const source = component(
+        "dialog",
+        'import { Button } from "#ui/button";\nimport { useX } from "#hooks/use-x";\nimport { cn } from "cn";',
+      );
+      await add("dialog", {
+        runCommand: fakeCommands({ dialog: { "dialog.tsx": source } }),
+      });
+      const text = read(`${DRAFT}/dialog.tsx`);
+      for (const specifier of [
+        "../ui/button",
+        "../../hooks/use-x",
+        "../../lib/helpers",
+      ]) {
+        expect(text).toContain(`from "${specifier}"`);
+        expect(resolveType(specifier)).toBeDefined();
+      }
     });
 
     it.each([true, false])(

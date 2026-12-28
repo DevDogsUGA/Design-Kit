@@ -1197,15 +1197,48 @@ export const X = [A, B, styles, load, computed, cn];
     [{ "#ui": `./${UI}/index.ts` }, "./components/ui/button"],
     [{ "#ui/*": `./${UI}/*` }, "./components/ui/button"],
     [{ "#ui/*": `./${UI}/*.tsx` }, "#ui/button"],
+    [{ "#ui/*": `./${UI}/*.ts` }, "./components/ui/button"],
+    [
+      { "#ui/*": `./${UI}/*.tsx`, "#ui/button": "./src/legacy/button.tsx" },
+      "./components/ui/button",
+    ],
   ])("writes an import that works for %j", async (imports, expected) => {
     configure(UI, "#ui");
     write("package.json", {
       ...{ name: "app", packageManager: "pnpm@12.21.0", imports },
     });
     draft("button");
+    write("src/legacy/button.tsx", "");
     write("src/app.tsx", 'import { X } from "~/components/ui-draft/button";\n');
-    await promote("button");
+    const plan = await promote("button", { dryRun: true });
+    const result = await promote("button");
+    expect(result.updated).toContain("src/app.tsx");
+    expect(plan.updated).toEqual(result.updated);
     expect(read("src/app.tsx")).toBe(`import { X } from "${expected}";\n`);
+  });
+
+  it("follows imports of a draft through an entry in package.json", async () => {
+    configure(UI, "#ui");
+    write("package.json", {
+      ...{ name: "app", packageManager: "pnpm@12.21.0" },
+      imports: {
+        "#ui/*": `./${UI}/*.tsx`,
+        "#drafts/*": `./${DRAFT}/*.tsx`,
+        "#icon": `./${DRAFT}/button.icon.ts`,
+      },
+    });
+    draft("button");
+    write(`${DRAFT}/button.icon.ts`, "export const icon = 1;\n");
+    draft("card", 'import "#drafts/button";\nexport const X = 1;\n');
+    write("src/app.tsx", 'import "#drafts/button";\nimport "#icon";\n');
+    expect((await promote("card")).diagnostics).toContainEqual(
+      expect.objectContaining({ id: "promote.draft-dependency" }),
+    );
+    await promote("button");
+    expect(read("src/app.tsx")).toBe(
+      'import "#ui/button";\nimport "./components/ui/button.icon";\n',
+    );
+    expect(read(`${DRAFT}/card.tsx`)).toContain('import "#ui/button";');
   });
 
   it("rewrites module code in MDX, and leaves examples and text alone", async () => {

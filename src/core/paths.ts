@@ -315,6 +315,15 @@ interface TsconfigPaths {
   paths: Record<string, string[]>;
 }
 
+/**
+ * ts-morph carries its own TypeScript, so this works in a project that has not
+ * installed one. It loads on first use, because it is slow and most callers of
+ * this module never need it.
+ */
+function loadTs(): typeof TsMorph.ts {
+  return (createRequire(import.meta.url)("ts-morph") as typeof TsMorph).ts;
+}
+
 /** Lists the `paths` of a tsconfig file, then those of the projects it references. */
 function readTsconfigPaths(
   file: string,
@@ -324,10 +333,7 @@ function readTsconfigPaths(
   if (seen.has(file) || !(host?.isFile ?? existsSync)(file)) return [];
   seen.add(file);
 
-  // ts-morph carries its own TypeScript, so this works in a project that has
-  // not installed one. It loads here because it is slow and most callers of
-  // this module never need it.
-  const { ts } = createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
+  const ts = loadTs();
   const folder = dirname(file);
   const references: [path: string, from: string][] = [];
   const sys = {
@@ -784,31 +790,145 @@ export function namesFile(path: string, host?: FileHost): boolean {
 export const findIndexFolder = (file: string): string | null =>
   withoutScriptExtension(basename(file)) === "index" ? dirname(file) : null;
 
+/** What an import leads to, compared with the file that it should lead to. */
+export type ImportMatch =
+  /** TypeScript and Vite both find the file. */
+  | "same"
+  /** An entry names another file, which may not exist, or a package. */
+  | "other"
+  /** An entry covers the import or its alias, but TypeScript finds no file. */
+  | "none"
+  /** No entry covers it. The alias may come from the Vite config. */
+  | "unknown";
+
+export interface ImportResolver {
+  /**
+   * The absolute path that an entry of tsconfig.json or of `imports` in
+   * package.json gives an import. The path may lack a file extension, and the
+   * file may not exist. Null for a package, and undefined without an entry.
+   */
+  resolve(specifier: string): string | null | undefined;
+  /** `file` is absolute and has its extension. */
+  match(specifier: string, file: string, fromFolder: string): ImportMatch;
+}
+
 /**
- * Reports whether an import such as "#ui/button" finds a component in the
- * folder of the alias "#ui". TypeScript adds no file extension to the result of
- * an `imports` entry, so `"#ui/*": "./src/ui/*"` does not find it. An alias that
- * nothing here knows may come from the Vite config, so it counts as found.
+ * Answers where the imports of an app lead. `moves` maps the old path of a file
+ * to its new one, and `match` answers as if the files had moved already. It asks
+ * TypeScript, because TypeScript is stricter than Vite: it adds no extension to
+ * an entry of `imports`, so `"#ui/*": "./src/ui/*"` finds no "#ui/button".
  */
-export function canImportThrough(
+export function createImportResolver(
   appDir: string,
-  alias: string,
-  host?: FileHost,
-): boolean {
+  moves: ReadonlyMap<string, string> = new Map(),
+): ImportResolver {
   const root = resolve(appDir);
-  const file = `${alias}/${ANY_FILE}`;
-  if (resolveTsconfigAlias(root, file, host) !== null) return true;
-  if (alias.startsWith("#")) {
-    const imports = readJson(join(root, "package.json"), host)?.imports;
-    const target = isObject(imports) ? findImportsEntry(imports, file) : null;
-    if (target !== null)
-      return (
-        !target.startsWith("./") ||
-        (withoutScriptExtension(basename(target)) === ANY_FILE &&
-          SCRIPT_EXTENSION.test(target))
+  const added = new Set(moves.values());
+  const isFile = (path: string): boolean => {
+    const file = resolve(path);
+    return added.has(file) || (!moves.has(file) && isFileOnDisk(file));
+  };
+  const findFile = (path: string) => findImportedFile(path, undefined, isFile);
+  const findAliases = createAliasFinder(root);
+  let imports: Record<string, unknown> | undefined;
+  const readImports = () => (imports ??= readImportsMap(root));
+  const findEntry = (name: string): string | null =>
+    name.startsWith("#") ? findImportsEntry(readImports(), name) : null;
+
+  /** The file that TypeScript finds. It tries the entries of tsconfig.json first. */
+  const findTyped = (specifier: string, fromFolder: string): string | null => {
+    const ts = loadTs();
+    const { resolvedModule } = ts.resolveModuleName(
+      specifier.replaceAll("\\", "/"),
+      join(fromFolder, "import.tsx").replaceAll("\\", "/"),
+      {
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        paths: {
+          [specifier]: findAliases(specifier).map((target) =>
+            target.replaceAll("\\", "/"),
+          ),
+        },
+      },
+      {
+        fileExists: isFile,
+        readFile: ts.sys.readFile,
+        realpath: ts.sys.realpath,
+        getCurrentDirectory: () => root,
+      },
+    );
+    return resolvedModule ? resolve(resolvedModule.resolvedFileName) : null;
+  };
+
+  /** An entry for "#ui" covers "#ui/button", although it does not match it. */
+  const isCovered = (specifier: string): boolean => {
+    if (findAliases(specifier).length > 0 || findEntry(specifier) !== null)
+      return true;
+    if (specifier.startsWith("#") && findHiddenEntry(readImports(), specifier))
+      return true;
+    const parent = posix.dirname(specifier);
+    return parent !== specifier && parent !== "." && isCovered(parent);
+  };
+
+  return {
+    resolve(specifier) {
+      const aliases = findAliases(specifier);
+      const aliased = chooseAliasTarget(aliases);
+      if (aliases.some((target) => findImportedFile(target) !== null))
+        return aliased;
+      const entry = findEntry(specifier);
+      if (entry === null) return aliased ?? undefined;
+      return entry.startsWith("./") ? resolve(root, entry) : null;
+    },
+    match(specifier, file, fromFolder) {
+      const entry = findEntry(specifier);
+      const targets = [
+        ...findAliases(specifier),
+        ...(entry?.startsWith("./") ? [resolve(root, entry)] : []),
+      ];
+      const stem = withoutScriptExtension(file);
+      const loaded = targets.map(findFile).find((found) => found !== null);
+      const typed = findTyped(specifier, fromFolder);
+      // Null for a file that has no types, such as a style sheet.
+      const wanted = findTyped(stem, fromFolder);
+      if (
+        (loaded && !isSameFile(loaded, file)) ||
+        (typed !== null && !isSameFile(typed, wanted ?? file)) ||
+        (!loaded &&
+          typed === null &&
+          (entry !== null || targets.length > 0) &&
+          !targets.some((target) => withoutScriptExtension(target) === stem))
+      )
+        return "other";
+      // TypeScript cannot judge here. `loaded` alone is too lenient, because
+      // `findImportedFile` ignores a wrong extension that the entry adds.
+      const isExact = targets.some(
+        (target) =>
+          file.startsWith(target) &&
+          SUFFIXES.includes(file.slice(target.length)),
       );
-  }
-  return resolveAlias(root, "ui", alias, host).kind === "missing";
+      if (typed !== null || (wanted === null && loaded && isExact))
+        return "same";
+      return isCovered(specifier) ? "none" : "unknown";
+    },
+  };
+}
+
+function readImportsMap(appDir: string): Record<string, unknown> {
+  const imports = readJson(join(appDir, "package.json"))?.imports;
+  return isObject(imports) ? imports : {};
+}
+
+/** One file can have two paths, because pnpm links packages. */
+function isSameFile(a: string, b: string): boolean {
+  const realPath = (path: string) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return path;
+    }
+  };
+  return a === b || realPath(a) === realPath(b);
 }
 
 export interface MissingAlias {

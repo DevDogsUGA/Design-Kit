@@ -1744,6 +1744,26 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
       expect(diagnostics.map(({ id }) => id)).not.toContain("cn.custom-theme");
     });
 
+    it("suggests a relative import when TypeScript finds no file through the alias", async () => {
+      writeJson("package.json", {
+        imports: { "#lib/*": "./src/lib/*" },
+        devDependencies: { vite: "8.4.4" },
+      });
+      writeJson("components.json", {
+        style: "new-york",
+        tailwind: { css: paths.theme },
+        aliases: { ui: "~/components/ui", utils: "#lib/cn" },
+      });
+      write("src/lib/cn.ts", helper);
+      write(`${paths.draft}/card.tsx`, 'import { cn } from "cn";\n');
+      expect((await doctor()).diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "cn.missing",
+          fix: 'Import cn from "../../lib/cn".',
+        }),
+      );
+    });
+
     it("does not suggest a helper that does not export cn", async () => {
       write(
         "src/lib/cn.ts",

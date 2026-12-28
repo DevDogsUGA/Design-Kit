@@ -7,17 +7,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { ts } from "ts-morph";
 import { createServer } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import {
-  canImportThrough,
+  createImportResolver,
   detectFramework,
   detectPackageManager,
   type FileHost,
   findGitRoot,
   findImportedFile,
   findMissingAliases,
+  type ImportMatch,
   parseComponentsConfig,
   readComponentsConfig,
   resolveProjectPaths,
@@ -494,32 +496,155 @@ describe("readComponentsConfig", () => {
   });
 });
 
-describe("canImportThrough", () => {
-  const check = (imports: object, paths: object, alias: string) => {
+describe("createImportResolver", () => {
+  interface Maps {
+    imports?: Record<string, unknown>;
+    paths?: Record<string, string[]>;
+  }
+  const load = ({ imports = {}, paths = {} }: Maps, moves?: string[][]) => {
     write("package.json", { imports });
     write("tsconfig.json", { compilerOptions: { paths } });
-    return canImportThrough(dir, alias);
+    return createImportResolver(
+      dir,
+      new Map(
+        (moves ?? []).map(([from = "", to = ""]) => [
+          join(dir, from),
+          join(dir, to),
+        ]),
+      ),
+    );
   };
+  const BUTTON = "src/ui/button.tsx";
+  const LEGACY = "src/legacy/button.tsx";
+  const match = (maps: Maps, specifier: string, file = BUTTON) =>
+    load(maps).match(specifier, join(dir, file), join(dir, "src/drafts"));
 
-  // What TypeScript resolves for "#ui/button" with src/ui/button.tsx.
-  it.each<[boolean, Record<string, string>]>([
-    [true, { "#ui/*": "./src/ui/*.tsx" }],
-    [true, { "#ui/*": "./src/ui/*.js" }],
-    [true, { "#*": "./src/*.tsx" }],
-    [false, { "#ui/*": "./src/ui/*" }],
-    [false, { "#ui/*": "./src/ui/*/index.ts" }],
-    [false, { "#ui": "./src/ui" }],
-    [false, { "#ui": "./src/ui/index.ts" }],
-    [false, { "#ui": "./src/ui/index.ts", "#ui/*.js": "./src/ui/*.tsx" }],
-  ])("is %s for the imports %j", (expected, imports) => {
-    expect(check(imports, {}, "#ui")).toBe(expected);
+  beforeEach(() => {
+    for (const file of [BUTTON, LEGACY, "src/ui/index.ts"]) write(file);
   });
 
-  it("reads tsconfig.json, and trusts an alias that only Vite may know", () => {
-    expect(check({}, { "~/*": ["./src/*"] }, "~/ui")).toBe(true);
-    expect(check({}, { "#*": ["./src/*"] }, "#ui")).toBe(true);
-    expect(check({}, { "@ui": ["./src/ui/index.ts"] }, "@ui")).toBe(false);
-    expect(check({}, {}, "@/ui")).toBe(true);
+  it.each<[ImportMatch, Record<string, unknown>]>([
+    ["same", { "#ui/*": "./src/ui/*.tsx" }],
+    ["same", { "#ui/*": "./src/ui/*.js" }],
+    ["same", { "#*": "./src/*.tsx" }],
+    ["same", { "#ui/*": { default: "./src/ui/*.tsx" } }],
+    // TypeScript adds no extension, and looks for no other one.
+    ["none", { "#ui/*": "./src/ui/*" }],
+    ["none", { "#ui/*": "./src/ui/*.ts" }],
+    ["none", { "#ui": "./src/ui" }],
+    ["none", { "#ui": "./src/ui/index.ts" }],
+    ["none", { "#ui": "./src/ui/index.ts", "#ui/*.js": "./src/ui/*.tsx" }],
+    ["other", { "#ui/*": "./src/ui/*.tsx", "#ui/button": `./${LEGACY}` }],
+    ["other", { "#ui": "./src/ui/index.ts", "#ui/button": `./${LEGACY}` }],
+    // Vite finds the file, and TypeScript does not.
+    ["other", { "#ui/button": "./src/legacy/button" }],
+    // The file does not exist, but the entry names another one.
+    ["other", { "#ui/button": "./src/gone/button.tsx" }],
+    ["other", { "#ui/*": "@acme/ui/*" }],
+    // Vite and TypeScript read different conditions.
+    [
+      "other",
+      { "#ui/*": { types: "./src/legacy/*.tsx", default: "./src/ui/*.tsx" } },
+    ],
+    ["unknown", {}],
+    ["unknown", { "#lib/*": "./src/lib/*.ts" }],
+  ])("says %s for #ui/button with the imports %j", (expected, imports) => {
+    expect(match({ imports }, "#ui/button")).toBe(expected);
+  });
+
+  it.each<[ImportMatch, string, Record<string, string[]>]>([
+    ["same", "~/ui/button", { "~/*": ["./src/*"] }],
+    ["same", "#ui/button", { "#*": ["./src/*"] }],
+    ["same", "~/ui/button", { "~/*": ["./gone/*", "./src/*"] }],
+    ["none", "@ui/button", { "@ui": ["./src/ui/index.ts"] }],
+    // Unlike in package.json, TypeScript looks for another extension here.
+    ["same", "~/ui/button", { "~/ui/*": ["./src/ui/*.ts"] }],
+    [
+      "other",
+      "~/ui/button",
+      { "~/*": ["./src/*"], "~/ui/button": [`./${LEGACY}`] },
+    ],
+    ["other", "~/ui/button", { "~/ui/*": ["./src/legacy/*", "./src/ui/*"] }],
+    ["unknown", "@/ui/button", { "~/*": ["./src/*"] }],
+  ])("says %s for %s with the paths %j", (expected, specifier, paths) => {
+    expect(match({ paths }, specifier)).toBe(expected);
+    const { resolvedModule } = ts.resolveModuleName(
+      specifier,
+      join(dir, "src/drafts/card.tsx"),
+      {
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        paths,
+      },
+      { ...ts.sys, getCurrentDirectory: () => dir },
+    );
+    const found = resolvedModule && resolve(resolvedModule.resolvedFileName);
+    expect(found === join(dir, BUTTON)).toBe(expected === "same");
+  });
+
+  it("compares the file of each import, and not the folder", () => {
+    const imports = {
+      "#ui/*": "./src/ui/*.tsx",
+      "#hooks/*": "./src/hooks/*.ts",
+    };
+    for (const file of [
+      "src/hooks/use-a.ts",
+      "src/hooks/use-b.tsx",
+      "src/ui/menu/item.tsx",
+      "src/ui/button.stories.tsx",
+      "src/ui/button.css",
+      "src/ui/button.icon.ts",
+    ])
+      write(file);
+    expect(match({ imports }, "#hooks/use-a", "src/hooks/use-a.ts")).toBe(
+      "same",
+    );
+    expect(match({ imports }, "#hooks/use-b", "src/hooks/use-b.tsx")).toBe(
+      "none",
+    );
+    expect(match({ imports }, "#ui/menu/item", "src/ui/menu/item.tsx")).toBe(
+      "same",
+    );
+    for (const [name, file, expected] of [
+      ["button.stories", "src/ui/button.stories.tsx", "same"],
+      ["button.css", "src/ui/button.css", "none"],
+      ["button.icon", "src/ui/button.icon.ts", "none"],
+    ] as const)
+      expect(match({ imports }, `#ui/${name}`, file)).toBe(expected);
+    const paths = { "~/*": ["./src/*"] };
+    expect(match({ paths }, "~/ui/button.css", "src/ui/button.css")).toBe(
+      "same",
+    );
+  });
+
+  it("reads the files as they are after a move", () => {
+    const paths = { "~/ui/*": ["./src/drafts/*", "./src/ui/*"] };
+    const imports = { "#ui/*": "./src/ui/*.tsx" };
+    write("src/drafts/card.tsx");
+    const move = ["src/drafts/card.tsx", "src/ui/card.tsx"];
+    const file = join(dir, "src/ui/card.tsx");
+    const from = join(dir, "src/new-folder");
+    const after = load({ imports, paths }, [move]);
+    expect(after.match("~/ui/card", file, from)).toBe("same");
+    expect(after.match("#ui/card", file, from)).toBe("same");
+    const before = load({ imports, paths });
+    expect(before.match("~/ui/card", file, from)).toBe("other");
+  });
+
+  it("says where an entry leads, also without a file", () => {
+    const resolver = load({
+      imports: {
+        "#ui/*": "./src/ui/*.tsx",
+        "#ui/button": `./${LEGACY}`,
+        "#shared/*": "@acme/ui/*",
+      },
+      paths: { "~/*": ["./src/*"] },
+    });
+    expect(resolver.resolve("#ui/button")).toBe(join(dir, LEGACY));
+    expect(resolver.resolve("#ui/card")).toBe(join(dir, "src/ui/card.tsx"));
+    expect(resolver.resolve("~/ui/card")).toBe(join(dir, "src/ui/card"));
+    expect(resolver.resolve("#shared/card")).toBeNull();
+    expect(resolver.resolve("react")).toBeUndefined();
   });
 });
 

@@ -34,6 +34,7 @@ import { describeReplacement, findDeprecatedUses } from "../core/deprecations";
 import {
   CN_TABLES,
   type ComponentsConfig,
+  createImportResolver,
   detectPackageManager,
   findGitRoot,
   findMissingAliases,
@@ -50,6 +51,7 @@ import {
   findImportedFile,
   moduleSpecifiers,
   parseSource,
+  relativeSpecifier,
   withoutScriptExtension,
 } from "../core/stories";
 import { compareStoryCss } from "../core/story-css";
@@ -530,10 +532,22 @@ function checkCnInstalled(
       message: 'The file imports "cn", but package.json does not list it.',
       file,
       fix: localUtils
-        ? `Import cn from "${localUtils.specifier}".`
+        ? `Import cn from "${workingSpecifier(appDir, localUtils, dirname(join(appDir, file)))}".`
         : formatDesignKitCommand(appDir, "init", packageManager),
     });
   }
+}
+
+/** The import that `add` would write for the helper. */
+function workingSpecifier(
+  appDir: string,
+  { specifier, file }: LocalUtils,
+  fromFolder: string,
+): string {
+  const match = createImportResolver(appDir).match(specifier, file, fromFolder);
+  return match === "same" || match === "unknown"
+    ? specifier
+    : relativeSpecifier(fromFolder, withoutScriptExtension(file));
 }
 
 function importsCn(source: string, fileName = "file.tsx"): boolean {
