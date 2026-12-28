@@ -70,7 +70,8 @@ import type { ItemSources } from "../review/sources";
 import { readStorySources } from "../review/story-files";
 import { hasLinkedState } from "../review/studio-file";
 import { describeMissingDarkTheme } from "../theme/contrast";
-import { hasRule, parseTheme } from "../theme/parse";
+import { findDarkSwitch, parseTheme } from "../theme/parse";
+import type { DarkSwitch } from "../theme/types";
 import {
   checkStoryCoverage,
   findStories,
@@ -975,6 +976,30 @@ function checkDarkTheme(
   } catch {
     // The check of the cn tables reports a theme file that cannot be parsed.
   }
+
+  const { paths } = config;
+  const darkSwitch = readDarkSwitch(appDir, paths.theme);
+  const colorSchemes =
+    config.colorSchemes ?? detectColorSchemes(appDir, paths.theme);
+  const file = ".storybook/preview.ts";
+  if (
+    darkSwitch?.kind !== "other" ||
+    !hasThemeSwitcher(colorSchemes) ||
+    // Someone who edited the file may have added a decorator that works.
+    !hasHash(
+      readText(join(appDir, file)) ?? "",
+      sha256(renderPreview(appDir, paths, colorSchemes)),
+    )
+  ) {
+    return;
+  }
+  diagnostics.push({
+    id: "theme.dark-switch",
+    severity: "warning",
+    message: `The dark theme is in the rules for ${darkSwitch.selector}. The decorators of @storybook/addon-themes set classes or one attribute with a value, so the previews show the light theme for both color schemes.`,
+    file,
+    fix: 'Write a decorator that sets it, or give the dark theme a selector such as .dark or [data-theme="dark"].',
+  });
 }
 
 function checkSkillShims(
@@ -1967,7 +1992,7 @@ export function renderManagedTemplates(
     },
     {
       path: ".storybook/preview.ts",
-      content: renderPreview(paths, colorSchemes),
+      content: renderPreview(appDir, paths, colorSchemes),
     },
     {
       path: ".storybook/manager.ts",
@@ -1998,12 +2023,16 @@ export function detectColorSchemes(
   appDir: string,
   theme: string,
 ): ColorScheme[] {
+  return readDarkSwitch(appDir, theme) ? [...COLOR_SCHEMES] : ["light"];
+}
+
+function readDarkSwitch(appDir: string, theme: string): DarkSwitch | null {
   try {
-    if (readThemeInfo(appDir, theme).hasDarkMode) return [...COLOR_SCHEMES];
+    return readThemeInfo(appDir, theme).darkSwitch;
   } catch {
     // `init` and `doctor` report a theme file that cannot be parsed.
+    return null;
   }
-  return ["light"];
 }
 
 /** Only an app with both schemes needs `@storybook/addon-themes`. */
@@ -2068,16 +2097,56 @@ export function foldersOutsideSrc(paths: DesignKitPaths): string[] {
   );
 }
 
+const CLASS_DECORATOR = `withThemeByClassName({
+      themes: { light: "", dark: "dark" },
+      defaultTheme: "light",
+    })`;
+
+/**
+ * The decorator sets what the rules of the dark theme read. Without such rules,
+ * and for a selector that no decorator can set, it sets the class `dark`, and
+ * `checkDarkTheme` says so.
+ */
+function renderSwitcher(template: string, darkSwitch: DarkSwitch | null) {
+  switch (darkSwitch?.kind) {
+    case "class":
+      return replaceOnce(
+        template,
+        'dark: "dark"',
+        `dark: ${JSON.stringify(darkSwitch.name)}`,
+      );
+    case "attribute": {
+      // The decorator sets the attribute for the light theme too.
+      const decorator = `withThemeByDataAttribute({
+      themes: { light: "light", dark: ${JSON.stringify(darkSwitch.value)} },
+      defaultTheme: "light",
+      attributeName: ${JSON.stringify(darkSwitch.name)},
+    })`;
+      return replaceOnce(
+        replaceOnce(template, CLASS_DECORATOR, decorator),
+        "{ withThemeByClassName }",
+        "{ withThemeByDataAttribute }",
+      );
+    }
+    default:
+      return template;
+  }
+}
+
 function renderPreview(
+  appDir: string,
   paths: DesignKitPaths,
   colorSchemes: readonly ColorScheme[],
 ): string {
   const theme = relativeImport(".storybook", paths.theme);
   if (hasThemeSwitcher(colorSchemes)) {
-    return replaceOnce(
-      readTemplate("storybook/preview.ts"),
-      STORYBOOK_THEME_IMPORT,
-      theme,
+    return renderSwitcher(
+      replaceOnce(
+        readTemplate("storybook/preview.ts"),
+        STORYBOOK_THEME_IMPORT,
+        theme,
+      ),
+      readDarkSwitch(appDir, paths.theme),
     );
   }
   // This file must not import @storybook/addon-themes, because init does not
@@ -2135,7 +2204,8 @@ export function readTemplate(name: string): string {
 }
 
 export interface ThemeInfo {
-  hasDarkMode: boolean;
+  /** Null when the theme has no dark one that the contrast test measures. */
+  darkSwitch: DarkSwitch | null;
   /** Names that the default `cn` tables do not know. */
   customNames: { text: string[]; spacing: string[] };
 }
@@ -2153,7 +2223,7 @@ const STOCK_SPACING = /^(px|\d+(\.\d+)?)$/;
  */
 export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
   if (readText(join(appDir, theme)) === null) {
-    return { hasDarkMode: false, customNames: { text: [], spacing: [] } };
+    return { darkSwitch: null, customNames: { text: [], spacing: [] } };
   }
   const css = readThemeCssFiles([theme], appDir);
   const { scales } = parseTheme(css);
@@ -2164,9 +2234,8 @@ export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
       .map(({ name }) => name.replaceAll("\\", ""))
       .filter((name) => !stock.test(name));
   return {
-    // The theme switcher sets only this class. A review of an app without
-    // `colorSchemes` also depends on the answer.
-    hasDarkMode: hasRule(css, ".dark"),
+    // A review of an app without `colorSchemes` also depends on the answer.
+    darkSwitch: findDarkSwitch(css),
     customNames: {
       text: customNames("text", STOCK_TEXT),
       spacing: customNames("spacing", STOCK_SPACING),

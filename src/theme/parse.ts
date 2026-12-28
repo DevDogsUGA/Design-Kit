@@ -1,6 +1,11 @@
 import { colorsNamed } from "culori/fn";
 import postcss, { type Container } from "postcss";
-import type { ParsedTheme, ScaleName, ThemeScaleToken } from "./types";
+import type {
+  DarkSwitch,
+  ParsedTheme,
+  ScaleName,
+  ThemeScaleToken,
+} from "./types";
 
 /**
  * Reads the custom properties of a theme from CSS text. Several sources behave
@@ -26,8 +31,7 @@ export function parseTheme(
 
   const hasSelector = (selector: string) =>
     blocks.some((block) => block.selectors.includes(selector));
-  const found = darkSelectorsOf(blocks, darkVariants);
-  const dark = found.length === 0 && hasSelector(".dark") ? [".dark"] : found;
+  const dark = darkScopeOf(blocks, darkVariants);
   const selectorsByScope = scopes ?? {
     base: [":root"],
     ...(dark.length > 0 ? { dark: [":root", ...dark] } : {}),
@@ -70,14 +74,38 @@ export function findDarkSelectors(css: string | readonly string[]): string[] {
   return darkSelectorsOf(blocks, darkVariants);
 }
 
-/** Reports whether a rule outside `@media` and other conditions has `selector`. */
-export function hasRule(
+/**
+ * Says what a page sets to show the dark theme that `parseTheme` finds. Returns
+ * null when the theme has no `dark` scope. When `.dark` has tokens, the answer is
+ * that class, also when `@custom-variant dark` names another selector with
+ * tokens.
+ */
+export function findDarkSwitch(
   css: string | readonly string[],
-  selector: string,
-): boolean {
-  return readSources(css).blocks.some((block) =>
-    block.selectors.includes(selector),
-  );
+): DarkSwitch | null {
+  const { blocks, darkVariants } = readSources(css);
+  const [selector] = darkSelectorsOf(blocks, []).includes(".dark")
+    ? [".dark"]
+    : darkScopeOf(blocks, darkVariants);
+  if (selector === undefined) return null;
+  const name = withoutRootElement(selector) ?? selector;
+  if (/^(\.[\w-]+)+$/.test(name)) {
+    return { kind: "class", name: name.slice(1).replaceAll(".", " ") };
+  }
+  const [, attribute, value] = /^\[([\w-]+)="([\w-]+)"\]$/.exec(name) ?? [];
+  return attribute !== undefined && value !== undefined
+    ? { kind: "attribute", name: attribute, value }
+    : { kind: "other", selector };
+}
+
+/** The selectors of the `dark` scope. A `.dark` rule needs no tokens for it. */
+function darkScopeOf(
+  blocks: readonly Block[],
+  darkVariants: readonly string[],
+): string[] {
+  const found = darkSelectorsOf(blocks, darkVariants);
+  const hasRule = blocks.some(({ selectors }) => selectors.includes(".dark"));
+  return found.length === 0 && hasRule ? [".dark"] : found;
 }
 
 function darkSelectorsOf(

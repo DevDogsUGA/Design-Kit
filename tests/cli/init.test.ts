@@ -17,6 +17,7 @@ import { check } from "prettier";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   emptyResult,
+  renderManagedTemplates,
   type RunCommandFn,
   runDoctor,
   sha256,
@@ -40,6 +41,7 @@ import {
 import { PromptCancelledError } from "../../src/core/notifier";
 import { FileTransaction } from "../../src/core/transaction";
 import { KIT_VERSION } from "../../src/core/version";
+import { readThemeSwitch } from "../../src/review/site-theme";
 import {
   withRunner,
   writeFiles,
@@ -2894,6 +2896,147 @@ describe("a dark theme under another selector than .dark", () => {
   it("says nothing for an app with only a light theme", async () => {
     writeProject({ css: LIGHT });
     expect(await report(["light"])).not.toContain("scopes");
+  });
+
+  const PREVIEW = ".storybook/preview.ts";
+  const template = () =>
+    readFileSync(join(root, "templates/storybook/preview.ts"), "utf8");
+  const NIGHT =
+    "@custom-variant dark (&:is(.night *));\n:root { --background: #fff; }\n.night { --background: #111; }\n";
+  const MODE =
+    '@custom-variant dark (&:is([data-mode="night"] *));\n:root { --background: #fff; }\n[data-mode="night"] { --background: #111; }\n';
+
+  it.each([
+    DARK_CSS,
+    DARK_CSS.replace(".dark", ":root.dark"),
+    DARK_CSS.replace(".dark", "html.dark"),
+  ])("sets the class dark for %j", async (css) => {
+    writeProject({ css });
+    const run = createRun();
+    await init({}, { run });
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    expect(read(PREVIEW)).toBe(template());
+    expect(installedPackages(run)).toContain("@storybook/addon-themes@11.0.7");
+  });
+
+  it.each([
+    [
+      DARK_CSS.replace(".dark", '[data-theme="dark"]'),
+      `    withThemeByDataAttribute({
+      themes: { light: "light", dark: "dark" },
+      defaultTheme: "light",
+      attributeName: "data-theme",
+    }),`,
+      { attribute: "data-theme", values: { light: "light", dark: "dark" } },
+    ],
+    [
+      MODE,
+      `    withThemeByDataAttribute({
+      themes: { light: "light", dark: "night" },
+      defaultTheme: "light",
+      attributeName: "data-mode",
+    }),`,
+      { attribute: "data-mode", values: { light: "light", dark: "night" } },
+    ],
+    [
+      NIGHT,
+      `    withThemeByClassName({
+      themes: { light: "", dark: "night" },
+      defaultTheme: "light",
+    }),`,
+      { attribute: "class", values: { light: "", dark: "night" } },
+    ],
+  ])(
+    "sets what the theme reads for %j",
+    async (css, decorator, themeSwitch) => {
+      writeProject({ css });
+      const plan = await init({ dryRun: true });
+      const first = await init();
+      expect(plan.created).toEqual(first.created);
+      expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+      const preview = read(PREVIEW);
+      expect(preview).toContain(decorator);
+      expect(await check(preview, { filepath: "preview.ts" })).toBe(true);
+      // The site preview of the studio reads the same file.
+      expect(readThemeSwitch(app)).toEqual({ parent: "html", ...themeSwitch });
+      expect(first.diagnostics.map(({ id }) => id)).not.toContain(
+        "kit.update-available",
+      );
+
+      const before = snapshot();
+      const second = await init();
+      expect([...second.created, ...second.updated, ...second.skipped]).toEqual(
+        [],
+      );
+      expect(snapshot()).toEqual(before);
+    },
+  );
+
+  it("brings an untouched preview from an older version up to date", async () => {
+    writeProject({ css: MODE });
+    await init();
+    const current = read(PREVIEW);
+    expect(current).toContain("data-mode");
+    write(PREVIEW, template());
+    const config = readDesignKitConfig(app);
+    writeDesignKitConfig(app, {
+      ...config,
+      templateHashes: {
+        ...config.templateHashes,
+        [PREVIEW]: sha256(template()),
+      },
+    });
+    const { diagnostics } = await init();
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({ id: "kit.update-available", file: PREVIEW }),
+    );
+    await runUpdate(
+      {
+        ...{ cwd: app, yes: true, json: false, dryRun: false },
+        ...{ onPrepare: false, checkComponents: false, applyComponents: false },
+      },
+      { run: createRun() },
+    );
+    expect(read(PREVIEW)).toBe(current);
+  });
+
+  it("keeps the usual file when the theme cannot be read", async () => {
+    writeProject();
+    await init();
+    for (const css of [":root {", '@import "./app.css" layer(a);\n']) {
+      write("src/styles/app.css", css);
+      const [, preview] = renderManagedTemplates(app, readDesignKitConfig(app));
+      expect(preview).toEqual({ path: PREVIEW, content: template() });
+    }
+  });
+
+  it("says when no decorator can set the dark theme", async () => {
+    writeProject({
+      css: "@custom-variant dark (&:is([data-dark] *));\n:root { --background: #fff; }\n[data-dark] { --background: #111; }\n",
+    });
+    const { diagnostics } = await init();
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light", "dark"]);
+    const found = expect.objectContaining({
+      id: "theme.dark-switch",
+      severity: "warning",
+      file: PREVIEW,
+      message: expect.stringContaining("[data-dark]"),
+    });
+    expect(diagnostics).toContainEqual(found);
+    const { colorSchemes: _, ...old } = readDesignKitConfig(app);
+    writeDesignKitConfig(app, old);
+    const { exitCode, diagnostics: again } = await runDoctor(
+      {
+        ...{ cwd: app, yes: true, json: false, dryRun: false },
+        ...{ strict: true, skipStorybook: true },
+      },
+      { run: createRun() },
+    );
+    expect(exitCode).toBe(1);
+    expect(again).toContainEqual(found);
+    // An edited file may set it.
+    write(PREVIEW, `${read(PREVIEW)}// Mine.\n`);
+    expect((await init()).diagnostics).not.toContainEqual(found);
   });
 });
 
