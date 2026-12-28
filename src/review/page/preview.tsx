@@ -22,6 +22,8 @@ const SANDBOX = "allow-scripts allow-forms";
 /** What a browser says about such an origin. */
 const OPAQUE_ORIGIN = "null";
 const SLOW_MS = 15_000;
+/** From the end of the loading until the page asks for a newer build. */
+const QUIET_MS = 1500;
 
 export interface Pin {
   id: string;
@@ -50,6 +52,7 @@ export function Preview({
   onPick,
   onStop,
   onState,
+  onQuiet,
 }: {
   /** Address of the folder with the built Storybook. */
   storybook: string;
@@ -65,6 +68,11 @@ export function Preview({
   /** The person pressed Escape in the preview. */
   onStop: () => void;
   onState: (state: Exclude<PreviewState, "loading">) => void;
+  /**
+   * The browser loaded something that says nothing. A newer build may have
+   * replaced the files, and then this is the error page of the server.
+   */
+  onQuiet: () => void;
 }) {
   const [host, { width: room }] = useSize();
   const frame = useRef<HTMLIFrameElement>(null);
@@ -165,10 +173,17 @@ export function Preview({
     setSlow(true);
     if (!isShown) onState("silent");
   }
-  const latest = useRef({ receive, askTools, giveUp });
+  const latest = useRef({ receive, askTools, giveUp, isShown, onQuiet });
   useLayoutEffect(() => {
-    latest.current = { receive, askTools, giveUp };
+    latest.current = { receive, askTools, giveUp, isShown, onQuiet };
   });
+  const quiet = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function waitForReport() {
+    clearTimeout(quiet.current);
+    quiet.current = setTimeout(() => {
+      if (!latest.current.isShown) latest.current.onQuiet();
+    }, QUIET_MS);
+  }
   useEffect(() => {
     const listen = (event: MessageEvent) => latest.current.receive(event);
     window.addEventListener("message", listen);
@@ -176,6 +191,7 @@ export function Preview({
     return () => {
       window.removeEventListener("message", listen);
       clearTimeout(timer);
+      clearTimeout(quiet.current);
     };
   }, []);
   // Before the preview is ready, "ready" sends them.
@@ -195,10 +211,11 @@ export function Preview({
       {!isShown && !isSlow && <p role="status">Loading the preview.</p>}
       {!isShown && isSlow && (
         <p role="alert">
-          The preview did not start. Its files must come with the header
-          Access-Control-Allow-Origin: *, because the preview has no access to
-          this page. GitHub Pages sends it. A local server may need an option
-          for it.
+          The preview did not start. Load the page again, because a newer build
+          may have replaced its files. If that does not help, its files may come
+          without the header Access-Control-Allow-Origin: *. They need it,
+          because the preview has no access to this page. GitHub Pages sends it.
+          A local server may need an option for it.
         </p>
       )}
       {error !== null && (
@@ -221,6 +238,7 @@ export function Preview({
               ref={frame}
               src={src}
               title={title}
+              onLoad={waitForReport}
               sandbox={SANDBOX}
               // The script in the preview answers only this origin.
               referrerPolicy="origin"

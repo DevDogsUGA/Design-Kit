@@ -872,8 +872,8 @@ try {
   const built = join(second, "root/storybook/iframe.html");
   writeFileSync(built, `${readFileSync(built, "utf8")}<!-- edited -->`);
   publish("17", gateFile(), second);
+  // The files of the older build are gone, so this preview cannot start.
   await button("Desktop").click();
-  await openPhone();
   await button("Load the page again").waitFor();
   await lost.waitFor();
   check(

@@ -336,6 +336,7 @@ export function ItemPanel({
             }
             if (state === "rendered") void confirmPreview();
           }}
+          onQuiet={() => void ask(onRendered)}
           bundle={!bundle || bundle.kind === "none" ? null : bundle.bundle}
           storybook={storybookOf(item.app, base, shownDigest)}
           imageFolder={imageFolderOf(item.app, base)}
@@ -359,6 +360,7 @@ function Variations({
   field,
   onChange,
   onPreview,
+  onQuiet,
 }: {
   item: PageItem;
   bundle: ReviewBundle | null;
@@ -373,6 +375,7 @@ function Variations({
   field: RefObject<HTMLTextAreaElement | null>;
   onChange: (marks: Marks) => void;
   onPreview: (state: PreviewState) => void;
+  onQuiet: () => void;
 }) {
   const schemes = bundle?.colorSchemes ?? [];
   const stories = item.shown?.stories ?? [];
@@ -490,6 +493,7 @@ function Variations({
               field.current?.focus();
             }}
             onStop={() => setInspecting(false)}
+            onQuiet={onQuiet}
             onState={(state) => {
               onPreview(state);
               if (state === "rendered")
