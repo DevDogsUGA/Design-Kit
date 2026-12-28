@@ -47,6 +47,13 @@ async function run({
     end();
   }
   function end() {
+    try {
+      // The app's tools delete their temporary files here. Wrangler has some in
+      // the folder of the app, and the signal below would leave them.
+      process.emit("exit", 0);
+    } catch {
+      // An error of a tool must not keep the others running.
+    }
     if (process.platform !== "win32") {
       try {
         process.kill(-process.pid, "SIGKILL");

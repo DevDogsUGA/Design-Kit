@@ -2,23 +2,26 @@
  * What the site preview changes in Cloudflare's dev tools. Their local databases
  * are files, and another program writes them. So the preview works on a copy
  * from its start. A page shows the data that the app has, and a form in the
- * preview changes only the copy.
+ * preview changes only the copy. Two tools that use one folder of the app also
+ * use one copy.
  *
  * A remote binding reaches the real service instead, so it is off until
- * `review.remoteBindings` in design-kit.json turns it on.
+ * `review.remoteBindings` in design-kit.json turns it on. Nothing opens the
+ * preview to other computers, whatever that key says.
  */
 import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "jsonc-parser";
 
@@ -39,9 +42,12 @@ type Options = Readonly<Record<string, unknown>>;
 
 /** Vite's bundle of the config imports packages by the address of their file. */
 const VITE_PLUGIN = "/node_modules/@cloudflare/vite-plugin/";
-const WRANGLER = "/node_modules/wrangler/";
-const WRANGLER_ENTRY = `${WRANGLER}wrangler-dist/cli.js`;
+/** The package can have another name in an app, so this is a folder inside it. */
+const WRANGLER = "/wrangler-dist/";
+const WRANGLER_ENTRY = `${WRANGLER}cli.js`;
 const WRAPPER = "design-kit-site:";
+/** Where wrangler and the Vite plugin before version 2 keep the local data. */
+const WRANGLER_STATE = ".wrangler/state";
 /**
  * Wrangler sends each call of Cloudflare's API to the address in its variable,
  * also in the programs that a plugin starts. Up to at least 4.40 it calls the
@@ -58,11 +64,18 @@ export function wrapCloudflare({
   remoteBindings,
 }: {
   appDir: string;
-  /** Holds the copy of the local data. A file for wrangler is beside it. */
+  /** Holds the copies of the local data. A file for wrangler is beside it. */
   folder: string;
   /** True leaves the remote bindings as the app has them. */
   remoteBindings: boolean;
 }): CloudflareTools {
+  // Both tools open a tunnel with this program, also the wrangler that a plugin
+  // starts as a program of its own. No file has this name.
+  process.env.CLOUDFLARED_PATH = join(
+    dirname(folder),
+    "the-site-preview-opens-no-tunnel",
+  );
+  const copyOf = createCopies(folder);
   if (!remoteBindings) {
     process.env.CLOUDFLARE_API_BASE_URL = NO_API;
     process.env.WRANGLER_TOKEN_URL = NO_API;
@@ -78,16 +91,55 @@ export function wrapCloudflare({
   const wrappers = new Map<string, string>();
   const change = {
     wranglers,
-    cloudflare: (options: Options = {}) =>
-      copyState(appDir, folder, limit(options)),
-    wrangler: ({ getPlatformProxy, ...real }: Options): Options => ({
-      ...real,
-      ...(remoteBindings ? {} : withoutRemoteWorkers(real)),
-      ...(isCall(getPlatformProxy) && {
-        getPlatformProxy: (options: Options = {}) =>
-          getPlatformProxy(limit(options)),
-      }),
-    }),
+    cloudflare(address: string, options: Options = {}): Options {
+      const { persistState } = options;
+      const own = isRecord(persistState) ? persistState.path : undefined;
+      return {
+        ...limit(options),
+        tunnel: false,
+        // Nobody debugs the preview. Two servers that start at the same time
+        // choose the same free port for it, and then one of them stops.
+        inspectorPort: false,
+        ...(persistState !== false && {
+          persistState: {
+            path: copyOf(
+              resolve(appDir, String(own ?? pluginState(address)), "v3"),
+            ),
+          },
+        }),
+      };
+    },
+    /** The same names as in the real module, in the same form. */
+    wrangler(real: Options): Options {
+      const { getPlatformProxy } = real;
+      return Object.defineProperties(
+        {},
+        {
+          ...Object.getOwnPropertyDescriptors(real),
+          ...Object.getOwnPropertyDescriptors({
+            ...changeWorkers(real, { remoteBindings, copyOf }),
+            ...(isCall(getPlatformProxy) && {
+              getPlatformProxy(options: Options = {}) {
+                const { persist } = options;
+                const path = isRecord(persist) ? persist.path : undefined;
+                return getPlatformProxy({
+                  ...limit(options),
+                  // Here the path is the folder with the data itself.
+                  ...(persist !== false && {
+                    persist: {
+                      path: join(
+                        copyOf(resolve(String(path ?? `${WRANGLER_STATE}/v3`))),
+                        "v3",
+                      ),
+                    },
+                  }),
+                });
+              },
+            }),
+          }),
+        },
+      );
+    },
   };
   Reflect.set(globalThis, Symbol.for(WRAPPER), change);
   const shared = `globalThis[Symbol.for("${WRAPPER}")]`;
@@ -103,13 +155,16 @@ export function wrapCloudflare({
     if (known !== undefined) return known;
     const all = change.wrangler(createRequire(found)(fileURLToPath(found)));
     wranglers.set(found, all);
-    const names = ["getPlatformProxy", ...SESSIONS, ...STARTERS];
-    const lines = [...new Set([...names, ...Object.keys(all)])].map(
-      // Node finds the names for `import` in the text, and runs none of these.
-      (name) => `0 && (exports[${JSON.stringify(name)}] = 0);`,
+    // Node looks for this mark in the text, and the bundle of wrangler can set it
+    // in a form that Node does not find. Then `import *` has no such name.
+    const isMarked = /exports(\.|, ?["'])__esModule/.test(
+      readFileSync(fileURLToPath(found), "utf8"),
     );
+    const lines = Object.getOwnPropertyNames(all)
+      .filter((name) => name !== "__esModule" || isMarked)
+      // Node finds the names for `import` in the text, and runs none of these.
+      .map((name) => `0 && (exports[${JSON.stringify(name)}] = 0);`);
     const place = `${shared}.wranglers.get(${JSON.stringify(found)})`;
-    // `copyState` empties the folder itself.
     mkdirSync(dirname(folder), { recursive: true });
     const id = createHash("sha256").update(found).digest("hex").slice(0, 16);
     const file = join(
@@ -155,7 +210,7 @@ export function wrapCloudflare({
         source: `import * as real from ${real};
 export * from ${real};
 export const cloudflare = (options) =>
-  real.cloudflare(${shared}.cloudflare(options));`,
+  real.cloudflare(${shared}.cloudflare(${real}, options));`,
       };
     },
   });
@@ -201,35 +256,59 @@ const STARTERS = [
   "experimental_getWranglerCommands",
 ];
 
-/**
- * The functions of wrangler that reach a remote binding, without it. The config
- * of a Worker can have any name, so nothing here reads it.
- */
-function withoutRemoteWorkers(wrangler: Options): Options {
-  const refused = keepWorkersLocal(wrangler.unstable_DevEnv)
-    ? SESSIONS
-    : [...SESSIONS, ...STARTERS];
-  return Object.fromEntries(
-    refused
-      .filter((name) => isCall(wrangler[name]))
-      .map((name) => [
-        name,
-        // Wrangler answers the same when no binding is remote.
-        /maybeStart/i.test(name)
-          ? () => Promise.resolve(null)
-          : function refuse() {
-              throw new RemoteBindingsError(messageForStart(name));
-            },
-      ]),
-  );
+interface WorkerLimits {
+  remoteBindings: boolean;
+  copyOf: CopyOf;
 }
+
+/**
+ * The functions of wrangler that start a Worker or reach a remote binding, with
+ * the limits of the preview. The config of a Worker can have any name, so
+ * nothing here looks for bindings in it.
+ */
+function changeWorkers(wrangler: Options, limits: WorkerLimits): Options {
+  const { unstable_DevEnv, runCfWranglerDev } = wrangler;
+  const isChanged = changeDevEnv(unstable_DevEnv, {
+    ...limits,
+    // Before the versions with this function, `false` was the default folder.
+    canForget: isCall(wrangler.createTestHarness),
+  });
+  const refused = [
+    ...(limits.remoteBindings ? [] : SESSIONS),
+    ...(isChanged ? [] : STARTERS),
+  ];
+  return {
+    // It opens the tunnel itself, whatever the `DevEnv` has.
+    ...(isCall(runCfWranglerDev) && {
+      runCfWranglerDev: (options: Options) =>
+        runCfWranglerDev({ ...options, tunnel: false }),
+    }),
+    ...Object.fromEntries(
+      refused
+        .filter((name) => isCall(wrangler[name]))
+        .map((name) => [
+          name,
+          // Wrangler answers the same when no binding is remote.
+          /maybeStart/i.test(name)
+            ? () => Promise.resolve(null)
+            : function refuse() {
+                throw new RemoteBindingsError(
+                  messageForStart(name, limits.remoteBindings),
+                );
+              },
+        ]),
+    ),
+  };
+}
+
+type DevLimits = WorkerLimits & { canForget: boolean };
 
 /**
  * Every way to start a Worker gives its options to one object of a `DevEnv`,
  * also inside wrangler. This changes the class of that object. False means that
  * this version of wrangler works in another way.
  */
-function keepWorkersLocal(DevEnv: unknown): boolean {
+function changeDevEnv(DevEnv: unknown, limits: DevLimits): boolean {
   if (!isCall(DevEnv)) return false;
   let prototype: unknown;
   try {
@@ -241,47 +320,138 @@ function keepWorkersLocal(DevEnv: unknown): boolean {
   if (!isRecord(prototype)) return false;
   const { set, patch } = prototype;
   if (!isCall(set) || !isCall(patch)) return false;
-  prototype.set = function (this: unknown, input: Options, ...rest: unknown[]) {
-    return Reflect.apply(set, this, [withLocalDev(input), ...rest]);
+  /** What the app asked for, because a later change can lack the rest. */
+  const inputs = new WeakMap<object, Options>();
+  prototype.set = function (this: object, input: Options, ...rest: unknown[]) {
+    inputs.set(this, input);
+    const dev = previewDev(input, limits);
+    return Reflect.apply(set, this, [{ ...input, dev }, ...rest]);
   };
-  // It keeps the old `dev` unless the change has one.
-  prototype.patch = function (this: unknown, input: Options) {
-    return Reflect.apply(patch, this, [
-      "dev" in input ? withLocalDev(input) : input,
-    ]);
+  prototype.patch = function (this: object, input: Options) {
+    const all = { ...inputs.get(this), ...input };
+    inputs.set(this, all);
+    const dev = previewDev(all, limits);
+    return Reflect.apply(patch, this, [{ ...input, dev }]);
   };
   return true;
 }
 
-/** Old versions of wrangler have other names for the setting. */
-function withLocalDev(input: Options): Options {
+const OWN_HOSTS = ["127.0.0.1", "localhost", "::1", "[::1]"];
+
+/** The `dev` options of a Worker. Old versions have other names for some. */
+function previewDev(input: Options, limits: DevLimits): Options {
+  const dev = isRecord(input.dev) ? input.dev : {};
+  const server = isRecord(dev.server) ? dev.server : {};
   return {
-    ...input,
-    dev: {
-      ...(isRecord(input.dev) ? input.dev : {}),
+    ...dev,
+    ...(!limits.remoteBindings && {
       ...{ remote: false, experimentalRemoteBindings: false },
       ...{ experimentalMixedMode: false, bindVectorizeToProd: false },
       imagesLocalMode: true,
+    }),
+    tunnel: undefined,
+    // Without a port, each Worker wants 9229, which the app's own server has.
+    // Wrangler 3 does the same with `false`.
+    inspector:
+      dev.inspector === false ? false : { hostname: "127.0.0.1", port: 0 },
+    // Without a host, wrangler takes the one in the config of the Worker.
+    server: {
+      ...server,
+      hostname: OWN_HOSTS.includes(String(server.hostname))
+        ? server.hostname
+        : "127.0.0.1",
     },
+    persist:
+      dev.persist === false && limits.canForget
+        ? false
+        : limits.copyOf(join(workerState(input, dev.persist), "v3")),
   };
 }
 
-function copyState(appDir: string, folder: string, options: Options): Options {
-  const { persistState } = options;
-  if (persistState === false) return options;
-  const own =
-    isRecord(persistState) && "path" in persistState
-      ? String(persistState.path)
-      : ".wrangler/state";
+/** The folder with the local data of a Worker, as wrangler finds it. */
+function workerState(
+  { config, entrypoint }: Options,
+  persist: unknown,
+): string {
+  if (typeof persist === "string" && persist) return resolve(persist);
+  const file = isRecord(config)
+    ? config.userConfigPath
+    : (config ??
+      findConfig(
+        typeof entrypoint === "string" ? dirname(entrypoint) : process.cwd(),
+      ));
+  return resolve(
+    typeof file === "string" ? dirname(file) : process.cwd(),
+    WRANGLER_STATE,
+  );
+}
+
+/** Wrangler looks for one name in every folder above before the next name. */
+function findConfig(start: string): string | undefined {
+  for (const name of CONFIG_FILES)
+    for (let folder = resolve(start); ; folder = dirname(folder)) {
+      const file = join(folder, name);
+      if (existsSync(file)) return file;
+      if (dirname(folder) === folder) break;
+    }
+  return undefined;
+}
+
+/** The Vite plugin moved the data in version 2. The address is of its module. */
+function pluginState(address: string): string {
+  const end = address.lastIndexOf(VITE_PLUGIN) + VITE_PLUGIN.length;
+  const file = fileURLToPath(`${address.slice(0, end)}package.json`);
+  const { version }: Options = JSON.parse(readFileSync(file, "utf8"));
+  return Number.parseInt(String(version), 10) >= 2
+    ? ".cloudflare/state"
+    : WRANGLER_STATE;
+}
+
+/**
+ * Takes the path of a folder named `v3`, or of one that an app has in its place.
+ * Returns a folder whose `v3` is the copy.
+ */
+type CopyOf = (path: string) => string;
+
+/**
+ * Copies each folder once. A running Worker keeps its files open, so a second
+ * tool or a restart of Vite gets the copy that is there.
+ */
+function createCopies(folder: string): CopyOf {
   rmSync(folder, { recursive: true, force: true });
-  const from = resolve(appDir, own);
-  if (existsSync(from))
-    cpSync(from, folder, {
-      recursive: true,
-      // Traces of old requests, which no page reads.
-      filter: (path) => basename(path) !== "observability",
-    });
-  return { ...options, persistState: { path: folder } };
+  const root = realPath(folder);
+  const copies = new Map<string, string>();
+  return (path) => {
+    const from = realPath(path);
+    // Wrangler gives a Worker its own options back, with the path of the copy.
+    if (from.startsWith(root + sep)) return dirname(from);
+    const known = copies.get(from);
+    if (known !== undefined) return known;
+    const copy = join(folder, String(copies.size + 1));
+    copies.set(from, copy);
+    mkdirSync(join(copy, "v3"), { recursive: true });
+    for (const name of existsSync(from) ? readdirSync(from) : []) {
+      const entry = join(from, name);
+      // Node refuses to copy a folder into itself.
+      if (!`${root}${sep}`.startsWith(entry + sep))
+        cpSync(entry, join(copy, "v3", name), {
+          recursive: true,
+          // Traces of old requests, which no page reads.
+          filter: (file) => basename(file) !== "observability",
+        });
+    }
+    return copy;
+  };
+}
+
+/** One path for each folder, also for one that does not exist yet. */
+function realPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
 }
 
 export interface RemoteBinding {
@@ -402,8 +572,11 @@ function messageFor(found: readonly RemoteBinding[]): string {
 const REASON =
   "A remote binding reaches the real service, so a form in the preview could change real data. To allow that, set review.remoteBindings to true in design-kit.json.";
 
-function messageForStart(name: string): string {
-  return `The site preview did not start, because the app calls ${name} of wrangler, and the preview cannot turn off remote bindings there.\n${REASON}`;
+function messageForStart(name: string, remoteBindings: boolean): string {
+  const start = `The site preview did not start, because the app calls ${name} of wrangler, and the preview cannot`;
+  return remoteBindings
+    ? `${start} give it a copy of the local data in this version of wrangler. A form in the preview could change the app's own data.`
+    : `${start} turn off remote bindings there.\n${REASON}`;
 }
 
 function isCall(value: unknown): value is (...args: unknown[]) => unknown {

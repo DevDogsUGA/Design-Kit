@@ -203,6 +203,19 @@ describe("a write into the app", () => {
     expect(seen).toEqual([]);
   });
 
+  it.each([".wrangler/tmp", ".cloudflare/tmp", "workers/api/.wrangler/tmp"])(
+    "reaches %s, because programs that wrangler starts read it",
+    (folder) => {
+      mkdirSync(join(app, folder), { recursive: true });
+      const made = mkdtempSync(join(app, folder, "bundle-"));
+      writeFileSync(join(made, "entry.ts"), "code");
+      expect(node.readFileSync(join(made, "entry.ts"), "utf8")).toBe("code");
+      // What is beside it stays out of the app.
+      writeFileSync(join(app, folder, "../other.json"), "{}");
+      expect(real.has(join(folder, "../other.json"))).toBe(false);
+    },
+  );
+
   it("does not reach the app through a second name of its file", () => {
     const [tree, output] = [join(app, "src/tree.ts"), join(app, "src/out.ts")];
     fs.linkSync(tree, output);

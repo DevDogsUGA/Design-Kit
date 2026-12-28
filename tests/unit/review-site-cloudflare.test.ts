@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -84,7 +85,9 @@ function run(
   { remoteBindings = false, plugins = "[]" } = {},
 ): { result: unknown; error: string | null } {
   write("config.mjs", config);
-  const source = pathToFileURL("src/review/site-cloudflare.ts").href;
+  const source = pathToFileURL(
+    join(import.meta.dirname, "../../src/review/site-cloudflare.ts"),
+  ).href;
   write(
     "program.mjs",
     `import { wrapCloudflare } from ${JSON.stringify(source)};
@@ -97,6 +100,7 @@ console.log(JSON.stringify({ result, error }));
   );
   const output = execFileSync(process.execPath, [join(app, "program.mjs")], {
     encoding: "utf8",
+    cwd: app,
     stdio: ["ignore", "pipe", "ignore"],
   });
   return JSON.parse(output);
@@ -104,6 +108,11 @@ console.log(JSON.stringify({ result, error }));
 
 const PLUGIN = 'import { cloudflare, other } from "@cloudflare/vite-plugin";';
 const OFF = { remoteBindings: false, experimental: { remoteBindings: false } };
+/** The Vite plugin always gets these. */
+const CLOSED = { tunnel: false, inspectorPort: false };
+/** The first folder of local data that a tool asked for. */
+const copy = (path = "") => join(app, "copy/1", path);
+const copied = () => ({ persist: { path: copy("v3") } });
 const EMAIL = '{ "send_email": [{ "name": "EMAIL", "remote": true }] }';
 
 describe("the options of Cloudflare's tools", () => {
@@ -120,13 +129,13 @@ export default [
     expect(error).toBeNull();
     expect(result).toEqual([
       {
-        options: { ...OFF, persistState: { path: join(app, "copy") } },
+        options: { ...OFF, ...CLOSED, persistState: { path: copy() } },
         // The plugin's own calls stay as they are.
         own: { a: 1 },
       },
       {
         options: {
-          ...{ remoteBindings: false, persistState: false },
+          ...{ remoteBindings: false, persistState: false, ...CLOSED },
           experimental: { remoteBindings: false, b: 2 },
         },
         own: { a: 1 },
@@ -150,8 +159,8 @@ export default [
 ];`);
     expect(error).toBeNull();
     expect(result).toEqual([
-      { ...OFF, environment: "x" },
-      ...[OFF, OFF, "4", "4"],
+      { ...OFF, ...copied(), environment: "x" },
+      ...[{ ...OFF, ...copied() }, { ...OFF, ...copied() }, "4", "4"],
     ]);
   });
 
@@ -167,7 +176,7 @@ export default [old, require("wrangler"), require("./old.cjs"), require("./modul
     expect(result).toEqual([true, true, true, true]);
   });
 
-  it("stay as the app has them when the project allows remote bindings", () => {
+  it("keep remote bindings as the app has them when the project allows that", () => {
     write("wrangler.jsonc", EMAIL);
     const options = { remoteBindings: true };
     expect(
@@ -177,24 +186,258 @@ import { getPlatformProxy } from "wrangler";
 export default [cloudflare({ persistState: false }).options, getPlatformProxy({ a: 1 })];`,
         options,
       ),
-    ).toEqual({ result: [{ persistState: false }, { a: 1 }], error: null });
+    ).toEqual({
+      result: [
+        { persistState: false, ...CLOSED },
+        { a: 1, ...copied() },
+      ],
+      error: null,
+    });
     expect(run("export default 1;", options).error).toBeNull();
   });
 
-  it("still point to a copy of the local data", () => {
-    write(".wrangler/state/v3/d1/data.sqlite", "rows");
-    run(`${PLUGIN}\nexport default cloudflare();`);
-    const copy = join(app, "copy/v3/d1/data.sqlite");
-    expect(existsSync(copy) && readFileSync(copy, "utf8")).toBe("rows");
+  it.each([false, true])(
+    "open no tunnel, also when remote bindings are %s",
+    (remoteBindings) => {
+      writePackages(
+        `${DEV_API}exports.runCfWranglerDev = (options) => options;`,
+      );
+      const { result } = run(
+        `${PLUGIN}
+import { runCfWranglerDev } from "wrangler";
+export default [
+  cloudflare({ tunnel: true }).options.tunnel,
+  cloudflare({ tunnel: { autoStart: true, name: "a" } }).options.tunnel,
+  process.env.CLOUDFLARED_PATH,
+  runCfWranglerDev({ tunnel: true, port: 1 }),
+];`,
+        { remoteBindings },
+      );
+      expect(result).toEqual([
+        ...[false, false, expect.any(String)],
+        { tunnel: false, port: 1 },
+      ]);
+      const [, , program] = Array.isArray(result) ? result : [];
+      expect(existsSync(String(program))).toBe(false);
+    },
+  );
+});
+
+describe("the names of wrangler in the preview", () => {
+  it.each([false, true])(
+    "are exactly those of the real module, with remote bindings %s",
+    (remoteBindings) => {
+      writePackages();
+      write(
+        "node_modules/wrangler/wrangler-dist/cli.js",
+        `Object.defineProperty(exports, "__esModule", { value: true });
+exports.version = "3";
+exports.startRemoteProxySession = () => {};`,
+      );
+      write("old.cjs", 'module.exports = require("wrangler");');
+      const config = `import * as star from "wrangler";
+import wrangler from "wrangler";
+import old from "./old.cjs";
+export default [star, wrangler, old, star.default].map((loaded) =>
+  [Object.getOwnPropertyNames(loaded).sort(), Object.keys(loaded).sort(), loaded.__esModule]);`;
+      const { result } = run(config, { remoteBindings });
+      // The same file without the preview.
+      write(
+        "plain.mjs",
+        'import names from "./config.mjs";\nconsole.log(JSON.stringify(names));',
+      );
+      const plain = execFileSync(process.execPath, [join(app, "plain.mjs")], {
+        encoding: "utf8",
+      });
+      expect(result).toEqual(JSON.parse(plain));
+      expect(plain).toContain("startRemoteProxySession");
+      expect(plain).not.toContain("getPlatformProxy");
+    },
+  );
+});
+
+describe("a second wrangler", () => {
+  const cli = (version: string) =>
+    `exports.version = "${version}";\nexports.getPlatformProxy = (options) => options;`;
+  const wrangler = (folder: string, version: string) => {
+    write(`${folder}/package.json`, '{ "main": "wrangler-dist/cli.js" }');
+    write(`${folder}/wrangler-dist/cli.js`, cli(version));
+  };
+  const tool = (folder: string, name = "wrangler") => {
+    write(`${folder}/package.json`, '{ "exports": "./index.mjs" }');
+    write(
+      `${folder}/index.mjs`,
+      `import { createRequire } from "node:module";
+import { getPlatformProxy, version } from "${name}";
+const { getPlatformProxy: old } = createRequire(import.meta.url)("${name}");
+export default [version, getPlatformProxy(), old()];`,
+    );
+  };
+  const wanted = (version: string) => {
+    const options = { ...OFF, ...copied() };
+    return [version, options, options];
+  };
+  beforeEach(() => writePackages());
+
+  it("has the same limits in the packages of a package", () => {
+    wrangler("node_modules/tool/node_modules/wrangler", "3");
+    tool("node_modules/tool");
+    const { result } = run(`import tool from "tool";
+import { getPlatformProxy } from "wrangler";
+export default [...tool, getPlatformProxy()];`);
+    expect(result).toEqual([...wanted("3"), { ...OFF, ...copied() }]);
+  });
+
+  it("has them in the store of pnpm", () => {
+    const store = "node_modules/.pnpm";
+    wrangler(`${store}/wrangler@3.0.0/node_modules/wrangler`, "3");
+    tool(`${store}/tool@1.0.0/node_modules/tool`);
+    for (const [from, to] of [
+      [
+        `${store}/wrangler@3.0.0/node_modules/wrangler`,
+        `${store}/tool@1.0.0/node_modules/wrangler`,
+      ],
+      [`${store}/tool@1.0.0/node_modules/tool`, "node_modules/tool"],
+    ])
+      symlinkSync(join(app, String(from)), join(app, String(to)), "junction");
+    const { result } = run('export { default } from "tool";');
+    expect(result).toEqual(wanted("3"));
+  });
+
+  it("has them under another name", () => {
+    wrangler("node_modules/wrangler-old", "2");
+    tool("node_modules/tool", "wrangler-old");
+    const { result } = run('export { default } from "tool";');
+    expect(result).toEqual(wanted("2"));
+  });
+});
+
+describe("the local data", () => {
+  const STATE = ".wrangler/state/v3/d1/data.sqlite";
+  const read = (path: string) =>
+    existsSync(path) ? readFileSync(path, "utf8") : null;
+  const IMPORTS = `${PLUGIN}
+import { getPlatformProxy, unstable_startWorker } from "wrangler";
+const stateOf = async (input) => (await unstable_startWorker(input)).config.input.dev.persist;
+const own = (options) => cloudflare(options).options.persistState;
+const proxy = (options) => getPlatformProxy(options).persist;`;
+
+  it.each([false, true])(
+    "is one copy for every tool that uses one folder, with remote bindings %s",
+    (remoteBindings) => {
+      writePackages(DEV_API);
+      write(STATE, "rows");
+      const { result } = run(
+        `${IMPORTS}
+import { writeFileSync } from "node:fs";
+const first = own();
+// A page of the preview changes its data, and then Vite starts again.
+writeFileSync(first.path + "/v3/d1/data.sqlite", "changed");
+export default [
+  first, own({ persistState: true }), own({ persistState: { path: ".wrangler/state" } }),
+  proxy(), proxy({ persist: true }), proxy({ persist: { path: "./.wrangler/state/v3" } }),
+  await stateOf({}), await stateOf({ dev: { persist: ".wrangler/state" } }),
+];`,
+        { remoteBindings },
+      );
+      const [state, data] = [{ path: copy() }, { path: copy("v3") }];
+      expect(result).toEqual([
+        ...[state, state, state, data, data, data, copy(), copy()],
+      ]);
+      expect(read(copy("v3/d1/data.sqlite"))).toBe("changed");
+      expect(read(join(app, STATE))).toBe("rows");
+    },
+  );
+
+  it("stays apart when the app has it apart", () => {
+    writePackages(DEV_API);
+    write(STATE, "rows");
+    write("data/d1/data.sqlite", "other rows");
+    write("shared/v3/d1/data.sqlite", "shared rows");
+    write("shared/v3/observability/trace", "");
+    const { result } = run(`${IMPORTS}
+export default [proxy(), proxy({ persist: { path: "data" } }), own({ persistState: { path: "shared" } }),
+  proxy({ persist: { path: "shared/v3" } })];`);
+    const at = (path: string) => ({ path: join(app, "copy", path) });
+    expect(result).toEqual([at("1/v3"), at("2/v3"), at("3"), at("3/v3")]);
+    expect(read(join(app, "copy/1/v3/d1/data.sqlite"))).toBe("rows");
+    expect(read(join(app, "copy/2/v3/d1/data.sqlite"))).toBe("other rows");
+    expect(read(join(app, "copy/3/v3/d1/data.sqlite"))).toBe("shared rows");
+    expect(existsSync(join(app, "copy/3/v3/observability"))).toBe(false);
+  });
+
+  it("comes from the other folder that version 2 of the Vite plugin uses", () => {
+    writePackages(DEV_API);
+    write(STATE, "old rows");
+    write(".cloudflare/state/v3/d1/data.sqlite", "rows");
+    write(
+      "node_modules/@cloudflare/vite-plugin/package.json",
+      '{ "type": "module", "exports": "./index.mjs", "version": "2.2.3" }',
+    );
+    const { result } = run(`${IMPORTS}\nexport default [own(), proxy()];`);
+    expect(result).toEqual([
+      { path: copy() },
+      { path: join(app, "copy/2/v3") },
+    ]);
+    expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
+    expect(read(join(app, "copy/2/v3/d1/data.sqlite"))).toBe("old rows");
+  });
+
+  it("is beside the config of a Worker, as wrangler has it", () => {
+    writePackages(DEV_API);
+    write("workers/api/wrangler.jsonc", "{}");
+    write("workers/api/.wrangler/state/v3/d1/data.sqlite", "rows");
+    write("workers/api/src/index.js", "");
+    const { result } = run(`${IMPORTS}
+export default [
+  await stateOf({ config: "workers/api/wrangler.jsonc" }),
+  await stateOf({ config: { userConfigPath: "workers/api/wrangler.jsonc" } }),
+  await stateOf({ entrypoint: "workers/api/src/index.js" }),
+  await stateOf({}),
+];`);
+    expect(result).toEqual([...[copy(), copy(), copy(), join(app, "copy/2")]]);
+    expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
+  });
+
+  it("stays a copy when a plugin gives a Worker its own options back", () => {
+    writePackages(DEV_API);
+    const { result } = run(`${IMPORTS}
+const { config, patchConfig } = await unstable_startWorker({ dev: { persist: "data" } });
+const seen = [config.input.dev.persist];
+await patchConfig({ dev: { ...config.input.dev, liveReload: true } });
+seen.push(config.input.dev.persist);
+export default seen;`);
+    expect(result).toEqual([copy(), copy()]);
+  });
+
+  it("does not exist for a tool that keeps none", () => {
+    writePackages(`${DEV_API}exports.createTestHarness = () => {};`);
+    const off = "{ persist: false }";
+    const calls = `${IMPORTS}
+export default [getPlatformProxy(${off}).persist, await stateOf({ dev: ${off} })];`;
+    expect(run(calls).result).toEqual([false, false]);
+    // Older versions of wrangler use the app's own data for a Worker then.
+    writePackages(DEV_API);
+    expect(run(calls).result).toEqual([false, copy()]);
   });
 });
 
 describe("a Worker that the app starts with wrangler", () => {
+  /** Also with remote bindings. */
+  const OWN = {
+    // Any free port, also in wrangler 3, which reads `false` as port 9229.
+    inspector: { hostname: "127.0.0.1", port: 0 },
+    server: { hostname: "127.0.0.1" },
+    get persist() {
+      return copy();
+    },
+  };
   const LOCAL = {
     ...{ remote: false, experimentalRemoteBindings: false },
     ...{ experimentalMixedMode: false, bindVectorizeToProd: false },
     imagesLocalMode: true,
   };
+  const local = () => ({ ...LOCAL, ...OWN });
   const WORKER =
     '{ config: "other.jsonc", dev: { remote: "minimal", port: 1 } }';
   /** Runs a starter and returns its error, as a plugin of the app gets it. */
@@ -221,13 +464,13 @@ export default [
 ];`);
     expect(error).toBeNull();
     const worker = {
-      input: { config: "other.jsonc", dev: { ...LOCAL, port: 1 } },
+      input: { config: "other.jsonc", dev: { ...local(), port: 1 } },
       rest: [true],
     };
     expect(result).toEqual([
       ...[worker, worker, worker],
       { ...worker.input, entrypoint: "worker.js" },
-      { config: "other.jsonc", dev: LOCAL },
+      { config: "other.jsonc", dev: local() },
     ]);
   });
 
@@ -246,10 +489,46 @@ setConfig({ name: "b" });
 inputs.push(config.input);
 export default inputs;`);
     expect(result).toEqual([
-      { config: "other.jsonc", name: "a", dev: { ...LOCAL, port: 1 } },
-      { config: "other.jsonc", name: "a", dev: LOCAL },
-      { config: "other.jsonc", name: "a", dev: LOCAL },
-      { name: "b", dev: LOCAL },
+      { config: "other.jsonc", name: "a", dev: { ...local(), port: 1 } },
+      { config: "other.jsonc", name: "a", dev: local() },
+      { config: "other.jsonc", name: "a", dev: local() },
+      { name: "b", dev: local() },
+    ]);
+  });
+
+  it.each([false, true])(
+    "answers only this computer and opens no tunnel, with remote bindings %s",
+    (remoteBindings) => {
+      writePackages(DEV_API);
+      const { result } = run(
+        `import { unstable_startWorker } from "wrangler";
+const server = async (dev) => (await unstable_startWorker({ dev })).config.input.dev;
+export default [
+  await server({ tunnel: { enabled: true }, server: { hostname: "0.0.0.0", port: 0 } }),
+  await server({ server: { hostname: "localhost" }, inspector: { hostname: "0.0.0.0" } }),
+  await server({ inspector: false }),
+];`,
+        { remoteBindings },
+      );
+      const dev = remoteBindings ? { ...OWN } : local();
+      expect(result).toEqual([
+        { ...dev, server: { hostname: "127.0.0.1", port: 0 } },
+        { ...dev, server: { hostname: "localhost" } },
+        { ...dev, inspector: false },
+      ]);
+    },
+  );
+
+  it("does not start when the preview cannot copy its data", () => {
+    writePackages("exports.unstable_dev = () => {};");
+    const { result } = run(
+      `import { unstable_dev } from "wrangler";
+export default ${errorOf("unstable_dev()")};`,
+      { remoteBindings: true },
+    );
+    expect(result).toEqual([
+      "RemoteBindingsError",
+      expect.stringMatching(/unstable_dev of wrangler[^]*local data/),
     ]);
   });
 
@@ -307,11 +586,11 @@ export default [
       change.startsWith("delete exports")
         ? ["TypeError", expect.any(String)]
         : refusal("unstable_DevEnv"),
-      OFF,
+      { ...OFF, ...copied() },
     ]);
   });
 
-  it("stays as the app has it when the project allows remote bindings", () => {
+  it("keeps its remote bindings when the project allows them", () => {
     writePackages(DEV_API);
     const { result } = run(
       `import { startRemoteProxySession, unstable_startWorker } from "wrangler";
@@ -319,7 +598,7 @@ export default [(await unstable_startWorker(${WORKER})).config.input, await star
       { remoteBindings: true },
     );
     expect(result).toEqual([
-      { config: "other.jsonc", dev: { remote: "minimal", port: 1 } },
+      { config: "other.jsonc", dev: { ...OWN, remote: "minimal", port: 1 } },
       "session",
     ]);
   });
