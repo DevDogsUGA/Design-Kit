@@ -660,7 +660,9 @@ describe("the files of the commit", () => {
     }
   });
 
-  it("make an item unknown when a name has a line break", async () => {
+  // Windows has no such names.
+  const onUnix = it.skipIf(process.platform === "win32");
+  onUnix("make an item unknown when a name has a line break", async () => {
     const path = "apps/web/src/ui/a\nb.stories.tsx";
     const { items } = await review({
       files: { [path]: "export default {};\n" },
