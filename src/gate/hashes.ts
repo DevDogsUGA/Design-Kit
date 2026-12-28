@@ -148,9 +148,9 @@ export async function readReviewHashes({
     ...{ appDir, config, commit, preview },
   });
   const sources = {
-    ...(await reader.read(own)),
+    ...(await reader.read(own, linked)),
     // The file can be a story of its own too, so these are no items beside it.
-    ...(linked.length > 0 && (await reader.read(linked))),
+    ...(linked.length > 0 && (await reader.read(linked, own))),
   };
   const place = commit.nameOf(appDir);
   return Object.fromEntries(

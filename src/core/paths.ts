@@ -291,12 +291,14 @@ const COMPILED_FROM: Record<string, string[]> = {
 /**
  * Finds the file that Vite loads for a resolved import path. `./button.js` can
  * stand for `button.ts` or `button.tsx`. Nothing reads `resolve.extensions` from
- * the app's Vite config. Returns null when no file exists.
+ * the app's Vite config. Returns null when no file exists. With `isLoose`, it also
+ * finds `button.tsx` for `./button.ts`, as TypeScript does and Vite does not.
  */
 export function findImportedFile(
   path: string,
   suffixes: readonly string[] = SUFFIXES,
   isFile: FileHost["isFile"] = isFileOnDisk,
+  isLoose = true,
 ): string | null {
   const compiled = COMPILED_FROM[extname(path)] ?? [];
   const stem = withoutScriptExtension(path);
@@ -305,7 +307,9 @@ export function findImportedFile(
     ...compiled.map((extension) => stem + extension),
     ...suffixes.map((suffix) => path + suffix),
     // TypeScript also accepts `./button.ts` for a file that is now a TSX file.
-    ...(stem === path ? [] : suffixes.map((suffix) => stem + suffix)),
+    ...(stem === path || !isLoose
+      ? []
+      : suffixes.map((suffix) => stem + suffix)),
   ].find(isFile);
   return found === undefined ? null : resolve(found);
 }
@@ -867,7 +871,8 @@ export function createImportResolver(
     const file = resolve(path);
     return added.has(file) || (!moves.has(file) && isFileOnDisk(file));
   };
-  const findFile = (path: string) => findImportedFile(path, undefined, isFile);
+  const findFile = (path: string) =>
+    findImportedFile(path, undefined, isFile, false);
   const findAliases = createAliasFinder(root);
   let imports: Record<string, unknown> | null | undefined;
   /** Null when package.json has no `imports`. */

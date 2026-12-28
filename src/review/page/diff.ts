@@ -72,14 +72,23 @@ export interface Section<Item> {
 }
 
 /**
- * A shared file belongs to each item that uses it, and its lines show once: with
- * the item that the person asked for, or else with the first one.
+ * A shared file belongs to each item that uses it, and shows once: with the item
+ * that the person asked for, or else with the first one. Past a limit, the gate
+ * gives a file without its lines. The lines then come from another item, if one
+ * has them.
  */
 export function shareFiles<Item extends WithFiles>(
   items: readonly Item[],
   wanted: string | null,
 ): Section<Item>[] {
   const homes = new Map<string, Item>();
+  const texts = new Map(
+    items.flatMap(({ gate }) =>
+      gate.files
+        .filter(({ kind }) => kind === "text")
+        .map((file) => [file.path, file] as const),
+    ),
+  );
   const first = items.filter(({ story }) => story === wanted);
   for (const item of [...first, ...items])
     for (const { path } of item.gate.files)
@@ -92,7 +101,10 @@ export function shareFiles<Item extends WithFiles>(
     }
     return {
       item,
-      files: item.gate.files.filter(({ path }) => homes.get(path) === item),
+      files: item.gate.files
+        .filter(({ path }) => homes.get(path) === item)
+        // The check has room for a number of lines, so one copy can lack them.
+        .map((file) => texts.get(file.path) ?? file),
       elsewhere: [...others].map(([other, paths]) => ({ item: other, paths })),
     };
   });

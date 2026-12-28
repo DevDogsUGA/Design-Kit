@@ -98,6 +98,9 @@ export function sheetImports(
     let hasMedia = false;
     for (; at < tokens.length; at += 1) {
       const token = tokens[at]!;
+      // Without braces, the path can be on the next line. In Less, `~"a"` is the
+      // text without a change.
+      if (isNext && (isMark(token, "\n") || token.content === "~")) continue;
       if (isMark(token, ";", "{", "}", "\n")) return;
       if (isMark(token, "(")) depth += 1;
       else if (isMark(token, ")")) depth -= 1;
@@ -204,8 +207,10 @@ export function sheetImports(
       if (path?.kind === "text") addAsset(path);
       continue;
     }
-    if (/^@(use|forward)$/.test(content) && next?.kind === "text")
-      add(next, "use");
+    if (/^@(use|forward)$/.test(content)) {
+      const path = tokens.slice(index + 1).find((one) => !isMark(one, "\n"));
+      if (path?.kind === "text") add(path, "use");
+    }
     const isIncluded =
       content.startsWith("+") || tokens[index - 1]?.content === "@include";
     if (isCall && isIncluded) readMixin(content, index + 2);

@@ -289,6 +289,33 @@ describe("an import", () => {
   });
 });
 
+describe("the order of the exports in an index file", () => {
+  const INDEX = "apps/web/src/lib/index.ts";
+  const lines = ['export { size } from "./size";', 'export { a } from "./a";'];
+  const swap = { [INDEX]: `${[...lines].reverse().join("\n")}\n` };
+  const withCode = (code: string) => ({
+    "apps/web/src/ui/plain.tsx": `${code}\n${PLAIN}`,
+    "apps/web/src/lib/a.ts": "export const a = 1;\n",
+    [INDEX]: `${lines.join("\n")}\n`,
+  });
+
+  it.each([
+    'import "~/lib";',
+    'import * as lib from "~/lib";',
+    'import { size } from "~/lib";\nimport "~/lib";',
+    'export * from "~/lib";',
+    'const lib = import("~/lib");',
+  ])("counts for an import without a name: %s", async (code) => {
+    const { changes } = await between(withCode(code), swap);
+    expect(changes).toEqual({ "ui/plain": "changed" });
+  });
+
+  it("does not count for an import of a name", async () => {
+    const code = 'import { size } from "~/lib";';
+    expect((await between(withCode(code), swap)).changes).toEqual({});
+  });
+});
+
 describe("an import of a type", () => {
   const TYPES = "apps/web/src/lib/types.ts";
   const withCode = (code: string) => ({
@@ -595,6 +622,18 @@ describe("a package that a build writes", () => {
     expect((await review({ files: own })).changes).toEqual({});
     const readers: Files[] = [
       { "packages/sdk/src/index.ts": 'import text from "../README.md?raw";\n' },
+      {
+        "packages/sdk/src/index.ts": 'import text from "../README.md?raw";\n',
+        // Another file with the same name comes later in the list.
+        "packages/sdk/src/z/README.md": "# Z\n",
+      },
+      {
+        "packages/sdk/src/index.ts": 'import text from "#copy?raw";\n',
+        "packages/sdk/package.json": json({
+          ...SDK,
+          imports: { "#copy": "./README.md" },
+        }),
+      },
       { "packages/sdk/src/index.ts": 'export * from "./logo.test";\n' },
       {
         "packages/sdk/package.json": json({
@@ -877,6 +916,25 @@ describe("the files of the commit", () => {
 
     it("holds nothing back while nothing behind it changes", async () => {
       expect(await edit({ files: { "README.md": "New\n" } })).toEqual({});
+    });
+
+    it("stays when a rule changes that only another story names", async () => {
+      const css = `${THEME}.badge { color: red; }\n`;
+      const badge = 'export const Badge = () => "badge";\n';
+      const more = {
+        ...files,
+        "apps/web/src/theme.css": css,
+        "apps/web/src/ui/badge.tsx": badge,
+      };
+      const after = {
+        "apps/web/src/theme.css": css.replace("color: red;", "color: blue;"),
+      };
+      expect(
+        listChanges(
+          await read(checkout({ files: more, links })),
+          await read(checkout({ files: { ...more, ...after }, links })),
+        ),
+      ).toEqual({ "ui/badge": "changed" });
     });
 
     it("waits when a file behind it changes, and so does the other story", async () => {

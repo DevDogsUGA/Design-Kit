@@ -78,10 +78,17 @@ export type ImagesReading =
   /** `error` is a whole sentence. */
   | { kind: "invalid"; error: string };
 
-/** A name says nothing about its item, so no text of the app is in it. */
-export const imageName = (index: number, side: "before" | "after"): string =>
-  `${index + 1}-${side}.png`;
-const IMAGE_NAME = /^[1-9]\d?-(before|after)\.png$/;
+/**
+ * A name says nothing about its item, so no text of the app is in it. It has the
+ * start of the file's SHA-256, because a page that is still open would otherwise
+ * show an image of a newer build beside the result of the old one.
+ */
+export const imageName = (
+  index: number,
+  side: "before" | "after",
+  hash: string,
+): string => `${index + 1}-${side}-${hash.slice(0, 16)}.png`;
+const IMAGE_NAME = /^[1-9]\d?-(before|after)(-[\da-f]{16})?\.png$/;
 
 export const namesOf = (image: BundleImage): string[] => {
   switch (image.state) {

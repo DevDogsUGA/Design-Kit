@@ -199,6 +199,33 @@ describe("with an import that only runs its file", () => {
   });
 });
 
+describe("with an import of a whole index file", () => {
+  const INDEX = "src/lib/index.ts";
+
+  it.each([
+    'import { size } from "~/lib";\nimport "~/lib";',
+    'import * as all from "~/lib";\nimport { size } from "~/lib";',
+    'import { size } from "~/lib";\nexport * from "~/lib";',
+  ])("still counts, and later sees the order there: %s", async (code) => {
+    const card = "src/ui/card.tsx";
+    edit(card, 'import { size, type Edge as Border } from "~/lib";', code);
+    // The hash of 0.5.0 for the index file is the same for each of these.
+    const files = {
+      ...APPROVAL.files,
+      [card]: hashSource(readFileSync(join(app, card))),
+    };
+    const now = await readNow();
+    expect(now.files[INDEX]).not.toBe(APPROVAL.files[INDEX]);
+    expect(listFileChanges(files, now)).toEqual([]);
+
+    const lines = readFileSync(join(app, INDEX), "utf8").trimEnd().split("\n");
+    write(INDEX, `${lines.reverse().join("\n")}\n`);
+    expect(listFileChanges(now.files, await readNow())).toEqual([
+      { path: INDEX, kind: "changed" },
+    ]);
+  });
+});
+
 describe("with an entry in package.json for a build", () => {
   const imports = (entry: unknown) =>
     write("package.json", JSON.stringify({ imports: { "#tone": entry } }));

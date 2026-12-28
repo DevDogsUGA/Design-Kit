@@ -51,7 +51,7 @@ describe("imagesOf", () => {
     const state = read([{ ...place, state: "added", after: "1-after.png" }]);
     expect(imagesOf(state, item, "plain", "light")).toMatchObject({
       ...{ kind: "images", before: null },
-      text: expect.stringContaining("the story is new"),
+      text: expect.stringContaining("The story is new"),
     });
   });
 

@@ -56,8 +56,15 @@ export interface ItemSources {
 export type SourceItem = Pick<ReviewItem, "id" | "kind" | "file">;
 
 export interface SourceReader {
-  /** By item id. Unchanged files come from a cache. */
-  read: (items: readonly SourceItem[]) => Promise<Record<string, ItemSources>>;
+  /**
+   * By item id. Unchanged files come from a cache. `beside` has items that this
+   * does not describe. A class that one of them names belongs to it, and counts
+   * for no other item.
+   */
+  read: (
+    items: readonly SourceItem[],
+    beside?: readonly SourceItem[],
+  ) => Promise<Record<string, ItemSources>>;
 }
 
 /** The items that a page of the site shows. */
@@ -94,6 +101,11 @@ interface Reached {
    * each import that it decides.
    */
   links: [through: string, line: string][];
+  /**
+   * Index files that an import loads without a name, such as `import "./ui"`.
+   * All their exports count, and so does the order in which these run.
+   */
+  whole: string[];
   missing: MissingFile[];
   /** Names of packages, as in `ItemSources`. */
   standIns: string[];
@@ -144,11 +156,14 @@ export function createSourceReader({
   } | null = null;
 
   return {
-    async read(items) {
-      const entries = items.map(({ file }) => join(paths.appDir, file));
-      const opened = await sourceFiles.open(entries);
+    async read(items, beside = []) {
+      const pathOf = ({ file }: SourceItem) => join(paths.appDir, file);
+      const entries = items.map(pathOf);
+      const others = beside.filter(({ kind }) => kind !== "docs").map(pathOf);
+      const opened = await sourceFiles.open([...entries, ...others]);
       const state = [
         ...items.map(({ id, kind, file }) => `${id} ${kind} ${file}`),
+        ...others,
         opened.state,
       ].join("\n");
       if (last?.state === state) return last.result;
@@ -158,12 +173,13 @@ export function createSourceReader({
       }
       let known: Record<string, ItemSources> | null = null;
       const result = describeItems(items, entries, opened, {
+        others,
         withTypes: () =>
           (known ??= describeItems(items, entries, {
             files: opened.files.withTypes(),
             storybook: opened.storybook,
           })),
-        isCompared: !commit && opened.leavesOut,
+        isCompared: !commit && opened.differs,
       });
       last = { state, result };
       return result;
@@ -198,7 +214,10 @@ export function createSourceReader({
       forPages,
       withTypes,
       isCompared = false,
+      others = [],
     }: {
+      /** Entries of components that this only knows, and does not describe. */
+      others?: readonly string[];
       /** Asks only about pages, so no item is described. */
       forPages?: (
         reach: (starts: Iterable<string>) => Set<string>,
@@ -313,6 +332,7 @@ export function createSourceReader({
           const holders = stars.filter(hasName);
           return holders.length > 0 || isType ? holders : stars;
         };
+        if (!wanted) more.whole.push(file);
         for (const name of wanted ?? [null]) {
           const key = `${file}\n${name ?? ""}`;
           if (seen.has(key)) continue;
@@ -545,6 +565,7 @@ export function createSourceReader({
           found.problems.push(...styles.problems);
         }
         found.links.push(...next.links);
+        found.whole.push(...next.whole);
         found.missing.push(...next.missing);
         found.standIns.push(...next.standIns);
         found.quiet.push(...next.quiet);
@@ -574,10 +595,10 @@ export function createSourceReader({
     }
 
     /**
-     * True for an index file that is here only because it runs. It has no code
-     * of its own, and each file that it runs counts. The lines of the names that
-     * go through it are then its hash, as in 0.5.0, so an approval from then ends
-     * only when one of those files is new. A commit has no such approval.
+     * True for an index file that can be here because it runs. It has no code of
+     * its own, and each file that it runs counts. When an import also takes a name
+     * from it, the lines of these names belong to its hash. In an approval from
+     * 0.5.0 they are all of it. A commit has no such approval.
      */
     const onlyLeadsOn = (file: string): boolean =>
       !commit && load(file)?.exports.isIndex === true && !owners(file);
@@ -594,11 +615,12 @@ export function createSourceReader({
       theme,
       built: builtForTheme,
       files,
-      components: new Set(
-        reached.flatMap((own, index) =>
+      components: new Set([
+        ...reached.flatMap((own, index) =>
           items[index]!.kind === "docs" ? [] : [...own],
         ),
-      ),
+        ...reach(others),
+      ]),
       setup,
       scanner,
     });
@@ -699,15 +721,17 @@ export function createSourceReader({
         if (source) found.set(file, source.hash);
       }
       const lines = new Map<string, Set<string>>();
-      const indexes: string[] = [];
+      const indexes = new Set<string>();
       for (const file of all) {
         if (onlyLeadsOn(file)) {
-          indexes.push(file);
+          indexes.add(file);
           continue;
         }
         const source = load(file);
         if (source) found.set(file, source.hash);
-        for (const [through, line] of importsOf(file).links) {
+        const { links, whole } = importsOf(file);
+        if (withTypes) for (const entry of whole) indexes.add(entry);
+        for (const [through, line] of links) {
           const known = lines.get(through);
           if (known) known.add(line);
           else lines.set(through, new Set([line]));
@@ -719,8 +743,12 @@ export function createSourceReader({
         found.set(through, sha256([...used].sort().concat(own).join("\n")));
       }
       for (const file of indexes) {
-        const source = found.has(file) ? null : load(file);
-        if (source) found.set(file, source.hash);
+        const source = load(file);
+        const named = found.get(file);
+        if (!source) continue;
+        // Its lines decide which file runs first. The hash of 0.5.0 lacks them.
+        if (!named) found.set(file, source.hash);
+        else if (withTypes) found.set(file, sha256(`${named}\n${source.hash}`));
       }
       for (const [file, hash] of traced.hashes) {
         // A built file can come from any part of a sheet in the same package.
@@ -742,6 +770,7 @@ type Behind = Omit<Reached, "running" | "showsTheme">;
 const nothingReached = (): Behind => ({
   files: [],
   links: [],
+  whole: [],
   missing: [],
   standIns: [],
   quiet: [],

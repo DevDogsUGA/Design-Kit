@@ -19,10 +19,13 @@ export const ADDRESS_SCRIPT = `{
     src: fix,
     poster: fix,
     href: fix,
+    // Spaces end an address, and a comma at its end does too. A data URL has
+    // others.
     srcset: (text) =>
-      text.startsWith("data:")
-        ? text
-        : text.replace(/(^|,\\s+|[wx],)(\\/[^\\s,]*)/g, (_, before, one) => before + fix(one)),
+      text.replace(
+        /([\\s,]*)(\\S*[^\\s,])(,+|[^,]*(?:,|$))/g,
+        (_, before, one, after) => before + fix(one) + after,
+      ),
   };
   const fixUrls = (text) =>
     text.replace(/(url\\(\\s*["']?)(\\/[^"')]*)/g, (_, before, one) => before + fix(one));
@@ -69,3 +72,10 @@ export const ADDRESS_SCRIPT = `{
     }
   }
 }`;
+
+/**
+ * The same for the scripts in `preview-head.html`, which the browser loads before
+ * a script could correct them.
+ */
+export const fixScripts = (html: string): string =>
+  html.replace(/(<script\b[^>]*?\ssrc\s*=\s*["']?)\/(?!\/)/gi, "$1./");

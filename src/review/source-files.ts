@@ -168,13 +168,14 @@ export interface SourceFiles {
   /**
    * Loads what the entries, the theme and `.storybook` lead to, and asks Git
    * about new files. `state` stays the same while no file and no import target
-   * changes. `leavesOut` is true when a build leaves out an import of a file.
+   * changes. `differs` is true when an approval from 0.5.0 can have other files
+   * or hashes: a build leaves an import out, or keeps one without its names.
    */
   open: (entries: readonly string[]) => Promise<{
     state: string;
     files: OpenFiles;
     storybook: string[];
-    leavesOut: boolean;
+    differs: boolean;
   }>;
   /** The path of a file in the hash of another file. */
   pathInHash: (file: string) => string;
@@ -208,13 +209,16 @@ const UNUSED_FILE =
 
 /**
  * A font or an image as text. It names nothing, and by chance it has the short
- * words of many classes. No class or path is that long.
+ * words of many classes. A name of that length has none of the two signs, and a
+ * path has others too.
  */
-const EMBEDDED_FILE = /[A-Za-z\d+/]{200,}={0,2}/g;
+const EMBEDDED_FILE =
+  /(?<![\w-])(?=[A-Za-z\d]*[+/])[A-Za-z\d+/]{200,}={0,2}(?![\w-])/g;
 
 /**
- * Files of `.storybook` that change no story, unless another one imports them:
- * Storybook's record of its own commands, and the page around the previews.
+ * Files of `.storybook` that no preview loads, unless another one imports them:
+ * Storybook's record of its own commands, and the page around the previews. A
+ * toolbar there can change a story, and only in that page. No review shows it.
  */
 const NO_PREVIEW_FILE = /\.lock$|^manager(-head|-body)?\.\w+$/;
 
@@ -768,7 +772,8 @@ export function createSourceFiles(
     }
 
     function withoutUnused(all: string[]): string[] {
-      const unused = new Map<string, string>();
+      /** Several folders can have a README. */
+      const unused = new Map<string, string[]>();
       const counted = new Set(all);
       for (const file of all) {
         if (!UNUSED_FILE.test(toPosixPath(file))) continue;
@@ -776,19 +781,19 @@ export function createSourceFiles(
         const name = basename(file);
         // An import of a script can leave the extension out.
         for (const text of [name, withoutScriptExtension(name)])
-          unused.set(text, file);
+          unused.set(text, [...(unused.get(text) ?? []), file]);
       }
       if (unused.size === 0) return all;
       const named = new Set(
         [...counted].flatMap((file) => {
           const text = commit!.readText(file) ?? "";
-          // `files` of a package.json only says what npm publishes.
           const read =
-            basename(file) === "package.json" ? scriptsOf(text) : text;
+            basename(file) === "package.json" ? withoutPublished(text) : text;
           return read.match(/[\w.-]+/g) ?? [];
         }),
       );
-      for (const [text, file] of unused) if (named.has(text)) counted.add(file);
+      for (const [text, paths] of unused)
+        if (named.has(text)) for (const file of paths) counted.add(file);
       return all.filter((file) => counted.has(file));
     }
 
@@ -984,7 +989,7 @@ export function createSourceFiles(
       const found = new Set([...entries, paths.theme, ...storybook]);
       const quiet = new Set<string>();
       const state = [current.stamp, String(finder.version())];
-      let leavesOut = false;
+      let differs = false;
       let turn = performance.now();
       for (const file of found) {
         const source = files.load(file);
@@ -994,16 +999,20 @@ export function createSourceFiles(
         // their names decide which export of an index file counts, and because an
         // approval from 0.5.0 has them.
         const targets = (source?.imports ?? []).flatMap(
-          ({ text, isSearched, isType, inlineTypes }) => {
+          ({ text, names, isSearched, isType, inlineTypes }) => {
             state.push(isType ? "type" : (inlineTypes ?? ""));
-            return files
-              .resolveAll(text, file, isType)
-              .map((target) => ({ target, isSearched, isType }));
+            if (inlineTypes !== undefined) differs = true;
+            return files.resolveAll(text, file, isType).map((target) => ({
+              ...{ target, isSearched, isType },
+              isWhole: !names && !isSearched && !isType,
+            }));
           },
         );
-        for (const { target, isSearched, isType } of targets) {
+        for (const { target, isSearched, isType, isWhole } of targets) {
+          if (isWhole && target.kind === "file")
+            differs ||= files.load(target.file)?.exports.isIndex === true;
           if (isType && target.kind !== "package" && target.kind !== "none")
-            leavesOut = true;
+            differs = true;
           switch (target.kind) {
             case "built":
               if (!isSearched)
@@ -1045,7 +1054,7 @@ export function createSourceFiles(
         const ignored = await findIgnored(paths.appDir, asked);
         for (const file of asked) current.ignored.set(file, ignored.has(file));
       }
-      return { state: state.join("\n"), files, storybook, leavesOut };
+      return { state: state.join("\n"), files, storybook, differs };
     },
   };
 }
@@ -1070,7 +1079,9 @@ function markTypes(source: SourceFile, keepsInline: () => boolean): SourceFile {
   return changeMarks(source, ({ isType, inlineTypes }) => {
     if (isType) return { isType };
     if (inlineTypes === undefined) return {};
-    if (!keepsInline()) return inlineTypes === "none" ? {} : { isType: true };
+    // Vite keeps `import {} from` with every setting.
+    if (inlineTypes === "none") return { inlineTypes };
+    if (!keepsInline()) return { isType: true };
     // Vite 8 leaves out the export, and TypeScript keeps it. So the file that
     // has the type counts, and not everything that would run with it.
     return inlineTypes === "export" ? {} : { inlineTypes };
@@ -1106,11 +1117,11 @@ function changeMarks(
   };
 }
 
-/** The scripts of a package.json, or all of a damaged one. */
-function scriptsOf(text: string): string {
+/** A package.json without `files`, which only says what npm publishes. */
+function withoutPublished(text: string): string {
   try {
     const value: unknown = JSON.parse(text);
-    return JSON.stringify(isRecord(value) ? (value.scripts ?? "") : "");
+    return JSON.stringify(isRecord(value) ? { ...value, files: null } : value);
   } catch {
     return text;
   }

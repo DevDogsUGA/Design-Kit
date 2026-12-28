@@ -558,8 +558,6 @@ describe("createImportResolver", () => {
     ["same", "#ui/button", { "#*": ["./src/*"] }],
     ["same", "~/ui/button", { "~/*": ["./gone/*", "./src/*"] }],
     ["none", "@ui/button", { "@ui": ["./src/ui/index.ts"] }],
-    // Unlike in package.json, TypeScript looks for another extension here.
-    ["same", "~/ui/button", { "~/ui/*": ["./src/ui/*.ts"] }],
     [
       "other",
       "~/ui/button",
@@ -581,6 +579,12 @@ describe("createImportResolver", () => {
     );
     const found = resolvedModule && resolve(resolvedModule.resolvedFileName);
     expect(found === join(dir, BUTTON)).toBe(expected === "same");
+  });
+
+  // Unlike in package.json, TypeScript finds the TSX file here, but Vite does not.
+  it("says none for a path with the extension of another file", () => {
+    const paths = { "~/ui/*": ["./src/ui/*.ts"] };
+    expect(match({ paths }, "~/ui/button")).toBe("none");
   });
 
   it("compares the file of each import, and not the folder", () => {

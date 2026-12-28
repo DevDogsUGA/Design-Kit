@@ -260,6 +260,10 @@ describe("selectImages", () => {
   });
 });
 
+/** With the start of the hash of the file. */
+const named = (start: string): unknown =>
+  expect.stringMatching(new RegExp(`^${start}-[\\da-f]{16}\\.png$`));
+
 describe("takeImages", () => {
   const wanted = (...before: (string | null)[]): WantedImage[] =>
     before.map((id, index) => ({
@@ -315,17 +319,26 @@ describe("takeImages", () => {
       {
         ...{ story: "item-0", variation: "plain", theme: "light" },
         ...{ device: "desktop", width: 1280, height: 800, state: "changed" },
-        ...{ before: "1-before.png", after: "1-after.png" },
+        ...{ before: named("1-before"), after: named("1-after") },
       },
       expect.objectContaining({
-        ...{ state: "same", before: "2-before.png", after: "2-after.png" },
+        ...{
+          state: "same",
+          before: named("2-before"),
+          after: named("2-after"),
+        },
       }),
-      expect.objectContaining({ state: "added", after: "3-after.png" }),
+      expect.objectContaining({ state: "added", after: named("3-after") }),
     ]);
     expect(leftOut).toBe(2);
     expect([...files.keys()]).toEqual([
-      ...["1-before.png", "1-after.png", "2-before.png", "2-after.png"],
-      "3-after.png",
+      ...[
+        named("1-before"),
+        named("1-after"),
+        named("2-before"),
+        named("2-after"),
+      ],
+      named("3-after"),
     ]);
     expect(asked).toEqual([
       ...["base old-0", "head new-0", "base old-1", "head new-1", "head new-2"],
@@ -347,7 +360,7 @@ describe("takeImages", () => {
       expect.objectContaining({ state: "failed", reason: "No new-1 ." }),
       expect.objectContaining({ state: "changed" }),
     ]);
-    expect([...files.keys()]).toEqual(["3-before.png", "3-after.png"]);
+    expect([...files.keys()]).toEqual([named("3-before"), named("3-after")]);
   });
 
   it("starts no pair after its time, and counts the rest", async () => {
@@ -446,8 +459,8 @@ describe("readImages", () => {
         readImages(
           JSON.stringify(
             first({
-              before: imageName(index, "before"),
-              after: imageName(index, "after"),
+              before: imageName(index, "before", "0".repeat(64)),
+              after: imageName(index, "after", "0".repeat(64)),
             }),
           ),
         ).kind,

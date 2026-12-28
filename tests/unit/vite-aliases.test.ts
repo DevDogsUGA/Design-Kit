@@ -124,6 +124,15 @@ describe("an alias in a written import", () => {
         },
       },
     ],
+    // TypeScript finds the TSX file for both, and Vite only for one.
+    [
+      "#ui/button",
+      {
+        imports: {
+          "#ui/*": { development: "./src/ui/*.ts", default: UI },
+        },
+      },
+    ],
     // The same alias in both files.
     ["#ui/button", { imports: { "#ui/*": UI }, paths: { "#ui/*": [UI] } }],
     ["#ui/button", { imports: { "#ui/*": UI }, paths: { "#ui/*": [LEGACY] } }],
@@ -144,6 +153,7 @@ describe("an alias in a written import", () => {
       },
     ],
     // Only in tsconfig.json.
+    ["~/ui/button", { paths: { "~/ui/*": ["./src/ui/*.ts"] } }],
     [
       "#ui/button",
       {

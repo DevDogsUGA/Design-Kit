@@ -123,6 +123,22 @@ describe("the diff of a file", () => {
     ]);
   });
 
+  it("shows the lines when another copy of the file lacks them", () => {
+    const place = { path: "theme.css", oldPath: null, isRemoved: false };
+    const text = { ...place, kind: "text" as const, diff: "+a" };
+    const large = {
+      ...place,
+      ...{ kind: "left-out" as const, reason: "too-large" as const },
+    };
+    const items = [
+      { story: "card", gate: { files: [text] } },
+      { story: "tag", gate: { files: [large] } },
+    ];
+    const [card, tag] = shareFiles(items, "tag");
+    expect(card?.files).toEqual([]);
+    expect(tag?.files).toEqual([text]);
+  });
+
   it("is empty when only the path changed", () => {
     expect(parseDiff("")).toEqual([]);
   });

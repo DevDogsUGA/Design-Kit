@@ -1,4 +1,5 @@
 /** Takes the images of all wanted variations, one after another. */
+import { sha256 } from "../core/files";
 import { cleanText } from "./bundle-file";
 import { comparePictures, trimPicture } from "./compare-images";
 import {
@@ -67,27 +68,26 @@ async function takePair(
   camera: Camera,
   write: (name: string, file: Buffer) => void,
 ): Promise<ImageResult> {
-  const [before, after] = [
-    imageName(index, "before"),
-    imageName(index, "after"),
-  ];
   try {
     if (oldId === null) {
       const file = await camera.take("head", { id: newId, viewMode, theme });
-      write(after, checked(encodePng(trimPicture(decodePng(file)))));
+      const image = checked(encodePng(trimPicture(decodePng(file))));
+      const after = imageName(index, "after", sha256(image));
+      write(after, image);
       return { state: "added", after };
     }
     const old = await takeOld(camera, { id: oldId, viewMode, theme });
     const file = await camera.take("head", { id: newId, viewMode, theme });
     const compared = comparePictures(decodePng(old), decodePng(file));
-    const files = [compared.before, compared.after].map((picture) =>
-      checked(encodePng(picture)),
-    );
+    const [oldImage, newImage] = [
+      checked(encodePng(compared.before)),
+      checked(encodePng(compared.after)),
+    ];
+    const before = imageName(index, "before", sha256(oldImage));
+    const after = imageName(index, "after", sha256(newImage));
     // Nothing is written until both are fine, so no pair is half there.
-    for (const [at, name] of [before, after].entries()) {
-      const content = files[at];
-      if (content) write(name, content);
-    }
+    write(before, oldImage);
+    write(after, newImage);
     return { state: compared.isSame ? "same" : "changed", before, after };
   } catch (error) {
     return { state: "failed", reason: reasonOf(error) };

@@ -217,6 +217,7 @@ describe("createStorybookViteConfig", () => {
       vi.stubEnv("VITEST", "");
       expect(await plugins()).toMatchObject([
         { name: "design-kit:bundle-frame", apply: "build" },
+        { name: "design-kit:bundle-scripts", apply: "build" },
       ]);
       vi.stubEnv("DESIGN_KIT_BUNDLE_ORIGIN", "*");
       await expect(plugins()).rejects.toThrow("must be");

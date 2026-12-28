@@ -669,7 +669,7 @@ try {
     (await imagesOf()).join(),
   );
   await list().getByRole("link", { name: HOSTILE }).click();
-  await pair.getByText("says that the story is new, so there is no").waitFor();
+  await pair.getByText("has no image before. The story is new").waitFor();
   const single = await imagesOf();
   check(
     "A new story has only an image after",

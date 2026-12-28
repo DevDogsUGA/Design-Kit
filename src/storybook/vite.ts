@@ -2,6 +2,7 @@ import type { InlineConfig, Plugin, PluginOption } from "vite";
 import {
   BUNDLE_ORIGIN_VARIABLE,
   bundleFramePlugin,
+  bundleScriptsPlugin,
   REVIEW_ORIGIN_VARIABLE,
   reviewFramePlugin,
 } from "./review-plugin";
@@ -66,7 +67,7 @@ export function createStorybookViteConfig(
       plugins.push(reviewFramePlugin(reviewOrigin));
     const bundleOrigin = process.env[BUNDLE_ORIGIN_VARIABLE];
     if (bundleOrigin && !process.env.VITEST)
-      plugins.push(bundleFramePlugin(bundleOrigin));
+      plugins.push(bundleFramePlugin(bundleOrigin), bundleScriptsPlugin());
     return { ...config, ...resolve, plugins };
   };
 }

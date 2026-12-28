@@ -91,5 +91,5 @@ const TEXTS = {
   changed: `The build of the pull request measured that at least ${PART} differ. ${LEFT_OUT}`,
   same: `The build of the pull request measured that fewer than ${PART} differ. ${LEFT_OUT}`,
   added:
-    "The build of the pull request says that the story is new, so there is no image before.",
+    "The build of the pull request has no image before. The story is new, or the app had no such theme before.",
 } as const satisfies Record<Exclude<ImageResult["state"], "failed">, string>;

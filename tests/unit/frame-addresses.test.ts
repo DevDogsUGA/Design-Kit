@@ -1,6 +1,9 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { ADDRESS_SCRIPT } from "../../src/storybook/frame-addresses";
+import {
+  ADDRESS_SCRIPT,
+  fixScripts,
+} from "../../src/storybook/frame-addresses";
 
 /** What an image that never gets into the page gets as its address. */
 const load = (page: string, name: "src" | "srcset", text: string): unknown =>
@@ -36,8 +39,24 @@ describe("the addresses in a published preview", () => {
     expect(
       load(PAGE, "srcset", "/a.png 1x, /b.png 2x,/c.png 3x, d.png 4x"),
     ).toBe(`${FOLDER}a.png 1x, ${FOLDER}b.png 2x,${FOLDER}c.png 3x, d.png 4x`);
-    const data = "data:image/jpeg;base64,/9j/4AAx,/9 1x";
-    expect(load(PAGE, "srcset", data)).toBe(data);
+    const data = "data:image/jpeg;base64,/9j/4AAx,/9";
+    expect(load(PAGE, "srcset", `${data} 1x`)).toBe(`${data} 1x`);
+    expect(load(PAGE, "srcset", `${data} 1x, /b.png 2x`)).toBe(
+      `${data} 1x, ${FOLDER}b.png 2x`,
+    );
+    expect(load(PAGE, "srcset", " /a.png, /b.png 2x")).toBe(
+      ` ${FOLDER}a.png, ${FOLDER}b.png 2x`,
+    );
+  });
+
+  it("changes the scripts of the page before the browser reads them", () => {
+    expect(
+      fixScripts(
+        `<script src="/a.js"></script><script async src='/b.js'></script><script src="//c.d/e.js"></script><script src="./f.js"></script><a href="/g">`,
+      ),
+    ).toBe(
+      `<script src="./a.js"></script><script async src='./b.js'></script><script src="//c.d/e.js"></script><script src="./f.js"></script><a href="/g">`,
+    );
   });
 
   it("changes nothing at the root of a server", () => {

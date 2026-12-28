@@ -156,8 +156,7 @@ export type VersionCheck =
 
 /**
  * Reads `gate.json`, the bundle of the item and `shown.json` again. A new build
- * goes to the same addresses, so a preview can show it while the page still has
- * the older hash. One file that names another version is enough, also when
+ * can change an image or a preview while the page still has the older hash. One file that names another version is enough, also when
  * another one cannot be read or has no end.
  */
 export async function checkVersion(

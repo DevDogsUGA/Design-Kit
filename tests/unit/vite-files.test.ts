@@ -90,8 +90,6 @@ interface TargetApp {
    * These are the files that a build loads, and that only other names need.
    */
   unused: { value: string[]; all: string[] };
-  /** True when the file only exports from other files. */
-  isIndex: boolean;
 }
 
 const index = (
@@ -103,7 +101,6 @@ const index = (
   name,
   files: { ...LIB, ...more, "index.ts": code },
   unused: { value: [], all: [], ...unused },
-  isIndex: !/^(import|export (const|type T))\b/m.test(code),
 });
 
 const TARGETS = [
@@ -219,18 +216,15 @@ describe.each([
           case "left out":
             return [];
           case "types":
-            return [];
           case "nothing":
-            // Vite keeps `import {}` without the setting too, unlike TypeScript.
-            if (keeps) return [];
-            return target.isIndex ? null : target.unused.all;
+            return [];
           case "value":
           case "all":
             return target.unused[takes];
         }
       })();
       expect(missing).toEqual(
-        expected?.map((file) => `${folder}/${file}`).sort() ?? loaded,
+        expected.map((file) => `${folder}/${file}`).sort(),
       );
       // With the setting, other tools also keep `export { type T } from`.
       if (!keeps) expect(more).toEqual([]);

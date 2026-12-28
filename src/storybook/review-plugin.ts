@@ -6,7 +6,7 @@ import {
   EDIT_EVENT,
   PAGE_ATTRIBUTE,
 } from "../review/frame-messages";
-import { ADDRESS_SCRIPT } from "./frame-addresses";
+import { ADDRESS_SCRIPT, fixScripts } from "./frame-addresses";
 import { STORAGE_SCRIPT } from "./frame-storage";
 
 /** `design-kit review` sets this variable when it starts Storybook. */
@@ -169,6 +169,15 @@ export function bundleFramePlugin(origin: string): Plugin {
         },
       ],
     },
+  };
+}
+
+/** Vite first bundles the scripts that it can. The rest are files of the app. */
+export function bundleScriptsPlugin(): Plugin {
+  return {
+    name: "design-kit:bundle-scripts",
+    apply: "build",
+    transformIndexHtml: { order: "post", handler: fixScripts },
   };
 }
 

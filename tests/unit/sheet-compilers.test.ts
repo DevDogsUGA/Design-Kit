@@ -212,6 +212,26 @@ function compareEach(entry: string, rows: Row[]) {
   });
 }
 
+// Less names no such file in its result, so `compareEach` cannot ask about it.
+it.each(['@import (inline) "./dep.css";', '@import (inline) ~"./dep.css";'])(
+  "counts a file that Less copies: %s",
+  async (text) => {
+    const root = writeApp({
+      "/package.json": "{}",
+      "/src/theme.css": "",
+      "card.tsx": 'import "./a.less";\nexport const Card = () => null;\n',
+      "card.stories.tsx": 'import { Card } from "./card";\nexport { Card };\n',
+      "a.less": text,
+      "dep.css": ".x { color: tomato; }\n",
+    });
+    const filename = join(root, UI, "a.less");
+    expect((await less.render(text, { filename })).css).toContain("tomato");
+    const { files, problems = [] } = await askDesignKit(root);
+    expect(problems).toEqual([]);
+    expect(Object.keys(files)).toContain(placeOf("dep.css"));
+  },
+);
+
 const KIT = "/node_modules/kit";
 const kit = (fields: object, more: Record<string, string> = {}) => ({
   files: {
@@ -689,6 +709,10 @@ describe("Sass without braces", () => {
   compareEach("a.sass", [
     ["use", '@use "./dep"\n', ["_dep.scss"]],
     ["semicolon", '@use "./dep";\n', ["_dep.scss"]],
+    ["use on two lines", '@use\n  "./dep"\n', ["_dep.scss"]],
+    ["forward on two lines", '@forward\n  "./dep"\n', ["_dep.scss"]],
+    ["import on two lines", "@import\n  dep\n", null],
+    ["list on two lines", "@import dep,\n  other\n", null],
     ["import", "@import dep, other\n", ["_dep.scss", "other.sass"]],
     [
       "import with quotes",
@@ -781,6 +805,7 @@ describe("Less", () => {
       ["a.svg", "b.svg"],
     ],
     ["extension", '@import "./dep.less";', ["dep.less"]],
+    ["text without a change", '@import ~"./dep.less";', ["dep.less"]],
     ["no extension", '@import "dep";', ["dep.less"]],
     ["space in the name", '@import "my dep";', ["my dep.less"]],
     ["reference", '@import (reference) "dep";', ["dep.less"]],
