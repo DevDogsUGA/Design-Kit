@@ -593,6 +593,18 @@ const load = () => import("../lib/lazy");`,
       expect(await read()).toEqual([]);
     });
 
+    it.each([
+      ["a.scss", '// @use "dep";\n/* @import "dep"; */'],
+      ["a.scss", ".a { content: \"@import 'dep';\" }"],
+      ["a.sass", '// a\n  @use "dep"\n.a\n  color: red\n'],
+      ["a.less", '// @import "dep";\n.a { content: "@import \'dep\';" }'],
+    ])("reads no comment and no text in %s: %s", async (entry, text) => {
+      for (const name of ["_dep.scss", "dep.less"]) write(`src/ui/${name}`, "");
+      const { files, problems } = await filesOf(withSheet(entry, text));
+      expect(problems).toBeUndefined();
+      expect(Object.keys(files).filter((file) => /dep/.test(file))).toEqual([]);
+    });
+
     it("asks for nothing when a normal project imports", async () => {
       execFileSync("git", ["init", "-q"], { cwd: dir });
       write(".gitignore", "node_modules\n_generated.scss\n");
