@@ -63,6 +63,32 @@ it("checks the app's plugins before one of them starts anything", async () => {
   expect(hasStarted).toBe(false);
 });
 
+it("stays on this computer when a plugin of the app sets a public host", async () => {
+  const vite = await createViteServer({
+    ...{ configFile: false, envFile: false, logLevel: "silent" },
+    root: import.meta.dirname,
+    server: { host: "127.0.0.1", port: 0, ws: false, watch: null },
+    plugins: [
+      {
+        name: "app",
+        config: () => ({ server: { host: "0.0.0.0" } }),
+      },
+      sitePlugin({
+        ...{ script: "", cacheDir: join(tmpdir(), "design-kit-vite") },
+        writes: { find: () => null },
+        frame: { origin: STUDIO, theme: null },
+        check: () => {},
+      }),
+    ],
+  });
+  try {
+    await vite.listen();
+    expect(vite.httpServer?.address()).toMatchObject({ address: "127.0.0.1" });
+  } finally {
+    await vite.close();
+  }
+});
+
 describe("the headers of a page", () => {
   it("let only the studio and the app itself frame it", async () => {
     const page = await open((response) => {
