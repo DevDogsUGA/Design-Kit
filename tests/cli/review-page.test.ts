@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -13,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatBundle } from "../../src/bundle/output-folder";
 import { runCli } from "../../src/cli/index";
 import { runReviewPage } from "../../src/cli/review-page";
 import { BASE, reviewFile, writeImages } from "../unit/publish-samples";
@@ -59,14 +63,25 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
-const run = (change: { gate?: string; bundle?: string; out?: string } = {}) =>
+const copyFolder = (from: string, to: string) =>
+  cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+const run = (
+  change: { gate?: string; bundle?: string; out?: string } = {},
+  copy = copyFolder,
+) =>
   runReviewPage({
-    ...{ cwd: root, yes: false, json: true, dryRun: false },
+    ...{ cwd: root, yes: false, json: true, dryRun: false, copy },
     gate: path(change.gate ?? "gate.json"),
     bundle: path(change.bundle ?? "bundle"),
     out: path(change.out ?? "out"),
     assets: path("assets"),
   });
+/** Writes the `review.json` of the root app, with the digests of its files. */
+const describeBuild = (head?: string | null) =>
+  write(
+    "bundle/root/review.json",
+    formatBundle(path("bundle/root"), reviewFile("", head)),
+  );
 const filesOf = (folder: string) =>
   readdirSync(path(folder), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -100,11 +115,96 @@ describe("design-kit review-page", () => {
     expect(read("out/gate.json")).toBe(read("gate.json"));
   });
 
+  describe("a bundle that something replaces meanwhile", () => {
+    /** Puts a whole build in the place of the bundle, as `bundle` does. */
+    function build(text: string) {
+      rmSync(path("bundle/root"), { recursive: true, force: true });
+      write("bundle/root/storybook/iframe.html", text);
+      write("bundle/root/storybook/index.html", text);
+      describeBuild();
+    }
+    /** What the page got of each part. `items` has the name of the build. */
+    const got = () => [
+      ...["iframe.html", "index.html"].map((name) =>
+        read(`out/bundle/root/storybook/${name}`),
+      ),
+      JSON.parse(read("out/bundle/root/review.json")).digests.storybook ===
+        JSON.parse(read("bundle/root/review.json")).digests.storybook,
+    ];
+    /** Copies one file, runs `then`, and copies the rest. */
+    const interrupt = (then: () => void) => (from: string, to: string) => {
+      if (!from.includes(join("bundle", "root"))) return copyFolder(from, to);
+      mkdirSync(to, { recursive: true });
+      cpSync(join(from, "iframe.html"), join(to, "iframe.html"));
+      then();
+      cpSync(join(from, "index.html"), join(to, "index.html"));
+    };
+    beforeEach(() => build("1"));
+
+    it("is copied again when a new build came", async () => {
+      let times = 0;
+      const copy = interrupt(() => {
+        times += 1;
+        if (times === 1) build("2");
+      });
+      expect(await run({}, copy)).toMatchObject({ ok: true, diagnostics: [] });
+      expect(times).toBe(2);
+      expect(got()).toEqual(["2", "2", true]);
+    });
+
+    it("is copied again when it was gone for a moment", async () => {
+      let times = 0;
+      const copy = interrupt(() => {
+        times += 1;
+        if (times > 1) return;
+        rmSync(path("bundle/root"), { recursive: true });
+        setTimeout(() => build("2"), 100);
+      });
+      expect(await run({}, copy)).toMatchObject({ ok: true, diagnostics: [] });
+      expect(got()).toEqual(["2", "2", true]);
+    });
+
+    it("stops the command when it never stands still", async () => {
+      await run();
+      const before = filesOf("out");
+      let times = 1;
+      const copy = interrupt(() => {
+        times += 1;
+        build(String(times));
+      });
+      expect(await run({}, copy)).toMatchObject({
+        ...{ ok: false, exitCode: 1, created: [], updated: [] },
+        diagnostics: [
+          {
+            ...{ id: "review-page.bundle-changing", severity: "error" },
+            message: expect.stringContaining("parts of two builds"),
+          },
+        ],
+      });
+      // The page of the run before stays.
+      expect(filesOf("out")).toEqual(before);
+      expect(read("out/bundle/root/storybook/index.html")).toBe("1");
+    });
+
+    it("comes along with a warning when someone edited it before", async () => {
+      write("bundle/root/storybook/index.html", "edited");
+      expect(await run()).toMatchObject({
+        ok: true,
+        diagnostics: [
+          {
+            ...{ id: "review-page.bundle-changed", severity: "warning" },
+            message: expect.stringContaining("the app at the root"),
+          },
+        ],
+      });
+      expect(read("out/bundle/root/storybook/index.html")).toBe("edited");
+    });
+  });
+
   describe("the images before and after", () => {
     beforeEach(() => {
-      const review = JSON.stringify(reviewFile());
-      write("bundle/root/review.json", review);
       writeImages(path("bundle"));
+      describeBuild();
     });
 
     it("come along", async () => {
@@ -139,8 +239,7 @@ describe("design-kit review-page", () => {
     });
 
     it("stay out when they are of another commit", async () => {
-      const other = JSON.stringify(reviewFile("", null));
-      write("bundle/root/review.json", other);
+      describeBuild(null);
       expect(await run()).toMatchObject({
         ok: true,
         diagnostics: [
@@ -248,6 +347,62 @@ describe("design-kit review-page", () => {
     expect(filesOf("out")).toEqual(before);
     expect(read(name)).toContain("mine");
   });
+
+  it("refuses a folder with an empty folder of someone else", async () => {
+    mkdirSync(path("bundle/root/storybook/empty"));
+    await run();
+    // The copy leaves that one out, so each empty folder is of a person.
+    expect(existsSync(path("out/bundle/root/storybook/empty"))).toBe(false);
+    expect((await run()).ok).toBe(true);
+    mkdirSync(path("out/mine"));
+    expect(await run()).toMatchObject({
+      exitCode: 4,
+      diagnostics: [{ message: expect.stringContaining('"mine"') }],
+    });
+    expect(existsSync(path("out/mine"))).toBe(true);
+  });
+
+  it("puts the page back that a killed run moved away", async () => {
+    let work = "";
+    await run({}, (from, to) => {
+      work =
+        readdirSync(root).find((name) => /^\.design-kit-/.test(name)) ?? "";
+      copyFolder(from, to);
+    });
+    const { pid } = spawnSync(process.execPath, ["--version"]);
+    const left = work.replace(/-\d+-[0-9a-f]{8}-/, `-${pid}-00000000-`);
+    expect(left).not.toBe(work);
+    mkdirSync(path(left));
+    renameSync(path("out"), path(`${left}/old`));
+    expect(await run()).toMatchObject({
+      ...{ ok: true, created: [], updated: ["out"] },
+      diagnostics: [
+        { id: "review-page.output-restored", severity: "info" },
+        { id: "review-page.old-output" },
+      ],
+    });
+    expect(existsSync(path(left))).toBe(false);
+  });
+
+  it.runIf(process.platform === "linux")(
+    "says that a mount point cannot be the output",
+    async () => {
+      const result = await runReviewPage({
+        ...{ cwd: root, yes: false, json: true, dryRun: false },
+        ...{ gate: path("gate.json"), bundle: path("bundle"), out: "/proc" },
+        assets: path("assets"),
+      });
+      expect(result).toMatchObject({
+        exitCode: 2,
+        diagnostics: [
+          {
+            id: "review-page.out-is-mount-point",
+            fix: "Pass a folder inside it, such as --out /proc/review-page.",
+          },
+        ],
+      });
+    },
+  );
 
   it.each(["index.html", "bundle/root/storybook/assets/a.js"])(
     "refuses a folder where %s has an edit of the same length",

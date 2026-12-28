@@ -6,9 +6,11 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   BUNDLE_FILE_NAME,
   BUNDLE_LIMITS,
@@ -20,10 +22,16 @@ import { readImageList, refusalOfImageFile } from "../bundle/image-files";
 import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "../bundle/images-file";
 import {
   describeKept,
+  describeMountPoint,
+  describeRecovered,
   type FileHashes,
+  findMismatch,
   hashFiles,
+  isMountPoint,
   measureFolder,
   overlap,
+  recoverOutput,
+  refusalOfEmpty,
   replaceFolder,
 } from "../bundle/output-folder";
 import type {
@@ -33,8 +41,9 @@ import type {
 } from "../core/cli-types";
 import { packageRoot } from "../core/package-root";
 import { toPosixPath } from "../core/stories";
-import { type GateFile, readGateFile } from "../gate/gate-file";
+import { type GateApp, type GateFile, readGateFile } from "../gate/gate-file";
 import { isRecord } from "../host/values";
+import { hasCode } from "../review/lock";
 import { createResult, errorDiagnostic, refuse } from "./add";
 
 const PAGE_FILES = ["index.html", "page.js", "page.css", "studio.css"] as const;
@@ -51,7 +60,12 @@ export interface ReviewPageOptions extends SharedCliOptions {
   out: string;
   /** Folder with the built page. A test passes its own. */
   assets?: string;
+  /** Copies the built Storybook of an app. A test passes its own. */
+  copy?: (from: string, to: string) => void;
 }
+
+const copyFolder = (from: string, to: string): void =>
+  cpSync(from, to, { recursive: true, verbatimSymlinks: true });
 
 /** Puts the static page for the review of a pull request together. */
 export async function runReviewPage(
@@ -86,30 +100,41 @@ export async function runReviewPage(
       ),
       fix: "Pass an empty or a new folder as --out, or delete this one yourself.",
     });
+  if (isMountPoint(out))
+    return refuse(result, 2, describeMountPoint("review-page", options.out));
+  result.diagnostics.push(
+    ...describeRecovered(
+      "review-page",
+      options.out,
+      recoverOutput(out, findForeign),
+    ),
+  );
   const foreign = findForeign(out);
   if (foreign !== null) return refuseFolder(foreign);
 
   const isNew = !existsSync(out);
-  const write = async (page: string): Promise<null> => {
+  /** Returns the result of the command after a problem. */
+  const write = async (page: string): Promise<CommandResult | null> => {
     for (const name of PAGE_FILES)
       copyFileSync(join(assets, name), join(page, name));
     writeFileSync(join(page, GATE_FILE), gate.text);
-    for (const { id, folder } of gate.file.apps) {
-      const [from, to] = [join(bundles, id), join(page, BUNDLES, id)];
-      const problem = copyBundle(from, to);
-      if (problem) result.diagnostics.push(describe(problem, folder, id));
-      else {
-        const { commit } = gate.file.change.base;
-        result.diagnostics.push(...copyImages(from, to, folder, commit));
-      }
+    for (const app of gate.file.apps) {
+      const found = await copyWhole({
+        ...{ app, copy: options.copy ?? copyFolder },
+        from: join(bundles, app.id),
+        to: join(page, BUNDLES, app.id),
+        base: gate.file.change.base.commit,
+      });
+      if (found === null) return refuse(result, 1, describeChanging(app));
+      result.diagnostics.push(...found);
     }
     writeFileSync(join(page, LIST), formatList(hashFiles(page)));
     return null;
   };
   const replaced = await replaceFolder({ out, refusal: findForeign, write });
+  if (replaced.kind === "failed") return replaced.problem;
   if (replaced.kind === "refused") return refuseFolder(replaced.reason);
-  if (replaced.kind === "written")
-    result.diagnostics.push(...describeKept("review-page", replaced.kept));
+  result.diagnostics.push(...describeKept("review-page", replaced.kept));
   result[isNew ? "created" : "updated"].push(
     toPosixPath(relative(options.cwd, out)) || ".",
   );
@@ -133,11 +158,111 @@ function readGate(path: string): { text: string; file: GateFile } | string {
 
 // ---- The bundles
 
+/** How often the command copies a bundle that changes meanwhile. */
+const COPY_TURNS = 4;
+/** `design-kit bundle` puts a new build in place in less time. */
+const PAUSE_MS = 300;
+
+interface CopyOptions {
+  app: GateApp;
+  from: string;
+  to: string;
+  /** The commit that the check compared with. */
+  base: string;
+  copy: (from: string, to: string) => void;
+}
+
+/**
+ * Copies the bundle of an app, all of it from one build. Someone can build it
+ * again meanwhile, and then the command copies it once more. Returns null when
+ * it changed each time.
+ *
+ * The digests in `review.json` say at once that a copy is whole. When they do
+ * not fit, a second look at the source decides. The same files in it mean that
+ * someone edited the bundle before, or that its digests were never right.
+ */
+async function copyWhole(options: CopyOptions): Promise<Diagnostic[] | null> {
+  const { from, to, app } = options;
+  let last: BundleProblem | null = null;
+  for (let turn = 1; turn <= COPY_TURNS; turn += 1) {
+    if (turn > 1) rmSync(to, { recursive: true, force: true });
+    const copied = unlessGone(() => copyOnce(options));
+    if (copied?.kind === "copied" && copied.mismatch === null)
+      return copied.diagnostics;
+    if (copied?.kind === "problem") {
+      // The folder is gone for a moment while a new build takes its place.
+      if (copied.problem === last)
+        return [describe(copied.problem, app.folder, app.id)];
+      last = copied.problem;
+    } else last = null;
+    await sleep(PAUSE_MS);
+    if (copied?.kind === "copied" && unlessGone(() => isSame(from, to)))
+      return [
+        ...copied.diagnostics,
+        // The message about an image says already what is wrong.
+        ...(copied.diagnostics.length > 0
+          ? []
+          : [describeChanged(app, copied.mismatch ?? "")]),
+      ];
+  }
+  return null;
+}
+
+type Copied =
+  | { kind: "problem"; problem: BundleProblem }
+  /** `mismatch` is a sentence, or null for a copy that is whole. */
+  | { kind: "copied"; diagnostics: Diagnostic[]; mismatch: string | null };
+
+function copyOnce({ app, from, to, base, copy }: CopyOptions): Copied {
+  const problem = copyBundle(from, to, copy);
+  if (problem) return { kind: "problem", problem };
+  const text = readFileSync(join(to, BUNDLE_FILE_NAME), "utf8");
+  const reading = readBundle(text);
+  // The page shows no previews then, and says what is wrong with the file.
+  if (reading.kind !== "read")
+    return { kind: "copied", diagnostics: [], mismatch: null };
+  const { bundle } = reading;
+  const diagnostics = copyImages(from, to, app.folder, {
+    head: bundle.head,
+    base,
+  });
+  return {
+    ...{ kind: "copied", diagnostics },
+    mismatch: findMismatch(to, text, bundle),
+  };
+}
+
+/** Null when a file is gone that was there a moment ago. */
+function unlessGone<T>(job: () => T): T | null {
+  try {
+    return job();
+  } catch (error) {
+    if (hasCode(error, "ENOENT", "ENOTDIR")) return null;
+    throw error;
+  }
+}
+
+/** True when the source still has each file of the copy, and no other preview. */
+function isSame(from: string, to: string): boolean {
+  const [source, copied] = [hashFiles(from), hashFiles(to)];
+  const isPreview = (path: string) => path.startsWith(`${STORYBOOK_FOLDER}/`);
+  return (
+    [...copied].every(([path, hash]) => source.get(path) === hash) &&
+    [...source.keys()].every((path) => !isPreview(path) || copied.has(path))
+  );
+}
+
+type BundleProblem = "absent" | "refused";
+
 /**
  * Copies only the two parts of a bundle that Design-Kit knows. The code of the
  * pull request wrote them, so a link could lead to any file of this computer.
  */
-function copyBundle(from: string, to: string): "absent" | "refused" | null {
+function copyBundle(
+  from: string,
+  to: string,
+  copy: CopyOptions["copy"],
+): BundleProblem | null {
   const found = lstatSync(from, { throwIfNoEntry: false });
   if (!found) return "absent";
   // Node throws when a file is in the place of the folder of another one.
@@ -155,10 +280,7 @@ function copyBundle(from: string, to: string): "absent" | "refused" | null {
     return "refused";
   mkdirSync(to, { recursive: true });
   copyFileSync(join(from, BUNDLE_FILE_NAME), join(to, BUNDLE_FILE_NAME));
-  cpSync(storybook, join(to, STORYBOOK_FOLDER), {
-    recursive: true,
-    verbatimSymlinks: true,
-  });
+  copy(storybook, join(to, STORYBOOK_FOLDER));
   return null;
 }
 
@@ -167,15 +289,9 @@ function copyImages(
   from: string,
   to: string,
   folder: string,
-  /** The commit that the check compared with. */
-  base: string,
+  commits: { head: string | null; base: string },
 ): Diagnostic[] {
-  const reading = readBundle(
-    readFileSync(join(from, BUNDLE_FILE_NAME), "utf8"),
-  );
-  // The page says what is wrong with such a file.
-  if (reading.kind !== "read") return [];
-  const list = readImageList(from, { head: reading.bundle.head, base });
+  const list = readImageList(from, commits);
   if (list.kind === "none") return [];
   if (list.kind === "refused")
     return [
@@ -209,8 +325,26 @@ const describeImages = (message: string): Diagnostic => ({
 const nameApp = (folder: string): string =>
   folder === "." ? "the app at the root" : `the app ${folder}`;
 
+const describeChanging = ({ folder }: GateApp): Diagnostic => ({
+  ...errorDiagnostic(
+    "review-page.bundle-changing",
+    `The bundle for ${nameApp(folder)} changed each time that the command copied it, so the page could have parts of two builds. Nothing was written.`,
+  ),
+  fix: "Wait until design-kit bundle has ended, and run the command again.",
+});
+
+const describeChanged = (
+  { folder }: GateApp,
+  mismatch: string,
+): Diagnostic => ({
+  id: "review-page.bundle-changed",
+  severity: "warning",
+  message: `The bundle for ${nameApp(folder)} is not as design-kit bundle wrote it. ${mismatch} The page has the files as they are now.`,
+  fix: "Build the bundle again with design-kit bundle, unless you changed it on purpose.",
+});
+
 function describe(
-  problem: "absent" | "refused",
+  problem: BundleProblem,
   folder: string,
   id: string,
 ): Diagnostic {
@@ -259,7 +393,7 @@ function findForeign(out: string): string | null {
   if (other)
     return `The command did not write ${JSON.stringify(other[0])} like this.`;
   return text === formatList(files)
-    ? null
+    ? refusalOfEmpty(out)
     : `Something changed ${LIST}, or deleted a file that it names.`;
 }
 

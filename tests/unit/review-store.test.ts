@@ -105,6 +105,12 @@ const full: SavedReview = {
       earlierMoves: ["button 2026-01-01"],
     },
   ],
+  moves: [
+    {
+      ...{ item: "ui-chip", movedFrom: "draft-chip" },
+      movedAt: "2026-01-01T09:00:00.000Z",
+    },
+  ],
   // The newest one was deleted.
   lastNumber: 4,
   events: [
@@ -236,6 +242,21 @@ describe("the review store", () => {
     expect((await two.read()).saved.ended).toHaveProperty("a");
     await two.update(add("b"));
     expect(Object.keys((await one.read()).saved.ended)).toEqual(["a", "b"]);
+  });
+
+  it("still counts without its moves, or with a wrong one", async () => {
+    const { moves: _, ...older } = full;
+    const [move] = full.moves;
+    for (const saved of [
+      older,
+      { ...older, moves: [{ ...move, movedAt: "yesterday" }] },
+    ]) {
+      put("review.json", JSON.stringify({ schemaVersion: 1, ...saved }));
+      expect(await createReviewStore(app).read()).toMatchObject({
+        saved: { ...full, moves: [] },
+        problems: [],
+      });
+    }
   });
 
   it.each([

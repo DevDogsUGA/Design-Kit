@@ -11,8 +11,12 @@ import { describeBundle } from "../bundle/describe";
 import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "../bundle/images-file";
 import {
   describeKept,
+  describeMountPoint,
+  describeRecovered,
   formatBundle,
+  isMountPoint,
   overlap,
+  recoverOutput,
   refusalOfFolder,
   replaceFolder,
 } from "../bundle/output-folder";
@@ -102,6 +106,15 @@ export async function runBundle(
       fix: "Pass an empty or a new folder as --out, or delete this one yourself.",
     });
   // The build takes minutes, so the command also asks before it.
+  if (isMountPoint(out))
+    return refuse(result, 2, describeMountPoint("bundle", options.out));
+  result.diagnostics.push(
+    ...describeRecovered(
+      "bundle",
+      options.out,
+      recoverOutput(out, refusalOfFolder),
+    ),
+  );
   const refusal = refusalOfFolder(out);
   if (refusal !== null) return refuseFolder(refusal);
 

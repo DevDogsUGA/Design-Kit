@@ -5,7 +5,12 @@
  * they count as unknown data when they come back.
  */
 import { isRecord } from "../../host/values";
-import { describePin, LONGEST_COMMENT, type PageComment } from "./marks";
+import {
+  describePin,
+  LONGEST_COMMENT,
+  type PageComment,
+  type VersionOf,
+} from "./marks";
 
 /** What the page keeps of a picked element. */
 export interface DraftElement {
@@ -15,7 +20,10 @@ export interface DraftElement {
   text: string;
 }
 
-/** A draft has a text or an element. Without both there is no draft. */
+/**
+ * A draft has a text, an element, or an open question about a lost one. Without
+ * all of them there is no draft.
+ */
 export interface Draft {
   text: string;
   /** Such as "outline/phone/dark". Null when there was no preview. */
@@ -23,7 +31,8 @@ export interface Draft {
   element: DraftElement | null;
   /**
    * The element in words, when the person picked it in other previews. Its
-   * selector can lead to another element by now.
+   * selector can lead to another element by now. Nobody can add the draft until
+   * the person picks the element again or says that it is about none.
    */
   lost?: string;
 }
@@ -34,7 +43,7 @@ export function writeDraft(
   text: string,
   shown: string | null,
 ): Draft | null {
-  if (text === "" && !draft?.element) return null;
+  if (text === "" && !draft?.element && draft?.lost === undefined) return null;
   const variation = draft?.variation ?? shown;
   return { element: null, ...draft, text, variation };
 }
@@ -53,9 +62,14 @@ export const pickElement = (
 export const forgetElement = ({ text, variation }: Draft): Draft | null =>
   text === "" ? null : { text, variation, element: null };
 
-/** The element belongs to the other variation, so it does not come along. */
+/**
+ * The element belongs to the other variation, so it does not come along. The
+ * question about a lost one does.
+ */
 export const moveDraft = (draft: Draft, shown: string): Draft | null =>
-  forgetElement({ ...draft, variation: shown });
+  draft.lost === undefined
+    ? forgetElement({ ...draft, variation: shown })
+    : { ...draft, variation: shown };
 
 /** The variation of the draft when it is not the one on the screen, or null. */
 export const placeElsewhere = (
@@ -64,14 +78,15 @@ export const placeElsewhere = (
 ): string | null =>
   draft && draft.variation !== shown ? draft.variation : null;
 
-/** Null without a text. */
+/** Null without a text, and while nobody knows what it is about. */
 export function commentOf({
   text,
   variation,
   element,
+  lost,
 }: Draft): PageComment | null {
   const words = text.trim();
-  if (!words) return null;
+  if (!words || lost !== undefined) return null;
   return {
     text: element ? `${describePin(element)}: ${words}` : words,
     ...(variation !== null && { variation }),
@@ -90,9 +105,6 @@ export interface DraftStore {
   /** Null removes the draft. */
   set: (story: string, draft: Draft | null) => void;
 }
-
-/** Names the previews of an item. Null when there are none. */
-export type VersionOf = (story: string) => string | null;
 
 export const formatDrafts = (drafts: Drafts, versionOf: VersionOf): string =>
   JSON.stringify(
@@ -144,7 +156,7 @@ function readDraft(value: unknown): Draft | null {
     isShort(path) && isShort(name) && typeof words === "string"
       ? { path, name, text: words }
       : null;
-  if (text === "" && !read) return null;
+  if (text === "" && !read && !isShort(lost)) return null;
   return {
     ...{ text, variation, element: read },
     ...(!read && isShort(lost) && { lost }),

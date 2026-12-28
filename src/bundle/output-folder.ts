@@ -5,6 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   lstatSync,
@@ -18,11 +19,15 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
 } from "node:fs";
+import { hostname } from "node:os";
 import nodePath, { basename, dirname, join, resolve } from "node:path";
 import type { Diagnostic } from "../core/cli-types";
 import { sha256 } from "../core/files";
+import { startOf } from "../core/recovery";
 import { walk } from "../publish/files";
+import { hasCode, isRunning } from "../review/lock";
 import {
   BUNDLE_FILE_NAME,
   readBundle,
@@ -47,6 +52,21 @@ export function measureFolder(folder: string): FolderSize | null {
     bytes += lstatSync(join(folder, path)).size;
   }
   return { files, bytes };
+}
+
+/** The first folder with nothing in it, or null. Design-Kit writes none. */
+export function findEmptyFolder(folder: string): string | null {
+  for (const { path, kind } of walk(folder))
+    if (kind === "folder" && readdirSync(join(folder, path)).length === 0)
+      return path;
+  return null;
+}
+
+/** A build can leave some. Then nobody could tell which one a person added. */
+function removeEmptyFolders(folder: string): void {
+  const folders = [...walk(folder)].filter(({ kind }) => kind === "folder");
+  // `walk` gives a folder before the ones in it.
+  for (const { path } of folders.toReversed()) removeEmpty(join(folder, path));
 }
 
 /** The SHA-256 of each file by its path. A link has null, and nobody follows it. */
@@ -135,7 +155,20 @@ export function refusalOfFolder(folder: string): string | null {
   const reading = readBundle(text);
   if (reading.kind !== "read")
     return `It has no ${BUNDLE_FILE_NAME} from this version of Design-Kit.`;
-  const { digests } = reading.bundle;
+  return findMismatch(folder, text, reading.bundle) ?? refusalOfEmpty(folder);
+}
+
+/**
+ * What differs from the digests in `review.json`, as a sentence, or null. Its
+ * code can write any digest, so this finds an edit or a second build, and says
+ * nothing about where the bundle came from.
+ */
+export function findMismatch(
+  folder: string,
+  /** The text of `review.json`. */
+  text: string,
+  { digests }: Pick<ReviewBundle, "digests">,
+): string | null {
   const changed = (name: string) =>
     `Something changed ${name} after Design-Kit wrote it.`;
   // The digest of the file covers the file without that digest.
@@ -151,6 +184,14 @@ export function refusalOfFolder(folder: string): string | null {
   return digestOfPart(files, "images") === digests.images
     ? null
     : changed(`${IMAGES_FILE_NAME} or the folder ${IMAGES_FOLDER}`);
+}
+
+/** Someone who adds an empty folder wants to put something into it. */
+export function refusalOfEmpty(folder: string): string | null {
+  const empty = findEmptyFolder(folder);
+  return empty === null
+    ? null
+    : `Design-Kit did not write the empty folder ${JSON.stringify(empty)} in it.`;
 }
 
 // ---- Where a folder is
@@ -184,6 +225,42 @@ function realPlace(path: string): string {
     : resolve(path);
 }
 
+/**
+ * True for the place of another disk or of a volume of a container. The system
+ * moves no such folder, so Design-Kit cannot replace it as a whole.
+ */
+export function isMountPoint(folder: string): boolean {
+  if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory())
+    return false;
+  const place = realpathSync.native(folder);
+  try {
+    // A folder of the same disk can be a mount point too, and only this says so.
+    return readFileSync("/proc/self/mountinfo", "utf8")
+      .split("\n")
+      .some((line) => unescapeMount(line.split(" ")[4] ?? "") === place);
+  } catch {
+    // Only Linux has the file.
+    return statSync(place).dev !== statSync(dirname(place)).dev;
+  }
+}
+
+/** Linux writes a space in a path as "\040". */
+const unescapeMount = (path: string): string =>
+  path.replace(/\\([0-7]{3})/g, (_, code: string) =>
+    String.fromCharCode(Number.parseInt(code, 8)),
+  );
+
+/** `command` is the start of the id, such as "bundle". */
+export const describeMountPoint = (
+  command: string,
+  out: string,
+): Diagnostic => ({
+  id: `${command}.out-is-mount-point`,
+  severity: "error",
+  message: `The folder ${out} is a mount point, such as a volume of a container. Design-Kit replaces its output as a whole, and the system does not allow that for a mount point.`,
+  fix: `Pass a folder inside it, such as --out ${join(out, command)}.`,
+});
+
 // ---- Replacing a folder
 
 /**
@@ -215,6 +292,8 @@ export interface KeptOutput {
   replaced: string | null;
   /** Older ones that changed after their run, so Design-Kit deletes none. */
   changed: string[];
+  /** Files of the replaced output had other permissions than the new ones. */
+  hasOtherModes?: true;
 }
 
 export type Replaced<Problem> =
@@ -227,26 +306,231 @@ export type Replaced<Problem> =
 /** `command` is the start of the ids, such as "bundle". */
 export function describeKept(
   command: string,
-  { replaced, changed }: KeptOutput,
+  { replaced, changed, hasOtherModes }: KeptOutput,
 ): Diagnostic[] {
   return [
-    ...changed.map((folder) => ({
-      id: `${command}.old-output-changed`,
-      severity: "warning" as const,
-      message: `Something changed the output of an earlier run in ${folder}, so Design-Kit keeps it.`,
-      fix: "Take the files that you need from it, and delete the folder yourself.",
-    })),
+    ...describeChanged(command, changed),
     ...(replaced === null
       ? []
       : [
           {
             id: `${command}.old-output`,
             severity: "info" as const,
-            message: `The output of the run before is now in ${replaced}. The next run deletes it if nothing changed in it.`,
+            message: `The output of the run before is now in ${replaced}. The next run deletes it if nothing changed in it.${hasOtherModes ? " Some of its files have other permissions than the new ones. Set them again if you need them." : ""}`,
           },
         ]),
   ];
 }
+
+const describeChanged = (
+  command: string,
+  changed: readonly string[],
+): Diagnostic[] =>
+  changed.map((folder) => ({
+    id: `${command}.old-output-changed`,
+    severity: "warning" as const,
+    message: `Something changed the output of an earlier run in ${folder}, so Design-Kit keeps it.`,
+    fix: "Take the files that you need from it, and delete the folder yourself.",
+  }));
+
+// ---- The work folder of a run
+
+/** The work folders of this process that are in use. */
+const working = new Set<string>();
+/** In the place of the start of a process that the system does not tell. */
+const UNKNOWN = "00000000";
+const shortHash = (text: string): string => sha256(text).slice(0, 8);
+const beganAt = (pid: number): string => {
+  const start = startOf(pid);
+  return start === null ? UNKNOWN : shortHash(start);
+};
+
+/** The start of the names for `out`. Several outputs can have one parent. */
+const workStart = (out: string): string =>
+  `.design-kit-${shortHash(basename(out))}-`;
+
+/**
+ * A process id means nothing on another computer, or in another container that
+ * has the same folder. So the name of a work folder has the computer too.
+ */
+const here = (): string => shortHash(hostname());
+
+function createWork(out: string): string {
+  const { pid } = process;
+  const start = `${workStart(out)}${here()}-${pid}-${beganAt(pid)}-`;
+  const work = mkdtempSync(join(dirname(out), start));
+  working.add(work);
+  return work;
+}
+
+interface WorkFolder {
+  path: string;
+  /** "unsure" when nobody can tell whether its process still runs. */
+  state: "abandoned" | "at work" | "unsure";
+}
+
+function listWork(out: string): WorkFolder[] {
+  const [parent, start] = [dirname(out), workStart(out)];
+  if (!existsSync(parent)) return [];
+  return readdirSync(parent, { withFileTypes: true }).flatMap((entry) => {
+    const { name } = entry;
+    if (!name.startsWith(start) || !entry.isDirectory()) return [];
+    const [, computer, id, began] =
+      /^([0-9a-f]{8})-(\d+)-([0-9a-f]{8})-\w+$/.exec(
+        name.slice(start.length),
+      ) ?? [];
+    if (id === undefined) return [];
+    const path = join(parent, name);
+    return [{ path, state: stateOf(path, Number(id)) }];
+
+    function stateOf(work: string, pid: number): WorkFolder["state"] {
+      if (working.has(work)) return "at work";
+      if (computer !== here()) return "unsure";
+      if (pid === process.pid || !isRunning(pid)) return "abandoned";
+      // The system can give the id of a dead process to a new one.
+      const now = beganAt(pid);
+      if (began === UNKNOWN || now === UNKNOWN) return "unsure";
+      return now === began ? "at work" : "abandoned";
+    }
+  });
+}
+
+export interface Recovered {
+  /** The output was missing, and it is back now. */
+  isRestored: boolean;
+  /** Whole paths of what Design-Kit keeps, because someone changed it. */
+  changed: string[];
+  /** Whole paths of old outputs whose run may still be at work. */
+  unsure: string[];
+}
+
+/**
+ * Cleans up after runs for `out` that something killed. Call it before the first
+ * look at `out`, because the old output can still be in the folder of such a run.
+ * It then goes back as it is, also with an edit. Two runs can do this at once: a
+ * move works for one of them, and both delete only what nobody changed.
+ */
+export function recoverOutput(
+  out: string,
+  /** As in `replaceFolder`. */
+  refusal: (folder: string) => string | null,
+): Recovered {
+  let isRestored = false;
+  const changed: string[] = [];
+  const unsure: string[] = [];
+  for (const { path: work, state } of listWork(out)) {
+    const old = join(work, "old");
+    if (state === "unsure" && existsSync(old)) unsure.push(old);
+    if (state !== "abandoned") continue;
+    if (!existsSync(out) && existsSync(old))
+      try {
+        renameSync(old, out);
+        isRestored = true;
+      } catch (error) {
+        // Another run was faster.
+        if (!existsSync(old)) continue;
+        throw new Error(
+          `An earlier run was stopped while it replaced ${out}. The files that were there are now in ${old}, and Design-Kit could not move them back. Move them back yourself. ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+    for (const name of namesIn(work)) {
+      const folder = join(work, name);
+      const code = codeOfKept(out, name);
+      const isOwn =
+        // Nobody has seen the output of a run that did not end.
+        name === "new" ||
+        (name === "old" && hasNoRefusal(refusal, folder)) ||
+        (code !== null && codeOf(folder) === code);
+      if (isOwn) removeAll(folder);
+      else if (existsSync(folder)) changed.push(folder);
+    }
+    removeEmpty(work);
+  }
+  return {
+    isRestored,
+    changed: changed.toSorted(),
+    unsure: unsure.toSorted(),
+  };
+}
+
+/** Another run can delete the folder meanwhile. */
+function namesIn(folder: string): string[] {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+}
+
+/** False when nobody can read the folder. */
+function hasNoRefusal(
+  refusal: (folder: string) => string | null,
+  folder: string,
+): boolean {
+  try {
+    return refusal(folder) === null;
+  } catch {
+    return false;
+  }
+}
+
+/** The next run tries again when a program still uses a file. */
+function removeAll(folder: string): void {
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  } catch {
+    // As above.
+  }
+}
+
+/** `command` is the start of the ids, such as "bundle". */
+export const describeRecovered = (
+  command: string,
+  out: string,
+  { isRestored, changed, unsure }: Recovered,
+): Diagnostic[] => [
+  ...unsure.map((folder) => ({
+    id: `${command}.old-output-found`,
+    severity: "warning" as const,
+    message: `Another run moved an old output of ${out} to ${folder}. Design-Kit cannot tell whether that run is still at work, for example on another computer. So it leaves the folder alone.`,
+    fix: "When no other run is at work, take the files that you need from it, and delete the folder yourself.",
+  })),
+  ...(isRestored
+    ? [
+        {
+          id: `${command}.output-restored`,
+          severity: "info" as const,
+          message: `An earlier run was stopped while it replaced ${out}, so Design-Kit put the old output back first.`,
+        },
+      ]
+    : []),
+  ...describeChanged(command, changed),
+];
+
+// ---- The replacement
+
+const startOfKept = (out: string): string => `.${basename(out)}.old-`;
+
+/** The code in the name of a kept output, or null for any other folder. */
+function codeOfKept(out: string, name: string): string | null {
+  const start = startOfKept(out);
+  const code = name.startsWith(start) ? name.slice(start.length) : "";
+  return /^[0-9a-f]{16}$/.test(code) ? code : null;
+}
+
+const modeOf = (path: string): number => statSync(path).mode & 0o7777;
+
+/** True when a file that both folders have has other permissions in one. */
+const haveOtherModes = (a: string, b: string): boolean =>
+  [...walk(a)].some(({ path, kind }) => {
+    const other = lstatSync(join(b, path), { throwIfNoEntry: false });
+    return (
+      kind === "file" &&
+      other !== undefined &&
+      (other.mode & 0o7777) !== modeOf(join(a, path))
+    );
+  });
 
 /**
  * Lets `write` fill a new folder next to `out`, and then puts that one in the
@@ -272,7 +556,7 @@ export async function replaceFolder<Problem>({
   rename?: (from: string, to: string) => void;
 }): Promise<Replaced<Problem>> {
   mkdirSync(dirname(out), { recursive: true });
-  const work = mkdtempSync(join(dirname(out), ".design-kit-"));
+  const work = createWork(out);
   // The rights of `work` are for one person, and those of a new folder are not.
   const [next, old] = [join(work, "new"), join(work, "old")];
   /** Only what Design-Kit wrote and nobody changed. */
@@ -281,10 +565,15 @@ export async function replaceFolder<Problem>({
     mkdirSync(next);
     const problem = await write(next);
     if (problem !== null) return { kind: "failed", problem };
+    removeEmptyFolders(next);
     const reason = refusal(out);
     if (reason !== null) return { kind: "refused", reason };
     const hasOld = existsSync(out);
-    if (hasOld) rename(out, old);
+    if (hasOld) {
+      // A person can have closed the output to others. The files in it are new.
+      chmodSync(next, modeOf(out));
+      moveAway();
+    }
     let late: string | null;
     try {
       // Someone can save a file after the look above has read it.
@@ -306,17 +595,32 @@ export async function replaceFolder<Problem>({
       rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
     // It stays when it still has files of the person.
     removeEmpty(work);
+    working.delete(work);
+  }
+
+  function moveAway(): void {
+    try {
+      rename(out, old);
+    } catch (error) {
+      if (!hasCode(error, "EBUSY", "EXDEV")) throw error;
+      throw new Error(
+        `Design-Kit could not replace ${out}, because the system does not move that folder. It is a mount point, or another program uses it. Pass a folder inside it as --out, or close the program. ${String(error)}`,
+        { cause: error },
+      );
+    }
   }
 
   /** Runs when the new output is in its place, so nothing here may throw. */
   function keepOld(): KeptOutput {
     const changed: string[] = [];
     if (removeEmpty(old)) return { replaced: null, changed };
-    const [parent, start] = [dirname(out), `.${basename(out)}.old-`];
+    const parent = dirname(out);
+    let modes: Pick<KeptOutput, "hasOtherModes"> = {};
     try {
+      if (haveOtherModes(out, old)) modes = { hasOtherModes: true };
       for (const name of readdirSync(parent)) {
-        const code = name.startsWith(start) ? name.slice(start.length) : "";
-        if (!/^[0-9a-f]{16}$/.test(code)) continue;
+        const code = codeOfKept(out, name);
+        if (code === null) continue;
         const place = join(parent, name);
         if (codeOf(place) !== code) {
           changed.push(place);
@@ -329,12 +633,12 @@ export async function replaceFolder<Problem>({
         else changed.push(earlier);
       }
       const code = codeOf(old);
-      if (code === null) return { replaced: old, changed };
-      const place = join(parent, start + code);
+      if (code === null) return { replaced: old, changed, ...modes };
+      const place = join(parent, startOfKept(out) + code);
       rename(old, place);
-      return { replaced: place, changed };
+      return { replaced: place, changed, ...modes };
     } catch {
-      return { replaced: old, changed };
+      return { replaced: old, changed, ...modes };
     }
   }
 
