@@ -21,7 +21,7 @@
  * name, and the old one can link to the review page.
  *
  * Each error ends the job. None of them becomes a result. When a success could be
- * on the commit that nobody has proved, the job first sets it to pending. That
+ * on the commit that nobody has proved, the job first tries to set it to pending. That
  * includes a success whose answer never came.
  */
 import { isDeepStrictEqual } from "node:util";

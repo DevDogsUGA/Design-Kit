@@ -23,7 +23,7 @@ export interface DraftElement {
   version: string | null;
 }
 
-/** A draft has a text or an element. Without both there is no draft. */
+/** It has a text, an element, or both. */
 export interface Draft {
   text: string;
   /** Such as "outline/phone/dark". Null when there was no preview. */

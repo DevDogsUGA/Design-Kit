@@ -183,8 +183,8 @@ jobs:
     steps:
       # The checkout and the install can fail. Without this step, the success of
       # an approval that someone withdrew would then stay. A success that is right
-      # comes back at the end of the job. The daily run looks at a success that
-      # nobody touched, so it leaves it alone until the check has a result.
+      # comes back at the end of the job. The daily run looks at old successes, and
+      # most are still right, so it leaves them alone until the check has a result.
       - name: End an old success
         if: github.event_name != 'schedule'
         shell: bash

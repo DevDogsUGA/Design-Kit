@@ -14,11 +14,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  digestOfStorybook,
+  digestOfPart,
   formatBundle,
   hashFiles,
   replaceFolder,
@@ -26,7 +26,12 @@ import {
 import { runCli } from "../../src/cli/index";
 import { runReviewPage } from "../../src/cli/review-page";
 import type { CommandResult } from "../../src/core/cli-types";
-import { BASE, reviewFile, writeImages } from "../unit/publish-samples";
+import {
+  BASE,
+  publishedStorybook,
+  reviewFile,
+  writeImages,
+} from "../unit/publish-samples";
 import { toPosixPath } from "../../src/core/stories";
 import { readShown } from "../../src/review/page/shown";
 
@@ -51,6 +56,9 @@ const PAGE = ["index.html", "page.css", "page.js", "studio.css"];
 let root: string;
 const path = (name: string) => join(root, name);
 const read = (name: string) => readFileSync(path(name), "utf8");
+/** A path in the Storybook of the app at the root, in the page. */
+const inPage = (name = "") =>
+  join(publishedStorybook(path("out/bundle/root")), name);
 function write(name: string, text: string) {
   mkdirSync(dirname(path(name)), { recursive: true });
   writeFileSync(path(name), text);
@@ -77,9 +85,11 @@ const run = (
   change: { gate?: string; bundle?: string; out?: string } = {},
   copy = copyFolder,
   hash = hashFiles,
+  longestWait?: number,
 ) =>
   runReviewPage({
     ...{ cwd: root, yes: false, json: true, dryRun: false, copy, hash },
+    ...(longestWait !== undefined && { longestWait }),
     gate: path(change.gate ?? "gate.json"),
     bundle: path(change.bundle ?? "bundle"),
     out: path(change.out ?? "out"),
@@ -96,6 +106,7 @@ const filesOf = (folder: string) =>
     .filter((entry) => entry.isFile())
     .map((entry) => relative(root, join(entry.parentPath, entry.name)))
     .map(toPosixPath)
+    .map((file) => file.replace(/storybook-[0-9a-f]{16}/, "storybook-*"))
     .sort();
 
 describe("design-kit review-page", () => {
@@ -115,9 +126,9 @@ describe("design-kit review-page", () => {
         "shown.json",
         "written-files.json",
         "bundle/apps--web/review.json",
-        "bundle/apps--web/storybook/iframe.html",
+        "bundle/apps--web/storybook-*/iframe.html",
         "bundle/root/review.json",
-        "bundle/root/storybook/assets/a.js",
+        "bundle/root/storybook-*/assets/a.js",
       ]
         .map((name) => `out/${name}`)
         .sort(),
@@ -136,7 +147,7 @@ describe("design-kit review-page", () => {
     /** What the page got of each part. `items` has the name of the build. */
     const got = () => [
       ...["iframe.html", "index.html"].map((name) =>
-        read(`out/bundle/root/storybook/${name}`),
+        readFileSync(inPage(name), "utf8"),
       ),
       JSON.parse(read("out/bundle/root/review.json")).digests.storybook ===
         JSON.parse(read("bundle/root/review.json")).digests.storybook,
@@ -211,6 +222,39 @@ describe("design-kit review-page", () => {
       expect(got()).toEqual(["2", "2", true]);
     });
 
+    describe("while nobody can tell if its run still works, as on Windows", () => {
+      /** The work folder of a process whose start the system does not tell. */
+      let work: string;
+      beforeEach(async () => {
+        const { end, run: other } = await startRun();
+        const [name = ""] = readdirSync(path("bundle")).filter((entry) =>
+          entry.startsWith(".design-kit-"),
+        );
+        work = `bundle/${name.replace(/-\d+-[0-9a-f]{8}-/, `-${process.ppid}-00000000-`)}`;
+        mkdirSync(path(work));
+        mkdirSync(path("next"));
+        end();
+        await other;
+        rmSync(path("bundle/root"), { recursive: true });
+      });
+
+      it("is waited for", async () => {
+        const page = run();
+        await sleep(600);
+        build("2");
+        rmSync(path(work), { recursive: true });
+        expect(await page).toMatchObject({ ok: true, diagnostics: [] });
+        expect(got()).toEqual(["2", "2", true]);
+      });
+
+      it("is left out after a while, because the run can be long gone", async () => {
+        expect(await run({}, copyFolder, hashFiles, 300)).toMatchObject({
+          ok: true,
+          diagnostics: [{ id: "review-page.no-bundle" }],
+        });
+      });
+    });
+
     it("is waited for only until a stop signal", async () => {
       const { end, run: other } = await startRun();
       const page = run();
@@ -273,7 +317,7 @@ describe("design-kit review-page", () => {
       });
       // The page of the run before stays.
       expect(filesOf("out")).toEqual(before);
-      expect(read("out/bundle/root/storybook/index.html")).toBe("1");
+      expect(readFileSync(inPage("index.html"), "utf8")).toBe("1");
     });
 
     it("comes along with a warning when someone edited it before", async () => {
@@ -287,7 +331,7 @@ describe("design-kit review-page", () => {
           },
         ],
       });
-      expect(read("out/bundle/root/storybook/index.html")).toBe("edited");
+      expect(readFileSync(inPage("index.html"), "utf8")).toBe("edited");
     });
 
     it("has a digest of the files that the page got, whatever it says", async () => {
@@ -303,7 +347,7 @@ describe("design-kit review-page", () => {
       expect(claimed()).toBe(first);
       expect(shown().get("root")).not.toBe(first);
       expect(shown().get("root")).toBe(
-        digestOfStorybook(path("out/bundle/root")),
+        digestOfPart(hashFiles(path("bundle/root")), "storybook"),
       );
       // The page shows no previews of an app without a bundle.
       rmSync(path("bundle/root"), { recursive: true });
@@ -361,7 +405,7 @@ describe("design-kit review-page", () => {
         ],
       });
       expect(readdirSync(path("out/bundle/root")).sort()).toEqual([
-        ...["review.json", "storybook"],
+        ...["review.json", basename(inPage())],
       ]);
     });
 
@@ -422,9 +466,7 @@ describe("design-kit review-page", () => {
     write("bundle/root/storybook/assets/b.js", "bb");
     const second = await run();
     expect(second).toMatchObject({ ok: true, updated: ["out"] });
-    expect(readdirSync(path("out/bundle/root/storybook/assets"))).toEqual([
-      "b.js",
-    ]);
+    expect(readdirSync(inPage("assets"))).toEqual(["b.js"]);
     const old = second.diagnostics.find(
       ({ id }) => id === "review-page.old-output",
     );
@@ -463,7 +505,7 @@ describe("design-kit review-page", () => {
     mkdirSync(path("bundle/root/storybook/empty"));
     await run();
     // The copy leaves that one out, so each empty folder is of a person.
-    expect(existsSync(path("out/bundle/root/storybook/empty"))).toBe(false);
+    expect(existsSync(inPage("empty"))).toBe(false);
     expect((await run()).ok).toBe(true);
     mkdirSync(path("out/mine"));
     expect(await run()).toMatchObject({
@@ -515,14 +557,16 @@ describe("design-kit review-page", () => {
     },
   );
 
-  it.each(["index.html", "bundle/root/storybook/assets/a.js"])(
+  it.each(["the page", "a preview"])(
     "refuses a folder where %s has an edit of the same length",
-    async (name) => {
+    async (part) => {
       await run();
-      const text = read(`out/${name}`).replace(/^./, "X");
-      write(`out/${name}`, text);
+      const file =
+        part === "the page" ? path("out/index.html") : inPage("assets/a.js");
+      const text = readFileSync(file, "utf8").replace(/^./, "X");
+      writeFileSync(file, text);
       expect((await run()).exitCode).toBe(4);
-      expect(read(`out/${name}`)).toBe(text);
+      expect(readFileSync(file, "utf8")).toBe(text);
     },
   );
 

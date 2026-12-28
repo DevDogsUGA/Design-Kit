@@ -24,12 +24,12 @@ import {
   describeKept,
   describeMountPoint,
   describeRecovered,
-  digestOfStorybook,
+  nameStorybook,
   type FileHashes,
   findMismatch,
   hashFiles,
   isMountPoint,
-  isRunAtWork,
+  findRunAtWork,
   measureFolder,
   overlap,
   recoverOutput,
@@ -67,7 +67,12 @@ export interface ReviewPageOptions extends SharedCliOptions {
   copy?: (from: string, to: string) => void;
   /** Reads a bundle once more after its copy. A test passes its own. */
   hash?: (folder: string) => FileHashes;
+  /** As `longestWait` of a copy. A test passes its own. */
+  longestWait?: number;
 }
+
+/** Longer than a build of Storybook takes. */
+const LONGEST_WAIT_MS = 10 * 60_000;
 
 const copyFolder = (from: string, to: string): void =>
   cpSync(from, to, { recursive: true, verbatimSymlinks: true });
@@ -128,6 +133,7 @@ export async function runReviewPage(
       const found = await copyWhole({
         ...{ app, to, signal, copy: options.copy ?? copyFolder },
         ...{ hash: options.hash ?? hashFiles, from: join(bundles, app.id) },
+        longestWait: options.longestWait ?? LONGEST_WAIT_MS,
         base: gate.file.change.base.commit,
       });
       // Node calls the listener of a stop signal only between two tasks.
@@ -143,7 +149,7 @@ export async function runReviewPage(
         );
       if (found === null) return refuse(result, 1, describeChanging(app));
       result.diagnostics.push(...found);
-      const digest = digestOfStorybook(to);
+      const digest = nameStorybook(to);
       if (digest !== null) shown.set(app.id, digest);
     }
     writeFileSync(join(page, SHOWN_FILE_NAME), formatShown(shown));
@@ -190,6 +196,8 @@ interface CopyOptions {
   base: string;
   copy: (from: string, to: string) => void;
   hash: (folder: string) => FileHashes;
+  /** Milliseconds for a run that may have been stopped long ago. */
+  longestWait: number;
   signal: AbortSignal;
 }
 
@@ -206,7 +214,7 @@ interface CopyOptions {
 async function copyWhole(options: CopyOptions): Promise<Diagnostic[] | null> {
   const { from, to, app, hash, signal } = options;
   let last: BundleProblem | null = null;
-  let isWaiting = false;
+  let waitingSince: number | null = null;
   for (let turn = 1; turn <= COPY_TURNS && !signal.aborted;) {
     rmSync(to, { recursive: true, force: true });
     const source = identityOf(from);
@@ -214,12 +222,15 @@ async function copyWhole(options: CopyOptions): Promise<Diagnostic[] | null> {
     if (copied?.kind === "problem") {
       // `design-kit bundle` moves the folder away before the new one comes. Its
       // work folder is there from before that until after it.
-      if (isRunAtWork(from)) {
-        if (!isWaiting)
+      const run = findRunAtWork(from);
+      const waited = waitingSince === null ? 0 : Date.now() - waitingSince;
+      if (run === "yes" || (run === "maybe" && waited < options.longestWait)) {
+        if (waitingSince === null)
           process.stderr.write(
             `Waiting for the design-kit bundle that writes ${from}.\n`,
           );
-        [isWaiting, last] = [true, null];
+        waitingSince ??= Date.now();
+        last = null;
         await pause(signal);
       } else if (copied.problem === last)
         return [describe(copied.problem, app.folder, app.id)];

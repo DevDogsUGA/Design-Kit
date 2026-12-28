@@ -46,7 +46,8 @@ type Files = AppsReading & {
 /**
  * The trusted job. It runs in a checkout of the default branch, and the folders
  * of the pull request are data. It ends with 0 when it set the status, also when
- * the review waits, because a person sees that in the status.
+ * the review waits, because a person sees that in the status. A recheck also ends
+ * with 0 when the old success is still right.
  */
 export async function runGitHubGate(
   options: GitHubGateOptions,
@@ -186,7 +187,7 @@ export async function runGitHubGate(
       fix:
         problem.kind === "rate-limited"
           ? `GitHub takes requests again at ${problem.retryAt}. Run the job again then.`
-          : "Run the job again. This run has no result. Look at the status before you merge, because GitHub may still show an old one.",
+          : "Run the job again. This run has no result. Look at the status before you merge, because GitHub may still show a success that is not right.",
     });
   } finally {
     // The page must not show a result that no status stands for.

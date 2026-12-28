@@ -4,7 +4,6 @@ import {
   BUNDLE_LIMITS,
   readBundle,
   type ReviewBundle,
-  STORYBOOK_FOLDER,
 } from "../../bundle/bundle-file";
 import {
   IMAGE_LIMITS,
@@ -31,6 +30,7 @@ import {
   LONGEST_SHOWN,
   readShown,
   SHOWN_FILE_NAME,
+  shownFolder,
   type ShownDigests,
 } from "./shown";
 
@@ -278,8 +278,12 @@ const bundleFolder = ({ id }: GateApp, base: string): string =>
   new URL(`bundle/${id}/`, base).href;
 
 /** The folder of the built Storybook, with a slash at the end. */
-export const storybookOf = (app: GateApp, base: string): string =>
-  new URL(`${STORYBOOK_FOLDER}/`, bundleFolder(app, base)).href;
+export const storybookOf = (
+  app: GateApp,
+  base: string,
+  shownDigest: string | null,
+): string =>
+  new URL(`${shownFolder(shownDigest)}/`, bundleFolder(app, base)).href;
 
 /** The folder of the images before and after, with a slash at the end. */
 export const imageFolderOf = (app: GateApp, base: string): string =>

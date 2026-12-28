@@ -4,6 +4,7 @@
  * bundle can say anything about itself, so its own digests cannot tell that.
  * This file is safe to load in Node and in a browser.
  */
+import { STORYBOOK_FOLDER } from "../../bundle/bundle-file";
 import { isRecord } from "../../host/values";
 
 export const SHOWN_FILE_NAME = "shown.json";
@@ -12,6 +13,16 @@ export const LONGEST_SHOWN = 1_000_000;
 
 /** The SHA-256 of the copied Storybook files, by the id of the app. */
 export type ShownDigests = ReadonlyMap<string, string>;
+
+/**
+ * The folder of the copied Storybook files in the folder of an app. A browser
+ * keeps a file for a while, and files such as `/logo.png` have the same name in
+ * each build. So each version has an address of its own.
+ */
+export const shownFolder = (digest: string | null): string =>
+  digest === null
+    ? STORYBOOK_FOLDER
+    : `${STORYBOOK_FOLDER}-${digest.slice(0, 16)}`;
 
 const HASH = /^[0-9a-f]{64}$/;
 

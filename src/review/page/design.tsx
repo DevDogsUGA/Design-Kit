@@ -327,7 +327,7 @@ export function ItemPanel({
         )}
         <Variations
           {...{ item, marks, drafts, onChange, field, images }}
-          {...{ shownDigest, version, isConfirmed }}
+          {...{ version, isConfirmed }}
           onPreview={(state) => {
             setSeen((before) => see(before, state));
             if (state === "loading") {
@@ -337,7 +337,7 @@ export function ItemPanel({
             if (state === "rendered") void confirmPreview();
           }}
           bundle={!bundle || bundle.kind === "none" ? null : bundle.bundle}
-          storybook={storybookOf(item.app, base)}
+          storybook={storybookOf(item.app, base, shownDigest)}
           imageFolder={imageFolderOf(item.app, base)}
         />
       </div>
@@ -352,7 +352,6 @@ function Variations({
   images,
   imageFolder,
   storybook,
-  shownDigest,
   version,
   isConfirmed,
   marks,
@@ -364,7 +363,6 @@ function Variations({
   item: PageItem;
   bundle: ReviewBundle | null;
   images: ImagesState;
-  shownDigest: string | null;
   version: PreviewVersion;
   /** As in `pinsOf`. */
   isConfirmed: boolean;
@@ -476,7 +474,7 @@ function Variations({
           )}
           <Preview
             key={variation}
-            {...{ storybook, shownDigest }}
+            storybook={storybook}
             storyId={story.id}
             viewMode={item.shown?.kind === "docs" ? "docs" : "story"}
             theme={schemes.length > 1 ? shown.theme : null}
@@ -502,6 +500,7 @@ function Variations({
             <BeforeAfter
               shown={beforeAfter}
               folder={imageFolder}
+              version={bundle.digests.images}
               title={`${item.name}, ${story.name}, ${shown.theme}`}
             />
           )}

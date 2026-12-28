@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { checkVersion, loadPage } from "../../src/review/page/load";
+import {
+  checkVersion,
+  loadPage,
+  storybookOf,
+} from "../../src/review/page/load";
 import { formatShown } from "../../src/review/page/shown";
 
 const BASE = "https://example.github.io/web/pr/12/";
@@ -46,6 +50,17 @@ const serve = (files: Record<string, string | number>) => {
   };
   return { asked, get };
 };
+
+it("opens each version of the previews at an address of its own", () => {
+  const app = { folder: ".", id: "root" };
+  const at = (digest: string | null) =>
+    storybookOf(app, "https://a.b/pr/1/", digest);
+  expect(at("1".repeat(64))).toBe(
+    `https://a.b/pr/1/bundle/root/storybook-${"1".repeat(16)}/`,
+  );
+  expect(at("2".repeat(64))).not.toBe(at("1".repeat(64)));
+  expect(at(null)).toBe("https://a.b/pr/1/bundle/root/storybook/");
+});
 
 describe("the files of the page", () => {
   it("still show the other apps when the bundle of one is missing", async () => {

@@ -9,9 +9,9 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { digestOfStorybook } from "../../src/bundle/output-folder";
+import { digestOfPart, hashFiles } from "../../src/bundle/output-folder";
 import { toPosixPath } from "../../src/core/stories";
 import { checkBundle } from "../../src/publish/bundle-check";
 import { PUBLISH_LIMITS } from "../../src/publish/files";
@@ -25,6 +25,7 @@ import { readShown } from "../../src/review/page/shown";
 import {
   gateFile,
   HEAD,
+  publishedStorybook,
   write,
   writeBundle,
   writePage,
@@ -67,11 +68,15 @@ const filesOf = (folder: string) =>
 describe("writePull", () => {
   it("writes the page, gate.json and the bundle of one pull request", () => {
     expect(publish()).toEqual({ pull: 12, isNew: true });
-    expect(filesOf(site)).toEqual([
+    expect(
+      filesOf(site).map((file) =>
+        file.replace(/storybook-[0-9a-f]{16}/, "storybook-*"),
+      ),
+    ).toEqual([
       ".nojekyll",
       "pr/12/assets/page.js",
       "pr/12/bundle/root/review.json",
-      "pr/12/bundle/root/storybook/iframe.html",
+      "pr/12/bundle/root/storybook-*/iframe.html",
       "pr/12/gate.json",
       "pr/12/index.html",
       "pr/12/shown.json",
@@ -85,14 +90,21 @@ describe("writePull", () => {
       return readShown(read("pr/12/shown.json")).get("root");
     };
     const first = shown();
-    expect(first).toBe(digestOfStorybook(join(site, "pr/12/bundle/root")));
+    expect(first).toBe(
+      digestOfPart(hashFiles(join(root, "bundle/root")), "storybook"),
+    );
+    const folder = () =>
+      basename(publishedStorybook(join(site, "pr/12/bundle/root")));
+    expect(folder()).toBe(`storybook-${first?.slice(0, 16)}`);
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     // Nothing copies this one, so the page shows the same.
     write(join(root, "bundle/root"), "storybook/.assetsignore", "x");
     write(join(root, "bundle/root"), "shown.json", "evil");
     expect(shown()).toBe(first);
     write(join(root, "bundle/root"), "storybook/iframe.html", "new");
+    // A browser that kept a file of the first build cannot use it for this one.
     expect(shown()).not.toBe(first);
+    expect(folder()).not.toBe(`storybook-${first?.slice(0, 16)}`);
   });
 
   it("replaces the whole folder, and touches nothing else", () => {

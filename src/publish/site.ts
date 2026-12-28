@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { digestOfStorybook } from "../bundle/output-folder";
+import { nameStorybook } from "../bundle/output-folder";
 import { type GateFile, readGateFile } from "../gate/gate-file";
 import { formatShown, SHOWN_FILE_NAME } from "../review/page/shown";
 import type { CheckedBundle } from "./bundle-check";
@@ -166,7 +166,7 @@ export function writePull(
     writeFileSync(join(next, GATE_FILE_NAME), gateText, { flag: "wx" });
     // From the copy, because the bundle can have files that nothing copies.
     const shown = gate.apps.flatMap(({ id }): [string, string][] => {
-      const digest = digestOfStorybook(join(next, BUNDLES_FOLDER, id));
+      const digest = nameStorybook(join(next, BUNDLES_FOLDER, id));
       return digest === null ? [] : [[id, digest]];
     });
     writeFileSync(join(next, SHOWN_FILE_NAME), formatShown(new Map(shown)), {

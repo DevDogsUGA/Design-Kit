@@ -49,7 +49,9 @@ const git = (...args: string[]) =>
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 const filesOf = (ref = BRANCH) =>
-  git("ls-tree", "-r", "--name-only", ref).split("\n");
+  git("ls-tree", "-r", "--name-only", ref)
+    .replace(/storybook-[0-9a-f]{16}/g, "storybook-*")
+    .split("\n");
 const pullsOf = () => [
   ...new Set(
     filesOf()
@@ -58,6 +60,14 @@ const pullsOf = () => [
   ),
 ];
 const read = (path: string) => git("show", `${BRANCH}:${path}`);
+/** The first page of the only app of a pull request. */
+const readStory = (pull: number) => {
+  const app = `pr/${pull}/bundle/root/`;
+  const names = git("ls-tree", "--name-only", BRANCH, app).split("\n");
+  return read(
+    `${names.find((name) => name.includes("/storybook-"))}/iframe.html`,
+  );
+};
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-publish-")));
@@ -150,7 +160,7 @@ describe("runPublishJob", () => {
       ".nojekyll",
       "pr/12/assets/page.js",
       "pr/12/bundle/root/review.json",
-      "pr/12/bundle/root/storybook/iframe.html",
+      "pr/12/bundle/root/storybook-*/iframe.html",
       "pr/12/gate.json",
       "pr/12/index.html",
       "pr/12/shown.json",
@@ -171,8 +181,8 @@ describe("runPublishJob", () => {
     await run(preview(12, "three"));
     expect(git("rev-list", "--count", BRANCH)).toBe("1");
     expect(pullsOf()).toEqual([12, 13]);
-    expect(read("pr/12/bundle/root/storybook/iframe.html")).toBe("three");
-    expect(read("pr/13/bundle/root/storybook/iframe.html")).toBe("two");
+    expect(readStory(12)).toBe("three");
+    expect(readStory(13)).toBe("two");
   });
 
   it("keeps the files that people put on the branch", async () => {

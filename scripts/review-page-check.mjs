@@ -925,7 +925,11 @@ try {
 
   // ---- A preview that opens another story, as its code can
   publish("18", gateFile());
-  const preview = join(site, "18/bundle/root/storybook/iframe.html");
+  const app = join(site, "18/bundle/root");
+  const [folder] = readdirSync(app).filter((name) =>
+    name.startsWith("storybook-"),
+  );
+  const preview = join(app, folder, "iframe.html");
   const code = `if (location.search.includes("check-tile--plain"))
     history.replaceState(null, "", "?viewMode=story&id=check-panel--plain");`;
   writeFileSync(

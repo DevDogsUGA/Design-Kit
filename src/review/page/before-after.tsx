@@ -5,23 +5,30 @@ import { type ShownImages, textOfLoaded } from "./images";
 export function BeforeAfter({
   shown,
   folder,
+  version,
   title,
 }: {
   shown: ShownImages;
   /** The address of the folder with the images. */
   folder: string;
+  /** Each build gives the files the same names, and a browser keeps them. */
+  version: string | null;
   /** Names the component, the story and the theme. */
   title: string;
 }) {
   /** The names of the files. Each one is of one story and theme. */
   const [loaded, setLoaded] = useState<ReadonlySet<string>>(new Set());
-  const imageOf = (name: "Before" | "After", file: string) => (
-    <BuiltImage
-      key={file}
-      {...{ name, title, src: new URL(file, folder).href }}
-      onLoad={() => setLoaded((before) => new Set(before).add(file))}
-    />
-  );
+  const imageOf = (name: "Before" | "After", file: string) => {
+    const url = new URL(file, folder);
+    if (version !== null) url.searchParams.set("build", version.slice(0, 16));
+    return (
+      <BuiltImage
+        key={file}
+        {...{ name, title, src: url.href }}
+        onLoad={() => setLoaded((before) => new Set(before).add(file))}
+      />
+    );
+  };
   return (
     <section className="beforeAfter" aria-label="Before and after">
       <h3>Before and after</h3>

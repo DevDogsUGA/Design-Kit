@@ -32,7 +32,7 @@ import {
   hashFiles,
   isInside,
   isMountPoint,
-  isRunAtWork,
+  findRunAtWork,
   measureFolder,
   overlap,
   recoverOutput,
@@ -573,7 +573,7 @@ describe("replaceFolder", () => {
         fix: expect.stringContaining("delete the folder yourself"),
       });
       expect(found?.message).toContain("was stopped");
-      expect(found?.message).toContain("not complete");
+      expect(found?.message).toContain("may not be complete");
     });
 
     it("deletes no unfinished output, also when it put the old one back", () => {
@@ -594,9 +594,13 @@ describe("replaceFolder", () => {
         "$1ffffffff",
       );
       expect(elsewhere).toContain("ffffffff");
-      for (const folder of [running, elsewhere]) {
+      for (const [folder, state] of [
+        [running, "maybe"],
+        [elsewhere, "no"],
+      ] as const) {
         // Such a run can have made its folder a moment ago.
         mkdirSync(path(folder));
+        expect(findRunAtWork(path("out"))).toBe(state);
         expect(recover()).toEqual(nothing);
         expect(existsSync(path(folder))).toBe(true);
         for (const names of [["new"], ["new", "old"]]) {
@@ -619,20 +623,20 @@ describe("replaceFolder", () => {
     });
 
     it("never touches the folder of a run at work", async () => {
-      expect(isRunAtWork(path("out"))).toBe(false);
+      expect(findRunAtWork(path("out"))).toBe("no");
       const other = await replaceFolder({
         ...{ out: path("out"), refusal },
         write: async (folder) => {
           await put("2")(folder);
           expect(recover()).toEqual(nothing);
-          expect(isRunAtWork(path("out"))).toBe(true);
-          expect(isRunAtWork(path("other"))).toBe(false);
+          expect(findRunAtWork(path("out"))).toBe("yes");
+          expect(findRunAtWork(path("other"))).toBe("no");
           expect(readdirSync(folder)).toEqual(["a.txt"]);
           return null;
         },
       });
       expect(other.kind).toBe("written");
-      expect(isRunAtWork(path("out"))).toBe(false);
+      expect(findRunAtWork(path("out"))).toBe("no");
     });
 
     it.runIf(process.platform === "linux")(

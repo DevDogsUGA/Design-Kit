@@ -1,5 +1,5 @@
 /** Files for the tests of publishing. */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ReviewBundle } from "../../src/bundle/bundle-file";
 import type { BundleImages } from "../../src/bundle/images-file";
@@ -105,4 +105,14 @@ interface BundleSample {
 export function writePage(folder: string) {
   write(folder, "index.html", "trusted page");
   write(folder, "assets/page.js", "trusted script");
+}
+
+/** The folder of the Storybook files in a published bundle. Its name has a hash. */
+export function publishedStorybook(bundle: string): string {
+  const [name = "", ...others] = readdirSync(bundle).filter((entry) =>
+    /^storybook-[0-9a-f]{16}$/.test(entry),
+  );
+  if (name === "" || others.length > 0)
+    throw new Error(`Not one Storybook in ${bundle}`);
+  return join(bundle, name);
 }

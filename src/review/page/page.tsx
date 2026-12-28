@@ -1,7 +1,7 @@
 /**
  * The review page of a pull request. It is a static page without a server. It
  * shares its origin with the previews, so it never holds a token, reads no
- * cookie, and keeps only the marks, in the storage of the tab.
+ * cookie, and keeps only the marks and the drafts, in the storage of the tab.
  */
 import {
   useEffect,

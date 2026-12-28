@@ -20,6 +20,7 @@ import type { PullSource } from "../../src/publish/pulls";
 import {
   gateFile,
   HEAD,
+  publishedStorybook,
   write,
   writeBundle,
   writeImages,
@@ -145,8 +146,15 @@ describe("design-kit publish --site", () => {
     expect(await run(...flags())).toMatchObject({
       ...{ created: ["pr/12"], skipped: [] },
     });
+    const app = join(site, "pr/12/bundle/root");
     for (const { name, content } of parts)
-      expect(readFileSync(join(site, "pr/12/bundle", name))).toEqual(content);
+      expect(
+        readFileSync(
+          name.includes("/storybook/")
+            ? join(publishedStorybook(app), "iframe.html")
+            : join(site, "pr/12/bundle", name),
+        ),
+      ).toEqual(content);
     writeFileSync(archive, zip(...parts, { name: "/etc/evil", content: "x" }));
     expect(idsOf(await run(...flags()))).toEqual(["publish.bundle-refused"]);
   });

@@ -28,6 +28,7 @@ import { sha256 } from "../core/files";
 import { startOf } from "../core/recovery";
 import { walk } from "../publish/files";
 import { hasCode, isRunning } from "../review/lock";
+import { shownFolder } from "../review/page/shown";
 import {
   BUNDLE_FILE_NAME,
   readBundle,
@@ -118,7 +119,7 @@ const ENTRIES: readonly string[] = [
 ];
 
 /** The digest of some entries of a bundle, or null without any of them. */
-function digestOfPart(
+export function digestOfPart(
   files: FileHashes,
   part: keyof typeof PARTS,
 ): string | null {
@@ -129,13 +130,18 @@ function digestOfPart(
 }
 
 /**
- * The digest of the Storybook files that a bundle really has, for `shown.json`.
- * Null without any, or with a link.
+ * Puts the version of the Storybook files in a copied bundle into the name of
+ * their folder. Returns the digest of the files, for `shown.json`. Null without
+ * any, or with a link.
  */
-export const digestOfStorybook = (bundle: string): string | null =>
-  existsSync(join(bundle, STORYBOOK_FOLDER))
+export function nameStorybook(bundle: string): string | null {
+  const folder = join(bundle, STORYBOOK_FOLDER);
+  const digest = existsSync(folder)
     ? digestOfPart(hashFiles(bundle), "storybook")
     : null;
+  if (digest !== null) renameSync(folder, join(bundle, shownFolder(digest)));
+  return digest;
+}
 
 /** The text of `review.json`, with the digests of everything in `folder`. */
 export function formatBundle(folder: string, bundle: ReviewBundle): string {
@@ -335,7 +341,7 @@ export function describeKept(
           {
             id: `${command}.old-output`,
             severity: "info" as const,
-            message: `The output of the run before is now in ${replaced}. The next run deletes it if nothing changed in it.${hasOtherModes ? " Some files that both outputs have had other permissions there. Set them again if you need them." : ""}`,
+            message: `The output of the run before is now in ${replaced}. The next run deletes it if the content of its files stays the same.${hasOtherModes ? " Some files that both outputs have had other permissions there. Set them again if you need them." : ""}`,
           },
         ]),
   ];
@@ -375,8 +381,11 @@ function createWork(out: string): string {
 
 interface WorkFolder {
   path: string;
-  /** "unsure" when nobody can tell whether its process still runs. */
-  state: "abandoned" | "at work" | "unsure";
+  /**
+   * "alive" when a process of this computer has the id, and nobody can tell if it
+   * is the one of the run. Windows never tells it. "unsure" for another computer.
+   */
+  state: "abandoned" | "at work" | "alive" | "unsure";
 }
 
 function listWork(out: string): WorkFolder[] {
@@ -399,15 +408,20 @@ function listWork(out: string): WorkFolder[] {
       if (pid === process.pid || !isRunning(pid)) return "abandoned";
       // The system can give the id of a dead process to a new one.
       const now = beganAt(pid);
-      if (began === UNKNOWN || now === UNKNOWN) return "unsure";
+      if (began === UNKNOWN || now === UNKNOWN) return "alive";
       return now === began ? "at work" : "abandoned";
     }
   });
 }
 
-/** True while a run of this computer fills or replaces the folder `out`. */
-export const isRunAtWork = (out: string): boolean =>
-  listWork(out).some(({ state }) => state === "at work");
+/**
+ * Says if a run of this computer fills or replaces the folder `out`. "maybe" can
+ * stay forever, because a new process can have the id of a stopped run.
+ */
+export function findRunAtWork(out: string): "yes" | "maybe" | "no" {
+  const states = new Set(listWork(out).map(({ state }) => state));
+  return states.has("at work") ? "yes" : states.has("alive") ? "maybe" : "no";
+}
 
 export interface Recovered {
   /** The output was missing, and it is back now. */
@@ -455,7 +469,7 @@ export function recoverOutput(out: string): Recovered {
     if (state === "abandoned") removeEmpty(work);
     const names = namesIn(work).toSorted();
     if (names.length > 0)
-      left.push({ path: work, names, mayBeAtWork: state === "unsure" });
+      left.push({ path: work, names, mayBeAtWork: state !== "abandoned" });
   }
   return {
     isRestored,
@@ -486,7 +500,7 @@ export const describeRecovered = (
         ? `Another run for ${out} left files in ${path}. Design-Kit cannot tell whether it was stopped or is still at work, for example on another computer.`
         : `An earlier run for ${out} was stopped or could not finish, and left files in ${path}.`,
       ...(names.includes("new")
-        ? ["The folder new in it is an output that is not complete."]
+        ? ["The folder new in it is an output that may not be complete."]
         : []),
       ...(names.includes("old")
         ? ["The folder old in it is the output from before that run."]
