@@ -370,6 +370,27 @@ describe("an import of a type", () => {
       expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
       expect(Object.keys(changes)).toEqual(expected);
     });
+
+    it.each([
+      ["with the setting", true, ["ui/plain"]],
+      ["without it", false, []],
+    ])(
+      "counts what else the index file runs %s",
+      async (_, verbatimModuleSyntax, expected) => {
+        const path = "apps/web/src/lib/init.ts";
+        const files = {
+          ...withCode('import { type T } from "~/lib";'),
+          ...settings({ verbatimModuleSyntax }),
+          "apps/web/src/lib/index.ts":
+            'export type { T } from "./types";\nexport { config } from "./init";\n',
+          [path]: 'export const config = { color: "red" };\n',
+        };
+        const { changes } = await between(files, {
+          [path]: 'export const config = { color: "blue" };\n',
+        });
+        expect(Object.keys(changes)).toEqual(expected);
+      },
+    );
   });
 
   it("counts when the file is also imported for its code", async () => {
@@ -590,6 +611,23 @@ describe("a package that a build writes", () => {
         compareItems(before, after)["apps/web/src/ui/badge.stories.tsx"],
       ).toBe(files === publishes ? "unchanged" : "changed");
     }
+  });
+
+  it("counts no file of the page around the previews, unless a preview imports it", async () => {
+    const manager = {
+      "apps/web/.storybook/manager.ts": "export const tag = 1;\n",
+      "apps/web/.storybook/manager-head.html": "<title>Kit</title>\n",
+    };
+    expect((await review({ files: manager })).changes).toEqual({});
+    const files = {
+      "apps/web/.storybook/preview.ts": 'import "./manager";\n',
+      "apps/web/.storybook/manager.ts": "export const tag = 0;\n",
+    };
+    const before = await read(checkout({ files }));
+    const after = await read(checkout({ files: { ...files, ...manager } }));
+    expect(Object.values(compareItems(before, after))).toEqual([
+      ...["changed", "changed", "changed"],
+    ]);
   });
 
   it("takes no words from a font that a script embeds", async () => {

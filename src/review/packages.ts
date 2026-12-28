@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Loader } from "../core/imports";
+import { STORYBOOK_CONDITIONS } from "../core/paths";
 import {
   resolveExportsSubpath,
   resolveImportsEntry,
@@ -15,14 +16,9 @@ import {
 import { stampOf } from "./stamp";
 import { isRecord } from "./values";
 
-/**
- * Storybook runs Vite's dev server, and adds the first three. The order comes
- * from the package.
- */
+/** Storybook runs Vite's dev server. The order comes from the package. */
 const SCRIPT_CONDITIONS = [
-  "storybook",
-  "stories",
-  "test",
+  ...STORYBOOK_CONDITIONS,
   "browser",
   "module",
   "import",

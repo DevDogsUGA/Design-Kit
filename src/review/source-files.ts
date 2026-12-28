@@ -72,7 +72,8 @@ export interface SourceFile {
   hash: string;
   /**
    * From `OpenFiles.load`, `isType` is set here and in `exports` for everything
-   * that a build of the app leaves out, and `isInlineType` nowhere.
+   * that a build of the app leaves out. `inlineTypes` is then set only for an
+   * import that the settings of the app keep, so its file runs.
    */
   imports: ModuleSpecifier[];
   exports: FileExports;
@@ -140,15 +141,20 @@ export interface Problem {
 
 export interface OpenFiles {
   load: (file: string) => SourceFile | null;
-  /** The same files with every import of a type as an import of its code. */
+  /**
+   * The same files with every import of a type as an import of its code. An
+   * import that only runs its file still does.
+   */
   withTypes: () => OpenFiles;
   /** True when a build writes types that the file imports into its code. */
   writesTypes: (file: string) => boolean;
   /**
-   * `isType` is true for an import that a build leaves out. For a commit, a
-   * second target is what a build loads, when a package.json has another one for
-   * it. The gate reads both, because the studio shows one and the published
-   * Storybook the other.
+   * `isType` is true for an import that a build leaves out. A second target is
+   * what a build loads, when a package.json has another one for it. Both count,
+   * because the studio shows one and the published Storybook the other. Without a
+   * commit, only a file of the app that its own `imports` name is a second
+   * target. A package often names its source for the dev server and its built file
+   * for a build, and a review must not wait for that file.
    */
   resolveAll: (specifier: string, from: string, isType?: boolean) => Target[];
   /** False for a file of the app that an approval does not cover. */
@@ -205,6 +211,12 @@ const UNUSED_FILE =
  * words of many classes. No class or path is that long.
  */
 const EMBEDDED_FILE = /[A-Za-z\d+/]{200,}={0,2}/g;
+
+/**
+ * Files of `.storybook` that change no story, unless another one imports them:
+ * Storybook's record of its own commands, and the page around the previews.
+ */
+const NO_PREVIEW_FILE = /\.lock$|^manager(-head|-body)?\.\w+$/;
 
 export function createSourceFiles(
   {
@@ -278,6 +290,12 @@ export function createSourceFiles(
     return settings;
   }
 
+  /** An approval covers nothing in `.storybook`, so this is only for a commit. */
+  const isBesidePreviews = (file: string): boolean =>
+    commit !== undefined &&
+    isInside(storybookFolder, file) &&
+    NO_PREVIEW_FILE.test(file.slice(storybookFolder.length + 1));
+
   function readSource(file: string): SourceFile | null {
     if (commit) {
       if (!commit.isSource(file) || !commit.isFile(file)) return null;
@@ -324,7 +342,7 @@ export function createSourceFiles(
       if (source === undefined) {
         source = readSource(file);
         // The settings can change without the file, so they are not in its cache.
-        source &&= markTypes(source, () => !settingsFor(file).keepsInline);
+        source &&= markTypes(source, () => settingsFor(file).keepsInline);
         sources.set(file, source);
       }
       return source;
@@ -338,7 +356,7 @@ export function createSourceFiles(
           let source = known.get(file);
           if (source === undefined) {
             source = load(file);
-            source &&= markTypes(source, () => false, true);
+            source &&= unmarkTypes(source);
             known.set(file, source);
           }
           return source;
@@ -378,9 +396,15 @@ export function createSourceFiles(
     ): Target[] {
       const target = resolve(specifier, from, isType);
       // Only a package.json has another answer for a build.
-      if (!commit || /^[./]/.test(specifier)) return [target];
+      if (/^[./]/.test(specifier)) return [target];
+      if (!commit && !(specifier.startsWith("#") && isInApp(from)))
+        return [target];
       const inBuild = resolve(specifier, from, isType, true);
-      return isSameTarget(target, inBuild) ? [target] : [target, inBuild];
+      const counts =
+        !isSameTarget(target, inBuild) &&
+        (commit !== undefined ||
+          (inBuild.kind === "file" && isInApp(inBuild.file)));
+      return counts ? [target, inBuild] : [target];
     }
 
     /**
@@ -864,7 +888,9 @@ export function createSourceFiles(
       if (commit) {
         const at = commit.locate(file);
         if (!commit.isSource(at)) return { kind: "package" };
-        if (isInside(storybookFolder, at)) return NO_TARGET;
+        // Everything else there counts for every item already.
+        if (isInside(storybookFolder, at) && !isBesidePreviews(at))
+          return NO_TARGET;
         const reason = commit.hiddenBy(at);
         return reason ? hidden(reason) : { kind: "file", file: at };
       }
@@ -952,8 +978,7 @@ export function createSourceFiles(
       finder.refresh();
       const current = readSettings();
       const storybook = commit
-        ? // Storybook's record of its own commands changes no story.
-          commit.list(storybookFolder).filter((file) => !file.endsWith(".lock"))
+        ? commit.list(storybookFolder).filter((file) => !isBesidePreviews(file))
         : listStorybookFiles(storybookFolder);
       const files = openFiles(current);
       const found = new Set([...entries, paths.theme, ...storybook]);
@@ -969,8 +994,8 @@ export function createSourceFiles(
         // their names decide which export of an index file counts, and because an
         // approval from 0.5.0 has them.
         const targets = (source?.imports ?? []).flatMap(
-          ({ text, isSearched, isType }) => {
-            state.push(isType ? "type" : "");
+          ({ text, isSearched, isType, inlineTypes }) => {
+            state.push(isType ? "type" : (inlineTypes ?? ""));
             return files
               .resolveAll(text, file, isType)
               .map((target) => ({ target, isSearched, isType }));
@@ -1038,24 +1063,38 @@ const NO_NAMES: ReadonlySet<string> = new Set();
 const NO_CONTENT = Buffer.alloc(0);
 
 /**
- * Decides about each import and export that has only types. `isLeftOut` answers
- * for `import { type T }`. With `keepsAll`, `import type` counts as code too.
+ * Decides about each import and export that has only types. `keepsInline` says
+ * whether a build keeps `import { type T }`.
  */
-function markTypes(
+function markTypes(source: SourceFile, keepsInline: () => boolean): SourceFile {
+  return changeMarks(source, ({ isType, inlineTypes }) => {
+    if (isType) return { isType };
+    if (inlineTypes === undefined) return {};
+    if (!keepsInline()) return inlineTypes === "none" ? {} : { isType: true };
+    // Vite 8 leaves out the export, and TypeScript keeps it. So the file that
+    // has the type counts, and not everything that would run with it.
+    return inlineTypes === "export" ? {} : { inlineTypes };
+  });
+}
+
+/** Makes every import of a type an import of its code. */
+const unmarkTypes = (source: SourceFile): SourceFile =>
+  changeMarks(source, ({ inlineTypes }) =>
+    inlineTypes ? { inlineTypes } : {},
+  );
+
+type TypeMarks = Pick<ModuleSpecifier, "isType" | "inlineTypes">;
+
+function changeMarks(
   source: SourceFile,
-  isLeftOut: () => boolean,
-  keepsAll = false,
+  change: (marks: TypeMarks) => TypeMarks,
 ): SourceFile {
   const { imports } = source;
-  if (!imports.some((entry) => entry.isType || entry.isInlineType))
+  if (!imports.some((entry) => entry.isType || entry.inlineTypes))
     return source;
-  function mark<Entry extends Pick<ModuleSpecifier, "isType" | "isInlineType">>(
-    entry: Entry,
-  ) {
-    const { isType, isInlineType, ...rest } = entry;
-    return !keepsAll && (isType || (isInlineType && isLeftOut()))
-      ? { ...rest, isType: true as const }
-      : rest;
+  function mark<Entry extends TypeMarks>(entry: Entry) {
+    const { isType: _type, inlineTypes: _inline, ...rest } = entry;
+    return { ...rest, ...change(entry) };
   }
   return {
     ...source,

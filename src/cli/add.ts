@@ -1427,17 +1427,19 @@ export interface WorkingImportsOptions {
   /** Files that the command is about to move, from the old path to the new one. */
   moves?: ReadonlyMap<string, string>;
   /**
-   * Also use an alias through which TypeScript finds no file, as earlier versions
-   * of Design-Kit did. An alias that leads to another file never counts.
+   * Also use an alias through which TypeScript or Vite finds no file, as earlier
+   * versions of Design-Kit did. An alias that leads one of them to another file
+   * never counts.
    */
   withBrokenAliases?: boolean;
 }
 
 /**
  * The imports that every command writes. `specifier` uses an alias of
- * components.json only when that exact import leads to the file, or when the
- * alias may come from the Vite config. Otherwise it gives a relative path.
- * Unlike `createProjectImports`, `resolve` also reads `imports` in package.json.
+ * components.json only when that exact import leads to the file in TypeScript, and
+ * in the dev server and a build of the app and of its Storybook, or when the
+ * alias may come from the Vite config. Otherwise it gives a relative path. Unlike
+ * `createProjectImports`, `resolve` also reads `imports` in package.json.
  */
 export function createWorkingImports(
   paths: ResolvedProjectPaths,

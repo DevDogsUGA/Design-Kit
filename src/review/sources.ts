@@ -44,9 +44,11 @@ export interface ItemSources {
    */
   problems?: Problem[];
   /**
-   * The same with every import of a type, as Design-Kit 0.5.0 counted them. An
-   * approval from then has these hashes, without the files behind Sass and Less.
-   * Left out when both are the same, and for a commit.
+   * What this version counts, and also the files behind every import of a type,
+   * which 0.5.0 counted. An approval from then is compared with both. These are
+   * not the hashes of 0.5.0, because it counted no file behind Sass and Less, and
+   * none that only runs for an import that names only types. Left out when both
+   * are the same, and for a commit.
    */
   withTypes?: Pick<ItemSources, "files" | "missing">;
 }
@@ -80,6 +82,12 @@ const IN_BUILD = ["", " in a build"];
 /** What the imports of one file lead to. */
 interface Reached {
   files: string[];
+  /**
+   * Everything that a build loads for the imports that it keeps without a name,
+   * such as `import { type T }` with `verbatimModuleSyntax`. Those imports only
+   * run their file, so no name says which part of it the item needs.
+   */
+  running: string[];
   /**
    * How each name goes through an index file: the name there, the name in the
    * next file, and that file. A package.json that chooses files has a line for
@@ -267,7 +275,7 @@ export function createSourceReader({
       names: readonly string[] | undefined,
       ownersOf: (file: string) => Set<string> | undefined,
       followsTypes = false,
-    ): Omit<Reached, "showsTheme"> {
+    ): Behind {
       const found = new Set<string>();
       const more = nothingReached();
       const { links } = more;
@@ -353,7 +361,7 @@ export function createSourceReader({
       index: string,
       name: string,
       ownersOf: (file: string) => Set<string> | undefined,
-      into: Omit<Reached, "showsTheme">,
+      into: Behind,
     ): string[] {
       if (!load(index)?.exports.reExports.some((entry) => entry.isType))
         return [];
@@ -369,7 +377,10 @@ export function createSourceReader({
       return running;
     }
 
-    /** Every file that a build loads for an import of this one. */
+    /**
+     * Every file that a build loads for an import of this one. The tracer covers
+     * the files of the theme.
+     */
     function runsWith(start: string): Set<string> {
       let running = runningWith.get(start);
       if (running) return running;
@@ -380,12 +391,30 @@ export function createSourceReader({
         for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
           if (isSearched || isType) continue;
           for (const target of files.resolveAll(text, file)) {
-            if (target.kind === "file") running.add(target.file);
+            if (target.kind === "file" && !themeFiles.has(target.file))
+              running.add(target.file);
             if (target.kind === "built")
               for (const entry of target.files) running.add(entry);
           }
         }
       return running;
+    }
+
+    /**
+     * The file, and when it is an index file, everything that it exports from,
+     * also through other index files. `uses` finds the nearest items there.
+     */
+    function throughIndexes(start: string): Set<string> {
+      const found = new Set([start]);
+      // A set also visits what the loop adds.
+      for (const file of found) {
+        const source = load(file);
+        if (!source?.exports.isIndex || owners(file)) continue;
+        for (const { text, isType } of source.imports)
+          for (const target of isType ? [] : filesBehind(text, file))
+            if (!themeFiles.has(target)) found.add(target);
+      }
+      return found;
     }
 
     /** The settings file that decided where an import leads. */
@@ -479,22 +508,23 @@ export function createSourceReader({
     function importsOf(file: string): Reached {
       let found = reachedFrom.get(file);
       if (found) return found;
-      found = { ...nothingReached(), showsTheme: false };
+      found = { ...nothingReached(), running: [], showsTheme: false };
       const reached = new Set<string>();
+      const running = new Set<string>();
       const targets = (load(file)?.imports ?? []).flatMap(
-        ({ text, names, isSearched, isType }, place) =>
+        ({ text, names, isSearched, isType, inlineTypes }, place) =>
           // `load` says so only for a type that the build of the app leaves out.
           isSearched || isType
             ? []
             : files.resolveAll(text, file).map((target, index) => ({
-                ...{ target, text, names },
+                ...{ target, text, names, onlyRuns: inlineTypes !== undefined },
                 // A promotion can change the text of the import, but not its
                 // place.
                 line: (path: string) =>
                   `${pathInHash(file)} ${place} ${path}${IN_BUILD[index]}`,
               })),
       );
-      for (const { target, text, names, line } of targets) {
+      for (const { target, text, names, onlyRuns, line } of targets) {
         for (const entry of note(target, found)) reached.add(entry);
         const choice = choiceOf(target);
         if (choice) found.links.push([choice.by, line(choice.path)]);
@@ -506,7 +536,10 @@ export function createSourceReader({
         }
         const next = behind(target.file, names, owners);
         for (const entry of next.files) reached.add(entry);
-        if (commit && !next.files.includes(target.file)) {
+        if (onlyRuns) {
+          for (const entry of throughIndexes(target.file)) reached.add(entry);
+          for (const entry of runsWith(target.file)) running.add(entry);
+        } else if (commit && !next.files.includes(target.file)) {
           const styles = stylesBehind(target.file);
           for (const entry of styles.files) reached.add(entry);
           found.problems.push(...styles.problems);
@@ -518,18 +551,36 @@ export function createSourceReader({
         found.problems.push(...next.problems);
       }
       found.files = [...reached];
+      found.running = [...running];
       reachedFrom.set(file, found);
       return found;
     }
 
-    /** Every file that the start files lead to. */
+    /**
+     * The start files, and every file that counts for their imports at any depth.
+     * A build can load more. An import of a name from an index file counts only
+     * the files that have the name, and not the ones of the other exports. An
+     * import that only runs its file counts all of them.
+     */
     function reach(starts: Iterable<string>): Set<string> {
       const reached = new Set(starts);
       // A set also visits what the loop adds.
-      for (const file of reached)
-        for (const target of importsOf(file).files) reached.add(target);
+      for (const file of reached) {
+        const { files: targets, running } = importsOf(file);
+        for (const target of targets) reached.add(target);
+        for (const target of running) reached.add(target);
+      }
       return reached;
     }
+
+    /**
+     * True for an index file that is here only because it runs. It has no code
+     * of its own, and each file that it runs counts. The lines of the names that
+     * go through it are then its hash, as in 0.5.0, so an approval from then ends
+     * only when one of those files is new. A commit has no such approval.
+     */
+    const onlyLeadsOn = (file: string): boolean =>
+      !commit && load(file)?.exports.isIndex === true && !owners(file);
 
     if (forPages) {
       forPages(reach, owners);
@@ -648,7 +699,12 @@ export function createSourceReader({
         if (source) found.set(file, source.hash);
       }
       const lines = new Map<string, Set<string>>();
+      const indexes: string[] = [];
       for (const file of all) {
+        if (onlyLeadsOn(file)) {
+          indexes.push(file);
+          continue;
+        }
         const source = load(file);
         if (source) found.set(file, source.hash);
         for (const [through, line] of importsOf(file).links) {
@@ -661,6 +717,10 @@ export function createSourceReader({
         // An item can also import the package.json itself.
         const own = found.get(through) ?? [];
         found.set(through, sha256([...used].sort().concat(own).join("\n")));
+      }
+      for (const file of indexes) {
+        const source = found.has(file) ? null : load(file);
+        if (source) found.set(file, source.hash);
       }
       for (const [file, hash] of traced.hashes) {
         // A built file can come from any part of a sheet in the same package.
@@ -676,7 +736,10 @@ export function createSourceReader({
   }
 }
 
-const nothingReached = (): Omit<Reached, "showsTheme"> => ({
+/** What the names of one import lead to. */
+type Behind = Omit<Reached, "running" | "showsTheme">;
+
+const nothingReached = (): Behind => ({
   files: [],
   links: [],
   missing: [],

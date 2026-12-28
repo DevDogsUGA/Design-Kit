@@ -150,6 +150,87 @@ describe("with Sass, whose imports 0.5.0 did not follow", () => {
   });
 });
 
+describe("with an import that only runs its file", () => {
+  const INDEX = "src/lib/index.ts";
+  /** 0.5.0 followed the name `Edge`, so the hash of the index file stays. */
+  const setUp = (verbatimModuleSyntax: boolean) => {
+    edit(
+      "src/ui/card.tsx",
+      'import { size, type Edge as Border } from "~/lib";',
+      'import { size } from "~/lib";\nimport { type Edge as Border } from "~/lib";',
+    );
+    edit(
+      "tsconfig.json",
+      '"paths"',
+      `"verbatimModuleSyntax": ${verbatimModuleSyntax}, "paths"`,
+    );
+    const card = "src/ui/card.tsx";
+    return {
+      ...APPROVAL.files,
+      [card]: hashSource(readFileSync(join(app, card))),
+    };
+  };
+  const addExport = () => {
+    write("src/lib/init.ts", 'export const config = "red";\n');
+    const text = readFileSync(join(app, INDEX), "utf8");
+    write(INDEX, `${text}export { config } from "./init";\n`);
+  };
+
+  it.each([true, false])(
+    "still counts when it has every file that runs, with the setting %s",
+    async (keeps) => {
+      const files = setUp(keeps);
+      expect(listFileChanges(files, await readNow())).toEqual([]);
+    },
+  );
+
+  it("ends for a file that runs and that nobody approved", async () => {
+    const files = setUp(true);
+    addExport();
+    expect(listFileChanges(files, await readNow())).toEqual([
+      { path: "src/lib/init.ts", kind: "new" },
+    ]);
+  });
+
+  it("still counts when the build leaves the import out", async () => {
+    const files = setUp(false);
+    addExport();
+    expect(listFileChanges(files, await readNow())).toEqual([]);
+  });
+});
+
+describe("with an entry in package.json for a build", () => {
+  const imports = (entry: unknown) =>
+    write("package.json", JSON.stringify({ imports: { "#tone": entry } }));
+  const TONE = "./src/lib/tone.ts";
+  /** 0.5.0 read only the entry of the dev server, as for one path. */
+  const approve = async () => {
+    edit("src/ui/card.tsx", "export", 'import "#tone";\nexport');
+    write("src/lib/live.ts", "export const tone = 2;\n");
+    imports(TONE);
+    return (await readNow()).files;
+  };
+
+  it("ends for the file that only a build loads", async () => {
+    const files = await approve();
+    imports({ production: "./src/lib/live.ts", default: TONE });
+    expect(listFileChanges(files, await readNow())).toEqual([
+      { path: "package.json", kind: "changed" },
+      { path: "src/lib/live.ts", kind: "new" },
+    ]);
+  });
+
+  it.each([
+    { production: TONE, default: TONE },
+    { default: TONE, production: "./src/lib/live.ts" },
+    { production: "./src/lib/gone.ts", default: TONE },
+  ])("still counts when a build has no other file: %j", async (entry) => {
+    const files = await approve();
+    imports(entry);
+    expect(listFileChanges(files, await readNow())).toEqual([]);
+  });
+});
+
 /** Calls `check` with the reasons of the studio that name a file. */
 async function withStudio(
   check: (reasons: () => Promise<string[] | undefined>) => Promise<void>,

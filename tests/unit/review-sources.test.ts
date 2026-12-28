@@ -311,16 +311,16 @@ const load = () => import("../lib/lazy");`,
       const RUNS = 'export { deep } from "./deep";';
 
       it.each<[code: string, index: string, files: string[]]>([
-        // The index file runs, and it runs the file that declares the type.
+        // The index file runs, and it runs each file that it exports from.
         [
           'import { type T } from "../lib";',
           'export type { T } from "./types";\nexport { t } from "./types";',
-          ["deep", "types"],
+          ["a", "deep", "types"],
         ],
         [
           'import { type T } from "../lib";',
           'export type * from "./types";\nexport { t } from "./types";',
-          ["deep", "types"],
+          ["a", "deep", "types"],
         ],
         [
           'import { a, type T } from "../lib";',
@@ -331,25 +331,41 @@ const load = () => import("../lib/lazy");`,
         [
           'import { type T } from "../lib";',
           'export type { T } from "./types";\nexport { c } from "./c";',
-          ["deep", "types"],
+          ["a", "c", "deep", "types"],
         ],
         // The type goes through an index file that does not run itself.
         [
           'import { type T } from "../lib";',
           'export type { T } from "./more";\nexport { t } from "./types";',
-          ["deep", "types"],
+          ["a", "deep", "types"],
         ],
         [
           'import { type T } from "../lib";',
           'export { type T } from "./types";',
-          ["deep", "types"],
+          ["a", "deep", "types"],
         ],
-        // The file that declares the type does not run, and the other exports
-        // of an index file belong to no import that does not name them.
+        // The file that declares the type does not run, and the others do.
         [
           'import { type T } from "../lib";',
           `export type { T } from "./types";\n${RUNS}`,
+          ["a", "deep"],
+        ],
+        [
+          'import {} from "../lib";',
+          `export type { T } from "./types";\n${RUNS}`,
+          ["a", "deep"],
+        ],
+        // Vite leaves this export out, so nothing behind it runs.
+        [
+          'export { type T } from "../lib";',
+          `export type { T } from "./types";\n${RUNS}`,
           [],
+        ],
+        // An import with a value needs only the names that it takes.
+        [
+          'import { a, type T } from "../lib";',
+          `export type { T } from "./types";\n${RUNS}`,
+          ["a"],
         ],
         [
           'import type { T } from "../lib";',
@@ -377,6 +393,68 @@ const load = () => import("../lib/lazy");`,
         expect(
           listFileChanges(before.files, after).map(({ path }) => path),
         ).toEqual(["src/lib/index.ts"]);
+      });
+
+      it("has the files that run also with metadata for decorators", async () => {
+        write(
+          "tsconfig.json",
+          '{ "compilerOptions": { "verbatimModuleSyntax": true, "emitDecoratorMetadata": true } }',
+        );
+        write(
+          "src/lib/index.ts",
+          'export type { T } from "./types";\nexport { b } from "./b";\n',
+        );
+        const code =
+          'import { type T } from "../lib";\nclass Box { @prop size!: T; }';
+        expect(await filesOf(code)).toEqual(["src/lib/b.ts", ...TYPE_FILES]);
+      });
+
+      it("has no file that only the theme loads", async () => {
+        write("src/theme.css", ".hero { background: url(./hero.png) }\n");
+        write("src/hero.png", "");
+        write("src/lib/b.ts", 'import "../theme.css";\nexport type B = 1;\n');
+        const card = component("card", 'import { type B } from "../lib/b";');
+        // The rule belongs to the component that names the class.
+        const tabs = component("tabs", 'export const name = "hero";');
+        const { card: found, tabs: other } = await read(card, tabs);
+        expect(other?.files).toContain("src/hero.png");
+        expect(found?.files).toEqual(["src/lib/b.ts", "src/ui/card.tsx"]);
+      });
+
+      it("names only the nearest items that it uses", async () => {
+        const icon = component("icon");
+        const button = component("button", 'import "./icon";');
+        const tabs = component("tabs");
+        write(
+          "src/ui/index.ts",
+          'export * from "./button";\nexport { a } from "./more";\n',
+        );
+        // The import takes no name, so this index file runs as a whole.
+        write(
+          "src/ui/more/index.ts",
+          'export { a } from "../../lib/a";\nexport * from "../tabs";\n',
+        );
+        const page = component(
+          "page",
+          'import { type ButtonProps } from "~/ui";',
+          "src/routes",
+        );
+        write(
+          "tsconfig.json",
+          '{ "compilerOptions": { "verbatimModuleSyntax": true, "paths": { "~/*": ["./src/*"] } } }',
+        );
+        expect((await read(icon, button, tabs, page)).page).toEqual({
+          files: [
+            "src/lib/a.ts",
+            "src/routes/page.tsx",
+            "src/ui/button.tsx",
+            "src/ui/icon.tsx",
+            "src/ui/index.ts",
+            "src/ui/more/index.ts",
+            "src/ui/tabs.tsx",
+          ],
+          uses: ["button", "tabs"],
+        });
       });
     });
 

@@ -501,7 +501,8 @@ describe("createImportResolver", () => {
     imports?: Record<string, unknown>;
     paths?: Record<string, string[]>;
   }
-  const load = ({ imports = {}, paths = {} }: Maps, moves?: string[][]) => {
+  const load = ({ imports, paths = {} }: Maps, moves?: string[][]) => {
+    // With an `imports` field, Vite takes every "#" import from there.
     write("package.json", { imports });
     write("tsconfig.json", { compilerOptions: { paths } });
     return createImportResolver(
