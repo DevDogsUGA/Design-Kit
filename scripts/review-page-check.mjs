@@ -56,6 +56,8 @@ const BASE = "c".repeat(40);
 const hash = (digit) => digit.repeat(64);
 const HOSTILE = "<img src=x onerror=window.pwned=1>";
 const file = (name) => `${folder}/${name}`;
+/** What the check says about an approval of a lower pull request. */
+const BELOW = `Someone approved the same content below in the stack, so nobody has to review it here: ${file("tile.stories.tsx")}.`;
 /** In the public folder of the app, which Storybook copies to its root. */
 const PUBLIC_FILE = "page-check.svg";
 const publicFolder = join(app, "public");
@@ -305,7 +307,7 @@ function gateFile(change = {}, items = null) {
       },
     ],
     otherFiles: [diff("package.json")],
-    notes: ["pnpm-lock.yaml changed."],
+    notes: ["pnpm-lock.yaml changed.", BELOW],
     ...change,
   };
 }
@@ -509,6 +511,13 @@ try {
     "The page says that the author's approval does not count",
     await page
       .getByText("ada is the author, so their own approval does not count.")
+      .isVisible(),
+  );
+  check(
+    "The notes name a component that someone approved below in a stack",
+    await page
+      .getByRole("region", { name: "Notes of the check" })
+      .getByText(BELOW)
       .isVisible(),
   );
 

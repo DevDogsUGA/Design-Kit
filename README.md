@@ -467,6 +467,7 @@ To have only the source of a built file count, name it in `review.packageSources
 - The first key is the name of a package of the repository. Every path below it starts at the folder of that package.
 - The left side is a file that a build writes and that Git does not have. The right side is a file, a folder, or a list of both. A `*` stands for the same text on both sides. A path without an extension, such as `src/*`, also finds `.ts`, `.tsx` and an index file.
 - An entry without a `*` wins. Then the one with the longest text before the `*` wins.
+- An import of a name from the index file of the package counts the file that has the name, as in [an index file of the app](#what-opens-an-approved-item-again). The build also loads the files of the other exports, and an edit there opens nothing. Without an entry, every file of the package counts.
 - When a source imports a file that another script generates, add an entry for that file too, as for the icons above.
 - A built file without an entry, or with a source that is not there, still counts with every file of the package. The summary names each missing source.
 - The build config of the package, its `tsconfig.json` and other scripts of its build do not count for a file with an entry. When such a file changes what the component looks like, add it to the list.

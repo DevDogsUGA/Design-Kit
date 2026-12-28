@@ -308,8 +308,8 @@ function Overview({
         </p>
       )}
       {gate.notes.length > 0 && (
-        <section aria-label="Changes that no approval covers">
-          <h3>Changes that no approval covers</h3>
+        <section aria-label="Notes of the check">
+          <h3>Notes of the check</h3>
           <ul className="notes">
             {gate.notes.map((note, index) => (
               <li key={index}>{note}</li>
