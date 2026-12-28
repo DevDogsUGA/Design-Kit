@@ -265,7 +265,7 @@ export function describeReopened(
   const { variations, items } = reopened;
   const parts = [
     ...(variations > 0 ? [count(variations, "approved variation")] : []),
-    ...(items > 0 ? [count(items, "approved item")] : []),
+    ...(items > 0 ? [count(items, "item")] : []),
   ];
   return parts.length === 0
     ? "Saving opens no approved variation again."
@@ -335,7 +335,10 @@ function SchemeFields({ saved, settings, edit, problemAt }: Form) {
 
 const FOLDERS: Record<PathKey, { name: string; hint: string }> = {
   draft: { name: "Drafts", hint: "Components that nobody has approved." },
-  ui: { name: "Approved components", hint: "Approved base components." },
+  ui: {
+    name: "UI components",
+    hint: "Base components that pages may import.",
+  },
   components: {
     name: "Composed components",
     hint: "Components made from base components.",

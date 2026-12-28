@@ -5,6 +5,7 @@ import {
   PRIVATE_FOLDER,
   type ReviewState,
   type StudioAction,
+  type WithdrawalPlan,
 } from "../contract";
 import type { ReviewProject, StudioProject } from "../project";
 
@@ -272,13 +273,23 @@ export function useProps(componentId: string | null): Loaded<unknown> {
 }
 
 /** What Approve would do to the app's files. */
-export function useApprovalPlan(itemId: string): Loaded<ApprovalPlan> {
+export const useApprovalPlan = (itemId: string) =>
+  usePlan<ApprovalPlan>("approval", itemId);
+
+/** What Withdraw would do to the app's files. */
+export const useWithdrawalPlan = (itemId: string) =>
+  usePlan<WithdrawalPlan>("withdrawal", itemId);
+
+function usePlan<T extends WithdrawalPlan>(
+  name: "approval" | "withdrawal",
+  itemId: string,
+): Loaded<T> {
   const { result } = useAnswer(
-    `${PRIVATE_FOLDER}/review/approval?item=${encodeURIComponent(itemId)}`,
+    `${PRIVATE_FOLDER}/review/${name}?item=${encodeURIComponent(itemId)}`,
   );
   return result.status === "ready"
     ? // The studio's own server wrote it.
-      { status: "ready", value: result.value as ApprovalPlan }
+      { status: "ready", value: result.value as T }
     : result;
 }
 

@@ -52,6 +52,25 @@ export function resolveProjectPaths(
   };
 }
 
+/**
+ * Where to look for the files behind an import. `src/review/commit-files.ts` has
+ * another one, which sees only the files of a commit.
+ */
+export interface FileHost {
+  isFile: (path: string) => boolean;
+  isFolder: (path: string) => boolean;
+  /** Undefined when there is no such file. */
+  readText: (path: string) => string | undefined;
+  /** The path behind a link in node_modules. */
+  realPath: (path: string) => string;
+}
+
+const isFileOnDisk = (path: string): boolean =>
+  statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+
+/** The table that `cn build` writes. `init` adds it to .gitignore. */
+export const CN_TABLES = "src/lib/cn-tables.ts";
+
 /** Package manager detection reads files through these functions. */
 const HOST: DetectionHost = {
   fs: { existsSync, readFileSync, realpathSync },
@@ -164,11 +183,17 @@ export function resolveTsconfigAlias(
  * have an extension that the import leaves out. Without any file, the first
  * folder wins, and then the first target.
  */
-export function chooseAliasTarget(targets: readonly string[]): string | null {
+export function chooseAliasTarget(
+  targets: readonly string[],
+  host?: FileHost,
+): string | null {
   if (targets.length < 2) return targets[0] ?? null;
+  const exists = host?.isFolder ?? existsSync;
   return (
-    targets.find((target) => findImportedFile(target) !== null) ??
-    targets.find((target) => existsSync(target)) ??
+    targets.find(
+      (target) => findImportedFile(target, undefined, host?.isFile) !== null,
+    ) ??
+    targets.find((target) => exists(target)) ??
     targets[0]!
   );
 }
@@ -179,10 +204,13 @@ export function findAliasTargets(appDir: string, alias: string): string[] {
 }
 
 /** As `findAliasTargets`. It reads tsconfig.json once, for the first alias. */
-export function createAliasFinder(appDir: string): (alias: string) => string[] {
+export function createAliasFinder(
+  appDir: string,
+  host?: FileHost,
+): (alias: string) => string[] {
   let entries: TsconfigPaths[] | null = null;
   return (alias) => {
-    entries ??= readTsconfigPaths(join(resolve(appDir), "tsconfig.json"));
+    entries ??= readTsconfigPaths(join(resolve(appDir), "tsconfig.json"), host);
     for (const { base, paths } of entries) {
       const targets = matchPathPattern(alias, paths)?.map((target) =>
         resolve(base, target),
@@ -246,9 +274,8 @@ const COMPILED_FROM: Record<string, string[]> = {
 export function findImportedFile(
   path: string,
   suffixes: readonly string[] = SUFFIXES,
+  isFile: FileHost["isFile"] = isFileOnDisk,
 ): string | null {
-  const isFile = (candidate: string) =>
-    statSync(candidate, { throwIfNoEntry: false })?.isFile();
   const compiled = COMPILED_FROM[extname(path)] ?? [];
   const stem = withoutScriptExtension(path);
   const found = [
@@ -270,9 +297,10 @@ interface TsconfigPaths {
 /** Lists the `paths` of a tsconfig file, then those of the projects it references. */
 function readTsconfigPaths(
   file: string,
+  host?: FileHost,
   seen = new Set<string>(),
 ): TsconfigPaths[] {
-  if (seen.has(file) || !existsSync(file)) return [];
+  if (seen.has(file) || !(host?.isFile ?? existsSync)(file)) return [];
   seen.add(file);
 
   // ts-morph carries its own TypeScript, so this works in a project that has
@@ -280,10 +308,20 @@ function readTsconfigPaths(
   // this module never need it.
   const { ts } = createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
   const folder = dirname(file);
-  const parsed = ts.parseJsonConfigFileContent(
-    ts.readConfigFile(file, ts.sys.readFile).config ?? {},
+  const sys = {
+    ...ts.sys,
+    ...(host && {
+      fileExists: host.isFile,
+      directoryExists: host.isFolder,
+      readFile: host.readText,
+      realpath: host.realPath,
+    }),
     // Only compilerOptions matter here, so skip the search for source files.
-    { ...ts.sys, readDirectory: () => [] },
+    readDirectory: () => [],
+  };
+  const parsed = ts.parseJsonConfigFileContent(
+    ts.readConfigFile(file, sys.readFile).config ?? {},
+    sys,
     folder,
     undefined,
     file,
@@ -302,6 +340,7 @@ function readTsconfigPaths(
     ...(parsed.projectReferences ?? []).flatMap((reference) =>
       readTsconfigPaths(
         resolve(ts.resolveProjectReferencePath(reference)),
+        host,
         seen,
       ),
     ),

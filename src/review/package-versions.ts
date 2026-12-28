@@ -1,0 +1,203 @@
+/**
+ * Compares the versions that a commit asks for with those of the trusted
+ * checkout, whose packages the reader looks into. It compares ranges and not
+ * versions, so it does not notice a change of the lockfile alone.
+ */
+import { readFileSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
+import type { CommitFiles } from "./commit-files";
+import { isRecord } from "./values";
+
+const SECTIONS = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+];
+/** Files that can set the version of a package for the whole repository. */
+const SHARED_FILES = ["pnpm-workspace.yaml", ".yarnrc.yml", "package.json"];
+
+export interface PackageVersions {
+  /**
+   * Why the installed package can be another one than the commit gets. Null when
+   * both ask for the same range.
+   */
+  problemOf: (name: string, from: string) => string | null;
+  /** True when a package.json above `from` asks for the package. */
+  isAsked: (name: string, from: string) => boolean;
+  /**
+   * The folder of a package of the repository that the package manager copies
+   * into node_modules, where it is no link. Null for every other package.
+   */
+  folderOfCopy: (name: string, from: string) => string | null;
+}
+
+export function createPackageVersions(commit: CommitFiles): PackageVersions {
+  const { root, installed } = commit;
+  const manifests = new Map<string, Record<string, unknown> | null>();
+  const texts = new Map<string, string>();
+  const answers = new Map<string, string | null>();
+  let folders: Map<string, string> | null = null;
+
+  /** The text of a file in the commit or in the trusted checkout. */
+  function readFrom(base: string, path: string): string {
+    const file = join(base, path);
+    let text = texts.get(file);
+    if (text === undefined) {
+      text = (base === root ? commit.readText(file) : readText(file)) ?? "";
+      texts.set(file, text);
+    }
+    return text;
+  }
+
+  function readManifest(base: string, folder: string) {
+    const file = join(base, folder, "package.json");
+    let manifest = manifests.get(file);
+    if (manifest === undefined) {
+      manifest = parseObject(readFrom(base, join(folder, "package.json")));
+      manifests.set(file, manifest);
+    }
+    return manifest;
+  }
+
+  /** What the nearest package.json that names the package asks for. */
+  function findRanges(base: string, name: string, from: string): string[] {
+    for (let folder = relative(root, dirname(from)); ; folder = above(folder)) {
+      const manifest = readManifest(base, folder);
+      const ranges = SECTIONS.flatMap((section) => {
+        const entries = manifest?.[section];
+        const range =
+          isRecord(entries) && Object.hasOwn(entries, name)
+            ? entries[name]
+            : null;
+        return typeof range === "string" ? [range] : [];
+      });
+      if (ranges.length > 0 || folder === "") return [...new Set(ranges)];
+    }
+  }
+
+  function compare(name: string, from: string): string | null {
+    const [asked, there] = [root, installed].map((base) =>
+      findRanges(base, name, from).join(" and "),
+    );
+    const describe = (range?: string) =>
+      range ? `${name} ${range}` : `no version of ${name}`;
+    if (asked !== there)
+      return `The pull request asks for ${describe(asked)}, and the default branch asks for ${describe(there)}`;
+    const changed = SHARED_FILES.find(
+      (file) =>
+        linesAbout(name, readFrom(root, file), file) !==
+        linesAbout(name, readFrom(installed, file), file),
+    );
+    return changed === undefined
+      ? null
+      : `${changed} can set another version of ${name} than on the default branch`;
+  }
+
+  return {
+    problemOf(name, from) {
+      if (root === installed) return null;
+      const key = `${name}\n${dirname(from)}`;
+      let answer = answers.get(key);
+      if (answer === undefined) {
+        answer = compare(name, from);
+        answers.set(key, answer);
+      }
+      return answer;
+    },
+    isAsked: (name, from) => findRanges(root, name, from).length > 0,
+    folderOfCopy(name, from) {
+      const isLocal = findRanges(root, name, from).some((range) =>
+        /^(workspace|file|link|portal):/.test(range),
+      );
+      if (!isLocal) return null;
+      folders ??= new Map(
+        commit.list(root).flatMap((file) => {
+          if (basename(file) !== "package.json" || !commit.isSource(file))
+            return [];
+          const folder = dirname(file);
+          const found = readManifest(root, relative(root, folder))?.name;
+          return typeof found === "string" ? [[found, folder] as const] : [];
+        }),
+      );
+      return folders.get(name) ?? null;
+    },
+  };
+}
+
+const above = (folder: string): string => {
+  const parent = dirname(folder);
+  return parent === "." ? "" : parent;
+};
+
+function readText(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `name: value` with a value on the same line, in YAML or in formatted JSON. */
+const ENTRY =
+  /^\s*(?:"([^"\\]+)"|'([^']+)'|([^\s"'#:?&*!|>{[-][^"'#:]*))\s*:\s+(?=[^\s{[&*!|>])/;
+
+/**
+ * The lines of a settings file that can decide the version of a package. A line
+ * about another package is left out. Every line that this cannot read stays, so
+ * a change there counts for each package. That includes the names of the
+ * sections, so an entry that moves to another catalog counts too.
+ */
+export function linesAbout(name: string, text: string, file: string): string {
+  const isYaml = !file.endsWith(".json");
+  return (isYaml ? text : formatOverrides(text))
+    .split("\n")
+    .map((line) =>
+      isYaml ? line.replace(/(^|\s)#.*$/, "").trimEnd() : line.trimEnd(),
+    )
+    .filter((line) => {
+      // A list has names of packages and folders, and no versions.
+      if (line === "" || (isYaml && /^\s*-\s+[^\s:{[]+$/.test(line)))
+        return false;
+      const [, first, second, third] = ENTRY.exec(line) ?? [];
+      const key = first ?? second ?? third;
+      return key === undefined || isAbout(key, name);
+    })
+    .join("\n");
+}
+
+/** A key can be "a", "a@1", "b>a" or, for Yarn, "b/a". */
+function isAbout(key: string, name: string): boolean {
+  const start = key.indexOf(name);
+  if (start === -1) return false;
+  const [before, after] = [key[start - 1], key[start + name.length]];
+  return (
+    (before === undefined || /[\s>/]/.test(before)) &&
+    (after === undefined || /[\s@>]/.test(after))
+  );
+}
+
+/** The parts of the package.json at the root that override versions. */
+function formatOverrides(text: string): string {
+  const manifest = parseObject(text);
+  if (!manifest) return text;
+  const { resolutions, overrides, pnpm, catalog, catalogs, workspaces } =
+    manifest;
+  const shared = {
+    ...{ resolutions, overrides, catalog, catalogs },
+    ...(isRecord(pnpm) && { pnpm: pnpm.overrides }),
+    ...(isRecord(workspaces) && {
+      workspaces: [workspaces.catalog, workspaces.catalogs],
+    }),
+  };
+  return JSON.stringify(shared, null, 1);
+}

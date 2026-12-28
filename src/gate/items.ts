@@ -1,0 +1,92 @@
+/** Turns the review hashes of two commits into the plain data that `decide` takes. */
+import { DesignKitConfigError, readDesignKitConfig } from "../core/config";
+import type { DecideItem, GateSettings } from "./decide";
+import {
+  compareItems,
+  readReviewHashes,
+  type ReviewHashes,
+  type ReviewHashOptions,
+} from "./hashes";
+
+export interface DecideItems {
+  items: DecideItem[];
+  /** Whole sentences. They inform and hold nothing back. */
+  notes: string[];
+}
+
+export interface DecideItemsOptions extends Omit<ReviewHashOptions, "root"> {
+  /** A checkout of the merge base, and one of the head. */
+  base: string;
+  head: string;
+}
+
+/**
+ * Throws `DesignKitConfigError` when the head has no valid design-kit.json. A
+ * base without one has no items, so every item of the head is new.
+ */
+export async function readDecideItems({
+  base,
+  head,
+  app,
+  installed,
+}: DecideItemsOptions): Promise<DecideItems> {
+  const after = await readReviewHashes({ root: head, app, installed });
+  let before: ReviewHashes = {};
+  const notes: string[] = [];
+  try {
+    before = await readReviewHashes({ root: base, app, installed });
+  } catch (error) {
+    if (!(error instanceof DesignKitConfigError)) throw error;
+    notes.push(
+      "The default branch has no valid design-kit.json, so every component counts as new.",
+    );
+  }
+  const compared = listDecideItems(before, after);
+  return { items: compared.items, notes: [...notes, ...compared.notes] };
+}
+
+export function listDecideItems(
+  base: ReviewHashes,
+  head: ReviewHashes,
+): DecideItems {
+  /** The items by reason, because one package can be the reason for all. */
+  const unchecked = new Map<string, string[]>();
+  const items = Object.entries(compareItems(base, head)).map(
+    ([story, state]): DecideItem => {
+      const hash = Object.hasOwn(head, story) ? head[story] : undefined;
+      if (hash === undefined) return { story, state: "removed" };
+      if (state === "unchanged" || state === "removed") {
+        if (hash.kind === "unknown")
+          for (const reason of hash.reasons)
+            unchecked.set(reason, [...(unchecked.get(reason) ?? []), story]);
+        return { story, state };
+      }
+      if (hash.kind === "unknown")
+        return { story, state: "unknown", reasons: hash.reasons };
+      return {
+        story,
+        state: state === "added" ? "added" : "changed",
+        hash: hash.hash,
+      };
+    },
+  );
+  const notes = [...unchecked].map(
+    ([reason, [first = "", ...others]]) =>
+      `${reason}. The files of ${first}${others.length > 0 ? ` and ${others.length} more` : ""} did not change, so this needs no review.`,
+  );
+  return { items, notes };
+}
+
+/**
+ * `appDir` is the app in a checkout of the default branch, never of the head.
+ * Without a valid config there, no author can approve.
+ */
+export function readGateSettings(appDir: string): GateSettings {
+  try {
+    const { review } = readDesignKitConfig(appDir);
+    return { authorCanApprove: review?.authorCanApprove === true };
+  } catch (error) {
+    if (!(error instanceof DesignKitConfigError)) throw error;
+    return { authorCanApprove: false };
+  }
+}

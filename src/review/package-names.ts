@@ -68,7 +68,18 @@ export interface PackageScanner {
   clear: () => void;
 }
 
-export function createPackageScanner(finder: PackageFinder): PackageScanner {
+/**
+ * True for a package that is not scanned. The compiler of Tailwind names the
+ * first words of every token, so only its style sheets count.
+ */
+export const isPlainPackage = (name: string, isStyle: boolean): boolean =>
+  PLAIN_PACKAGE.test(name) || (name === "tailwindcss" && !isStyle);
+
+/** `locate` gives the place of a file in the trusted checkout of a commit. */
+export function createPackageScanner(
+  finder: PackageFinder,
+  locate: (path: string) => string = (path) => path,
+): PackageScanner {
   const files = new Map<string, ScannedFile>();
   const targets = new Map<string, string | null>();
   const answers = new Map<string, FoundNames>();
@@ -84,18 +95,15 @@ export function createPackageScanner(finder: PackageFinder): PackageScanner {
 
   function findTarget(path: string, from: string, isStyle: boolean) {
     const isRelative = path.startsWith(".");
-    const start = isRelative ? resolve(dirname(from), path) : null;
+    const start = isRelative ? locate(resolve(dirname(from), path)) : null;
     const key = start ?? `${isStyle ? "css" : "js"}\n${path}\n${dirname(from)}`;
     let target = targets.get(key);
     if (target !== undefined) return target;
     let file = start;
     if (file === null) {
       const found = finder.find(path, from, isStyle);
-      const isPlain =
-        PLAIN_PACKAGE.test(found?.name ?? "") ||
-        // The compiler names the first words of every token.
-        (found?.name === "tailwindcss" && !isStyle);
-      file = isPlain ? null : (found?.target ?? null);
+      file =
+        found && !isPlainPackage(found.name, isStyle) ? found.target : null;
     }
     target = file && findImportedFile(file, isStyle ? ["", ".css"] : SUFFIXES);
     if (target && !SCANNED_FILE.test(target)) target = null;

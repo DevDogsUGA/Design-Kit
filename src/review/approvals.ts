@@ -27,7 +27,6 @@ import {
   FileConflict,
   type FileTransaction,
   type RunCommand,
-  runCommand,
   withFileTransaction,
 } from "../core/transaction";
 import { LOADED_STORY } from "../vitest/story-coverage";
@@ -37,6 +36,8 @@ import {
   followChanges,
   formatApproval,
   hashSource,
+  isAbout,
+  isReviewed,
   parseApproval,
   placeOf,
   readApprovalFiles,
@@ -53,7 +54,9 @@ import { idAfterMove, renameInDesignFile } from "./design-ids";
 import { changedFiles, missingTexts } from "./file-changes";
 import type { ReviewItem } from "./items";
 import { fileAt } from "./repository";
+import { readReviewer } from "./reviewer";
 import { createSourceReader, type ItemSources } from "./sources";
+import { planWithdrawalEdits } from "./withdrawals";
 
 export interface ApprovalOptions {
   appDir: string;
@@ -99,15 +102,25 @@ const STEP_TEXTS = {
 
 /** Reads every approval file. A damaged one becomes a problem, not an error. */
 export async function readApprovals(appDir: string): Promise<{
-  /** By item id. */
+  /** By item id. Each one is from a review. */
   approvals: Record<string, ApprovalFile>;
+  /** The files of components that `promote` moved without a review. */
+  promoted: ApprovalFile[];
+  /** The bytes of every file, by path. */
+  contents: ReadonlyMap<string, Buffer>;
   /** Ids of the items whose approval file is damaged. */
   unread: string[];
   problems: string[];
 }> {
-  const { approvals, damaged } = await readApprovalFiles(appDir);
+  const { approvals, contents, damaged } = await readApprovalFiles(appDir);
   return {
-    approvals,
+    approvals: Object.fromEntries(
+      Object.entries(approvals).filter(([, approval]) => isReviewed(approval)),
+    ),
+    promoted: Object.values(approvals).filter(
+      (approval) => !isReviewed(approval),
+    ),
+    contents,
     unread: damaged.map(({ file }) => posix.basename(file, ".json")),
     problems: damaged.map(({ message }) => message),
   };
@@ -174,7 +187,42 @@ export async function planApproval(
       change: existsSync(join(appDir, path)) ? "update" : "create",
     });
   }
-  return { files, problem: null };
+  const { contents } = await readApprovalFiles(appDir);
+  const storyFile = files.find((file) => file.path === item.file)?.to;
+  const deleted = findPromotionFiles(
+    contents,
+    storyFile ?? item.file,
+    placeOf(appDir),
+  )
+    .map((old) => old.path)
+    .filter((old) => old !== path);
+  return {
+    files: [
+      ...files.filter((file) => !deleted.includes(file.path)),
+      ...deleted.map((old) => ({ path: old, change: "delete" as const })),
+    ],
+    problem: null,
+  };
+}
+
+/**
+ * `promote` names its file without Storybook, so the name can differ from the
+ * item's id. An approval takes its place.
+ */
+function findPromotionFiles(
+  contents: ReadonlyMap<string, Buffer>,
+  storyFile: string,
+  place: string | null,
+): { path: string; bytes: Buffer }[] {
+  return [...contents].flatMap(([path, bytes]) => {
+    const id = posix.basename(path, ".json");
+    const found = parseApproval(bytes.toString("utf8"), id, place);
+    return found.ok &&
+      !isReviewed(found.approval) &&
+      isAbout(found.approval, storyFile)
+      ? [{ path, bytes }]
+      : [];
+  });
 }
 
 /**
@@ -320,6 +368,12 @@ export async function runApproval(
         formatApproval(approval, place),
         transaction.writes.get(file) ?? contents.get(path) ?? null,
       );
+      for (const old of findPromotionFiles(contents, storyFile, place))
+        if (old.path !== path)
+          transaction.remove(
+            join(appDir, old.path),
+            transaction.writes.get(join(appDir, old.path)) ?? old.bytes,
+          );
       return approval;
     };
 
@@ -509,16 +563,44 @@ function assertSame(expected: Hashes, current: Hashes, when: string): void {
   );
 }
 
+/** What Withdraw would do to the app's files. Changes nothing. */
+export async function planWithdrawal(
+  options: ApprovalOptions,
+  item: Pick<ReviewItem, "file" | "kind">,
+  approval: ApprovalFile,
+): Promise<Omit<ApprovalPlan, "version">> {
+  const path = approvalPath(approval.item);
+  if (path === null) return { files: [], problem: badId(approval.item) };
+  try {
+    const { edits } = await planWithdrawalEdits(options, item, approval);
+    return {
+      files: [
+        ...edits.map((edit) => ({
+          path: edit.path,
+          change: "update" as const,
+        })),
+        { path, change: "delete" },
+      ],
+      problem: null,
+    };
+  } catch (error) {
+    return { files: [], problem: messageOf(error) };
+  }
+}
+
 /**
- * Deletes the approval file, unless it differs from `approval`. `beforeCommit`
- * saves the review that stays. When it fails, the file is back. Returns why
- * nothing was withdrawn, or null.
+ * Deletes the approval file, unless it differs from `approval`, and takes back
+ * the tag that belongs to it. `beforeCommit` saves the review that stays, and
+ * gets the changes of the item's own files. When it fails, every file is back.
+ * Returns why nothing was withdrawn, or null.
  */
 export async function removeApproval(
-  appDir: string,
+  options: ApprovalOptions,
+  item: Pick<ReviewItem, "file" | "kind">,
   approval: ApprovalFile,
-  beforeCommit: () => Promise<void>,
+  beforeCommit: (changes: readonly FileChange[]) => Promise<void>,
 ): Promise<string | null> {
+  const { appDir } = options;
   const path = approvalPath(approval.item);
   if (path === null) throw new Error(badId(approval.item));
   const file = join(appDir, path);
@@ -538,12 +620,19 @@ export async function removeApproval(
         !isDeepStrictEqual(found.approval, approval)
       )
         return changedText(appDir, new FileConflict(file), "withdrawn");
+      const { edits, changes } = await planWithdrawalEdits(
+        options,
+        item,
+        approval,
+      );
       await withFileTransaction(
         [],
         async (transaction) => {
+          for (const { path, before, text } of edits)
+            transaction.write(join(appDir, path), text, before);
           transaction.remove(file, bytes);
           transaction.assertReady();
-          await beforeCommit();
+          await beforeCommit(changes);
         },
         { journal: { appDir, command: "review" }, isHeld },
       );
@@ -569,33 +658,6 @@ function changedText(
 ): string {
   const show = (file: string) => toPosixPath(relative(appDir, file));
   return `${show(path)} changed meanwhile, so nothing was ${what}.${copy === null ? "" : ` The file with that change is ${show(copy)}.`} Try again.`;
-}
-
-/** Git's user.name in the app, or a text that says how to set it. */
-export async function readReviewer(
-  appDir: string,
-  run: RunCommand = runCommand,
-): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
-  const { status, stdout, error } = await run("git", ["config", "user.name"], {
-    cwd: appDir,
-  });
-  if (error) {
-    return {
-      ok: false,
-      error: `Git did not start, so Design-Kit cannot read your name. ${error.message}`,
-    };
-  }
-  const fix = 'Run git config --global user.name "Your Name".';
-  const name = status === 0 ? stdout.trim() : "";
-  if (name === "") return { ok: false, error: `Git has no user name. ${fix}` };
-  // The approval file is public, so an address must not end up in it.
-  if (/\S@\S/.test(name)) {
-    return {
-      ok: false,
-      error: `Git's user.name holds an email address, and approval files never store one. ${fix}`,
-    };
-  }
-  return { ok: true, name };
 }
 
 type Start =
@@ -684,7 +746,11 @@ function promote(
       json: true,
       dryRun,
     },
-    { runCommand: run, transaction, log, noAttach: true, ...hooks },
+    {
+      ...{ runCommand: run, transaction, log },
+      ...{ noAttach: true, isReviewed: true },
+      ...hooks,
+    },
   );
 }
 

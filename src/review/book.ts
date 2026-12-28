@@ -18,19 +18,20 @@ import {
   type BookAction,
   changedText,
   keepApproval,
+  type MovedSource,
   moveSources,
   refuseActor,
   renameItem,
   type SavedAction,
 } from "./actions";
-import { type FileChange, followChanges } from "./approval-file";
+import { approvalPath, type FileChange, followChanges } from "./approval-file";
 import {
   type ApprovalOutcome,
   type ApprovalRecord,
   hashBytes,
   planApproval,
+  planWithdrawal,
   readApprovals,
-  readReviewer as readGitReviewer,
   removeApproval,
   runApproval,
 } from "./approvals";
@@ -39,6 +40,7 @@ import type {
   ApprovalFile,
   ApprovalPlan,
   ReviewState,
+  WithdrawalPlan,
 } from "./contract";
 import type { ReviewEvent } from "./comments";
 import { createDesignFileReader } from "./design-file";
@@ -46,8 +48,10 @@ import { placeDesigns } from "./designs";
 import { recordEvents, seenNow } from "./events";
 import { changedFiles } from "./file-changes";
 import { listItems, type ReviewItem } from "./items";
+import { createMergedReader } from "./merged";
 import { listPlayTests, saveAnswers } from "./play-answers";
 import { mergeDevices } from "./project";
+import { readReviewer as readGitReviewer } from "./reviewer";
 import {
   createAgentReview,
   createReview,
@@ -118,6 +122,8 @@ export interface ReviewBook {
   noteAgent: () => void;
   /** Null for an item that does not exist. */
   planApproval: (item: string) => Promise<ApprovalPlan | null>;
+  /** Null for an item that does not exist. */
+  planWithdrawal: (item: string) => Promise<WithdrawalPlan | null>;
   /** Writes design-kit.json, but not while an approval or a command runs. */
   saveSettings: (request: SettingsRequest) => Promise<SettingsAnswer>;
   /** What other previews open again. Null while nobody can say that. */
@@ -157,6 +163,7 @@ export interface AppFiles {
   readApprovals: typeof readApprovals;
   planApproval: typeof planApproval;
   runApproval: typeof runApproval;
+  planWithdrawal: typeof planWithdrawal;
   removeApproval: typeof removeApproval;
 }
 
@@ -165,6 +172,7 @@ const APP_FILES: AppFiles = {
   readApprovals,
   planApproval,
   runApproval,
+  planWithdrawal,
   removeApproval,
 };
 
@@ -208,6 +216,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   const { appDir, readIndex, files = APP_FILES } = options;
   const store = createReviewStore(appDir);
   const readDesigns = createDesignFileReader(appDir);
+  const readMerged = createMergedReader(appDir, options.runCommand);
   const readReviewer = createReviewerReader(
     appDir,
     options.runCommand ?? runCommand,
@@ -333,6 +342,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       files.readApprovals(appDir),
       readReviewer(),
     ]);
+    const merged = await readMerged(found.contents);
     const read = await sources.read(placed.items);
     const compared = await readDesignSources(placed);
     const built = new Set(
@@ -367,6 +377,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       ),
       designSources: compared,
       approvals: found.approvals,
+      merged: Object.keys(found.approvals).filter((id) =>
+        merged.has(approvalPath(id) ?? ""),
+      ),
+      promoted: found.promoted,
       unreadApprovals: found.unread,
       earlierMoves: findEarlierMoves(
         placed.items,
@@ -484,8 +498,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   async function hasSameApprovals({ facts }: Snapshot): Promise<boolean> {
-    const { approvals } = await files.readApprovals(appDir);
-    return JSON.stringify(approvals) === JSON.stringify(facts.approvals);
+    const { approvals, promoted } = await files.readApprovals(appDir);
+    return (
+      JSON.stringify([approvals, promoted]) ===
+      JSON.stringify([facts.approvals, facts.promoted])
+    );
   }
 
   /**
@@ -765,6 +782,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
                       ...facts.approvals,
                       [outcome.item]: outcome.approval,
                     },
+                    // No branch can have the new approval yet.
+                    merged: facts.merged?.filter((id) => id !== outcome.item),
                   },
                 }
               : current.snapshot,
@@ -888,12 +907,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     id: string,
     { item, changes }: Extract<ApprovalOutcome, { ok: true }>,
   ): SavedReview {
-    const moved = Object.fromEntries(
-      Object.entries(facts.sources).map(([each, { files, source }]) => [
-        each === id ? item : each,
-        { from: source, to: sourceOf(followChanges(files, changes)) },
-      ]),
-    );
+    const { [id]: mine, ...others } = sourcesAfter(facts, changes);
+    const moved = { ...others, ...(mine && { [item]: mine }) };
     const waiting = waitingComments(saved.comments, id, facts);
     return moveSources(renameItem(saved, id, item, waiting), moved);
   }
@@ -936,7 +951,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (!item) return refused(current, `There is no item "${id}".`);
       const found = review.review(id);
       if (found.status === "approved")
-        return refused(current, `${item.name} is already approved.`);
+        return refused(current, `${item.name} already has an approval.`);
       if (found.source !== seen.source)
         return refused(current, changedText(item));
       if (found.missing.length > 0)
@@ -978,16 +993,24 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       const item = review.item(id);
       if (!item) return fail(current, `There is no item "${id}".`);
       const approval = own(snapshot.facts.approvals, id);
-      if (!approval)
-        return fail(current, `${item.name} has no approval to withdraw.`);
+      if (!approval) return fail(current, noApprovalText(item));
       if (approval.approvedAt !== approvedAt)
         return fail(current, changedText(item));
-      const problem = await files.removeApproval(appDir, approval, async () => {
-        if (!lock.isHeld()) throw new Error(LOST_LOCK);
-        await store.update((saved) =>
-          keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
-        );
-      });
+      const problem = await files.removeApproval(
+        { appDir, config: snapshot.config },
+        item,
+        approval,
+        async (changes) => {
+          if (!lock.isHeld()) throw new Error(LOST_LOCK);
+          await store.update((saved) =>
+            // Only the tag of the story changes, so the marks still count.
+            moveSources(
+              keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
+              sourcesAfter(snapshot.facts, changes),
+            ),
+          );
+        },
+      );
       const next = await refresh();
       return problem === null
         ? { ok: true, state: next.state }
@@ -1102,6 +1125,17 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           ? readPlan(snapshot, item)
           : { files: [], problem: blocked, version: "" };
       }),
+    planWithdrawal: (id) =>
+      track(async () => {
+        const { review, snapshot } = await readCurrent();
+        const item = review.item(id);
+        if (!item) return null;
+        const approval = own(snapshot.facts.approvals, id);
+        const options = { appDir, config: snapshot.config };
+        return approval
+          ? files.planWithdrawal(options, item, approval)
+          : { files: [], problem: noApprovalText(item) };
+      }),
     saveSettings: (request) =>
       track(() => enqueue(() => writeSettings(request))),
     countReopened: (previews) =>
@@ -1150,6 +1184,9 @@ const nameActor = (actor: Actor, reviewer: string | null): Actor =>
 
 const LOST_LOCK =
   "Someone deleted .design-kit/approval-lock, so another studio may change the same files. Nothing was approved or withdrawn. Try again.";
+
+const noApprovalText = ({ name }: ReviewItem): string =>
+  `${name} has no approval to withdraw.`;
 
 const notReadyText = (
   { name }: ReviewItem,
@@ -1211,6 +1248,18 @@ const isCurrentFor = (
 
 const sourceOf = (files: ItemFacts["files"]): string =>
   sha256(JSON.stringify(Object.entries(files)));
+
+/** The source of each item before and after Design-Kit changed these files. */
+const sourcesAfter = (
+  { sources }: Facts,
+  changes: readonly FileChange[],
+): Record<string, MovedSource> =>
+  Object.fromEntries(
+    Object.entries(sources).map(([id, { files, source }]) => [
+      id,
+      { from: source, to: sourceOf(followChanges(files, changes)) },
+    ]),
+  );
 
 /** Reads design-kit.json again when it changed. An approval can change it. */
 function createConfigReader(appDir: string, first: DesignKitConfig) {

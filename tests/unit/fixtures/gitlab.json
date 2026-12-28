@@ -1,0 +1,81 @@
+{
+  "about": "Sample answers from the documentation of GitLab 19.8, read on December 27, 2026. Only the fields that src/host/gitlab.ts reads are here, and the name of the author is changed. Only graphNote has the form of a real answer, from a public merge request on gitlab.com, with other values.",
+  "mergeRequest": {
+    "source": "https://docs.gitlab.com/api/merge_requests/#retrieve-a-merge-request",
+    "answer": {
+      "iid": 133,
+      "author": { "bot": false, "id": 4155490, "username": "example.author" },
+      "source_project_id": 15513260,
+      "target_project_id": 15513260,
+      "sha": "e82eb4a098e32c796079ca3915e07487fc4db24c",
+      "web_url": "https://gitlab.com/example/app/-/merge_requests/133",
+      "diff_refs": {
+        "base_sha": "1162f719d711319a2efb2a35566f3bfdadee8bab",
+        "head_sha": "e82eb4a098e32c796079ca3915e07487fc4db24c",
+        "start_sha": "1162f719d711319a2efb2a35566f3bfdadee8bab"
+      }
+    }
+  },
+  "project": {
+    "source": "https://docs.gitlab.com/api/projects/#retrieve-a-project",
+    "answer": {
+      "default_branch": "main",
+      "path_with_namespace": "example/app"
+    }
+  },
+  "mergeBase": {
+    "source": "https://docs.gitlab.com/api/repositories/#get-merge-base",
+    "answer": { "id": "1a0b36b3cdad1d2ee32457c102a8c0b7056fa863" }
+  },
+  "note": {
+    "source": "https://docs.gitlab.com/api/notes/#retrieve-a-merge-request-note",
+    "answer": {
+      "id": 301,
+      "body": "Comment for MR",
+      "author": { "id": 1, "username": "pipin" },
+      "created_at": "2013-10-02T08:57:14Z",
+      "updated_at": "2013-10-02T08:57:14Z",
+      "system": false
+    }
+  },
+  "graphNote": {
+    "source": "https://docs.gitlab.com/api/graphql/reference/objects/#note",
+    "answer": {
+      "id": "gid://gitlab/Note/301",
+      "url": "https://gitlab.com/example/app/-/merge_requests/133#note_301",
+      "body": "Comment for MR",
+      "createdAt": "2013-10-02T08:57:14Z",
+      "lastEditedBy": null,
+      "system": false,
+      "position": null,
+      "author": {
+        "id": "gid://gitlab/User/1",
+        "username": "pipin",
+        "type": "HUMAN"
+      }
+    }
+  },
+  "discussion": {
+    "source": "https://docs.gitlab.com/api/discussions/#list-all-merge-request-discussion-items",
+    "answer": {
+      "id": "6a9c1750b37d513a43987b574953fceb50b03ce7",
+      "notes": [
+        {
+          "id": 1126,
+          "body": "discussion text",
+          "author": { "id": 1, "username": "root" },
+          "created_at": "2018-03-03T21:54:39.668Z",
+          "updated_at": "2018-03-03T21:54:39.668Z"
+        }
+      ]
+    }
+  },
+  "member": {
+    "source": "https://docs.gitlab.com/api/project_members/#retrieve-a-member-of-a-project",
+    "answer": { "state": "active", "access_level": 30 }
+  },
+  "status": {
+    "source": "https://docs.gitlab.com/api/commits/#set-commit-pipeline-status",
+    "answer": { "name": "default", "status": "success" }
+  }
+}

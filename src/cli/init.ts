@@ -23,6 +23,7 @@ import type * as TsMorph from "ts-morph";
 import { peerDependencies } from "../../package.json";
 import type {
   CommandResult,
+  Diagnostic,
   RunAddFn,
   SharedCliOptions,
 } from "../core/cli-types";
@@ -2682,11 +2683,80 @@ For every UI change, use the \`design-system\` skill first (or \`design-prototyp
 
 <!-- design-kit:end -->`;
 
-function addSkillPointer(text: string): string {
-  const block = /<!-- design-kit:start -->[^]*?<!-- design-kit:end -->/;
-  if (block.test(text)) return text.replace(block, SKILL_POINTER);
+const SKILL_BLOCK = /<!-- design-kit:start -->[^]*?<!-- design-kit:end -->/;
+
+export function addSkillPointer(text: string): string {
+  if (SKILL_BLOCK.test(text)) return text.replace(SKILL_BLOCK, SKILL_POINTER);
   const before = text.trimEnd();
   return `${before}${before ? "\n\n" : ""}${SKILL_POINTER}\n`;
+}
+
+/**
+ * Names what only `init` writes and an older version left out. `update` reports
+ * it and changes none of it, because people edit these files.
+ */
+export function describeOldSetup(files: ProjectFiles): Diagnostic[] {
+  const { appDir } = files;
+  const blocks = INSTRUCTION_FILES.flatMap((file) => {
+    const text = files.read(file)?.replaceAll("\r\n", "\n") ?? "";
+    const [block] = SKILL_BLOCK.exec(text) ?? [];
+    return block === undefined ? [] : [{ file, block }];
+  });
+  const { scripts = {} } = readManifest(appDir);
+  const hasSkills =
+    blocks.length > 0 || SKILL_SHIM_FILES.some((path) => files.exists(path));
+  // The command must not add what the project left out.
+  const command = formatDesignKitCommand(
+    appDir,
+    [
+      "init --yes --components none",
+      ...(scripts.prepare?.includes("design-kit update")
+        ? []
+        : ["--no-prepare"]),
+      ...(hasSkills ? [] : ["--no-skills"]),
+    ].join(" "),
+  );
+  const ignored = files.read(".gitignore") ?? "";
+  const report = (
+    id: string,
+    file: string,
+    message: string,
+    byHand = "",
+  ): Diagnostic => ({
+    ...{ id: `update.${id}`, severity: "info", file, message },
+    fix: `Run "${command}"${byHand}.`,
+  });
+  return [
+    ...blocks
+      .filter(({ block }) => block !== SKILL_POINTER)
+      .map(({ file }) =>
+        report(
+          "instructions-outdated",
+          file,
+          `The Design-Kit text in ${file} is from an older version, or someone changed it. update does not change it.`,
+        ),
+      ),
+    ...(scripts.review === undefined
+      ? [
+          report(
+            "review-script-missing",
+            "package.json",
+            'package.json has no script "review", which starts the review studio.',
+            ', or add "review": "design-kit review" to the scripts',
+          ),
+        ]
+      : []),
+    ...(addLines(ignored, [STATE_FOLDER]) === ignored
+      ? []
+      : [
+          report(
+            "not-ignored",
+            ".gitignore",
+            `${STATE_FOLDER} is not in .gitignore, so Prettier checks the private review in it.`,
+            `, or add ${STATE_FOLDER} to the file`,
+          ),
+        ]),
+  ];
 }
 
 function addLines(text: string, lines: string[]): string {

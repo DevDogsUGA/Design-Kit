@@ -1,5 +1,15 @@
+import type { Decision, DecisionLine } from "../gate/decide";
+
 export type CommandName =
-  "init" | "add" | "promote" | "update" | "doctor" | "skill" | "review" | "mcp";
+  | "init"
+  | "add"
+  | "promote"
+  | "update"
+  | "doctor"
+  | "skill"
+  | "review"
+  | "gate"
+  | "mcp";
 
 /**
  * 0: finished, or nothing to do.
@@ -20,7 +30,8 @@ export const CANCELLED_EXIT_CODE = 130;
 export interface Diagnostic {
   /** Stable ID such as "promote.no-story". Renaming one is a breaking change. */
   id: string;
-  severity: "error" | "warning";
+  /** "info" is no problem, and changes no exit code. */
+  severity: "error" | "warning" | "info";
   message: string;
   file?: string;
   fix?: string;
@@ -42,6 +53,23 @@ export interface CommandResult {
   themeTokensAdded: string[];
   diagnostics: Diagnostic[];
   nextSteps: string[];
+  /** Only from `gate`, when it compared two commits. */
+  gate?: GateReport;
+}
+
+/** Exit code 1 without an error in `diagnostics` means that the review waits. */
+export interface GateReport extends Pick<
+  Decision,
+  "state" | "text" | "problems" | "notes"
+> {
+  /** The commits that it compared. */
+  base: string;
+  head: string;
+  /**
+   * The components that the change adds or changes. An approval needs the hash.
+   * It is null for one that nobody can approve.
+   */
+  items: (DecisionLine & { hash: string | null })[];
 }
 
 /** Flags that every command accepts, after the CLI has filled in defaults. */

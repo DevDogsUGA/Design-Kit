@@ -80,6 +80,32 @@ function restore() {
     if (existsSync(path) && readdirSync(path).length === 0) rmdirSync(path);
 }
 
+const DEFAULT_BRANCH = "refs/remotes/origin/main";
+function git(args) {
+  const { status, stdout, stderr } = spawnSync("git", args, {
+    cwd: app,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      // The index of the app stays as it is.
+      GIT_INDEX_FILE: join(stateFolder, "check-index"),
+      ...{ GIT_AUTHOR_NAME: "Check", GIT_AUTHOR_EMAIL: "check@example.com" },
+      GIT_COMMITTER_NAME: "Check",
+      GIT_COMMITTER_EMAIL: "check@example.com",
+    },
+  });
+  if (status !== 0) throw new Error(stderr);
+  return stdout.trim();
+}
+/** Does what a merge and a fetch do, for an app without a remote. */
+function putOnDefaultBranch() {
+  git(["read-tree", "HEAD"]);
+  git(["add", "--", approvals]);
+  const tree = git(["write-tree"]);
+  const commit = git(["commit-tree", tree, "-p", "HEAD", "-m", "Approve"]);
+  git(["update-ref", DEFAULT_BRANCH, commit]);
+}
+
 /** What agents would write for the reviewer. */
 const plan = {
   schemaVersion: 1,
@@ -405,9 +431,16 @@ try {
     for (const width of widths) {
       await page.setViewportSize({ width, height: width < 500 ? 800 : 900 });
       await page.waitForTimeout(100);
-      const extra = await page.evaluate(
-        () => document.documentElement.scrollWidth - innerWidth,
-      );
+      const measure = () =>
+        page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      // The studio measures its bars after a resize, which takes longer on a
+      // busy computer. A page that stays too wide still fails.
+      const end = Date.now() + 2000;
+      let extra = await measure();
+      while (extra > 0 && Date.now() < end) {
+        await sleep(100);
+        extra = await measure();
+      }
       if (extra > 0) found.push(`${name} at ${width}: ${extra} px too wide`);
       for (const theme of ["light", "dark"]) {
         await page
@@ -521,7 +554,7 @@ try {
   const STORY_TESTS_MS = 120_000;
   async function openNextOf(item) {
     await page
-      .getByText(`${item} is approved.`)
+      .getByText(`${item} is proposed.`)
       .waitFor({ timeout: APPROVAL_MS });
     await page.waitForURL(
       (url) =>
@@ -686,7 +719,7 @@ try {
   await page.getByRole("link", { name: "Library", exact: true }).click();
   await at(`/library/${chip.id}`);
   await page
-    .getByText(`${chip.name} is approved.`)
+    .getByText(`${chip.name} is proposed.`)
     .waitFor({ timeout: APPROVAL_MS });
   await page.waitForURL((url) => !url.pathname.includes(chip.id));
   const moved = new URL(page.url()).pathname.split("/").at(-1);
@@ -1267,7 +1300,7 @@ try {
     `${origin}/review/approval-sidebar/variations?story=pale-text`,
   );
   await settled(perStory);
-  await panel.getByText("Sidebar is approved", { exact: false }).waitFor();
+  await panel.getByText("Sidebar is proposed", { exact: false }).waitFor();
   const posts = posted.length;
   await page.keyboard.press("u");
   await page.keyboard.press("a");
@@ -1387,9 +1420,8 @@ try {
   await box.getByRole("button", { name: "Cancel" }).click();
   check(
     "The popover says which approved items a blocking comment opens again",
-    /This reopens Panel and \d+ approved items? that uses? it\./.test(
-      blocking,
-    ) && !suggestion.includes("reopens"),
+    /This reopens Panel and \d+ items? that uses? it\./.test(blocking) &&
+      !suggestion.includes("reopens"),
     blocking.replaceAll("\n", " "),
   );
   await page.getByRole("button", { name: "Inspect", exact: true }).click();
@@ -1528,7 +1560,13 @@ try {
     ),
   );
   await button("Withdraw approval").click();
+  await dialog.getByRole("listitem").first().waitFor();
+  const willChange = await dialog.getByRole("listitem").allInnerTexts();
   await look("withdraw");
+  const { file: chipStory } = (await readState()).project.items.find(
+    ({ id }) => id === moved,
+  );
+  const wasAgreed = readFileSync(join(app, chipStory), "utf8");
   await dialog.getByRole("button", { name: "Withdraw approval" }).click();
   await dialog.waitFor({ state: "hidden" });
   await button("Withdraw approval").waitFor({ state: "detached" });
@@ -1536,9 +1574,23 @@ try {
     "An approval can be withdrawn",
     !existsSync(join(approvals, approvalFile)),
   );
+  const isProposed = readFileSync(join(app, chipStory), "utf8");
+  check(
+    "Withdraw also takes back the tag, and lists the files first",
+    wasAgreed.includes('"agreed"') &&
+      isProposed === wasAgreed.replace('"agreed"', '"proposed"') &&
+      readFileSync(join(app, "design-kit.json"), "utf8").includes(
+        chipStory.replace(".stories", ""),
+      ) &&
+      [chipStory, "design-kit.json", approvalFile].every((path) =>
+        willChange.some((text) => text.includes(path)),
+      ),
+    willChange.join(" ").replace(/\s+/g, " "),
+  );
 
   await page.goto(`${origin}/review/${tagNow}/approve`);
   await button("Withdraw approval").click();
+  await dialog.getByRole("listitem").first().waitFor();
   const hearApproval = await deafen();
   await send({
     type: "withdraw",
@@ -1959,6 +2011,50 @@ try {
   await button(/^Show \d+ more/).click();
   await page.getByRole("toolbar", { name: "Hierarchy zoom" }).waitFor();
   await look("hierarchy");
+
+  // Where an approval stands.
+  const shownBefore = page.url();
+  await page.goto(`${origin}/library/approval-note`);
+  const about = page.getByRole("complementary", { name: "Details" });
+  await about.getByText("Proposed", { exact: true }).waitFor();
+  await list.getByText(/^\d+ of \d+ approved, \d+ proposed$/).waitFor();
+  await look("proposed", [1500, 375]);
+  if (git(["for-each-ref", "refs/remotes/origin"]) === "") {
+    putOnDefaultBranch();
+    await about.getByText("Approved", { exact: true }).waitFor();
+    await look("approved", [1500, 375]);
+    check(
+      "An item is proposed until the default branch has its approval",
+      (await about.getByText("when this approval is on").count()) === 0 &&
+        (await readState()).items["approval-note"].approval.standing ===
+          "approved",
+    );
+    git(["update-ref", "-d", DEFAULT_BRANCH]);
+    await about.getByText("Proposed", { exact: true }).waitFor();
+  } else console.log("      The app has a remote, so Approved is not checked.");
+  const noteApproval = join(approvals, "approval-note.json");
+  const noteText = readFileSync(noteApproval, "utf8");
+  writeFileSync(
+    noteApproval,
+    JSON.stringify({
+      ...JSON.parse(noteText),
+      ...{ reviewed: false, decisions: [], variations: [], waived: [] },
+    }),
+  );
+  await about.getByText(/^Promoted without a review on .+ by Grace/).waitFor();
+  const unreviewed = (await readState()).items["approval-note"];
+  await look("promoted", [1500, 375]);
+  check(
+    "A promotion without a review does not count as an approval",
+    unreviewed.status !== "approved" &&
+      unreviewed.approval === null &&
+      unreviewed.promoted.by === "Grace Hopper",
+    unreviewed.status,
+  );
+  writeFileSync(noteApproval, noteText);
+  await about.getByText("Proposed", { exact: true }).waitFor();
+  await page.goto(shownBefore);
+  await settled(2);
 
   // Problems.
   const wrong = { id: "approval-old", name: "Old", versions: {} };

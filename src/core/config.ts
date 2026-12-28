@@ -46,6 +46,11 @@ export interface DesignKitConfig {
      * parameters needs one, such as "/events/42" for "/events/$id".
      */
     pages?: Record<string, string>;
+    /**
+     * True counts the approvals that authors of pull requests give their own
+     * changes. The gate reads it from the default branch only.
+     */
+    authorCanApprove?: boolean;
   };
   /** SHA-256 hashes of template files written by init/update so untouched wrappers can update safely. */
   templateHashes?: Record<string, string>;
@@ -465,9 +470,16 @@ function checkReview(review: unknown, errors: string[]): void {
     errors.push("review must be an object.");
     return;
   }
-  checkKeys(review, "review.", errors, { optional: ["breakpoints", "pages"] });
+  checkKeys(review, "review.", errors, {
+    optional: ["breakpoints", "pages", "authorCanApprove"],
+  });
   if ("breakpoints" in review) checkBreakpoints(review.breakpoints, errors);
   if ("pages" in review) checkPages(review.pages, errors);
+  if (
+    "authorCanApprove" in review &&
+    typeof review.authorCanApprove !== "boolean"
+  )
+    errors.push("review.authorCanApprove must be true or false.");
 }
 
 function checkPages(pages: unknown, errors: string[]): void {

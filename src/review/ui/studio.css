@@ -693,6 +693,9 @@ body {
   .statusBar .approved {
     background: #1f9d68;
   }
+  .statusBar .proposed {
+    background: #8fd0b1;
+  }
   .statusBar .ready {
     background: #4f66e4;
   }

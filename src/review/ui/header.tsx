@@ -11,7 +11,7 @@ import { type Area, LIBRARY_PATH, REVIEW_PATH } from "../address";
 import type { ReviewItem } from "../items";
 import { count, useStudio } from "./context";
 import { PALETTE_KEY } from "./palette";
-import { countOpen } from "./status";
+import { countOpen, nothingOpenText } from "./status";
 import { tip } from "./tooltips";
 import { cls, Icon, StudioLink } from "./ui";
 
@@ -132,9 +132,9 @@ function Views({
       href: item ? links.review(item) : REVIEW_PATH,
       hint:
         open > 0
-          ? `${count(open, "item is", "items are")} not approved.`
+          ? `${count(open, "item is", "items are")} open.`
           : state
-            ? "Every item is approved."
+            ? nothingOpenText(state)
             : "Review and approve the items.",
     },
     {

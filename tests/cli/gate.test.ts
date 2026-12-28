@@ -1,0 +1,341 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runCli } from "../../src/cli/index";
+import type { CommandResult } from "../../src/core/cli-types";
+import { DEFAULT_PATHS } from "../../src/core/config";
+import type { RecordItem } from "../../src/gate/record";
+
+/** The app is in a folder of the repository, as in a monorepo. */
+const APP = "apps/web";
+const CARD = `${APP}/src/ui/card.stories.tsx`;
+const BADGE = `${APP}/src/ui/badge.stories.tsx`;
+
+let folder: string;
+let root: string;
+let app: string;
+let temporary: string;
+let printed: string;
+let logged: string;
+
+const git = (...args: string[]) =>
+  execFileSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+const write = (path: string, text: string) => {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+};
+const commit = (message: string) => {
+  git("add", "--all");
+  git("commit", "--no-gpg-sign", "-m", message);
+  return git("rev-parse", "HEAD");
+};
+const writeConfig = (more: object = {}) =>
+  write(
+    `${APP}/design-kit.json`,
+    JSON.stringify({
+      schemaVersion: 1,
+      kitVersion: "0.5.0",
+      framework: "vite",
+      paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/theme.css" },
+      ...more,
+    }),
+  );
+const writeComponent = (name: string, code: string) => {
+  write(`${APP}/src/ui/${name}.tsx`, `export const ${name} = () => ${code};\n`);
+  write(
+    `${APP}/src/ui/${name}.stories.tsx`,
+    `import { ${name} } from "./${name}";\nexport default { component: ${name} };\n`,
+  );
+};
+
+beforeEach(() => {
+  folder = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-gate-cli-")));
+  root = join(folder, "repository");
+  app = join(root, APP);
+  temporary = join(folder, "temporary");
+  mkdirSync(root);
+  mkdirSync(temporary);
+  for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, temporary);
+  vi.stubEnv("DESIGN_KIT_NO_UPDATE_CHECK", "1");
+  printed = "";
+  logged = "";
+  vi.spyOn(process.stdout, "write").mockImplementation((text) => {
+    printed += String(text);
+    return true;
+  });
+  vi.spyOn(console, "error").mockImplementation((...texts) => {
+    logged += `${texts.join(" ")}\n`;
+  });
+
+  git("init", "--initial-branch=main");
+  git("config", "user.name", "Ada");
+  git("config", "user.email", "ada@example.com");
+  write(`${APP}/package.json`, '{ "name": "web" }');
+  write(`${APP}/src/theme.css`, "@theme { --color-card: white; }\n");
+  writeConfig();
+  writeComponent("card", '"bg-card"');
+  writeComponent("badge", '"p-1"');
+  commit("Start");
+  git("switch", "--create", "feat/card");
+});
+afterEach(() => {
+  // No run leaves a worktree or a folder.
+  const worktrees = git("worktree", "list").split("\n").length;
+  const left = readdirSync(temporary).filter((name) =>
+    name.startsWith("design-kit-gate-"),
+  );
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  expect(worktrees).toBe(1);
+  expect(left).toEqual([]);
+});
+
+async function run(...args: string[]) {
+  printed = "";
+  const exitCode = await runCli([
+    ...["gate", "--host", "local", "--cwd", app],
+    ...args,
+  ]);
+  return { exitCode, text: printed };
+}
+async function runJson(...args: string[]): Promise<CommandResult> {
+  const { exitCode, text } = await run("--json", ...args);
+  // JSON.parse also fails when stdout holds anything else.
+  const result: CommandResult = JSON.parse(text);
+  expect(result.exitCode).toBe(exitCode);
+  expect(result.command).toBe("gate");
+  return result;
+}
+async function save(...items: RecordItem[]) {
+  const file = join(folder, "review.json");
+  writeFileSync(file, JSON.stringify({ designKitReview: 1, items }));
+  const { exitCode } = await run("--add", file);
+  expect(exitCode).toBe(0);
+}
+async function hashOf(story: string): Promise<string> {
+  const { gate } = await runJson();
+  const hash = gate?.items.find((item) => item.story === story)?.hash;
+  if (!hash) throw new Error(`${story} has no hash.`);
+  return hash;
+}
+const idsOf = ({ diagnostics }: CommandResult) =>
+  diagnostics.map(({ id }) => id);
+
+describe("design-kit gate --host local", () => {
+  it("passes when no component changed", async () => {
+    write("README.md", "# Hello\n");
+    commit("Docs");
+    const result = await runJson();
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      diagnostics: [],
+      nextSteps: [],
+      gate: { state: "passed", items: [], problems: [], notes: [] },
+    });
+    expect((await run()).text).toBe(
+      "Result:\n  Design review: passed. No component changed.\n",
+    );
+  });
+
+  it("waits for a review, takes one, and waits again after an edit", async () => {
+    writeComponent("card", '"bg-card p-2"');
+    const head = commit("Card");
+    const waiting = await run();
+    expect(waiting.exitCode).toBe(1);
+    expect(waiting.text).toContain(
+      "Design review: pending. 1 of 1 component waits for a design review.",
+    );
+    expect(waiting.text).toContain(`${CARD}: waits for a review`);
+    expect(waiting.text).toContain("gate --host local --add <file>");
+    expect(waiting.text).not.toContain(BADGE);
+
+    const hash = await hashOf(CARD);
+    expect(waiting.text).toContain(`Review hash: ${hash}`);
+    await save({ story: CARD, verdict: "approved", hash });
+    const passed = await runJson();
+    expect(passed).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      nextSteps: [],
+      gate: {
+        state: "passed",
+        head,
+        items: [
+          {
+            story: CARD,
+            state: "approved",
+            reasons: ["Ada approved it."],
+            hash,
+          },
+        ],
+      },
+    });
+
+    writeComponent("card", '"bg-card p-3"');
+    commit("Card again");
+    const again = await run();
+    expect(again.exitCode).toBe(1);
+    expect(again.text).toContain("Ada approved another version.");
+  });
+
+  it("holds a request for a change back until a new review", async () => {
+    writeComponent("card", '"bg-card p-2"');
+    commit("Card");
+    await save({
+      story: CARD,
+      verdict: "changes",
+      comments: [{ text: "Too \u001b[31mlight.", variation: "dark" }],
+    });
+    const { exitCode, text } = await run();
+    expect(exitCode).toBe(1);
+    expect(text).toContain("card needs a change, says Ada.");
+    expect(text).toContain("light. (dark)");
+    expect(text).not.toContain("\u001b");
+    await save({ story: CARD, verdict: "approved", hash: await hashOf(CARD) });
+    expect((await run()).exitCode).toBe(0);
+  });
+
+  it("does not count files that are not committed, and says so", async () => {
+    writeComponent("card", '"bg-card p-2"');
+    write("notes.txt", "x\n");
+    const result = await runJson();
+    expect(result.gate?.state).toBe("passed");
+    expect(result.exitCode).toBe(0);
+    expect(idsOf(result)).toEqual(["gate.uncommitted"]);
+    expect(result.diagnostics[0]?.message).toContain("2 files or folders");
+    // The comments of the local host are no such files.
+    commit("Card");
+    await save();
+    expect(idsOf(await runJson())).toEqual([]);
+  });
+
+  it("says why it cannot check a component", async () => {
+    write(
+      `${APP}/src/ui/card.tsx`,
+      'import { ghost } from "ghost";\nexport const card = ghost;\n',
+    );
+    commit("Ghost");
+    const { exitCode, text } = await run();
+    expect(exitCode).toBe(1);
+    expect(text).toContain("Design-Kit cannot check card.");
+    expect(text).toContain("ghost");
+    expect(text).toContain("A missing package needs an install.");
+  });
+
+  it("counts every component as new when the kit is new", async () => {
+    git("switch", "main");
+    rmSync(join(app, "design-kit.json"));
+    commit("No kit");
+    git("switch", "--create", "feat/kit");
+    writeConfig();
+    commit("Kit");
+    const { gate } = await runJson();
+    expect(gate?.items.map(({ story }) => story)).toEqual([BADGE, CARD]);
+    expect(gate?.notes[0]).toContain("counts as new");
+  });
+
+  it("passes when a component is gone", async () => {
+    rmSync(join(app, "src/ui/badge.tsx"));
+    rmSync(join(app, "src/ui/badge.stories.tsx"));
+    commit("No badge");
+    expect((await run()).exitCode).toBe(0);
+  });
+
+  it("refuses a commit whose config has a mistake", async () => {
+    writeConfig({ review: { authorCanApprove: "yes" } });
+    commit("Broken");
+    writeConfig();
+    const result = await runJson();
+    expect(result.exitCode).toBe(2);
+    expect(idsOf(result)).toEqual(["config.invalid"]);
+    expect(result.diagnostics[0]?.message).toContain("authorCanApprove");
+    expect(result.diagnostics[0]?.message).toContain("last commit");
+  });
+
+  it("refuses a folder without a config, and one without a repository", async () => {
+    app = root;
+    expect(idsOf(await runJson())).toEqual(["config.invalid"]);
+    app = join(folder, "alone");
+    mkdirSync(app);
+    writeFileSync(
+      join(app, "design-kit.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        kitVersion: "0.5.0",
+        framework: "vite",
+        paths: { ...DEFAULT_PATHS, theme: "src/theme.css" },
+      }),
+    );
+    const result = await runJson();
+    expect(result.exitCode).toBe(2);
+    expect(idsOf(result)).toEqual(["gate.no-repository"]);
+  });
+
+  it("says what to do when Git knows no default branch", async () => {
+    git("branch", "--move", "main", "trunk");
+    const result = await runJson();
+    expect(result.exitCode).toBe(2);
+    expect(idsOf(result)).toEqual(["gate.no-change"]);
+    expect(result.diagnostics[0]?.fix).toContain("git remote set-head");
+  });
+
+  it("needs a host that it knows", async () => {
+    expect(await runCli(["gate", "--json", "--cwd", app])).toBe(2);
+    expect(
+      await runCli(["gate", "--json", "--host", "svn", "--cwd", app]),
+    ).toBe(2);
+    expect(logged).toBe("");
+  });
+});
+
+describe("design-kit gate --host local --add", () => {
+  const add = async (text: string) => {
+    const file = join(folder, "review.md");
+    writeFileSync(file, text);
+    return runJson("--add", file);
+  };
+
+  it("takes the text of a comment, and says what comes next", async () => {
+    const result = await add(
+      '\uFEFFMy review\n\n```json\n{"designKitReview":1,"items":[]}\n```\n',
+    );
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(result.gate).toBe(undefined);
+    expect(result.nextSteps[0]).toContain("Saved the review as comment 1");
+    expect(result.nextSteps[0]).toContain("gate --host local");
+  });
+
+  it.each([
+    ["Looks good.", "gate.no-record", "designKitReview"],
+    ['{"designKitReview":1}', "gate.record-damaged", "no list of items"],
+    ['{"designKitReview":1,', "gate.record-damaged", "not valid JSON"],
+    ['{"designKitReview":2}', "gate.record-version", "version 2"],
+  ])("refuses %j and saves nothing", async (text, id, message) => {
+    const result = await add(text);
+    expect(result.exitCode).toBe(2);
+    expect(idsOf(result)).toEqual([id]);
+    expect(result.diagnostics[0]?.message).toContain(message);
+    expect(existsSync(join(app, ".design-kit"))).toBe(false);
+  });
+
+  it("refuses a file that is not there", async () => {
+    const result = await runJson("--add", join(folder, "missing.md"));
+    expect(result.exitCode).toBe(2);
+    expect(idsOf(result)).toEqual(["gate.file-unreadable"]);
+  });
+});

@@ -7,6 +7,7 @@ import {
   approvalPath,
   followChanges,
   formatApproval,
+  isReviewed,
   parseApproval,
   readApprovalFiles,
   updateApproval,
@@ -84,6 +85,22 @@ describe("parseApproval", () => {
     ).toEqual({ ok: true, approval: rest });
   });
 
+  it("keeps the mark of a promotion without a review", () => {
+    const promoted: ApprovalFile = {
+      ...approval,
+      ...{ reviewed: false, decisions: [], variations: [], waived: [] },
+    };
+    const text = formatApproval(promoted);
+    expect(parseApproval(text, "ui-button")).toEqual({
+      ok: true,
+      approval: promoted,
+    });
+    expect(isReviewed(promoted)).toBe(false);
+    // A file from 0.5.0 does not have the field.
+    expect(isReviewed(approval)).toBe(true);
+    expect(formatApproval(approval)).not.toContain("reviewed");
+  });
+
   it("reads a decision without the names of its designs, and keeps its notes", () => {
     const [{ designs: _, ...older }] = approval.decisions as [
       ApprovalFile["decisions"][number],
@@ -110,6 +127,8 @@ describe("parseApproval", () => {
     ["name", ""],
     ["proposedBy", null],
     ["approvedAt", "yesterday"],
+    ["reviewed", true],
+    ["reviewed", null],
     ["decisions", [{ id: "a", name: "A" }]],
     ["decisions", [{ id: "a", name: "A", choice: { keep: [], as: "x" } }]],
     ["variations", ["default/watch/light"]],

@@ -10,6 +10,7 @@
  *                                                current
  *   POST /_design-kit/review                     StudioAction in, ActionResult out
  *   GET  /_design-kit/review/approval?item=<id>  ApprovalPlan
+ *   GET  /_design-kit/review/withdrawal?item=<id>  WithdrawalPlan
  *
  * `settings-form.ts` has the addresses under /_design-kit/settings.
  *
@@ -221,12 +222,25 @@ export interface ItemReview {
    */
   missing: { step: ReviewStep; text: string }[];
   approval: ApprovalState | null;
+  /**
+   * Who promoted the item without a review, and when. Null for every other item,
+   * and after an approval.
+   */
+  promoted: { by: string; at: string } | null;
 }
+
+/**
+ * approved: the default branch has the same approval file. proposed: it does
+ * not, or nobody knows the default branch. `ItemStatus` has the word "approved"
+ * for both.
+ */
+export type ApprovalStanding = "proposed" | "approved";
 
 export interface ApprovalState {
   by: string;
   /** ISO 8601. */
   at: string;
+  standing: ApprovalStanding;
   /**
    * Why it no longer counts, such as "src/ui/button.tsx changed". Empty while it
    * counts.
@@ -334,7 +348,10 @@ export type ReviewAction =
     }
   /** Writes the approval file. A draft is also promoted. */
   | { type: "approve"; item: string; source: string; plan: string }
-  /** Deletes the approval file. It moves no component back. */
+  /**
+   * Deletes the approval file, and takes back the tag `agreed` of the story. It
+   * moves no component back.
+   */
   | { type: "withdraw"; item: string; approvedAt: string };
 
 /** Everything that the studio sends. */
@@ -373,6 +390,9 @@ export interface ApprovalPlan {
   version: string;
 }
 
+/** What Withdraw will do. It moves no file. */
+export type WithdrawalPlan = Omit<ApprovalPlan, "version">;
+
 // ---- design-approvals/<item id>.json, which the server writes and people commit
 
 export const APPROVALS_FOLDER = "design-approvals";
@@ -392,6 +412,12 @@ export interface ApprovalFile {
   proposedBy: string;
   /** ISO 8601. */
   approvedAt: string;
+  /**
+   * `design-kit promote` writes false, because nobody reviewed the component.
+   * Then `proposedBy` and `approvedAt` say who promoted it and when. The file has
+   * no variations, so 0.5.0 asks for a review too. Approve leaves the field out.
+   */
+  reviewed?: false;
   /**
    * With the texts that the reviewer read. The choice counts only for them. The
    * change counts as built only for the listed items.

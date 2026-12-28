@@ -59,6 +59,7 @@ const valid: [name: string, config: unknown][] = [
           phone: { width: 390, height: 844 },
         },
         pages: { "/events/[id]": "/events/42?tab=map#where" },
+        authorCanApprove: true,
       },
       templateHashes: { ".storybook/main.ts": HASH },
       upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
@@ -82,6 +83,10 @@ const valid: [name: string, config: unknown][] = [
   ],
   ["an empty storyCoverage", { ...createConfig(), storyCoverage: {} }],
   ["an empty review", { ...createConfig(), review: {} }],
+  [
+    "authors whose approval does not count",
+    { ...createConfig(), review: { authorCanApprove: false } },
+  ],
   ["no breakpoints", withBreakpoints({})],
   [
     "the smallest and the largest breakpoint",
@@ -187,6 +192,11 @@ const invalid: [name: string, config: unknown, error: string][] = [
     { ...createConfig(), review: { devices: {} } },
     "review.devices is not a known key",
   ],
+  ...["true", 1, null].map((authorCanApprove): [string, unknown, string] => [
+    `an authorCanApprove of ${JSON.stringify(authorCanApprove)}`,
+    { ...createConfig(), review: { authorCanApprove } },
+    "review.authorCanApprove must be true or false",
+  ]),
   ["breakpoints that are a list", withBreakpoints([]), "review.breakpoints"],
   [
     "an unknown device",

@@ -2279,6 +2279,46 @@ describe("agent instructions", () => {
     );
   });
 
+  it.each<[string, Partial<InitOptions>]>([
+    ["--yes --components none", {}],
+    ["--yes --components none --no-prepare", { prepare: false }],
+  ])("repairs with %s what update reports", async (flags, options) => {
+    writeProject();
+    await init(options);
+    const files = snapshot();
+    write("AGENTS.md", read("AGENTS.md").replace("For every", "On each"));
+    const { scripts, ...manifest } = readPackage();
+    const { review, ...others } = scripts;
+    writeJson("package.json", { ...manifest, scripts: others });
+    write(".gitignore", read(".gitignore").replace(/^.*\.design-kit.*\n/m, ""));
+
+    const report = async () =>
+      (
+        await runUpdate(
+          {
+            ...{ cwd: app, yes: true, json: false, dryRun: true },
+            ...{ onPrepare: false, checkComponents: false },
+            applyComponents: false,
+          },
+          { run: createRun() },
+        )
+      ).diagnostics.filter(({ id }) => id.startsWith("update."));
+    const found = await report();
+    expect(found.map(({ id }) => id)).toEqual([
+      "update.instructions-outdated",
+      "update.review-script-missing",
+      "update.not-ignored",
+    ]);
+    for (const { fix } of found) expect(fix).toContain(`init ${flags}"`);
+
+    await init(options);
+    expect(await report()).toEqual([]);
+    const repaired = snapshot();
+    expect(Object.keys(repaired)).toEqual(Object.keys(files));
+    expect(repaired["design-kit.json"]).toBe(files["design-kit.json"]);
+    expect(readPackage().scripts).toEqual({ ...others, review });
+  });
+
   it("says when Storybook installs its skills for the whole repository", async () => {
     const repository = app;
     mkdirSync(join(repository, ".git"));

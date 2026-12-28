@@ -1,8 +1,8 @@
 /** Which commands match, and in which order. */
 import type { LucideIcon } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
-import { ITEM_STATUSES, type ItemStatus } from "../contract";
 import type { ItemGroup } from "../items";
+import { SHOWN_STATUSES, type ShownStatus } from "./status";
 
 export type PickEvent = MouseEvent | KeyboardEvent;
 
@@ -28,7 +28,7 @@ export interface Command {
   more?: string;
   keys?: string;
   /** Only for items. */
-  status?: ItemStatus;
+  status?: ShownStatus;
   itemGroup?: ItemGroup;
   design?: string;
   /** The result can join the previews on the canvas. */
@@ -78,7 +78,7 @@ function openFilters(
   const all: Filter[] = [
     ...statuses.map((status): Filter => ({
       by: "status",
-      name: ITEM_STATUSES[status],
+      name: SHOWN_STATUSES[status],
       test: (command) => command.status === status,
     })),
     ...KIND_FILTERS,

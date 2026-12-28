@@ -1,11 +1,17 @@
 import { MessageSquare, Search, X } from "lucide-react";
 import { useState } from "react";
 import type { Area } from "../address";
-import { ITEM_STATUSES } from "../contract";
 import { ITEM_GROUPS, type ReviewItem } from "../items";
 import { useStudio } from "./context";
 import { Mark, StatusBar } from "./marks";
-import { emphasisOf, type ListSection, reviewSections } from "./status";
+import {
+  emphasisOf,
+  type ListSection,
+  nothingOpenText,
+  reviewSections,
+  SHOWN_STATUSES,
+  shownStatus,
+} from "./status";
 import { cls, Icon, Section, StudioLink } from "./ui";
 
 /** The item list. The Library groups by folder, and the Review by status. */
@@ -50,7 +56,7 @@ export function Library({
   function emptyText() {
     if (area === "review" && !state) return "Loading the review.";
     if (items.length === 0) return "Storybook has no stories yet.";
-    if (all.length === 0) return "Every item is approved.";
+    if (all.length === 0 && state) return nothingOpenText(state);
     return "No matching items.";
   }
   return (
@@ -122,12 +128,13 @@ function Node({
   isCurrent: boolean;
 }) {
   const { state, links } = useStudio();
-  const status = state?.items[item.id]?.status;
+  const review = state?.items[item.id];
+  const status = review && shownStatus(review);
   return (
     <StudioLink
       className={cls("node", status && emphasisOf(status), isCurrent && "here")}
       href={links[area](item)}
-      title={status && `${item.name} · ${ITEM_STATUSES[status]}`}
+      title={status && `${item.name} · ${SHOWN_STATUSES[status]}`}
       aria-current={isCurrent ? "page" : undefined}
     >
       <span>{item.name}</span>

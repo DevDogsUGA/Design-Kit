@@ -101,6 +101,10 @@
           "type": "object",
           "propertyNames": { "$ref": "#/definitions/sitePage" },
           "additionalProperties": { "$ref": "#/definitions/sitePage" }
+        },
+        "authorCanApprove": {
+          "description": "True counts the approvals that authors of pull requests give their own changes. `design-kit gate` reads it from the default branch only, so a pull request cannot turn it on for itself. Default: false.",
+          "type": "boolean"
         }
       }
     },

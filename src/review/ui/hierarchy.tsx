@@ -1,13 +1,13 @@
 import { ChevronsDownUp, ChevronsUpDown } from "lucide-react";
 import { useState } from "react";
 import type { Area } from "../address";
-import { ITEM_STATUSES, type ReviewState } from "../contract";
+import type { ReviewState } from "../contract";
 import type { ReviewItem } from "../items";
 import { Canvas } from "./canvas";
 import { useStudio } from "./context";
 import { type GraphNode, layoutGraph, NODE } from "./graph";
 import { Mark } from "./marks";
-import { emphasisOf } from "./status";
+import { emphasisOf, SHOWN_STATUSES, shownStatus } from "./status";
 import { cls, StudioLink } from "./ui";
 
 interface HierarchyProps {
@@ -97,8 +97,9 @@ function NodeLink({
 }) {
   const { project, links } = useStudio();
   const item = project.items.find((other) => other.id === id);
-  const status = state.items[id]?.status;
-  if (!item || !status) return null;
+  const review = state.items[id];
+  if (!item || !review) return null;
+  const status = shownStatus(review);
   return (
     <StudioLink
       className={cls("graphNode", emphasisOf(status))}
@@ -111,8 +112,8 @@ function NodeLink({
           height: NODE.height,
         }
       }
-      aria-label={`${item.name}, ${ITEM_STATUSES[status]}`}
-      title={`${item.name} · ${ITEM_STATUSES[status]}`}
+      aria-label={`${item.name}, ${SHOWN_STATUSES[status]}`}
+      title={`${item.name} · ${SHOWN_STATUSES[status]}`}
       onPointerEnter={() => onActive?.(id)}
       onPointerLeave={() => onActive?.(null)}
       onFocus={() => onActive?.(id)}

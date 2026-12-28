@@ -26,7 +26,7 @@ export function findRepository(appDir: string): Repository | null {
 }
 
 /** Folders without source code. Some systems ignore the case of a name. */
-const FOREIGN = /(^|\/)(node_modules|\.git)(\/|$)/i;
+export const FOREIGN = /(^|\/)(node_modules|\.git)(\/|$)/i;
 
 /** True for a real path in another package of the repository. */
 export function isPackageFile(

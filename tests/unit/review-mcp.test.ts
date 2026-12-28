@@ -30,9 +30,11 @@ import { type BookAction, refuseActor } from "../../src/review/actions";
 import type { AppFiles } from "../../src/review/book";
 import type {
   ActionResult,
+  ApprovalFile,
   ReviewState,
   StudioAction,
 } from "../../src/review/contract";
+import { mergeDevices } from "../../src/review/project";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
 import { startOf } from "../../src/core/recovery";
 import { findStudios, writeStudioFile } from "../../src/review/studio-file";
@@ -43,6 +45,7 @@ let storybook: Server;
 let server: ReviewServer;
 let cookie: string;
 let clients: Client[];
+let approvalFiles: Partial<Awaited<ReturnType<AppFiles["readApprovals"]>>>;
 
 const config = {
   schemaVersion: 1 as const,
@@ -85,9 +88,14 @@ const files: AppFiles = {
       ),
   }),
   readApprovals: () =>
-    Promise.resolve({ approvals: {}, unread: [], problems: [] }),
+    Promise.resolve({
+      ...{ approvals: {}, promoted: [], contents: new Map() },
+      ...{ unread: [], problems: [] },
+      ...approvalFiles,
+    }),
   planApproval: () => Promise.resolve({ files: [], problem: null }),
   runApproval: () => Promise.reject(new Error("It must not run.")),
+  planWithdrawal: () => Promise.reject(new Error("It must not run.")),
   removeApproval: () => Promise.reject(new Error("It must not run.")),
 };
 
@@ -109,6 +117,7 @@ async function start() {
 beforeEach(async () => {
   app = mkdtempSync(join(tmpdir(), "design-kit-mcp-"));
   clients = [];
+  approvalFiles = {};
   write("design-kit.json", JSON.stringify(config));
   write("src/ui/button.stories.tsx", "1");
   write("src/ui/card.stories.tsx", "1");
@@ -511,6 +520,37 @@ export const Route = createFileRoute("/events/$id")({ component: () => null });
     expect(
       (await call<Item>(client, "get_item", { item: "ui-card" })).failedChecks,
     ).toEqual([]);
+  });
+
+  it("reads where an approval stands and what nobody reviewed", async () => {
+    const file: ApprovalFile = {
+      ...{ schemaVersion: 1, item: "ui-button", name: "Button" },
+      ...{ proposedBy: "Ada", approvedAt: "2026-01-10T10:00:00.000Z" },
+      ...{ decisions: [], waived: [], devices: mergeDevices() },
+      variations: [
+        ...(["default/desktop/dark", "default/tablet/dark"] as const),
+        "default/phone/dark",
+      ],
+      storyFile: "src/ui/button.stories.tsx",
+      files: { "src/ui/button.stories.tsx": "1" },
+    };
+    rmSync(join(app, "design-review.json"));
+    const client = await connect();
+    const get = () => call<Item>(client, "get_item", { item: "ui-button" });
+    approvalFiles = { approvals: { "ui-button": file } };
+    expect(await get()).toMatchObject({
+      status: "Approved",
+      approval: { by: "Ada", standing: "proposed" },
+      promotedWithoutReview: null,
+    });
+    approvalFiles = {
+      promoted: [{ ...file, variations: [], reviewed: false }],
+    };
+    expect(await get()).toMatchObject({
+      status: "Ready for review",
+      approval: null,
+      promotedWithoutReview: { by: "Ada", at: file.approvedAt },
+    });
   });
 
   it("writes a comment of its own", async () => {

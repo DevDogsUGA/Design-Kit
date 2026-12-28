@@ -68,7 +68,7 @@ export function Variations({
         {waitsForComment(item.id, review, state?.comments ?? [])
           ? `The approval of ${item.name} waits for a comment. It counts again when you resolve the comment.`
           : current.isCovered
-            ? `${item.name} is approved, so its variations are too. Withdraw the approval to change them.`
+            ? `${item.name} is ${review.approval?.standing ?? "approved"}, so its variations are approved. Withdraw the approval to change them.`
             : "This is the built version. Click a variation to show it and approve it. The approval waits until the preview has rendered. Select more stories, devices or themes above the preview to approve several at once."}
       </p>
       <table

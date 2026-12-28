@@ -1,6 +1,6 @@
 /** Import paths in every kind of file that an app's source can import. */
 import { dirname, join } from "node:path";
-import { findImportedFile } from "./paths";
+import { type FileHost, findImportedFile } from "./paths";
 import {
   hasSyntaxErrors,
   type ModuleSpecifier,
@@ -153,10 +153,14 @@ export function withoutQuery(specifier: string): string {
 }
 
 /** A style sheet may leave out the `./` of a file beside it. */
-export function besideStyle(specifier: string, file: string): string | null {
+export function besideStyle(
+  specifier: string,
+  file: string,
+  isFile?: FileHost["isFile"],
+): string | null {
   if (!STYLE_FILE.test(file) || /^[./]/.test(specifier)) return null;
   const path = join(dirname(file), specifier);
-  return findImportedFile(path, STYLE_SUFFIXES) && path;
+  return findImportedFile(path, STYLE_SUFFIXES, isFile) && path;
 }
 
 /**

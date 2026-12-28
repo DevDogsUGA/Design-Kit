@@ -111,20 +111,22 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
 
 ### Check the setup
 
-`npx --no -- design-kit doctor` checks the config and the generated files, and writes nothing. It exits with 1 for an error. With `--strict`, a warning counts too. These checks are about the review and the deprecated options, and need no running Storybook:
+`npx --no -- design-kit doctor` checks the config and the generated files, and writes nothing. It exits with 1 for an error. With `--strict`, a warning counts too. Information never counts. `--approvals` runs only the checks `approvals.*` and the one of `design-kit.json`, and starts no other program. These checks are about the review and the deprecated options, and need no running Storybook:
 
-| ID                                 | Severity | Meaning                                                                                                                                                                                                                                           |
-| :--------------------------------- | :------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `review.designs-invalid`           | Error    | `design-review.json` has a mistake, and the studio approves nothing until you fix it. One line for each. Doctor does not ask Storybook, so it cannot see an id that has no stories. The studio shows that, and `list_work` names it in `problems` |
-| `review.state-linked`              | Error    | `.design-kit` is a link, so `review` refuses to start                                                                                                                                                                                             |
-| `review.not-ignored`               | Warning  | Git has or would add a file in `.design-kit/`, which holds the private review and the token for agents                                                                                                                                            |
-| `approvals.outdated`               | Warning  | An approved component has changed                                                                                                                                                                                                                 |
-| `approvals.orphaned`               | Warning  | The component of an approval no longer exists                                                                                                                                                                                                     |
-| `approvals.unbuilt`                | Warning  | A generated file of another package is missing, so an approval cannot be checked                                                                                                                                                                  |
-| `approvals.invalid`                | Warning  | An approval file is damaged                                                                                                                                                                                                                       |
-| `recovery.open`                    | Warning  | [A killed command](#after-a-killed-command) left files half changed                                                                                                                                                                               |
-| `storybook.annotations-deprecated` | Warning  | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)                                                                                                                                                       |
-| `prototype.canvas-deprecated`      | Warning  | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                                                                                                                                                            |
+| ID                                 | Severity    | Meaning                                                                                                                                                                                                                                           |
+| :--------------------------------- | :---------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `review.designs-invalid`           | Error       | `design-review.json` has a mistake, and the studio approves nothing until you fix it. One line for each. Doctor does not ask Storybook, so it cannot see an id that has no stories. The studio shows that, and `list_work` names it in `problems` |
+| `review.state-linked`              | Error       | `.design-kit` is a link, so `review` refuses to start                                                                                                                                                                                             |
+| `review.not-ignored`               | Warning     | Git has or would add a file in `.design-kit/`, which holds the private review and the token for agents                                                                                                                                            |
+| `approvals.outdated`               | Warning     | An approved component has changed                                                                                                                                                                                                                 |
+| `approvals.orphaned`               | Warning     | The component of an approval no longer exists                                                                                                                                                                                                     |
+| `approvals.unbuilt`                | Warning     | A generated file of another package is missing, so an approval cannot be checked                                                                                                                                                                  |
+| `approvals.invalid`                | Warning     | An approval file is damaged                                                                                                                                                                                                                       |
+| `approvals.unreviewed`             | Information | `promote` moved the component without a review in the studio                                                                                                                                                                                      |
+| `approvals.absent`                 | Information | Components in the `ui` folder have a story and no approval file. One line has the count and the first five names. It does not show while an approval file is damaged                                                                              |
+| `recovery.open`                    | Warning     | [A killed command](#after-a-killed-command) left files half changed                                                                                                                                                                               |
+| `storybook.annotations-deprecated` | Warning     | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)                                                                                                                                                       |
+| `prototype.canvas-deprecated`      | Warning     | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                                                                                                                                                            |
 
 The last two read the source of the app and can miss a use, such as options that `.storybook/preview` imports from another file. They do not look for `createAgentationDecorator`, which is deprecated too.
 
@@ -134,7 +136,7 @@ A component that was in the `ui` folder before Design-Kit can stay there. While 
 
 1. Run `npx --no -- design-kit add <name>`. It writes a starter story beside the component and does not change the component file. You can also write a story with the `proposed` tag yourself.
 2. Edit the story to show the component's real states, and have a person review it.
-3. Approve it in the [review studio](#review-studio), or run `npx --no -- design-kit promote <name>` after the review. Both leave the component in place, change the story's tag to `agreed`, and remove the component from `storyCoverage.exclude`. Only the studio also writes an approval file, so only then does `doctor` report a later change of the component.
+3. Approve it in the [review studio](#review-studio), or run `npx --no -- design-kit promote <name>` after the review. Both leave the component in place, change the story's tag to `agreed`, and remove the component from `storyCoverage.exclude`. Only the studio writes an approval, so only then does `doctor` report a later change of the component. `promote` writes [a file that says that nobody reviewed it there](#proposed-and-approved).
 
 ## Review studio
 
@@ -159,7 +161,7 @@ The Settings button sets the theme of the studio in this browser, and edits `des
 
 ### Review and approve
 
-The Review tab lists every item that is not approved. An item goes through seven steps:
+The Review tab lists every item without an approval that counts. An item goes through seven steps:
 
 1. Design decisions. Choose one design, or keep several as a prop or an A/B test. [Designs to choose from](#designs-to-choose-from) says how to list them.
 2. Requested changes. Send the choices as changes. When a change is in the code, confirm it or send it back.
@@ -171,9 +173,15 @@ The Review tab lists every item that is not approved. An item goes through seven
 
 The variations of a story with a blocking comment get no approval until you resolve the comment. Approve & Next skips them.
 
-Approve writes an approval file with your `user.name` from Git, in the field `proposedBy`. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file and keeps your decisions in the review. It undoes no other change of Approve: the component stays in its folder, a story that got the tag `agreed` keeps it, and `storyCoverage.exclude` does not get the component back. If the component needs more work, set the tag to `proposed` yourself.
+Approve writes an approval file with your `user.name` from Git, in the field `proposedBy`. When the component is a draft, Approve also does the work of `promote`: it moves the files, updates the imports, and runs ESLint and the story tests. If a step fails, every file stays as it was. Withdraw approval deletes the approval file and changes the story's tag from `agreed` back to `proposed`. A component in the `ui` folder also goes back into `storyCoverage.exclude`, because the story coverage test needs it there. The component stays in its folder. The window lists the files first, and if a step fails, every file stays as it was. When the default branch has the approval, it keeps it until you merge the change.
 
 A move can change the Storybook id of a component. Approve then writes the new id to `design-review.json`, and to the approvals of other items that share a decision with it. `design-kit promote` does not, because it cannot ask Storybook for the id. It warns with `promote.design-id` when the file names the old one. Both update the approvals of other items whose files they move or rewrite, so those stay valid.
+
+#### Proposed and approved
+
+After Approve, an item is Proposed. It is Approved when the default branch has the same approval file, so a merged pull request makes the difference. The studio compares the file on disk with the one at `origin/HEAD`, or at `origin/main` or `origin/master` when `origin/HEAD` is not set. It reads what the last `git fetch` brought and never fetches itself. Without a remote, every approval stays Proposed. An item that changed after its approval is "Changed since approval" in both cases. A proposed item holds up no other item. Agents still get the status `Approved` for both. `get_item` says which one it is in `approval.standing`.
+
+`design-kit promote` without the studio writes an approval file with `"reviewed": false` for each component that has no approval. The studio then says "Promoted without a review" and asks for one, and the file counts as no approval. Approve replaces it. `proposedBy` in that file names the person who ran `promote`, or "Unknown" when `user.name` in Git is empty or an email address. The file name comes from the path of the story, so it can differ from the id in Storybook.
 
 | Path                 | Contents                                                                                                       | Git                                                                                                                                                                                                   |
 | :------------------- | :------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -331,6 +339,99 @@ A webhook can leave this computer. Its body has the ids and names of the item, c
 
 Each request has the headers `X-Review-Event`, `X-Review-Id`, `X-Review-Timestamp` and `X-Review-Signature`. The signature is `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the body. The studio sends events in order. It tries five times when the receiver does not answer, or answers with 408, 429 or a 5xx status, and then goes on with the next event. A studio that stops sends the rest after its next start, and can then send one event twice, so ignore an `X-Review-Id` that you already have. When the studio starts again after its saved review was damaged, the webhook can miss the first event.
 
+### Git hosts
+
+A design review of a pull request is one normal comment on it, and a status shows the result. You name the host, and Design-Kit never guesses it from an address. This table shows what each host can do:
+
+| Part                                    | GitHub                                                                  | GitLab, writes not tested                                           | Local                                             | What happens without it                                                 |
+| :-------------------------------------- | :---------------------------------------------------------------------- | :------------------------------------------------------------------ | :------------------------------------------------ | :---------------------------------------------------------------------- |
+| Read the change and its normal comments | Yes. A public repository needs no token                                 | Yes. A public project needs no token                                | Yes, from Git and `.design-kit/reviews/`          | Every host has it                                                       |
+| Add a comment                           | With a token                                                            | With a token                                                        | Yes                                               | You copy the text and paste it into the pull request                    |
+| Know that someone edited a comment      | Yes. Without a token, any later change of the comment counts as an edit | Yes                                                                 | No. Whoever can edit the file can write every one | The review counts as it is                                              |
+| Comment on a line or a file             | Lines in the diff, and whole files                                      | Added and removed lines, and whole files, but not in a renamed file | No                                                | The text goes into the comment of the design review, with the variation |
+| Reply to a thread and resolve it        | Yes                                                                     | Yes                                                                 | No                                                | A later comment says what is done                                       |
+| Submit the host's own code review       | Approve, request changes, comment                                       | Approve                                                             | No                                                | You use the review page of the host                                     |
+| Know who may approve                    | Write access or more                                                    | The role Developer or higher                                        | Everyone on this computer                         | Every host has it                                                       |
+| Show the result                         | A commit status                                                         | A commit status                                                     | A text and an exit code                           | Every host has it                                                       |
+
+- **GitLab.** Design-Kit read public merge requests on gitlab.com in a test. Nobody has tested the parts that need a token: comments, roles, approvals and the commit status. They follow the API documentation of GitLab 19.8. The address of your GitLab has to start with `https://`. A commit can have several pipelines, so the commit status needs the number of one, `pipelineId`. Comments on a single commit do not count as reviews.
+- **A pending review on GitHub.** While you have a review there that you did not submit, GitHub refuses your comments on lines and files. A normal comment still works.
+- **Local.** Each branch has a file of its own in `.design-kit/reviews/`, and so has each commit without a branch. Git ignores the folder, so a review stays on this computer.
+
+### Check a design review
+
+`design-kit gate --host local` compares the last commit with its merge base with the default branch. It says whether the design review of the changed components passed, and exits with 0 when it did and 1 when it did not. A wrong flag, a damaged config or a missing default branch exits with 2. Files that are not committed do not count, and the command says so when there are some. It needs the packages of the app, and runs no hook, filter or code of the change.
+
+With `--json`, the field `gate` has the state, the text, and each changed component with its review hash. A review that waits is no error, so `diagnostics` can be empty while the exit code is 1.
+
+`design-kit gate --host local --add <file>` saves a review from a file and does not run the check. The file has the text of a whole comment, or only its JSON.
+
+#### The record of a review
+
+One comment holds the whole design review of one person. It can start with any text, and has one fenced block with the language `json`:
+
+```json
+{
+  "designKitReview": 1,
+  "head": "0f3c1d2b4a5968778695a4b3c2d1e0f123456789",
+  "items": [
+    {
+      "story": "apps/web/src/ui/button.stories.tsx",
+      "verdict": "approved",
+      "hash": "75f5546571ecbd35f138ff0545d00a45e309bd42235e7e7d8cc41cd4b5feb22f"
+    },
+    {
+      "story": "apps/web/src/ui/card.stories.tsx",
+      "verdict": "changes",
+      "comments": [
+        {
+          "text": "The border is too light.",
+          "variation": "outline/phone/dark"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `story` is the path of the story or MDX file from the root of the repository. Each one can be there once.
+- `verdict` is `approved` with the review hash that the gate prints, or `changes`. `comments` and `variation` are optional.
+- `head` is the commit that the person looked at. It is optional and only shown, because the hash decides.
+- Other keys are ignored. A block in a quote or inside another block is no review.
+
+#### Which reviews count
+
+1. Only people with write access count, and no bots. On this computer, everyone counts.
+2. The newest review of a person replaces their older ones, so each review has to be complete. A normal comment replaces nothing.
+3. The approval of the author does not count, but their request for a change does. When one person maintains the repository alone, set `review.authorCanApprove` to `true` in `design-kit.json` on the default branch. The value in the pull request changes nothing. A local change has no known author, so this rule does not apply to it.
+4. A component needs one approval with its current review hash. When its files change, it needs a new one.
+5. A request for a change holds its component back, also after new commits and when someone else approves. It ends when that person posts a new review without it, or when the comment is deleted. A request for a component that the change does not touch holds nothing back, and becomes a note.
+6. When the newest review of a person is edited, damaged or of another version, it approves nothing and nothing passes. A request for a change could be in it.
+7. A component that Design-Kit cannot check waits, and nobody can approve it.
+8. Without a changed component, the gate passes at once. A removed component needs no approval.
+
+| Message                                                               | What to do                                                                                                                       |
+| :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
+| No component changed. / 3 components reviewed.                        | Nothing. The design review passed                                                                                                |
+| 2 of 3 components wait for a design review.                           | Someone with write access reviews them                                                                                           |
+| ada approved another version.                                         | The files changed after that approval. Review the component again                                                                |
+| ada is the author, so their own approval does not count.              | Ask another person with write access                                                                                             |
+| card needs a change, says ada.                                        | Make the change. Then ada posts a new review                                                                                     |
+| ada has to post the review again or delete it, because it was edited. | Post the same review as a new comment, or delete the edited one. The same holds for a damaged review                             |
+| Design-Kit cannot check card.                                         | Read the reasons. A missing package needs an install. Merge a new package or version first, and the component that uses it later |
+
+These diagnostics are errors of the command itself:
+
+| ID                                           | Meaning                                                                                  |
+| :------------------------------------------- | :--------------------------------------------------------------------------------------- |
+| `config.invalid`                             | `design-kit.json` in the folder or in the last commit is missing or has a mistake        |
+| `gate.no-repository`                         | The app is in no Git repository                                                          |
+| `gate.no-change`                             | Git finds no commit, no default branch, or no commit that both share                     |
+| `gate.no-record`, `gate.file-unreadable`     | The file for `--add` has no review, or nobody can read it                                |
+| `gate.record-damaged`, `gate.record-version` | The review in that file has a mistake or another version, so the command did not save it |
+| `gate.uncommitted`                           | A warning. Some files are not committed, and the gate did not count them                 |
+| `gate.failed`                                | Another error, such as a damaged file in `.design-kit/reviews/`                          |
+
 ### After a killed command
 
 If something kills Approve, `promote`, or `add`, some files can be half changed. `design-kit doctor` reports this as `recovery.open`. The next `review`, `promote`, or `add` restores the files before it does anything else, and names them in `recovery.restored`. Approve in a running studio also restores the files of a killed command.
@@ -461,7 +562,7 @@ To print it from the installed package instead, run `npx --no -- design-kit skil
 
 ## Upgrade from 0.4
 
-Install the new version, then run `npx --no -- design-kit update`. To add the script `review` to `package.json`, run `npx --no -- design-kit init --yes --components none`, or add it yourself. `init` also adds the update check to the `prepare` script, unless that script already contains `design-kit update` or you pass `--no-prepare`. These parts of the public API are new in 0.5.0:
+Install the new version, then run `npx --no -- design-kit update`. It says when the Design-Kit text in `AGENTS.md` is from an older version, when the script `review` is missing in `package.json`, and when `.design-kit` is not in `.gitignore`. It changes none of them, and names the `init` command that does. `init` also adds the update check to the `prepare` script, unless that script already contains `design-kit update` or you pass `--no-prepare`. These parts of the public API are new in 0.5.0:
 
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.

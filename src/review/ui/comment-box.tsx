@@ -35,7 +35,7 @@ function noteOn(
   const reopens = !reopened.includes(id)
     ? null
     : others > 0
-      ? `This reopens ${name} and ${count(others, "approved item")} that ${others === 1 ? "uses" : "use"} it.`
+      ? `This reopens ${name} and ${count(others, "item")} that ${others === 1 ? "uses" : "use"} it.`
       : `This reopens ${name}.`;
   if (place.view === "site") {
     const waits = isBlocking
