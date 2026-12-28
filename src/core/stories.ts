@@ -399,7 +399,7 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
       !ts.isPropertyAssignment(withoutTypes(ts, node.parent).parent)) ||
       isInTags(node.parent));
   /** Every name of the meta. It grows while the loop runs. */
-  const names = new Set<Node>([name]);
+  const names = new Set<Node>([bindings.find(name) ?? name]);
 
   /** Follows one use of the meta. True when the tags can be read there. */
   function isReadAt(use: Node): boolean {
@@ -449,7 +449,8 @@ function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
   /** The same for the names that get the meta. */
   function isReadBy(target: TsMorph.ts.BindingName): boolean {
     if (ts.isIdentifier(target)) {
-      names.add(target);
+      // A `var` can declare a name again. Its uses lead to the first one.
+      names.add(bindings.find(target) ?? target);
       return false;
     }
     if (ts.isArrayBindingPattern(target)) return true;
