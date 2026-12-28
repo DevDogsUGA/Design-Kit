@@ -33,6 +33,7 @@ import {
   type FileExports,
   fileExports,
   findImportedFile,
+  hasDecorators,
   type ModuleSpecifier,
   type ProjectImports,
   storyComponentImport,
@@ -53,6 +54,7 @@ import {
 } from "./repository";
 import { stampOf } from "./stamp";
 import { namesIn } from "./theme-names";
+import { createTypeSettings } from "./type-imports";
 
 export const STORY_SUFFIX = /\.stories\.[cm]?[jt]sx?$/;
 /** How long a first read may keep the server from other requests. */
@@ -62,8 +64,13 @@ const MAX_TURN_MS = 25;
 export interface SourceFile {
   stamp: string;
   hash: string;
+  /**
+   * From `OpenFiles.load`, `isType` is set here and in `exports` for everything
+   * that a build of the app leaves out, and `isInlineType` nowhere.
+   */
   imports: ModuleSpecifier[];
   exports: FileExports;
+  hasDecorators: boolean;
   /** For a story, the import of the component that its meta names. */
   component: { specifier: string; name: string | null } | null;
   /**
@@ -127,10 +134,15 @@ export interface Problem {
 
 export interface OpenFiles {
   load: (file: string) => SourceFile | null;
+  /** The same files with every import of a type as an import of its code. */
+  withTypes: () => OpenFiles;
+  /** True when a build writes types that the file imports into its code. */
+  writesTypes: (file: string) => boolean;
   /**
-   * `isType` is true for `import type`. For a commit, a second target is what a
-   * build loads, when a package.json has another one for it. The gate reads both,
-   * because the studio shows one and the published Storybook the other.
+   * `isType` is true for an import that a build leaves out. For a commit, a
+   * second target is what a build loads, when a package.json has another one for
+   * it. The gate reads both, because the studio shows one and the published
+   * Storybook the other.
    */
   resolveAll: (specifier: string, from: string, isType?: boolean) => Target[];
   /** False for a file of the app that an approval does not cover. */
@@ -144,11 +156,14 @@ export interface SourceFiles {
   /**
    * Loads what the entries, the theme and `.storybook` lead to, and asks Git
    * about new files. `state` stays the same while no file and no import target
-   * changes.
+   * changes. `leavesOut` is true when a build leaves out an import of a file.
    */
-  open: (
-    entries: readonly string[],
-  ) => Promise<{ state: string; files: OpenFiles; storybook: string[] }>;
+  open: (entries: readonly string[]) => Promise<{
+    state: string;
+    files: OpenFiles;
+    storybook: string[];
+    leavesOut: boolean;
+  }>;
   /** The path of a file in the hash of another file. */
   pathInHash: (file: string) => string;
   /** The path of a file in an approval. */
@@ -280,14 +295,36 @@ export function createSourceFiles(
     const built = new Map<string, Target>();
     const aliases = new Map<string, (alias: string) => string[]>();
     const approvals = join(paths.appDir, APPROVALS_FOLDER);
+    const settingsFor = createTypeSettings(
+      repository?.root ?? paths.appDir,
+      commit,
+    );
 
     function load(file: string): SourceFile | null {
       let source = sources.get(file);
       if (source === undefined) {
         source = readSource(file);
+        // The settings can change without the file, so they are not in its cache.
+        source &&= markTypes(source, () => !settingsFor(file).keepsInline);
         sources.set(file, source);
       }
       return source;
+    }
+
+    function withTypes(): OpenFiles {
+      const known = new Map<string, SourceFile | null>();
+      return {
+        ...opened,
+        load(file) {
+          let source = known.get(file);
+          if (source === undefined) {
+            source = load(file);
+            source &&= markTypes(source, () => false, true);
+            known.set(file, source);
+          }
+          return source;
+        },
+      };
     }
 
     function resolveAll(
@@ -730,7 +767,13 @@ export function createSourceFiles(
         return commit.isFile(path) ? follow(path) : describeMissing(path);
       return isFollowed(path) ? { kind: "file", file: path } : NO_TARGET;
     }
-    return { load, resolveAll, isFollowed, resolvePath: resolveConfigPath };
+    const opened: OpenFiles = {
+      ...{ load, withTypes, resolveAll, isFollowed },
+      resolvePath: resolveConfigPath,
+      writesTypes: (file) =>
+        load(file)?.hasDecorators === true && settingsFor(file).writesMetadata,
+    };
+    return opened;
   }
 
   return {
@@ -748,19 +791,26 @@ export function createSourceFiles(
       const found = new Set([...entries, paths.theme, ...storybook]);
       const quiet = new Set<string>();
       const state = [current.stamp, String(finder.version())];
+      let leavesOut = false;
       let turn = performance.now();
       for (const file of found) {
         const source = files.load(file);
         state.push(file, source?.stamp ?? "");
-        // The files behind a type are in no item. This reads them because their
-        // names decide which export of an index file counts.
+        if (files.writesTypes(file)) state.push("writes types");
+        // The files behind a type are often in no item. This reads them because
+        // their names decide which export of an index file counts, and because an
+        // approval from 0.5.0 has them.
         const targets = (source?.imports ?? []).flatMap(
-          ({ text, isSearched, isType }) =>
-            files
+          ({ text, isSearched, isType }) => {
+            state.push(isType ? "type" : "");
+            return files
               .resolveAll(text, file, isType)
-              .map((target) => ({ target, isSearched })),
+              .map((target) => ({ target, isSearched, isType }));
+          },
         );
-        for (const { target, isSearched } of targets) {
+        for (const { target, isSearched, isType } of targets) {
+          if (isType && target.kind !== "package" && target.kind !== "none")
+            leavesOut = true;
           switch (target.kind) {
             case "built":
               if (!isSearched)
@@ -802,7 +852,7 @@ export function createSourceFiles(
         const ignored = await findIgnored(paths.appDir, asked);
         for (const file of asked) current.ignored.set(file, ignored.has(file));
       }
-      return { state: state.join("\n"), files, storybook };
+      return { state: state.join("\n"), files, storybook, leavesOut };
     },
   };
 }
@@ -814,6 +864,36 @@ const isSameTarget = (a: Target, b: Target): boolean =>
 const NONE = { ui: null, components: null, hooks: null, utils: null } as const;
 const NO_NAMES: ReadonlySet<string> = new Set();
 const NO_CONTENT = Buffer.alloc(0);
+
+/**
+ * Decides about each import and export that has only types. `isLeftOut` answers
+ * for `import { type T }`. With `keepsAll`, `import type` counts as code too.
+ */
+function markTypes(
+  source: SourceFile,
+  isLeftOut: () => boolean,
+  keepsAll = false,
+): SourceFile {
+  const { imports } = source;
+  if (!imports.some((entry) => entry.isType || entry.isInlineType))
+    return source;
+  function mark<Entry extends Pick<ModuleSpecifier, "isType" | "isInlineType">>(
+    entry: Entry,
+  ) {
+    const { isType, isInlineType, ...rest } = entry;
+    return !keepsAll && (isType || (isInlineType && isLeftOut()))
+      ? { ...rest, isType: true as const }
+      : rest;
+  }
+  return {
+    ...source,
+    imports: imports.map(mark),
+    exports: {
+      ...source.exports,
+      reExports: source.exports.reExports.map(mark),
+    },
+  };
+}
 
 function parse(
   content: Buffer,
@@ -833,6 +913,7 @@ function parse(
       text !== null && isScript
         ? fileExports(text, file)
         : { names: new Set(), reExports: [], isIndex: false },
+    hasDecorators: text !== null && isScript && hasDecorators(text, file),
     component:
       text !== null && STORY_SUFFIX.test(file)
         ? storyComponentImport(text, file)

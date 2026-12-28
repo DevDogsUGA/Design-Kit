@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS, type DesignKitPaths } from "../../src/core/config";
 import { sha256 } from "../../src/core/transaction";
+import { listFileChanges } from "../../src/review/file-changes";
 import type { ReviewItem } from "../../src/review/items";
 import { createSourceReader } from "../../src/review/sources";
 
@@ -186,19 +187,233 @@ const load = () => import("../lib/lazy");`,
       expect(await filesOf(code)).toEqual([]);
     });
 
+    const TYPE_FILES = ["src/lib/deep.ts", "src/lib/types.ts"];
+
     it.each([
-      'import { type T } from "../lib/types";',
       'import { T } from "../lib/types";',
-      'export { type T } from "../lib/types";',
+      'import {} from "../lib/types";',
       // The name of the default import is "type".
       'import type from "../lib/types";',
+      'import a, { type T } from "../lib/types";',
+      'import { a, type T } from "../lib/types";',
+      'export { a, type T } from "../lib/types";',
       'import type { T } from "../lib/types";\nimport "../lib/types";',
       'import type { T } from "../lib/types";\nconst load = () => import("../lib/types");',
     ])("has the file when a build can keep the import: %s", async (code) => {
-      expect(await filesOf(code)).toEqual([
-        "src/lib/deep.ts",
-        "src/lib/types.ts",
-      ]);
+      expect(await filesOf(code)).toEqual(TYPE_FILES);
+    });
+
+    describe.each([
+      'import { type T } from "../lib/types";',
+      'import { type T as U, type V } from "../lib/types";',
+      'export { type T } from "../lib/types";',
+    ])("written as %s", (code) => {
+      const settings = (compilerOptions: object, rest: object = {}) =>
+        JSON.stringify({ compilerOptions, ...rest });
+      const KEEPS = settings({ verbatimModuleSyntax: true });
+
+      it.each<[string, Record<string, string>]>([
+        ["without the setting", {}],
+        [
+          "with the setting off",
+          { "tsconfig.json": settings({ verbatimModuleSyntax: false }) },
+        ],
+        [
+          "with the setting off over a base that has it on",
+          {
+            "tsconfig.json": settings(
+              { verbatimModuleSyntax: false },
+              { extends: "./base.json" },
+            ),
+            "base.json": KEEPS,
+          },
+        ],
+        [
+          "with an option that this TypeScript does not know",
+          { "tsconfig.json": settings({ newOption: true }) },
+        ],
+        [
+          "with the setting only in a project for other files",
+          {
+            "tsconfig.json": settings(
+              {},
+              { references: [{ path: "../sdk" }, { path: "./app.json" }] },
+            ),
+            "app.json": settings({}),
+            "../sdk/tsconfig.json": KEEPS,
+          },
+        ],
+      ])("leaves out the file %s", async (_, files) => {
+        for (const [path, text] of Object.entries(files)) write(path, text);
+        expect(await filesOf(code)).toEqual([]);
+      });
+
+      it.each<[string, Record<string, string>]>([
+        ["when the build keeps the import", { "tsconfig.json": KEEPS }],
+        [
+          "when the setting comes from a base",
+          {
+            "tsconfig.json": settings({}, { extends: "./base.json" }),
+            "base.json": KEEPS,
+          },
+        ],
+        [
+          "when the setting is in a referenced project, as Vite writes it",
+          {
+            "tsconfig.json":
+              '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }',
+            "tsconfig.app.json": `// Vite\n${KEEPS}`,
+          },
+        ],
+        [
+          "when a folder has settings of its own",
+          { "src/tsconfig.json": KEEPS },
+        ],
+        [
+          "with the older setting for this",
+          {
+            "tsconfig.json": settings({ importsNotUsedAsValues: "preserve" }),
+          },
+        ],
+        [
+          "when the base is not there",
+          { "tsconfig.json": '{ "extends": "@acme/tsconfig/web.json" }' },
+        ],
+        [
+          "when a referenced project is not there",
+          { "tsconfig.json": '{ "references": [{ "path": "./gone.json" }] }' },
+        ],
+        ["when nobody can read the settings", { "tsconfig.json": "{ oops" }],
+      ])("has the file %s", async (_, files) => {
+        for (const [path, text] of Object.entries(files)) write(path, text);
+        expect(await filesOf(code)).toEqual(TYPE_FILES);
+      });
+
+      it("notices a change of the setting, also in a base", async () => {
+        write("tsconfig.json", settings({}, { extends: "./base.json" }));
+        write("base.json", settings({}));
+        const card = component("card", code);
+        const before = (await reader.read([card])).card!.files;
+        expect(Object.keys(before)).not.toContain("src/lib/types.ts");
+        write("base.json", KEEPS);
+        const after = (await reader.read([card])).card!.files;
+        expect(Object.keys(after)).toContain("src/lib/types.ts");
+      });
+    });
+
+    describe("in an app that keeps the import", () => {
+      beforeEach(() =>
+        write(
+          "tsconfig.json",
+          '{ "compilerOptions": { "verbatimModuleSyntax": true } }',
+        ),
+      );
+      const RUNS = 'export { deep } from "./deep";';
+
+      it.each<[code: string, index: string, files: string[]]>([
+        // The index file runs, and it runs the file that declares the type.
+        [
+          'import { type T } from "../lib";',
+          'export type { T } from "./types";\nexport { t } from "./types";',
+          ["deep", "types"],
+        ],
+        [
+          'import { type T } from "../lib";',
+          'export type * from "./types";\nexport { t } from "./types";',
+          ["deep", "types"],
+        ],
+        [
+          'import { a, type T } from "../lib";',
+          'export type { T } from "./types";\nexport { t } from "./types";',
+          ["a", "deep", "types"],
+        ],
+        // Another file behind the index file runs it.
+        [
+          'import { type T } from "../lib";',
+          'export type { T } from "./types";\nexport { c } from "./c";',
+          ["deep", "types"],
+        ],
+        // The type goes through an index file that does not run itself.
+        [
+          'import { type T } from "../lib";',
+          'export type { T } from "./more";\nexport { t } from "./types";',
+          ["deep", "types"],
+        ],
+        [
+          'import { type T } from "../lib";',
+          'export { type T } from "./types";',
+          ["deep", "types"],
+        ],
+        // The file that declares the type does not run, and the other exports
+        // of an index file belong to no import that does not name them.
+        [
+          'import { type T } from "../lib";',
+          `export type { T } from "./types";\n${RUNS}`,
+          [],
+        ],
+        [
+          'import type { T } from "../lib";',
+          'export type { T } from "./types";\nexport { t } from "./types";',
+          [],
+        ],
+      ])("follows %s through an index file with %s", async (...row) => {
+        const [code, index, names] = row;
+        write("src/lib/c.ts", 'import "./types";\nexport const c = 1;\n');
+        write("src/lib/more/index.ts", 'export type { T } from "../types";\n');
+        write("src/lib/index.ts", `export * from "./a";\n${index}\n`);
+        const found = await filesOf(code);
+        expect(
+          found.filter((file) => file !== "src/lib/more/index.ts"),
+        ).toEqual(names.map((name) => `src/lib/${name}.ts`));
+      });
+
+      it("notices when the index file no longer runs the file", async () => {
+        const card = component("card", 'import { type T } from "../lib";');
+        const type = 'export type { T } from "./types";\n';
+        write("src/lib/index.ts", `${type}export { t } from "./types";\n`);
+        const before = (await reader.read([card])).card!;
+        write("src/lib/index.ts", type);
+        const after = (await reader.read([card])).card!;
+        expect(
+          listFileChanges(before.files, after).map(({ path }) => path),
+        ).toEqual(["src/lib/index.ts"]);
+      });
+    });
+
+    describe("with metadata for decorators", () => {
+      const METADATA =
+        '{ "compilerOptions": { "experimentalDecorators": true, "emitDecoratorMetadata": true } }';
+      const decorated = `import type { T } from "../lib/types";\nclass Box { @prop size!: T; }`;
+      beforeEach(() =>
+        write(
+          "src/lib/types.ts",
+          'import type { D } from "./deep";\nexport type T = D;\n',
+        ),
+      );
+
+      it("has the files that decide what the build writes", async () => {
+        write("tsconfig.json", METADATA);
+        expect(await filesOf(decorated)).toEqual(TYPE_FILES);
+      });
+
+      it("has them for a component that imports the class", async () => {
+        write("tsconfig.json", METADATA);
+        write("src/lib/box.ts", `${decorated}\nexport { Box };\n`);
+        expect(await filesOf('import { Box } from "../lib/box";')).toEqual([
+          "src/lib/box.ts",
+          ...TYPE_FILES,
+        ]);
+      });
+
+      it("leaves them out without the setting, and without a decorator", async () => {
+        expect(await filesOf(decorated)).toEqual([]);
+        write("tsconfig.json", METADATA);
+        expect(
+          await filesOf(
+            'import type { T } from "../lib/types";\n/** @param a */\nconst at = "@prop";',
+          ),
+        ).toEqual([]);
+      });
     });
 
     it.each<[code: string, index: string, files: string[]]>([
@@ -226,10 +441,16 @@ const load = () => import("../lib/lazy");`,
         'export type { b } from "./types";\nexport * from "./b";',
         ["b"],
       ],
+      ['import { T } from "../lib";', 'export { type T } from "./types";', []],
       [
         'import { T } from "../lib";',
-        'export { type T } from "./types";',
+        'export { t, type T } from "./types";',
         ["deep", "types"],
+      ],
+      [
+        'import { b, type T } from "../lib";',
+        'export { type T } from "./types";\nexport { b } from "./b";',
+        ["b"],
       ],
     ])(
       "follows %s through an index file with %s",

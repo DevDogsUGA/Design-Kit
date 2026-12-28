@@ -311,6 +311,67 @@ describe("an import of a type", () => {
     expect(changes).toEqual({});
   });
 
+  describe("that some builds keep", () => {
+    const settings = (compilerOptions: object) => ({
+      "apps/web/tsconfig.json": json({
+        compilerOptions: { paths: { "~/*": ["./src/*"] }, ...compilerOptions },
+      }),
+    });
+    const inline = 'import { type T } from "~/lib/types";';
+    const runs = {
+      "apps/web/src/lib/index.ts":
+        'export type { T } from "./types";\nexport { t } from "./types";\n',
+    };
+    const DECORATED =
+      'import type { T } from "~/lib/types";\nexport class Box { @prop size!: T; }';
+
+    it.each<[string, Record<string, string>, string[]]>([
+      ["the default settings", withCode(inline), []],
+      [
+        "verbatimModuleSyntax",
+        { ...withCode(inline), ...settings({ verbatimModuleSyntax: true }) },
+        ["ui/plain"],
+      ],
+      [
+        "settings that nobody can read",
+        {
+          ...withCode(inline),
+          "apps/web/tsconfig.json": json({
+            extends: "@acme/not-installed/web.json",
+            compilerOptions: { paths: { "~/*": ["./src/*"] } },
+          }),
+        },
+        ["ui/plain"],
+      ],
+      [
+        "an index file that runs the file",
+        {
+          ...withCode('import { type T } from "~/lib";'),
+          ...{ ...runs, ...settings({ verbatimModuleSyntax: true }) },
+        },
+        ["ui/plain"],
+      ],
+      [
+        "an index file and the default settings",
+        { ...withCode('import { type T } from "~/lib";'), ...runs },
+        [],
+      ],
+      [
+        "metadata for decorators",
+        {
+          ...withCode(DECORATED),
+          ...settings({ emitDecoratorMetadata: true }),
+        },
+        ["ui/plain"],
+      ],
+      ["a decorator without metadata", withCode(DECORATED), []],
+    ])("follows the settings of the app: %s", async (_, files, expected) => {
+      const { before, changes } = await between(files, edit);
+      expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
+      expect(Object.keys(changes)).toEqual(expected);
+    });
+  });
+
   it("counts when the file is also imported for its code", async () => {
     const code = 'import type { T } from "~/lib/types";\nimport "~/lib/types";';
     expect((await between(withCode(code), edit)).changes).toEqual({

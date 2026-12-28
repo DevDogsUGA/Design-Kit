@@ -852,6 +852,38 @@ describe("changed files", () => {
   });
 });
 
+describe("an approval of 0.5.0 that has the files behind types", () => {
+  const old = { "src/card.tsx": "1", "src/index.ts": "1", "src/types.ts": "1" };
+  const outdated = (now: Record<string, string>, withTypes: typeof old) =>
+    show(
+      facts({
+        items: [item("card", "Card")],
+        sources: {
+          card: {
+            uses: [],
+            files: now,
+            source: "2",
+            withTypes: { files: withTypes },
+          },
+        },
+        approvals: { card: { ...approval("card"), files: old } },
+      }),
+      "card",
+    ).approval?.outdated;
+
+  it("counts until something else changes", () => {
+    const now = { "src/card.tsx": "1", "src/index.ts": "2" };
+    expect(outdated(now, old)).toEqual([]);
+    expect(outdated(now, { ...old, "src/types.ts": "2" })).toEqual([]);
+    expect(
+      outdated(
+        { ...now, "src/card.tsx": "2" },
+        { ...old, "src/card.tsx": "2" },
+      ),
+    ).toEqual(["src/card.tsx changed"]);
+  });
+});
+
 describe("a file of another package that is missing", () => {
   const PALETTE = "../../packages/sdk/palette.css";
   const missing = [{ file: "packages/sdk/palette.css", package: "@acme/sdk" }];

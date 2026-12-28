@@ -75,6 +75,8 @@ export interface ItemFacts {
   source: string;
   /** As in `ItemSources`. */
   missing?: MissingFile[];
+  /** As in `ItemSources`, for the approvals of 0.5.0. */
+  withTypes?: { files: Record<string, string>; missing?: MissingFile[] };
 }
 
 export type DesignSource = Pick<ItemFacts, "files" | "source">;
@@ -1033,7 +1035,7 @@ function changedDecisions(
 
 function describeChanges(
   before: ApprovalFile["files"],
-  after: Pick<ItemFacts, "files" | "missing">,
+  after: Pick<ItemFacts, "files" | "missing" | "withTypes">,
 ): string[] {
   return listFileChanges(before, after).map(({ path, kind }) =>
     kind === "changed" ? `${path} changed` : `${path} is ${kind}`,
