@@ -349,7 +349,10 @@ export function createSourceFiles(
         );
         if (!isKnown) all.push(other);
       }
-      return sheet?.isGuess ? all.filter(({ kind }) => kind === "file") : all;
+      // A guess with nothing behind it is no path. A hidden file is something.
+      return sheet?.isGuess
+        ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
+        : all;
     }
 
     /** What Vite loads, for the studio and for a build. */
@@ -1035,6 +1038,8 @@ function parse(
     (isScript || isStyle || SHEET_FILE.test(file) || MDX_FILE.test(file))
       ? fileSpecifiers(text, file)
       : [];
+  // A guess can be the name of a token, and a promotion does not change it.
+  const paths = imports.filter(({ rule }) => rule !== "guess");
   return {
     imports,
     exports:
@@ -1049,7 +1054,7 @@ function parse(
     names:
       text === null
         ? NO_NAMES
-        : namesIn(replaceSpecifiers(text, imports, () => "")),
+        : namesIn(replaceSpecifiers(text, paths, () => "")),
     css: isStyle ? text : null,
   };
 }

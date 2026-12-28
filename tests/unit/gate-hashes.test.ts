@@ -1195,19 +1195,21 @@ describe("an import in Sass or Less", () => {
       ).toEqual({ "ui/plain": "changed" });
   });
 
-  it("is unknown when a link hides the file that only Sass loads", async () => {
-    const files = withSheet("a.scss", '@import "dep";', {
-      "_dep.scss": ".a { b: 1 }",
-    });
+  it.each<[text: string, files: Files, link: string]>([
+    ['@import "dep";', { "_dep.scss": ".a { b: 1 }" }, "_dep.import.scss"],
+    [
+      '@use "lib"; @include lib.load-css("dep");',
+      { "_lib.scss": '@forward "sass:meta";' },
+      "_dep.scss",
+    ],
+  ])("is unknown when %s with %o leads to a link", async (text, more, link) => {
     const { item } = await review({
-      files,
-      links: { [`${UI}/_dep.import.scss`]: "_unused.scss" },
+      files: withSheet("a.scss", text, more),
+      links: { [`${UI}/${link}`]: "_unused.scss" },
     });
     expect(item("plain")).toMatchObject({
       kind: "unknown",
-      reasons: [
-        `${UI}/_dep.import.scss is a link, and ${UI}/a.scss imports it`,
-      ],
+      reasons: [`${UI}/${link} is a link, and ${UI}/a.scss imports it`],
     });
   });
 

@@ -1094,6 +1094,17 @@ describe("the theme", () => {
     expect(await hashes(card, tabs)).toEqual(before);
   });
 
+  it("counts where a mixin of the app with the name load-css gets a token", async () => {
+    write("src/ui/_lib.scss", "@mixin load-css($a) { color: var($a); }");
+    write(
+      "src/ui/a.scss",
+      '@use "lib";\n.a { @include lib.load-css("--tab"); }\n',
+    );
+    const items = [component("card", 'import "./a.scss";'), component("tabs")];
+    const css = (tab: string) => `:root { --card: red; --tab: ${tab}; }\n`;
+    expect(await reopened(items, css("red"), css("blue"))).toEqual(["card"]);
+  });
+
   it("keeps its hash when a promotion changes the paths to a draft", async () => {
     const DRAFTS = DEFAULT_PATHS.draft;
     write(DRAFTS + "/logo.svg", "");
