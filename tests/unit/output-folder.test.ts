@@ -1,5 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -10,22 +12,26 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, win32 } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ReviewBundle } from "../../src/bundle/bundle-file";
 import {
   digestOfFiles,
+  findEmptyFolder,
   formatBundle,
   hashFiles,
   isInside,
+  isMountPoint,
   measureFolder,
   overlap,
+  recoverOutput,
   refusalOfFolder,
   replaceFolder,
 } from "../../src/bundle/output-folder";
@@ -123,6 +129,13 @@ describe("the folder of a bundle", () => {
     expect(refusalOfFolder(path("out"))).toBeNull();
     write("out/images/mine.png", "mine");
     expect(refusalOfFolder(path("out"))).toContain("Something changed");
+  });
+
+  it("cannot when someone added an empty folder", () => {
+    writeBundle();
+    mkdirSync(path("out/storybook/mine"));
+    expect(refusalOfFolder(path("out"))).toContain('"storybook/mine"');
+    expect(existsSync(path("out/storybook/mine"))).toBe(true);
   });
 
   onUnix("cannot when it has a link, also where the bundle had nothing", () => {
@@ -389,6 +402,188 @@ describe("replaceFolder", () => {
       expect(names()).toEqual(["out"]);
     });
   });
+
+  describe("after a run that was killed", () => {
+    /** Only the text "mine" is of a person. */
+    const refusal = (folder: string) =>
+      existsSync(folder) &&
+      readdirSync(folder).some(
+        (name) => readFileSync(join(folder, name), "utf8") === "mine",
+      )
+        ? "Mine."
+        : null;
+    /** The name of the work folder that a run of now has. */
+    let work = "";
+    const run = (text: string, out = "out") =>
+      replaceFolder({
+        ...{ out: path(out), refusal },
+        write: (folder) => {
+          work = basename(dirname(folder));
+          return put(text)(folder);
+        },
+      });
+    const recover = (out = "out") => recoverOutput(path(out), refusal);
+    /** The work folder of a run in the process `pid`, as its name says. */
+    const workOf = (pid: number, began = "00000000") => {
+      const [, start = ""] = /^(.*-)\d+-[0-9a-f]{8}-\w+$/.exec(work) ?? [];
+      return `${start}${pid}-${began}-abcdef`;
+    };
+    const { pid: dead } = spawnSync(process.execPath, ["--version"]);
+
+    beforeEach(async () => {
+      await run("1");
+    });
+
+    it("puts the old output back when no output is there", () => {
+      renameSync(path("out"), path("kept"));
+      write(`${workOf(dead)}/new/a.txt`, "half");
+      renameSync(path("kept"), path(`${workOf(dead)}/old`));
+      expect(recover()).toEqual({ isRestored: true, changed: [] });
+      expect(read("out/a.txt")).toBe("1");
+      expect(names()).toEqual(["out"]);
+      expect(recover()).toEqual({ isRestored: false, changed: [] });
+    });
+
+    it("puts it back with the edits of a person", () => {
+      rmSync(path("out"), { recursive: true });
+      write(`${workOf(dead)}/old/a.txt`, "mine");
+      expect(recover().isRestored).toBe(true);
+      expect(read("out/a.txt")).toBe("mine");
+    });
+
+    it("deletes what only Design-Kit wrote", () => {
+      write(`${workOf(dead)}/new/a.txt`, "half");
+      write(`${workOf(dead)}/old/a.txt`, "0");
+      write(`${workOf(dead)}/${keptName("0")}/a.txt`, "0");
+      expect(recover()).toEqual({ isRestored: false, changed: [] });
+      expect(names()).toEqual(["out"]);
+      expect(read("out/a.txt")).toBe("1");
+    });
+
+    it("keeps and names what a person changed", () => {
+      const folder = workOf(dead);
+      write(`${folder}/new/a.txt`, "half");
+      write(`${folder}/old/a.txt`, "mine");
+      write(`${folder}/${keptName("0")}/a.txt`, "mine");
+      write(`${folder}/notes/a.txt`, "0");
+      const changed = [keptName("0"), "notes", "old"].map((name) =>
+        path(`${folder}/${name}`),
+      );
+      // Each run says it until the person deletes them.
+      for (let time = 0; time < 2; time += 1)
+        expect(recover()).toEqual({ isRestored: false, changed });
+      expect(readdirSync(path(folder)).sort()).toEqual([
+        ...[keptName("0"), "notes", "old"],
+      ]);
+      expect(read("out/a.txt")).toBe("1");
+    });
+
+    it("never touches the folder of a run at work", async () => {
+      const running = workOf(process.ppid);
+      write(`${running}/old/a.txt`, "0");
+      const other = await replaceFolder({
+        ...{ out: path("out"), refusal },
+        write: async (folder) => {
+          await put("2")(folder);
+          expect(recover()).toEqual({ isRestored: false, changed: [] });
+          expect(readdirSync(folder)).toEqual(["a.txt"]);
+          return null;
+        },
+      });
+      expect(other.kind).toBe("written");
+      expect(read(`${running}/old/a.txt`)).toBe("0");
+    });
+
+    it.runIf(process.platform === "linux")(
+      "knows a new process that got the id of the dead one",
+      () => {
+        write(`${workOf(process.ppid, "0123abcd")}/new/a.txt`, "half");
+        // The run before this one can have had the id of this process.
+        write(`${workOf(process.pid, "0123abcd")}/new/a.txt`, "half");
+        recover();
+        expect(names()).toEqual(["out"]);
+      },
+    );
+
+    it("never touches the folder of another output", async () => {
+      rmSync(path("out"), { recursive: true });
+      write(`${workOf(dead)}/old/a.txt`, "1");
+      const folder = workOf(dead);
+      await run("2", "other");
+      expect(recover("other")).toEqual({ isRestored: false, changed: [] });
+      expect(read(`${folder}/old/a.txt`)).toBe("1");
+      expect(existsSync(path("out"))).toBe(false);
+    });
+
+    it("never touches a folder of a person with a similar name", () => {
+      const others = [".design-kit-notes", ".design-kit-abcdef", ".design-kit"];
+      for (const name of others) write(`${name}/old/a.txt`, "1");
+      expect(recover()).toEqual({ isRestored: false, changed: [] });
+      for (const name of others) expect(read(`${name}/old/a.txt`)).toBe("1");
+    });
+  });
+
+  describe("on a mount point", () => {
+    it.runIf(process.platform === "linux")("knows one before the build", () => {
+      expect(isMountPoint("/proc")).toBe(true);
+      expect(isMountPoint(root)).toBe(false);
+      expect(isMountPoint(path("none"))).toBe(false);
+    });
+
+    it.each(["EBUSY", "EXDEV"])(
+      "says what to do when the first move fails with %s",
+      async (code) => {
+        write("out/old.txt", "old");
+        const rename = () => {
+          throw Object.assign(new Error(`${code}: rename`), { code });
+        };
+        const options = { out: path("out"), refusal: allow, rename };
+        await expect(
+          replaceFolder({ ...options, write: put("new") }),
+        ).rejects.toThrow("Pass a folder inside it as --out");
+        expect(read("out/old.txt")).toBe("old");
+        expect(names()).toEqual(["out"]);
+      },
+    );
+  });
+
+  it("leaves no empty folder in the output", async () => {
+    await replaceFolder({
+      ...{ out: path("out"), refusal: allow },
+      write: async (folder) => {
+        mkdirSync(join(folder, "a/b/c"), { recursive: true });
+        mkdirSync(join(folder, "d/e"), { recursive: true });
+        writeFileSync(join(folder, "d/one.txt"), "1");
+        return put("new")(folder);
+      },
+    });
+    expect(readdirSync(path("out"), { recursive: true }).sort()).toEqual([
+      ...["a.txt", "d", join("d", "one.txt")],
+    ]);
+    expect(findEmptyFolder(path("out"))).toBeNull();
+    mkdirSync(path("out/d/mine"));
+    expect(findEmptyFolder(path("out"))).toBe("d/mine");
+  });
+
+  onUnix(
+    "keeps the permissions of the folder, and tells about others",
+    async () => {
+      const run = () =>
+        replaceFolder({ out: path("out"), refusal: allow, write: put("new") });
+      const modeOf = (name: string) => statSync(path(name)).mode & 0o777;
+      await run();
+      const usual = modeOf("out/a.txt");
+      chmodSync(path("out"), 0o711);
+      expect(await run()).not.toMatchObject({ kept: { hasOtherModes: true } });
+      expect(modeOf("out")).toBe(0o711);
+      chmodSync(path("out/a.txt"), 0o600);
+      expect(await run()).toMatchObject({ kept: { hasOtherModes: true } });
+      expect(modeOf("out/a.txt")).toBe(usual);
+      // The kept output still has what the person set.
+      const [kept = ""] = names();
+      expect(modeOf(`${kept}/a.txt`)).toBe(0o600);
+    },
+  );
 
   /** Fails from the second move on, `times` times. */
   const failingRename = (times: number) => {

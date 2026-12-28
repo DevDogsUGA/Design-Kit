@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -6,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -397,6 +399,45 @@ for (const [name, size] of [["film.mp4", ${bytes + 1}], ["short.mp4", ${bytes}]]
       writeStorybook();
       expect(await bundle()).toMatchObject({ code: 0 });
     });
+
+    it("comes back after a killed run moved it away", async () => {
+      await bundle("--head", HEAD);
+      const note = join(root, "note");
+      writeStorybook({
+        program: `writeFileSync(${JSON.stringify(note)}, out); process.exit(1);`,
+      });
+      await bundle();
+      const name = /\.design-kit-[^/\\]+/.exec(readFileSync(note, "utf8"))?.[0];
+      const { pid } = spawnSync(process.execPath, ["--version"]);
+      const left = join(
+        root,
+        (name ?? "").replace(/-\d+-[0-9a-f]{8}-/, `-${pid}-00000000-`),
+      );
+      mkdirSync(left);
+      renameSync(out, join(left, "old"));
+      // The build fails, and the old bundle is back all the same.
+      expect(await bundle()).toMatchObject({
+        code: 3,
+        result: {
+          diagnostics: [
+            { id: "bundle.output-restored" },
+            { id: "bundle.storybook-failed" },
+          ],
+        },
+      });
+      expect(written().head).toBe(HEAD);
+      expect(existsSync(left)).toBe(false);
+    });
+
+    it.runIf(process.platform === "linux")(
+      "cannot be a mount point",
+      async () => {
+        expect(await bundle("--out", "/proc")).toMatchObject({
+          code: 2,
+          ...diagnostic("bundle.out-is-mount-point", "volume of a container"),
+        });
+      },
+    );
 
     it("is refused when someone changes it during the build", async () => {
       await bundle();
