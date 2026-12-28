@@ -269,6 +269,21 @@ describe("replaceFolder", () => {
       expect(names()).toEqual([keptName("1"), keptName("3"), "out"].toSorted());
     });
 
+    it("keeps a save right after the last look at the old output", async () => {
+      await run("1");
+      await run("2", (from, to) => {
+        if (to === path("out"))
+          writeFileSync(join(dirname(from), "old/a.txt"), "mine");
+        renameSync(from, to);
+      });
+      const changed = [path(keptName("1"))];
+      expect(await run("3")).toEqual({
+        ...{ kind: "written" },
+        kept: { replaced: path(keptName("2")), changed },
+      });
+      expect(read(`${keptName("1")}/a.txt`)).toBe("mine");
+    });
+
     it("keeps one that someone changes right before its move", async () => {
       await run("1");
       await run("2");

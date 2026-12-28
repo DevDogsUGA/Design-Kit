@@ -566,6 +566,8 @@ export async function replaceFolder<Problem>({
     const problem = await write(next);
     if (problem !== null) return { kind: "failed", problem };
     removeEmptyFolders(next);
+    // Before the looks, so a save after the last one does not fit this code.
+    const code = codeOf(out);
     const reason = refusal(out);
     if (reason !== null) return { kind: "refused", reason };
     const hasOld = existsSync(out);
@@ -586,7 +588,7 @@ export async function replaceFolder<Problem>({
     if (late === null)
       return {
         kind: "written",
-        kept: hasOld ? keepOld() : { replaced: null, changed: [] },
+        kept: hasOld ? keepOld(code) : { replaced: null, changed: [] },
       };
     moveBack(new Error(late));
     return { kind: "refused", reason: late };
@@ -611,7 +613,7 @@ export async function replaceFolder<Problem>({
   }
 
   /** Runs when the new output is in its place, so nothing here may throw. */
-  function keepOld(): KeptOutput {
+  function keepOld(code: string | null): KeptOutput {
     const changed: string[] = [];
     if (removeEmpty(old)) return { replaced: null, changed };
     const parent = dirname(out);
@@ -619,20 +621,19 @@ export async function replaceFolder<Problem>({
     try {
       if (haveOtherModes(out, old)) modes = { hasOtherModes: true };
       for (const name of readdirSync(parent)) {
-        const code = codeOfKept(out, name);
-        if (code === null) continue;
+        const earlierCode = codeOfKept(out, name);
+        if (earlierCode === null) continue;
         const place = join(parent, name);
-        if (codeOf(place) !== code) {
+        if (codeOf(place) !== earlierCode) {
           changed.push(place);
           continue;
         }
         const earlier = join(work, name);
         rename(place, earlier);
         // Someone can save a file here too before the move.
-        if (codeOf(earlier) === code) unwanted.push(earlier);
+        if (codeOf(earlier) === earlierCode) unwanted.push(earlier);
         else changed.push(earlier);
       }
-      const code = codeOf(old);
       if (code === null) return { replaced: old, changed, ...modes };
       const place = join(parent, startOfKept(out) + code);
       rename(old, place);

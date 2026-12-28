@@ -14,6 +14,9 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { findRemoteBindings } from "../../src/review/site-cloudflare";
 
+/** Windows needs a right for links. */
+const onUnix = it.skipIf(process.platform === "win32");
+
 let app: string;
 beforeEach(() => {
   app = mkdtempSync(join(tmpdir(), "design-kit-cloudflare-"));
@@ -364,6 +367,54 @@ export default [proxy(), proxy({ persist: { path: "data" } }), own({ persistStat
     expect(read(join(app, "copy/2/v3/d1/data.sqlite"))).toBe("other rows");
     expect(read(join(app, "copy/3/v3/d1/data.sqlite"))).toBe("shared rows");
     expect(existsSync(join(app, "copy/3/v3/observability"))).toBe(false);
+  });
+
+  onUnix("is a copy behind links too, so no page changes the app's own", () => {
+    writePackages(DEV_API);
+    write(STATE, "rows");
+    write("shared/kv/blob", "shared rows");
+    write("shared/one.sqlite", "one row");
+    const link = (to: string, from: string) =>
+      symlinkSync(to, join(app, ".wrangler/state/v3", from));
+    link("../../../shared/kv", "kv");
+    link("../../../../shared/one.sqlite", "d1/one.sqlite");
+    link("../../../../shared", "d1/shared");
+    const { result } = run(
+      `${IMPORTS}
+import { writeFileSync } from "node:fs";
+const { path } = own();
+for (const file of ["kv/blob", "d1/one.sqlite", "d1/shared/kv/blob"])
+  writeFileSync(path + "/v3/" + file, "changed");
+export default path;`,
+    );
+    expect(result).toBe(copy());
+    expect(read(join(app, "shared/kv/blob"))).toBe("shared rows");
+    expect(read(join(app, "shared/one.sqlite"))).toBe("one row");
+    expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
+  });
+
+  onUnix("has no link that leads nowhere, around, or to the copy", () => {
+    writePackages(DEV_API);
+    write(STATE, "rows");
+    write(".wrangler/state/v3/kv/blob", "blob");
+    const link = (to: string, from: string) =>
+      symlinkSync(to, join(app, ".wrangler/state/v3", from));
+    link("nowhere", "gone");
+    link("nowhere", "d1/gone");
+    link("..", "d1/up");
+    link("../kv", "d1/kv");
+    link("../d1", "kv/d1");
+    link(app, "app");
+    link(app, "d1/app");
+    expect(run(`${IMPORTS}\nexport default own();`).result).toEqual({
+      path: copy(),
+    });
+    expect(read(copy("v3/d1/data.sqlite"))).toBe("rows");
+    expect(read(copy("v3/d1/kv/blob"))).toBe("blob");
+    const missing = ["gone", "app", "d1/gone", "d1/up", "d1/app", "d1/kv/d1"];
+    expect(missing.filter((name) => existsSync(copy(`v3/${name}`)))).toEqual(
+      [],
+    );
   });
 
   it("comes from the other folder that version 2 of the Vite plugin uses", () => {

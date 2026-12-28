@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -430,19 +431,39 @@ function createCopies(folder: string): CopyOf {
     const copy = join(folder, String(copies.size + 1));
     copies.set(from, copy);
     mkdirSync(join(copy, "v3"), { recursive: true });
+    const isWanted = (file: string) =>
+      // Traces of old requests, which no page reads.
+      basename(file) !== "observability" && hasEnd(file);
     for (const name of existsSync(from) ? readdirSync(from) : []) {
       const entry = join(from, name);
-      // Node refuses to copy a folder into itself.
-      if (!`${root}${sep}`.startsWith(entry + sep))
+      // Node looks at the entry itself before it calls the filter.
+      if (isWanted(entry))
         cpSync(entry, join(copy, "v3", name), {
           recursive: true,
-          // Traces of old requests, which no page reads.
-          filter: (file) => basename(file) !== "observability",
+          // A page would change the app's own data through a link. Node 22 and
+          // 24 follow the links inside a folder only when there is a filter.
+          dereference: true,
+          filter: isWanted,
         });
     }
     return copy;
+
+    /** False for a link to nowhere, and for a folder that has itself in it. */
+    function hasEnd(file: string): boolean {
+      const place = existsSync(file) ? realPath(file) : null;
+      // The copies are in it too, and Node refuses to copy a folder into itself.
+      if (place === null || isIn(root, place)) return false;
+      if (!lstatSync(file).isSymbolicLink()) return true;
+      for (let at = dirname(file); at !== from; at = dirname(at))
+        if (isIn(realPath(at), place)) return false;
+      return !isIn(from, place);
+    }
   };
 }
+
+/** Both are real paths. True also when they are the same. */
+const isIn = (path: string, folder: string): boolean =>
+  `${path}${sep}`.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
 /** One path for each folder, also for one that does not exist yet. */
 function realPath(path: string): string {
