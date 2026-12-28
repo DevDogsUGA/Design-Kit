@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, normalize } from "node:path";
 import { ts } from "ts-morph";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AddDeps, runAdd } from "../../src/cli/add";
@@ -532,8 +532,8 @@ describe("corrections", () => {
       });
     };
     /** The file that TypeScript finds for an import of a draft. */
-    const resolveType = (specifier: string) =>
-      ts.resolveModuleName(
+    const resolveType = (specifier: string) => {
+      const { resolvedModule } = ts.resolveModuleName(
         specifier,
         join(dir, DRAFT, "dialog.stories.tsx"),
         {
@@ -542,7 +542,10 @@ describe("corrections", () => {
           jsx: ts.JsxEmit.ReactJSX,
         },
         ts.sys,
-      ).resolvedModule?.resolvedFileName;
+      );
+      // TypeScript writes "/" on Windows too.
+      return resolvedModule && normalize(resolvedModule.resolvedFileName);
+    };
 
     it.each<[string, Record<string, string>]>([
       ["#ui/button", { "#ui/*": `./${UI}/*.tsx` }],
