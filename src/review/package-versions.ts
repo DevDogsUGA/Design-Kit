@@ -14,6 +14,8 @@ const SECTIONS = [
   "optionalDependencies",
   "peerDependencies",
 ];
+/** Leads to a folder or a file. */
+const LOCAL_RANGE = /^(workspace|file|link|portal):/;
 /** Files that can set the version of a package for the whole repository. */
 const SHARED_FILES = ["pnpm-workspace.yaml", ".yarnrc.yml", "package.json"];
 
@@ -29,8 +31,10 @@ export interface PackageVersions {
   isAsked: (name: string, from: string) => boolean;
   /**
    * The package.json that asks for the package, and its range, when it has the
-   * package only in `optionalDependencies` or as an optional peer. Null for every
-   * other package.
+   * package only in `optionalDependencies` or as an optional peer. The default
+   * branch has to say the same, or a pull request could mark a package that
+   * nobody can look into. Null for every other package, and for each one with a
+   * folder in the commit, whose files belong into the hash.
    */
   optionalOf: (
     name: string,
@@ -132,30 +136,50 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       : `${changed} can set another version of ${name} than on the default branch`;
   }
 
+  function problemOf(name: string, from: string, isLocal = false) {
+    if (root === installed) return null;
+    const key = `${name} ${isLocal}\n${dirname(from)}`;
+    let answer = answers.get(key);
+    if (answer === undefined) {
+      answer = compare(name, from, isLocal);
+      answers.set(key, answer);
+    }
+    return answer;
+  }
+
+  function isOptionalIn(base: string, name: string, from: string): boolean {
+    const { manifest, asked } = findAsked(base, name, from);
+    const peer = valueOf(manifest?.peerDependenciesMeta, name);
+    return (
+      asked.length > 0 &&
+      asked.every(
+        ({ section, range }) =>
+          !LOCAL_RANGE.test(range) &&
+          (section === "optionalDependencies" ||
+            (section === "peerDependencies" &&
+              valueOf(peer, "optional") === true)),
+      )
+    );
+  }
+
   return {
-    problemOf(name, from, isLocal = false) {
-      if (root === installed) return null;
-      const key = `${name} ${isLocal}\n${dirname(from)}`;
-      let answer = answers.get(key);
-      if (answer === undefined) {
-        answer = compare(name, from, isLocal);
-        answers.set(key, answer);
-      }
-      return answer;
-    },
+    problemOf,
     isAsked: (name, from) => findRanges(root, name, from).length > 0,
     optionalOf(name, from) {
-      const { folder, manifest, asked } = findAsked(root, name, from);
-      const peer = valueOf(manifest?.peerDependenciesMeta, name);
-      const isOptional = ({ section }: { section: string }) =>
-        section === "optionalDependencies" ||
-        (section === "peerDependencies" && valueOf(peer, "optional") === true);
-      return asked.length > 0 && asked.every(isOptional)
-        ? {
-            manifest: join(root, folder, "package.json"),
-            range: asked.map(({ range }) => range).join(" and "),
-          }
-        : null;
+      const isOptional =
+        [root, installed].every((base) => isOptionalIn(base, name, from)) &&
+        problemOf(name, from) === null;
+      folders ??= findFolders();
+      // A range such as "^1.0.0" can also lead to a package of the repository.
+      if (!isOptional || folders.has(name)) return null;
+      return {
+        manifest: join(
+          root,
+          findAsked(root, name, from).folder,
+          "package.json",
+        ),
+        range: findRanges(root, name, from).join(" and "),
+      };
     },
     foldersOf(name, from, isCopy = false) {
       const isLocal = findRanges(root, name, from).some(

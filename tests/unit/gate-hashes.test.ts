@@ -926,30 +926,44 @@ describe("a package whose sources the app names", () => {
     expect(await changesOf({ [index]: `${INDEX}"use client";\n` })).toEqual({});
   });
 
-  it("does not wait for an optional package that nobody installed", async () => {
-    const adapter = "packages/sdk/src/adapter.ts";
-    const withRange = (range: string): Files => ({
-      [adapter]: 'export * from "renderer";\n',
+  it("waits for no package that the default branch has as optional and did not install", async () => {
+    const adapter = {
+      "packages/sdk/src/adapter.ts": 'export * from "renderer";\n',
+    };
+    const asks = (range: string, optional = true): Files => ({
       "packages/sdk/package.json": json({
         ...SDK,
         peerDependencies: { renderer: range },
-        peerDependenciesMeta: { renderer: { optional: true } },
+        ...(optional && {
+          peerDependenciesMeta: { renderer: { optional: true } },
+        }),
       }),
     });
-    const edit = { "packages/sdk/src/logo.ts": "export const Logo = 2;\n" };
-    const badge = { "ui/badge": "changed" };
-    expect(await changesOf(edit, withRange("^1.0.0"), {} as never)).toEqual(
-      badge,
-    );
-    // Without the mark, the default branch has to install it.
-    const required = json({ ...SDK, peerDependencies: { renderer: "^1.0.0" } });
-    expect(
-      await changesOf(
-        edit,
-        { ...withRange("^1.0.0"), "packages/sdk/package.json": required },
-        {} as never,
-      ),
-    ).toEqual({ "ui/badge": "unknown" });
+    const kindWith = async (there: Files, now: Files) => {
+      const items = await readReviewHashes({
+        root: checkout({ files: { ...files, ...adapter, ...now } }),
+        app: "apps/web",
+        installed: checkout({ ...INSTALL, files: { ...files, ...there } }),
+      });
+      return items["apps/web/src/ui/badge.stories.tsx"]?.kind;
+    };
+    const own = {
+      "packages/renderer/package.json": json({ name: "renderer" }),
+      "packages/renderer/index.js": "export const a = 1;\n",
+    };
+    const cases: [string, Files, Files, string][] = [
+      ["both", asks("^1.0.0"), asks("^1.0.0"), "known"],
+      // A pull request cannot give the mark, or a range, on its own.
+      ["new mark", asks("^1.0.0", false), asks("^1.0.0"), "unknown"],
+      ["new package", {}, asks("^1.0.0"), "unknown"],
+      ["new range", asks("^1.0.0"), asks("^2.0.0"), "unknown"],
+      ["no mark", asks("^1.0.0", false), asks("^1.0.0", false), "unknown"],
+      // The package manager links a package of the repository.
+      ["own", asks("^1.0.0"), { ...asks("^1.0.0"), ...own }, "unknown"],
+      ["folder", asks("workspace:*"), asks("workspace:*"), "unknown"],
+    ];
+    for (const [name, there, now, kind] of cases)
+      expect([name, await kindWith(there, now)]).toEqual([name, kind]);
   });
 
   it("notices when exports lead to another built file", async () => {
