@@ -4016,6 +4016,7 @@ describe("Vue, Svelte and Astro files", () => {
         '    <img src="~/assets/hero.png" />',
         '    <img src="./does-not-exist.png" />',
         '    <img src="~/assets/missing.png" />',
+        '    <a href="fades">link</a>',
         '    <img src="/images/banner.png" />',
         "  </div>",
         "</template>",

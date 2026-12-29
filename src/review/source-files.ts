@@ -471,120 +471,47 @@ export function createSourceFiles(
       isType = false,
       info?: ImportInfo,
     ): Target[] {
-      if (SHEET_FILE.test(from)) {
-        const sheet = sheetImport(specifier, from);
-        const others = sheet ? findOthers(specifier, from, sheet.loaders) : [];
-        const isOnlyThere =
-          others.length > 0 && resolveAny(specifier, from, false) === null;
-        const all = isOnlyThere ? [] : resolveModes(specifier, from, isType);
-        appendUnique(all, others);
-        // A guess with nothing behind it is no path. A hidden file is something.
-        return sheet?.isGuess
-          ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
-          : all;
-      }
-      if (
-        info &&
+      const sheet = SHEET_FILE.test(from) ? sheetImport(specifier, from) : null;
+      const primary: Loader = info?.loader ?? loaderOf(from);
+      const meta: SheetMeta | undefined =
+        sheet ??
+        (info &&
         (info.loader !== undefined ||
           info.rule !== undefined ||
           info.isUnclear ||
           info.isOptional)
-      ) {
-        const primary: Loader = info.loader ?? loaderOf(from);
-        if (!isSheetLoader(primary) && info.rule === "guess") {
-          return resolveMarkupGuess(specifier, from);
-        }
-        const meta: SheetMeta = {
-          isUnclear: info.isUnclear === true,
-          isOptional: info.isOptional === true,
-          isGuess: info.rule === "guess",
-        };
-        const loaders = isSheetLoader(primary)
-          ? loadersOf(from, info)
-          : [primary];
-        const others = isSheetLoader(primary)
-          ? findOthers(specifier, from, loaders, primary, meta)
-          : [];
-        const isOnlyThere =
-          others.length > 0 &&
-          resolveAny(specifier, from, false, primary, meta) === null;
-        const all = isOnlyThere
-          ? []
-          : resolveModes(specifier, from, isType, primary, meta);
-        appendUnique(all, others);
-        return meta.isGuess
-          ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
-          : all;
+          ? {
+              isUnclear: info.isUnclear === true,
+              isOptional: info.isOptional === true,
+              isGuess: info.rule === "guess",
+            }
+          : undefined);
+      if (!meta) return resolveModes(specifier, from, isType);
+      if (!isSheetLoader(primary) && meta.isGuess) {
+        return resolveModes(specifier, from, isType, primary, meta).filter(
+          (target) =>
+            target.kind === "file" ||
+            (target.kind === "unknown" && target.problem.isHidden) ||
+            (target.kind === "package" && target.chosen !== undefined),
+        );
       }
-      return resolveModes(specifier, from, isType);
-    }
-
-    /**
-     * Resolves a markup asset path such as `<img src="./logo.png">` or
-     * `src="@/assets/logo.png"`. Counts the file when the path leads to one,
-     * flags a hidden link, and ignores paths that lead nowhere.
-     */
-    function resolveMarkupGuess(specifier: string, from: string): Target[] {
-      const path = withoutQuery(specifier);
-      if (path.startsWith("#")) {
-        const mapped = finder.findImport(path, from, "script", false);
-        if (!mapped) return [NO_TARGET];
-        if (/^\.{1,2}\//.test(mapped.target)) {
-          const wanted = join(dirname(mapped.from), mapped.target);
-          const file = findFile(wanted, "script");
-          if (file !== null) {
-            return [
-              withChoice(
-                mapped.from,
-                mapped.target,
-                followPath(wanted, file, mapped.from, "script"),
-              ),
-            ];
-          }
-          const reason =
-            commit && isInside(commit.root, wanted)
-              ? commit.hiddenBy(wanted)
-              : null;
-          return [reason ? hidden(reason) : NO_TARGET];
-        }
-        const entry = finder.find(mapped.target, mapped.from, "script", false);
-        const file = entry?.target ? findFile(entry.target, "script") : null;
-        return file !== null
-          ? [
-              withChoice(
-                mapped.from,
-                mapped.target,
-                followPath(entry!.target!, file, mapped.from, "script"),
-              ),
-            ]
-          : [NO_TARGET];
-      }
-      const wanted = findWanted(path, from, "script");
-      if (wanted !== null) {
-        const file = findFile(wanted, "script");
-        if (file !== null) {
-          const target = followPath(wanted, file, from, "script");
-          if (!commit || target.kind !== "package" || /^[./]/.test(path))
-            return [target];
-          const folder = findSettingsFolder(commit, from);
-          const place = placeInCommit(commit, wanted);
-          const chosen = `./${toPosixPath(relative(folder, place))}`;
-          return [withChoice(join(folder, "tsconfig.json"), chosen, target)];
-        }
-        const reason =
-          commit && isInside(commit.root, wanted)
-            ? commit.hiddenBy(wanted)
-            : null;
-        return [reason ? hidden(reason) : NO_TARGET];
-      }
-      const entry = finder.find(path, from, "script", false);
-      if (entry?.target) {
-        const file = findFile(entry.target, "script");
-        if (file !== null) {
-          return [chosenBy(join(entry.folder, "package.json"), follow(file))];
-        }
-      }
-      return [NO_TARGET];
+      const loaders =
+        sheet?.loaders ??
+        (isSheetLoader(primary) ? loadersOf(from, info) : [primary]);
+      const others = isSheetLoader(primary)
+        ? findOthers(specifier, from, loaders, primary, meta)
+        : [];
+      const isOnlyThere =
+        others.length > 0 &&
+        resolveAny(specifier, from, false, primary, meta) === null;
+      const all = isOnlyThere
+        ? []
+        : resolveModes(specifier, from, isType, primary, meta);
+      appendUnique(all, others);
+      // A guess with nothing behind it is no path. A hidden file is something.
+      return meta.isGuess
+        ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
+        : all;
     }
 
     /** What Vite loads, for the studio and for a build. */

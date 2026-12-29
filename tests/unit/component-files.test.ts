@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   COMPONENT_FILE,
+  decodeHtmlReferences,
   findComponentParts,
   readComponentFile,
 } from "../../src/core/component-files";
@@ -397,20 +398,116 @@ describe("hidden text and overlapping ranges", () => {
   });
 });
 
-describe("linear time on 1 MB hostile files", () => {
-  it("reads 1 MB of <script tags quickly", () => {
+describe("HTML character references and block type attributes", () => {
+  it("decodes numeric and path-safe named references and reports unknown ones", () => {
+    expect(decodeHtmlReferences("./real&#49;.png")).toEqual({
+      text: "./real1.png",
+      unknown: [],
+    });
+    expect(decodeHtmlReferences("./real&#x31;&period;png")).toEqual({
+      text: "./real1.png",
+      unknown: [],
+    });
+    expect(decodeHtmlReferences("./caf&eacute;.png")).toEqual({
+      text: "./caf&eacute;.png",
+      unknown: ["&eacute;"],
+    });
+    expect(decodeHtmlReferences("./x&#0;.png")).toEqual({
+      text: "./x&#0;.png",
+      unknown: ["&#0;"],
+    });
+  });
+
+  it("handles type attributes on script and style blocks and expression langs", () => {
+    const svelteTs =
+      '<script type="ts">const v = <string>x; import "./a";</script>';
+    expect(readPaths(svelteTs, "a.svelte")).toEqual({
+      imports: ["./a"],
+      problems: [],
+    });
+
+    const moduleAndLang =
+      '<script type="module" lang="ts">const v = <string>x; import "./a";</script>';
+    expect(readPaths(moduleAndLang, "a.vue")).toEqual({
+      imports: ["./a"],
+      problems: [],
+    });
+
+    const jsonLd =
+      '<script type="application/ld+json">{"@type":"Thing"}</script>';
+    expect(readPaths(jsonLd, "a.astro")).toEqual({
+      imports: [],
+      problems: [],
+    });
+
+    const coffeeType = '<script type="text/coffeescript">a = 1</script>';
+    expect(
+      readComponentFile(coffeeType, "a.svelte", "src/a.svelte").problems,
+    ).toEqual([
+      {
+        text: expect.stringMatching(/src\/a\.svelte.*text\/coffeescript/i),
+        isHidden: true,
+      },
+    ]);
+
+    const scssType = '<style type="text/scss">@use "./colors";</style>';
+    const scssResult = readComponentFile(scssType, "a.svelte");
+    expect(scssResult.problems).toEqual([]);
+    expect(scssResult.imports).toMatchObject([
+      { text: "./colors", loader: "sass", rule: "use" },
+    ]);
+
+    const exprLang = '<style lang={styleLang}>@use "./colors";</style>';
+    expect(
+      readComponentFile(exprLang, "a.svelte", "src/a.svelte").problems,
+    ).toEqual([
+      {
+        text: expect.stringMatching(/src\/a\.svelte.*\{styleLang\}/),
+        isHidden: true,
+      },
+    ]);
+
+    const braceWithGt =
+      '<script data-ok={a > b}>import "./a";</script><p>hi</p>';
+    expect(readPaths(braceWithGt, "a.svelte")).toEqual({
+      imports: ["./a"],
+      problems: [],
+    });
+  });
+
+  it("skips data URL commas inside srcset without emitting base64 guesses", () => {
+    const text =
+      '<template><picture><source srcset="data:image/png;base64,iVBORw0KGgo= 1x, ./logo.png 2x"></picture></template>';
+    const { imports, problems } = readComponentFile(text, "a.vue");
+    expect(problems).toEqual([]);
+    expect(imports.map((entry) => entry.text)).toEqual(["./logo.png"]);
+  });
+});
+
+describe("character budget on 1 MB hostile files", () => {
+  it("stops on 1 MB of <script tags quickly with a problem", () => {
     const unclosed = "<script ".repeat(130_000);
     const start1 = performance.now();
     const res1 = readComponentFile(unclosed, "hostile.vue", "src/hostile.vue");
     const ms1 = performance.now() - start1;
-    expect(res1.problems).toHaveLength(1);
+    expect(res1.problems).toEqual([
+      {
+        text: expect.stringMatching(/src\/hostile\.vue.*too many/i),
+        isHidden: true,
+      },
+    ]);
     expect(ms1).toBeLessThan(2000);
 
     const closed = `${"<script>".repeat(130_000)}</script>`;
     const start2 = performance.now();
     const res2 = readComponentFile(closed, "hostile.vue", "src/hostile.vue");
     const ms2 = performance.now() - start2;
-    expect(res2.problems).toEqual([]);
+    expect(res2.problems).toEqual([
+      {
+        text: expect.stringMatching(/src\/hostile\.vue.*too many/i),
+        isHidden: true,
+      },
+    ]);
     expect(ms2).toBeLessThan(2000);
 
     const singleAngle = `${"<script ".repeat(130_000)}></script>`;
@@ -421,7 +518,12 @@ describe("linear time on 1 MB hostile files", () => {
       "src/hostile.vue",
     );
     const ms3 = performance.now() - start3;
-    expect(res3.problems).toEqual([]);
+    expect(res3.problems).toEqual([
+      {
+        text: expect.stringMatching(/src\/hostile\.vue.*too many/i),
+        isHidden: true,
+      },
+    ]);
     expect(ms3).toBeLessThan(2000);
   });
 
