@@ -237,7 +237,12 @@ export function readComponentFile(
   }
 
   for (const style of parts.styles) {
-    const loader = style.syntax === "css" ? "css" : style.syntax === "less" ? "less" : "sass";
+    const loader =
+      style.syntax === "css"
+        ? "css"
+        : style.syntax === "less"
+          ? "less"
+          : "sass";
     const specifiers =
       style.syntax === "css"
         ? cssSpecifiers(style.text)
@@ -894,9 +899,14 @@ function isAssetGuess(value: string): boolean {
  * wins over a markup guess at the same range, and a runtime import wins over a
  * type-only one when overlapping hidden-text parses find the same specifier.
  */
-function mergeSpecifiers(specifiers: readonly ModuleSpecifier[]): ModuleSpecifier[] {
+function mergeSpecifiers(
+  specifiers: readonly ModuleSpecifier[],
+): ModuleSpecifier[] {
   const sorted = [...specifiers].sort(
-    (a, b) => a.start - b.start || a.end - b.end || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0),
+    (a, b) =>
+      a.start - b.start ||
+      a.end - b.end ||
+      (a.text < b.text ? -1 : a.text > b.text ? 1 : 0),
   );
   const byRange = new Map<string, ModuleSpecifier[]>();
   for (const specifier of sorted) {

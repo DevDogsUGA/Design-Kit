@@ -170,9 +170,9 @@ describe("scripts in Vue, Svelte and Astro", () => {
       problems: [],
     });
 
-    const astro = [
-      "<div>{await import(/* chunk */ `./extra.ts`)}</div>",
-    ].join("\n");
+    const astro = ["<div>{await import(/* chunk */ `./extra.ts`)}</div>"].join(
+      "\n",
+    );
     expect(readPaths(astro, "card.astro")).toEqual({
       imports: ["./extra.ts"],
       problems: [],
@@ -428,7 +428,11 @@ describe("linear time on 1 MB hostile files", () => {
   it("reads 1 MB of --- lines in Astro quickly", () => {
     const dashes = "---\n".repeat(250_000);
     const start1 = performance.now();
-    const res1 = readComponentFile(dashes, "hostile.astro", "src/hostile.astro");
+    const res1 = readComponentFile(
+      dashes,
+      "hostile.astro",
+      "src/hostile.astro",
+    );
     const ms1 = performance.now() - start1;
     expect(res1.problems).toEqual([]);
     expect(ms1).toBeLessThan(2000);

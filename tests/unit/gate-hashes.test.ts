@@ -4103,7 +4103,7 @@ describe("Vue, Svelte and Astro files", () => {
         "apps/web/src/ui/open-script.vue": '<script>import "./a";\n',
         "apps/web/src/ui/open-script.stories.tsx":
           'import O from "./open-script.vue";\nexport default { component: O };\n',
-        "apps/web/src/ui/open-style.svelte": '<style>.a { color: red; }\n',
+        "apps/web/src/ui/open-style.svelte": "<style>.a { color: red; }\n",
         "apps/web/src/ui/open-style.stories.tsx":
           'import O from "./open-style.svelte";\nexport default { component: O };\n',
         "apps/web/src/ui/open-front.astro": '---\nimport "./a";\n',
@@ -4240,7 +4240,10 @@ describe("Vue, Svelte and Astro files", () => {
     );
     expect(result.stem?.problems).toBeUndefined();
     expect(result.bad?.problems).toEqual([
-      { text: expect.stringMatching(/src\/ui\/bad\.vue.*pug/i), isHidden: true },
+      {
+        text: expect.stringMatching(/src\/ui\/bad\.vue.*pug/i),
+        isHidden: true,
+      },
     ]);
   });
 });

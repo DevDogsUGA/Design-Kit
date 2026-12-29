@@ -454,7 +454,12 @@ export function createSourceReader({
       for (const file of running)
         for (const entry of load(file)?.imports ?? []) {
           if (entry.isSearched || entry.isType) continue;
-          for (const target of files.resolveAll(entry.text, file, false, entry)) {
+          for (const target of files.resolveAll(
+            entry.text,
+            file,
+            false,
+            entry,
+          )) {
             if (target.kind === "file" && !themeFiles.has(target.file))
               running.add(target.file);
             if (target.kind === "built")
@@ -544,7 +549,12 @@ export function createSourceReader({
         for (const entry of source?.imports ?? []) {
           // The browser loads nothing for a type.
           if (entry.isSearched || entry.isType) continue;
-          for (const target of files.resolveAll(entry.text, file, false, entry)) {
+          for (const target of files.resolveAll(
+            entry.text,
+            file,
+            false,
+            entry,
+          )) {
             const more = nothingReached();
             const behindIt =
               target.kind === "file" ? [target.file] : note(target, more);

@@ -1570,7 +1570,12 @@ function parse(
       const scan = readComponentFile(text, file, place);
       imports = scan.imports;
       problems = scan.problems;
-    } else if (isScript || isStyle || SHEET_FILE.test(file) || MDX_FILE.test(file)) {
+    } else if (
+      isScript ||
+      isStyle ||
+      SHEET_FILE.test(file) ||
+      MDX_FILE.test(file)
+    ) {
       imports = fileSpecifiers(text, file);
     }
   }
@@ -1611,7 +1616,8 @@ function parseTags(
   if (content.includes(0)) return { readsTags: false };
   const text = content.toString("utf8");
   const isStory = STORY_SUFFIX.test(file);
-  const same = isStory && SCRIPT_FILE.test(file) ? withSameStatus(content, file) : null;
+  const same =
+    isStory && SCRIPT_FILE.test(file) ? withSameStatus(content, file) : null;
   const setupComponentReceivers =
     isSetup && COMPONENT_FILE.test(file)
       ? [

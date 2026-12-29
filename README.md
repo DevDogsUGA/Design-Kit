@@ -439,8 +439,9 @@ These changes hold nothing back. The notes in the summary name the first seven:
 - Another version of a package in a `package.json`, when no changed component imports it.
 - A story that is gone or renamed to something else while its component stays, and an app that moved to another folder. Only a component with a story in a checked app needs a review. A story that is gone waits only when a new app could show it, when a link or a submodule took the place of its folder, or when its file is still there and only code names the stories.
 - An edit of a story that only the code of the Storybook config names, or that is outside the app. A note also says when code can add stories to a list.
-- An edit of a file behind a story of another type than TypeScript, JavaScript or MDX, such as `.svelte`. When the config of Storybook names such a story as text, a new or edited one holds the status back, because Design-Kit cannot check it.
-- A file that only `import.meta.glob`, an alias in the Vite config or a build script names.
+- An edit of a file behind a story of another type than TypeScript, JavaScript, MDX, Vue, Svelte or Astro, such as `.marko`. When the config of Storybook names such a story as text, a new or edited one holds the status back, because Design-Kit cannot check it.
+- A file that only `import.meta.glob`, `Astro.glob`, an alias in the Vite config or a build script names.
+- A component that a plugin imports by its tag alone, such as with `unplugin-vue-components` or Nuxt.
 - The source of a file in `public` that a build writes and Git ignores.
 - A Git ignore rule that changes in which files Tailwind looks for classes.
 - The source of a generated file outside a package, when an alias in `tsconfig.json` has the name of that package and leads to the file. A switch of the alias counts.

@@ -58,7 +58,8 @@ export function fileSpecifiers(
   file: string,
 ): ModuleSpecifier[] {
   if (SCRIPT_FILE.test(file)) return moduleSpecifiers(content, file);
-  if (COMPONENT_FILE.test(file)) return readComponentFile(content, file).imports;
+  if (COMPONENT_FILE.test(file))
+    return readComponentFile(content, file).imports;
   const syntax = syntaxOf(file);
   if (syntax !== null) return sheetImports(content, syntax);
   if (MDX_FILE.test(file)) {
