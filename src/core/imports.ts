@@ -1,13 +1,15 @@
 /** Import paths in every kind of file that an app's source can import. */
 import { basename, dirname, join } from "node:path";
+import { COMPONENT_FILE, readComponentFile } from "./component-files";
 import { type FileHost, findImportedFile } from "./paths";
-import { sheetImports, type SheetSyntax } from "./sheet-imports";
+import { cssSpecifiers, sheetImports, type SheetSyntax } from "./sheet-imports";
 import {
   hasSyntaxErrors,
   type ModuleSpecifier,
   moduleSpecifiers,
 } from "./stories";
 
+export { COMPONENT_FILE };
 export const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 export const MDX_FILE = /\.mdx$/;
 /** The only style sheets that the theme and a browser can read as they are. */
@@ -37,9 +39,9 @@ export function loaderOf(file: string): Loader {
  */
 export function loadersOf(
   file: string,
-  { rule }: Pick<ModuleSpecifier, "rule"> = {},
+  { rule, loader: own }: Pick<ModuleSpecifier, "rule" | "loader"> = {},
 ): Loader[] {
-  const loader = loaderOf(file);
+  const loader = own ?? loaderOf(file);
   if (loader !== "sass" || rule === "asset") return [loader];
   return [loader, rule === "import" ? "sass-import" : "sass-use"];
 }
@@ -50,12 +52,13 @@ function syntaxOf(file: string): SheetSyntax | null {
   return file.endsWith(".less") ? "less" : null;
 }
 
-/** Finds import paths in a script, MDX, CSS, Sass, or Less file. */
+/** Finds import paths in a script, component, MDX, CSS, Sass, or Less file. */
 export function fileSpecifiers(
   content: string,
   file: string,
 ): ModuleSpecifier[] {
   if (SCRIPT_FILE.test(file)) return moduleSpecifiers(content, file);
+  if (COMPONENT_FILE.test(file)) return readComponentFile(content, file).imports;
   const syntax = syntaxOf(file);
   if (syntax !== null) return sheetImports(content, syntax);
   if (MDX_FILE.test(file)) {
@@ -67,23 +70,8 @@ export function fileSpecifiers(
       })),
     );
   }
-  return [...content.matchAll(CSS_PATH)].flatMap((match) => {
-    const [, before = "", quote = "", quoted, plain] = match;
-    const text = quoted ?? plain ?? "";
-    // An address or a data URL is no file. `#x` can be an element of the page,
-    // or an import through package.json.
-    if (/^(\/\/|[a-z][a-z\d+.-]*:)/i.test(text)) return [];
-    const start = match.index + before.length + quote.length;
-    const end = start + text.length;
-    return before.startsWith("@source")
-      ? [{ text, start, end, isSearched: true as const }]
-      : [{ text, start, end }];
-  });
+  return cssSpecifiers(content);
 }
-
-/** `@import "x"`, `url("x")`, and `url(x)`. A path with an escape is left out. */
-const CSS_PATH =
-  /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(?:(["'])([^"'\n]+)\2|([^\s"'()\\;]+)(?=\s*\)))/g;
 
 /** Opens fenced code. The fence may be inside a quote or a list item. */
 const MDX_FENCE = /^((?:\s|>|[-*+]\s|\d+[.)]\s)*)(`{3,}(?=[^`]*$)|~{3,})/;

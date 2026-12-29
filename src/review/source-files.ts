@@ -1453,7 +1453,13 @@ export function replaceSpecifiers(
 ): string {
   let end = 0;
   const parts: string[] = [];
-  for (const specifier of [...specifiers].sort((a, b) => a.start - b.start)) {
+  for (const specifier of [...specifiers].sort(
+    (a, b) => a.start - b.start || b.end - a.end,
+  )) {
+    if (specifier.start < end) {
+      end = Math.max(end, specifier.end);
+      continue;
+    }
     parts.push(text.slice(end, specifier.start), replace(specifier));
     end = specifier.end;
   }

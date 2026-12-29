@@ -9,6 +9,26 @@ import type { ModuleSpecifier } from "./stories";
 /** `.sass` has no braces and no semicolons, so a line ends a statement. */
 export type SheetSyntax = "scss" | "sass" | "less";
 
+/** `@import "x"`, `url("x")`, and `url(x)`. A path with an escape is left out. */
+const CSS_PATH =
+  /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(?:(["'])([^"'\n]+)\2|([^\s"'()\\;]+)(?=\s*\)))/g;
+
+/** Finds `@import`, `@reference`, `@config`, `@plugin`, `@source` and `url()` in CSS. */
+export function cssSpecifiers(content: string): ModuleSpecifier[] {
+  return [...content.matchAll(CSS_PATH)].flatMap((match) => {
+    const [, before = "", quote = "", quoted, plain] = match;
+    const text = quoted ?? plain ?? "";
+    // An address or a data URL is no file. `#x` can be an element of the page,
+    // or an import through package.json.
+    if (/^(\/\/|[a-z][a-z\d+.-]*:)/i.test(text)) return [];
+    const start = match.index + before.length + quote.length;
+    const end = start + text.length;
+    return before.startsWith("@source")
+      ? [{ text, start, end, isSearched: true as const }]
+      : [{ text, start, end }];
+  });
+}
+
 /**
  * `start` and `end` are the content, without quotes or `url()`. `from` and `to`
  * are everything.
