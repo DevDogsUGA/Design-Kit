@@ -502,10 +502,10 @@ Approve in the studio changes the status tag of the component's story, for examp
 - a status tag of one story and not of its meta, or of a docs page
 - a status tag that code puts together, or in a meta that spreads another object
 - a status tag that code can show, because the story reads `tags`, or uses its whole context or its whole meta, as in `context.tags` or `JSON.stringify(context)`
-- a status tag of a story with an import whose files read `tags`, such as the one of a decorator. An import that the story uses only in `component`, `args`, `argTypes`, `parameters` or as an element does not count, because it cannot get Storybook's context
+- a status tag of a story with an import whose files read `tags`, such as the one of a decorator. An import that the story uses only as an element, or in `component`, `args`, `argTypes` or `parameters`, does not count, because it cannot get Storybook's context. Code for the docs page in `parameters.docs` does count
 - a status tag of a story that other code of the component imports, when any of its files reads `tags`. A component with a property `tags` is enough there
 
-The second point also holds for the imports of `.storybook`, and there it opens every component. The check does not notice an imported decorator that shows its whole context without the word `tags`, or a docs page that hands a story to a component that shows its tags. In both cases only what depends on the tag can differ from what someone approved.
+The second point also holds for the imports of `.storybook`, and there it opens every component. The check does not notice an imported decorator that shows its whole context without the word `tags`, a docs page that hands a story to a component that shows its tags, or a `play` function that writes its whole context into the page. In these cases only what depends on the tag can differ from what someone approved.
 
 #### How strong the check is
 

@@ -21,6 +21,7 @@ import {
   STORY_SUFFIX,
   type Target,
 } from "./source-files";
+import { isMainFile } from "./tag-receivers";
 import { createThemeSheetReader } from "./theme-sheets";
 import type { TracedTheme } from "./theme-trace";
 
@@ -773,13 +774,17 @@ export function createSourceReader({
       if (known !== undefined) return known;
       const source = load(file);
       const receivers = source?.tagReceivers ?? [];
+      // A text in the config that names nothing, such as `theme: "light"`, can be
+      // a file that a build of the app still has to write.
+      const isOwn = (behind: readonly string[]) =>
+        isMainFile(file) && behind.includes(file);
       const behindThem = receivers.flatMap((specifier) =>
         files
           .resolveAll(specifier, file)
           .flatMap((target) =>
             target.kind === "file"
               ? [target.file]
-              : target.kind === "built"
+              : target.kind === "built" && !isOwn(target.files)
                 ? target.files
                 : [],
           ),

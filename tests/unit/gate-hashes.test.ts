@@ -549,6 +549,83 @@ describe("the status tag of a story", () => {
         `import { label } from "../lib/label";\n${shown(tag)}export const A = { args: { text: label(meta) } };\n`,
       LABEL,
     ],
+    ...[
+      ["container", "docs: { container: mark }"],
+      ["page", "docs: { page: () => <Mark /> }"],
+      ["source", "docs: { source: { transform: mark } }"],
+      [
+        "container in the file",
+        "docs: { container: ({ context, children }) => show(context, mark) }",
+      ],
+    ].map(([name, docs]): [string, typeof shown, Files] => [
+      `in the ${name} of a docs page`,
+      shown,
+      {
+        [PREVIEW]: `import { mark, mark as Mark } from "../src/lib/mark";\nexport default { parameters: { ${docs} } };\n`,
+        [MARK]: "export const mark = (context) => context.tags[0];\n",
+      },
+    ]),
+    [
+      "with the whole context in the source of a docs page",
+      inMeta(
+        "parameters: { docs: { source: { transform: (code, context) => code + JSON.stringify(context) } } }",
+      ),
+    ],
+    ...[
+      ["an element", "<p><Story />{useLabel()}</p>"],
+      ["a call for an element", 'createElement("p", null, useLabel())'],
+      ["a name", "{ const title = useLabel(); return title; }"],
+    ].map(([name, body]): [string, typeof shown, Files] => [
+      `in a function that a decorator calls in ${name}`,
+      shown,
+      {
+        [PREVIEW]: `import { useLabel } from "../src/lib/label";\nexport default { decorators: [(Story) => ${body}] };\n`,
+        "apps/web/src/lib/label.ts":
+          "export const useLabel = () => useStoryContext().tags[0];\n",
+      },
+    ]),
+    [
+      "in a decorator with the name of a setting",
+      inMeta(
+        "decorators: [title]",
+        "const title = (Story, context) => JSON.stringify(context);\n",
+      ),
+    ],
+    [
+      "in a loader with a name of its own",
+      inMeta(
+        "loaders: [load], render: (args, { loaded }) => loaded.info",
+        "const load = async (context) => ({ info: JSON.stringify(context) });\n",
+      ),
+    ],
+    [
+      "in a decorator with other names",
+      inMeta(
+        "decorators: [frame]",
+        "const frame = (Inner, all) => <><Inner />{JSON.stringify(all)}</>;\n",
+      ),
+    ],
+    ...[
+      [
+        "a function that makes the config",
+        'import { make } from "../src/lib/mark";\nexport default make();\n',
+      ],
+      [
+        "a list of the config",
+        'const more = ["../src/lib/mark"];\nexport default { addons: [...more] };\n',
+      ],
+      [
+        "a function of the config",
+        'function add(all = []) { return [...all, "../src/lib/mark"]; }\nexport default { previewAnnotations: add };\n',
+      ],
+    ].map(([name, config]): [string, typeof shown, Files] => [
+      `in a file behind ${name}`,
+      shown,
+      {
+        "apps/web/.storybook/main.ts": config!,
+        [MARK]: decorator("{ tags }", "tags"),
+      },
+    ]),
     [
       "in a decorator with the whole context in the preview",
       shown,
@@ -650,6 +727,47 @@ describe("the status tag of a story", () => {
       {
         [MARK]:
           "export const Row = ({ tags }) => tags;\nexport const first = (post) => post.tags;\n",
+      },
+    ],
+    ...[
+      ["a helper", "const name = (first, last) => `${first} ${last}`;"],
+      ["a helper with a list", 'const join = (...parts) => parts.join(" ");'],
+      [
+        "a promise",
+        "const wait = () => new Promise((resolve, reject) => { setTimeout(resolve, 1); on(reject); });",
+      ],
+      [
+        "a ref",
+        "const Box = forwardRef((props, ref) => <div ref={ref} {...props} />);",
+      ],
+      [
+        "a decorator with settings",
+        "const pad = (x, y) => (Story) => <div style={{ padding: [x, y] }}><Story /></div>;",
+      ],
+      [
+        "a play function that starts another",
+        "const play = async (context) => { await A.play(context); };",
+      ],
+    ].map(([name, code]): [string, typeof shown] => [
+      name!,
+      inMeta("args: {}", `${code}\n`),
+    ]),
+    [
+      "the config that Storybook writes",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'import { dirname } from "path";\nimport { fileURLToPath } from "url";\nfunction getAbsolutePath(value) {\n  return dirname(fileURLToPath(import.meta.resolve(`${value}/package.json`)));\n}\nexport default {\n  stories: ["../src/**/*.stories.@(js|jsx|mjs|ts|tsx)"],\n  addons: [getAbsolutePath("@storybook/addon-docs")],\n  framework: getAbsolutePath("@storybook/react-vite"),\n};\n',
+        [PREVIEW]:
+          'const preview = { parameters: { controls: { matchers: { date: /Date$/i } }, a11y: { test: "todo" } } };\nexport default preview;\n',
+      },
+    ],
+    [
+      "an option of an addon that names nothing",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'const root = fileURLToPath(new URL("..", import.meta.url));\nexport default { addons: [{ name: "@storybook/addon-themes", options: { theme: "light" } }] };\n',
       },
     ],
     [

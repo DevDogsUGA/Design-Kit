@@ -2,7 +2,8 @@
  * Finds what a story or a config of Storybook can give the context of Storybook
  * to. The context has the tags of the story, so such code can show them. Each
  * import counts, except in the few places that cannot get the context. So an
- * unknown form asks for a review too much, and never for one too few.
+ * import in an unknown form asks for a review. A function counts when its place
+ * or its names show that it gets the context, because most helpers do not.
  */
 import type * as TsMorph from "ts-morph";
 import { nodesIn, withoutTypes } from "../core/bindings";
@@ -16,28 +17,43 @@ type FunctionNode = TsMorph.ts.FunctionLikeDeclaration;
 const LONGEST_FILE = 100_000;
 
 /** Settings that Storybook reads as values, or hands to the component. */
-const WITHOUT_CONTEXT = new Set([
+const VALUES = new Set([
   ...["component", "subcomponents", "title", "args", "argTypes", "parameters"],
   ...["globals", "globalTypes", "initialGlobals", "globalArgs"],
 ]);
-/** The settings of `.storybook/main` that name code with decorators. */
-const ADDONS = new Set(["addons", "previewAnnotations"]);
+/** Code in `parameters.docs` that gets the context of a docs page. */
+const DOCS_CODE = new Set(["container", "page", "components", "transform"]);
+/** Settings of `.storybook/main` for the server and the build. */
+const BUILD_SETTINGS = new Set([
+  ...["stories", "staticDirs", "framework", "core", "build", "refs", "env"],
+  ...["viteFinal", "webpackFinal", "babel", "swc", "typescript", "features"],
+  ...["previewHead", "previewBody", "managerHead"],
+]);
 /** Here the context is the first parameter, and the result can be shown. */
 const CONTEXT_FIRST = new Set([
   ...["loaders", "argsEnhancers", "argTypesEnhancers"],
 ]);
-/** `list.map((item, index) => ...)` gets no context. */
-const LIST_METHODS =
-  /^(map|flatMap|filter|forEach|reduce|some|every|find|findIndex|sort|from|replace|replaceAll)$/;
+/** Here it is the second one. */
+const CONTEXT_SECOND = new Set(["decorators", "render"]);
+/** Code that only tests or prepares a story. It hands its context on a lot. */
+const TESTS = new Set(["play", "beforeEach", "afterEach", "beforeAll"]);
+const CONTEXT_NAME = /^_?(story)?(context|ctx)$/i;
+const STORY_NAME = /story|^fn$/i;
 const MAIN_FILE = /(^|[\\/])main\.[cm]?[jt]sx?$/;
 
 /** What is known about the place of a node. */
 interface Place {
-  /** Nothing here gets the context as a value of its own. */
-  isSafe: boolean;
+  /** Set when nothing here gets the context as a value of its own. */
+  safe: "values" | "parameters" | null;
+  /** In a docs page, each element can ask for the story of the page. */
+  isInDocs: boolean;
+  isInFunction: boolean;
   /** The setting around it, when nothing else is between them than lists. */
   setting: string | null;
 }
+
+/** True for the config file of Storybook, whose texts can name addons. */
+export const isMainFile = (file: string): boolean => MAIN_FILE.test(file);
 
 /**
  * The imports that can get the context, such as the one of `withTheme` in
@@ -52,11 +68,17 @@ export function findTagReceivers(
   if (text.length > LONGEST_FILE) return null;
   const ts = loadTs();
   const file = parseSource(ts, text, fileName);
-  const isMain = !isStory && MAIN_FILE.test(fileName);
+  const isMain = !isStory && isMainFile(fileName);
   const imports = readImports(ts, file);
   const metas = isStory ? readMetaNames(ts, file) : new Set<string>();
   const found = new Set<string>();
-  const queue: [Node, Place][] = [[file, { isSafe: isMain, setting: null }]];
+  const top = {
+    safe: null,
+    isInDocs: false,
+    isInFunction: false,
+    setting: null,
+  };
+  const queue: [Node, Place][] = [[file, top]];
   for (let next = queue.pop(); next; next = queue.pop()) {
     const [node, place] = next;
     if (
@@ -70,11 +92,16 @@ export function findTagReceivers(
       if (isOnlyName(ts, node)) continue;
       if (metas.has(node.text) && usesWholeMeta(ts, node, metas)) return null;
       const specifier = imports.get(node.text);
-      if (specifier !== undefined && !place.isSafe) found.add(specifier);
+      // Code gives the context to an element only by name, which counts above.
+      const isHarmless =
+        place.safe !== null || (!place.isInDocs && isElementName(ts, node));
+      if (specifier !== undefined && !isHarmless) found.add(specifier);
       continue;
     }
     if (ts.isStringLiteralLike(node)) {
-      if (isMain && place.setting === "addons") found.add(node.text);
+      // An addon can stand in a list or a function with any name.
+      if (isMain && place.safe === null && /^[^\s*]+$/.test(node.text))
+        found.add(node.text);
       continue;
     }
     if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
@@ -86,10 +113,10 @@ export function findTagReceivers(
       const [path] = node.arguments;
       if (!isMain && path && ts.isStringLiteralLike(path)) found.add(path.text);
     }
-    if (isFunction(ts, node) && !isMain && !place.isSafe) {
+    if (isFunction(ts, node) && !isMain && place.safe === null) {
       const setting = settingOf(ts, node) ?? place.setting;
-      const isFirst = setting !== null && CONTEXT_FIRST.has(setting);
-      if (usesWholeContext(ts, node, isFirst ? 0 : 1)) return null;
+      const at = contextIn(ts, node, setting, isStory);
+      if (at !== null && usesWholeContext(ts, node, at)) return null;
     }
     const inside = placeIn(ts, node, place, isMain);
     ts.forEachChild(node, (child) => {
@@ -102,24 +129,86 @@ export function findTagReceivers(
 /** The place of what is directly in the node. */
 function placeIn(ts: Ts, node: Node, place: Place, isMain: boolean): Place {
   const name = settingOf(ts, node);
+  const isInFunction = place.isInFunction || isFunction(ts, node);
   if (isMain) {
-    return name !== null && ADDONS.has(name)
-      ? { isSafe: false, setting: "addons" }
-      : place;
+    return name !== null && !place.isInFunction && BUILD_SETTINGS.has(name)
+      ? { ...place, safe: "values" }
+      : { ...place, isInFunction };
   }
-  if (name !== null)
-    return { isSafe: place.isSafe || WITHOUT_CONTEXT.has(name), setting: name };
-  // Code gives the context to an element only by its name, which counts above.
-  if (
-    ts.isJsxElement(node) ||
-    ts.isJsxSelfClosingElement(node) ||
-    ts.isJsxFragment(node) ||
-    (ts.isCallExpression(node) && calledName(ts, node) === "createElement")
-  )
-    return { isSafe: true, setting: null };
-  return ts.isArrayLiteralExpression(node) || isTypedValue(ts, node)
-    ? place
-    : { ...place, setting: null };
+  if (name === null) {
+    const isBetween =
+      !ts.isArrayLiteralExpression(node) && !isTypedValue(ts, node);
+    return { ...place, isInFunction, ...(isBetween && { setting: null }) };
+  }
+  if (place.safe === "parameters" && DOCS_CODE.has(name))
+    return { ...place, safe: null, isInDocs: true, setting: name };
+  const isValue = !place.isInFunction && VALUES.has(name) && !isCode(ts, node);
+  const safe = name === "parameters" ? "parameters" : "values";
+  return {
+    ...{ ...place, isInFunction, setting: name },
+    ...(isValue && place.safe === null && !place.isInDocs && { safe }),
+  };
+}
+
+/** True for a function with a name of its own, such as a decorator `title`. */
+function isCode(ts: Ts, node: Node): boolean {
+  if (ts.isFunctionDeclaration(node)) return true;
+  if (!ts.isVariableDeclaration(node) || !node.initializer) return false;
+  return isFunction(ts, withoutTypesInside(ts, node.initializer));
+}
+
+/** True for `Card` in `<Card />` and in `createElement(Card)`. */
+function isElementName(ts: Ts, node: Node): boolean {
+  let name = node;
+  while (ts.isPropertyAccessExpression(name.parent)) name = name.parent;
+  const { parent } = name;
+  if (ts.isCallExpression(parent))
+    return (
+      calledName(ts, parent) === "createElement" && parent.arguments[0] === name
+    );
+  return (
+    ts.isJsxOpeningElement(parent) ||
+    ts.isJsxSelfClosingElement(parent) ||
+    ts.isJsxClosingElement(parent)
+  );
+}
+
+/**
+ * The parameter of a function that is the context of Storybook. Null for other
+ * functions, such as a helper with two parameters.
+ */
+function contextIn(
+  ts: Ts,
+  node: FunctionNode,
+  setting: string | null,
+  isStory: boolean,
+): 0 | 1 | null {
+  if (setting !== null && CONTEXT_FIRST.has(setting)) return 0;
+  if (setting !== null && CONTEXT_SECOND.has(setting)) return 1;
+  if (isStory && isExported(ts, node)) return 1;
+  const [first, second] = node.parameters.map(({ name }) => nameOf(ts, name));
+  if (second && CONTEXT_NAME.test(second)) return 1;
+  if (first && CONTEXT_NAME.test(first))
+    return setting !== null && TESTS.has(setting) ? null : 0;
+  if (!first || !node.body) return null;
+  if (STORY_NAME.test(first)) return 1;
+  // A decorator can have any names, and it shows its first parameter.
+  for (const use of nodesIn(ts, node.body))
+    if (ts.isIdentifier(use) && use.text === first && isElementName(ts, use))
+      return 1;
+  return null;
+}
+
+/** True for a story that is a function, as in `export const A = (args) => ...`. */
+function isExported(ts: Ts, node: FunctionNode): boolean {
+  let outer = withoutTypes(ts, node);
+  if (ts.isVariableDeclaration(outer.parent))
+    outer = outer.parent.parent.parent;
+  if (!ts.isVariableStatement(outer) && !ts.isFunctionDeclaration(outer))
+    return false;
+  return (outer.modifiers ?? []).some(
+    ({ kind }) => kind === ts.SyntaxKind.ExportKeyword,
+  );
 }
 
 /** The name in `args: ...`, `Default.args = ...` and `const args = ...`. */
@@ -254,13 +343,7 @@ function usesWholeMeta(
 
 /** True when a function uses its context for more than single parts of it. */
 function usesWholeContext(ts: Ts, node: FunctionNode, place: number): boolean {
-  const { parameters, body, parent } = node;
-  if (
-    ts.isCallExpression(parent) &&
-    ts.isPropertyAccessExpression(parent.expression) &&
-    LIST_METHODS.test(parent.expression.name.text)
-  )
-    return false;
+  const { parameters, body } = node;
   if (parameters.some(({ dotDotDotToken }) => dotDotDotToken)) return true;
   const context = parameters[place]?.name;
   if (!context || !body) return false;
@@ -290,7 +373,12 @@ function usesWholeContext(ts: Ts, node: FunctionNode, place: number): boolean {
       story !== null &&
       ts.isCallExpression(parent) &&
       nameOf(ts, parent.expression) === story;
-    if (!isStoryCall) return true;
+    // `Primary.play(context)`
+    const isPlay =
+      ts.isCallExpression(parent) &&
+      ts.isPropertyAccessExpression(parent.expression) &&
+      parent.expression.name.text === "play";
+    if (!isStoryCall && !isPlay) return true;
   }
   return false;
 }
