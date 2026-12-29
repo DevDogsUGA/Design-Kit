@@ -1,14 +1,6 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { Decorator } from "@storybook/react-vite";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -38,11 +30,6 @@ import {
 import pkg from "../../package.json";
 import Link, { type LinkProps } from "../../src/storybook/next-link";
 import * as navigation from "../../src/storybook/next-navigation";
-import {
-  bundleFramePlugin,
-  reviewFramePlugin,
-} from "../../src/storybook/review-plugin";
-import { isPageOrigin } from "../../src/storybook/review-settings";
 import { toViteAlias } from "../../src/storybook/vite";
 import { measureContrast } from "../../src/theme/contrast";
 import { parseTheme, resolveToken } from "../../src/theme/parse";
@@ -188,322 +175,6 @@ describe("filterCloudflarePlugins", () => {
 });
 
 describe("createStorybookViteConfig", () => {
-  it("adds the review script only when the review command starts Storybook", async () => {
-    const names = async () => {
-      const config = await createStorybookViteConfig()({ plugins: [] });
-      return JSON.stringify(config.plugins);
-    };
-    expect(await names()).not.toContain("design-kit:review-frame");
-    vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", "http://127.0.0.1:4400");
-    try {
-      expect(await names()).not.toContain("design-kit:review-frame");
-      // Vitest sets this for story tests, and also for this test.
-      vi.stubEnv("VITEST", "");
-      expect(await names()).toContain("design-kit:review-frame");
-      vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", "https://example.com");
-      await expect(names()).rejects.toThrow("loopback");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-  it("adds the script of a bundle only when the bundle command builds", async () => {
-    const plugins = async () =>
-      (await createStorybookViteConfig()({ plugins: [] })).plugins;
-    expect(await plugins()).toEqual([]);
-    vi.stubEnv("DESIGN_KIT_BUNDLE_ORIGIN", "own");
-    try {
-      // Vitest sets this for story tests, and also for this test.
-      expect(await plugins()).toEqual([]);
-      vi.stubEnv("VITEST", "");
-      expect(await plugins()).toMatchObject([
-        { name: "design-kit:bundle-frame", apply: "build" },
-        { name: "design-kit:bundle-scripts", apply: "build" },
-      ]);
-      vi.stubEnv("DESIGN_KIT_BUNDLE_ORIGIN", "*");
-      await expect(plugins()).rejects.toThrow("must be");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-  it.each([
-    ["*", false],
-    ["null", false],
-    ["https://example.com/", false],
-    ["https://example.com/pr/12", false],
-    ["https://user@example.com", false],
-    ["HTTPS://example.com", false],
-    ["https://*.example.com", false],
-    ["file:///x", false],
-    ["javascript:alert(1)", false],
-    ["https://a.com,https://b.com", false],
-    ["https://example.com", true],
-    ["http://127.0.0.1:4500", true],
-  ])("takes %s as the origin of a page: %s", (origin, expected) => {
-    expect(isPageOrigin(origin)).toBe(expected);
-    if (!expected) expect(() => bundleFramePlugin(origin)).toThrow("must be");
-  });
-  it.each([
-    ["own", "startReviewFrame(location.origin)"],
-    [
-      "https://example.com",
-      /startReviewFrame\([`"']https:\/\/example\.com[`"']\)/,
-    ],
-  ])(
-    "puts the script into the page of a build for %s",
-    async (origin, call) => {
-      const root = mkdtempSync(join(tmpdir(), "design-kit-bundle-"));
-      try {
-        writeFileSync(
-          join(root, "index.html"),
-          "<html><head><script>before()</script></head><body></body></html>",
-        );
-        writeFileSync(
-          join(root, "frame.js"),
-          "export const startReviewFrame = (...all) => console.log(all);",
-        );
-        const result = await build({
-          root,
-          configFile: false,
-          logLevel: "silent",
-          build: { write: false, minify: false, modulePreload: false },
-          resolve: {
-            alias: {
-              "@devdogsuga/design-kit/storybook/review-frame": join(
-                root,
-                "frame.js",
-              ),
-            },
-          },
-          plugins: [bundleFramePlugin(origin)],
-        });
-        const [output] = Array.isArray(result) ? result : [result];
-        if (!output || !("output" in output)) throw new Error("No output.");
-        const texts = output.output.map((file) =>
-          file.type === "chunk" ? file.code : String(file.source),
-        );
-        const page = texts.find((text) => text.includes("<html>")) ?? "";
-        expect(page).toContain(
-          `<meta name="design-kit-bundle" content="${origin}">`,
-        );
-        // React Grab fails on a hook without a value, so this comes before it.
-        // A script of the app can read the storage.
-        const order = [
-          '["localStorage", "sessionStorage"]',
-          "before()",
-          "delete window.__REACT_DEVTOOLS_GLOBAL_HOOK__",
-          '<script type="module"',
-        ].map((part) => page.indexOf(part));
-        expect(order).not.toContain(-1);
-        expect(order).toEqual(order.toSorted((a, b) => a - b));
-        expect(texts.join("\n")).toMatch(call);
-      } finally {
-        rmSync(root, { recursive: true });
-      }
-    },
-  );
-  it("does not watch the files that the studio writes", async () => {
-    const root = mkdtempSync(join(tmpdir(), "design-kit-watch-"));
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: "silent",
-      optimizeDeps: { noDiscovery: true },
-      server: { middlewareMode: true, ws: false },
-      plugins: [
-        {
-          ...reviewFramePlugin("http://127.0.0.1:4400"),
-          // The entries of the kit do not exist in this folder.
-          configureServer: undefined,
-        },
-      ],
-    });
-    try {
-      const seen = new Set<string>();
-      server.watcher.on("all", (_, file) => seen.add(relative(root, file)));
-      mkdirSync(join(root, ".design-kit"));
-      mkdirSync(join(root, "design-approvals"));
-      // The watcher may start late, so this writes until it sees a file.
-      await vi.waitFor(() => {
-        const text = String(performance.now());
-        writeFileSync(join(root, ".design-kit/review.json"), text);
-        writeFileSync(join(root, "design-approvals/ui-button.json"), text);
-        writeFileSync(join(root, "design-review.json"), text);
-        writeFileSync(join(root, "last.css"), text);
-        expect(seen).toContain("last.css");
-      }, 20_000);
-      expect([...seen]).toEqual(["last.css"]);
-    } finally {
-      await server.close();
-      rmSync(root, { recursive: true });
-    }
-  });
-  describe("a new file that takes over an import", () => {
-    /** Vite with a watcher that sees nothing, and pages like the previews. */
-    async function start() {
-      const root = mkdtempSync(join(tmpdir(), "design-kit-pages-"));
-      const write = (name: string, text: string) => {
-        mkdirSync(dirname(join(root, name)), { recursive: true });
-        writeFileSync(join(root, name), text);
-      };
-      write("src/foo.js", 'import { color } from "./palette"; color;');
-      write("src/palette/index.js", 'export const color = "red";');
-      write("src/other.js", "export {};");
-      // A file from just before the first page looks new to the second one.
-      const before = new Date(Date.now() - 60_000);
-      for (const name of readdirSync(root, {
-        recursive: true,
-        encoding: "utf8",
-      }))
-        utimesSync(join(root, name), before, before);
-      const { config: _, ...frame } = reviewFramePlugin(
-        "http://127.0.0.1:4400",
-      );
-      const server = await createServer({
-        root,
-        configFile: false,
-        logLevel: "silent",
-        optimizeDeps: { noDiscovery: true },
-        server: {
-          middlewareMode: true,
-          ws: false,
-          // Without a watcher, Vite's resolver has no cache.
-          watch: { usePolling: true, interval: 100_000 },
-        },
-        plugins: [
-          frame,
-          {
-            name: "another-folder-first",
-            enforce: "pre",
-            resolveId(id) {
-              const file = join(root, "first/palette.js");
-              return id === "./palette" && existsSync(file) ? file : undefined;
-            },
-          },
-        ],
-      });
-      const sent = vi.spyOn(server.ws, "send");
-      return {
-        ...{ root, write },
-        /** The number of the page, and the file that its import leads to. */
-        async open() {
-          const html = await server.transformIndexHtml("/", "<head></head>");
-          const result = await server.transformRequest("/src/foo.js");
-          await server.transformRequest("/src/other.js");
-          return [
-            Number(html.match(/design-kit-page="(\d+)"/)?.[1]),
-            result?.code.match(/"\/([^"?]*palette[^"?]*)/)?.[1],
-          ];
-        },
-        /** What the pages hear when Vite sees the file. */
-        async see(event: "add" | "unlink", name: string): Promise<unknown> {
-          sent.mockClear();
-          server.watcher.emit("all", event, join(root, name));
-          // Vite resolves the imports again first. Nothing may also be right.
-          for (let ms = 0; ms < 300 && !sent.mock.lastCall; ms += 10)
-            await new Promise((done) => setTimeout(done, 10));
-          return sent.mock.lastCall?.[1];
-        },
-        async stop() {
-          await server.close();
-          rmSync(root, { recursive: true });
-        },
-      };
-    }
-    it("shows in every new page, also before Vite sees the file", async () => {
-      const app = await start();
-      try {
-        expect(await app.open()).toEqual([1, "src/palette/index.js"]);
-        app.write("src/palette.js", 'export const color = "blue";');
-        // The plugin allows 100 ms between the clocks of files and pages.
-        await new Promise((done) => setTimeout(done, 150));
-        expect(await app.open()).toEqual([2, "src/palette.js"]);
-        // Only the page from before it is old, also when a third one opened.
-        await app.open();
-        const urls = expect.arrayContaining(["/src/palette/index.js"]);
-        expect(await app.see("add", "src/palette.js")).toEqual({
-          urls,
-          page: 2,
-        });
-        rmSync(join(app.root, "src/palette.js"));
-        expect(await app.open()).toEqual([4, "src/palette/index.js"]);
-        expect(await app.see("unlink", "src/palette.js")).toEqual({
-          urls: ["/src/palette.js"],
-          page: 4,
-        });
-      } finally {
-        await app.stop();
-      }
-    });
-    it("opens the pages again that have the other file", async () => {
-      const app = await start();
-      try {
-        await app.open();
-        app.write("src/palette.ts", 'export const color = "blue";');
-        expect(await app.see("add", "src/palette.ts")).toEqual({
-          urls: ["/src/palette/index.js"],
-          page: 2,
-        });
-        // No import can lead to it instead of a file that is loaded.
-        app.write("src/unrelated.js", "");
-        expect(await app.see("add", "src/unrelated.js")).toBeUndefined();
-        // Such as the file of an editor that saves with a new name.
-        app.write("src/.other.js.tmp", "");
-        expect(await app.see("add", "src/.other.js.tmp")).toBeUndefined();
-      } finally {
-        await app.stop();
-      }
-    });
-    it("is not the same as a saved file that Vite sees as added", async () => {
-      const app = await start();
-      try {
-        await app.open();
-        await app.open();
-        const name = "src/palette/index.js";
-        app.write(name, 'export const color = "pink";');
-        const urls = ["/src/palette/index.js"];
-        expect(await app.see("add", name)).toEqual({ urls, page: 3 });
-        await app.open();
-        expect(await app.see("add", name)).toEqual({ urls, page: 3 });
-      } finally {
-        await app.stop();
-      }
-    });
-    it("tells no page about a file that only has the same name", async () => {
-      const app = await start();
-      try {
-        await app.open();
-        for (const name of [
-          "src/unrelated/palette.test.js",
-          "src/palette.d.ts",
-        ]) {
-          app.write(name, "export {};");
-          expect(await app.see("add", name)).toBeUndefined();
-        }
-        // The one that wins the import still counts after them.
-        app.write("src/palette.js", 'export const color = "blue";');
-        expect(await app.see("add", "src/palette.js")).toEqual({
-          urls: ["/src/palette/index.js"],
-          page: 2,
-        });
-      } finally {
-        await app.stop();
-      }
-    });
-    it("counts too when it is in a folder that no page has used", async () => {
-      const app = await start();
-      try {
-        expect(await app.open()).toEqual([1, "src/palette/index.js"]);
-        app.write("first/palette.js", 'export const color = "blue";');
-        expect(await app.see("add", "first/palette.js")).toEqual({
-          urls: ["/src/palette/index.js"],
-          page: 2,
-        });
-        expect(await app.open()).toEqual([2, "first/palette.js"]);
-      } finally {
-        await app.stop();
-      }
-    });
-  });
   it("replaces the plugins and keeps every other key", async () => {
     const config = {
       base: "/docs/",
@@ -966,6 +637,7 @@ describe("createStorybookMain", () => {
         "@storybook/addon-themes",
         "@storybook/addon-vitest",
         "storybook-addon-tag-badges",
+        "@devdogsuga/design-kit/storybook/preset",
       ],
       staticDirs: [],
       viteFinal: expect.any(Function),
@@ -976,7 +648,7 @@ describe("createStorybookMain", () => {
   it("omits the themes addon without a dark mode", () => {
     const { addons } = createStorybookMain({ hasDarkMode: false });
     expect(addons).not.toContain("@storybook/addon-themes");
-    expect(addons).toHaveLength(4);
+    expect(addons).toHaveLength(5);
   });
 
   it.each([
@@ -1015,9 +687,10 @@ describe("createStorybookMain", () => {
     });
     expect(main.stories).toEqual(["../lib/*.stories.tsx"]);
     expect(main.staticDirs).toEqual(["../assets"]);
-    expect((main.addons as string[]).slice(-2)).toEqual([
+    expect((main.addons as string[]).slice(-3)).toEqual([
       "storybook-addon-tag-badges",
       "extra-addon",
+      "@devdogsuga/design-kit/storybook/preset",
     ]);
     const viteFinal = main.viteFinal as ReturnType<
       typeof createStorybookViteConfig

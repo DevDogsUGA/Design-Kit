@@ -10,6 +10,7 @@ import {
   withoutTilde,
 } from "../core/imports";
 import { toPosixPath } from "../core/stories";
+import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
 
 /** As in Vite's `resolve.alias`. */
 export interface Alias {
@@ -24,6 +25,16 @@ export const isScript = (file: string): boolean => SCRIPT_FILE.test(file);
 /** A path in the form that this folder compares, also on Windows. */
 export const pathOf = (...parts: string[]): string =>
   toPosixPath(resolve(...parts));
+
+/** The studio writes these at every action, and no preview shows them. */
+export function isOwnFile(path: string): boolean {
+  const parts = toPosixPath(path).split("/");
+  return (
+    parts.at(-1) === DESIGN_FILE_NAME ||
+    parts.includes(".design-kit") ||
+    parts.includes(APPROVALS_FOLDER)
+  );
+}
 
 export function readText(file: string): string | null {
   try {
@@ -161,9 +172,7 @@ export function createPreviewFiles(
     all: () => [...new Set([...addresses.keys(), ...imported().keys()])],
     isNamed(file) {
       const name = file.slice(file.lastIndexOf("/") + 1);
-      return [...addresses.keys()].some((one) =>
-        readText(one)?.includes(name),
-      );
+      return [...addresses.keys()].some((one) => readText(one)?.includes(name));
     },
   };
 }

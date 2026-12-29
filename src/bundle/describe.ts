@@ -15,7 +15,7 @@ import { createPublicFiles } from "../review/public-files";
 import { findRepository, missingText } from "../review/repository";
 import { createSourceReader } from "../review/sources";
 import { isRecord } from "../review/values";
-import { BUNDLE_META } from "../storybook/review-settings";
+import { BUNDLE_META, REVIEW_ADDON } from "../storybook/review-settings";
 import {
   BUNDLE_LIMITS,
   BUNDLE_VERSION,
@@ -63,7 +63,7 @@ export async function describeBundle({
   if (!size) throw new Error("Storybook wrote something that is not a file.");
   if (!hasScript(storybook))
     problems.push(
-      "The review page cannot use Inspect or measure a story, because the Storybook of this app does not use createStorybookViteConfig. Add it to viteFinal in .storybook/main.ts.",
+      `The review page cannot use Inspect or measure a story, because the Storybook of this app does not load the addon of Design-Kit. Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
     );
   const place = findRepository(appDir)?.place ?? "";
   const items = await describeItems({

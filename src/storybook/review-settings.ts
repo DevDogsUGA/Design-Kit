@@ -14,6 +14,13 @@ export const REVIEW_PROCESS_VARIABLE = "DESIGN_KIT_REVIEW_PROCESS";
  */
 export const BUNDLE_ORIGIN_VARIABLE = "DESIGN_KIT_BUNDLE_ORIGIN";
 export const OWN_ORIGIN = "own";
+/** The addon in `src/addon/preset.ts`, as an app writes it into its `addons`. */
+export const REVIEW_ADDON = "@devdogsuga/design-kit/storybook/preset";
+/**
+ * The addon ends Storybook with this code when it has to start again. No program
+ * that Storybook starts uses it.
+ */
+export const RESTART_EXIT_CODE = 86;
 /** The name of the `meta` tag in the preview page of a bundle. */
 export const BUNDLE_META = "design-kit-bundle";
 

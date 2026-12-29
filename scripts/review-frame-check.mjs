@@ -125,7 +125,42 @@ async function host() {
   await once(server, "listening");
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
+/** As `design-kit review` does, this starts Storybook again when the addon asks. */
+const RESTART_EXIT_CODE = 86;
 async function storybook(port, origin, more = {}) {
+  let restarts = 0;
+  let current = await startStorybook(port, origin, more);
+  let isStopped = false;
+  function follow({ child }) {
+    child.once("exit", (code) => {
+      if (isStopped || code !== RESTART_EXIT_CODE) return;
+      current = startStorybook(port, origin, more).then((next) => {
+        restarts += 1;
+        current = next;
+        follow(next);
+        return next;
+      });
+      current.catch((error) => check("Storybook starts again", false, error));
+    });
+  }
+  follow(current);
+  return {
+    url: current.url,
+    restarts: () => restarts,
+    /** Waits until it has started again after `before` restarts. */
+    async restarted(before) {
+      for (let i = 0; restarts <= before; i += 1) {
+        if (i === 600) throw new Error("Storybook did not start again.");
+        await sleep(100);
+      }
+    },
+    async stop() {
+      isStopped = true;
+      await (await current).stop();
+    },
+  };
+}
+async function startStorybook(port, origin, more) {
   const env = { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1", ...more };
   if (origin) env.DESIGN_KIT_REVIEW_ORIGIN = origin;
   const child = spawn(
@@ -146,7 +181,7 @@ async function storybook(port, origin, more = {}) {
     if (child.exitCode !== null) throw new Error(output);
     if ((await fetch(url + "/index.json").catch(() => null))?.ok)
       return {
-        url,
+        ...{ url, child },
         async stop() {
           process.kill(-child.pid, "SIGKILL");
           await once(child, "exit");
@@ -353,25 +388,32 @@ try {
   const takeOver = neighborPath("spike-word.ts");
   const wordOf = async ({ frame }) =>
     (await frame.locator(".p-2").innerText()).trim();
-  const openWord = async (url) => {
-    const opened = await open(studio.origin, url, "spike-other--word");
-    await opened.frame.locator(".p-2").waitFor();
-    return opened;
+  /** A page that finds such a file itself waits for the next Storybook. */
+  const openWord = async (app) => {
+    for (;;) {
+      const before = app.restarts();
+      const opened = await open(studio.origin, app.url, "spike-other--word");
+      const shown = opened.frame.locator(".p-2").waitFor();
+      const isShown = await Promise.race([
+        shown.then(() => true),
+        app.restarted(before).then(() => false),
+      ]);
+      shown.catch(() => {});
+      if (isShown) return opened;
+      await opened.page.close();
+    }
   };
-  const updatesBefore = await updates(neighbor);
   writeFileSync(takeOver, 'export const word = "Taken over";\n');
-  await neighbor.page.waitForFunction(
-    (before) =>
-      window.messages.filter(({ type }) => type === "updated").length > before,
-    updatesBefore,
-  );
-  const taken = await openWord(linked.url);
+  await linked.restarted(0);
+  const taken = await openWord(linked);
   const takenWord = await wordOf(taken);
   rmSync(takeOver);
-  await taken.page.waitForFunction(() =>
-    window.messages.some(({ type }) => type === "updated"),
-  );
-  const givenBack = await openWord(linked.url);
+  await linked.restarted(1);
+  const givenBack = await openWord(linked);
+  // The studio opens each page again after a restart.
+  const rowAgain = await open(studio.origin, linked.url, "spike--row");
+  await rowAgain.frame.getByText("Hack night").waitFor();
+  await sleep(1500);
   const givenWord = await wordOf(givenBack);
   check(
     "A new page follows a file that takes over an import, and its removal",
@@ -385,10 +427,16 @@ try {
   await sleep(1500);
   check(
     "Files that a page did not load leave it alone",
-    (await updates(givenBack)) === 0 && (await updates(row)) === own + 1,
-    `${await updates(givenBack)} and ${(await updates(row)) - own} updates`,
+    (await updates(givenBack)) === 0 && (await updates(rowAgain)) === 1,
+    `${await updates(givenBack)} and ${await updates(rowAgain)} updates`,
   );
-  for (const { page } of [neighbor, taken, givenBack]) await page.close();
+  check(
+    "Each of the two files starts Storybook again once",
+    linked.restarts() === 2,
+    `${linked.restarts()} times`,
+  );
+  for (const { page } of [neighbor, taken, givenBack, rowAgain])
+    await page.close();
 
   const axe = async (story) => {
     const { page, send, next } = await open(studio.origin, linked.url, story, {
@@ -476,14 +524,15 @@ try {
     CHOKIDAR_USEPOLLING: "1",
     CHOKIDAR_INTERVAL: "8000",
   });
+  const words = [await wordOf(await openWord(late))];
+  await sleep(1500);
+  writeFileSync(takeOver, 'export const word = "Taken over";\n');
+  words.push(await wordOf(await openWord(late)));
+  rmSync(takeOver);
+  words.push(await wordOf(await openWord(late)));
   const early = await open(studio.origin, late.url, "spike--row");
   await early.frame.getByText("Hack night").waitFor();
   await sleep(1500);
-  const words = [await wordOf(await openWord(late.url))];
-  writeFileSync(takeOver, 'export const word = "Taken over";\n');
-  words.push(await wordOf(await openWord(late.url)));
-  rmSync(takeOver);
-  words.push(await wordOf(await openWord(late.url)));
   // The watcher sees this edit at some point, and looks again 8 seconds later.
   // So it does not look during the next edit.
   writeFileSync(join(app, file), component.replace("Hack night", "Next night"));
@@ -492,17 +541,16 @@ try {
   const known = await updates(early);
   writeFileSync(join(app, file), component.replace("Hack night", "Late night"));
   const after = await open(studio.origin, late.url, "spike--row");
-  const title = await after.frame.getByRole("heading").innerText();
+  // The new page waits for the watcher, so the old one still has the old code.
   const oldTitle = await early.frame.getByRole("heading").innerText();
+  const title = await after.frame.getByRole("heading").innerText();
   await early.page.waitForFunction(
     (known) =>
       window.messages.filter(({ type }) => type === "updated").length > known,
     known,
   );
-  await after.page.waitForFunction(() =>
-    window.events.some(({ type }) => type === "storyHotUpdated"),
-  );
-  await sleep(300);
+  // The hot update came before the new page opened, so it gets none.
+  await sleep(1500);
   check(
     "A new page has the new code before Vite's watcher sees the edit",
     title === "Late night" && oldTitle === "Next night",

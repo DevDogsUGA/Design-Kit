@@ -134,7 +134,9 @@ export function createEdits({
     if (!files.has(file)) return;
     const stem = file.replace(/\.[^/]*$/, "");
     const near = [dirname(file), dirname(dirname(file)), stem];
-    if (takesOver(file, [...files.all(), ...near.flatMap(pathsIn)].filter(stat)))
+    if (
+      takesOver(file, [...files.all(), ...near.flatMap(pathsIn)].filter(stat))
+    )
       restartFor(`${fromRoot(root, file)} is gone.`);
   }
   /** Returns the names that are new since the last look. */
@@ -296,14 +298,17 @@ export function createEdits({
 
 /** The first source text in the map at the end of a script. */
 export function sourceIn(script: string): string | null {
-  const map = /\/\/# sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,([\w+/=]+)\s*$/.exec(
-    script,
-  )?.[1];
+  const map =
+    /\/\/# sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,([\w+/=]+)\s*$/.exec(
+      script,
+    )?.[1];
   if (map === undefined) return null;
   try {
     const parsed: unknown = JSON.parse(Buffer.from(map, "base64").toString());
     const texts: unknown =
-      typeof parsed === "object" && parsed !== null && "sourcesContent" in parsed
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "sourcesContent" in parsed
         ? parsed.sourcesContent
         : null;
     const first: unknown = Array.isArray(texts) ? texts[0] : null;

@@ -54,6 +54,8 @@ export async function startStorybook({
     env: {
       [REVIEW_ORIGIN_VARIABLE]: studioOrigin,
       [REVIEW_PROCESS_VARIABLE]: String(process.pid),
+      // Storybook's own cache. The app's own Storybook can run at the same time.
+      CACHE_DIR: join(appDir, "node_modules/.cache/design-kit-review"),
     },
     port,
     // An index with an error also answers. The studio shows that error.

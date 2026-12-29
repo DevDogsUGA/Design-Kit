@@ -1,0 +1,307 @@
+/**
+ * `/storybook/preset`: a Storybook addon that adds the review script to every
+ * preview of `design-kit review` and `design-kit bundle`. It uses only the hooks
+ * of Storybook, and Storybook loads it only in Node. In any other Storybook, and
+ * in story tests, it does nothing.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { isAbsolute, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { packageRoot } from "../core/package-root";
+import {
+  EDIT_EVENT,
+  EDITS_PATH,
+  PAGE_ATTRIBUTE,
+} from "../review/frame-messages";
+import { stopWithReview } from "../review/stop-with-review";
+import {
+  BUNDLE_META,
+  BUNDLE_ORIGIN_VARIABLE,
+  isPageOrigin,
+  OWN_ORIGIN,
+  RESTART_EXIT_CODE,
+  REVIEW_ORIGIN_VARIABLE,
+  REVIEW_PROPS_PATH,
+} from "../storybook/review-settings";
+import { createEdits, type Edits } from "./edits";
+import {
+  type Alias,
+  createPreviewFiles,
+  isOwnFile,
+  type PreviewFiles,
+} from "./preview-files";
+import { listExtensions } from "./takeover";
+
+const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
+const FOLDER = "design-kit-preview";
+/** In a request of the addon itself, which is no request of a preview. */
+const OWN_HEADER = "x-design-kit";
+const REACT_HOOK = "__REACT_DEVTOOLS_GLOBAL_HOOK__";
+
+type Use =
+  | { kind: "none" }
+  /** The studio's origin comes from the environment of the server, because a page
+      that embeds the preview could put any origin in its URL. */
+  | { kind: "review"; origin: string }
+  /** `OWN_ORIGIN` stands for the origin that the preview itself is on, which
+      nobody knows during the build. */
+  | { kind: "bundle"; origin: string };
+
+function readUse(): Use {
+  const review = process.env[REVIEW_ORIGIN_VARIABLE];
+  const bundle = process.env[BUNDLE_ORIGIN_VARIABLE];
+  // Story tests can start from the studio's Storybook, and they need its stories
+  // without the script.
+  if (process.env.VITEST) return { kind: "none" };
+  if (review) {
+    if (!LOOPBACK.test(review))
+      throw new Error(
+        `${REVIEW_ORIGIN_VARIABLE} must be a loopback origin, such as http://127.0.0.1:4173. It is "${review}".`,
+      );
+    return { kind: "review", origin: review };
+  }
+  if (!bundle) return { kind: "none" };
+  if (bundle !== OWN_ORIGIN && !isPageOrigin(bundle))
+    throw new Error(
+      `${BUNDLE_ORIGIN_VARIABLE} must be "${OWN_ORIGIN}" or an origin, such as https://example.com. It is "${bundle}".`,
+    );
+  return { kind: "bundle", origin: bundle };
+}
+
+/** The parts of Storybook's options, server and channel that this file uses. */
+interface PresetOptions {
+  port?: number;
+  presets: { apply: (name: string, value?: unknown) => Promise<unknown> };
+}
+interface Request {
+  url?: string | undefined;
+  headers: Record<string, string | string[] | undefined>;
+}
+interface Response {
+  statusCode: number;
+  setHeader: (name: string, value: string) => unknown;
+  end: (body: string) => unknown;
+}
+type Handler = (request: Request, response: Response, next: () => void) => void;
+interface Server {
+  use: (handler: Handler) => unknown;
+}
+interface Channel {
+  emit: (event: string, data: unknown) => void;
+}
+interface Adapter {
+  getResolveConfig: () => Promise<{ projectRoot?: string; alias?: unknown }>;
+  onFileChange: (
+    listen: (event: {
+      kind: "add" | "change" | "unlink";
+      path: string;
+    }) => void,
+  ) => unknown;
+}
+
+let channel: Channel | null = null;
+let extensions = listExtensions();
+let following: Promise<{ edits: Edits; files: PreviewFiles }> | null = null;
+let isRestarting = false;
+
+export function experimental_serverChannel(own: Channel): Channel {
+  channel = own;
+  return own;
+}
+
+/** Only reads the setting of the app. */
+export function viteFinal<T extends { resolve?: { extensions?: string[] } }>(
+  config: T,
+): T {
+  extensions = listExtensions(config.resolve?.extensions);
+  return config;
+}
+
+/** Storybook serves this folder, and copies it into a build. */
+export const staticDirs = (dirs: unknown[] = []): unknown[] =>
+  readUse().kind === "none"
+    ? dirs
+    : [
+        ...dirs,
+        { from: join(packageRoot(), "dist/preview"), to: `/${FOLDER}` },
+      ];
+
+/**
+ * Storybook calls this for every preview page. `head` has Storybook's own start
+ * and the app's `preview-head.html`. Builders put the result into the page with
+ * `String.replace`, so it must not contain `$&` or a similar text. That is why
+ * the scripts are files.
+ */
+export async function previewHead(
+  head: string | undefined,
+): Promise<string | undefined> {
+  const use = readUse();
+  if (use.kind === "none") return head;
+  // It runs after the page is read, and before every module of the page.
+  const frame = `<script defer vite-ignore src="./${FOLDER}/frame.iife.js" data-origin="${escapeText(use.origin)}"></script>`;
+  if (use.kind === "review") {
+    const page = await (await following)?.edits.open();
+    // Storybook ends now, and the studio opens the page again.
+    if (page === null) return new Promise(() => {});
+    return `<script>performance.setResourceTimingBufferSize(100000)</script>\n${head ?? ""}\n${frame.replace(" src=", ` ${PAGE_ATTRIBUTE}="${page ?? 0}" src=`)}`;
+  }
+  return [
+    `<meta name="${BUNDLE_META}" content="${escapeText(use.origin)}">`,
+    `<script vite-ignore src="./${FOLDER}/early.iife.js"></script>`,
+    head ?? "",
+    // In a frame, Storybook copies this variable from the top page, also when that
+    // page has none. React Grab then finds the name without a value and stops the
+    // whole preview with an error.
+    `<script>if (!window.${REACT_HOOK}) delete window.${REACT_HOOK};</script>`,
+    frame,
+  ].join("\n");
+}
+
+/** A host name can contain `$` and `&`. */
+const escapeText = (text: string): string =>
+  text.replace(/[$&"'<>]/g, (one) => `&#${one.charCodeAt(0)};`);
+
+export function experimental_devServer(
+  app: Server,
+  options: PresetOptions,
+): Server {
+  if (readUse().kind !== "review") return app;
+  stopWithReview();
+  following = followEdits(options);
+  let files: PreviewFiles | null = null;
+  following.then(
+    (found) => (files = found.files),
+    (error: unknown) => {
+      console.error("The previews of design-kit review do not work.", error);
+      process.exit(1);
+    },
+  );
+  app.use((request, response, next) => {
+    const { pathname, searchParams } = new URL(
+      request.url ?? "",
+      "http://localhost",
+    );
+    if (isRestarting) {
+      // The studio waits for the next Storybook.
+      sendJson(response, 503, { error: "Storybook starts again." });
+      return;
+    }
+    if (pathname === REVIEW_PROPS_PATH) {
+      void readProps(searchParams.get("id") ?? "").then(
+        (argTypes) => sendJson(response, 200, { argTypes }),
+        (error: unknown) =>
+          sendJson(response, 500, {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
+      return;
+    }
+    if (pathname === EDITS_PATH) {
+      const since = Number(searchParams.get("since"));
+      void following?.then(({ edits }) =>
+        sendJson(response, 200, { edits: edits.since(since) }),
+      );
+      return;
+    }
+    if (request.headers[OWN_HEADER] === undefined)
+      files?.note(request.url ?? "");
+    next();
+  });
+  return app;
+}
+
+async function followEdits(options: PresetOptions) {
+  const adapter = await findAdapter(options);
+  const { projectRoot, alias } = await adapter.getResolveConfig();
+  const root = projectRoot ?? process.cwd();
+  const aliases = Array.isArray(alias) ? alias.filter(isAlias) : [];
+  const files = createPreviewFiles(root, () => aliases);
+  const edits = createEdits({
+    ...{ root, files },
+    extensions: () => extensions,
+    tell: (edit) => channel?.emit(EDIT_EVENT, edit),
+    async ask(address) {
+      try {
+        const response = await fetch(
+          `http://127.0.0.1:${options.port}${address}`,
+          { headers: { [OWN_HEADER]: "1" } },
+        );
+        return response.ok ? await response.text() : null;
+      } catch {
+        return null;
+      }
+    },
+    restart(reason) {
+      isRestarting = true;
+      console.log(`Storybook starts again. ${reason}`);
+      process.exit(RESTART_EXIT_CODE);
+    },
+  });
+  adapter.onFileChange(({ kind, path }) => {
+    if (!isOwnFile(path)) edits.report(kind, path);
+  });
+  return { edits, files };
+}
+
+const isAlias = (value: unknown): value is Alias =>
+  isRecord(value) &&
+  (typeof value.find === "string" || value.find instanceof RegExp) &&
+  typeof value.replacement === "string";
+
+/** The builder has its adapter only after it has started. */
+async function findAdapter({ presets }: PresetOptions): Promise<Adapter> {
+  const core = await presets.apply("core", {});
+  const builder = isRecord(core) ? core.builder : null;
+  const name = isRecord(builder) ? builder.name : builder;
+  if (typeof name !== "string") throw new Error("Storybook has no builder.");
+  const module: unknown = await import(addressOfBuilder(name));
+  if (!isRecord(module) || typeof module.changeDetectionAdapter !== "function")
+    throw new Error(`${name} does not report edits.`);
+  for (;;) {
+    try {
+      const adapter: unknown = module.changeDetectionAdapter();
+      if (isAdapter(adapter)) return adapter;
+    } catch {
+      // It has not started.
+    }
+    await sleep(20);
+  }
+}
+
+const isAdapter = (value: unknown): value is Adapter =>
+  isRecord(value) &&
+  typeof value.getResolveConfig === "function" &&
+  typeof value.onFileChange === "function";
+
+/** Storybook takes an address, a name, or the path of a file or a folder. */
+function addressOfBuilder(name: string): string {
+  if (!isAbsolute(name)) return name;
+  const manifest = join(name, "package.json");
+  if (!existsSync(manifest)) return pathToFileURL(name).href;
+  const content: unknown = JSON.parse(readFileSync(manifest, "utf8"));
+  if (!isRecord(content) || typeof content.name !== "string")
+    throw new Error(`${manifest} has no name.`);
+  const file = createRequire(manifest).resolve(content.name);
+  return pathToFileURL(file).href;
+}
+
+async function readProps(id: string): Promise<unknown> {
+  const { getService } = await import("storybook/internal/core-server");
+  // Storybook may change an internal service in any release. The studio then
+  // shows the error and edits only the props that the story sets.
+  const service = getService("core/docgen", { internal: true });
+  const docgen = await service.commands.extractDocgen({ id });
+  return docgen?.argTypes ?? {};
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sendJson(response: Response, status: number, body: unknown) {
+  response.statusCode = status;
+  response.setHeader("Content-Type", "application/json; charset=utf-8");
+  response.end(JSON.stringify(body));
+}
