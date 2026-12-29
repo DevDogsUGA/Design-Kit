@@ -147,8 +147,15 @@ export async function runReview(
         signal: stopping.signal,
       });
     storybook = await start();
-    if (!(await hasReviewAddon(storybook.origin, stopping.signal))) {
+    const addon = await checkReviewAddon(storybook, stopping.signal);
+    if (addon.kind !== "ready") {
       if (stopping.signal.aborted) return result;
+      if (addon.kind === "failed")
+        return refuse(
+          result,
+          3,
+          errorDiagnostic("review.storybook-stopped", addon.message),
+        );
       return refuse(result, 3, {
         ...errorDiagnostic(
           "review.addon-missing",
@@ -243,19 +250,58 @@ async function startAgain(
   }
 }
 
+type AddonCheck =
+  | { kind: "ready" }
+  | { kind: "missing" }
+  | { kind: "failed"; message: string };
+
 /** Without the addon, no preview would answer the studio. */
-async function hasReviewAddon(
-  origin: string,
+async function checkReviewAddon(
+  storybook: RunningStorybook,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<AddonCheck> {
+  const exited = new AbortController();
+  const exitMessage = storybook.exited.then((output) => {
+    exited.abort();
+    return output;
+  });
   try {
-    const response = await fetch(`${origin}${EDITS_PATH}?since=0`, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(ADDON_TIMEOUT_MS)]),
+    const response = await fetch(`${storybook.origin}${EDITS_PATH}?since=0`, {
+      signal: AbortSignal.any([
+        signal,
+        exited.signal,
+        AbortSignal.timeout(ADDON_TIMEOUT_MS),
+      ]),
     });
-    const body: unknown = await response.json();
-    return typeof body === "object" && body !== null && "edits" in body;
+    const body: unknown = await response.json().catch(() => null);
+    if (
+      response.ok &&
+      typeof body === "object" &&
+      body !== null &&
+      "edits" in body
+    )
+      return { kind: "ready" };
+    if (
+      response.status === 500 &&
+      typeof body === "object" &&
+      body !== null &&
+      "error" in body &&
+      typeof body.error === "string"
+    )
+      return { kind: "failed", message: body.error };
+    if (exited.signal.aborted)
+      return {
+        kind: "failed",
+        message: `Storybook stopped.\n${await exitMessage}`,
+      };
+    return { kind: "missing" };
   } catch {
-    return false;
+    if (exited.signal.aborted)
+      return {
+        kind: "failed",
+        message: `Storybook stopped.\n${await exitMessage}`,
+      };
+    return { kind: "missing" };
   }
 }
 

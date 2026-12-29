@@ -8,6 +8,9 @@ import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
 export const REVIEW_ORIGIN_VARIABLE = "DESIGN_KIT_REVIEW_ORIGIN";
 /** The process id of `design-kit review`. */
 export const REVIEW_PROCESS_VARIABLE = "DESIGN_KIT_REVIEW_PROCESS";
+/** Per-process token echoed by the addon so `design-kit review` verifies its child. */
+export const REVIEW_TOKEN_VARIABLE = "DESIGN_KIT_REVIEW_TOKEN";
+export const REVIEW_TOKEN_HEADER = "x-design-kit-token";
 /**
  * `design-kit bundle` sets this variable when it builds Storybook. It holds the
  * origin of the review page, or `OWN_ORIGIN`.

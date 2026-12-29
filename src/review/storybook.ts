@@ -1,8 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import {
   REVIEW_ORIGIN_VARIABLE,
   REVIEW_PROCESS_VARIABLE,
+  REVIEW_TOKEN_HEADER,
+  REVIEW_TOKEN_VARIABLE,
 } from "../storybook/review-settings";
 import {
   type ChildServer,
@@ -97,6 +100,7 @@ export async function startStorybook({
   signal: AbortSignal;
 }): Promise<RunningStorybook> {
   const port = given ?? (await findFreePort());
+  const token = randomBytes(16).toString("hex");
   return startChildServer({
     name: "Storybook",
     args: [
@@ -108,6 +112,7 @@ export async function startStorybook({
     env: {
       [REVIEW_ORIGIN_VARIABLE]: studioOrigin,
       [REVIEW_PROCESS_VARIABLE]: String(process.pid),
+      [REVIEW_TOKEN_VARIABLE]: token,
       // Storybook's own cache. The app's own Storybook can run at the same time.
       CACHE_DIR: join(appDir, "node_modules/.cache/design-kit-review"),
     },
@@ -115,6 +120,14 @@ export async function startStorybook({
     // An index with an error also answers. The studio shows that error.
     path: "/index.json",
     signal,
+    check(response, output) {
+      if (response.headers.get(REVIEW_TOKEN_HEADER) === token) return true;
+      // On a restart the addon is already known to be installed, so require its token.
+      if (given !== undefined) return false;
+      // Without the addon, accept only after this child announces the port so
+      // `design-kit review` can report `review.addon-missing`.
+      return output().includes(`http://127.0.0.1:${port}`);
+    },
     fail: (message, exitCode) => new StorybookError(message, exitCode),
   });
 }

@@ -4,7 +4,9 @@ import { join, relative } from "node:path";
 import { createServer, type InlineConfig } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addressOfBuilder,
   experimental_devServer,
+  findAdapter,
   previewHead,
   staticDirs,
 } from "../../src/addon/preset";
@@ -182,5 +184,65 @@ describe("isOwnFile", () => {
     ["/app/src/card.tsx", false],
   ])("%s: %s", (path, expected) => {
     expect(isOwnFile(path)).toBe(expected);
+  });
+});
+
+describe("builder adapter lookup", () => {
+  it("resolves a bare builder name from the app directory", () => {
+    const app = mkdtempSync(join(tmpdir(), "design-kit-builder-"));
+    try {
+      mkdirSync(join(app, "node_modules/fake-builder"), { recursive: true });
+      writeFileSync(join(app, "package.json"), '{"name":"app"}');
+      writeFileSync(
+        join(app, "node_modules/fake-builder/package.json"),
+        '{"name":"fake-builder","main":"index.mjs"}',
+      );
+      writeFileSync(
+        join(app, "node_modules/fake-builder/index.mjs"),
+        "export const ok = true;\n",
+      );
+      const url = addressOfBuilder("fake-builder", app);
+      expect(url).toMatch(/^file:\/\//);
+      expect(url).toContain("fake-builder/index.mjs");
+      expect(addressOfBuilder(join(app, "node_modules/fake-builder"))).toContain(
+        "fake-builder/index.mjs",
+      );
+      expect(
+        addressOfBuilder(join(app, "node_modules/fake-builder/index.mjs")),
+      ).toContain("fake-builder/index.mjs");
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
+  });
+
+  it("stops with the real cause when the builder adapter never starts or has the wrong shape", async () => {
+    const app = mkdtempSync(join(tmpdir(), "design-kit-adapter-"));
+    try {
+      const throwingBuilder = join(app, "throwing-builder.mjs");
+      writeFileSync(
+        throwingBuilder,
+        'export function changeDetectionAdapter() { throw new Error("builder crashed"); }\n',
+      );
+      await expect(
+        findAdapter(
+          { presets: { apply: async () => ({ builder: throwingBuilder }) } },
+          { timeoutMs: 120 },
+        ),
+      ).rejects.toThrow(/builder crashed/);
+
+      const brokenBuilder = join(app, "broken-builder.mjs");
+      writeFileSync(
+        brokenBuilder,
+        "export function changeDetectionAdapter() { return { nope: true }; }\n",
+      );
+      await expect(
+        findAdapter(
+          { presets: { apply: async () => ({ builder: brokenBuilder }) } },
+          { timeoutMs: 120 },
+        ),
+      ).rejects.toThrow(/unsupported changeDetectionAdapter/);
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
   });
 });

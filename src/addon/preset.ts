@@ -25,6 +25,8 @@ import {
   RESTART_EXIT_CODE,
   REVIEW_ORIGIN_VARIABLE,
   REVIEW_PROPS_PATH,
+  REVIEW_TOKEN_HEADER,
+  REVIEW_TOKEN_VARIABLE,
 } from "../storybook/review-settings";
 import { createEdits, type Edits } from "./edits";
 import {
@@ -40,6 +42,8 @@ const FOLDER = "design-kit-preview";
 /** In a request of the addon itself, which is no request of a preview. */
 const OWN_HEADER = "x-design-kit";
 const REACT_HOOK = "__REACT_DEVTOOLS_GLOBAL_HOOK__";
+/** Maximum time to wait for the builder to expose its change detection adapter. */
+const ADAPTER_TIMEOUT_MS = 30_000;
 
 type Use =
   | { kind: "none" }
@@ -179,7 +183,9 @@ export function experimental_devServer(
       process.exit(1);
     },
   );
+  const token = process.env[REVIEW_TOKEN_VARIABLE];
   app.use((request, response, next) => {
+    if (token) response.setHeader(REVIEW_TOKEN_HEADER, token);
     const { pathname, searchParams } = new URL(
       request.url ?? "",
       "http://localhost",
@@ -201,8 +207,12 @@ export function experimental_devServer(
     }
     if (pathname === EDITS_PATH) {
       const since = Number(searchParams.get("since"));
-      void following?.then(({ edits }) =>
-        sendJson(response, 200, { edits: edits.since(since) }),
+      void following?.then(
+        ({ edits }) => sendJson(response, 200, { edits: edits.since(since) }),
+        (error: unknown) =>
+          sendJson(response, 500, {
+            error: error instanceof Error ? error.message : String(error),
+          }),
       );
       return;
     }
@@ -253,21 +263,40 @@ const isAlias = (value: unknown): value is Alias =>
   typeof value.replacement === "string";
 
 /** The builder has its adapter only after it has started. */
-async function findAdapter({ presets }: PresetOptions): Promise<Adapter> {
+export async function findAdapter(
+  { presets }: PresetOptions,
+  {
+    timeoutMs = ADAPTER_TIMEOUT_MS,
+    appDir = process.cwd(),
+  }: { timeoutMs?: number; appDir?: string } = {},
+): Promise<Adapter> {
   const core = await presets.apply("core", {});
   const builder = isRecord(core) ? core.builder : null;
   const name = isRecord(builder) ? builder.name : builder;
   if (typeof name !== "string") throw new Error("Storybook has no builder.");
-  const module: unknown = await import(addressOfBuilder(name));
+  const module: unknown = await import(addressOfBuilder(name, appDir));
   if (!isRecord(module) || typeof module.changeDetectionAdapter !== "function")
     throw new Error(`${name} does not report edits.`);
+  const deadline = Date.now() + timeoutMs;
+  let lastError = "";
   for (;;) {
     try {
       const adapter: unknown = module.changeDetectionAdapter();
       if (isAdapter(adapter)) return adapter;
-    } catch {
-      // It has not started.
+      if (adapter !== null && adapter !== undefined)
+        throw new Error(`${name} returned an unsupported changeDetectionAdapter.`);
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        error.message.includes("unsupported changeDetectionAdapter")
+      )
+        throw error;
+      lastError = error instanceof Error ? error.message : String(error);
     }
+    if (Date.now() >= deadline)
+      throw new Error(
+        `${name} did not start its changeDetectionAdapter in ${timeoutMs / 1000} seconds${lastError ? `: ${lastError}` : "."}`,
+      );
     await sleep(20);
   }
 }
@@ -278,8 +307,19 @@ const isAdapter = (value: unknown): value is Adapter =>
   typeof value.onFileChange === "function";
 
 /** Storybook takes an address, a name, or the path of a file or a folder. */
-function addressOfBuilder(name: string): string {
-  if (!isAbsolute(name)) return name;
+export function addressOfBuilder(
+  name: string,
+  appDir: string = process.cwd(),
+): string {
+  if (name.startsWith("file://")) return name;
+  if (!isAbsolute(name)) {
+    try {
+      const file = createRequire(join(appDir, "package.json")).resolve(name);
+      return pathToFileURL(file).href;
+    } catch {
+      return name;
+    }
+  }
   const manifest = join(name, "package.json");
   if (!existsSync(manifest)) return pathToFileURL(name).href;
   const content: unknown = JSON.parse(readFileSync(manifest, "utf8"));
