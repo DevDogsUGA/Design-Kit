@@ -23,3 +23,9 @@ it.each<[string, string, string[] | null]>([
 ])("finds the source of %s %s", (name, path, expected) => {
   expect(findPackageSources(SOURCES, name, path)).toEqual(expected);
 });
+
+it("takes the longer one of two entries with the same start", () => {
+  const sources = { a: { "dist/*": "all/*", "dist/*.js": "src/*" } };
+  expect(findPackageSources(sources, "a", "dist/b.js")).toEqual(["src/b"]);
+  expect(findPackageSources(sources, "a", "dist/b.css")).toEqual(["all/b.css"]);
+});

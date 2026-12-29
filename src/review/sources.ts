@@ -36,7 +36,8 @@ export interface ItemSources {
   missing?: MissingFile[];
   /**
    * Only for a commit. The packages with a file that a build writes, so `files`
-   * has everything that the commit has of them. Left out without one.
+   * has everything that the commit has of them, or what `review.packageSources`
+   * names. Left out without one.
    */
   standIns?: string[];
   /**
@@ -160,6 +161,7 @@ export function createSourceReader({
   );
   const { paths, keyOf, pathInHash } = sourceFiles;
   const themeSheets = createThemeSheetReader(sourceFiles);
+  const entryOf = ({ file }: SourceItem) => join(paths.appDir, file);
   let scanned = finder.version();
   let last: {
     state: string;
@@ -168,13 +170,18 @@ export function createSourceReader({
 
   return {
     async read(items, beside = []) {
-      const pathOf = ({ file }: SourceItem) => join(paths.appDir, file);
-      const entries = items.map(pathOf);
-      const others = beside.filter(({ kind }) => kind !== "docs").map(pathOf);
-      const opened = await sourceFiles.open([...entries, ...others]);
+      const others = beside.filter(({ kind }) => kind !== "docs");
+      const entries = items.map(entryOf);
+      const opened = await sourceFiles.open([
+        ...entries,
+        ...others.map(entryOf),
+      ]);
+      const nameOf = ({ id, kind, file }: SourceItem) =>
+        `${id} ${kind} ${file}`;
       const state = [
-        ...items.map(({ id, kind, file }) => `${id} ${kind} ${file}`),
-        ...others,
+        ...items.map(nameOf),
+        "beside",
+        ...others.map(nameOf),
         opened.state,
       ].join("\n");
       if (last?.state === state) return last.result;
@@ -186,10 +193,12 @@ export function createSourceReader({
       const result = describeItems(items, entries, opened, {
         others,
         withTypes: () =>
-          (known ??= describeItems(items, entries, {
-            files: opened.files.withTypes(),
-            storybook: opened.storybook,
-          })),
+          (known ??= describeItems(
+            items,
+            entries,
+            { files: opened.files.withTypes(), storybook: opened.storybook },
+            { others },
+          )),
         isCompared: !commit && opened.differs,
       });
       last = { state, result };
@@ -197,7 +206,7 @@ export function createSourceReader({
     },
     async readPages(items, pages) {
       const inApp = (file: string) => join(paths.appDir, file);
-      const entries = items.map(({ file }) => inApp(file));
+      const entries = items.map(entryOf);
       const files = pages.map((page) => page.map(inApp));
       const opened = await sourceFiles.open([...entries, ...files.flat()]);
       let found: PageSources[] = [];
@@ -227,8 +236,8 @@ export function createSourceReader({
       isCompared = false,
       others = [],
     }: {
-      /** Entries of components that this only knows, and does not describe. */
-      others?: readonly string[];
+      /** Components that own files too, and that this does not describe. */
+      others?: readonly SourceItem[];
       /** Asks only about pages, so no item is described. */
       forPages?: (
         reach: (starts: Iterable<string>) => Set<string>,
@@ -261,13 +270,14 @@ export function createSourceReader({
       const add = (map: typeof byFile, key: string, id: string) =>
         map.set(key, (map.get(key) ?? new Set()).add(id));
       const claims: { id: string; story: string }[] = [];
-      items.forEach(({ id, kind }, index) => {
-        const story = entries[index]!;
+      for (const item of [...items, ...others]) {
+        const { id, kind } = item;
+        const story = entryOf(item);
         add(byFile, story, id);
-        if (kind === "docs") return;
+        if (kind === "docs") continue;
         add(byStem, story.replace(STORY_SUFFIX, ""), id);
         claims.push({ id, story });
-      });
+      }
 
       /** `card.css` belongs to the story `card.stories.tsx` beside it. */
       const neighbors = (file: string): Set<string> | undefined => {
@@ -362,17 +372,20 @@ export function createSourceReader({
             for (const [place, target] of all.entries()) {
               const path =
                 target.kind === "file"
-                  ? pathInHash(target.file) + query
+                  ? lineOf(target) + query
                   : (choiceOf(target)?.path ?? specifier);
               links.push([
                 file,
                 `${name ?? exported} ${next} ${path}${IN_BUILD[place]}`,
               ]);
               for (const entry of note(target, more)) found.add(entry);
+              // An import without a name runs everything behind this file, and
+              // not only what has the names of its exports.
+              const isWhole = name === null || next === null;
               if (target.kind === "file")
                 queue.push({
                   file: target.file,
-                  wanted: next === null ? undefined : [next],
+                  wanted: isWhole ? undefined : [next],
                 });
             }
           }
@@ -454,8 +467,13 @@ export function createSourceReader({
       if (target.kind !== "file") return target.chosen;
       return target.manifest === undefined
         ? undefined
-        : { by: target.manifest, path: pathInHash(target.file) };
+        : { by: target.manifest, path: lineOf(target) };
     }
+
+    const lineOf = (target: Extract<Target, { kind: "file" }>): string =>
+      target.builtAs === undefined
+        ? pathInHash(target.file)
+        : `${pathInHash(target.file)} for ${target.builtAs}`;
 
     /** Keeps what a target says about the item, and gives the files behind it. */
     function note(
@@ -618,6 +636,7 @@ export function createSourceReader({
       forPages(reach, owners);
       return {};
     }
+    const described = new Set(items.map(({ id }) => id));
     const reached = entries.map((entry) => reach([entry]));
     const setup = reach(storybook);
     // The theme loads these for every item.
@@ -630,7 +649,7 @@ export function createSourceReader({
         ...reached.flatMap((own, index) =>
           items[index]!.kind === "docs" ? [] : [...own],
         ),
-        ...reach(others),
+        ...reach(others.map(entryOf)),
       ]),
       setup,
       scanner,
@@ -677,8 +696,10 @@ export function createSourceReader({
         const mine = new Set([entry]);
         for (const file of mine) {
           for (const target of importsOf(file).files) {
-            const ids = owners(target);
-            if (!ids || ids.has(id)) mine.add(target);
+            const ids = [...(owners(target) ?? [])].filter((own) =>
+              described.has(own),
+            );
+            if (ids.length === 0 || ids.includes(id)) mine.add(target);
             else for (const other of ids) uses.add(other);
           }
         }

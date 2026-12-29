@@ -59,6 +59,35 @@ describe("the addresses in a published preview", () => {
     );
   });
 
+  it.each([
+    [
+      '<script data-note="1 > 0" src="/a.js"></script>',
+      '<script data-note="1 > 0" src="./a.js"></script>',
+    ],
+    ['<script src=" /a.js "></script>', '<script src="./a.js "></script>'],
+    ["<SCRIPT SRC=/a.js></SCRIPT>", "<SCRIPT SRC=./a.js></SCRIPT>"],
+    [
+      "<script>a('<b>');</script>\n<script\n  src = '/a.js'\n></script>",
+      "<script>a('<b>');</script>\n<script\n  src = './a.js'\n></script>",
+    ],
+  ])("changes the script in %s", (html, expected) => {
+    expect(fixScripts(html)).toBe(expected);
+  });
+
+  it.each([
+    `<script>const text = '<script src="/a.js">';</script>`,
+    '<!-- <script src="/a.js"></script> -->',
+    `<style>/* <script src="/a.js"></script> */</style>`,
+    `<meta content='<script src="/a.js"></script>'>`,
+    '<script data-src="/a.js"></script>',
+    `<script data-note=' src="/a.js"'></script>`,
+    '<script src="./a.js" src="/b.js"></script>',
+    '<script src="/\\example.com/a.js"></script>',
+    '<script async></script>\n<img src="/a.png">',
+  ])("leaves %s alone", (html) => {
+    expect(fixScripts(html)).toBe(html);
+  });
+
   it("changes nothing at the root of a server", () => {
     expect(load("/iframe.html", "src", "/logo.png")).toBe("/logo.png");
   });

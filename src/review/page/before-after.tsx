@@ -11,7 +11,7 @@ export function BeforeAfter({
   shown: ShownImages;
   /** The address of the folder with the images. */
   folder: string;
-  /** Each build gives the files the same names, and a browser keeps them. */
+  /** Builds of older versions give other images the same names. */
   version: string | null;
   /** Names the component, the story and the theme. */
   title: string;

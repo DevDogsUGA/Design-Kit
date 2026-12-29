@@ -94,9 +94,11 @@ export interface SourceFile {
 export type Target =
   /**
    * A file of the app, or of another package in the repository. `manifest` is
-   * the package.json that chose it, through `imports` or `exports`.
+   * the package.json that chose it, through `imports` or `exports`. `builtAs` is
+   * the built file that the import asks for, when `file` is its source. Two built
+   * files can have the same source.
    */
-  | { kind: "file"; file: string; manifest?: string }
+  | { kind: "file"; file: string; manifest?: string; builtAs?: string }
   /** The repository has the package, and the package does not have the file. */
   | { kind: "missing"; missing: MissingFile }
   /** A package in node_modules. */
@@ -104,7 +106,8 @@ export type Target =
   /**
    * Only in a commit. It does not have the file, so a build of the package
    * writes it. `files` and `quiet` are everything that the commit has of the
-   * package. The files in `quiet` count, and what they import does not.
+   * package, or what `review.packageSources` names for the file. The files in
+   * `quiet` count, and what they import does not.
    */
   | {
       kind: "built";
@@ -195,6 +198,10 @@ interface Settings {
 
 const NO_TARGET: Target = { kind: "none" };
 const NODE_MODULES = `${sep}node_modules${sep}`;
+/** What a path in `review.packageSources` can leave out. */
+const SOURCE_ENDINGS = ".ts .tsx .mts .cts .js .jsx .mjs .cjs .json .mdx".split(
+  " ",
+);
 /** Everything else is an alias or a module that a Vite plugin makes. */
 const PACKAGE_NAME = /^(@[a-z\d][\w.-]*\/)?[a-z\d][\w.-]*$/i;
 /** Tests, Markdown and the settings of tools that write nothing into a build. */
@@ -415,7 +422,37 @@ export function createSourceFiles(
         !isSameTarget(target, inBuild) &&
         (commit !== undefined ||
           (inBuild.kind === "file" && isInApp(inBuild.file)));
-      return counts ? [target, inBuild] : [target];
+      const alias = commit ? findBuiltAlias(commit, specifier, from) : [];
+      return counts ? [target, inBuild, ...alias] : [target, ...alias];
+    }
+
+    /**
+     * An alias in tsconfig.json with the name of an installed package can lead to
+     * a built file, which the commit lacks. The files then come from the package,
+     * and this stands for the file that the alias chose.
+     */
+    function findBuiltAlias(
+      commit: CommitFiles,
+      specifier: string,
+      from: string,
+    ): Target[] {
+      const loader = loaderOf(from);
+      const path = withoutQuery(specifier);
+      if (loader !== "script" || path.startsWith("#")) return [];
+      const wanted = findWanted(path, from, loader);
+      if (
+        wanted === null ||
+        !commit.isSource(wanted) ||
+        // Vite loads no types.
+        /\.d\.[cm]?ts$/.test(wanted) ||
+        findFile(wanted, loader) !== null ||
+        !finder.find(path, from, loader)
+      )
+        return [];
+      const folder = findSettingsFolder(commit, from);
+      const chosen = `./${toPosixPath(relative(folder, wanted))}`;
+      const by = join(folder, "tsconfig.json");
+      return [withChoice(by, chosen, NO_TARGET)];
     }
 
     /**
@@ -762,9 +799,24 @@ export function createSourceFiles(
      * What `review.packageSources` names for a file that the package builds. A
      * script behind a script counts as its source, so an import of a name from an
      * index file leads only to the file with the name. When a source is not there,
-     * the whole package counts.
+     * or leads out of the package, the whole package counts.
      */
     function builtFile(
+      owner: { name: string; folder: string },
+      wanted: string,
+      loader: Loader,
+    ): Target {
+      // Many files can import the same one, and each search looks at every path.
+      const key = `${loader} ${owner.folder} ${wanted}`;
+      let target = built.get(key);
+      if (!target) {
+        target = findBuiltFile(owner, wanted, loader);
+        built.set(key, target);
+      }
+      return target;
+    }
+
+    function findBuiltFile(
       owner: { name: string; folder: string },
       wanted: string,
       loader: Loader,
@@ -776,12 +828,10 @@ export function createSourceFiles(
       const outside: string[] = [];
       for (const source of sources) {
         const at = join(owner.folder, source);
-        const file = findFile(at, "script") ?? (commit!.isFile(at) ? at : null);
-        const all = file === null ? commit!.listAll(at) : null;
-        if (file !== null) files.push(file);
-        else if (all && all.files.length > 0) {
-          files.push(...all.files);
-          outside.push(...all.outside);
+        const behind = isInside(owner.folder, at) ? sourcesAt(at) : null;
+        if (behind) {
+          files.push(...behind.files);
+          outside.push(...behind.outside);
         } else {
           onNote(
             `review.packageSources names ${source} as the source of ${path} in ${owner.name}, and there is no such file. So every file of the package counts.`,
@@ -789,25 +839,35 @@ export function createSourceFiles(
           return builtIn(owner);
         }
       }
-      const targets = files
-        .filter((file) => !isInside(approvals, file))
-        .map(follow);
-      const problem = targets.find(({ kind }) => kind === "unknown");
-      if (problem) return problem;
-      // The files of `.storybook` count for every item already.
-      const found = targets.filter((target) => target.kind === "file");
-      const [only] = found;
+      // An approval of the item would otherwise change its own hash.
+      const counted = [...new Set(files)].filter(
+        (file) => !isInside(approvals, file),
+      );
+      const [only] = counted;
       const isModule =
-        found.length === 1 &&
+        counted.length === 1 &&
+        outside.length === 0 &&
         loader === "script" &&
-        loaderOf(only!.file) === "script";
-      return isModule
-        ? only!
-        : asBuilt(
-            owner.name,
-            found.map(({ file }) => file),
-            outside,
-          );
+        loaderOf(only!) === "script";
+      if (!isModule) return asBuilt(owner.name, counted, outside);
+      const target = follow(only!);
+      return target.kind === "file" ? { ...target, builtAs: path } : target;
+    }
+
+    /**
+     * What the commit has at a path: the file, or everything in the folder and
+     * each file whose name only adds an extension. An index file or a neighbor
+     * with another extension never stands for the rest. A link counts with what
+     * is behind it. Null when nothing is there.
+     */
+    function sourcesAt(at: string) {
+      if (!commit!.isSource(at)) return null;
+      const all = ["", ...SOURCE_ENDINGS].map((ending) =>
+        commit!.listAll(at + ending),
+      );
+      const files = all.flatMap((entry) => entry.files);
+      const outside = all.flatMap((entry) => entry.outside);
+      return files.length > 0 ? { files, outside } : null;
     }
 
     /** Stands for a file that the package builds. */
@@ -873,10 +933,13 @@ export function createSourceFiles(
      * `wanted` is the file, when its path is known.
      */
     function builtBeside(from: string, wanted?: string): Target {
-      const stand = (owner: { name: string; folder: string }) =>
-        wanted === undefined
-          ? builtIn(owner)
-          : builtFile(owner, wanted, loaderOf(wanted));
+      const stand = (owner: { name: string; folder: string }): Target => {
+        if (wanted === undefined) return builtIn(owner);
+        const target = builtFile(owner, wanted, loaderOf(wanted));
+        // The files stay the same when an alias leads to another built file.
+        const manifest = join(owner.folder, "package.json");
+        return withChoice(manifest, pathInHash(wanted), target);
+      };
       const owner = isInApp(from) ? null : finder.packageOf(from);
       if (owner) return stand(owner);
       const folder = isInApp(from) ? paths.appDir : commit!.root;
@@ -1141,7 +1204,7 @@ export function createSourceFiles(
 const quote = (text: string): string =>
   text.includes('"') ? text : `"${text}"`;
 
-/** The target of one built package is always the same object. */
+/** The target of a whole built package is always the same object. */
 const isSameTarget = (a: Target, b: Target): boolean =>
   a === b || (a.kind === b.kind && JSON.stringify(a) === JSON.stringify(b));
 

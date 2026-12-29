@@ -54,7 +54,7 @@ export type ReviewHash =
       files: Record<string, string>;
       /**
        * Packages with a file that a build writes. `files` has every file that
-       * the commit has of them.
+       * the commit has of them, or what `review.packageSources` names.
        */
       standIns: string[];
     }

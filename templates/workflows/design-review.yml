@@ -107,11 +107,21 @@ jobs:
                 echo "Nobody who wrote or deleted this comment has write access, so no check runs."
               # An approval counts for the pull requests above this one too, when
               # they have the same content. The check looks at most 20 down.
-              elif above="$(gh api --paginate "$open" --jq '.[] | {number, base: .base.ref, branch: (if .head.repo.id == .base.repo.id and .head.ref != .base.repo.default_branch then .head.ref else null end)}' |
-                jq --slurp --raw-output --argjson start "$COMMENTED" '. as $all | reduce range(20) as $step ([$start]; . as $found | [$all[] | select(.number | IN($found[])) | .branch | values] as $branches | $found + [$all[] | select(.base | IN($branches[])) | .number] | unique) | .[]')"; then
-                pulls="$pulls $above"
               else
-                echo "::warning::GitHub did not list the pull requests above this one, so this run leaves them out."
+                above=""
+                for wait in 5 15 45 0; do
+                  if above="$(gh api --paginate "$open" --jq '.[] | {number, base: .base.ref, branch: (if .head.repo.id == .base.repo.id and .head.ref != .base.repo.default_branch then .head.ref else null end)}' |
+                    jq --slurp --raw-output --argjson start "$COMMENTED" '. as $all | reduce range(20) as $step ([$start]; . as $found | [$all[] | select(.number | IN($found[])) | .branch | values] as $branches | $found + [$all[] | select(.base | IN($branches[])) | .number] | unique) | .[]')"; then
+                    break
+                  fi
+                  above=""
+                  sleep "$wait"
+                done
+                # The answer always has the number of this one.
+                if [ -z "$above" ]; then
+                  echo "::error::GitHub did not list the pull requests above number $COMMENTED, so this run does not check them. A success there can be wrong until the next daily run. To check one now, run this workflow by hand with its number."
+                fi
+                pulls="$pulls $above"
               fi
               ;;
             workflow_dispatch) pulls="$CHOSEN" ;;
@@ -294,7 +304,7 @@ jobs:
             --out "$RUNNER_TEMP/gate.json" "${options[@]}"
       - name: Keep the result for the review page
         if: github.event_name == 'workflow_run' && vars.DESIGN_REVIEW_PAGES != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gate-${{ matrix.pull }}
           path: ${{ runner.temp }}/gate.json

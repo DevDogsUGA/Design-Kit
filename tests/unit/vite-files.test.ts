@@ -137,10 +137,7 @@ const TARGETS = [
   ),
   index(
     "an index file behind an index file",
-    {
-      value: ["more/index.ts", "more/a.ts", "more/b.ts"],
-      all: ["more/b.ts"],
-    },
+    { value: ["more/index.ts", "more/a.ts", "more/b.ts"] },
     'export type { T } from "./types";\nexport { value } from "./value";\nexport { more } from "./more";\n',
     MORE,
   ),

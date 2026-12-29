@@ -367,7 +367,8 @@ function runStep(
 ) {
   const bin = join(folder, "bin");
   mkdirSync(bin, { recursive: true });
-  for (const [program, text] of Object.entries(programs)) {
+  // A step waits between two tries, and no test has to.
+  for (const [program, text] of Object.entries({ sleep: "", ...programs })) {
     writeFileSync(join(bin, program), `#!/usr/bin/env bash\n${text}\n`);
     chmodSync(join(bin, program), 0o755);
   }
@@ -1988,7 +1989,8 @@ esac`,
 case "$2" in
   */permission) echo "$ROLE_ANSWER"; exit ;;
 esac
-if [ -n "$NO_LIST" ]; then echo "gh: No (HTTP 502)" >&2; exit 1; fi
+echo >> "$FAKE/tries"
+if [ "$(grep --count "" "$FAKE/tries")" -le "$FAILURES" ]; then echo "gh: No (HTTP 502)" >&2; exit 1; fi
 jq --raw-output "$5" < "$FAKE/stack.json"`;
     const place = (
       number: number,
@@ -2012,13 +2014,14 @@ jq --raw-output "$5" < "$FAKE/stack.json"`;
       writeFileSync(join(folder, "stack.json"), JSON.stringify(pulls));
       const output = join(folder, "output");
       writeFileSync(output, "");
+      rmSync(join(folder, "tries"), { force: true });
       const { status, stderr, stdout } = runStep(
         "find",
         "Find the number",
         { gh: ROLE },
         {
           ...{ EVENT: "issue_comment", COMMENTED: "12", ROLE_ANSWER: "true" },
-          ...{ GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, NO_LIST: "" },
+          ...{ GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, FAILURES: "0" },
           ...variables,
         },
       );
@@ -2057,10 +2060,18 @@ jq --raw-output "$5" < "$FAKE/stack.json"`;
       );
     });
 
+    it("asks up to four times for the list", () => {
+      const { pulls, stdout } = list(STACK, { FAILURES: "3" });
+      expect(pulls).toBe("pulls=[12,13,14,16]\n");
+      expect(stdout).not.toContain("::error::");
+    });
+
     it("still checks the one with the comment when GitHub gives no list", () => {
-      const { pulls, stdout } = list(STACK, { NO_LIST: "1" });
+      const { pulls, stdout } = list(STACK, { FAILURES: "4" });
       expect(pulls).toBe("pulls=[12]\n");
-      expect(stdout).toContain("::warning::");
+      expect(stdout).toContain(
+        "::error::GitHub did not list the pull requests above number 12",
+      );
     });
 
     it("takes none for a comment of a person without write access", () => {

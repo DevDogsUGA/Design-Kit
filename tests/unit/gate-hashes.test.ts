@@ -334,6 +334,21 @@ describe("the order of the exports in an index file", () => {
     const code = 'import { size } from "~/lib";';
     expect((await between(withCode(code), swap)).changes).toEqual({});
   });
+
+  it("counts in an index file behind the first one", async () => {
+    const inner = "apps/web/src/lib/inner.ts";
+    const files = {
+      ...withCode('import "~/lib";'),
+      [INDEX]: 'export { size } from "./inner";\n',
+      [inner]: `${lines.join("\n")}\n`,
+    };
+    const plain = { "ui/plain": "changed" };
+    const other = { "apps/web/src/lib/a.ts": "export const a = 2;\n" };
+    expect((await between(files, { [inner]: swap[INDEX]! })).changes).toEqual(
+      plain,
+    );
+    expect((await between(files, other)).changes).toEqual(plain);
+  });
 });
 
 describe("an import of a type", () => {
@@ -921,13 +936,114 @@ describe("a package whose sources the app names", () => {
     ]);
   });
 
-  it("makes an item unknown when a source is a link", async () => {
-    const { items } = await readWith({
-      files,
-      links: { "packages/sdk/src/index.ts": "../../../README.md" },
+  it("counts what is behind a link, and no link out of the repository", async () => {
+    const readLink = async (target: string, more: Files = {}) => {
+      const { items } = await readWith({
+        files: { ...files, "shared/index.ts": "1;\n", ...more },
+        links: { "packages/sdk/src/index.ts": target },
+      });
+      return items;
+    };
+    const inside = "../../../shared/index.ts";
+    expect(
+      listChanges(
+        await readLink(inside),
+        await readLink(inside, { "shared/index.ts": "2;\n" }),
+      ),
+    ).toEqual({ "ui/badge": "changed" });
+    const outside = await readLink("../../../../index.ts");
+    expect(reasonsOf(outside["apps/web/src/ui/badge.stories.tsx"]!)[0]).toBe(
+      "packages/sdk/src/index.ts is a link that leads out of the repository",
+    );
+  });
+
+  it("never leads out of the package", async () => {
+    const more = {
+      "packages/sdk/package.json": json({
+        ...SDK,
+        exports: { ...SDK.exports, ".": "./dist/a..Z.js" },
+      }),
+      "packages/shared.ts": "export const shared = 1;\n",
+    };
+    for (const source of [
+      "*/shared.ts",
+      "node_modules/@acme/shared/src/index.ts",
+    ]) {
+      const sources = { "@acme/sdk": { "dist/a*Z.js": source } } as never;
+      const { items, notes } = await readWith(
+        { files: { ...files, ...more } },
+        sources,
+      );
+      expect(notes).toHaveLength(1);
+      const item = items["apps/web/src/ui/badge.stories.tsx"]!;
+      expect(Object.keys(item.files ?? {})).toContain(
+        "packages/sdk/src/unused.ts",
+      );
+      expect(Object.keys(item.files ?? {})).not.toContain("packages/shared.ts");
+    }
+  });
+
+  it("notices a switch between two built files of the same source", async () => {
+    const both = {
+      "dist/red.js": "src/index.ts",
+      "dist/blue.js": "src/index.ts",
+    };
+    const badge = { "ui/badge": "changed" };
+    const to = (color: string) => ({
+      "packages/sdk/package.json": json({
+        ...SDK,
+        exports: { ...SDK.exports, ".": `./dist/${color}.js` },
+      }),
     });
-    const item = items["apps/web/src/ui/badge.stories.tsx"]!;
-    expect(reasonsOf(item)[0]).toContain("packages/sdk/src/index.ts is a link");
+    const sources = { "@acme/sdk": both } as never;
+    expect(await changesOf(to("blue"), to("red"), sources)).toEqual(badge);
+    const alias = (color: string) => ({
+      "apps/web/tsconfig.json": json({
+        compilerOptions: {
+          paths: {
+            "~/*": ["./src/*"],
+            "@acme/sdk": [`../../packages/sdk/dist/${color}.js`],
+          },
+        },
+      }),
+    });
+    for (const source of ["src/index.ts", ["src/index.ts", "src/logo.ts"]])
+      expect(
+        await changesOf(alias("blue"), alias("red"), {
+          "@acme/sdk": { "dist/red.js": source, "dist/blue.js": source },
+        } as never),
+      ).toEqual(badge);
+  });
+
+  it("counts a whole folder, also one with an index file", async () => {
+    const more = {
+      "packages/sdk/tokens/index.ts": "export {};\n",
+      "packages/sdk/tokens/palettes/dark.json": "{}\n",
+    };
+    const edit = { "packages/sdk/tokens/palettes/dark.json": "[]\n" };
+    for (const source of ["tokens", "tokens/"]) {
+      const sources = { "@acme/sdk": { "dist/index.js": source } } as never;
+      expect(await changesOf(edit, more, sources)).toEqual({
+        "ui/badge": "changed",
+      });
+    }
+  });
+
+  it("takes no file with another extension for the named one", async () => {
+    const sources = { "@acme/sdk": { "dist/index.js": "src/staged.ts" } };
+    const more = {
+      "packages/sdk/src/staged.tsx": "export {};\n",
+      "packages/sdk/seeds.json": "{}\n",
+    };
+    const edit = { "packages/sdk/seeds.json": "[]\n" };
+    expect(await changesOf(edit, more, sources as never)).toEqual({
+      "ui/badge": "changed",
+    });
+    const { notes } = await readWith(
+      { files: { ...files, ...more } },
+      sources as never,
+    );
+    expect(notes[0]).toContain("names src/staged.ts as the source");
   });
 
   it("comes from the merge base, so a pull request hides no change", async () => {
@@ -1112,6 +1228,30 @@ describe("the files of the commit", () => {
           await read(checkout({ files: { ...more, ...after }, links })),
         ),
       ).toEqual({ "ui/badge": "changed" });
+    });
+
+    it("stays when the other story reaches the class through an index file", async () => {
+      const css = `${THEME}.marker { color: red; }\n`;
+      const more = {
+        ...files,
+        "apps/web/src/theme.css": css,
+        // The story beside it owns the index file, so all of it counts there.
+        "apps/web/src/ui/outer.ts":
+          'export { one } from "../lib/one";\nexport { two } from "../lib/two";\n',
+        "apps/web/src/ui/outer.stories.ts":
+          'import { one } from "./outer";\nexport default { title: one };\n',
+        "apps/web/src/lib/one.ts": 'export const one = "One";\n',
+        "apps/web/src/lib/two.ts": 'export const two = "marker";\n',
+      };
+      const after = {
+        "apps/web/src/theme.css": css.replace("color: red;", "color: blue;"),
+      };
+      expect(
+        listChanges(
+          await read(checkout({ files: more, links })),
+          await read(checkout({ files: { ...more, ...after }, links })),
+        ),
+      ).toEqual({ "ui/outer.stories.ts": "changed" });
     });
 
     it("waits when a file behind it changes, and so does the other story", async () => {

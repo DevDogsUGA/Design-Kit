@@ -9,7 +9,8 @@ export type PackageSources = NonNullable<
 /**
  * The paths behind `path`. All of them start at the folder of the package. Null
  * when no entry covers it. As in `exports` of a package.json, an entry without a
- * star wins, and then the one with the longest text before the star.
+ * star wins, then the one with the longest text before the star, and then the
+ * longest one.
  */
 export function findPackageSources(
   sources: PackageSources,
@@ -30,9 +31,11 @@ export function findPackageSources(
         path.endsWith(end);
       if (!isMatch) return [];
       const middle = path.slice(start.length, path.length - end.length);
-      return [{ start, value, middle }];
+      return [{ key, start, value, middle }];
     })
-    .sort((a, b) => b.start.length - a.start.length);
+    .sort(
+      (a, b) => b.start.length - a.start.length || b.key.length - a.key.length,
+    );
   return best
     ? listOf(best.value).map((text) => text.replace("*", () => best.middle))
     : null;

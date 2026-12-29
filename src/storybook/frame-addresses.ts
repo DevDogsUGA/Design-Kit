@@ -74,8 +74,41 @@ export const ADDRESS_SCRIPT = `{
 }`;
 
 /**
+ * A comment, an element whose content is only text, or another tag. So a tag in a
+ * comment, in a script or in the value of an attribute is no tag here.
+ */
+const HTML_PART =
+  /<!--(?:-?>|[^]*?(?:--!?>|$))|<(script|style|textarea|title)(?=[\s/>])((?:[^"'>]|"[^"]*"|'[^']*')*)>[^]*?(?:<\/\1(?=[\s/>])|$)|<[a-z](?:[^"'>]|"[^"]*"|'[^']*')*>/gi;
+const ATTRIBUTE =
+  /([^\s"'/>=][^\s/>=]*)(?:(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'>][^\s>]*))?/g;
+
+/**
  * The same for the scripts in `preview-head.html`, which the browser loads before
  * a script could correct them.
  */
 export const fixScripts = (html: string): string =>
-  html.replace(/(<script\b[^>]*?\ssrc\s*=\s*["']?)\/(?!\/)/gi, "$1./");
+  html.replace(
+    HTML_PART,
+    (part: string, name?: string, attributes: string = "") => {
+      if (name?.toLowerCase() !== "script") return part;
+      const start = `<${name}`.length;
+      return (
+        part.slice(0, start) +
+        fixSource(attributes) +
+        part.slice(start + attributes.length)
+      );
+    },
+  );
+
+/** The browser ignores spaces around an address, and a second `src`. */
+function fixSource(attributes: string): string {
+  let isFixed = false;
+  return attributes.replace(
+    ATTRIBUTE,
+    (all: string, name: string, equals = "", value = "") => {
+      if (isFixed || name.toLowerCase() !== "src") return all;
+      isFixed = true;
+      return name + equals + value.replace(/^(["']?)\s*\/(?![/\\])/, "$1./");
+    },
+  );
+}
