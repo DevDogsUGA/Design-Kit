@@ -24,6 +24,49 @@ export class StorybookError extends Error {
 
 export type RunningStorybook = ChildServer;
 
+/** Stop after this many consecutive restarts for the same reason in the window. */
+export const RESTART_LOOP_LIMIT = 4;
+export const RESTART_LOOP_WINDOW_MS = 120_000;
+
+/** Reads the last restart reason printed by the Storybook addon. */
+export function restartReasonIn(output: string): string {
+  const matches = [...output.matchAll(/^Storybook starts again\.\s*(.*)$/gm)];
+  return matches.at(-1)?.[1]?.trim() ?? "";
+}
+
+/**
+ * Stops a restart loop when Storybook restarts repeatedly for the same reason
+ * within a short window. Alternating reasons (such as adding and deleting a
+ * file) reset the streak.
+ */
+export function createRestartGuard({
+  maxRepeats = RESTART_LOOP_LIMIT,
+  windowMs = RESTART_LOOP_WINDOW_MS,
+  now = Date.now,
+}: {
+  maxRepeats?: number;
+  windowMs?: number;
+  now?: () => number;
+} = {}): { record: (reason: string) => string | null } {
+  let lastReason: string | null = null;
+  let times: number[] = [];
+  return {
+    record(reason) {
+      const at = now();
+      if (reason !== lastReason) {
+        lastReason = reason;
+        times = [at];
+        return null;
+      }
+      times = times.filter((one) => at - one <= windowMs);
+      times.push(at);
+      if (times.length < maxRepeats) return null;
+      const suffix = reason ? `: ${reason}` : ".";
+      return `Storybook restarted ${maxRepeats} times in a row within ${Math.round(windowMs / 1000)} seconds for the same reason${suffix}`;
+    },
+  };
+}
+
 /** Path of Storybook's program in the app, or null when it is not installed. */
 export function findStorybook(appDir: string): string | null {
   try {

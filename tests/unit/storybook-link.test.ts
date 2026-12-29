@@ -4,6 +4,10 @@ import {
   createStorybookLink,
   type StorybookLink,
 } from "../../src/review/storybook-link";
+import {
+  createRestartGuard,
+  restartReasonIn,
+} from "../../src/review/storybook";
 
 let server: Server | null = null;
 let port = 0;
@@ -128,5 +132,54 @@ describe("the link to Storybook", () => {
     expect(link.isCurrent("0")).toBe(false);
     // A program that shows no previews does not send the number.
     expect(link.isCurrent(undefined)).toBe(true);
+  });
+});
+
+describe("the restart loop guard", () => {
+  it("extracts the last restart reason from Storybook output", () => {
+    expect(
+      restartReasonIn(
+        "line 1\nStorybook starts again. The watcher did not see src/a.ts.\n",
+      ),
+    ).toBe("The watcher did not see src/a.ts.");
+    expect(restartReasonIn("no restart message")).toBe("");
+  });
+  it("stops after repeated restarts for the same reason in the window", () => {
+    let time = 1000;
+    const guard = createRestartGuard({
+      maxRepeats: 4,
+      windowMs: 120_000,
+      now: () => time,
+    });
+    expect(guard.record("The watcher did not see src/a.ts.")).toBeNull();
+    time += 10_000;
+    expect(guard.record("The watcher did not see src/a.ts.")).toBeNull();
+    time += 10_000;
+    expect(guard.record("The watcher did not see src/a.ts.")).toBeNull();
+    time += 10_000;
+    expect(guard.record("The watcher did not see src/a.ts.")).toContain(
+      "4 times in a row",
+    );
+  });
+  it("resets on alternating reasons or outside the window", () => {
+    let time = 1000;
+    const guard = createRestartGuard({
+      maxRepeats: 4,
+      windowMs: 60_000,
+      now: () => time,
+    });
+    for (let i = 0; i < 10; i += 1) {
+      time += 4000;
+      expect(
+        guard.record(i % 2 === 0 ? "src/a.js can take over." : "src/a.js is gone."),
+      ).toBeNull();
+    }
+    expect(guard.record("same")).toBeNull();
+    time += 20_000;
+    expect(guard.record("same")).toBeNull();
+    time += 20_000;
+    expect(guard.record("same")).toBeNull();
+    time += 50_000; // First timestamp expired (> 60s ago).
+    expect(guard.record("same")).toBeNull();
   });
 });

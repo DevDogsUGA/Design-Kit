@@ -12,7 +12,9 @@ import {
   startReviewServer,
 } from "../review/server";
 import {
+  createRestartGuard,
   findStorybook,
+  restartReasonIn,
   type RunningStorybook,
   startStorybook,
   StorybookError,
@@ -163,6 +165,7 @@ export async function runReview(
       if (stopping.signal.aborted) resolve(null);
       stopping.signal.addEventListener("abort", () => resolve(null));
     });
+    const restarts = createRestartGuard();
     for (;;) {
       const output = await Promise.race([storybook.exited, stopped]);
       // Ctrl+C can reach Storybook first.
@@ -178,6 +181,13 @@ export async function runReview(
             "review.storybook-stopped",
             `Storybook stopped.\n${output}`,
           ),
+        );
+      const loopError = restarts.record(restartReasonIn(output));
+      if (loopError !== null)
+        return refuse(
+          result,
+          3,
+          errorDiagnostic("review.storybook-stopped", loopError),
         );
       server.restartStorybook();
       console.error(

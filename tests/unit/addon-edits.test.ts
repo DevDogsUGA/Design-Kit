@@ -66,6 +66,7 @@ async function start({
   let isStopped = false;
   const told: Edit[] = [];
   const restarts: string[] = [];
+  const asked: string[] = [];
   async function boot() {
     server = await createServer({
       root,
@@ -106,6 +107,7 @@ async function start({
   }
   /** As in Vite's answer, the map is a part of the code when there is one. */
   async function serve(vite: ViteDevServer, address: string) {
+    asked.push(address);
     const result = await vite.transformRequest(address);
     if (!result) return null;
     if (!result.map?.mappings) return result.code;
@@ -127,7 +129,7 @@ async function start({
     return text;
   }
   return {
-    ...{ root, write, told, restarts, load },
+    ...{ root, write, told, restarts, asked, load },
     /** Null when the page waits for a restart, and then the file it leads to. */
     async open(): Promise<{ page: number; palette: string } | null> {
       const page = await edits.open();
@@ -224,6 +226,199 @@ describe("an edit", () => {
     app.write("src/other.js", 'export const word = "new";');
     expect(await app.open()).toBeNull();
     expect(app.restarts).toEqual(["The watcher did not see src/other.js."]);
+  });
+  it("holds two concurrent opens after an edit until the watcher reports it", async () => {
+    const app = await start({ waitMs: 400 });
+    await app.open();
+    app.write("src/other.js", 'export const word = "v1";');
+    await later(150);
+    const openA = app.open();
+    await later(20);
+    const openB = app.open();
+    expect(await Promise.all([openA, openB])).toEqual([null, null]);
+    expect(app.restarts).toEqual(["The watcher did not see src/other.js."]);
+  });
+  it("waits past 2 seconds for slow plugins on CSS, JSON, rewritten scripts, and rapid edits", async () => {
+    const app = await start({
+      waitMs: 6000,
+      plugins: [
+        {
+          name: "slow-and-rewrite",
+          enforce: "pre",
+          watchChange: () => later(2300).then(() => {}),
+          transform(code, id) {
+            if (!id.endsWith("other.js")) return;
+            const out = `/* pre */\n${code.replace(/\/\/.*/g, "")}`;
+            return {
+              code: out,
+              map: {
+                version: 3,
+                sources: [id],
+                sourcesContent: [out],
+                names: [],
+                mappings: "AAAA",
+              },
+            };
+          },
+        },
+      ],
+    });
+    app.write("src/data.json", '{"v": 0}');
+    await app.open();
+    await app.load("/src/data.json");
+    await later(100);
+
+    app.write("src/parts/tokens.css", "b { color: blue }");
+    app.see("change", "src/parts/tokens.css");
+    app.write("src/data.json", '{"v": 1}');
+    app.see("change", "src/data.json");
+    app.write("src/other.js", 'export const word = "v1";');
+    app.see("change", "src/other.js");
+    await later(50);
+    app.write("src/other.js", 'export const word = "v2";');
+    app.see("change", "src/other.js");
+
+    expect(await app.open()).not.toBeNull();
+    expect(await app.load("/src/app.css")).toContain("blue");
+    expect(await app.load("/src/data.json")).toContain("1");
+    expect(await app.load("/src/other.js")).toContain('"v2"');
+    expect(app.restarts).toEqual([]);
+  }, 15_000);
+  it("does not restart on unchanged bytes or a comment edit that keeps the same output", async () => {
+    const app = await start({
+      waitMs: 300,
+      plugins: [
+        {
+          name: "strip-comments",
+          enforce: "pre",
+          transform(code, id) {
+            if (!id.split("?")[0]?.endsWith("other.js")) return;
+            const out = `/* pre */\n${code.replace(/\/\/[^\n]*/g, "").trimEnd()}\n`;
+            return {
+              code: out,
+              map: {
+                version: 3,
+                sources: [id],
+                sourcesContent: [out],
+                names: [],
+                mappings: "AAAA",
+              },
+            };
+          },
+        },
+      ],
+    });
+    await app.open();
+    await later(50);
+    // Same bytes, newer mtime/ctime (like touch or save without edits).
+    const same = readFileSync(join(app.root, "src/parts/tokens.css"), "utf8");
+    app.write("src/parts/tokens.css", same);
+    expect(await app.open()).not.toBeNull();
+    app.see("change", "src/parts/tokens.css");
+    expect(await app.open()).not.toBeNull();
+    // Comment edit in rewritten script changes bytes but keeps transformed output identical.
+    app.write("src/other.js", "export {}; // comment only");
+    app.see("change", "src/other.js");
+    expect(await app.open()).not.toBeNull();
+    expect(app.restarts).toEqual([]);
+  });
+  it("waits when a file changes with an older preserved mtime", async () => {
+    const app = await start({ waitMs: 250 });
+    await app.open();
+    const oldTime = new Date(Date.now() - 60_000);
+    app.write("src/other.js", 'export const word = "v1-longer";');
+    utimesSync(join(app.root, "src/other.js"), oldTime, oldTime);
+    expect(await app.open()).toBeNull();
+    expect(app.restarts).toEqual(["The watcher did not see src/other.js."]);
+  });
+  it("does not restart for a loaded file whose mtime is in the future", async () => {
+    const app = await start({ waitMs: 250 });
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(join(app.root, "src/other.js"), future, future);
+    expect(await app.open()).toMatchObject({ page: 0 });
+    expect(await app.open()).toMatchObject({ page: 0 });
+    expect(app.restarts).toEqual([]);
+  });
+  it("catches an edit made after Vite pre-transformed a static import and before its first request", async () => {
+    const app = await start({ waitMs: 300 });
+    app.write("src/entry.js", 'import { b } from "./pre.js"; export const a = b;\n');
+    app.write("src/pre.js", 'export const b = "v0";\n');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(app.root, "src/entry.js"), old, old);
+    utimesSync(join(app.root, "src/pre.js"), old, old);
+    await later(150);
+    await app.open();
+    // Loading entry.js causes Vite 8 to pre-transform pre.js with v0.
+    await app.load("/src/entry.js");
+    await later(50);
+    // pre.js changes before any preview requests /src/pre.js, and watcher is slow.
+    app.write("src/pre.js", 'export const b = "v1";\n');
+    await app.load("/src/pre.js");
+    // The next preview must not serve cached v0.
+    expect(await app.open()).toBeNull();
+    expect(app.restarts).toEqual(["The watcher did not see src/pre.js."]);
+  });
+  it("asks each address at most once at a time across concurrent opens", async () => {
+    const app = await start({
+      plugins: [
+        {
+          name: "slow-css",
+          async transform(code, id) {
+            if (id.endsWith("app.css")) await later(80);
+            return code;
+          },
+        },
+      ],
+    });
+    app.write("src/data.json", '{"v": 0}');
+    await app.open();
+    await app.load("/src/data.json");
+    app.asked.length = 0;
+    await Promise.all(Array.from({ length: 40 }, () => app.open()));
+    await later(150);
+    expect(app.asked.length).toBeLessThanOrEqual(4);
+  });
+  it("ends an older settle cleanly when a newer edit arrives", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-settle-")));
+    stops.push(async () => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src/other.js"), 'export const word = "v0";');
+    const files = createPreviewFiles(root, () => []);
+    let rejects = false;
+    let active = 0;
+    let maxActive = 0;
+    const restarts: string[] = [];
+    const edits = createEdits({
+      root,
+      files,
+      waitMs: 400,
+      extensions: () => listExtensions(),
+      ask: async (address) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await later(15);
+        active -= 1;
+        if (rejects) throw new Error("ERR_CLOSED_SERVER");
+        if (address.includes("?")) return readFileSync(join(root, "src/other.js"), "utf8");
+        return 'export const word = "v1";';
+      },
+      tell: () => {},
+      restart: (reason) => restarts.push(reason),
+    });
+    await edits.open();
+    files.note("/src/other.js");
+    writeFileSync(join(root, "src/other.js"), 'export const word = "v1";');
+    edits.report("change", join(root, "src/other.js"));
+    writeFileSync(join(root, "src/other.js"), 'export const word = "v2";');
+    edits.report("change", join(root, "src/other.js"));
+    writeFileSync(join(root, "src/other.js"), 'export const word = "v3";');
+    edits.report("change", join(root, "src/other.js"));
+    // Builder serves intermediate v1 while disk has v3, so it must restart instead of returning v1.
+    expect(await edits.open()).toBeNull();
+    expect(restarts).toEqual(["The builder keeps the old src/other.js."]);
+    expect(maxActive).toBeLessThanOrEqual(2);
+    rejects = true;
+    await later(50);
   });
 });
 

@@ -44,6 +44,22 @@ export function readText(file: string): string | null {
   }
 }
 
+export function readBytes(file: string): Buffer | null {
+  try {
+    return readFileSync(file);
+  } catch {
+    return null;
+  }
+}
+
+/** Identifies a file state on disk, including inode and status change time. */
+export function stampOf(file: string): string | undefined {
+  const found = statSync(file, { throwIfNoEntry: false });
+  return found?.isFile()
+    ? `${found.mtimeMs} ${found.ctimeMs} ${found.size} ${found.ino}`
+    : undefined;
+}
+
 const isFile = (path: string): boolean =>
   statSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
@@ -84,11 +100,19 @@ export interface PreviewFiles {
   has: (file: string) => boolean;
   /** When a preview first asked for it, as in `Date.now()`. */
   firstAskedAt: (file: string) => number;
+  /** When the first preview file was asked for, or 0 if none yet. */
+  earliestAskedAt: () => number;
+  /** The stamp of the file when a preview first asked for it. */
+  firstStampOf: (file: string) => string | undefined;
+  /** The bytes of the file when a preview first asked for it. */
+  firstBytesOf: (file: string) => Buffer | null;
   /** The text of a script at that time. */
   firstTextOf: (file: string) => string | null;
   all: () => string[];
   /** A file of the previews contains the name of this file. */
   isNamed: (file: string) => boolean;
+  /** Runs when a new address is noted for a file. */
+  onNote: (listen: (file: string, address: string) => void) => void;
 }
 
 export function createPreviewFiles(
@@ -96,9 +120,29 @@ export function createPreviewFiles(
   aliases: () => readonly Alias[],
 ): PreviewFiles {
   const addresses = new Map<string, Set<string>>();
-  const firstAsked = new Map<string, { at: number; text: string | null }>();
+  const firstAsked = new Map<
+    string,
+    {
+      at: number;
+      stamp: string | undefined;
+      bytes: Buffer | null;
+      text: string | null;
+    }
+  >();
   /** The files that a sheet imports, for the time of the sheet. */
-  const imports = new Map<string, { stamp: number; files: string[] }>();
+  const imports = new Map<string, { stamp: string | undefined; files: string[] }>();
+  const noteListeners: ((file: string, address: string) => void)[] = [];
+  let earliest = 0;
+
+  function recordFirst(file: string) {
+    if (firstAsked.has(file)) return;
+    const at = Date.now();
+    if (earliest === 0) earliest = at;
+    const stamp = stampOf(file);
+    const bytes = readBytes(file);
+    const text = isScript(file) && bytes !== null ? bytes.toString("utf8") : null;
+    firstAsked.set(file, { at, stamp, bytes, text });
+  }
 
   function find(specifier: string, from: string): string | null {
     const loader = from.endsWith(".css") ? "css" : "sass";
@@ -121,14 +165,15 @@ export function createPreviewFiles(
   }
 
   function importsOf(sheet: string): string[] {
-    const stamp = statSync(sheet, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    const stamp = stampOf(sheet);
     const known = imports.get(sheet);
-    if (known?.stamp === stamp) return known.files;
+    if (known !== undefined && known.stamp === stamp) return known.files;
     const files = fileSpecifiers(readText(sheet) ?? "", sheet).flatMap(
       ({ text }) => find(text, sheet) ?? [],
     );
     const own = files.filter((file) => !file.includes("/node_modules/"));
     imports.set(sheet, { stamp, files: own });
+    for (const file of own) recordFirst(file);
     return own;
   }
 
@@ -153,12 +198,23 @@ export function createPreviewFiles(
     note(address) {
       const file = fileAtAddress(root, address);
       if (file === null) return;
-      if (!firstAsked.has(file)) {
-        const text = isScript(file) ? readText(file) : null;
-        firstAsked.set(file, { at: Date.now(), text });
-      }
+      recordFirst(file);
+      const clean = cleanAddress(address);
       const known = addresses.get(file) ?? new Set();
-      addresses.set(file, known.add(cleanAddress(address)));
+      const isNewAddress = !known.has(clean);
+      addresses.set(file, known.add(clean));
+      if (isSheet(file)) {
+        // Record initial stamps of imported stylesheets when the parent loads.
+        const open = [file];
+        const seen = new Set(open);
+        for (let one = open.pop(); one !== undefined; one = open.pop())
+          for (const dep of importsOf(one)) {
+            if (seen.has(dep)) continue;
+            seen.add(dep);
+            if (isSheet(dep)) open.push(dep);
+          }
+      }
+      if (isNewAddress) for (const listen of noteListeners) listen(file, clean);
     },
     addressesOf(file) {
       const sheets = imported().get(file) ?? [];
@@ -168,11 +224,17 @@ export function createPreviewFiles(
     },
     has: (file) => addresses.has(file) || imported().has(file),
     firstAskedAt: (file) => firstAsked.get(file)?.at ?? 0,
+    earliestAskedAt: () => earliest,
+    firstStampOf: (file) => firstAsked.get(file)?.stamp,
+    firstBytesOf: (file) => firstAsked.get(file)?.bytes ?? null,
     firstTextOf: (file) => firstAsked.get(file)?.text ?? null,
     all: () => [...new Set([...addresses.keys(), ...imported().keys()])],
     isNamed(file) {
       const name = file.slice(file.lastIndexOf("/") + 1);
       return [...addresses.keys()].some((one) => readText(one)?.includes(name));
+    },
+    onNote(listen) {
+      noteListeners.push(listen);
     },
   };
 }

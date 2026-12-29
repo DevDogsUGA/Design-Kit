@@ -1,32 +1,28 @@
 /**
  * Gives each preview the code of its time, and says which previews an edit makes
  * old. It knows an edit from two places: the watcher of the builder, and the
- * times of the files when a preview opens. The watcher can be seconds late, and
+ * stamps of the files when a preview opens. The watcher can be seconds late, and
  * the builder would then give the new preview the old code.
  */
 import { readdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Edit } from "../review/frame-messages";
+import { WATCHER_WAIT_MS } from "../storybook/review-settings";
 import {
   fromRoot,
   isScript,
   pathOf,
   type PreviewFiles,
-  readText,
+  stampOf,
 } from "./preview-files";
+import { createSettler, sourceIn } from "./settle";
 import { canTakeOver } from "./takeover";
+
+export { sourceIn };
 
 export type FileEvent = "add" | "change" | "unlink";
 
-/** How long a preview waits for the watcher. After that, Storybook restarts. */
-const WAIT_MS = 12_000;
-/**
- * How long the builder may work on an edit that nobody can check in a source map.
- * Only a script has one, and a plugin can change the text before the map gets it.
- * Then the answer has to change, and after an edit to a comment it may not.
- */
-const SAME_MS = 2000;
 const LOOK_MS = 25;
 /** The clock of a file system can be a little behind. */
 const CLOCK_MS = 100;
@@ -64,38 +60,25 @@ export function createEdits({
   ask,
   tell,
   restart,
-  waitMs = WAIT_MS,
+  waitMs = WATCHER_WAIT_MS,
 }: EditsOptions): Edits {
-  /** The state of a file that the builder knows, and its text then. */
-  const known = new Map<
-    string,
-    { stamp: string; text: string | null; look: number }
-  >();
+  /** The state of a file that the builder reported through its watcher. */
+  const known = new Map<string, { stamp: string; look: number }>();
+  /** Loaded files verified to match what the builder serves before any watcher report. */
+  const verified = new Set<string>();
   /** Counts what the builder said, so a preview knows what came after it. */
   let looks = 0;
   /** The names in each folder with a file of a preview. */
   const folders = new Map<string, ReadonlySet<string>>();
-  /** Edits that the builder still works on. */
-  const settling = new Map<string, Promise<void>>();
-  /** The last answer for each address that has no source map. */
-  const answers = new Map<string, string | null>();
   const edits: Edit[] = [];
   let revision = 0;
-  let openedAt = Date.now();
   let isRestarting = false;
 
   const stat = (path: string) => statSync(path, { throwIfNoEntry: false });
-  function stampOf(file: string): string | undefined {
-    const found = stat(file);
-    return found?.isFile() ? `${found.mtimeMs} ${found.size}` : undefined;
-  }
   function remember(file: string) {
     const stamp = stampOf(file);
     if (stamp === undefined) known.delete(file);
-    else {
-      const text = isScript(file) ? readText(file) : null;
-      known.set(file, { stamp, text, look: (looks += 1) });
-    }
+    else known.set(file, { stamp, look: (looks += 1) });
   }
   function namesIn(folder: string): Set<string> {
     try {
@@ -110,8 +93,30 @@ export function createEdits({
   function restartFor(reason: string) {
     if (isRestarting) return;
     isRestarting = true;
+    settler.abortAll();
     restart(reason);
   }
+
+  const settler = createSettler({
+    root,
+    files,
+    ask,
+    waitMs,
+    isRestarting: () => isRestarting,
+    onRestart: restartFor,
+  });
+
+  function snapshotNear(file: string) {
+    const folder = pathOf(dirname(file));
+    for (const one of [folder, pathOf(dirname(folder))])
+      if (!folders.has(one)) folders.set(one, namesIn(one));
+  }
+
+  files.onNote((file, address) => {
+    snapshotNear(file);
+    if (!isScript(file)) settler.prime(file, address);
+  });
+
   const takesOver = (file: string, others: readonly string[]) =>
     others.some((other) =>
       canTakeOver(fromRoot(root, file), fromRoot(root, other), extensions()),
@@ -140,7 +145,7 @@ export function createEdits({
       restartFor(`${fromRoot(root, file)} is gone.`);
   }
   /** Returns the names that are new since the last look. */
-  function compareFolder(folder: string, since: number): string[] {
+  function compareFolder(folder: string): string[] {
     const before = folders.get(folder);
     const now = namesIn(folder);
     folders.set(folder, now);
@@ -149,8 +154,12 @@ export function createEdits({
         .all()
         .filter((file) => pathOf(dirname(file)) === folder && !stat(file));
       for (const file of gone) lookAtDeleted(file);
+      const earliest = files.earliestAskedAt();
       const fresh = pathsIn(folder).filter(
-        (path) => !files.has(path) && (stat(path)?.ctimeMs ?? 0) > since,
+        (path) =>
+          !files.has(path) &&
+          earliest > 0 &&
+          (stat(path)?.ctimeMs ?? 0) > earliest - CLOCK_MS,
       );
       for (const path of fresh) lookAtNew(path);
       return [];
@@ -161,47 +170,6 @@ export function createEdits({
     for (const name of before)
       if (!now.has(name)) lookAtDeleted(pathOf(folder, name));
     return added.map((name) => pathOf(folder, name));
-  }
-
-  /**
-   * The builder drops its old code only after its plugins have seen the edit, and
-   * that can take time. So this asks for the file until its source map has the
-   * new text.
-   */
-  async function settle(file: string, before: string | null) {
-    const start = Date.now();
-    const [address] = files.addressesOf(file);
-    let first: string | null = null;
-    while (address !== undefined && !isRestarting) {
-      const served = await ask(address);
-      const age = Date.now() - start;
-      // An error is about the new text, because the old one worked.
-      if (served === null) return;
-      if (!isScript(file)) {
-        const last = answers.get(address);
-        answers.set(address, served);
-        if ((last !== undefined && last !== served) || age > SAME_MS) return;
-      } else {
-        // Vite gives no map to a script that it does not change.
-        const text = sourceIn(served) ?? served;
-        if (text === readText(file)) return;
-        first ??= served;
-        if (text !== before && (served !== first || age > SAME_MS)) return;
-        if (age > waitMs)
-          restartFor(`The builder keeps the old ${fromRoot(root, file)}.`);
-      }
-      await sleep(LOOK_MS);
-    }
-  }
-  /** So that `settle` can tell a new answer from the old one. */
-  async function keepAnswers() {
-    for (const file of files.all()) {
-      const [address] = isScript(file) ? [] : files.addressesOf(file);
-      if (address === undefined || answers.has(address)) continue;
-      if (settling.has(file)) continue;
-      const served = await ask(address);
-      if (!answers.has(address)) answers.set(address, served);
-    }
   }
 
   function announce(file: string) {
@@ -222,40 +190,48 @@ export function createEdits({
   function report(event: FileEvent, path: string) {
     const file = pathOf(path);
     if (isRestarting || file.includes("/node_modules/")) return;
-    const before = known.get(file)?.text ?? files.firstTextOf(file);
     remember(file);
     if (files.has(file)) {
       announce(file);
-      if (event !== "unlink") {
-        const done = settle(file, before).finally(() => {
-          if (settling.get(file) === done) settling.delete(file);
-        });
-        settling.set(file, done);
-      }
+      if (event !== "unlink") settler.start(file);
     } else if (event !== "add") announce(file);
     if (event === "change") return;
     const folder = pathOf(dirname(file));
     // The folder itself can be new too.
     for (const one of [folder, pathOf(dirname(folder))])
-      if (folders.has(one)) compareFolder(one, 0);
+      if (folders.has(one)) compareFolder(one);
     if (folders.has(folder)) return;
     if (event === "unlink") lookAtDeleted(file);
     else if (!files.has(file)) lookAtNew(file);
   }
 
   async function open(): Promise<number | null> {
-    const since = openedAt - CLOCK_MS;
-    openedAt = Date.now();
-    const start = openedAt;
+    const start = Date.now();
     const startLook = looks;
     const waiting = new Set<string>();
+    const earliest = files.earliestAskedAt();
     for (const file of files.all()) {
       const stamp = stampOf(file);
+      if (stamp === undefined) continue;
       const last = known.get(file);
-      if (stamp === undefined || stamp === last?.stamp) continue;
-      // The preview before this one loaded it in the same state.
-      if (!last && (stat(file)?.mtimeMs ?? 0) <= since) remember(file);
-      else waiting.add(file);
+      const baseline = last?.stamp ?? files.firstStampOf(file);
+      if (stamp !== baseline) {
+        if (settler.hasChangedBytes(file)) waiting.add(file);
+        continue;
+      }
+      if (!last && !verified.has(file)) {
+        const found = stat(file);
+        if (
+          earliest > 0 &&
+          found !== undefined &&
+          found.ctimeMs >= earliest - CLOCK_MS
+        ) {
+          if (await settler.verify(file)) verified.add(file);
+          else waiting.add(file);
+        } else {
+          verified.add(file);
+        }
+      }
     }
     const near = files
       .all()
@@ -263,7 +239,7 @@ export function createEdits({
       // `card.ts` is one folder above `card/index.ts`.
       .flatMap((folder) => [folder, pathOf(dirname(folder))]);
     for (const folder of new Set(near))
-      for (const path of compareFolder(folder, since))
+      for (const path of compareFolder(folder))
         // The builder has to look again for an import that led nowhere.
         if (extensions().some((one) => path.endsWith(one)) && !known.has(path))
           waiting.add(path);
@@ -277,12 +253,13 @@ export function createEdits({
         restartFor(`The watcher did not see ${fromRoot(root, file)}.`);
       } else await sleep(LOOK_MS);
     }
-    // A later edit has its own message, so only those of now count.
-    const number = revision;
-    await Promise.all(settling.values());
+    await settler.waitAll();
     if (isRestarting) return null;
-    void keepAnswers();
-    return number;
+    for (const file of files.all()) {
+      const [address] = isScript(file) ? [] : files.addressesOf(file);
+      if (address !== undefined) settler.prime(file, address);
+    }
+    return revision;
   }
 
   return {
@@ -294,26 +271,4 @@ export function createEdits({
       return edits.filter(({ page }) => page > number);
     },
   };
-}
-
-/** The first source text in the map at the end of a script. */
-export function sourceIn(script: string): string | null {
-  const map =
-    /\/\/# sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,([\w+/=]+)\s*$/.exec(
-      script,
-    )?.[1];
-  if (map === undefined) return null;
-  try {
-    const parsed: unknown = JSON.parse(Buffer.from(map, "base64").toString());
-    const texts: unknown =
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "sourcesContent" in parsed
-        ? parsed.sourcesContent
-        : null;
-    const first: unknown = Array.isArray(texts) ? texts[0] : null;
-    return typeof first === "string" ? first : null;
-  } catch {
-    return null;
-  }
 }
