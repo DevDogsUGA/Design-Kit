@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -22,6 +22,7 @@ import {
 import {
   createPreviewFiles,
   fileAtAddress,
+  pathOf,
   type PreviewFiles,
 } from "../../src/addon/preview-files";
 import { listExtensions } from "../../src/addon/takeover";
@@ -336,9 +337,11 @@ describe("fileAtAddress", () => {
     const app = await start();
     app.write("src/a b.js", "");
     const file = fileAtAddress(app.root, address);
-    expect(file).toBe(expected && join(app.root, expected));
-    const outside = fileAtAddress("/nowhere", `/@fs${app.root}/src/other.js`);
-    expect(outside).toBe(join(app.root, "src/other.js"));
+    expect(file).toBe(expected && pathOf(app.root, expected));
+    // As Vite does, so on Windows it is `/@fs/C:/app/src/other.js`.
+    const other = pathOf(app.root, "src/other.js");
+    const outside = fileAtAddress("/nowhere", posix.join("/@fs", other));
+    expect(outside).toBe(other);
   });
 });
 
