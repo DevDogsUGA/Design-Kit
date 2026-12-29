@@ -29,6 +29,7 @@ function start() {
   let revision = 0;
   let approving: ReviewState["approving"] = null;
   let isReachable = true;
+  let isOldPreview = false;
   const saved = new Map<VariationKey, CheckIssue[]>();
   const sourceNow = () => `${code} ${decision}`;
   const state = (): ReviewState => ({
@@ -79,6 +80,11 @@ function start() {
         answer() {
           if (!isReachable) {
             done({ ok: false, error: "No answer." });
+            return;
+          }
+          if (isOldPreview) {
+            const error = "Storybook started again.";
+            done({ ok: false, error, isFromOldPreview: true });
             return;
           }
           revision += 1;
@@ -153,6 +159,8 @@ function start() {
     change: () => (revision += 1),
     refuse: (error: string | null) => (refusal = error),
     connect: (isOn: boolean) => (isReachable = isOn),
+    /** Storybook has started again, and the page does not know it yet. */
+    restart: (isOld: boolean) => (isOldPreview = isOld),
   };
 }
 
@@ -427,6 +435,33 @@ describe("the queue of check results", () => {
     expect(page.requests).toHaveLength(3);
     expect(page.rulesOf(desktop)).toEqual([UNCHECKED]);
     expect(page.rulesOf(phone)).toEqual([]);
+  });
+  it("says nothing when a check came from a preview before a restart", async () => {
+    const page = start();
+    page.restart(true);
+    await page.report([]);
+    await page.answer();
+    expect(page.failures).toEqual([null]);
+    // No approval can count on this check.
+    expect((await page.queue.flush())?.error).toContain("runs again");
+    page.restart(false);
+    page.queue.takeBackAll();
+    expect(page.again).toEqual([phone]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
+    expect(page.failures.every((error) => error === null)).toBe(true);
+  });
+  it("runs such a check again when the page saw the restart before", async () => {
+    const page = start();
+    page.restart(true);
+    page.queue.takeBackAll();
+    await page.report([]);
+    await page.answer();
+    page.restart(false);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(page.again).toEqual([phone]);
+    expect(page.failures.every((error) => error === null)).toBe(true);
   });
 });
 

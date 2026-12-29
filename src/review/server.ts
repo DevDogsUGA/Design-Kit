@@ -13,7 +13,11 @@ import type { RunCommand } from "../core/transaction";
 import { parseAction } from "./actions";
 import { PAGE_PATHS } from "./address";
 import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
-import { PRIVATE_FOLDER, type StudioAction } from "./contract";
+import {
+  type OldPreviewResult,
+  PRIVATE_FOLDER,
+  type StudioAction,
+} from "./contract";
 import { HttpError } from "./http-error";
 import { RUN_HEADER, type StudioProject } from "./project";
 import { parseSettingsRequest, readPreviews, readSettings } from "./settings";
@@ -235,7 +239,8 @@ export async function startReviewServer(
           ok: false,
           error:
             "Storybook started again, so the preview can show old code. Look at the new preview, then try again.",
-        });
+          isFromOldPreview: true,
+        } satisfies OldPreviewResult);
         return;
       }
       sendJson(

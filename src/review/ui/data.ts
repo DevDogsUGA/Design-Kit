@@ -202,6 +202,8 @@ export type Outcome =
       state?: ReviewState;
       /** As in `ActionResult`. */
       hasOtherPlan?: boolean;
+      /** As in `OldPreviewResult`. */
+      isFromOldPreview?: boolean;
     } & Failure);
 
 export type Act = (action: StudioAction) => Promise<Outcome>;
@@ -252,6 +254,8 @@ async function post(
         body.hasOtherPlan === true && {
           hasOtherPlan: true,
         }),
+      ...(isRecord(body) &&
+        body.isFromOldPreview === true && { isFromOldPreview: true }),
       ...(state && { state }),
     },
     state,

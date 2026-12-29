@@ -141,7 +141,7 @@ export function createReportQueue(
   /** Results that are not saved, until the variation has a new one. */
   const unsaved = new Map<string, Report & { runsAgain: boolean }>();
   /** Why. The checks can run again when the review is newer than this. */
-  let failure: (Failure & { revision: number }) | null = null;
+  let failure: (Failure & { revision: number; isQuiet: boolean }) | null = null;
   let pause: ReturnType<typeof setTimeout> | undefined;
   let recent: (Report & { at: number })[] = [];
 
@@ -230,6 +230,8 @@ export function createReportQueue(
             error: outcome.error,
             ...(outcome.details !== undefined && { details: outcome.details }),
             revision: now?.revision ?? Infinity,
+            // The checks run again by themselves, so nobody has to act.
+            isQuiet: outcome.isFromOldPreview === true,
           };
           clearTimeout(pause);
           // A poll brings no state when nothing changed.
@@ -244,12 +246,13 @@ export function createReportQueue(
     timer = undefined;
     running ??= sendAll().then(() => {
       running = null;
-      handlers.onFailure(failure);
+      const shown = failure?.isQuiet ? null : failure;
+      handlers.onFailure(shown);
       for (const [name, report] of unsaved)
         if (report.runsAgain && state && isOther(state, report))
           unsaved.delete(name);
       const [first] = unsaved.values();
-      return failure ?? (first ? runsAgain(first) : null);
+      return shown ?? (first ? runsAgain(first) : null);
     });
     return running;
   }

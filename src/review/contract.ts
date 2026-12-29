@@ -379,6 +379,13 @@ export type ActionResult =
       state: ReviewState;
     };
 
+/** The server's answer to an action from a preview of a Storybook that has ended. */
+export interface OldPreviewResult {
+  ok: false;
+  error: string;
+  isFromOldPreview: true;
+}
+
 /** What Approve will do. The dialog shows it first. */
 export interface ApprovalPlan {
   files: {

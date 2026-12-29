@@ -175,7 +175,14 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => {
+    // Storybook ends while its old preview reads the list of stories. The studio
+    // opens that preview again.
+    const isOldPreview =
+      error.message === "Failed to fetch" &&
+      error.stack?.includes("getStoryIndexFromServer");
+    if (!isOldPreview) errors.push(`${error.message} ${error.stack ?? ""}`);
+  });
   page.on("response", async (response) => {
     if (response.status() < 400 || !response.url().startsWith(origin)) return;
     errors.push(`${response.status()} ${response.url()}`);

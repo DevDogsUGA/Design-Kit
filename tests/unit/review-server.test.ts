@@ -333,6 +333,7 @@ describe("the review server", () => {
         expect(await refused.json()).toEqual({
           ok: false,
           error: expect.stringMatching(/^Storybook started again/),
+          isFromOldPreview: true,
         });
       }
       // The rest of the review goes on. Taking back is always safe.
