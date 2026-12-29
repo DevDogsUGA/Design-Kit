@@ -158,6 +158,15 @@ describe("describeUncovered", () => {
     expect(await notesOf(["tailwind.config.js"])).toEqual([]);
   });
 
+  it("says that code can show a public file that a hash covers", async () => {
+    write("public/a.png", "x\n");
+    write("public/b.png", "x\n");
+    const notes = await notesOf(["public/a.png"]);
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toMatch(/no component names.*: public\/b\.png\.$/);
+    expect(notes[1]).toMatch(/together in code.*: public\/a\.png\.$/);
+  });
+
   it("names a config that moved away", async () => {
     write("vite.config.ts", "1\n2\n3\n4\n5\n");
     base = commit();

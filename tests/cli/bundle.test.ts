@@ -774,6 +774,38 @@ exports.chromium = {
     expect(images().images).toEqual([]);
   });
 
+  it("takes images when only a public file changed that a component names", async () => {
+    const git = (...args: string[]) =>
+      expect(spawnSync("git", args, { cwd: root }).status).toBe(0);
+    rmSync(join(root, ".git"), { recursive: true });
+    git("init", "--quiet");
+    writePlaywright();
+    write(
+      "src/components/ui/button.tsx",
+      'export const Button = () => "/icons/one.png";',
+    );
+    write("public/icons/one.png", "one");
+    write("public/icons/two.png", "one");
+    git("add", "apps/web/public", "apps/web/src");
+    rmSync(out, { recursive: true, force: true });
+    await bundle("--head", BASE);
+    rmSync(base, { recursive: true });
+    cpSync(out, base, { recursive: true });
+
+    write("public/icons/two.png", "two");
+    expect(await withImages()).toMatchObject({ code: 0 });
+    expect(images().images).toEqual([]);
+    write("public/icons/one.png", "two");
+    expect(await withImages()).toMatchObject({ code: 0 });
+    // Card uses Button.
+    expect(new Set(images().images.map(({ story }) => story))).toEqual(
+      new Set([
+        "apps/web/src/components/ui/button.stories.tsx",
+        "apps/web/src/components/card.stories.tsx",
+      ]),
+    );
+  });
+
   /** The bundle is complete in each case, and has no images. */
   it.each([
     [

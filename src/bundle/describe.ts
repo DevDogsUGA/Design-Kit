@@ -3,12 +3,15 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { detectColorSchemes } from "../cli/doctor";
 import type { DesignKitConfig } from "../core/config";
+import { sha256 } from "../core/files";
 import { readAppName } from "../core/paths";
 import { KIT_VERSION } from "../core/version";
+import { type CommitFiles, readCommitFiles } from "../review/commit-files";
 import { DESIGN_FILE_NAME, type DesignFile } from "../review/contract";
 import { parseDesignFile } from "../review/design-file";
 import { listItems, type ReviewItem, sortItems } from "../review/items";
 import { mergeDevices } from "../review/project";
+import { createPublicFiles } from "../review/public-files";
 import { findRepository, missingText } from "../review/repository";
 import { createSourceReader } from "../review/sources";
 import { isRecord } from "../review/values";
@@ -137,8 +140,18 @@ async function describeItems({
   for (const text of unread)
     problems.push(`${text}. Nobody can approve the items that use it.`);
   const props = readProps(storybook, problems);
+  const publicFilesOf = await createPublicHashes(appDir);
   const items = found.flatMap((item): BundleItem[] => {
     const source = sources[item.file];
+    const files = [
+      ...Object.entries(source?.files ?? {}).map(
+        ([path, hash]) => [keyOf(path), hash] as const,
+      ),
+    ];
+    const shown = publicFilesOf(Object.keys(source?.files ?? {}));
+    // They only choose the images, so no item is left out because of them.
+    if (files.length + shown.length <= BUNDLE_LIMITS.files)
+      files.push(...shown);
     const common = {
       story: keyOf(item.file),
       id: item.id,
@@ -148,12 +161,7 @@ async function describeItems({
       stories: item.stories,
       // The item behind any other path is not in the bundle either.
       uses: (source?.uses ?? []).map(keyOf).filter(isRepositoryPath),
-      files: Object.fromEntries(
-        Object.entries(source?.files ?? {}).map(([path, hash]) => [
-          keyOf(path),
-          hash,
-        ]),
-      ),
+      files: Object.fromEntries(files),
     };
     if (item.kind === "docs") return take({ ...common, kind: "docs" });
     const component = { ...common, kind: item.kind };
@@ -177,6 +185,40 @@ async function describeItems({
     problems.push(`${item.story} is not in the bundle. ${reason}`);
     return [];
   }
+}
+
+/**
+ * The public files that the files of an item name by their address, with a hash
+ * for each. The studio does not count them, so its reader does not have them.
+ * Without Git there are none.
+ */
+async function createPublicHashes(
+  appDir: string,
+): Promise<(files: readonly string[]) => [path: string, hash: string][]> {
+  const repository = findRepository(appDir);
+  if (!repository) return () => [];
+  const { root, app } = repository;
+  let commit: CommitFiles;
+  try {
+    commit = await readCommitFiles({ root, installed: root });
+  } catch {
+    return () => [];
+  }
+  const { namedBy } = createPublicFiles(commit, app);
+  const hashes = new Map<string, string>();
+  const hashOf = (file: string) => {
+    const hash =
+      hashes.get(file) ?? sha256(commit.idOf(file) ?? readFileSync(file));
+    hashes.set(file, hash);
+    return hash;
+  };
+  return (files) =>
+    [...new Set(files.flatMap((file) => namedBy(join(app, file))))].flatMap(
+      (file) => {
+        const path = commit.nameOf(file);
+        return isRepositoryPath(path) ? [[path, hashOf(file)]] : [];
+      },
+    );
 }
 
 /** The items of Storybook's index, with one item for each file. */

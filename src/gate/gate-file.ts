@@ -71,6 +71,11 @@ export type GateItem = {
        * here. A later review can end that, so the status is what counts.
        */
       approvedBelow?: string[];
+      /**
+       * Who asks for a change to the item in a change below, in whole sentences.
+       * It only informs, because an approval here still counts.
+       */
+      requestedBelow?: string[];
     }
   /** Null when Design-Kit cannot read the item. It needs no review. */
   | { state: "unchanged"; hash: string | null }
@@ -282,7 +287,9 @@ function readItem(
     value,
     where,
     [...["story", "app", "files", "state"], ...more],
-    state === "changed" || state === "added" ? ["approvedBelow"] : [],
+    state === "changed" || state === "added"
+      ? ["approvedBelow", "requestedBelow"]
+      : [],
   );
   const story = readPath(item.story, `${where}.story`);
   const app =
@@ -306,6 +313,12 @@ function readItem(
           approvedBelow: readReasons(
             item.approvedBelow,
             `${where}.approvedBelow`,
+          ),
+        }),
+        ...(Object.hasOwn(item, "requestedBelow") && {
+          requestedBelow: readReasons(
+            item.requestedBelow,
+            `${where}.requestedBelow`,
           ),
         }),
       };

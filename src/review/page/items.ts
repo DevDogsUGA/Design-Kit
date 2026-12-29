@@ -44,9 +44,9 @@ export interface PageItem {
    */
   because: string[];
   /**
-   * Where the change comes from when none of its changed files is its own:
-   * `.storybook`, or the names in `because` that have a change of their own.
-   * Empty for an own change.
+   * Where the change comes from when none of its changed files is its own code:
+   * `.storybook`, the names in `because` that have a change of their own, or the
+   * names of the public files. Empty for an own change.
    */
   through: string[];
   /**
@@ -54,6 +54,8 @@ export interface PageItem {
    * nobody has to review it here. The person still can.
    */
   approvedBelow: string[];
+  /** Who asks for a change to it below, in whole sentences. */
+  requestedBelow: string[];
   shown: BundleItem | null;
   approval: Approval;
   /** False when no record can hold the path. */
@@ -182,7 +184,8 @@ function listAppItems(
       return isOwn ? [story] : [];
     }),
   );
-  const settings = `${app.folder === "." ? "" : `${app.folder}/`}.storybook/`;
+  const inApp = app.folder === "." ? "" : `${app.folder}/`;
+  const settings = `${inApp}.storybook/`;
   function throughOf({ story, files }: GateItem, used: readonly string[]) {
     // A change there counts for every item, so no other item is the reason.
     if (
@@ -190,7 +193,10 @@ function listAppItems(
       files.every(({ path }) => path.startsWith(settings))
     )
       return [".storybook"];
-    if (withOwnChange.has(story)) return [];
+    if (withOwnChange.has(story))
+      return files.every(({ path }) => path.startsWith(`${inApp}public/`))
+        ? files.map(({ path }) => plainText(path.split("/").at(-1) ?? "", 100))
+        : [];
     // Two items can use each other, and then none of them has an own change.
     const first = used.filter((one) => withOwnChange.has(one));
     return (first.length > 0 ? first : used).map(nameOf);
@@ -206,10 +212,12 @@ function listAppItems(
         ...{ story, app, gate, canRequest },
         because: used.map(nameOf),
         through: own === "review" ? throughOf(gate, used) : [],
-        approvedBelow:
-          "approvedBelow" in gate
-            ? (gate.approvedBelow ?? []).map((text) => plainText(text, 500))
-            : [],
+        approvedBelow: textsOf(
+          "approvedBelow" in gate ? gate.approvedBelow : undefined,
+        ),
+        requestedBelow: textsOf(
+          "requestedBelow" in gate ? gate.requestedBelow : undefined,
+        ),
         path: pathText(story),
         name: nameOf(story),
         place: own,
@@ -226,6 +234,9 @@ function listAppItems(
         (a.story < b.story ? -1 : 1),
     );
 }
+
+const textsOf = (texts: readonly string[] = []): string[] =>
+  texts.map((text) => plainText(text, 500));
 
 /** After this nobody can approve anything on the page. */
 export const closeApprovals = (

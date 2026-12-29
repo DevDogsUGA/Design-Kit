@@ -2591,6 +2591,9 @@ describe("a public file that a component names by its address", () => {
     ["<img src={`/a/${name}.png`} />"],
     ["<img src={`/a/pe${name}`} />"],
     ['<img src={"/a/" + name} />'],
+    ["<img src={`${BASE}/peek.png`} />"],
+    ["<img src={`${BASE}peek.png`} />"],
+    ['<img src={BASE + "/peek.png"} />'],
   ])("opens the component for %s", async (code) => {
     expect(await changesOf(naming(code))).toEqual(plain);
     expect(await changesOf(naming(code), PEEK, null)).toEqual(plain);
@@ -2603,9 +2606,19 @@ describe("a public file that a component names by its address", () => {
     ['<img src="/a/other-peek.png" />'],
     ["<img src={`/${name}.png`} />"],
     ["<img src={`/b/${name}.png`} />"],
+    // Only code knows more than the end of the name.
+    ["<img src={`${BASE}/${name}.png`} />"],
+    ["<img src={`${BASE}/other-peek.png`} />"],
+    ['<img src="/peek.png" />'],
   ])("opens nothing for %s", async (code) => {
     const beside = { "apps/web/src/ui/a/peek.png": "one" };
     expect(await changesOf({ ...naming(code), ...beside })).toEqual({});
+  });
+
+  it("takes the end of an address after code also in a deeper folder", async () => {
+    const deep = "apps/web/public/brand/dark/a/one.svg";
+    const code = "<img src={`${BASE}/a/${name}.svg`} />";
+    expect(await changesOf(naming(code, deep), deep)).toEqual(plain);
   });
 
   it("takes names with spaces, and no word for a name without a dot", async () => {

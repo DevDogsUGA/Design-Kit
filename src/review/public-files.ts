@@ -4,9 +4,9 @@
  * reads only the files of a commit, and it runs none of them.
  *
  * It looks for addresses in the whole text, also in comments. So it can count a
- * file too many. It misses an address that only code puts together, except for
- * one that starts with a folder, as in `/icons/${name}.svg`. Then every file with
- * that start counts.
+ * file too many. When code adds a part of the address, every file that fits the
+ * rest counts: one with the start of `/icons/${name}.svg`, and one with the end
+ * of `${BASE}/helmet.png`. It misses an address that only code puts together.
  */
 import { dirname, join, posix, resolve } from "node:path";
 import { MDX_FILE, SCRIPT_FILE, SHEET_FILE, STYLE_FILE } from "../core/imports";
@@ -20,6 +20,8 @@ const TEXT_FILES = [
   ...[SCRIPT_FILE, MDX_FILE, STYLE_FILE, SHEET_FILE],
   /\.(json|html?|svg|xml|webmanifest|txt|md)$/i,
 ];
+/** The text before a token that code adds something to, as in `${a}/b` or `a + "/b"`. */
+const AFTER_CODE = /\}$|\+\s*["'`]$/;
 /** A longer text is no address, but for example a picture in the code. */
 const LONGEST_ADDRESS = 1000;
 
@@ -57,11 +59,24 @@ export function createPublicFiles(
       if (token.length > LONGEST_ADDRESS || token.startsWith(".")) continue;
       const end = match.index + token.length;
       const start = startOf(token, text.slice(end, end + 20));
+      const isAfterCode = AFTER_CODE.test(
+        text.slice(Math.max(0, match.index - 20), match.index),
+      );
       if (start !== null)
         for (const address of addresses)
-          if (address.startsWith(start)) found.add(address);
+          if (
+            address.startsWith(start) ||
+            (isAfterCode && address.includes(`/${start}`))
+          )
+            found.add(address);
       // A sentence can end after the address.
       const path = decode(token.replace(/[.:!]+$/, ""));
+      // Code can add the folders before it. An end without a dot is a word.
+      if (isAfterCode && start === null && path.includes(".")) {
+        const end = `/${path.replace(/^\//, "")}`;
+        for (const address of addresses)
+          if (address.endsWith(end)) found.add(address);
+      }
       const parts = path.split("/");
       // The app can be below a base path. The longest address is the right one.
       const at = parts.findIndex((_, index) => {

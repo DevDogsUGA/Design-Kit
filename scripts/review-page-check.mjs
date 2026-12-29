@@ -58,6 +58,7 @@ const HOSTILE = "<img src=x onerror=window.pwned=1>";
 const file = (name) => `${folder}/${name}`;
 /** What the check says about an approval of a lower pull request. */
 const BELOW = "grace approved it in pull request 11.";
+const ASKED = "grace asks for a change to it in pull request 11.";
 /** In the public folder of the app, which Storybook copies to its root. */
 const PUBLIC_FILE = "page-check.svg";
 const publicFolder = join(app, "public");
@@ -452,7 +453,11 @@ try {
     "16",
     gateFile({ change: { ...gateFile().change, id: "16" } }, [
       { ...tileItem, approvedBelow: [BELOW] },
-      ...rest,
+      ...rest.map((item) =>
+        item.state === "changed" || item.state === "added"
+          ? { ...item, requestedBelow: [ASKED] }
+          : item,
+      ),
     ]),
   );
 
@@ -515,6 +520,11 @@ try {
   await step("Finish");
   await page.getByText("2 changed components without a mark.").waitFor();
   check("The last step does not ask for a mark on it", true);
+  await step("Design");
+  await list().getByRole("link", { name: ASKED }).first().click();
+  await page.getByText(`${ASKED} Read that review first.`).waitFor();
+  await shoot(page, "asked-below");
+  check("The page names a request for a change below", true);
 
   // ---- The list
   await open("12");

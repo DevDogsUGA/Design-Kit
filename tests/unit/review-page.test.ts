@@ -253,6 +253,41 @@ describe("listPageItems", () => {
       "card.tsx": [".storybook"],
       "button.tsx": [],
     });
+    // Nobody edited the code of Button, and Card shows the same picture.
+    const picture = "public/brand/logo.png";
+    expect(
+      throughOf(
+        changed("page.tsx", picture, "page.css"),
+        changed("card.tsx", picture),
+        changed("button.tsx", picture),
+      ),
+    ).toEqual({
+      "page.tsx": [],
+      "card.tsx": ["Button"],
+      "button.tsx": ["logo.png"],
+    });
+  });
+
+  it("names a request for a change below in the list, and still asks for a review", () => {
+    const requestedBelow = ["ada asks for a change to it in pull request 11."];
+    const file = gate([
+      {
+        ...{ story: "card.tsx", app: "root", state: "changed", files: [] },
+        ...{ hash: hash("a"), requestedBelow },
+      },
+    ]);
+    const shown = bundle([item("card.tsx", [], "Card")]);
+    const items = listPageItems(file, bundles(file, { root: shown }));
+    expect(items).toMatchObject([
+      { requestedBelow, approvedBelow: [], approval: { kind: "open" } },
+    ]);
+    const marks: Marks = new Map();
+    expect(listOpen(items, marks)).toHaveLength(1);
+    expect(
+      renderToStaticMarkup(
+        createElement(ItemList, { items, marks, selected: null }),
+      ),
+    ).toContain(requestedBelow[0]);
   });
 
   it("asks for no review of what someone approved below, and still offers it", () => {

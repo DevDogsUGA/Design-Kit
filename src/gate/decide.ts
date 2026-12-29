@@ -60,6 +60,11 @@ export interface DecisionLine {
   reasons: string[];
   /** Only approvals of a change below count for it. */
   isFromBelow?: true;
+  /**
+   * Who asks for a change to it in a change below, in whole sentences. An
+   * approval of this change still counts. Missing when nobody does.
+   */
+  requestedBelow?: string[];
 }
 
 const TEXT_LENGTH = 140;
@@ -220,12 +225,12 @@ const listVotes = (reviews: readonly Review[]): Vote[] =>
 /**
  * Who approved the same content below. A request for a change to the component
  * there holds these approvals back, whoever is right. It does not hold back an
- * approval of this change. Without such an approval, `requests` only informs.
+ * approval of this change, so `requests` then only informs.
  */
 function readBelow(
   { story, hash }: { story: string; hash: string },
   { blocked, votes }: Carried,
-): { approvals: string[]; reasons: string[]; requests?: string[] } {
+): { approvals: string[]; reasons: string[]; requests: string[] } {
   const all = votes.flatMap(({ items, ...vote }) => {
     const mark = items.get(story);
     return mark ? [{ ...vote, mark }] : [];
@@ -238,28 +243,24 @@ function readBelow(
     .filter(({ mark }) => mark.verdict === "changes")
     .map(
       ({ person, change }) =>
-        `${nameOf(person)} asks for a change to it in ${change}`,
+        `${nameOf(person)} asks for a change to it in ${change}.`,
     );
   // The request can have replaced the approval of the same person.
-  if (same.length === 0)
-    return {
-      ...{ approvals: [], reasons: [] },
-      requests: requests.map((text) => `${text}.`),
-    };
+  if (same.length === 0) return { approvals: [], reasons: [], requests };
   const reasons = [
-    ...requests.map((text) => `${text}, so no approval from below counts.`),
+    ...(requests.length > 0 ? ["So no approval from below counts."] : []),
     ...blocked,
   ];
-  if (reasons.length > 0) return { approvals: [], reasons };
+  if (reasons.length > 0) return { approvals: [], reasons, requests };
   return valid.length > 0
     ? {
         approvals: valid.map(
           ({ person, change }) => `${nameOf(person)} approved it in ${change}.`,
         ),
-        reasons: [],
+        ...{ reasons: [], requests },
       }
     : {
-        approvals: [],
+        ...{ approvals: [], requests },
         reasons: same.map(
           ({ person, change }) =>
             `${nameOf(person)} approved it in ${change}, and is an author in this stack. Another person with write access has to approve it.`,
@@ -301,21 +302,29 @@ function describe(
     );
     return { story, state: "unknown", reasons: [...reasons, ...requests] };
   }
+  const lower = readBelow(item, carried);
+  const known = {
+    story,
+    ...(lower.requests.length > 0 && { requestedBelow: lower.requests }),
+  };
   if (requests.length > 0)
-    return { story, state: "changes-requested", reasons: requests };
+    return { ...known, state: "changes-requested", reasons: requests };
 
   const current = approvals.filter(({ hash }) => hash === item.hash);
   const valid = current.filter(({ person }) => canApprove(person));
   if (valid.length > 0)
     return {
-      story,
+      ...known,
       state: "approved",
-      reasons: valid.map(({ person }) => `${nameOf(person)} approved it.`),
+      reasons: [
+        ...valid.map(({ person }) => `${nameOf(person)} approved it.`),
+        // A person can have approved it here without knowing of the request.
+        ...lower.requests,
+      ],
     };
-  const lower = readBelow(item, carried);
   if (lower.approvals.length > 0)
     return {
-      story,
+      ...known,
       state: "approved",
       reasons: lower.approvals,
       isFromBelow: true,
@@ -334,10 +343,10 @@ function describe(
       ),
   ];
   return {
-    story,
+    ...known,
     state: "waiting",
     reasons: [
-      ...(lower.requests ?? []),
+      ...lower.requests,
       ...(reasons.length > 0
         ? reasons
         : ["Nobody with write access has approved this version."]),

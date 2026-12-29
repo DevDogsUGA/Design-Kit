@@ -755,6 +755,21 @@ describe("a branch on top of another one", () => {
     expect(itemOf(BADGE)).not.toHaveProperty("approvedBelow");
     expect(written.notes.join()).not.toContain("approved");
 
+    // The page names a request in the lower branch too.
+    git("switch", "feat/card");
+    await save({
+      ...{ story: CARD, verdict: "changes", comments: [{ text: "Darker." }] },
+    });
+    git("switch", "feat/badge");
+    await runJson("--out", out);
+    const asked = JSON.parse(readFileSync(out, "utf8")).items.find(
+      (item: { story: string }) => item.story === CARD,
+    );
+    expect(asked).toMatchObject({
+      requestedBelow: ["Ada asks for a change to it in the branch feat/card."],
+    });
+    expect(asked).not.toHaveProperty("approvedBelow");
+
     writeComponent("card", '"bg-card p-3"');
     commit("Another card");
     expect((await runJson()).gate?.items).toMatchObject([

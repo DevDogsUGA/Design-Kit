@@ -13,6 +13,8 @@ const SECTIONS = [
   "peerDependencies",
 ];
 
+const PUBLIC_FILE = /(^|\/)public\//;
+
 const KINDS: readonly { pattern: RegExp; text: string }[] = [
   {
     pattern:
@@ -34,7 +36,7 @@ const KINDS: readonly { pattern: RegExp; text: string }[] = [
     text: "The config of Vite, PostCSS or Tailwind changed",
   },
   {
-    pattern: /(^|\/)public\//,
+    pattern: PUBLIC_FILE,
     text: "A file in a public folder changed, and no component names its address as text. Only pages can show it, or code that puts the address together",
   },
 ];
@@ -61,6 +63,13 @@ export async function describeUncovered(
       ? []
       : [`${text}. No review hash covers this: ${listNames(paths)}.`];
   });
+  const named = files.filter(
+    (file) => PUBLIC_FILE.test(file.path) && !isOpen(file),
+  );
+  if (named.length > 0)
+    notes.push(
+      `A file in a public folder changed, and each component with its address as text needs a review. A component that puts the whole address together in code is not among them: ${listNames(named.map(({ path }) => path))}.`,
+    );
   for (const file of files) {
     if (posix.basename(file.path) !== "package.json") continue;
     const changes = compareVersions(...(await readTexts(folder, file)));

@@ -532,13 +532,30 @@ describe("An approval of a change below in a stack", () => {
       comment(BO, [refuse(CARD)]),
     ]);
     expect(run([], { below: [mixed] }).state).toBe("pending");
+    const request = "bo asks for a change to it in pull request 11.";
     expect(reasonsOf([], { below: [first, second] })).toEqual([
-      "bo asks for a change to it in pull request 11, so no approval from below counts.",
+      ...[request, "So no approval from below counts."],
     ]);
-    // An approval of this change is newer knowledge.
+    // An approval of this change is newer knowledge. It still names the request.
     expect(
-      run([comment(ADA, [approve(CARD)])], { below: [first, second] }).state,
-    ).toBe("passed");
+      run([comment(ADA, [approve(CARD)])], { below: [first, second] }),
+    ).toMatchObject({
+      state: "passed",
+      lines: [
+        {
+          reasons: ["ada approved it.", request],
+          requestedBelow: [request],
+        },
+      ],
+    });
+    // Each line has the request for the page.
+    for (const comments of [[], [comment(ADA, [refuse(CARD)])]])
+      expect(
+        run(comments, { below: [first, second] }).lines[0]?.requestedBelow,
+      ).toEqual([request]);
+    expect(run([], { below: [first] }).lines[0]).not.toHaveProperty(
+      "requestedBelow",
+    );
     // A request about another component changes nothing.
     const other = below([comment(BO, [refuse(BUTTON)])]);
     expect(run([], { below: [first, other] }).state).toBe("passed");

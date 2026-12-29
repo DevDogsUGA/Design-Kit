@@ -435,18 +435,19 @@ These changes hold nothing back. The notes in the summary name the first seven:
 
 - The lockfile, a patch of a package, or the settings of the package manager.
 - The config of Vite, PostCSS or Tailwind.
-- A file in a `public` folder whose address no component has as text. Only a page can use it, or code that puts the address together, such as `` `${folder}/${name}.png` ``.
+- A file in a `public` folder whose address no component has as text. Only a page can use it, or code that puts the whole address together, such as `` `${folder}/${name}.png` `` or `[folder, "logo.png"].join("/")`. When another component has the address as text, only that one opens, and a note says so.
 - Another version of a package in a `package.json`, when no changed component imports it.
 - A story that is gone or renamed to something else while its component stays, and an app that moved to another folder. Only a component with a story in a checked app needs a review. A story that is gone waits only when a new app could show it, when a link or a submodule took the place of its folder, or when its file is still there and only code names the stories.
 - An edit of a story that only the code of the Storybook config names, or that is outside the app. A note also says when code can add stories to a list.
 - An edit of a file behind a story of another type than TypeScript, JavaScript or MDX, such as `.svelte`. When the config of Storybook names such a story as text, a new or edited one holds the status back, because Design-Kit cannot check it.
 - A file that only `import.meta.glob`, an alias in the Vite config or a build script names.
+- The source of a file in `public` that a build writes and Git ignores.
 - A Git ignore rule that changes in which files Tailwind looks for classes.
 - The source of a generated file outside a package, when an alias in `tsconfig.json` has the name of that package and leads to the file. A switch of the alias counts.
 
 A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component. The `manager` files and `.lock` files there are an exception, because no preview shows them. They count only for the components that import them, and for every component when another file in `.storybook` does.
 
-A picture or another file in a public folder counts for each component that has its address as text, such as `src="/images/logo.png"`. The files that a component uses count here too. When code adds only the end of the address, as in `/icons/${name}.svg`, every file with that start counts. The public folders are `public` in the app, and those that `publicDir` in the Vite config or `staticDirs` in `.storybook/main` names as text. The check reads the text and runs no code, so an address in a comment counts too.
+A picture or another file in a public folder counts for each component that has its address as text, such as `src="/images/logo.png"`. The files that a component uses count here too. When code adds a part of the address, every file that fits the rest counts: each one in `icons` for `/icons/${name}.svg`, and each `helmet.png` for `${BASE}/helmet.png`. An address such as `/${name}.png` fits too many files, so it counts none. The public folders are `public` in the app, and those that `publicDir` in the Vite config or `staticDirs` in `.storybook/main` names as text. The check reads the text and runs no code, so an address in a comment counts too.
 
 When a component imports a file that another package of the repository builds, every file of that package counts, unless [`review.packageSources`](#built-files-of-a-package) names its source. The README, change log, license and tests of a package without that setting count only when another file that counts names them, or when an alias leads to [another built file](#built-files-of-a-package). So any other edit in that package asks for a new review of each component that uses its built files.
 
@@ -488,7 +489,7 @@ These rules hold for approvals from below:
 
 - The lower pull request is open, and its branch is the target of the upper one, or of another one between them. Branches of forks do not count. With more than 20 pull requests below, none of them counts.
 - The person has write access, and is the author of neither the upper nor that lower pull request. With `review.authorCanApprove`, the author counts too.
-- While anyone with write access asks for a change to the component in a pull request below, no approval from below counts for it. While a review there is edited, damaged or from a newer version of Design-Kit, none counts for any component. An approval in the upper pull request itself still counts.
+- While anyone with write access asks for a change to the component in a pull request below, no approval from below counts for it. While a review there is edited, damaged or from a newer version of Design-Kit, none counts for any component. An approval in the upper pull request itself still counts. The summary and the review page then name the person who asks for the change below.
 - When a comment starts the check of a lower pull request, it also starts the check of those above it, up to 20 levels and 200 pull requests. When GitHub does not list them in four tries, the run shows an error, and a success above can be wrong until a daily run looks at that pull request. To check one sooner, run `design-review.yml` by hand with its number. Merging or closing a lower one starts no check. A daily run then checks the upper ones again, within its limit of 200 pull requests.
 - After a merge of the lower pull request with "Squash and merge", rebase the upper one on the default branch, or merge the default branch into it. Otherwise the merge base stays the old one, and the upper one still lists the components of the lower one.
 - With `--host local`, the lower branches are those that are part of the current one, have a local review and are not in the default branch.
@@ -624,7 +625,7 @@ npx --no -- design-kit bundle --out review-bundle --head <commit> --base <commit
 Run `design-kit bundle --out base-bundle --head <commit>` in a checkout of the merge base first. The images go to `images/`, and `images.json` says which story each one shows and whether the two differ.
 
 - The command uses the package `playwright` and the Chromium of your app. Without them, the bundle has no images.
-- A component gets images when one of its files changed. A change only in `.storybook` or in a package gives none.
+- A component gets images when one of its files changed, or a file in `public` that it names by its address. A change only in `.storybook` or in a package gives none.
 - It takes at most 20 pairs, one for each story and theme, at the desktop size. Each component gets one pair before any gets a second. Components that changed themselves come first, then those that use a changed one, then new ones. A new story has only an image after.
 - It stops a story after 20 seconds, and the whole work after 5 minutes. A story that fails does not stop the others.
 - Animations are off, the clock stands still, and a story reaches no other site.

@@ -151,6 +151,8 @@ function ItemLink({
               className={mark.verdict === "approved" ? "done" : "noted"}
             >{`, ${markName(mark)?.toLowerCase()}`}</span>
           )}
+          {item.requestedBelow[0] !== undefined &&
+            `. ${item.requestedBelow[0]}`}
         </small>
       </a>
     </li>
@@ -325,6 +327,12 @@ export function ItemPanel({
             {why}
           </p>
         )}
+        {item.requestedBelow.length > 0 && (
+          <p className="notice">
+            {item.requestedBelow.join(" ")} Read that review first. An approval
+            here counts in this pull request and does not answer the request.
+          </p>
+        )}
         {item.approvedBelow.length > 0 && (
           <p>
             {item.approvedBelow.join(" ")} The content is the same here, so
@@ -339,7 +347,8 @@ export function ItemPanel({
           item.because.length > 0 && (
             <p>
               It uses {listFew(item.because, 10)}, which changed too.
-              {item.through.length > 0 && " None of its own files changed."}
+              {item.through.some((name) => item.because.includes(name)) &&
+                " None of its own files changed."}
             </p>
           )
         )}

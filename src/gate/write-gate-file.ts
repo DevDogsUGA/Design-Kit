@@ -1,7 +1,7 @@
 /** Puts the result of the gate and the changed files into one `gate.json`. */
 import type { Change, HostName } from "../host/types";
 import type { AppItem, AppsReading } from "./apps";
-import { type Decision, plainText } from "./decide";
+import { type Decision, type DecisionLine, plainText } from "./decide";
 import {
   type ChangedFile,
   type Commits,
@@ -128,17 +128,15 @@ export async function writeGateFile(
     return [diff];
   };
 
-  const approvedBelow = new Map(
-    options.decision.lines.flatMap(({ story, reasons, isFromBelow }) =>
-      isFromBelow ? [[story, reasons] as const] : [],
-    ),
+  const lines = new Map(
+    options.decision.lines.map((line) => [line.story, line]),
   );
   const items = reading.items.map((item) =>
     describeItem(
       item,
       reading,
       (changes.byItem.get(item.story) ?? []).flatMap(take),
-      approvedBelow.get(item.story) ?? [],
+      lines.get(item.story),
     ),
   );
   const listed = new Set([...changes.byItem.values()].flat());
@@ -181,9 +179,11 @@ function describeItem(
   item: AppItem,
   { after }: AppsReading,
   files: FileDiff[],
-  approvedBelow: readonly string[],
+  line: DecisionLine | undefined,
 ): GateItem {
   const { story, app } = item;
+  const approvedBelow = line?.isFromBelow ? line.reasons : [];
+  const requestedBelow = line?.requestedBelow ?? [];
   switch (item.state) {
     case "changed":
     case "added":
@@ -191,6 +191,9 @@ function describeItem(
         ...{ story, app, files, state: item.state, hash: item.hash },
         ...(approvedBelow.length > 0 && {
           approvedBelow: cleanTexts(approvedBelow, GATE_FILE_LIMITS.reasons),
+        }),
+        ...(requestedBelow.length > 0 && {
+          requestedBelow: cleanTexts(requestedBelow, GATE_FILE_LIMITS.reasons),
         }),
       };
     case "removed":

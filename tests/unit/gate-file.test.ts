@@ -108,15 +108,18 @@ describe("readGateFile", () => {
     expect(readGateFile(JSON.stringify(local)).kind).toBe("read");
   });
 
-  it("reads who approved an item below, and a file without that", () => {
-    const reasons = ["ada approved it in pull request 11."];
-    const read = readGateFile(withValue("items.0.approvedBelow", reasons));
-    expect(read).toMatchObject({
-      kind: "read",
-      gate: { items: [{ approvedBelow: reasons }, {}, {}, {}, {}] },
-    });
-    expect(FILE.items[0]).not.toHaveProperty("approvedBelow");
-  });
+  it.each(["approvedBelow", "requestedBelow"])(
+    "reads a file with %s for an item, and one without it",
+    (key) => {
+      const reasons = ["ada wrote a review in pull request 11."];
+      const read = readGateFile(withValue(`items.0.${key}`, reasons));
+      expect(read).toMatchObject({
+        kind: "read",
+        gate: { items: [{ [key]: reasons }, {}, {}, {}, {}] },
+      });
+      expect(FILE.items[0]).not.toHaveProperty(key);
+    },
+  );
 
   it("names a newer version, and refuses every other one", () => {
     expect(readGateFile(withValue("designKitGate", 2))).toMatchObject({
@@ -162,6 +165,9 @@ describe("readGateFile", () => {
     ["items.0.approvedBelow", []],
     ["items.0.approvedBelow", "ada"],
     ["items.2.approvedBelow", ["ada approved it."]],
+    ["items.0.requestedBelow", []],
+    ["items.0.requestedBelow", [1]],
+    ["items.2.requestedBelow", ["ada asks for a change."]],
     ["items.1.story", "apps/web/src/card.stories.tsx"],
     ["items.3.hash", HASH],
     ["items.4.reasons", []],
