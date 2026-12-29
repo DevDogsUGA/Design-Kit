@@ -216,6 +216,15 @@ interface Settings {
 
 const NO_TARGET: Target = { kind: "none" };
 const NODE_MODULES = `${sep}node_modules${sep}`;
+/** Files that Node or Storybook loads for the path of a folder. */
+const FOLDER_ENTRIES = [
+  "package.json",
+  ...["index", "preset", "preview"].flatMap((name) =>
+    ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"].map(
+      (ending) => `${name}.${ending}`,
+    ),
+  ),
+];
 /** What a path in `review.packageSources` can leave out. */
 const SOURCE_ENDINGS = ".ts .tsx .mts .cts .js .jsx .mjs .cjs .json .mdx".split(
   " ",
@@ -383,14 +392,15 @@ export function createSourceFiles(
     /**
      * True for `new URL("../src", import.meta.url)`. In the config of Storybook
      * it is the target of an alias or a public folder, and no file that a build
-     * still has to write.
+     * still has to write. A folder with an entry is an addon, unless it is the
+     * one around the config.
      */
     const isOnlyFolder = (commit: CommitFiles, text: string, from: string) => {
       const path = resolvePath(dirname(from), text);
       return (
-        /^\.{1,2}\//.test(text) &&
         commit.isFolder(path) &&
-        findLoadedFile(path, "script", commit.isFile) === null
+        (isInside(path, from) ||
+          !FOLDER_ENTRIES.some((name) => commit.isFile(join(path, name))))
       );
     };
 
@@ -400,7 +410,7 @@ export function createSourceFiles(
         source = readSource(file);
         if (source && commit && isStorybookMain(file)) {
           const imports = source.imports.filter(
-            ({ text }) => !isOnlyFolder(commit, text, file),
+            ({ text, isUrl }) => !isUrl || !isOnlyFolder(commit, text, file),
           );
           source = { ...source, imports };
         }

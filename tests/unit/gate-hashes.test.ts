@@ -466,6 +466,83 @@ describe("the status tag of a story", () => {
       },
     ],
     [
+      "in an addon that is a package of the repository",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'export default { addons: [{ name: "@acme/sdk", options: {} }] };\n',
+        "packages/sdk/src/mark.ts":
+          "export const decorators = [(Story, context) => context.tags[0]];\n",
+      },
+    ],
+    [
+      "in a file that a function of the config names",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'export default { previewAnnotations: (all = []) => all.concat("../src/lib/mark") };\n',
+        [MARK]: decorator("{ tags }", "tags"),
+      },
+    ],
+    [
+      "in a decorator that another file of the config makes",
+      shown,
+      {
+        [PREVIEW]:
+          'import { withLabel } from "./decorators";\nexport default { decorators: [withLabel("a")] };\n',
+        "apps/web/.storybook/decorators.tsx":
+          'import { label } from "../src/lib/label";\nexport const withLabel = (a) => (Story, context) => <>{a}{label(context)}</>;\n',
+        ...LABEL,
+      },
+    ],
+    [
+      "in a list of decorators that another file of the config makes",
+      shown,
+      {
+        [PREVIEW]:
+          'import { all } from "./decorators";\nexport default { decorators: all() };\n',
+        "apps/web/.storybook/decorators.tsx":
+          'import { mark } from "../src/lib/mark";\nexport const all = () => [mark];\n',
+        [MARK]: decorator("{ tags }", "tags"),
+      },
+    ],
+    [
+      "in a function that changes the args",
+      shown,
+      {
+        [PREVIEW]:
+          'import { label } from "../src/lib/label";\nexport default { argsEnhancers: [label] };\n',
+        ...LABEL,
+      },
+    ],
+    [
+      "in what a loader gives to the story",
+      inMeta(
+        "loaders: [async (context) => ({ info: JSON.stringify(context) })], render: (args, { loaded }) => loaded.info",
+      ),
+    ],
+    [
+      "in a decorator with a name of its own",
+      inMeta(
+        "decorators: [withInfo]",
+        "function withInfo(Story, context) { return JSON.stringify(context); }\n",
+      ),
+    ],
+    [
+      "in a preview that adds a decorator",
+      (tag) =>
+        `import { own } from "../lib/mark";\n${START}const meta = own.meta({ component: Plain, tags: ["${tag}"] });\nexport const A = meta.story({});\n`,
+      {
+        [MARK]: `${decorator("{ tags }", "tags")}export const own = { meta: (a) => ({ ...a, decorators: [mark], story: (b) => b }) };\n`,
+      },
+    ],
+    [
+      "in a function that gets the whole meta",
+      (tag) =>
+        `import { label } from "../lib/label";\n${shown(tag)}export const A = { args: { text: label(meta) } };\n`,
+      LABEL,
+    ],
+    [
       "in a decorator with the whole context in the preview",
       shown,
       {
@@ -529,6 +606,15 @@ describe("the status tag of a story", () => {
       "apps/web/src/ui/card.stories.tsx": `import meta from "./plain.stories";\n${story("Card", "card")}export const A = { args: { meta } };\n`,
     };
     expect(await changesWith(shown, given)).toEqual({ "ui/card": "changed" });
+    const handedOn = {
+      "apps/web/src/lib/all.ts":
+        'import * as Plain from "../ui/plain.stories";\nexport const all = { meta: Plain.default };\n',
+      "apps/web/src/ui/card.tsx":
+        'import { all } from "../lib/all";\nexport const Card = () => all.meta.tags.join();\n',
+    };
+    expect(await changesWith(shown, handedOn)).toEqual({
+      "ui/card": "changed",
+    });
   });
 
   it.each<[string, (tag: string) => string, Files?]>([
@@ -545,6 +631,28 @@ describe("the status tag of a story", () => {
       inMeta(
         "decorators: [(Story, context) => { const { globals } = context; return <Story key={globals.locale} />; }]",
       ),
+    ],
+    [
+      "imports that get no context",
+      (tag) =>
+        `import { Row, first } from "../lib/mark";\n${inMeta(
+          "args: { row: first([]) }, parameters: { row: Row }, render: (args) => <Row {...args}>{[1].map((item, index) => <i key={index}>{String(index)}</i>)}</Row>",
+        )(
+          tag,
+        )}type Story = StoryObj<typeof meta>;\nexport const A: Story = { args: { ...meta.args } };\n`,
+      {
+        [MARK]:
+          "export const Row = ({ tags }) => tags;\nexport const first = (post) => post.tags;\n",
+      },
+    ],
+    [
+      "a config that imports a file that reads tags",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'import { first } from "../src/lib/mark";\nexport default { addons: ["@storybook/addon-docs"], viteFinal: (config, options) => first(config, options) };\n',
+        [MARK]: "export const first = (post) => post.tags[0];\n",
+      },
     ],
     [
       "a preview that gives no context to a file that reads tags",
@@ -619,6 +727,11 @@ describe("the status tag of a story", () => {
       "a name with two values",
       (tag) =>
         `${START}var a0 = ["${tag}"];\n${chain((now, last) => `var a${now} = [...a${last}, ...a${last}];`)}var tags = a40;\nvar tags = ["${tag}"];\nexport default { component: Plain, tags };\n`,
+    ],
+    [
+      "a list of names behind other names",
+      (tag) =>
+        `${START}var a0 = "${tag}";\n${Array.from({ length: 900 }, (_, at) => `var a${at + 1} = a${at};\n`).join("")}var tags = [${"a900, ".repeat(900)}];\nvar tags = ["${tag}"];\nexport default { component: Plain, tags };\n`,
     ],
     [
       "a story that makes itself",
@@ -3110,6 +3223,28 @@ describe("a public file that a component names by its address", () => {
     };
     const edit = { "apps/web/src/lib/size.ts": "export const size = 2;\n" };
     expect((await between(files, edit)).changes).toEqual(plain);
+  });
+
+  it.each<[string, string, string]>([
+    [
+      "an addon",
+      'export default { addons: [fileURLToPath(new URL("../mark", import.meta.url))] };\n',
+      "preset.js",
+    ],
+    [
+      "an import",
+      'import mark from "../mark";\nexport default { viteFinal: mark };\n',
+      "index.cjs",
+    ],
+  ])("opens each component when the folder is %s", async (_, config, name) => {
+    const file = `apps/web/mark/${name}`;
+    const files = { "apps/web/.storybook/main.ts": config, [file]: "a();\n" };
+    const { changes, after } = await between(files, { [file]: "b();\n" });
+    expect(Object.keys(changes)).toEqual(
+      Object.keys(after).map((id) =>
+        id.replace(/^.*\/src\/|\.stories.*$/g, ""),
+      ),
+    );
   });
 
   it("takes an address from the folder of a page", async () => {

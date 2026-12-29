@@ -1513,6 +1513,8 @@ export interface ModuleSpecifier {
   names?: string[];
   /** Set for `@source`, whose files Tailwind only searches for class names. */
   isSearched?: true;
+  /** Set for `new URL("./x", import.meta.url)`, which can name a folder. */
+  isUrl?: true;
   /** Set for `import type` and `export type`, which a build leaves out. */
   isType?: true;
   /**
@@ -1556,7 +1558,7 @@ export function moduleSpecifiers(
   const add = (
     node: Node | undefined,
     names?: string[],
-    type: TypeMark = {},
+    type: TypeMark & Pick<ModuleSpecifier, "isUrl"> = {},
   ) => {
     if (node && ts.isStringLiteralLike(node)) {
       found.push({
@@ -1587,7 +1589,7 @@ export function moduleSpecifiers(
         add(node.arguments[0]);
       }
     } else if (isFileUrl(ts, node)) {
-      add(node.arguments?.[0]);
+      add(node.arguments?.[0], undefined, { isUrl: true });
     }
     ts.forEachChild(node, visit);
   };

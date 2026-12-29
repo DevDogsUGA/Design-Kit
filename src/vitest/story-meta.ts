@@ -28,17 +28,20 @@ export function readMetaTags(source: string, fileName: string): Set<string> {
 
   const meta = findMeta(ts, file);
   if (!meta) throw new StoryMetaError("The file has no story meta.");
-  const object = unwrap(ts, file, meta);
+  const values: Values = { left: MOST_STEPS, named: new Map() };
+  for (const { name, initializer } of topLevelVariables(ts, file))
+    if (ts.isIdentifier(name) && !values.named.has(name.text))
+      values.named.set(name.text, initializer);
+  const object = unwrap(ts, values, meta);
   if (!ts.isObjectLiteralExpression(object)) {
     throw new StoryMetaError("The story meta is not an object literal.");
   }
 
-  const steps = { left: MOST_STEPS };
-  const tagsExpr = resolveTagsProperty(ts, file, object, steps);
+  const tagsExpr = resolveTagsProperty(ts, values, object);
   const tags = new Set<string>();
   if (tagsExpr === undefined) return tags;
   if (tagsExpr === "unreadable") unreadable();
-  for (const tag of readStrings(ts, file, tagsExpr, steps)) {
+  for (const tag of readStrings(ts, values, tagsExpr)) {
     if (tag.startsWith("!")) tags.delete(tag.slice(1));
     else tags.add(tag);
   }
@@ -48,15 +51,21 @@ export function readMetaTags(source: string, fileName: string): Set<string> {
 type TagsResolution = Expression | "unreadable" | undefined;
 
 /**
- * Most objects and arrays that a story can have in one another. When each one
- * spreads the one before twice, 30 lines of code have a billion of them.
+ * Most values that the tags of a story can come from. When each object spreads
+ * the one before twice, 30 lines of code have a billion of them.
  */
-const MOST_STEPS = 1000;
+const MOST_STEPS = 5000;
 
-/** Counts one object or array of the story. */
-function takeStep(steps: { left: number }): void {
-  steps.left -= 1;
-  if (steps.left < 0)
+/** The values that names at the top of the file have, and the steps left. */
+interface Values {
+  left: number;
+  named: Map<string, Expression | undefined>;
+}
+
+/** Counts one value of the story. */
+function takeStep(values: Values): void {
+  values.left -= 1;
+  if (values.left < 0)
     throw new StoryMetaError("The meta tags come from too many other values.");
 }
 
@@ -67,12 +76,10 @@ function takeStep(steps: { left: number }): void {
  */
 function resolveTagsProperty(
   ts: Ts,
-  file: SourceFile,
+  values: Values,
   object: TsMorph.ts.ObjectLiteralExpression,
-  steps: { left: number },
   seenObjects = new Set<Expression>(),
 ): TagsResolution {
-  takeStep(steps);
   if (seenObjects.has(object)) return "unreadable";
   const nextSeen = new Set(seenObjects);
   nextSeen.add(object);
@@ -80,12 +87,12 @@ function resolveTagsProperty(
   let resolved: TagsResolution = undefined;
   for (const entry of object.properties) {
     if (ts.isSpreadAssignment(entry)) {
-      const target = unwrap(ts, file, entry.expression);
+      const target = unwrap(ts, values, entry.expression);
       if (!ts.isObjectLiteralExpression(target)) {
         resolved = "unreadable";
         continue;
       }
-      const nested = resolveTagsProperty(ts, file, target, steps, nextSeen);
+      const nested = resolveTagsProperty(ts, values, target, nextSeen);
       if (nested !== undefined) resolved = nested;
       continue;
     }
@@ -130,10 +137,11 @@ function findMeta(ts: Ts, file: SourceFile): Expression | undefined {
 /** Follows type assertions, top-level variables, and `preview.meta()`. */
 function unwrap(
   ts: Ts,
-  file: SourceFile,
+  values: Values,
   expression: Expression,
   seen = new Set<Expression>(),
 ): Expression {
+  takeStep(values);
   if (seen.has(expression)) return expression;
   seen.add(expression);
   let inner: Expression | undefined;
@@ -145,24 +153,20 @@ function unwrap(
   ) {
     inner = expression.expression;
   } else if (ts.isIdentifier(expression)) {
-    inner = topLevelVariables(ts, file).find(
-      ({ name }) => ts.isIdentifier(name) && name.text === expression.text,
-    )?.initializer;
+    inner = values.named.get(expression.text);
   } else if (isMetaCall(ts, expression)) {
     inner = expression.arguments[0];
   }
-  return inner ? unwrap(ts, file, inner, seen) : expression;
+  return inner ? unwrap(ts, values, inner, seen) : expression;
 }
 
 function readStrings(
   ts: Ts,
-  file: SourceFile,
+  values: Values,
   expression: Expression,
-  steps: { left: number },
   seen = new Set<Expression>(),
 ): string[] {
-  takeStep(steps);
-  const value = unwrap(ts, file, expression);
+  const value = unwrap(ts, values, expression);
   if (seen.has(value) || !ts.isArrayLiteralExpression(value)) {
     return unreadable();
   }
@@ -170,9 +174,9 @@ function readStrings(
   nextSeen.add(value);
   return value.elements.flatMap((element) => {
     if (ts.isSpreadElement(element)) {
-      return readStrings(ts, file, element.expression, steps, nextSeen);
+      return readStrings(ts, values, element.expression, nextSeen);
     }
-    const item = unwrap(ts, file, element);
+    const item = unwrap(ts, values, element);
     return ts.isStringLiteralLike(item) ? [item.text] : unreadable();
   });
 }

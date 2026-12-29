@@ -801,18 +801,17 @@ export function createSourceReader({
       const source = load(file);
       if (!source) return null;
       const { hash, sameStatus } = source;
-      const isShown = () =>
-        storybook.some(showsTags) ||
-        showsTags(file) ||
-        [...all].some(
-          (other) =>
-            other !== file &&
-            importsOf(other).files.includes(file) &&
-            // A document shows only what it names itself.
-            (MDX_FILE.test(other)
-              ? readsTags(other)
-              : [...reach([other])].some(readsTags)),
+      const isShown = () => {
+        if (storybook.some(showsTags) || showsTags(file)) return true;
+        const importers = [...all].filter(
+          (other) => other !== file && importsOf(other).files.includes(file),
         );
+        // A document shows only what it names itself. Other code can hand the
+        // story on to each file of the item.
+        return importers.every((other) => MDX_FILE.test(other))
+          ? importers.some(readsTags)
+          : [...all].some(readsTags);
+      };
       return sameStatus === undefined || isShown() ? hash : sameStatus;
     }
 
