@@ -212,13 +212,20 @@ const listChanges = (before: ReviewHashes, after: ReviewHashes) =>
       ]),
   );
 
+/** A checkout takes more than a second on Windows, so a loop makes it once. */
+const known = new WeakMap<object, Promise<ReviewHashes>>();
+
 /** The items that are not the same in two checkouts with these files. */
 async function between(
   files: Record<string, string | null>,
   edit: Record<string, string | null>,
   installed = trusted,
 ) {
-  const before = await read(checkout({ files }), installed);
+  const isUsual = installed === trusted;
+  const reading =
+    (isUsual && known.get(files)) || read(checkout({ files }), installed);
+  if (isUsual) known.set(files, reading);
+  const before = await reading;
   const after = await read(
     checkout({ files: { ...files, ...edit } }),
     installed,
@@ -1143,23 +1150,36 @@ describe("a package that a build writes", () => {
       });
   });
 
-  it("does not count its README and its tests, unless another file names them", async () => {
-    const own = {
-      "packages/sdk/README.md": "# New, see src/logo.test.ts\n",
-      "packages/sdk/LICENSE": "MIT\n",
-      "packages/sdk/src/logo.test.ts": "export const logo = 1;\n",
-    };
-    const publishes = {
+  const readme = {
+    "packages/sdk/README.md": "# New, see src/logo.test.ts\n",
+    "packages/sdk/LICENSE": "MIT\n",
+    "packages/sdk/src/logo.test.ts": "export const logo = 1;\n",
+  };
+
+  it("does not count its README and its tests", async () => {
+    expect((await review({ files: readme })).changes).toEqual({});
+    const files = {
       "packages/sdk/package.json": json({ ...SDK, files: ["README.md"] }),
     };
-    expect((await review({ files: own })).changes).toEqual({});
-    const readers: Files[] = [
+    const { changes } = await between(files, readme);
+    expect(changes).not.toHaveProperty(["ui/badge"]);
+  });
+
+  it.each<[string, Files]>([
+    [
+      "an import",
       { "packages/sdk/src/index.ts": 'import text from "../README.md?raw";\n' },
+    ],
+    [
+      "an import, beside another file with the same name",
       {
         "packages/sdk/src/index.ts": 'import text from "../README.md?raw";\n',
-        // Another file with the same name comes later in the list.
+        // It comes later in the list.
         "packages/sdk/src/z/README.md": "# Z\n",
       },
+    ],
+    [
+      "an import through package.json",
       {
         "packages/sdk/src/index.ts": 'import text from "#copy?raw";\n',
         "packages/sdk/package.json": json({
@@ -1167,22 +1187,23 @@ describe("a package that a build writes", () => {
           imports: { "#copy": "./README.md" },
         }),
       },
+    ],
+    [
+      "an export",
       { "packages/sdk/src/index.ts": 'export * from "./logo.test";\n' },
+    ],
+    [
+      "a script",
       {
         "packages/sdk/package.json": json({
           ...SDK,
           scripts: { build: "node build.js README.md" },
         }),
       },
-      publishes,
-    ];
-    for (const files of readers) {
-      const before = await read(checkout({ files }));
-      const after = await read(checkout({ files: { ...files, ...own } }));
-      expect(
-        compareItems(before, after)["apps/web/src/ui/badge.stories.tsx"],
-      ).toBe(files === publishes ? "unchanged" : "changed");
-    }
+    ],
+  ])("counts its README or a test that %s names", async (_, files) => {
+    const { changes } = await between(files, readme);
+    expect(changes).toMatchObject({ "ui/badge": "changed" });
   });
 
   it("counts no file of the page around the previews, unless a preview imports it", async () => {
@@ -2867,51 +2888,47 @@ describe("a local package", () => {
     );
   });
 
-  it("is the same behind a path into node_modules", async () => {
-    const path = "node_modules/@acme/local/index.js";
+  const INSIDE = "node_modules/@acme/local/index.js";
+
+  it.each<[name: string, files: Files]>([
+    [
+      "an alias in tsconfig.json",
+      {
+        ...plainWith('import "local";'),
+        "apps/web/tsconfig.json": json({
+          compilerOptions: {
+            paths: { "~/*": ["./src/*"], local: [`./${INSIDE}`] },
+          },
+        }),
+      },
+    ],
+    ["a relative path", plainWith(`import "../../${INSIDE}";`)],
+  ])("is the same behind %s into node_modules", async (_, user) => {
     const range = "link:../../packages/one";
-    const users: [name: string, files: Files][] = [
-      [
-        "an alias in tsconfig.json",
-        {
-          ...plainWith('import "local";'),
-          "apps/web/tsconfig.json": json({
-            compilerOptions: {
-              paths: { "~/*": ["./src/*"], local: [`./${path}`] },
-            },
-          }),
-        },
-      ],
-      ["a relative path", plainWith(`import "../../${path}";`)],
+    const files = { ...LOCAL, ...user, ...asks(range) };
+    const installed = linked(files);
+    const edit = { "packages/one/index.js": "export const one = 2;\n" };
+    const { before, changes } = await between(files, edit, installed);
+    expect([before[PLAIN_STORY]?.kind, changes]).toEqual([
+      "known",
+      { "ui/plain": "changed" },
+    ]);
+    const hidden: Edit[] = [
+      { links: { "apps/web/node_modules/@acme/local": "../../two" } },
+      { links: { "apps/web/node_modules/@acme": "../two" } },
+      { links: { "apps/web/node_modules": "../two" } },
+      { files: asks("link:../../packages/two") },
     ];
-    for (const [name, user] of users) {
-      const files = { ...LOCAL, ...user, ...asks(range) };
-      const installed = linked(files);
-      const edit = { "packages/one/index.js": "export const one = 2;\n" };
-      const { before, changes } = await between(files, edit, installed);
-      expect([name, before[PLAIN_STORY]?.kind, changes]).toEqual([
-        name,
-        "known",
-        { "ui/plain": "changed" },
+    for (const change of hidden) {
+      const root = checkout({
+        ...change,
+        files: { ...files, ...change.files },
+      });
+      const items = await read(root, installed);
+      expect([change, items[PLAIN_STORY]]).toMatchObject([
+        change,
+        { kind: "unknown", files: null },
       ]);
-      const hidden: Edit[] = [
-        { links: { "apps/web/node_modules/@acme/local": "../../two" } },
-        { links: { "apps/web/node_modules/@acme": "../two" } },
-        { links: { "apps/web/node_modules": "../two" } },
-        { files: asks("link:../../packages/two") },
-      ];
-      for (const change of hidden) {
-        const root = checkout({
-          ...change,
-          files: { ...files, ...change.files },
-        });
-        const items = await read(root, installed);
-        expect([name, change, items[PLAIN_STORY]]).toMatchObject([
-          name,
-          change,
-          { kind: "unknown", files: null },
-        ]);
-      }
     }
   });
 
@@ -3272,8 +3289,22 @@ describe("a public file that a component names by its address", () => {
     },
   );
 
-  it("follows a link to a folder", async () => {
-    const readWith = (links: Files, content: string) =>
+  it.each<[string, Files]>([
+    ["the public folder", { "apps/web/public": "../../brand" }],
+    ["a folder in it", { "apps/web/public/a": "../../../brand/a" }],
+    [
+      "a folder behind another link",
+      { "apps/web/public/a": "../shared/a", "apps/web/shared": "../../brand" },
+    ],
+    [
+      "a loop, which has no end",
+      {
+        "apps/web/public/a": "../../../brand/a",
+        "brand/a/again": "../../brand",
+      },
+    ],
+  ])("follows a link to a folder: %s", async (_, links) => {
+    const readWith = (content: string) =>
       checkout({
         files: {
           ...naming('<img src="/a/peek.png" />', "brand/a/peek.png"),
@@ -3281,23 +3312,8 @@ describe("a public file that a component names by its address", () => {
         },
         links,
       });
-    const cases: Files[] = [
-      { "apps/web/public": "../../brand" },
-      { "apps/web/public/a": "../../../brand/a" },
-      { "apps/web/public/a": "../shared/a", "apps/web/shared": "../../brand" },
-      // A loop has no end.
-      {
-        "apps/web/public/a": "../../../brand/a",
-        "brand/a/again": "../../brand",
-      },
-    ];
-    for (const links of cases)
-      expect(
-        listChanges(
-          await read(readWith(links, "one")),
-          await read(readWith(links, "two")),
-        ),
-      ).toEqual(plain);
+    const [one, two] = [readWith("one"), readWith("two")];
+    expect(listChanges(await read(one), await read(two))).toEqual(plain);
   });
 
   it("stops when links to folders have too many paths", async () => {
