@@ -189,7 +189,8 @@ export async function runReview(
             `Storybook stopped.\n${output}`,
           ),
         );
-      const loopError = restarts.record(restartReasonIn(output));
+      const reason = restartReasonIn(output);
+      const loopError = restarts.record(reason);
       if (loopError !== null)
         return refuse(
           result,
@@ -198,7 +199,9 @@ export async function runReview(
         );
       server.restartStorybook();
       console.error(
-        "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
+        reason
+          ? `Storybook starts again. ${reason}`
+          : "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
       );
       const next = await startAgain(() => start(Number(new URL(origin).port)));
       if (next instanceof StorybookError) {

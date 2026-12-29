@@ -187,6 +187,23 @@ describe("watchEdits", () => {
     }
   });
 
+  it("does not report an edit of an unrelated file after an earlier edit of a loaded file", () => {
+    const env = runWatchEdits({
+      entries: [{ name: "http://127.0.0.1:6006/src/card.tsx", startTime: 20 }],
+    });
+    try {
+      env.setNow(100);
+      env.emitEdit({ page: 1, urls: ["/src/card.tsx"] });
+      expect(env.posted.filter(isUpdated)).toHaveLength(1);
+      // A later edit to a file this page never loaded must not re-fire for /src/card.tsx.
+      env.setNow(150);
+      env.emitEdit({ page: 2, urls: ["/src/other.tsx"] });
+      expect(env.posted.filter(isUpdated)).toHaveLength(1);
+    } finally {
+      env.restore();
+    }
+  });
+
   it("asks for missed edits again once the channel socket opens after window load", async () => {
     let calls = 0;
     const missed = vi.fn(async () => {

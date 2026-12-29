@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { EDITS_PATH } from "./frame-messages";
 import {
   REVIEW_ORIGIN_VARIABLE,
   REVIEW_PROCESS_VARIABLE,
@@ -120,8 +121,18 @@ export async function startStorybook({
     // An index with an error also answers. The studio shows that error.
     path: "/index.json",
     signal,
-    check(response, output) {
+    async check(response, output) {
       if (response.headers.get(REVIEW_TOKEN_HEADER) === token) return true;
+      // Storybook handles /index.json before experimental_devServer, so verify
+      // the per-process token on the addon's own endpoint too.
+      const addonOk = await fetch(
+        `http://127.0.0.1:${port}${EDITS_PATH}?since=0`,
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) },
+      ).then(
+        (res) => res.headers.get(REVIEW_TOKEN_HEADER) === token,
+        () => false,
+      );
+      if (addonOk) return true;
       // On a restart the addon is already known to be installed, so require its token.
       if (given !== undefined) return false;
       // Without the addon, accept only after this child announces the port so

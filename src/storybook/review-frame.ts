@@ -158,8 +158,20 @@ function watchEdits(source: EditSource, onEdit: () => void) {
       return;
     }
     const now = performance.now();
-    for (const url of urls) edits.set(pathOf(url), now);
-    if (performance.getEntriesByType("resource").some(isOld)) onEdit();
+    const fresh = new Set<string>();
+    for (const url of urls) {
+      const pathname = pathOf(url);
+      edits.set(pathname, now);
+      fresh.add(pathname);
+    }
+    if (
+      performance
+        .getEntriesByType("resource")
+        .some(
+          ({ name, startTime }) => fresh.has(pathOf(name)) && startTime < now,
+        )
+    )
+      onEdit();
   }
   async function catchUp() {
     const answer = await source.missed().catch(() => null);
