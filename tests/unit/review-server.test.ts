@@ -14,7 +14,7 @@ import type { AppFiles } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
 import { readSettings } from "../../src/review/settings";
-import { REVIEW_PROPS_PATH } from "../../src/storybook/review-plugin";
+import { REVIEW_PROPS_PATH } from "../../src/storybook/review-settings";
 
 const index = {
   entries: {

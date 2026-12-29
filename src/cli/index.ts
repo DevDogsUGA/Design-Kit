@@ -33,7 +33,7 @@ import type { PackageManager } from "../core/paths";
 import { KIT_VERSION } from "../core/version";
 import { COMMIT_ID } from "../bundle/bundle-file";
 import { plainText } from "../gate/decide";
-import { isPageOrigin } from "../storybook/review-plugin";
+import { isPageOrigin } from "../storybook/review-settings";
 import type { PreviewSource, PublishWork, Repository } from "./publish";
 import { BUNDLED_SKILLS, runSkill } from "./skill";
 

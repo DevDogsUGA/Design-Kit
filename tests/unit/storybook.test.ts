@@ -40,9 +40,9 @@ import Link, { type LinkProps } from "../../src/storybook/next-link";
 import * as navigation from "../../src/storybook/next-navigation";
 import {
   bundleFramePlugin,
-  isPageOrigin,
   reviewFramePlugin,
 } from "../../src/storybook/review-plugin";
+import { isPageOrigin } from "../../src/storybook/review-settings";
 import { toViteAlias } from "../../src/storybook/vite";
 import { measureContrast } from "../../src/theme/contrast";
 import { parseTheme, resolveToken } from "../../src/theme/parse";

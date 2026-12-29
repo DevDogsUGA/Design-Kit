@@ -6,7 +6,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { join } from "node:path";
-import { REVIEW_PROPS_PATH } from "../storybook/review-plugin";
+import { REVIEW_PROPS_PATH } from "../storybook/review-settings";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { formatDesignKitCommand } from "../core/paths";
 import type { RunCommand } from "../core/transaction";

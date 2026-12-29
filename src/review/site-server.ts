@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as Vite from "vite";
-import { stopWithReview } from "../storybook/review-plugin";
+import { stopWithReview } from "./stop-with-review";
 import { SiteStartError, wrapCloudflare } from "./site-cloudflare";
 import type { SiteFrameOptions } from "./site-frame";
 import { listenOnlyHere } from "./site-host";

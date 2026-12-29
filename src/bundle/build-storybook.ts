@@ -1,7 +1,7 @@
 /** Runs the app's own `storybook build` for a bundle. */
 import { spawn } from "node:child_process";
 import { stopTree } from "../review/child-server";
-import { BUNDLE_ORIGIN_VARIABLE } from "../storybook/review-plugin";
+import { BUNDLE_ORIGIN_VARIABLE } from "../storybook/review-settings";
 
 const OUTPUT_LINES = 30;
 

@@ -15,7 +15,7 @@ import { createPublicFiles } from "../review/public-files";
 import { findRepository, missingText } from "../review/repository";
 import { createSourceReader } from "../review/sources";
 import { isRecord } from "../review/values";
-import { BUNDLE_META } from "../storybook/review-plugin";
+import { BUNDLE_META } from "../storybook/review-settings";
 import {
   BUNDLE_LIMITS,
   BUNDLE_VERSION,

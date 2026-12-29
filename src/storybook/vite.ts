@@ -1,11 +1,13 @@
 import type { InlineConfig, Plugin, PluginOption } from "vite";
 import {
-  BUNDLE_ORIGIN_VARIABLE,
   bundleFramePlugin,
   bundleScriptsPlugin,
-  REVIEW_ORIGIN_VARIABLE,
   reviewFramePlugin,
 } from "./review-plugin";
+import {
+  BUNDLE_ORIGIN_VARIABLE,
+  REVIEW_ORIGIN_VARIABLE,
+} from "./review-settings";
 
 export interface FilterPluginsOptions {
   /** More plugin names to remove. A string must match the whole name. */

@@ -1,34 +1,22 @@
 import type * as CoreServer from "storybook/internal/core-server";
 import type { ModuleNode, Plugin, ViteDevServer } from "vite";
-import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
 import {
   type Edit,
   EDIT_EVENT,
   PAGE_ATTRIBUTE,
 } from "../review/frame-messages";
+import { stopWithReview } from "../review/stop-with-review";
 import { ADDRESS_SCRIPT, fixScripts } from "./frame-addresses";
 import { STORAGE_SCRIPT } from "./frame-storage";
-
-/** `design-kit review` sets this variable when it starts Storybook. */
-export const REVIEW_ORIGIN_VARIABLE = "DESIGN_KIT_REVIEW_ORIGIN";
-/** The process id of `design-kit review`. */
-export const REVIEW_PROCESS_VARIABLE = "DESIGN_KIT_REVIEW_PROCESS";
-/**
- * `design-kit bundle` sets this variable when it builds Storybook. It holds the
- * origin of the review page, or `OWN_ORIGIN`.
- */
-export const BUNDLE_ORIGIN_VARIABLE = "DESIGN_KIT_BUNDLE_ORIGIN";
-export const OWN_ORIGIN = "own";
-/** The name of the `meta` tag in the preview page of a bundle. */
-export const BUNDLE_META = "design-kit-bundle";
-const PROCESS_CHECK_MS = 2000;
-
-/**
- * `GET <path>?id=<component id>` returns the prop types that Storybook reads
- * from the component's source. A preview frame cannot ask for them, because
- * Storybook answers only its own page.
- */
-export const REVIEW_PROPS_PATH = "/__design-kit/props";
+import {
+  BUNDLE_META,
+  BUNDLE_ORIGIN_VARIABLE,
+  isPageOrigin,
+  OWN_ORIGIN,
+  REVIEW_FILES,
+  REVIEW_ORIGIN_VARIABLE,
+  REVIEW_PROPS_PATH,
+} from "./review-settings";
 
 const ENTRY = "@devdogsuga/design-kit/storybook/review-frame";
 /**
@@ -39,16 +27,6 @@ const LATE_ENTRIES = [
   "@devdogsuga/design-kit/storybook",
   "@devdogsuga/design-kit/storybook/next-link",
   "@devdogsuga/design-kit/storybook/next-navigation",
-];
-/**
- * The studio writes these files at every action. With Tailwind, a change to any
- * file in the app updates the styles, and Storybook then stops a story whose
- * play function still runs.
- */
-export const REVIEW_FILES = [
-  "**/.design-kit/**",
-  `**/${APPROVALS_FOLDER}/**`,
-  `**/${DESIGN_FILE_NAME}`,
 ];
 const MODULE = "virtual:design-kit-review";
 const REACT_HOOK = "__REACT_DEVTOOLS_GLOBAL_HOOK__";
@@ -110,15 +88,6 @@ export function reviewFramePlugin(origin: string): Plugin {
       },
     ],
   };
-}
-
-/**
- * True for the origin of a web page, without a path or a slash at the end. A
- * star would match no page, because the script compares the whole text.
- */
-export function isPageOrigin(value: string): boolean {
-  if (!/^https?:\/\/[^*]+$/.test(value) || !URL.canParse(value)) return false;
-  return new URL(value).origin === value;
 }
 
 /**
@@ -337,25 +306,6 @@ function followEdits(server: ViteDevServer): () => Promise<number> {
     await resolved;
     return number;
   };
-}
-
-/**
- * The command cannot stop Storybook, or the server of the site preview, when
- * something kills the command itself.
- */
-export function stopWithReview(
-  stop: () => void = () => process.kill(process.pid, "SIGTERM"),
-) {
-  const review = Number(process.env[REVIEW_PROCESS_VARIABLE]);
-  if (!Number.isInteger(review) || review <= 0) return;
-  setInterval(() => {
-    try {
-      // Signal 0 only asks whether the process exists.
-      process.kill(review, 0);
-    } catch {
-      stop();
-    }
-  }, PROCESS_CHECK_MS).unref();
 }
 
 /**

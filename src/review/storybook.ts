@@ -3,7 +3,7 @@ import { join } from "node:path";
 import {
   REVIEW_ORIGIN_VARIABLE,
   REVIEW_PROCESS_VARIABLE,
-} from "../storybook/review-plugin";
+} from "../storybook/review-settings";
 import {
   type ChildServer,
   findFreePort,
