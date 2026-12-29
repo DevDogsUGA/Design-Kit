@@ -762,15 +762,36 @@ export function createSourceReader({
       return { ...now, withTypes: { files, ...(missing && { missing }) } };
     }
 
+    /**
+     * For a story of a commit, the hash without its status tag, unless something
+     * among `all` can show the tag. That is a decorator in `.storybook`, a file
+     * that imports the story, or a function that the story gives to Storybook.
+     */
+    function hashOf(file: string, all: ReadonlySet<string>): string | null {
+      const source = load(file);
+      if (!source) return null;
+      const { hash, story } = source;
+      const reads = (other: string) =>
+        other !== file && load(other)?.readsTags === true;
+      const isShown =
+        !story ||
+        [...setup].some(reads) ||
+        (story.hasCallbacks && importsOf(file).files.some(reads)) ||
+        [...all].some(
+          (other) => reads(other) && importsOf(other).files.includes(file),
+        );
+      return isShown ? hash : story.sameStatus;
+    }
+
     function hashes(
-      all: Iterable<string>,
+      all: ReadonlySet<string>,
       quiet: Iterable<string>,
       traced: TracedTheme,
     ): Record<string, string> {
       const found = new Map<string, string>();
       for (const file of quiet) {
-        const source = load(file);
-        if (source) found.set(file, source.hash);
+        const hash = hashOf(file, all);
+        if (hash !== null) found.set(file, hash);
       }
       const lines = new Map<string, Set<string>>();
       const indexes = new Set<string>();
@@ -779,8 +800,8 @@ export function createSourceReader({
           indexes.add(file);
           continue;
         }
-        const source = load(file);
-        if (source) found.set(file, source.hash);
+        const hash = hashOf(file, all);
+        if (hash !== null) found.set(file, hash);
         const { links, whole } = importsOf(file);
         if (!isOld) for (const entry of whole) indexes.add(entry);
         for (const [through, line] of links) {

@@ -45,6 +45,8 @@ export interface CommitFiles extends FileHost {
    * `path` is no link of the commit, or leads to something else.
    */
   follow: (path: string) => { links: string[]; file: string } | null;
+  /** The folder of the commit that the link at `path` leads to, or null. */
+  followFolder: (path: string) => string | null;
   /** Everything that the commit has in a folder, sorted. */
   list: (folder: string) => string[];
   /**
@@ -195,15 +197,14 @@ export async function readCommitFiles(options: {
       return entry && entry.kind !== "file" ? entry.id : null;
     },
     follow(path) {
-      const links: string[] = [];
-      let at = path;
-      while (entries.get(at)?.kind === "link" && !links.includes(at)) {
-        links.push(at);
-        at = resolve(dirname(at), readLink(at));
-      }
-      return links.length > 0 && isSource(at) && kindOf(at) === "file"
-        ? { links, file: at }
+      const { links, end } = followLinks(path);
+      return links.length > 0 && isSource(end) && kindOf(end) === "file"
+        ? { links, file: end }
         : null;
+    },
+    followFolder(path) {
+      const { links, end } = followLinks(path);
+      return links.length > 0 && isSource(end) && folders.has(end) ? end : null;
     },
     listAll(folder) {
       const files = new Set(list(folder));
@@ -229,6 +230,17 @@ export async function readCommitFiles(options: {
     },
     nameOf,
   };
+
+  /** Each link from `path` on, and where the last one leads. */
+  function followLinks(path: string): { links: string[]; end: string } {
+    const links: string[] = [];
+    let end = path;
+    while (entries.get(end)?.kind === "link" && !links.includes(end)) {
+      links.push(end);
+      end = resolve(dirname(end), readLink(end));
+    }
+    return { links, end };
+  }
 
   function hiddenBy(path: string): string | null {
     for (let at = path; isInside(root, at); at = dirname(at)) {

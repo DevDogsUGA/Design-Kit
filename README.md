@@ -447,7 +447,7 @@ These changes hold nothing back. The notes in the summary name the first seven:
 
 A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component. The `manager` files and `.lock` files there are an exception, because no preview shows them. They count only for the components that import them, and for every component when another file in `.storybook` does.
 
-A picture or another file in a public folder counts for each component that has its address as text, such as `src="/images/logo.png"`. The files that a component uses count here too. When code adds a part of the address, every file that fits the rest counts: each one in `icons` for `/icons/${name}.svg`, and each `helmet.png` for `${BASE}/helmet.png`. An address such as `/${name}.png` fits too many files, so it counts none. The public folders are `public` in the app, and those that `publicDir` in the Vite config or `staticDirs` in `.storybook/main` names as text. The check reads the text and runs no code, so an address in a comment counts too.
+A picture or another file in a public folder counts for each component that has its address as text, such as `src="/images/logo.png"`. The files that a component uses count here too. When code adds a part of the address, every file that fits the rest counts: each one in `icons` for `/icons/${name}.svg`, and each `helmet.png` for `${BASE}/helmet.png`. An address such as `/${name}.png` fits too many files, so it counts none. The public folders are `public` in the app, and those that `publicDir` in the Vite config or `staticDirs` in `.storybook/main` names as text. A link in Git to another folder of the repository counts as that folder. An address that starts with `./` or `../` counts when no file or folder is there beside the component. In a file of a public folder, it leads from the folder of that file. The check reads the text and runs no code, so an address in a comment counts too.
 
 When a component imports a file that another package of the repository builds, every file of that package counts, unless [`review.packageSources`](#built-files-of-a-package) names its source. The README, change log, license and tests of a package without that setting count only when another file that counts names them, or when an alias leads to [another built file](#built-files-of-a-package). So any other edit in that package asks for a new review of each component that uses its built files.
 
@@ -500,7 +500,10 @@ Approve in the studio changes the status tag of the component's story, for examp
 
 - another edit in the same story file, or a tag other than `open`, `proposed` and `agreed`
 - a status tag of one story and not of its meta, or of a docs page
-- a status tag that the story also shows, or that code puts together
+- a status tag that code puts together, or in a meta that spreads another object
+- a status tag that code can show, because the story, a decorator or a file that imports the story reads `tags`, as in `context.tags`
+
+A decorator in `.storybook` that reads `tags` applies to every story, so with one each change of a status tag needs a review.
 
 #### How strong the check is
 
@@ -556,15 +559,15 @@ One comment holds the whole design review of one person. It can start with any t
 7. A component that Design-Kit cannot check waits, and nobody can approve it.
 8. Without a changed component, the gate passes at once. A removed component needs no approval. A page whose file is still there counts as removed only when `stories` in the Storybook config names its paths as text.
 
-| Message                                                               | What to do                                                                                                                                                                                 |
-| :-------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No component changed. / 3 components reviewed.                        | Nothing. The design review passed                                                                                                                                                          |
-| 2 of 3 components wait for a design review.                           | Someone with write access reviews them                                                                                                                                                     |
-| ada approved another version.                                         | The files changed after that approval. Review the component again                                                                                                                          |
-| ada is the author, so their own approval does not count.              | Ask another person with write access                                                                                                                                                       |
-| card needs a change, says ada.                                        | Make the change. Then ada posts a new review                                                                                                                                               |
-| ada has to post the review again or delete it, because it was edited. | Post the same review as a new comment, or delete the edited one. The same holds for a damaged review                                                                                       |
-| Design-Kit cannot check card.                                         | Read the reasons. A missing package needs an install, unless the default branch has it only as an optional one. Merge a new package or version first, and the component that uses it later |
+| Message                                                               | What to do                                                                                                                                                                                                                                    |
+| :-------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No component changed. / 3 components reviewed.                        | Nothing. The design review passed                                                                                                                                                                                                             |
+| 2 of 3 components wait for a design review.                           | Someone with write access reviews them                                                                                                                                                                                                        |
+| ada approved another version.                                         | The files changed after that approval. Review the component again                                                                                                                                                                             |
+| ada is the author, so their own approval does not count.              | Ask another person with write access                                                                                                                                                                                                          |
+| card needs a change, says ada.                                        | Make the change. Then ada posts a new review                                                                                                                                                                                                  |
+| ada has to post the review again or delete it, because it was edited. | Post the same review as a new comment, or delete the edited one. The same holds for a damaged review                                                                                                                                          |
+| Design-Kit cannot check card.                                         | Read the reasons. A missing package needs an install, unless the default branch has it only as an optional one with a plain version range, so not with `catalog:`. Merge a new package or version first, and the component that uses it later |
 
 These diagnostics are errors of the command itself:
 

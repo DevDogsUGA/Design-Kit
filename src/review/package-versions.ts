@@ -105,14 +105,14 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       const manifest = readManifest(base, folder);
       const asked = SECTIONS.flatMap((section) => {
         const range = valueOf(manifest?.[section], name);
-        return typeof range === "string" ? [{ section, range }] : [];
+        return typeof range === "string" ? [range] : [];
       });
-      if (asked.length > 0 || folder === "") return { folder, manifest, asked };
+      if (asked.length > 0 || folder === "") return { folder, asked };
     }
   }
 
   const findRanges = (base: string, name: string, from: string): string[] => [
-    ...new Set(findAsked(base, name, from).asked.map(({ range }) => range)),
+    ...new Set(findAsked(base, name, from).asked),
   ];
 
   function compare(
@@ -150,20 +150,48 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
     return answer;
   }
 
+  /**
+   * A package.json in a folder above the nearest one counts too. When the nearest
+   * one gets no package, an import finds the package of the next.
+   */
   function isOptionalIn(base: string, name: string, from: string): boolean {
-    const { manifest, asked } = findAsked(base, name, from);
-    const peer = valueOf(manifest?.peerDependenciesMeta, name);
-    return (
-      asked.length > 0 &&
-      asked.every(
-        ({ section, range }) =>
-          REGISTRY_RANGE.test(range) &&
-          (section === "optionalDependencies" ||
-            (section === "peerDependencies" &&
-              valueOf(peer, "optional") === true)),
-      )
-    );
+    let isAsked = false;
+    for (let folder = relative(root, dirname(from)); ; folder = above(folder)) {
+      const manifest = readManifest(base, folder);
+      const peer = valueOf(manifest?.peerDependenciesMeta, name);
+      for (const section of SECTIONS) {
+        const range = valueOf(manifest?.[section], name);
+        if (range === undefined) continue;
+        const isOptional =
+          section === "optionalDependencies" ||
+          (section === "peerDependencies" &&
+            valueOf(peer, "optional") === true);
+        if (
+          !isOptional ||
+          typeof range !== "string" ||
+          !REGISTRY_RANGE.test(range)
+        )
+          return false;
+        isAsked = true;
+      }
+      if (folder === "") return isAsked;
+    }
   }
+
+  /**
+   * True when any package.json of the commit has the name for something else than
+   * a package of the registry. A package manager can put that at the root.
+   */
+  const isLocalAnywhere = (name: string): boolean =>
+    commit.list(root).some((file) => {
+      if (basename(file) !== "package.json" || !commit.isSource(file))
+        return false;
+      const manifest = readManifest(root, relative(root, dirname(file)));
+      return SECTIONS.some((section) => {
+        const range = valueOf(manifest?.[section], name);
+        return range !== undefined && !REGISTRY_RANGE.test(`${range}`);
+      });
+    });
 
   return {
     problemOf,
@@ -172,6 +200,7 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       const isOptional =
         [root, installed].every((base) => isOptionalIn(base, name, from)) &&
         problemOf(name, from) === null &&
+        !isLocalAnywhere(name) &&
         // An override can lead to a folder too.
         !SHARED_FILES.some((file) =>
           linesAbout(name, readFrom(root, file), file).includes(name),

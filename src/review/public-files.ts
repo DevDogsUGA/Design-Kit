@@ -8,10 +8,10 @@
  * rest counts: one with the start of `/icons/${name}.svg`, and one with the end
  * of `${BASE}/helmet.png`. It misses an address that only code puts together.
  */
-import { dirname, join, posix, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
 import { MDX_FILE, SCRIPT_FILE, SHEET_FILE, STYLE_FILE } from "../core/imports";
-import { toPosixPath } from "../core/stories";
-import { type CommitFiles, isInside } from "./commit-files";
+import type { CommitFiles } from "./commit-files";
+import { listPublicFiles } from "./public-folders";
 
 /** Ends an address in code, HTML, CSS or Markdown. */
 const DELIMITER = /[\s"'`()<>{}[\],;=?#\\|*]/;
@@ -22,6 +22,7 @@ const TEXT_FILES = [
 ];
 /** The text before a token that code adds something to, as in `${a}/b` or `a + "/b"`. */
 const AFTER_CODE = /\}$|\+\s*["'`]$/;
+const RELATIVE = /^(\.\.?\/)+/;
 /** A longer text is no address, but for example a picture in the code. */
 const LONGEST_ADDRESS = 1000;
 
@@ -34,45 +35,110 @@ export function createPublicFiles(
   commit: CommitFiles,
   appDir: string,
 ): PublicFiles {
-  /** By the address without the slash at its start. */
-  const byAddress = new Map<string, string[]>();
-  for (const folder of findPublicFolders(commit, appDir))
-    for (const file of commit.list(folder)) {
-      if (!commit.isSource(file) || !commit.isFile(file)) continue;
-      const address = toPosixPath(file.slice(folder.length + 1));
-      byAddress.set(address, [...(byAddress.get(address) ?? []), file]);
-    }
+  const byAddress = listPublicFiles(commit, appDir);
   const addresses = [...byAddress.keys()].sort();
   const withDelimiter = addresses.filter((address) => DELIMITER.test(address));
+  /** For a public file, the start of every address in the same folder. */
+  const foldersOf = new Map<string, Set<string>>();
+  for (const [address, files] of byAddress)
+    for (const file of files.flatMap(withTarget)) {
+      const folders = foldersOf.get(file) ?? new Set();
+      foldersOf.set(file, folders);
+      folders.add(address.slice(0, address.lastIndexOf("/") + 1));
+    }
   const direct = new Map<string, readonly string[]>();
   const known = new Map<string, readonly string[]>();
 
+  /** The link counts, and so does the file behind it. */
+  function withTarget(file: string): string[] {
+    const behind = commit.follow(file)?.file;
+    return behind === undefined ? [file] : [file, behind];
+  }
+
+  /** True when an import can lead there, so it is no address. */
+  const isBesideFile = (file: string, path: string, isStart: boolean) =>
+    isStart
+      ? commit.isFolder(resolve(dirname(file), path.replace(/[^/]*$/, "")))
+      : commit.isFile(resolve(dirname(file), path));
+
   /** Every address in the text, without those that it only starts. */
-  function addressesIn(text: string): Set<string> {
+  function addressesIn(text: string, file: string): Set<string> {
     const found = new Set<string>();
-    for (const address of withDelimiter)
-      if (text.includes(address) || text.includes(encodeURI(address)))
+    const folders = [...(foldersOf.get(file) ?? [])];
+    const addStart = (start: string) => {
+      for (const address of addresses)
+        if (address.startsWith(start)) found.add(address);
+    };
+    for (const address of withDelimiter) {
+      const names = [
+        address,
+        ...folders
+          .filter((folder) => address.startsWith(folder))
+          .map((folder) => address.slice(folder.length)),
+      ];
+      if (
+        names.some(
+          (name) => text.includes(name) || text.includes(encodeURI(name)),
+        )
+      )
         found.add(address);
+    }
+    const seen = new Set<string>();
     for (const match of text.matchAll(TOKEN)) {
       const [token] = match;
-      // An import covers a path that starts at the file.
-      if (token.length > LONGEST_ADDRESS || token.startsWith(".")) continue;
+      const isRelative = RELATIVE.test(token);
+      if (
+        token.length > LONGEST_ADDRESS ||
+        (token.startsWith(".") && !isRelative)
+      )
+        continue;
       const end = match.index + token.length;
       const start = startOf(token, text.slice(end, end + 20));
       const isAfterCode = AFTER_CODE.test(
         text.slice(Math.max(0, match.index - 20), match.index),
       );
-      if (start !== null)
-        for (const address of addresses)
-          if (
-            address.startsWith(start) ||
-            (isAfterCode && address.includes(`/${start}`))
-          )
-            found.add(address);
+      // A text can repeat a token many times, with the same result.
+      const key = `${isAfterCode} ${start} ${token}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       // A sentence can end after the address.
       const path = decode(token.replace(/[.:!]+$/, ""));
+
+      // The browser reads the address in a public file from the folder of it.
+      for (const folder of path.startsWith("/") ? [] : folders) {
+        const whole = join(folder, path);
+        if (byAddress.has(whole)) found.add(whole);
+        const wholeStart = start === null ? "" : join(folder, start);
+        if (wholeStart.includes("/")) addStart(wholeStart);
+      }
+      if (isRelative) {
+        // Elsewhere it reads one from the address of the page.
+        if (
+          folders.length === 0 &&
+          !isBesideFile(file, start ?? path, start !== null)
+        ) {
+          const [address, first] = [path, start].map((one) =>
+            one?.replace(RELATIVE, ""),
+          );
+          if (first?.includes("/")) addStart(first);
+          if (address && start === null && byAddress.has(address))
+            found.add(address);
+        }
+        continue;
+      }
+
+      // Every file of the public folder has a start without a folder.
+      const first = start?.replace(/^\//, "");
+      const hasStart = first?.includes("/") === true;
+      if (hasStart)
+        for (const address of addresses)
+          if (
+            address.startsWith(first!) ||
+            (isAfterCode && address.includes(`/${first}`))
+          )
+            found.add(address);
       // Code can add the folders before it. An end without a dot is a word.
-      if (isAfterCode && start === null && path.includes(".")) {
+      if (isAfterCode && !hasStart && path.includes(".")) {
         const end = `/${path.replace(/^\//, "")}`;
         for (const address of addresses)
           if (address.endsWith(end)) found.add(address);
@@ -97,12 +163,8 @@ export function createPublicFiles(
     if (!files) {
       const isText = TEXT_FILES.some((pattern) => pattern.test(file));
       const text = isText ? (commit.readText(file) ?? "") : "";
-      files = [...addressesIn(text)].flatMap((address) =>
-        // The link counts, and so does the file behind it.
-        (byAddress.get(address) ?? []).flatMap((one) => {
-          const behind = commit.follow(one)?.file;
-          return behind === undefined ? [one] : [one, behind];
-        }),
+      files = [...addressesIn(text, file)].flatMap((address) =>
+        (byAddress.get(address) ?? []).flatMap(withTarget),
       );
       direct.set(file, files);
     }
@@ -128,50 +190,17 @@ export function createPublicFiles(
 
 /**
  * The start of an address that code completes, as in `/icons/${name}.svg` or
- * `"/icons/" + name`. Null without a folder in it, because every file of the
- * public folder would have that start.
+ * `"/icons/" + name`. Null for every other token.
  */
 function startOf(token: string, after: string): string | null {
   const isTemplate = token.endsWith("$") && after.startsWith("{");
   if (!isTemplate && !/^["'`]\s*\+/.test(after)) return null;
-  const start = decode(isTemplate ? token.slice(0, -1) : token);
-  const path = start.replace(/^\//, "");
-  return path.includes("/") ? path : null;
+  return decode(isTemplate ? token.slice(0, -1) : token);
 }
 
-/**
- * The folder `public` of the app, and each one that the config of Vite or
- * Storybook names as text. Only running the config would show the others.
- */
-function findPublicFolders(commit: CommitFiles, appDir: string): string[] {
-  const storybook = join(appDir, ".storybook");
-  const names = commit.list(appDir).flatMap((file) => {
-    const isVite =
-      dirname(file) === appDir &&
-      /^vite\.config\.[cm]?[jt]s$/.test(posix.basename(toPosixPath(file)));
-    const isStorybook =
-      dirname(file) === storybook &&
-      /^main\.[cm]?[jt]sx?$/.test(posix.basename(toPosixPath(file)));
-    if (!isVite && !isStorybook) return [];
-    const text = commit.readText(file) ?? "";
-    const lists = isVite
-      ? text.matchAll(/\bpublicDir\s*:\s*("[^"\n]*"|'[^'\n]*'|`[^`\n]*`)/g)
-      : text.matchAll(/\bstaticDirs\s*:\s*\[([^\]]*)\]/g);
-    return [...lists].flatMap(([, value = ""]) =>
-      [...value.matchAll(/["'`]([^"'`\n]+)["'`]/g)].map(([, path = ""]) =>
-        resolve(dirname(file), path),
-      ),
-    );
-  });
-  const folders = [join(appDir, "public"), ...names].filter(
-    (folder) =>
-      isInside(commit.root, folder) &&
-      // The code of the app is no public folder, whatever the config says.
-      !isInside(folder, join(appDir, "src")) &&
-      commit.isFolder(folder),
-  );
-  return [...new Set(folders)];
-}
+/** Also for a path that leads above the public folder. */
+const join = (folder: string, path: string): string =>
+  posix.join("/", folder, path).slice(1);
 
 function decode(path: string): string {
   try {

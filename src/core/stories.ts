@@ -616,7 +616,7 @@ export function openStories(
   });
 }
 
-function findMetaObject(
+export function findMetaObject(
   ts: Ts,
   file: SourceFile,
 ): TsMorph.ts.ObjectLiteralExpression | undefined {
@@ -632,8 +632,12 @@ function findMetaObject(
     exported?.expression ??
     (local === undefined ? undefined : variables.get(local)) ??
     [...variables.values()].find((value) => isMetaCall(ts, value));
+  // `const meta = preview.meta(meta)` leads back to itself.
+  const seen = new Set<Expression>();
   while (meta) {
     meta = resolveValue(ts, file, meta);
+    if (seen.has(meta)) return undefined;
+    seen.add(meta);
     if (ts.isObjectLiteralExpression(meta)) return meta;
     meta = isMetaCall(ts, meta) ? meta.arguments[0] : undefined;
   }
@@ -652,7 +656,7 @@ function isMetaCall(
 }
 
 /** Follows type assertions and top-level variables to the value they hold. */
-function resolveValue(
+export function resolveValue(
   ts: Ts,
   file: SourceFile,
   expression: Expression,

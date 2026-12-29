@@ -126,6 +126,20 @@ function isUse(ts: Ts, node: Identifier): boolean {
   return name !== node && propertyName !== node;
 }
 
+/**
+ * The node and everything in it, in no useful order. A loop and not a recursion,
+ * because code can be deeper than the stack.
+ */
+export function* nodesIn(ts: Ts, start: Node): Generator<Node> {
+  const queue: Node[] = [start];
+  for (let node = queue.pop(); node; node = queue.pop()) {
+    yield node;
+    ts.forEachChild(node, (child) => {
+      queue.push(child);
+    });
+  }
+}
+
 /** The outermost expression that only adds a type or parentheses to this one. */
 export function withoutTypes(ts: Ts, node: Node): Node {
   let outer = node;

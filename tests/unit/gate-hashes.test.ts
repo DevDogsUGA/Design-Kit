@@ -305,6 +305,8 @@ describe("the status tag of a story", () => {
     return listChanges(await read(old), await read(now));
   };
   const changed = { "ui/plain": "changed" };
+  const chain = (line: (now: number, last: number) => string) =>
+    Array.from({ length: 40 }, (_, at) => `${line(at + 1, at)}\n`).join("");
   const shown = (tag: string) =>
     `${START}const meta = { component: Plain, tags: ["${tag}"] };\nexport default meta;\n`;
 
@@ -364,6 +366,126 @@ describe("the status tag of a story", () => {
     ],
   ])("asks for a review: %s", async (_, before, after) => {
     expect(await changesOf(before, after)).toEqual(changed);
+  });
+
+  /** The changes after another status, in a story with this text around it. */
+  const changesWith = async (
+    content: (tag: string) => string,
+    files: Files = {},
+  ) =>
+    (
+      await between(
+        { ...files, [PATH]: content("open") },
+        { [PATH]: content("agreed") },
+      )
+    ).changes;
+  const inMeta =
+    (more: string, before = "") =>
+    (tag: string) =>
+      `${START}${before}const meta = { component: Plain, tags: ["${tag}"], ${more} };\nexport default meta;\n`;
+  const inStory = (more: string) => (tag: string) => `${shown(tag)}${more}\n`;
+  const inFactory = (more: string) => (tag: string) =>
+    `import { preview, schema } from "../lib/preview";\n${START}${more.replace("TAG", tag)}\n`;
+  const preview = {
+    "apps/web/src/lib/preview.ts":
+      "export const preview = { meta: (a) => ({ ...a, story: (b) => b }) };\nexport const schema = preview;\n",
+  };
+  const MARK = "apps/web/src/lib/mark.tsx";
+  const PREVIEW = "apps/web/.storybook/preview.tsx";
+  const decorator = (parameter: string, value: string) =>
+    `export const mark = (Story, ${parameter}) => <><Story />{${value}}</>;\n`;
+
+  it.each<[string, (tag: string) => string, Files?]>([
+    [
+      "in an object of a story",
+      inStory("export const A = { render: () => show({ tags: meta.tags }) };"),
+    ],
+    [
+      "in a list of a story",
+      inStory("export const A = { args: { all: [{ tags: meta.tags }] } };"),
+    ],
+    [
+      "from the context of render",
+      inMeta("render: (args, context) => context.tags.join()"),
+    ],
+    ["from a part of the context", inMeta("render: (args, { tags }) => tags")],
+    ["from the context by a name", inMeta('play: (a) => get(a, "tags")')],
+    ["from this", inMeta("label() { return this.tags[0]; }")],
+    [
+      "from the composed meta",
+      inFactory(
+        'const meta = preview.meta({ component: Plain, tags: ["TAG"] });\nexport const A = meta.story({ args: meta.composed });',
+      ),
+      preview,
+    ],
+    [
+      "from a list that is not of the meta",
+      inFactory(
+        'const field = schema.meta({ tags: ["TAG"] });\nconst meta = preview.meta({ component: Plain });\nexport const A = meta.story({ args: field });',
+      ),
+      preview,
+    ],
+    [
+      "in a decorator of the story",
+      (tag) =>
+        `import { mark } from "../lib/mark";\n${inMeta("decorators: [mark]")(tag)}`,
+      { [MARK]: decorator("context", "context.tags") },
+    ],
+    [
+      "in a decorator of Storybook",
+      shown,
+      {
+        [PREVIEW]:
+          'import { mark } from "../src/lib/mark";\nexport default { decorators: [mark] };\n',
+        [MARK]: decorator("{ tags }", "tags"),
+      },
+    ],
+  ])(
+    "asks for a review when code shows the tag %s",
+    async (_, story, files) => {
+      expect(await changesWith(story, files)).toMatchObject(changed);
+    },
+  );
+
+  it("asks for a review of a component that shows the tag of another story", async () => {
+    const files = {
+      "apps/web/src/ui/card.tsx":
+        'import meta from "./plain.stories";\nexport const Card = () => meta.tags.join();\n',
+    };
+    expect(await changesWith(shown, files)).toEqual({ "ui/card": "changed" });
+  });
+
+  it("asks for no review when code only gives or gets other tags", async () => {
+    const files = {
+      "apps/web/src/ui/plain.tsx":
+        "export const Plain = ({ tags }) => <Row tags={tags} />;\n",
+      "apps/web/src/ui/card.stories.tsx": `import * as Other from "./plain.stories";\n${story("Card", "card")}export const A = { args: Other.A.args };\n`,
+      [PREVIEW]: 'export default { tags: ["autodocs"] };\n',
+    };
+    const content = inStory('export const A = { args: { tags: ["new"] } };');
+    expect(await changesWith(content, files)).toEqual({});
+  });
+
+  it.each<[string, (tag: string) => string]>([
+    [
+      "arrays in one another",
+      (tag) =>
+        `${START}const a0 = ["${tag}"];\n${chain((now, last) => `const a${now} = [...a${last}, ...a${last}];`)}export default { component: Plain, tags: a40 };\n`,
+    ],
+    [
+      "objects in one another",
+      (tag) =>
+        `${START}const a0 = { component: Plain, tags: ["${tag}"] };\n${chain((now, last) => `const a${now} = { ...a${last}, ...a${last} };`)}export default { ...a40 };\n`,
+    ],
+    [
+      "a meta that names itself",
+      (tag) =>
+        `${START}const meta = preview.meta(meta);\nexport const A = { tags: ["${tag}"] };\n`,
+    ],
+  ])("reads a hostile story in a short time: %s", async (_, content) => {
+    const start = performance.now();
+    expect(await changesWith(content)).toEqual(changed);
+    expect(performance.now() - start).toBeLessThan(10_000);
   });
 
   it("keeps the review hash, so an approval stays", async () => {
@@ -1052,6 +1174,39 @@ describe("a package whose sources the app names", () => {
       // The package manager links a package of the repository.
       ["own", asks("^1.0.0"), { ...asks("^1.0.0"), ...own }, "unknown"],
       ["override", override, override, "unknown"],
+      [
+        "at the root too",
+        asks("^1.0.0"),
+        {
+          ...asks("^1.0.0"),
+          "package.json": json({
+            ...{ name: "acme", private: true },
+            dependencies: { renderer: "file:./packages/render" },
+          }),
+        },
+        "unknown",
+      ],
+      [
+        "in another package too",
+        asks("^1.0.0"),
+        {
+          ...asks("^1.0.0"),
+          "packages/shared/package.json": json({
+            ...{ name: "@acme/shared", exports: "./src/index.ts" },
+            dependencies: { renderer: "file:../render" },
+          }),
+        },
+        "unknown",
+      ],
+      [
+        "in node_modules of the pull request",
+        asks("^1.0.0"),
+        {
+          ...asks("^1.0.0"),
+          "packages/sdk/node_modules/renderer/index.js": "export {};\n",
+        },
+        "unknown",
+      ],
     ];
     for (const range of ["workspace:*", "file:../render", "../render", ".."])
       cases.push([range, asks(range), asks(range), "unknown"]);
@@ -2682,6 +2837,9 @@ describe("a public file that a component names by its address", () => {
     ["<img src={`${BASE}/peek.png`} />"],
     ["<img src={`${BASE}peek.png`} />"],
     ['<img src={BASE + "/peek.png"} />'],
+    // The same text counts only in its second place.
+    ['<img alt="/peek.png" src={BASE + "/peek.png"} />'],
+    ['<img alt="/a/" src={"/a/" + name} />'],
   ])("opens the component for %s", async (code) => {
     expect(await changesOf(naming(code))).toEqual(plain);
     expect(await changesOf(naming(code), PEEK, null)).toEqual(plain);
@@ -2762,6 +2920,86 @@ describe("a public file that a component names by its address", () => {
         inAssets,
       ),
     ).toEqual(plain);
+  });
+
+  it.each([
+    [
+      "/images/check.svg",
+      '["../public", { from: "../assets", to: "/images" }]',
+    ],
+    ["/images/${name}.svg", '[{ from: "../assets", to: "images/" }]'],
+    ["/check.svg", '[\n  // from [assets]\n  "../assets",\n]'],
+    ["/check.svg", '[join(import.meta.dirname, "../assets")]'],
+    ["/check.svg", "folders"],
+  ])("finds %s with staticDirs: %s", async (address, value) => {
+    const path = "apps/web/assets/check.svg";
+    const files = {
+      ...naming(`<img src={\`${address}\`} />`, path),
+      "apps/web/.storybook/main.ts": `const folders = ["../assets"];\nexport default { staticDirs: ${value} };\n`,
+    };
+    expect(await changesOf(files, path)).toEqual(plain);
+  });
+
+  it("takes an address from the folder of a page", async () => {
+    for (const code of [
+      '<img src="./a/peek.png" />',
+      '<img src="../a/peek.png" />',
+      "<img src={`./a/${name}.png`} />",
+    ])
+      expect(await changesOf(naming(code)), code).toEqual(plain);
+  });
+
+  it.each(["peek.png", "./peek.png", "../a/peek.png", "my (new).png"])(
+    "takes %s from the folder of a public file",
+    async (address) => {
+      const path = `apps/web/public/a/${address.replace(/^.*\//, "")}`;
+      const svg = "apps/web/public/a/frame.svg";
+      const files = {
+        ...naming('<img src="/a/frame.svg" />', path),
+        [svg]: `<svg><image href="${address}" /></svg>`,
+      };
+      expect(await changesOf(files, path)).toEqual(plain);
+    },
+  );
+
+  it("follows a link to a folder", async () => {
+    const readWith = (links: Files, content: string) =>
+      checkout({
+        files: {
+          ...naming('<img src="/a/peek.png" />', "brand/a/peek.png"),
+          "brand/a/peek.png": content,
+        },
+        links,
+      });
+    const cases: Files[] = [
+      { "apps/web/public": "../../brand" },
+      { "apps/web/public/a": "../../../brand/a" },
+      // A loop has no end.
+      {
+        "apps/web/public/a": "../../../brand/a",
+        "brand/a/again": "../../brand",
+      },
+    ];
+    for (const links of cases)
+      expect(
+        listChanges(
+          await read(readWith(links, "one")),
+          await read(readWith(links, "two")),
+        ),
+      ).toEqual(plain);
+  });
+
+  it("stops when links to folders have too many paths", async () => {
+    const links: Files = { "apps/web/public/all": "../../../l0" };
+    const files: Files = { "l12/peek.png": "one" };
+    for (let at = 0; at < 12; at += 1) {
+      files[`l${at}/one.txt`] = "one";
+      links[`l${at}/a`] = `../l${at + 1}`;
+      links[`l${at}/b`] = `../l${at + 1}`;
+    }
+    await expect(read(checkout({ files, links }))).rejects.toThrow(
+      "more than 1000 links",
+    );
   });
 
   it("counts a link and the file behind it", async () => {

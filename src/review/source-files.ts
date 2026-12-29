@@ -41,13 +41,11 @@ import {
   hasDecorators,
   type ModuleSpecifier,
   type ProjectImports,
-  setStoryStatus,
   storyComponentImport,
   toPosixPath,
 } from "../core/stories";
 import { splitPackageSpecifier } from "../core/theme-files";
 import { runCommand, sha256 } from "../core/transaction";
-import { StoryMetaError } from "../vitest/story-meta";
 import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside } from "./commit-files";
 import { APPROVALS_FOLDER } from "./contract";
@@ -65,6 +63,7 @@ import {
   type Repository,
 } from "./repository";
 import { stampOf } from "./stamp";
+import { hasCallbacks, readsTags, withSameStatus } from "./status-tag";
 import { namesIn } from "./theme-names";
 import { createTypeSettings } from "./type-imports";
 import { isRecord } from "./values";
@@ -94,6 +93,14 @@ export interface SourceFile {
   names: ReadonlySet<string>;
   /** For a style sheet. */
   css: string | null;
+  /** Only in a commit. True when code in the file takes `tags` from an object. */
+  readsTags?: boolean;
+  /**
+   * Only in a commit, for a story with a status tag that it does not read.
+   * `sameStatus` is its hash with one fixed status tag. `hasCallbacks` is true
+   * when Storybook can give the tags to a function that the story imports.
+   */
+  story?: { sameStatus: string; hasCallbacks: boolean };
 }
 
 /** What an import leads to. */
@@ -341,12 +348,9 @@ export function createSourceFiles(
     }
     const source = {
       stamp,
-      hash: hashSource(
-        commit && STORY_SUFFIX.test(file)
-          ? withSameStatus(content, file)
-          : content,
-      ),
+      hash: hashSource(content),
       ...parse(content, file, commit !== undefined),
+      ...(commit && parseTags(content, file)),
     };
     cache.set(file, source);
     return source;
@@ -781,6 +785,7 @@ export function createSourceFiles(
     ): Target {
       const name = splitPackageSpecifier(path)?.name ?? path;
       const isPlain = isPlainPackage(name, loader);
+      if (hasOwnCopy(name, from)) return ownCopy(name);
       if (!entry) {
         const isAsked = finder.versions?.isAsked(name, from) ?? false;
         if (wanted !== null && !isAsked) return describeMissing(wanted);
@@ -807,7 +812,6 @@ export function createSourceFiles(
           },
         };
       }
-      if (hasOwnCopy(name, from)) return ownCopy(name);
       if (!isSource(entry.folder)) return describeInstalled(name, from, loader);
       const manifest = join(entry.folder, "package.json");
       if (!isFile(manifest))
@@ -1384,22 +1388,23 @@ function parse(
   };
 }
 
-/**
- * The story with one fixed status tag in its meta, so that its hash says nothing
- * about the status. Every other edit stays in the hash. The same content comes
- * back when Design-Kit could not set the tag there, for example because the story
- * shows it. Approvals of the studio have the hash of the file as it is.
- */
-function withSameStatus(content: Buffer, file: string): Buffer {
+/** Approvals of the studio have the hash of a story as it is. */
+function parseTags(
+  content: Buffer,
+  file: string,
+): Pick<SourceFile, "readsTags" | "story"> {
+  if (content.includes(0)) return { readsTags: false };
   const text = content.toString("utf8");
-  // Different bytes that are no text would otherwise become the same text.
-  if (!Buffer.from(text).equals(content)) return content;
-  try {
-    return Buffer.from(setStoryStatus(text, "proposed", file));
-  } catch (error) {
-    if (!(error instanceof StoryMetaError)) throw error;
-    return content;
-  }
+  const same = STORY_SUFFIX.test(file) ? withSameStatus(content, file) : null;
+  return {
+    readsTags: readsTags(text, file),
+    ...(same && {
+      story: {
+        sameStatus: hashSource(same),
+        hasCallbacks: hasCallbacks(text, file),
+      },
+    }),
+  };
 }
 
 export function replaceSpecifiers(
