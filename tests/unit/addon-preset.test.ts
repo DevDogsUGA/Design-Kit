@@ -214,9 +214,9 @@ describe("builder adapter lookup", () => {
       const url = addressOfBuilder("fake-builder", app);
       expect(url).toMatch(/^file:\/\//);
       expect(url).toContain("fake-builder/index.mjs");
-      expect(addressOfBuilder(join(app, "node_modules/fake-builder"))).toContain(
-        "fake-builder/index.mjs",
-      );
+      expect(
+        addressOfBuilder(join(app, "node_modules/fake-builder")),
+      ).toContain("fake-builder/index.mjs");
       expect(
         addressOfBuilder(join(app, "node_modules/fake-builder/index.mjs")),
       ).toContain("fake-builder/index.mjs");
@@ -293,7 +293,9 @@ export function changeDetectionAdapter() {
         emit: (event, data) => emitted.push({ event, data }),
       });
 
-      const handlers: Parameters<Parameters<typeof experimental_devServer>[0]["use"]>[0][] = [];
+      const handlers: Parameters<
+        Parameters<typeof experimental_devServer>[0]["use"]
+      >[0][] = [];
       experimental_devServer(
         { use: (fn) => handlers.push(fn) },
         {
@@ -349,7 +351,9 @@ export function changeDetectionAdapter() {
       expect(JSON.parse(initial.body)).toEqual({ edits: [] });
 
       // Own-header request is not noted; preview request is noted.
-      expect((await call("/src/ignored.js", { "x-design-kit": "1" })).nextCalled).toBe(true);
+      expect(
+        (await call("/src/ignored.js", { "x-design-kit": "1" })).nextCalled,
+      ).toBe(true);
       expect((await call("/src/card.js")).nextCalled).toBe(true);
 
       const builderMod: unknown = await import(addressOfBuilder(builderPath));
@@ -374,7 +378,9 @@ export function changeDetectionAdapter() {
       // Props route handles docgen errors with a JSON 500 response.
       const props = await call(`${REVIEW_PROPS_PATH}?id=ui-button`);
       expect(props.status).toBe(500);
-      expect(JSON.parse(props.body)).toMatchObject({ error: expect.any(String) });
+      expect(JSON.parse(props.body)).toMatchObject({
+        error: expect.any(String),
+      });
     } finally {
       rmSync(appDir, { recursive: true, force: true });
     }
@@ -448,20 +454,38 @@ export function changeDetectionAdapter() {
       },
       addEventListener: () => {},
     };
-    Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
-    Object.defineProperty(globalThis, "document", { value: fakeDocument, configurable: true });
+    Object.defineProperty(globalThis, "window", {
+      value: fakeWindow,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "document", {
+      value: fakeDocument,
+      configurable: true,
+    });
     Object.defineProperty(globalThis, "location", {
-      value: { href: "http://127.0.0.1:6006/iframe.html", origin: "http://127.0.0.1:6006", replace: () => {} },
+      value: {
+        href: "http://127.0.0.1:6006/iframe.html",
+        origin: "http://127.0.0.1:6006",
+        replace: () => {},
+      },
       configurable: true,
     });
     Object.defineProperty(globalThis, "history", {
-      value: { pushState: () => {}, replaceState: () => {}, back: () => {}, forward: () => {}, go: () => {} },
+      value: {
+        pushState: () => {},
+        replaceState: () => {},
+        back: () => {},
+        forward: () => {},
+        go: () => {},
+      },
       configurable: true,
     });
     Object.defineProperty(globalThis, "performance", {
       value: {
         now: () => 200,
-        getEntriesByType: () => [{ name: "http://127.0.0.1:6006/src/card.js", startTime: 50 }],
+        getEntriesByType: () => [
+          { name: "http://127.0.0.1:6006/src/card.js", startTime: 50 },
+        ],
       },
       writable: true,
       configurable: true,
@@ -487,7 +511,10 @@ export function changeDetectionAdapter() {
       await import("../../src/addon/frame");
       fakeWindow.__STORYBOOK_ADDONS_CHANNEL__ = {
         on(event: string, listener: (data: unknown) => void) {
-          channelListeners.set(event, [...(channelListeners.get(event) ?? []), listener]);
+          channelListeners.set(event, [
+            ...(channelListeners.get(event) ?? []),
+            listener,
+          ]);
         },
         transports: [
           {
@@ -510,7 +537,10 @@ export function changeDetectionAdapter() {
       expect(
         posted.some(
           (m) =>
-            typeof m === "object" && m !== null && "type" in m && m.type === "updated",
+            typeof m === "object" &&
+            m !== null &&
+            "type" in m &&
+            m.type === "updated",
         ),
       ).toBe(true);
     } finally {
@@ -520,12 +550,30 @@ export function changeDetectionAdapter() {
         configurable: true,
       });
       vi.useRealTimers();
-      Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true });
-      Object.defineProperty(globalThis, "document", { value: prevDocument, configurable: true });
-      Object.defineProperty(globalThis, "location", { value: prevLocation, configurable: true });
-      Object.defineProperty(globalThis, "history", { value: prevHistory, configurable: true });
-      Object.defineProperty(globalThis, "PerformanceObserver", { value: prevObserver, configurable: true });
-      Object.defineProperty(globalThis, "fetch", { value: prevFetch, configurable: true });
+      Object.defineProperty(globalThis, "window", {
+        value: prevWindow,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "document", {
+        value: prevDocument,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "location", {
+        value: prevLocation,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "history", {
+        value: prevHistory,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "PerformanceObserver", {
+        value: prevObserver,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "fetch", {
+        value: prevFetch,
+        configurable: true,
+      });
     }
   });
 });

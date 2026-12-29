@@ -116,7 +116,11 @@ export function createEdits({
   function filesIn(dir: string): string[] | null {
     const found: string[] = [];
     const stack = [dir];
-    for (let current = stack.pop(); current !== undefined; current = stack.pop()) {
+    for (
+      let current = stack.pop();
+      current !== undefined;
+      current = stack.pop()
+    ) {
       let entries;
       try {
         entries = readdirSync(current, { withFileTypes: true });
@@ -166,7 +170,8 @@ export function createEdits({
       const pkgKey = pathKey(pkg);
       if (!packageStamps.has(pkgKey)) {
         const stamp = stampOf(pkg);
-        if (stamp !== undefined) packageStamps.set(pkgKey, { path: pkg, stamp });
+        if (stamp !== undefined)
+          packageStamps.set(pkgKey, { path: pkg, stamp });
       }
       if (pathKey(dir) === rootKey) break;
       const parent = pathOf(dirname(dir));
@@ -254,7 +259,9 @@ export function createEdits({
     if (!before) {
       const gone = files
         .all()
-        .filter((file) => pathKey(pathOf(dirname(file))) === key && !stat(file));
+        .filter(
+          (file) => pathKey(pathOf(dirname(file))) === key && !stat(file),
+        );
       for (const file of gone) lookAtDeleted(file);
       const earliest = files.earliestAskedAt();
       const fresh = pathsIn(folder).filter(

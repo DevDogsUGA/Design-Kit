@@ -96,7 +96,8 @@ export async function startChildServer({
         .catch(() => false);
       if (answered && !done)
         return { origin, exited, exitCode: () => child.exitCode, stop };
-      if (!done) await sleep(200, undefined, { signal: waitSignal }).catch(() => {});
+      if (!done)
+        await sleep(200, undefined, { signal: waitSignal }).catch(() => {});
     }
     throw fail(`${name} was stopped while it started.`, null);
   } catch (error) {

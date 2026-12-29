@@ -345,7 +345,10 @@ describe("an edit", () => {
   });
   it("catches an edit made after Vite pre-transformed a static import and before its first request", async () => {
     const app = await start({ waitMs: 300 });
-    app.write("src/entry.js", 'import { b } from "./pre.js"; export const a = b;\n');
+    app.write(
+      "src/entry.js",
+      'import { b } from "./pre.js"; export const a = b;\n',
+    );
     app.write("src/pre.js", 'export const b = "v0";\n');
     const old = new Date(Date.now() - 60_000);
     utimesSync(join(app.root, "src/entry.js"), old, old);
@@ -383,7 +386,9 @@ describe("an edit", () => {
     expect(app.asked.length).toBeLessThanOrEqual(4);
   });
   it("ends an older settle cleanly when a newer edit arrives", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-settle-")));
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "design-kit-settle-")),
+    );
     stops.push(async () => rmSync(root, { recursive: true, force: true }));
     mkdirSync(join(root, "src"), { recursive: true });
     writeFileSync(join(root, "src/other.js"), 'export const word = "v0";');
@@ -403,7 +408,8 @@ describe("an edit", () => {
         await later(15);
         active -= 1;
         if (rejects) throw new Error("ERR_CLOSED_SERVER");
-        if (address.includes("?")) return readFileSync(join(root, "src/other.js"), "utf8");
+        if (address.includes("?"))
+          return readFileSync(join(root, "src/other.js"), "utf8");
         return 'export const word = "v1";';
       },
       tell: () => {},
@@ -540,14 +546,21 @@ describe("a new file that takes over an import", () => {
     await app.open();
     app.write("src/own/ui/card.tsx", "export const x = 2;");
     expect(await app.open()).toBeNull();
-    expect(app.restarts).toEqual(["src/own/ui/card.tsx can take over an import."]);
+    expect(app.restarts).toEqual([
+      "src/own/ui/card.tsx can take over an import.",
+    ]);
   });
   it("restarts when a rival is added in an existing alias folder before the watcher reports it", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-alias-folder-")));
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "design-kit-alias-folder-")),
+    );
     stops.push(async () => rmSync(root, { recursive: true, force: true }));
     mkdirSync(join(root, "src/palette"), { recursive: true });
     mkdirSync(join(root, "first"), { recursive: true });
-    writeFileSync(join(root, "src/palette/index.js"), 'export const color = "red";');
+    writeFileSync(
+      join(root, "src/palette/index.js"),
+      'export const color = "red";',
+    );
     const old = new Date(Date.now() - 60_000);
     utimesSync(join(root, "src/palette/index.js"), old, old);
     await later(150);
@@ -566,7 +579,10 @@ describe("a new file that takes over an import", () => {
     await edits.open();
     files.note("/src/palette/index.js");
     await edits.open();
-    writeFileSync(join(root, "first/palette.js"), 'export const color = "blue";');
+    writeFileSync(
+      join(root, "first/palette.js"),
+      'export const color = "blue";',
+    );
     expect(await edits.open()).toBeNull();
     expect(restarts).toEqual(["first/palette.js can take over an import."]);
   });
@@ -577,7 +593,12 @@ describe("a new file that takes over an import", () => {
     app.write("src/card/entry.js", "export const x = 1;");
     app.write("unrelated/package.json", '{"name":"other"}');
     const old = new Date(Date.now() - 60_000);
-    for (const f of ["package.json", "src/card/package.json", "src/card/entry.js", "unrelated/package.json"])
+    for (const f of [
+      "package.json",
+      "src/card/package.json",
+      "src/card/entry.js",
+      "unrelated/package.json",
+    ])
       utimesSync(join(app.root, f), old, old);
     await later(150);
     await app.open();
@@ -596,7 +617,9 @@ describe("a new file that takes over an import", () => {
 describe("preview-files resolution", () => {
   it("follows root-relative CSS imports, trailing-slash aliases, tsconfig paths, and symlinks", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-pf-")));
-    const shared = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-shared-")));
+    const shared = realpathSync(
+      mkdtempSync(join(tmpdir(), "design-kit-shared-")),
+    );
     stops.push(async () => {
       rmSync(root, { recursive: true, force: true });
       rmSync(shared, { recursive: true, force: true });
@@ -624,14 +647,20 @@ describe("preview-files resolution", () => {
     files.note("/src/shared/card.ts");
 
     expect(files.has(pathOf(root, "src/parts/root-rel.css"))).toBe(true);
-    expect(files.addressesOf(pathOf(root, "src/parts/root-rel.css"))).toEqual(["/src/app.css"]);
+    expect(files.addressesOf(pathOf(root, "src/parts/root-rel.css"))).toEqual([
+      "/src/app.css",
+    ]);
     expect(files.has(pathOf(root, "src/parts/mid.css"))).toBe(true);
     expect(files.has(pathOf(root, "src/parts/deep.css"))).toBe(true);
-    expect(files.addressesOf(pathOf(root, "src/parts/deep.css"))).toEqual(["/src/app.css"]);
+    expect(files.addressesOf(pathOf(root, "src/parts/deep.css"))).toEqual([
+      "/src/app.css",
+    ]);
     expect(files.has(pathOf(root, "src/parts/ts-alias.css"))).toBe(true);
     expect(files.has(pathOf(root, "src/shared/card.ts"))).toBe(true);
     expect(files.has(pathOf(shared, "card.ts"))).toBe(true);
-    expect(files.addressesOf(pathOf(shared, "card.ts"))).toEqual(["/src/shared/card.ts"]);
+    expect(files.addressesOf(pathOf(shared, "card.ts"))).toEqual([
+      "/src/shared/card.ts",
+    ]);
   });
 });
 

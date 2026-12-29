@@ -31,31 +31,82 @@ describe("canTakeOver", () => {
     ["src/own/ui/card.tsx", "src/ui/card.tsx", true, "the same end of a path"],
     ["lib/ui/card.tsx", "src/ui/card.tsx", true, "the same end of a path"],
     ["index.ts", "src/index.ts", false, "two roots"],
-    ["src/tokens.scss", "src/tokens/index.scss", true, "a Sass file wins over an index"],
-    ["src/_tokens.scss", "src/tokens.css", true, "a Sass partial matches a CSS file"],
+    [
+      "src/tokens.scss",
+      "src/tokens/index.scss",
+      true,
+      "a Sass file wins over an index",
+    ],
+    [
+      "src/_tokens.scss",
+      "src/tokens.css",
+      true,
+      "a Sass partial matches a CSS file",
+    ],
     ["src/tokens/_index.scss", "src/tokens.scss", true, "a Sass partial index"],
-    ["src/tokens.less", "src/tokens/index.less", true, "a Less file wins over an index"],
-    ["src/card.ts", "src/card/entry.ts", true, "a file beside a folder with package.json main"],
+    [
+      "src/tokens.less",
+      "src/tokens/index.less",
+      true,
+      "a Less file wins over an index",
+    ],
+    [
+      "src/card.ts",
+      "src/card/entry.ts",
+      true,
+      "a file beside a folder with package.json main",
+    ],
   ])("%s and %s: %s, %s", (file, other, expected) => {
     expect(canTakeOver(file, other, VITE)).toBe(expected);
   });
   it("ignores case on Windows only", () => {
-    expect(canTakeOver("src/card.js", "src/Card.tsx", VITE, { ignoreCase: true })).toBe(true);
-    expect(canTakeOver("src/card.js", "src/Card.tsx", VITE, { ignoreCase: false })).toBe(false);
+    expect(
+      canTakeOver("src/card.js", "src/Card.tsx", VITE, { ignoreCase: true }),
+    ).toBe(true);
+    expect(
+      canTakeOver("src/card.js", "src/Card.tsx", VITE, { ignoreCase: false }),
+    ).toBe(false);
   });
   it("never treats a draft and its approved component as rivals", () => {
-    const nested = { separateFolders: [["src/components/ui-draft", "src/components/ui"]] as const };
+    const nested = {
+      separateFolders: [
+        ["src/components/ui-draft", "src/components/ui"],
+      ] as const,
+    };
     const topLevel = { separateFolders: [["draft", "ui"]] as const };
-    const childDraft = { separateFolders: [["src/ui/draft", "src/ui"]] as const };
+    const childDraft = {
+      separateFolders: [["src/ui/draft", "src/ui"]] as const,
+    };
     expect(
-      canTakeOver("src/components/ui/card/part.tsx", "src/components/ui-draft/card/part.tsx", VITE, nested),
+      canTakeOver(
+        "src/components/ui/card/part.tsx",
+        "src/components/ui-draft/card/part.tsx",
+        VITE,
+        nested,
+      ),
     ).toBe(false);
-    expect(canTakeOver("ui/card.tsx", "draft/card.tsx", VITE, topLevel)).toBe(false);
-    expect(canTakeOver("src/ui/card.tsx", "src/ui/draft/card.tsx", VITE, childDraft)).toBe(false);
-    // Two files inside the same draft folder can still take over each other.
-    expect(canTakeOver("src/ui/draft/card.js", "src/ui/draft/card.tsx", VITE, childDraft)).toBe(true);
+    expect(canTakeOver("ui/card.tsx", "draft/card.tsx", VITE, topLevel)).toBe(
+      false,
+    );
     expect(
-      canTakeOver("src/components/ui/card.js", "src/components/ui/card.tsx", VITE, nested),
+      canTakeOver("src/ui/card.tsx", "src/ui/draft/card.tsx", VITE, childDraft),
+    ).toBe(false);
+    // Two files inside the same draft folder can still take over each other.
+    expect(
+      canTakeOver(
+        "src/ui/draft/card.js",
+        "src/ui/draft/card.tsx",
+        VITE,
+        childDraft,
+      ),
+    ).toBe(true);
+    expect(
+      canTakeOver(
+        "src/components/ui/card.js",
+        "src/components/ui/card.tsx",
+        VITE,
+        nested,
+      ),
     ).toBe(true);
   });
   it.each([

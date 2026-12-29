@@ -173,7 +173,9 @@ describe("the restart loop guard", () => {
     for (let i = 0; i < 10; i += 1) {
       time += 4000;
       expect(
-        guard.record(i % 2 === 0 ? "src/a.js can take over." : "src/a.js is gone."),
+        guard.record(
+          i % 2 === 0 ? "src/a.js can take over." : "src/a.js is gone.",
+        ),
       ).toBeNull();
     }
     expect(guard.record("same")).toBeNull();

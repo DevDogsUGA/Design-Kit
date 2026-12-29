@@ -101,7 +101,9 @@ export function parseDevAddress(
 ): string | null {
   let pathname: string;
   try {
-    pathname = decodeURIComponent(new URL(address, "http://localhost").pathname);
+    pathname = decodeURIComponent(
+      new URL(address, "http://localhost").pathname,
+    );
   } catch {
     return null;
   }
@@ -118,7 +120,9 @@ export function parseDevAddress(
     return toPosixPath(resolved);
   }
   return outside === null
-    ? toPosixPath(posix.resolve(toPosixPath(root), pathname.replace(/^\/+/, "")))
+    ? toPosixPath(
+        posix.resolve(toPosixPath(root), pathname.replace(/^\/+/, "")),
+      )
     : toPosixPath(posix.resolve(outside.replace(/^\/(?=[a-z]:)/i, "")));
 }
 
@@ -347,9 +351,7 @@ export function createPreviewFiles(
     },
     has(file) {
       const deps = imported();
-      return keysFor(file).some(
-        (key) => addresses.has(key) || deps.has(key),
-      );
+      return keysFor(file).some((key) => addresses.has(key) || deps.has(key));
     },
     match(file) {
       const deps = imported();

@@ -322,8 +322,7 @@ export function ApproveButton({
     failure: Failure | null;
   } | null>(null);
   const { state, storybook } = useStudio();
-  const isRunning =
-    approval?.isRunning === true || state?.approving != null;
+  const isRunning = approval?.isRunning === true || state?.approving != null;
   /** True from the click on Approve in this dialog until its answer. */
   const isAsked = useRef(false);
   useEffect(() => {

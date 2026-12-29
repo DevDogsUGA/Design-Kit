@@ -916,7 +916,9 @@ describe("Approve while Storybook starts again", () => {
       ),
     );
     expect(startingHtml).toContain("Storybook is starting again.");
-    expect(startingHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*Approve<\/button>/);
+    expect(startingHtml).toMatch(
+      /<button[^>]*disabled=""[^>]*>.*Approve<\/button>/,
+    );
 
     const readyHtml = renderToStaticMarkup(
       createElement(

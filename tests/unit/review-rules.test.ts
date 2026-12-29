@@ -1960,7 +1960,9 @@ describe("a result that is not complete", () => {
       "docs/phone/light",
       "docs/phone/dark",
     ] as const;
-    const source = createReview(docsFacts, EMPTY_REVIEW).review("foundations").source;
+    const source = createReview(docsFacts, EMPTY_REVIEW).review(
+      "foundations",
+    ).source;
     const saved = run(docsFacts, [
       {
         type: "mark-variations",

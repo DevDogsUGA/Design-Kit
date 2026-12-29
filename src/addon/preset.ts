@@ -275,7 +275,9 @@ export async function findAdapter(
       const adapter: unknown = module.changeDetectionAdapter();
       if (isAdapter(adapter)) return adapter;
       if (adapter !== null && adapter !== undefined)
-        throw new Error(`${name} returned an unsupported changeDetectionAdapter.`);
+        throw new Error(
+          `${name} returned an unsupported changeDetectionAdapter.`,
+        );
     } catch (error: unknown) {
       if (
         error instanceof Error &&

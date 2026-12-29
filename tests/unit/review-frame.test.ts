@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { EDIT_EVENT } from "../../src/review/frame-messages";
-import { startReviewFrame, type EditSource } from "../../src/storybook/review-frame";
+import {
+  startReviewFrame,
+  type EditSource,
+} from "../../src/storybook/review-frame";
 
 /** Runs startReviewFrame against a minimal browser stub so watchEdits runs in Node. */
 function runWatchEdits({
@@ -16,7 +19,9 @@ function runWatchEdits({
   const windowListeners = new Map<string, (() => void)[]>();
   const posted: unknown[] = [];
   let observeCallback:
-    | ((list: { getEntries: () => { name: string; startTime: number }[] }) => void)
+    | ((list: {
+        getEntries: () => { name: string; startTime: number }[];
+      }) => void)
     | null = null;
   let now = 100;
   let openCallback: (() => void) | undefined;
@@ -73,11 +78,26 @@ function runWatchEdits({
     observe() {}
   }
 
-  Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
-  Object.defineProperty(globalThis, "document", { value: fakeDocument, configurable: true });
-  Object.defineProperty(globalThis, "location", { value: fakeLocation, configurable: true });
-  Object.defineProperty(globalThis, "history", { value: fakeHistory, configurable: true });
-  Object.defineProperty(globalThis, "performance", { value: fakePerformance, configurable: true });
+  Object.defineProperty(globalThis, "window", {
+    value: fakeWindow,
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, "document", {
+    value: fakeDocument,
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, "location", {
+    value: fakeLocation,
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, "history", {
+    value: fakeHistory,
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, "performance", {
+    value: fakePerformance,
+    configurable: true,
+  });
   Object.defineProperty(globalThis, "PerformanceObserver", {
     value: FakePerformanceObserver,
     configurable: true,
@@ -111,11 +131,26 @@ function runWatchEdits({
       observeCallback?.({ getEntries: () => [{ name, startTime }] });
     },
     restore() {
-      Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true });
-      Object.defineProperty(globalThis, "document", { value: prevDocument, configurable: true });
-      Object.defineProperty(globalThis, "location", { value: prevLocation, configurable: true });
-      Object.defineProperty(globalThis, "history", { value: prevHistory, configurable: true });
-      Object.defineProperty(globalThis, "performance", { value: prevPerformance, configurable: true });
+      Object.defineProperty(globalThis, "window", {
+        value: prevWindow,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "document", {
+        value: prevDocument,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "location", {
+        value: prevLocation,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "history", {
+        value: prevHistory,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "performance", {
+        value: prevPerformance,
+        configurable: true,
+      });
       Object.defineProperty(globalThis, "PerformanceObserver", {
         value: prevObserver,
         configurable: true,

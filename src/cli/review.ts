@@ -251,9 +251,7 @@ async function startAgain(
 }
 
 type AddonCheck =
-  | { kind: "ready" }
-  | { kind: "missing" }
-  | { kind: "failed"; message: string };
+  { kind: "ready" } | { kind: "missing" } | { kind: "failed"; message: string };
 
 /** Without the addon, no preview would answer the studio. */
 async function checkReviewAddon(

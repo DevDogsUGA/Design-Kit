@@ -1,5 +1,5 @@
 import { createServer as createHttpServer } from "node:http";
-import { createServer as createNetServer } from "node:net";
+import { createServer as createNetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import { startChildServer } from "../../src/review/child-server";
@@ -41,7 +41,7 @@ describe("startChildServer", () => {
   });
 
   it("fails immediately when the child exits while a silent TCP listener holds the port", async () => {
-    const sockets = new Set<import("node:net").Socket>();
+    const sockets = new Set<Socket>();
     const tcp = createNetServer((socket) => {
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
@@ -104,7 +104,8 @@ describe("startChildServer", () => {
         port: addr.port,
         path: "/index.json",
         signal: new AbortController().signal,
-        check: (response) => response.headers.get("x-design-kit-token") === "secret",
+        check: (response) =>
+          response.headers.get("x-design-kit-token") === "secret",
         fail: (message) => new Error(message),
       }),
     ).rejects.toThrow("Storybook did not start.");
