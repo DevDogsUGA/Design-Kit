@@ -63,7 +63,8 @@ import {
   type Repository,
 } from "./repository";
 import { stampOf } from "./stamp";
-import { hasCallbacks, readsTags, withSameStatus } from "./status-tag";
+import { readsTags, withSameStatus } from "./status-tag";
+import { findTagReceivers } from "./tag-receivers";
 import { namesIn } from "./theme-names";
 import { createTypeSettings } from "./type-imports";
 import { isRecord } from "./values";
@@ -96,11 +97,15 @@ export interface SourceFile {
   /** Only in a commit. True when code in the file takes `tags` from an object. */
   readsTags?: boolean;
   /**
-   * Only in a commit, for a story with a status tag that it does not read.
-   * `sameStatus` is its hash with one fixed status tag. `hasCallbacks` is true
-   * when Storybook can give the tags to a function that the story imports.
+   * Only in a commit, for a story and a script in `.storybook`. The imports that
+   * can get the tags from Storybook, or null when the file can show them itself.
    */
-  story?: { sameStatus: string; hasCallbacks: boolean };
+  tagReceivers?: readonly string[] | null;
+  /**
+   * Only in a commit, for a story with a status tag that it does not read. Its
+   * hash with one fixed status tag.
+   */
+  sameStatus?: string;
 }
 
 /** What an import leads to. */
@@ -350,7 +355,7 @@ export function createSourceFiles(
       stamp,
       hash: hashSource(content),
       ...parse(content, file, commit !== undefined),
-      ...(commit && parseTags(content, file)),
+      ...(commit && parseTags(content, file, isInside(storybookFolder, file))),
     };
     cache.set(file, source);
     return source;
@@ -371,10 +376,34 @@ export function createSourceFiles(
       commit,
     );
 
+    const isStorybookMain = (file: string) =>
+      dirname(file) === storybookFolder &&
+      /^main\.[cm]?[jt]sx?$/.test(basename(file));
+
+    /**
+     * True for `new URL("../src", import.meta.url)`. In the config of Storybook
+     * it is the target of an alias or a public folder, and no file that a build
+     * still has to write.
+     */
+    const isOnlyFolder = (commit: CommitFiles, text: string, from: string) => {
+      const path = resolvePath(dirname(from), text);
+      return (
+        /^\.{1,2}\//.test(text) &&
+        commit.isFolder(path) &&
+        findLoadedFile(path, "script", commit.isFile) === null
+      );
+    };
+
     function load(file: string): SourceFile | null {
       let source = sources.get(file);
       if (source === undefined) {
         source = readSource(file);
+        if (source && commit && isStorybookMain(file)) {
+          const imports = source.imports.filter(
+            ({ text }) => !isOnlyFolder(commit, text, file),
+          );
+          source = { ...source, imports };
+        }
         // The settings can change without the file, so they are not in its cache.
         source &&= markTypes(source, () => settingsFor(file).keepsInline);
         sources.set(file, source);
@@ -1392,18 +1421,18 @@ function parse(
 function parseTags(
   content: Buffer,
   file: string,
-): Pick<SourceFile, "readsTags" | "story"> {
+  isSetup: boolean,
+): Pick<SourceFile, "readsTags" | "tagReceivers" | "sameStatus"> {
   if (content.includes(0)) return { readsTags: false };
   const text = content.toString("utf8");
-  const same = STORY_SUFFIX.test(file) ? withSameStatus(content, file) : null;
+  const isStory = STORY_SUFFIX.test(file);
+  const same = isStory ? withSameStatus(content, file) : null;
   return {
     readsTags: readsTags(text, file),
-    ...(same && {
-      story: {
-        sameStatus: hashSource(same),
-        hasCallbacks: hasCallbacks(text, file),
-      },
+    ...((same || (isSetup && SCRIPT_FILE.test(file))) && {
+      tagReceivers: findTagReceivers(text, file, isStory),
     }),
+    ...(same && { sameStatus: hashSource(same) }),
   };
 }
 

@@ -151,11 +151,12 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
   }
 
   /**
-   * A package.json in a folder above the nearest one counts too. When the nearest
+   * Every range for an optional package, or null when it is not optional. A
+   * package.json in a folder above the nearest one counts too. When the nearest
    * one gets no package, an import finds the package of the next.
    */
-  function isOptionalIn(base: string, name: string, from: string): boolean {
-    let isAsked = false;
+  function optionalIn(base: string, name: string, from: string): string | null {
+    const ranges: string[] = [];
     for (let folder = relative(root, dirname(from)); ; folder = above(folder)) {
       const manifest = readManifest(base, folder);
       const peer = valueOf(manifest?.peerDependenciesMeta, name);
@@ -171,10 +172,10 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
           typeof range !== "string" ||
           !REGISTRY_RANGE.test(range)
         )
-          return false;
-        isAsked = true;
+          return null;
+        ranges.push(`${folder} ${range}`);
       }
-      if (folder === "") return isAsked;
+      if (folder === "") return ranges.length > 0 ? ranges.join("\n") : null;
     }
   }
 
@@ -198,7 +199,8 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
     isAsked: (name, from) => findRanges(root, name, from).length > 0,
     optionalOf(name, from) {
       const isOptional =
-        [root, installed].every((base) => isOptionalIn(base, name, from)) &&
+        optionalIn(root, name, from) !== null &&
+        optionalIn(root, name, from) === optionalIn(installed, name, from) &&
         problemOf(name, from) === null &&
         !isLocalAnywhere(name) &&
         // An override can lead to a folder too.

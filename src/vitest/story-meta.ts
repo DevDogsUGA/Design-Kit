@@ -33,11 +33,12 @@ export function readMetaTags(source: string, fileName: string): Set<string> {
     throw new StoryMetaError("The story meta is not an object literal.");
   }
 
-  const tagsExpr = resolveTagsProperty(ts, file, object);
+  const steps = { left: MOST_STEPS };
+  const tagsExpr = resolveTagsProperty(ts, file, object, steps);
   const tags = new Set<string>();
   if (tagsExpr === undefined) return tags;
   if (tagsExpr === "unreadable") unreadable();
-  for (const tag of readStrings(ts, file, tagsExpr)) {
+  for (const tag of readStrings(ts, file, tagsExpr, steps)) {
     if (tag.startsWith("!")) tags.delete(tag.slice(1));
     else tags.add(tag);
   }
@@ -45,6 +46,19 @@ export function readMetaTags(source: string, fileName: string): Set<string> {
 }
 
 type TagsResolution = Expression | "unreadable" | undefined;
+
+/**
+ * Most objects and arrays that a story can have in one another. When each one
+ * spreads the one before twice, 30 lines of code have a billion of them.
+ */
+const MOST_STEPS = 1000;
+
+/** Counts one object or array of the story. */
+function takeStep(steps: { left: number }): void {
+  steps.left -= 1;
+  if (steps.left < 0)
+    throw new StoryMetaError("The meta tags come from too many other values.");
+}
 
 /**
  * Walks object properties in source order, resolving literal object spreads and
@@ -55,8 +69,10 @@ function resolveTagsProperty(
   ts: Ts,
   file: SourceFile,
   object: TsMorph.ts.ObjectLiteralExpression,
+  steps: { left: number },
   seenObjects = new Set<Expression>(),
 ): TagsResolution {
+  takeStep(steps);
   if (seenObjects.has(object)) return "unreadable";
   const nextSeen = new Set(seenObjects);
   nextSeen.add(object);
@@ -69,7 +85,7 @@ function resolveTagsProperty(
         resolved = "unreadable";
         continue;
       }
-      const nested = resolveTagsProperty(ts, file, target, nextSeen);
+      const nested = resolveTagsProperty(ts, file, target, steps, nextSeen);
       if (nested !== undefined) resolved = nested;
       continue;
     }
@@ -142,8 +158,10 @@ function readStrings(
   ts: Ts,
   file: SourceFile,
   expression: Expression,
+  steps: { left: number },
   seen = new Set<Expression>(),
 ): string[] {
+  takeStep(steps);
   const value = unwrap(ts, file, expression);
   if (seen.has(value) || !ts.isArrayLiteralExpression(value)) {
     return unreadable();
@@ -152,7 +170,7 @@ function readStrings(
   nextSeen.add(value);
   return value.elements.flatMap((element) => {
     if (ts.isSpreadElement(element)) {
-      return readStrings(ts, file, element.expression, nextSeen);
+      return readStrings(ts, file, element.expression, steps, nextSeen);
     }
     const item = unwrap(ts, file, element);
     return ts.isStringLiteralLike(item) ? [item.text] : unreadable();

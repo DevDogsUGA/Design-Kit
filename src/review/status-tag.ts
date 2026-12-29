@@ -19,11 +19,6 @@ type Node = TsMorph.ts.Node;
 
 /** The time for a longer story can grow with the square of its length. */
 const LONGEST_STORY = 100_000;
-/** Settings of a story whose functions get the tags from Storybook. */
-const CALLBACKS = new Set([
-  ...["decorators", "render", "play", "mount", "loaders"],
-  ...["beforeEach", "afterEach", "experimental_afterEach"],
-]);
 
 /**
  * The story with one fixed status tag in its meta. Every other edit still changes
@@ -51,7 +46,9 @@ function hasPlainTags(text: string, fileName: string): boolean {
   const file = parseSource(ts, text, fileName);
   const meta = findMetaObject(ts, file);
   // The time to follow objects and arrays in one another has no limit.
-  if (!meta || meta.properties.some(ts.isSpreadAssignment)) return false;
+  const isPlain = (entry: TsMorph.ts.ObjectLiteralElementLike) =>
+    !ts.isSpreadAssignment(entry) && !ts.isComputedPropertyName(entry.name);
+  if (!meta?.properties.every(isPlain)) return false;
   // Other packages have a method `meta` too, such as Zod.
   if (!hasDefaultExport(ts, file) && countMetaCalls(ts, file) !== 1)
     return false;
@@ -132,22 +129,3 @@ export function readsTags(text: string, fileName: string): boolean {
 
 const isTags = (name: string): boolean =>
   name === "tags" || name === "composed";
-
-/**
- * True when Storybook can give the tags to a function that the story imports, as
- * in `decorators: [withStatus]`.
- */
-export function hasCallbacks(text: string, fileName: string): boolean {
-  const ts = loadTs();
-  for (const node of nodesIn(ts, parseSource(ts, text, fileName))) {
-    if (
-      !ts.isPropertyAssignment(node) &&
-      !ts.isShorthandPropertyAssignment(node) &&
-      !ts.isMethodDeclaration(node)
-    )
-      continue;
-    const name = nameOf(ts, node.name);
-    if (name !== null && CALLBACKS.has(name)) return true;
-  }
-  return false;
-}

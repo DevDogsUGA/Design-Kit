@@ -394,6 +394,12 @@ describe("the status tag of a story", () => {
   const PREVIEW = "apps/web/.storybook/preview.tsx";
   const decorator = (parameter: string, value: string) =>
     `export const mark = (Story, ${parameter}) => <><Story />{${value}}</>;\n`;
+  const withMark = (more: string) => (tag: string) =>
+    `import { mark } from "../lib/mark";\n${inMeta(more)(tag)}`;
+  const LABEL = {
+    "apps/web/src/lib/label.ts":
+      "export const label = (context) => context.tags[0];\n",
+  };
 
   it.each<[string, (tag: string) => string, Files?]>([
     [
@@ -427,8 +433,7 @@ describe("the status tag of a story", () => {
     ],
     [
       "in a decorator of the story",
-      (tag) =>
-        `import { mark } from "../lib/mark";\n${inMeta("decorators: [mark]")(tag)}`,
+      withMark("decorators: [mark]"),
       { [MARK]: decorator("context", "context.tags") },
     ],
     [
@@ -439,6 +444,71 @@ describe("the status tag of a story", () => {
           'import { mark } from "../src/lib/mark";\nexport default { decorators: [mark] };\n',
         [MARK]: decorator("{ tags }", "tags"),
       },
+    ],
+    [
+      "in a named export of the preview",
+      shown,
+      {
+        [PREVIEW]:
+          'import { mark } from "../src/lib/mark";\nexport const decorators = [mark];\n',
+        [MARK]: `import { label } from "./label";\n${decorator("context", "label(context)")}`,
+        ...LABEL,
+      },
+    ],
+    [
+      "in an addon of the repository",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'export default { addons: ["../src/lib/mark"] };\n',
+        [MARK]: `import { label } from "./label";\nexport const decorators = [(Story, context) => label(context)];\n`,
+        ...LABEL,
+      },
+    ],
+    [
+      "in a decorator with the whole context in the preview",
+      shown,
+      {
+        [PREVIEW]:
+          "export default { decorators: [(Story, context) => JSON.stringify(context)] };\n",
+      },
+    ],
+    [
+      "in a file behind a decorator",
+      withMark("decorators: [mark]"),
+      {
+        [MARK]: `import { label } from "./label";\n${decorator("context", "label(context)")}`,
+        ...LABEL,
+      },
+    ],
+    [
+      "in a story that a function makes",
+      (tag) =>
+        `import { make } from "../lib/mark";\n${shown(tag)}export const A = make({});\n`,
+      {
+        [MARK]: `import { label } from "./label";\nexport const make = (story) => ({ ...story, render: (args, context) => label(context) });\n`,
+        ...LABEL,
+      },
+    ],
+    [
+      "in a story of another file",
+      (tag) =>
+        `import { base } from "../lib/mark";\n${shown(tag)}export const A = { ...base };\n`,
+      { [MARK]: "export const base = { render: (a, { tags }) => tags[0] };\n" },
+    ],
+    [
+      "with the whole context",
+      inMeta("render: (args, context) => JSON.stringify(context)"),
+    ],
+    [
+      "with the rest of the context",
+      inMeta("render: (args, { id, ...rest }) => JSON.stringify(rest)"),
+    ],
+    [
+      "in an old story",
+      (tag) =>
+        `import { mark } from "../lib/mark";\n${shown(tag)}export const A = (args) => null;\nA.decorators = [mark];\n`,
+      { [MARK]: decorator("{ tags }", "tags") },
     ],
   ])(
     "asks for a review when code shows the tag %s",
@@ -453,17 +523,85 @@ describe("the status tag of a story", () => {
         'import meta from "./plain.stories";\nexport const Card = () => meta.tags.join();\n',
     };
     expect(await changesWith(shown, files)).toEqual({ "ui/card": "changed" });
+    const given = {
+      "apps/web/src/ui/card.tsx":
+        "export const Card = ({ meta }) => meta.tags.join();\n",
+      "apps/web/src/ui/card.stories.tsx": `import meta from "./plain.stories";\n${story("Card", "card")}export const A = { args: { meta } };\n`,
+    };
+    expect(await changesWith(shown, given)).toEqual({ "ui/card": "changed" });
   });
 
-  it("asks for no review when code only gives or gets other tags", async () => {
-    const files = {
-      "apps/web/src/ui/plain.tsx":
-        "export const Plain = ({ tags }) => <Row tags={tags} />;\n",
+  it.each<[string, (tag: string) => string, Files?]>([
+    ["nothing", shown],
+    ["args", inStory('export const A = { args: { tags: ["new"] } };')],
+    [
+      "functions that show no context",
+      inMeta(
+        "decorators: [(Story) => <Story />, (Story, context) => Story(context), (Story, context) => Story({ ...context, args: {} })], render: (args, { id }) => id, play: async ({ canvas }) => canvas.focus()",
+      ),
+    ],
+    [
+      "a part of the context in a name",
+      inMeta(
+        "decorators: [(Story, context) => { const { globals } = context; return <Story key={globals.locale} />; }]",
+      ),
+    ],
+    [
+      "a preview that gives no context to a file that reads tags",
+      shown,
+      {
+        [PREVIEW]:
+          'import { COLOR } from "../src/lib/mark";\nexport default { parameters: { color: COLOR }, decorators: [(Story) => <Story />] };\n',
+        [MARK]:
+          'export const COLOR = "red";\nexport const first = (post) => post.tags[0];\n',
+      },
+    ],
+    [
+      "a part of the context",
+      inMeta("render: (args, context) => context.globals.locale"),
+    ],
+    [
+      "an old story",
+      inStory(
+        "const Template = (args) => <Plain {...args} />;\nexport const A = Template.bind({});",
+      ),
+    ],
+    [
+      "a story from another one",
+      inStory(
+        "export const A = { args: {} };\nexport const B = { ...A, args: { ...A.args } };",
+      ),
+    ],
+    [
+      "a factory",
+      inFactory(
+        'const meta = preview.meta({ component: Plain, tags: ["TAG"] });\nexport const A = meta.story({ args: {} });\nexport const B = meta.story();',
+      ),
+      preview,
+    ],
+  ])(
+    "asks for no review of a component with tags of its own, and a story with %s",
+    async (_, content, files = {}) => {
+      const own = {
+        "apps/web/src/ui/plain.tsx":
+          "export const Plain = ({ tags }) => <Row tags={tags} />;\n",
+        [PREVIEW]: 'export default { tags: ["autodocs"] };\n',
+      };
+      expect(await changesWith(content, { ...own, ...files })).toEqual({});
+    },
+  );
+
+  it("asks for no review of a story with a decorator that reads no tags", async () => {
+    const files = { [MARK]: decorator("context", "context.globals.locale") };
+    const importer = {
       "apps/web/src/ui/card.stories.tsx": `import * as Other from "./plain.stories";\n${story("Card", "card")}export const A = { args: Other.A.args };\n`,
-      [PREVIEW]: 'export default { tags: ["autodocs"] };\n',
     };
-    const content = inStory('export const A = { args: { tags: ["new"] } };');
-    expect(await changesWith(content, files)).toEqual({});
+    expect(
+      await changesWith(withMark("decorators: [mark]"), {
+        ...files,
+        ...importer,
+      }),
+    ).toEqual({});
   });
 
   it.each<[string, (tag: string) => string]>([
@@ -476,6 +614,16 @@ describe("the status tag of a story", () => {
       "objects in one another",
       (tag) =>
         `${START}const a0 = { component: Plain, tags: ["${tag}"] };\n${chain((now, last) => `const a${now} = { ...a${last}, ...a${last} };`)}export default { ...a40 };\n`,
+    ],
+    [
+      "a name with two values",
+      (tag) =>
+        `${START}var a0 = ["${tag}"];\n${chain((now, last) => `var a${now} = [...a${last}, ...a${last}];`)}var tags = a40;\nvar tags = ["${tag}"];\nexport default { component: Plain, tags };\n`,
+    ],
+    [
+      "a story that makes itself",
+      (tag) =>
+        `${START}export default { component: Plain, tags: ["${tag}", "a"].concat() };\nexport const A = meta.story(A);\n`,
     ],
     [
       "a meta that names itself",
@@ -1194,6 +1342,18 @@ describe("a package whose sources the app names", () => {
           "packages/shared/package.json": json({
             ...{ name: "@acme/shared", exports: "./src/index.ts" },
             dependencies: { renderer: "file:../render" },
+          }),
+        },
+        "unknown",
+      ],
+      [
+        "at the root with another range",
+        asks("^1.0.0"),
+        {
+          ...asks("^1.0.0"),
+          "package.json": json({
+            ...{ name: "acme", private: true },
+            optionalDependencies: { renderer: "^2.0.0" },
           }),
         },
         "unknown",
@@ -2931,6 +3091,9 @@ describe("a public file that a component names by its address", () => {
     ["/check.svg", '[\n  // from [assets]\n  "../assets",\n]'],
     ["/check.svg", '[join(import.meta.dirname, "../assets")]'],
     ["/check.svg", "folders"],
+    ["/check.svg", '[join(import.meta.dirname, "..", "assets")]'],
+    ["/check.svg", '[fileURLToPath(new URL("../assets", import.meta.url))]'],
+    ["/images/${name}.svg", '["../assets:/images"]'],
   ])("finds %s with staticDirs: %s", async (address, value) => {
     const path = "apps/web/assets/check.svg";
     const files = {
@@ -2940,13 +3103,25 @@ describe("a public file that a component names by its address", () => {
     expect(await changesOf(files, path)).toEqual(plain);
   });
 
+  it("opens nothing else when the config of Storybook names a folder", async () => {
+    const files = {
+      "apps/web/.storybook/main.ts":
+        'export default { alias: { "~": fileURLToPath(new URL("../src", import.meta.url)) } };\n',
+    };
+    const edit = { "apps/web/src/lib/size.ts": "export const size = 2;\n" };
+    expect((await between(files, edit)).changes).toEqual(plain);
+  });
+
   it("takes an address from the folder of a page", async () => {
     for (const code of [
       '<img src="./a/peek.png" />',
       '<img src="../a/peek.png" />',
-      "<img src={`./a/${name}.png`} />",
-    ])
-      expect(await changesOf(naming(code)), code).toEqual(plain);
+      "<img src={`../a/${name}.png`} />",
+    ]) {
+      // The source has a folder with the same name.
+      const files = { ...naming(code), "apps/web/src/a/more.ts": "" };
+      expect(await changesOf(files), code).toEqual(plain);
+    }
   });
 
   it.each(["peek.png", "./peek.png", "../a/peek.png", "my (new).png"])(
@@ -2974,6 +3149,7 @@ describe("a public file that a component names by its address", () => {
     const cases: Files[] = [
       { "apps/web/public": "../../brand" },
       { "apps/web/public/a": "../../../brand/a" },
+      { "apps/web/public/a": "../shared/a", "apps/web/shared": "../../brand" },
       // A loop has no end.
       {
         "apps/web/public/a": "../../../brand/a",

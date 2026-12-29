@@ -37,8 +37,8 @@ export function listPublicFiles(
     for (const file of commit.list(folder)) {
       if (!commit.isSource(file) || !commit.isFile(file)) continue;
       const address = prefix + toPosixPath(file.slice(folder.length + 1));
-      const target = commit.followFolder(file);
-      if (target === null || isCode(target)) {
+      const target = commit.behindLinks(file);
+      if (target === null || !commit.isFolder(target) || isCode(target)) {
         byAddress.set(address, [...(byAddress.get(address) ?? []), file]);
       } else if (![...above, folder].includes(target)) {
         links += 1;
@@ -58,9 +58,9 @@ export function listPublicFiles(
     { folder: join(appDir, "public"), prefix: "" },
     ...foldersInConfigs(commit, appDir),
   ]) {
-    const folder = commit.followFolder(path) ?? path;
+    const folder = commit.behindLinks(path);
     const key = `${prefix} ${folder}`;
-    if (seen.has(key) || !isInside(commit.root, folder)) continue;
+    if (folder === null || seen.has(key)) continue;
     seen.add(key);
     if (commit.isFolder(folder) && !isCode(folder)) add(folder, prefix, []);
   }
@@ -115,9 +115,13 @@ function foldersInConfig(text: string, fileName: string): PublicFolder[] {
       const target = to && resolveValue(ts, file, to);
       const address =
         target && ts.isStringLiteralLike(target) ? target.text : "";
-      const prefix = posix.join("/", address, "/").slice(1);
-      for (const folder of textsIn(ts, resolveValue(ts, file, from)))
-        found.push({ folder, prefix });
+      for (const text of pathsIn(ts, resolveValue(ts, file, from))) {
+        // Storybook also takes "../assets:/static".
+        const [, start = text, end = address] =
+          (name === "staticDirs" && /^(.{2,}?):([^:]*)$/.exec(text)) || [];
+        const prefix = posix.join("/", toPosixPath(end), "/").slice(1);
+        found.push({ folder: start, prefix });
+      }
     }
   }
   return found;
@@ -140,8 +144,21 @@ function readMount(ts: Ts, object: TsMorph.ts.ObjectLiteralExpression) {
 const keyOf = (ts: Ts, name: Node): string | null =>
   ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : null;
 
-/** Also the text in a call, such as `join(import.meta.dirname, "../assets")`. */
-const textsIn = (ts: Ts, start: Node): string[] =>
-  [...nodesIn(ts, start)].flatMap((node) =>
-    ts.isStringLiteralLike(node) && node.text !== "" ? [node.text] : [],
-  );
+/**
+ * Each text, and one path for all the text in a call, such as
+ * `join(import.meta.dirname, "..", "assets")`.
+ */
+function pathsIn(ts: Ts, start: Node): string[] {
+  const inCalls = new Set<Node>();
+  const found: string[] = [];
+  // A call comes before what is in it.
+  for (const node of nodesIn(ts, start)) {
+    if (ts.isCallExpression(node)) {
+      const texts = node.arguments.filter(ts.isStringLiteralLike);
+      for (const text of texts) inCalls.add(text);
+      found.push(posix.join(...texts.map(({ text }) => toPosixPath(text))));
+    } else if (ts.isStringLiteralLike(node) && !inCalls.has(node))
+      found.push(node.text);
+  }
+  return found.filter((path) => path !== "" && path !== ".");
+}

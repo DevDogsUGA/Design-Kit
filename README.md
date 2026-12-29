@@ -447,7 +447,7 @@ These changes hold nothing back. The notes in the summary name the first seven:
 
 A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component. The `manager` files and `.lock` files there are an exception, because no preview shows them. They count only for the components that import them, and for every component when another file in `.storybook` does.
 
-A picture or another file in a public folder counts for each component that has its address as text, such as `src="/images/logo.png"`. The files that a component uses count here too. When code adds a part of the address, every file that fits the rest counts: each one in `icons` for `/icons/${name}.svg`, and each `helmet.png` for `${BASE}/helmet.png`. An address such as `/${name}.png` fits too many files, so it counts none. The public folders are `public` in the app, and those that `publicDir` in the Vite config or `staticDirs` in `.storybook/main` names as text. A link in Git to another folder of the repository counts as that folder. An address that starts with `./` or `../` counts when no file or folder is there beside the component. In a file of a public folder, it leads from the folder of that file. The check reads the text and runs no code, so an address in a comment counts too.
+A picture or another file in a public folder counts for each component that has its address as text, such as `src="/images/logo.png"`. The files that a component uses count here too. When code adds a part of the address, every file that fits the rest counts: each one in `icons` for `/icons/${name}.svg`, and each `helmet.png` for `${BASE}/helmet.png`. An address such as `/${name}.png` fits too many files, so it counts none. The public folders are `public` in the app, and those that `publicDir` in the Vite config or `staticDirs` in `.storybook/main` names as text. A link in Git to another folder of the repository counts as that folder. An address that starts with `./` or `../` counts when no file is there beside the component. In a file of a public folder, it leads from the folder of that file. The check reads the text and runs no code, so an address in a comment counts too.
 
 When a component imports a file that another package of the repository builds, every file of that package counts, unless [`review.packageSources`](#built-files-of-a-package) names its source. The README, change log, license and tests of a package without that setting count only when another file that counts names them, or when an alias leads to [another built file](#built-files-of-a-package). So any other edit in that package asks for a new review of each component that uses its built files.
 
@@ -501,9 +501,11 @@ Approve in the studio changes the status tag of the component's story, for examp
 - another edit in the same story file, or a tag other than `open`, `proposed` and `agreed`
 - a status tag of one story and not of its meta, or of a docs page
 - a status tag that code puts together, or in a meta that spreads another object
-- a status tag that code can show, because the story, a decorator or a file that imports the story reads `tags`, as in `context.tags`
+- a status tag that code can show, because the story reads `tags` or uses its whole context, as in `context.tags` or `JSON.stringify(context)`
+- a status tag of a story with an imported decorator, `render` or other function that gets Storybook's context, when a file behind that import reads `tags`
+- a status tag of a story that another file imports, when that file or one behind it reads `tags`. A component with a property `tags` is enough there
 
-A decorator in `.storybook` that reads `tags` applies to every story, so with one each change of a status tag needs a review.
+A decorator in `.storybook` applies to every story. So when it reads `tags`, each change of a status tag needs a review.
 
 #### How strong the check is
 

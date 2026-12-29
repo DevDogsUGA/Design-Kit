@@ -1401,7 +1401,7 @@ function typeNames(ts: Ts, file: SourceFile): Set<string> {
 }
 
 /** Lists exported values in source order. `local` is the name in the file. */
-function exportedNames(
+export function exportedNames(
   ts: Ts,
   file: SourceFile,
 ): { name: string; local: string }[] {

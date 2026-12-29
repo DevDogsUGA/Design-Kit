@@ -2,7 +2,7 @@
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DesignKitConfig } from "../core/config";
-import { loaderOf, withoutQuery } from "../core/imports";
+import { loaderOf, MDX_FILE, withoutQuery } from "../core/imports";
 import type { ReExport } from "../core/stories";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
@@ -656,6 +656,8 @@ export function createSourceReader({
       return {};
     }
     const described = new Set(items.map(({ id }) => id));
+    const showing = new Map<string, boolean>();
+    const readsTags = (file: string) => load(file)?.readsTags === true;
     const reached = entries.map((entry) => reach([entry]));
     const setup = reach(storybook);
     // The theme loads these for every item.
@@ -763,24 +765,55 @@ export function createSourceReader({
     }
 
     /**
+     * True when the file can show the tags of a story that Storybook gives to it,
+     * or something that it hands them to.
+     */
+    function showsTags(file: string): boolean {
+      const known = showing.get(file);
+      if (known !== undefined) return known;
+      const source = load(file);
+      const receivers = source?.tagReceivers ?? [];
+      const behindThem = receivers.flatMap((specifier) =>
+        files
+          .resolveAll(specifier, file)
+          .flatMap((target) =>
+            target.kind === "file"
+              ? [target.file]
+              : target.kind === "built"
+                ? target.files
+                : [],
+          ),
+      );
+      const shows =
+        source?.readsTags === true ||
+        source?.tagReceivers === null ||
+        [...reach(behindThem)].some(readsTags);
+      showing.set(file, shows);
+      return shows;
+    }
+
+    /**
      * For a story of a commit, the hash without its status tag, unless something
-     * among `all` can show the tag. That is a decorator in `.storybook`, a file
-     * that imports the story, or a function that the story gives to Storybook.
+     * can show the tag: the story, the setup of Storybook, or a file among `all`
+     * that imports the story.
      */
     function hashOf(file: string, all: ReadonlySet<string>): string | null {
       const source = load(file);
       if (!source) return null;
-      const { hash, story } = source;
-      const reads = (other: string) =>
-        other !== file && load(other)?.readsTags === true;
-      const isShown =
-        !story ||
-        [...setup].some(reads) ||
-        (story.hasCallbacks && importsOf(file).files.some(reads)) ||
+      const { hash, sameStatus } = source;
+      const isShown = () =>
+        storybook.some(showsTags) ||
+        showsTags(file) ||
         [...all].some(
-          (other) => reads(other) && importsOf(other).files.includes(file),
+          (other) =>
+            other !== file &&
+            importsOf(other).files.includes(file) &&
+            // A document shows only what it names itself.
+            (MDX_FILE.test(other)
+              ? readsTags(other)
+              : [...reach([other])].some(readsTags)),
         );
-      return isShown ? hash : story.sameStatus;
+      return sameStatus === undefined || isShown() ? hash : sameStatus;
     }
 
     function hashes(

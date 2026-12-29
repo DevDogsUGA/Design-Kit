@@ -51,15 +51,9 @@ export function createPublicFiles(
 
   /** The link counts, and so does the file behind it. */
   function withTarget(file: string): string[] {
-    const behind = commit.follow(file)?.file;
-    return behind === undefined ? [file] : [file, behind];
+    const behind = commit.behindLinks(file);
+    return behind === null || behind === file ? [file] : [file, behind];
   }
-
-  /** True when an import can lead there, so it is no address. */
-  const isBesideFile = (file: string, path: string, isStart: boolean) =>
-    isStart
-      ? commit.isFolder(resolve(dirname(file), path.replace(/[^/]*$/, "")))
-      : commit.isFile(resolve(dirname(file), path));
 
   /** Every address in the text, without those that it only starts. */
   function addressesIn(text: string, file: string): Set<string> {
@@ -113,17 +107,17 @@ export function createPublicFiles(
       }
       if (isRelative) {
         // Elsewhere it reads one from the address of the page.
+        if (folders.length > 0) continue;
+        const [address = "", first] = [path, start].map((one) =>
+          one?.replace(RELATIVE, ""),
+        );
+        if (first?.includes("/")) addStart(first);
+        // An import can lead to a file beside this one.
         if (
-          folders.length === 0 &&
-          !isBesideFile(file, start ?? path, start !== null)
-        ) {
-          const [address, first] = [path, start].map((one) =>
-            one?.replace(RELATIVE, ""),
-          );
-          if (first?.includes("/")) addStart(first);
-          if (address && start === null && byAddress.has(address))
-            found.add(address);
-        }
+          byAddress.has(address) &&
+          !commit.isFile(resolve(dirname(file), path))
+        )
+          found.add(address);
         continue;
       }
 
