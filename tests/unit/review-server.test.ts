@@ -329,8 +329,9 @@ describe("the review server", () => {
       if (isRunning) server.setStorybook(address);
       for (const action of seen) {
         const refused = await send(action, "0");
-        expect(refused.status).toBe(409);
+        expect(refused.status).toBe(200);
         expect(await refused.json()).toEqual({
+          ok: false,
           error: expect.stringMatching(/^Storybook started again/),
         });
       }

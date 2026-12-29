@@ -229,11 +229,15 @@ export async function startReviewServer(
       const action = parseAction(body);
       if (!action.ok) throw new HttpError(400, action.error);
       const run = request.headersDistinct[RUN_HEADER]?.[0];
-      if (dependsOnPreviews(action.action) && !storybook.isCurrent(run))
-        throw new HttpError(
-          409,
-          "Storybook started again, so the preview can show old code. Look at the new preview, then try again.",
-        );
+      if (dependsOnPreviews(action.action) && !storybook.isCurrent(run)) {
+        // The page sends a check again when an answer has no state.
+        sendJson(response, 200, {
+          ok: false,
+          error:
+            "Storybook started again, so the preview can show old code. Look at the new preview, then try again.",
+        });
+        return;
+      }
       sendJson(
         response,
         200,

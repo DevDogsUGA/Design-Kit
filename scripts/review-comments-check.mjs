@@ -1357,9 +1357,9 @@ try {
   await setInspect(true);
   await preview.getByRole("button", { name: /Clicked/ }).click();
   await field.fill("Not saved yet");
-  const before = (await readComments()).length;
-  const waiting = page.locator(".frame .preview.waiting");
-  const badge = preview.locator(".list strong").first();
+  const countBefore = (await readComments()).length;
+  const notice = page.locator(".frame .preview.waiting");
+  const oneBadge = preview.locator(".list strong").first();
   const readProps = async () => {
     // The answer waits for the next Storybook.
     const answer = await context.request.get(
@@ -1368,7 +1368,7 @@ try {
     return answer.ok() ? Object.keys((await answer.json()).argTypes) : [];
   };
   const taking = join(app, folder, "badge.js");
-  const texts = [await badge.innerText()];
+  const texts = [await oneBadge.innerText()];
   const notices = [];
   const propsThen = [];
   for (const isAdded of [true, false]) {
@@ -1381,13 +1381,13 @@ export const Badge = () => createElement("strong", null, "Taken over");
 `,
       );
     else rmSync(taking);
-    await waiting.waitFor({ timeout: 20_000 });
-    notices.push(await waiting.innerText());
+    await notice.waitFor({ timeout: 20_000 });
+    notices.push(await notice.innerText());
     if (shots && isAdded)
       await page.screenshot({ path: join(shots, "restart.png") });
     propsThen.push((await readProps()).join());
     await settled();
-    texts.push(await badge.innerText());
+    texts.push(await oneBadge.innerText());
   }
   check(
     "The previews say that Storybook starts again, and then open by themselves",
@@ -1400,7 +1400,7 @@ export const Badge = () => createElement("strong", null, "Taken over");
   check(
     "The comments and an unsaved one stay during a restart",
     (await field.inputValue()) === "Not saved yet" &&
-      (await readComments()).length === before,
+      (await readComments()).length === countBefore,
   );
   check(
     "The prop types wait for the restart and show no error",
