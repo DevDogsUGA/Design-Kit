@@ -262,6 +262,21 @@ async function post(
   };
 }
 
+/** Runs actions in order, stamping each with the Storybook run at call time. */
+export function createActionQueue<T>(
+  readRun: () => number | null,
+  send: (action: StudioAction, run: number | null) => Promise<T>,
+): (action: StudioAction) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return (action) => {
+    const atRun = readRun();
+    const answer = last.then(() => send(action, atRun));
+    // An approval can take a minute, so nothing waits for it.
+    if (action.type !== "approve") last = answer;
+    return answer;
+  };
+}
+
 /**
  * The server's review. The page keeps no other copy. An action returns the new
  * state, and the page takes it at once.
@@ -277,7 +292,10 @@ export function useReview(run: RefObject<number | null>): {
   /** Counts finished actions. */
   const finished = useRef(0);
   /** Two quick actions must reach the server in their order. */
-  const last = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = useMemo(
+    () => createActionQueue(() => run.current, post),
+    [run],
+  );
   const take = useCallback((next: ReviewState) => {
     revision.current = next.revision;
     setState(next);
@@ -301,17 +319,14 @@ export function useReview(run: RefObject<number | null>): {
   const refresh = usePolling(load, REVIEW_MS);
   const act = useCallback<Act>(
     async (action) => {
-      const answer = last.current.then(() => post(action, run.current));
-      // An approval can take a minute, so nothing waits for it.
-      if (action.type !== "approve") last.current = answer;
-      const { outcome, state: next } = await answer;
+      const { outcome, state: next } = await enqueue(action);
       finished.current += 1;
       // Of two actions at once, the older state can arrive last.
       if (next && next.revision >= (revision.current ?? 0)) take(next);
       else refresh();
       return outcome;
     },
-    [take, refresh, run],
+    [take, refresh, enqueue],
   );
   return { state, error, act };
 }

@@ -22,7 +22,12 @@ export { REVIEW_CHANNEL, type ReviewRect };
 export interface EditSource {
   /** The number of this page. It has the code of every edit up to this one. */
   page: number;
-  listen: (event: string, listener: (data: unknown) => void) => void;
+  listen: (
+    event: string,
+    listener: (data: unknown) => void,
+    /** Runs once the underlying transport is open, to catch edits missed during connect. */
+    onOpen?: () => void,
+  ) => void;
   /** `{ edits }` with what came before `listen` could hear it. */
   missed: () => Promise<unknown>;
 }
@@ -152,8 +157,8 @@ function watchEdits(source: EditSource, onEdit: () => void) {
       onEdit();
       return;
     }
-    edits.clear();
-    for (const url of urls) edits.set(pathOf(url), performance.now());
+    const now = performance.now();
+    for (const url of urls) edits.set(pathOf(url), now);
     if (performance.getEntriesByType("resource").some(isOld)) onEdit();
   }
   async function catchUp() {
@@ -164,12 +169,16 @@ function watchEdits(source: EditSource, onEdit: () => void) {
     if (!Array.isArray(answer.edits)) onEdit();
     else for (const edit of answer.edits) if (isEdit(edit)) take(edit);
   }
-  source.listen(EDIT_EVENT, (data) => {
-    if (!isEdit(data)) return;
-    // One of them can get lost while the socket opens.
-    if (data.page > last + 1) void catchUp();
-    else take(data);
-  });
+  source.listen(
+    EDIT_EVENT,
+    (data) => {
+      if (!isEdit(data)) return;
+      // One of them can get lost while the socket opens.
+      if (data.page > last + 1) void catchUp();
+      else take(data);
+    },
+    () => void catchUp(),
+  );
   // The socket of Storybook opens after the first files have loaded.
   window.addEventListener("load", () => void catchUp());
   // A file that was on its way counts too.

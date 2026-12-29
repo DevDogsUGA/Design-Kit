@@ -120,6 +120,7 @@ export function createStorybookLink({
     ask,
     readIndex: async () =>
       isStarting && index.kind === "answer" ? index.value : ask(INDEX),
-    isCurrent: (given) => given === undefined || given === String(run),
+    isCurrent: (given) =>
+      !isStarting && (given === undefined || given === String(run)),
   };
 }

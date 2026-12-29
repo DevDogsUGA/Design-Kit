@@ -17,6 +17,7 @@ import {
   type OldPreviewResult,
   PRIVATE_FOLDER,
   type StudioAction,
+  UNCHECKED,
 } from "./contract";
 import { HttpError } from "./http-error";
 import { RUN_HEADER, type StudioProject } from "./project";
@@ -364,9 +365,19 @@ export async function startReviewServer(
   };
 }
 
+/** True when every reported variation only reopens checks after an edit or restart. */
+const isTakingBackChecks = (
+  action: Extract<StudioAction, { type: "report-checks" }>,
+): boolean =>
+  action.results.length > 0 &&
+  action.results.every(
+    ({ issues }) =>
+      issues.length > 0 && issues.every(({ rule }) => rule === UNCHECKED),
+  );
+
 /** True when the action says what somebody saw in a preview. */
 const dependsOnPreviews = (action: StudioAction): boolean =>
-  action.type === "report-checks" ||
+  (action.type === "report-checks" && !isTakingBackChecks(action)) ||
   action.type === "approve" ||
   (action.type === "mark-variations" && action.isApproved);
 

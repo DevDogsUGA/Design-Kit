@@ -423,10 +423,10 @@ describe("the queue of check results", () => {
     const page = start();
     await page.report([]);
     await page.answer();
-    await vi.advanceTimersByTimeAsync(8000);
+    await vi.advanceTimersByTimeAsync(12_000);
     await page.report([contrast], desktop);
     await page.answer();
-    await vi.advanceTimersByTimeAsync(8000);
+    await vi.advanceTimersByTimeAsync(12_000);
     page.queue.takeBackAll();
     page.queue.takeBackAll();
     expect(page.again).toEqual([desktop]);
@@ -435,6 +435,17 @@ describe("the queue of check results", () => {
     expect(page.requests).toHaveLength(3);
     expect(page.rulesOf(desktop)).toEqual([UNCHECKED]);
     expect(page.rulesOf(phone)).toEqual([]);
+  });
+  it("takes back a check reported before a 12-second watcher wait and restart", async () => {
+    const page = start();
+    await page.report([]);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(16_000);
+    page.queue.takeBackAll();
+    expect(page.again).toEqual([phone]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
   });
   it("says nothing when a check came from a preview before a restart", async () => {
     const page = start();
@@ -472,14 +483,25 @@ describe("the approvals of variations that can be about old code", () => {
   });
   const secondsOf = (because: Parameters<typeof marksToTakeBack>[1]) =>
     marksToTakeBack(
-      [ago("tag", 1), ago("tag", 10), ago("chip", 2), ago("chip", 20)],
+      [
+        ago("tag", 1),
+        ago("tag", 10),
+        ago("chip", 2),
+        ago("chip", 16),
+        ago("chip", 25),
+      ],
       because,
     ).map(({ item, seconds }) => `${item} ${seconds}`);
   it("are the newest ones of the edited item", () => {
     expect(secondsOf({ edit: "tag" })).toEqual(["tag 1"]);
   });
   it("are older ones too, of every item, when Storybook starts again", () => {
-    expect(secondsOf("restart")).toEqual(["tag 1", "tag 10", "chip 2"]);
+    expect(secondsOf("restart")).toEqual([
+      "tag 1",
+      "tag 10",
+      "chip 2",
+      "chip 16",
+    ]);
   });
 });
 

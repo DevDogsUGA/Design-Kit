@@ -1,4 +1,5 @@
 /** Sends what the previews found to the server, one request after the other. */
+import { WATCHER_WAIT_MS } from "../../storybook/review-settings";
 import {
   type CheckIssue,
   type ReviewState,
@@ -17,10 +18,10 @@ const AGAIN_MS = 5000;
 /** How long an edit can come after the page that it makes old. */
 const LATE_MS = 5000;
 /**
- * How long the notice of a restart can come after the new file. Some file
- * systems tell Vite about a file only after seconds.
+ * How long the notice of a restart can come after a check or mark. Derived from
+ * the addon's wait limit plus edit latency and polling margin so both stay in sync.
  */
-const RESTART_LATE_MS = 15_000;
+export const RESTART_LATE_MS = WATCHER_WAIT_MS + LATE_MS + 5_000;
 
 /** True when an edit that comes now can be about what this was sent for. */
 export const isLate = ({ at }: { at: number }): boolean =>

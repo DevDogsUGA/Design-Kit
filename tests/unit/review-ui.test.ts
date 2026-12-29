@@ -15,9 +15,14 @@ import { mergeDevices } from "../../src/review/project";
 import { createReview, EMPTY_REVIEW } from "../../src/review/rules";
 import {
   ApprovalNote,
+  ApproveButton,
+  ApproveStep,
   PromotionNote,
   WithdrawalNote,
 } from "../../src/review/ui/approve";
+import { StudioContext, type Studio } from "../../src/review/ui/context";
+import { createActionQueue } from "../../src/review/ui/data";
+import { ReviewPanel } from "../../src/review/ui/review-panel";
 import { mcpSettings } from "../../src/review/ui/feedback";
 import {
   evenSplit,
@@ -796,4 +801,181 @@ it("writes the MCP settings for the command of a package manager", () => {
   expect(mcpSettings("pnpm exec design-kit mcp")).toContain(
     '"args": ["exec", "design-kit", "mcp"]',
   );
+});
+
+describe("Approve while Storybook starts again", () => {
+  const item: ReviewItem = {
+    id: "ui-button",
+    name: "Button",
+    kind: "component",
+    group: "ui",
+    file: "src/components/ui/button.stories.tsx",
+    otherFiles: [],
+    status: "proposed",
+    isBuilt: true,
+    versions: [],
+    stories: [{ id: "ui-button--default", name: "Default", slug: "default" }],
+  };
+  const review: ItemReview = {
+    status: "ready",
+    code: "c1",
+    source: "s1",
+    decisions: [],
+    dependencies: [],
+    uses: [],
+    variations: [
+      {
+        key: "default/desktop/light" as VariationKey,
+        story: "default",
+        device: "desktop",
+        theme: "light",
+        isApproved: true,
+        issues: [],
+      },
+    ],
+    waivers: [],
+    missing: [],
+    approval: null,
+    promoted: null,
+  };
+  const state: ReviewState = {
+    revision: 1,
+    hasAgent: false,
+    reviewer: "Ada",
+    project: {
+      name: "app",
+      colorSchemes: ["light"],
+      devices: mergeDevices(),
+      items: [item],
+    },
+    items: { "ui-button": review },
+    designs: [],
+    decisions: [],
+    changes: [],
+    comments: [],
+    approving: null,
+    problems: [],
+  };
+  function makeStudio(isStarting: boolean): Studio {
+    return {
+      project: {
+        ...state.project,
+        storybook: "http://127.0.0.1:6006",
+        mcpCommand: "npx design-kit mcp",
+      },
+      storybook: { run: 1, isStarting },
+      state,
+      act: async () => ({ ok: true, state }),
+      links: {
+        library: () => "/library/ui-button",
+        review: () => "/review/ui-button",
+        site: () => "/site",
+        siteStart: "/site",
+      },
+      site: { status: "off", origin: null, error: null, pages: [] },
+    };
+  }
+
+  it("disables Approve and says why while Storybook starts again", () => {
+    const startingHtml = renderToStaticMarkup(
+      createElement(
+        StudioContext,
+        { value: makeStudio(true) },
+        createElement(ReviewPanel, {
+          item,
+          step: "approve",
+          review,
+          state,
+          variations: null,
+          checks: { progress: null, missed: null, start: () => {} },
+          reports: {
+            report: () => {},
+            takeBack: () => {},
+            takeBackAll: () => {},
+            flush: async () => null,
+            failure: null,
+            isAxeMissing: false,
+          },
+          approval: null,
+          tool: {
+            active: false,
+            paused: false,
+            opened: null,
+            focused: null,
+            open: () => {},
+            focus: () => {},
+            show: () => {},
+            toggle: () => {},
+            pause: () => {},
+            report: () => {},
+            layer: () => null,
+          },
+          onSent: () => {},
+          onApprove: () => {},
+        }),
+      ),
+    );
+    expect(startingHtml).toContain("Storybook is starting again.");
+    expect(startingHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*Approve<\/button>/);
+
+    const readyHtml = renderToStaticMarkup(
+      createElement(
+        StudioContext,
+        { value: makeStudio(false) },
+        createElement(ApproveButton, {
+          item,
+          review,
+          approval: null,
+          onApprove: () => {},
+        }),
+      ),
+    );
+    expect(readyHtml).not.toContain('disabled=""');
+    const stepHtml = renderToStaticMarkup(
+      createElement(
+        StudioContext,
+        { value: makeStudio(true) },
+        createElement(ApproveStep, { item, review, approval: null }),
+      ),
+    );
+    expect(stepHtml).toContain("Storybook is starting again.");
+  });
+
+  it("stamps queued actions with the run at click time instead of when the previous action ends", async () => {
+    let currentRun: number | null = 0;
+    const sent: { type: string; run: number | null }[] = [];
+    let releaseFirst!: () => void;
+    const firstDone = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const enqueue = createActionQueue(
+      () => currentRun,
+      async (action, run) => {
+        sent.push({ type: action.type, run });
+        if (sent.length === 1) await firstDone;
+        return run;
+      },
+    );
+    const first = enqueue({
+      type: "mark-variations",
+      item: "ui-button",
+      source: "s1",
+      variations: ["default/desktop/light" as VariationKey],
+      isApproved: true,
+    });
+    const second = enqueue({
+      type: "approve",
+      item: "ui-button",
+      source: "s1",
+      plan: "p1",
+    });
+    // Storybook restarts while the first action is still in flight.
+    currentRun = 1;
+    releaseFirst();
+    await Promise.all([first, second]);
+    expect(sent).toEqual([
+      { type: "mark-variations", run: 0 },
+      { type: "approve", run: 0 },
+    ]);
+  });
 });

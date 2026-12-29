@@ -325,6 +325,32 @@ describe("the review server", () => {
     ).json()) as { storybook: string };
     server.restartStorybook();
     expect(await run()).toEqual({ run: 1, isStarting: true });
+    // While Storybook starts again, actions that depend on previews are refused
+    // for the new run and without the header; taking back checks or marks stays allowed.
+    for (const action of seen) {
+      for (const headers of [{ "x-design-kit-run": "1" }, {}]) {
+        const refused = await post(action, headers);
+        expect(refused.status).toBe(200);
+        expect(await refused.json()).toEqual({
+          ok: false,
+          error: expect.stringMatching(/^Storybook started again/),
+          isFromOldPreview: true,
+        });
+      }
+    }
+    const takeBackCheck = {
+      type: "report-checks",
+      ...(await about()),
+      results: [
+        {
+          variation: "default/phone/dark",
+          issues: [{ rule: "unchecked", text: "The code just changed." }],
+        },
+      ],
+    };
+    expect(await (await send(takeBackCheck, "1")).json()).toMatchObject({
+      ok: true,
+    });
     for (const isRunning of [false, true]) {
       if (isRunning) server.setStorybook(address);
       for (const action of seen) {

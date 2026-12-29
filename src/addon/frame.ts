@@ -21,12 +21,13 @@ startReviewFrame(
 function followStorybook(number: number): EditSource {
   return {
     page: number,
-    listen(event, listener) {
+    listen(event, listener, onOpen) {
       const wait = setInterval(() => {
         const channel = window.__STORYBOOK_ADDONS_CHANNEL__;
         if (!channel) return;
         clearInterval(wait);
         channel.on(event, listener);
+        if (onOpen) whenChannelOpen(channel, onOpen);
       }, LOOK_MS);
     },
     async missed() {
@@ -36,10 +37,50 @@ function followStorybook(number: number): EditSource {
   };
 }
 
+/** Runs `onOpen` once the channel's server WebSocket is open, or right away if already open. */
+function whenChannelOpen(channel: StorybookChannel, onOpen: () => void) {
+  const socket = channel.transports?.find(
+    (transport): transport is { socket: ChannelSocket; isReady?: boolean } =>
+      typeof transport === "object" &&
+      transport !== null &&
+      "socket" in transport &&
+      typeof transport.socket === "object" &&
+      transport.socket !== null,
+  );
+  if (!socket || socket.isReady === true || socket.socket.readyState === 1) {
+    onOpen();
+    return;
+  }
+  if (typeof socket.socket.addEventListener === "function") {
+    socket.socket.addEventListener("open", () => onOpen(), { once: true });
+    return;
+  }
+  const poll = setInterval(() => {
+    if (socket.isReady === true || socket.socket.readyState === 1) {
+      clearInterval(poll);
+      onOpen();
+    } else if (socket.socket.readyState === 3) {
+      clearInterval(poll);
+    }
+  }, LOOK_MS);
+}
+
+interface ChannelSocket {
+  readyState?: number;
+  addEventListener?: (
+    type: string,
+    listener: () => void,
+    options?: { once?: boolean },
+  ) => void;
+}
+
+interface StorybookChannel {
+  on: (event: string, listener: (data: unknown) => void) => void;
+  transports?: readonly unknown[];
+}
+
 declare global {
   interface Window {
-    __STORYBOOK_ADDONS_CHANNEL__?: {
-      on: (event: string, listener: (data: unknown) => void) => void;
-    };
+    __STORYBOOK_ADDONS_CHANNEL__?: StorybookChannel;
   }
 }
