@@ -103,7 +103,10 @@ const builds: UserConfig[] = [
   // The scripts for preview frames. Storybook serves them as they are, so each one
   // is a classic script without imports. `frame` holds React Grab's element
   // functions, so an app installs nothing extra.
-  ...["early", "frame"].map((name): UserConfig => ({
+  ...[
+    { name: "early", packages: [] },
+    { name: "frame", packages: ["react-grab", "bippy"] },
+  ].map(({ name, packages }): UserConfig => ({
     ...shared,
     name: `preview-${name}`,
     platform: "browser",
@@ -112,7 +115,7 @@ const builds: UserConfig[] = [
     entry: { [name]: `src/addon/${name}.ts` },
     dts: false,
     minify: true,
-    deps: { onlyBundle: ["react-grab", "bippy"], alwaysBundle: [/./] },
+    deps: { onlyBundle: packages, alwaysBundle: [/./] },
   })),
   {
     // The script for the app's own pages in the site preview. The child process
