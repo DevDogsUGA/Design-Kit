@@ -188,6 +188,127 @@ process.exit(1);
       vi.unstubAllEnvs();
     }
   });
+  /** `body` runs when Storybook answers. `start` is 1 for the first process. */
+  const runs = (body: string, before = "") => `
+const { appendFileSync, readFileSync } = require("node:fs");
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+appendFileSync("starts.txt", port + "\\n");
+const start = readFileSync("starts.txt", "utf8").trim().split("\\n").length;
+${before}
+require("node:http").createServer((request, response) => {
+  response.end(request.url.startsWith("/__design-kit/edits") ? '{"edits":[]}' : "{}");
+}).listen(port, "127.0.0.1", () => { ${body} });
+`;
+  const starts = () =>
+    readFileSync(join(app, "starts.txt"), "utf8").trim().split("\n");
+  const stopped = (message: string) => ({
+    code: 3,
+    result: {
+      diagnostics: [
+        {
+          id: "review.storybook-stopped",
+          message: expect.stringContaining(message),
+        },
+      ],
+    },
+  });
+  it("starts Storybook again on the same port when the addon asks for it", async () => {
+    writeProject();
+    writeStorybook(
+      runs(`setTimeout(() => {
+        console.error("End of " + start);
+        process.exit(start < 3 ? 86 : 1);
+      }, 500);`),
+    );
+    expect(await review()).toMatchObject(stopped("End of 3"));
+    expect(starts()).toHaveLength(3);
+    expect(new Set(starts()).size).toBe(1);
+  }, 20_000);
+  it("ends when Storybook stops for another reason", async () => {
+    writeProject();
+    writeStorybook(
+      runs(`setTimeout(() => {
+        console.error("It crashed.");
+        process.exit(1);
+      }, 500);`),
+    );
+    expect(await review()).toMatchObject(stopped("It crashed."));
+    expect(starts()).toHaveLength(1);
+  }, 20_000);
+  it("ends when Storybook does not come back", async () => {
+    writeProject();
+    writeStorybook(
+      runs(
+        "setTimeout(() => process.exit(86), 500);",
+        'if (start === 2) { console.error("The config is broken."); process.exit(1); }',
+      ),
+    );
+    expect(await review()).toMatchObject(stopped("The config is broken."));
+    expect(starts()).toHaveLength(2);
+  }, 20_000);
+  it("starts again when another file takes over during a restart", async () => {
+    writeProject();
+    writeStorybook(
+      runs(
+        `setTimeout(() => {
+          console.error("End of " + start);
+          process.exit(start === 1 ? 86 : 1);
+        }, 500);`,
+        "if (start === 2) process.exit(86);",
+      ),
+    );
+    expect(await review()).toMatchObject(stopped("End of 3"));
+    expect(starts()).toHaveLength(3);
+  }, 20_000);
+  it("gives up on a Storybook that never answers again", async () => {
+    writeProject();
+    writeStorybook(
+      runs(
+        "setTimeout(() => process.exit(86), 500);",
+        "if (start > 1) process.exit(86);",
+      ),
+    );
+    expect(await review()).toMatchObject(stopped("Storybook did not start."));
+    expect(starts()).toHaveLength(6);
+  }, 20_000);
+  it("stops during a restart", async () => {
+    writeProject();
+    writeStorybook(
+      runs(
+        "setTimeout(() => process.exit(86), 500);",
+        "if (start === 2) { setInterval(() => {}, 1000); return; }",
+      ),
+    );
+    const before = process.listeners("SIGINT");
+    const running = review();
+    await vi.waitFor(() => expect(starts()).toHaveLength(2), 15_000);
+    const [stop] = process
+      .listeners("SIGINT")
+      .filter((listener) => !before.includes(listener));
+    stop?.("SIGINT");
+    expect(await running).toMatchObject({
+      code: 0,
+      result: { diagnostics: [] },
+    });
+  }, 20_000);
+  it("names the line that an app of its own Storybook config needs", async () => {
+    writeProject();
+    writeStorybook(`
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+require("node:http").createServer((_, response) => response.end("<p>")).listen(port, "127.0.0.1");
+`);
+    expect(await review()).toMatchObject({
+      code: 3,
+      result: {
+        diagnostics: [
+          {
+            id: "review.addon-missing",
+            fix: 'Add "@devdogsuga/design-kit/storybook/preset" to addons in .storybook/main.ts.',
+          },
+        ],
+      },
+    });
+  }, 20_000);
   it.each(["0", "65536", "4.5", "x"])("rejects port %s", async (port) => {
     expect((await review("--port", port)).code).toBe(2);
   });

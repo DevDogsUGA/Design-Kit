@@ -407,6 +407,23 @@ describe("the queue of check results", () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(page.requests).toHaveLength(3);
   });
+  it("runs the checks again whose results came just before a restart", async () => {
+    const page = start();
+    await page.report([]);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(8000);
+    await page.report([contrast], desktop);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(8000);
+    page.queue.takeBackAll();
+    page.queue.takeBackAll();
+    expect(page.again).toEqual([desktop]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    expect(page.requests).toHaveLength(3);
+    expect(page.rulesOf(desktop)).toEqual([UNCHECKED]);
+    expect(page.rulesOf(phone)).toEqual([]);
+  });
 });
 
 describe("what a finished story says about its checks", () => {

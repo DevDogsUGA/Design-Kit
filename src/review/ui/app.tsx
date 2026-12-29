@@ -45,13 +45,14 @@ import { type Reports, useChecks } from "./check-run";
 import { listCommands, type Picks } from "./commands";
 import {
   count,
+  listNames,
   type Studio,
   StudioContext,
   type StudioLinks,
   useDesigns,
   useStudio,
 } from "./context";
-import { type Act, useProject, useReview } from "./data";
+import { type Act, useProject, useReview, useStorybook } from "./data";
 import { Details } from "./details";
 import { type Side, useDrawer } from "./drawer";
 import { ConnectDialog, type OnSent } from "./feedback";
@@ -103,7 +104,8 @@ interface Toast {
 }
 
 export function App() {
-  const review = useReview();
+  const { storybook, run } = useStorybook();
+  const review = useReview(run);
   const { project, error: projectError } = useProject(review.state);
   // A stopped server gives both the same error.
   const error = projectError ?? review.error;
@@ -132,8 +134,9 @@ export function App() {
   const studio = useMemo<Studio | null>(
     () =>
       project &&
+      storybook &&
       view && {
-        ...{ project, state, act, site },
+        ...{ project, storybook, state, act, site },
         links: linksFrom(
           view,
           project,
@@ -141,7 +144,7 @@ export function App() {
           last.site || firstPage(site, project),
         ),
       },
-    [project, view, state, act, site, last.site],
+    [project, storybook, view, state, act, site, last.site],
   );
   if (!studio || !view)
     return (
@@ -355,7 +358,7 @@ function Workspace({
 }) {
   const studio = useStudio();
   const isOnSite = site !== null;
-  const { project, state, act, links } = studio;
+  const { project, storybook, state, act, links } = studio;
   const { area, item, step } = view;
   const review = item ? state?.items[item.id] : undefined;
   const { nameOf } = useDesigns();
@@ -421,7 +424,22 @@ function Workspace({
     reports,
     checks,
     frames: checkFrames,
-  } = useChecks(project, act, state);
+  } = useChecks(project, act, state, storybook);
+  const run = useRef(storybook.run);
+  useEffect(() => {
+    if (run.current === storybook.run) return;
+    run.current = storybook.run;
+    reports.takeBackAll();
+    void takeBackMarks("restart").then((taken) => {
+      const names = taken.map(
+        (id) => project.items.find((other) => other.id === id)?.name ?? id,
+      );
+      if (names.length > 0)
+        say(
+          `Storybook started again just after you approved a variation of ${listNames(names)}. Approve it again.`,
+        );
+    });
+  });
   const { approval, approve } = useApproval({
     act,
     flush: reports.flush,
@@ -747,8 +765,8 @@ function Workspace({
                 report={reports.report}
                 onStale={(changed) => {
                   reports.takeBack(changed);
-                  void takeBackMarks(changed.id).then((isTaken) => {
-                    if (isTaken)
+                  void takeBackMarks({ edit: changed.id }).then((taken) => {
+                    if (taken.length > 0)
                       say(
                         `${changed.name} changed just after you approved a variation. Approve it again.`,
                       );

@@ -16,10 +16,18 @@ const GATHER_MS = 250;
 const AGAIN_MS = 5000;
 /** How long an edit can come after the page that it makes old. */
 const LATE_MS = 5000;
+/**
+ * How long the notice of a restart can come after the new file. Some file
+ * systems tell Vite about a file only after seconds.
+ */
+const RESTART_LATE_MS = 15_000;
 
 /** True when an edit that comes now can be about what this was sent for. */
 export const isLate = ({ at }: { at: number }): boolean =>
   Date.now() - at < LATE_MS;
+/** The same for a restart of Storybook that begins now. */
+export const isBeforeRestart = ({ at }: { at: number }): boolean =>
+  Date.now() - at < RESTART_LATE_MS;
 
 /** What a preview found in one variation. */
 export interface Report {
@@ -89,6 +97,8 @@ export interface ReportQueue {
    * they can be about old code.
    */
   takeBack: (item: string) => void;
+  /** Storybook starts again. The checks of its last results run again. */
+  takeBackAll: () => void;
   /** Sends everything now. Returns why a result is not saved. */
   flush: () => Promise<Failure | null>;
   /** Takes the newest review. */
@@ -236,21 +246,31 @@ export function createReportQueue(
     waiting.set(name, join(before, report));
     timer ??= setTimeout(() => void flush(), GATHER_MS);
   }
+  function openAgain({ at: _, ...report }: Report & { at: number }) {
+    const issues = [{ rule: UNCHECKED, text: "The code just changed." }];
+    const result = { ...report.result, issues };
+    // The reviewer asked for the check, and not for this.
+    add({ ...report, result, isAsked: false });
+  }
 
   return {
     add(report) {
-      recent = [...recent.filter(isLate), { ...report, at: Date.now() }];
+      recent = [
+        ...recent.filter(isBeforeRestart),
+        { ...report, at: Date.now() },
+      ];
       add(report);
     },
     takeBack(item) {
-      for (const { at, ...report } of recent) {
-        if (report.item.id !== item || !isLate({ at })) continue;
-        const issues = [{ rule: UNCHECKED, text: "The code just changed." }];
-        const result = { ...report.result, issues };
-        // The reviewer asked for the check, and not for this.
-        add({ ...report, result, isAsked: false });
-      }
+      for (const report of recent)
+        if (report.item.id === item && isLate(report)) openAgain(report);
       recent = recent.filter((report) => report.item.id !== item);
+    },
+    takeBackAll() {
+      const reports = recent.filter(isBeforeRestart);
+      recent = [];
+      reports.forEach(openAgain);
+      if (reports.length > 0) handlers.onUnsaved(reports);
     },
     flush,
     update: take,

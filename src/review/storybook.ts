@@ -12,6 +12,14 @@ import {
 
 export class StorybookError extends Error {
   override name = "StorybookError";
+
+  constructor(
+    message: string,
+    /** Null when Storybook did not end by itself. */
+    readonly exitCode: number | null,
+  ) {
+    super(message);
+  }
 }
 
 export type RunningStorybook = ChildServer;
@@ -35,14 +43,17 @@ export async function startStorybook({
   appDir,
   program,
   studioOrigin,
+  port: given,
   signal,
 }: {
   appDir: string;
   program: string;
   studioOrigin: string;
+  /** The port of the Storybook before this one. */
+  port?: number;
   signal: AbortSignal;
 }): Promise<RunningStorybook> {
-  const port = await findFreePort();
+  const port = given ?? (await findFreePort());
   return startChildServer({
     name: "Storybook",
     args: [
@@ -61,6 +72,6 @@ export async function startStorybook({
     // An index with an error also answers. The studio shows that error.
     path: "/index.json",
     signal,
-    fail: (message) => new StorybookError(message),
+    fail: (message, exitCode) => new StorybookError(message, exitCode),
   });
 }

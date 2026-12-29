@@ -1,0 +1,132 @@
+import { createServer, type Server } from "node:http";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  createStorybookLink,
+  type StorybookLink,
+} from "../../src/review/storybook-link";
+
+let server: Server | null = null;
+let port = 0;
+let link: StorybookLink;
+
+/** Each answer names the Storybook that gave it. */
+async function open(name: string, status = 200): Promise<void> {
+  const next = createServer((_, response) => {
+    response.statusCode = status;
+    response.end(JSON.stringify({ name }));
+  });
+  await new Promise<void>((done) => next.listen(port, "127.0.0.1", done));
+  const address = next.address();
+  if (typeof address !== "object" || !address) throw new Error("No port");
+  port = address.port;
+  server = next;
+}
+async function close(): Promise<void> {
+  const old = server;
+  server = null;
+  if (!old) return;
+  await new Promise((done) => {
+    old.close(done);
+    old.closeAllConnections();
+  });
+  // The client must see that its open connection has ended.
+  await new Promise((done) => setTimeout(done, 20));
+}
+const origin = () => `http://127.0.0.1:${port}`;
+
+beforeEach(async () => {
+  port = 0;
+  link = createStorybookLink({ noticeMs: 200 });
+  await open("first");
+});
+afterEach(close);
+
+describe("the link to Storybook", () => {
+  it("answers nothing before the first start", async () => {
+    expect(link.state()).toBeNull();
+    await expect(link.ask("/x")).rejects.toMatchObject({ status: 503 });
+    await expect(link.readIndex()).rejects.toMatchObject({ status: 503 });
+  });
+  it("counts the restarts, and keeps the address during one", () => {
+    link.started(origin());
+    expect(link.state()).toEqual({ run: 0, isStarting: false });
+    link.restarting();
+    expect(link.state()).toEqual({ run: 1, isStarting: true });
+    expect(link.origin()).toBe(origin());
+    link.started(origin());
+    expect(link.state()).toEqual({ run: 1, isStarting: false });
+  });
+  it("lets a question wait for the next Storybook", async () => {
+    link.started(origin());
+    link.restarting();
+    await close();
+    const answer = link.ask("/props");
+    await open("second");
+    link.started(origin());
+    expect(await answer).toEqual({ name: "second" });
+  });
+  it("asks again when Storybook ended before its notice came", async () => {
+    link.started(origin());
+    await close();
+    const answer = link.ask("/props");
+    setTimeout(() => {
+      link.restarting();
+      void open("second").then(() => link.started(origin()));
+    }, 50);
+    expect(await answer).toEqual({ name: "second" });
+  });
+  it("asks again after the last answer of a Storybook that ends", async () => {
+    await close();
+    await open("ending", 503);
+    link.started(origin());
+    const answer = link.ask("/props");
+    setTimeout(() => {
+      link.restarting();
+      void close()
+        .then(() => open("second"))
+        .then(() => link.started(origin()));
+    }, 50);
+    expect(await answer).toEqual({ name: "second" });
+  });
+  it("gives the last index during a restart", async () => {
+    link.started(origin());
+    expect(await link.readIndex()).toEqual({ name: "first" });
+    await close();
+    // Nobody has said yet that Storybook starts again.
+    const early = link.readIndex();
+    setTimeout(() => link.restarting(), 50);
+    expect(await early).toEqual({ name: "first" });
+    expect(await link.readIndex()).toEqual({ name: "first" });
+    await open("second");
+    link.started(origin());
+    expect(await link.readIndex()).toEqual({ name: "second" });
+  });
+  it("says that a Storybook without a restart does not answer", async () => {
+    link.started(origin());
+    await link.readIndex();
+    await close();
+    const failure = { status: 502, message: "Storybook did not answer." };
+    await expect(link.ask("/props")).rejects.toMatchObject(failure);
+    await expect(link.readIndex()).rejects.toMatchObject(failure);
+  });
+  it("shows the error of a Storybook that runs", async () => {
+    await close();
+    await open("broken", 500);
+    link.started(origin());
+    await expect(link.ask("/props")).rejects.toMatchObject({
+      status: 502,
+      message: expect.stringContaining("HTTP 500"),
+    });
+  });
+  it("takes what a page says only from the newest previews", () => {
+    link.started(origin());
+    expect(link.isCurrent("0")).toBe(true);
+    link.restarting();
+    expect(link.isCurrent("0")).toBe(false);
+    expect(link.isCurrent("1")).toBe(true);
+    link.started(origin());
+    expect(link.isCurrent("0")).toBe(false);
+    // A program that shows no previews does not send the number.
+    expect(link.isCurrent(undefined)).toBe(true);
+  });
+});

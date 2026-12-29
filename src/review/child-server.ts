@@ -10,6 +10,8 @@ export interface ChildServer {
   origin: string;
   /** Resolves with the last lines of output when the server stops by itself. */
   exited: Promise<string>;
+  /** Null while the server runs, and after a signal has ended it. */
+  exitCode: () => number | null;
   stop: () => Promise<void>;
 }
 
@@ -35,7 +37,7 @@ export async function startChildServer({
   path: string;
   signal: AbortSignal;
   /** Makes the error of a server that did not start. */
-  fail: (message: string) => Error;
+  fail: (message: string, exitCode: number | null) => Error;
 }): Promise<ChildServer> {
   const child = spawn(process.execPath, args, {
     cwd,
@@ -71,10 +73,12 @@ export async function startChildServer({
   const deadline = Date.now() + START_TIMEOUT_MS;
   try {
     while (!signal.aborted) {
-      if (done) throw fail(`${name} did not start.\n${await exited}`);
+      if (done)
+        throw fail(`${name} did not start.\n${await exited}`, child.exitCode);
       if (Date.now() > deadline)
         throw fail(
           `${name} did not answer in ${START_TIMEOUT_MS / 1000} seconds.\n${lastLines()}`,
+          null,
         );
       const answered = await fetch(origin + path, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
@@ -82,10 +86,11 @@ export async function startChildServer({
         () => true,
         () => false,
       );
-      if (answered) return { origin, exited, stop };
+      if (answered)
+        return { origin, exited, exitCode: () => child.exitCode, stop };
       await sleep(200);
     }
-    throw fail(`${name} was stopped while it started.`);
+    throw fail(`${name} was stopped while it started.`, null);
   } catch (error) {
     await stop();
     throw error;

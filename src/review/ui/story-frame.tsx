@@ -1,4 +1,5 @@
 import {
+  type ComponentProps,
   type ReactNode,
   useEffect,
   useLayoutEffect,
@@ -23,6 +24,7 @@ import type {
   TrackedElement,
 } from "../frame-messages";
 import type { PropValue } from "../props";
+import { useStudio } from "./context";
 import { pressKey, turnWheel } from "./frame-input";
 import { issuesOf } from "./reports";
 import { cls } from "./ui";
@@ -88,11 +90,41 @@ function addFailure(before: CheckIssue[], issue: CheckIssue): CheckIssue[] {
 }
 
 /**
+ * One story in the Storybook that runs now. The pages of an older one leave the
+ * studio, so nothing that they say counts, and they cannot load again.
+ */
+export function StoryFrame(props: ComponentProps<typeof StoryPages>) {
+  const { run, isStarting } = useStudio().storybook;
+  /** The box keeps its size, so the canvas does not move. */
+  const [size, setSize] = useState<Size>(props.device);
+  if (!isStarting)
+    return (
+      <StoryPages
+        key={run}
+        {...props}
+        onSize={(next) => {
+          setSize(next);
+          props.onSize?.(next);
+        }}
+      />
+    );
+  if (props.isHidden) return null;
+  return (
+    <div className="preview waiting" style={size}>
+      <p>
+        Storybook starts again, because a new file takes the place of another
+        one. The preview then opens by itself.
+      </p>
+    </div>
+  );
+}
+
+/**
  * One story in a page of the app's Storybook, at the real size of a device. The
  * address of an element is set once: a new `src` would add an entry to the
  * browser's history, so another story is sent as a message.
  */
-export function StoryFrame({
+function StoryPages({
   storybook,
   storyId,
   viewMode,

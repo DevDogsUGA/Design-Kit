@@ -2,7 +2,7 @@ import { createContext, useContext, useRef, useState } from "react";
 import { BUILT } from "../address";
 import type { ReviewState, ReviewStep, StudioAction } from "../contract";
 import type { ReviewItem } from "../items";
-import type { ReviewProject } from "../project";
+import type { ReviewProject, StorybookState } from "../project";
 import type { Act, Failure, Outcome } from "./data";
 import type { Site } from "./site-data";
 
@@ -20,6 +20,7 @@ export interface StudioLinks {
 
 export interface Studio {
   project: ReviewProject;
+  storybook: StorybookState;
   /** Null until the server's first answer. */
   state: ReviewState | null;
   act: Act;

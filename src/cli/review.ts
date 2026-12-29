@@ -5,6 +5,7 @@ import { isInteractive } from "../core/notifier";
 import { packageRoot } from "../core/package-root";
 import { readAppName } from "../core/paths";
 import { STATE_FOLDER } from "../core/recovery";
+import { EDITS_PATH } from "../review/frame-messages";
 import {
   MCP_PATH,
   type ReviewServer,
@@ -23,10 +24,14 @@ import {
   startWebhook,
   type Webhook,
 } from "../review/webhook";
+import { RESTART_EXIT_CODE, REVIEW_ADDON } from "../storybook/review-settings";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
 import { canLock, withFilesLock } from "./recover";
 
 const DEFAULT_PORT = 4400;
+/** Restarts in a row without an answer. */
+const START_TRIES = 5;
+const ADDON_TIMEOUT_MS = 60_000;
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 export interface ReviewOptions extends SharedCliOptions {
@@ -133,34 +138,64 @@ export async function runReview(
       });
     else await forgetWebhook(options.cwd);
     console.error("Starting Storybook. The first start can take a minute.");
-    storybook = await startStorybook({
-      appDir: options.cwd,
-      program,
-      studioOrigin: server.origin,
-      signal: stopping.signal,
-    });
+    const start = (port?: number) =>
+      startStorybook({
+        ...{ appDir: options.cwd, program, studioOrigin: server.origin },
+        ...(port !== undefined && { port }),
+        signal: stopping.signal,
+      });
+    storybook = await start();
+    if (!(await hasReviewAddon(storybook.origin, stopping.signal))) {
+      if (stopping.signal.aborted) return result;
+      return refuse(result, 3, {
+        ...errorDiagnostic(
+          "review.addon-missing",
+          "The previews of the studio do not work, because the Storybook of this app does not load the addon of Design-Kit.",
+        ),
+        fix: `Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
+      });
+    }
     server.setStorybook(storybook.origin);
     console.error(`\nReview studio: ${server.url}\nPress Ctrl+C to stop it.\n`);
     if (options.open && isInteractive(options)) openBrowser(server.url);
 
-    const output = await Promise.race([
-      storybook.exited,
-      new Promise<null>((resolve) => {
-        if (stopping.signal.aborted) resolve(null);
-        stopping.signal.addEventListener("abort", () => resolve(null));
-      }),
-    ]);
-    // Ctrl+C can reach Storybook first.
-    if (output !== null && !stopping.signal.aborted)
-      return refuse(
-        result,
-        3,
-        errorDiagnostic(
-          "review.storybook-stopped",
-          `Storybook stopped.\n${output}`,
-        ),
+    const stopped = new Promise<null>((resolve) => {
+      if (stopping.signal.aborted) resolve(null);
+      stopping.signal.addEventListener("abort", () => resolve(null));
+    });
+    for (;;) {
+      const output = await Promise.race([storybook.exited, stopped]);
+      // Ctrl+C can reach Storybook first.
+      if (output === null || stopping.signal.aborted) return result;
+      const { origin } = storybook;
+      const isRestart = storybook.exitCode() === RESTART_EXIT_CODE;
+      storybook = null;
+      if (!isRestart)
+        return refuse(
+          result,
+          3,
+          errorDiagnostic(
+            "review.storybook-stopped",
+            `Storybook stopped.\n${output}`,
+          ),
+        );
+      server.restartStorybook();
+      console.error(
+        "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
       );
-    return result;
+      const next = await startAgain(() => start(Number(new URL(origin).port)));
+      if (next instanceof StorybookError) {
+        if (stopping.signal.aborted) return result;
+        return refuse(
+          result,
+          3,
+          errorDiagnostic("review.storybook-stopped", next.message),
+        );
+      }
+      storybook = next;
+      server.setStorybook(storybook.origin);
+      console.error("Storybook runs again.");
+    }
   } catch (error) {
     if (stopping.signal.aborted) return result;
     if (!(error instanceof StorybookError)) throw error;
@@ -177,6 +212,40 @@ export async function runReview(
       webhook?.close(),
     ]);
     for (const name of STOP_SIGNALS) process.off(name, stop);
+  }
+}
+
+/**
+ * Another file can take over while Storybook starts, and then it ends again
+ * before it answers.
+ */
+async function startAgain(
+  start: () => Promise<RunningStorybook>,
+): Promise<RunningStorybook | StorybookError> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await start();
+    } catch (error) {
+      if (!(error instanceof StorybookError)) throw error;
+      if (error.exitCode !== RESTART_EXIT_CODE || tries === START_TRIES)
+        return error;
+    }
+  }
+}
+
+/** Without the addon, no preview would answer the studio. */
+async function hasReviewAddon(
+  origin: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    const response = await fetch(`${origin}${EDITS_PATH}?since=0`, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(ADDON_TIMEOUT_MS)]),
+    });
+    const body: unknown = await response.json();
+    return typeof body === "object" && body !== null && "edits" in body;
+  } catch {
+    return false;
   }
 }
 
