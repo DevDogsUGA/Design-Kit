@@ -883,30 +883,29 @@ describe("a package whose sources the app names", () => {
         .items,
     );
 
-  it("counts what the named source leads to, and nothing else there", async () => {
-    const badge = { "ui/badge": "changed" };
-    const edits: [string, string, object][] = [
-      ["src/logo.ts", "export const Logo = 2;\n", badge],
-      ["src/index.ts", INDEX.replace("./logo", "./other"), badge],
-      // Behind the generated file, which Git does not have.
-      ["scripts/icons.ts", "export const icons = 2;\n", badge],
-      ["artwork/dog/a.svg", "<svg>2</svg>\n", badge],
-      ["artwork/new.svg", "<svg />\n", badge],
-      // Another name of the index file.
-      ["src/other.ts", "export const other = 2;\n", {}],
-      ["src/unused.ts", "export const unused = 2;\n", {}],
-      ["README.md", "# New\n", {}],
-      ["package.json", json({ ...SDK, version: "2.0.0" }), {}],
-    ];
-    for (const [path, content, expected] of edits)
-      expect([
-        path,
-        await changesOf({ [`packages/sdk/${path}`]: content }),
-      ]).toEqual([path, expected]);
-    const shared = "packages/shared/src/index.ts";
-    expect(await changesOf({ [shared]: "export const mark = 2;\n" })).toEqual(
-      badge,
-    );
+  // One test for each edit, because Git is slow on Windows.
+  it.each([
+    ["sdk/src/logo.ts", "export const Logo = 2;\n"],
+    ["sdk/src/index.ts", INDEX.replace("./logo", "./other")],
+    // Behind the generated file, which Git does not have.
+    ["sdk/scripts/icons.ts", "export const icons = 2;\n"],
+    ["sdk/artwork/dog/a.svg", "<svg>2</svg>\n"],
+    ["sdk/artwork/new.svg", "<svg />\n"],
+    ["shared/src/index.ts", "export const mark = 2;\n"],
+  ])("counts %s, which the named source leads to", async (path, content) => {
+    expect(await changesOf({ [`packages/${path}`]: content })).toEqual({
+      "ui/badge": "changed",
+    });
+  });
+
+  it.each([
+    // Another name of the index file.
+    ["src/other.ts", "export const other = 2;\n"],
+    ["src/unused.ts", "export const unused = 2;\n"],
+    ["README.md", "# New\n"],
+    ["package.json", json({ ...SDK, version: "2.0.0" })],
+  ])("does not count %s next to the named source", async (path, content) => {
+    expect(await changesOf({ [`packages/sdk/${path}`]: content })).toEqual({});
   });
 
   it("notices a directive in the index file that an entry names", async () => {
@@ -926,7 +925,7 @@ describe("a package whose sources the app names", () => {
     expect(await changesOf({ [index]: `${INDEX}"use client";\n` })).toEqual({});
   });
 
-  it("waits for no package that the default branch has as optional and did not install", async () => {
+  describe("waits for no package that the default branch has as optional and did not install", () => {
     const adapter = {
       "packages/sdk/src/adapter.ts": 'export * from "renderer";\n',
     };
@@ -968,8 +967,9 @@ describe("a package whose sources the app names", () => {
     ];
     for (const range of ["workspace:*", "file:../render", "../render", ".."])
       cases.push([range, asks(range), asks(range), "unknown"]);
-    for (const [name, there, now, kind] of cases)
-      expect([name, await kindWith(there, now)]).toEqual([name, kind]);
+    it.each(cases)("%s", async (_, there, now, kind) => {
+      expect(await kindWith(there, now)).toBe(kind);
+    });
   });
 
   it("notices when exports lead to another built file", async () => {
