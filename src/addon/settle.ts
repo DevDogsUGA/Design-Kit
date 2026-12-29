@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   fromRoot,
   isScript,
+  pathKey,
   type PreviewFiles,
   readBytes,
   readText,
@@ -82,7 +83,7 @@ export function createSettler({
   }
 
   function baselineBytesOf(file: string): Buffer | null {
-    return confirmedBytes.get(file) ?? files.firstBytesOf(file);
+    return confirmedBytes.get(pathKey(file)) ?? files.firstBytesOf(file);
   }
 
   function hasChangedBytes(file: string): boolean {
@@ -99,24 +100,26 @@ export function createSettler({
     served: string,
   ) {
     lastServed.set(address, served);
-    if (bytes !== null) confirmedBytes.set(file, bytes);
+    if (bytes !== null) confirmedBytes.set(pathKey(file), bytes);
   }
 
   function prime(file: string, address: string) {
-    if (isRestarting() || lastServed.has(address) || settling.has(file)) return;
+    const key = pathKey(file);
+    if (isRestarting() || lastServed.has(address) || settling.has(key)) return;
     void askOnce(address).then((served) => {
-      if (served !== null && !lastServed.has(address) && !settling.has(file))
+      if (served !== null && !lastServed.has(address) && !settling.has(key))
         lastServed.set(address, served);
     });
   }
 
   function verify(file: string): Promise<boolean> {
-    const running = verifying.get(file);
+    const key = pathKey(file);
+    const running = verifying.get(key);
     if (running) return running;
     const done = verifyOnce(file).finally(() => {
-      if (verifying.get(file) === done) verifying.delete(file);
+      if (verifying.get(key) === done) verifying.delete(key);
     });
-    verifying.set(file, done);
+    verifying.set(key, done);
     return done;
   }
 
@@ -227,17 +230,18 @@ export function createSettler({
     verify,
     hasChangedBytes,
     start(file) {
-      const previous = settling.get(file);
+      const key = pathKey(file);
+      const previous = settling.get(key);
       if (previous) previous.controller.abort();
       // An edit that leaves the bytes unchanged needs no wait or restart unless
       // an earlier edit on the same file was still settling.
       if (!previous && !hasChangedBytes(file)) return;
       const controller = new AbortController();
       const done = settleFile(file, controller.signal).finally(() => {
-        if (settling.get(file) === entry) settling.delete(file);
+        if (settling.get(key) === entry) settling.delete(key);
       });
       const entry = { controller, done };
-      settling.set(file, entry);
+      settling.set(key, entry);
     },
     async waitAll() {
       while (settling.size > 0 && !isRestarting()) {

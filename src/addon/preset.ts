@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { readDesignKitConfig } from "../core/config";
 import { packageRoot } from "../core/package-root";
 import {
   EDIT_EVENT,
@@ -218,8 +219,9 @@ async function followEdits(options: PresetOptions) {
   const root = projectRoot ?? process.cwd();
   const aliases = Array.isArray(alias) ? alias.filter(isAlias) : [];
   const files = createPreviewFiles(root, () => aliases);
+  const separateFolders = readSeparateFolders(root);
   const edits = createEdits({
-    ...{ root, files },
+    ...{ root, files, separateFolders },
     extensions: () => extensions,
     tell: (edit) => channel?.emit(EDIT_EVENT, edit),
     async ask(address) {
@@ -294,6 +296,17 @@ async function readProps(id: string): Promise<unknown> {
   const service = getService("core/docgen", { internal: true });
   const docgen = await service.commands.extractDocgen({ id });
   return docgen?.argTypes ?? {};
+}
+
+function readSeparateFolders(
+  root: string,
+): readonly (readonly [string, string])[] {
+  try {
+    const { paths } = readDesignKitConfig(root);
+    return [[paths.draft, paths.ui]];
+  } catch {
+    return [];
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

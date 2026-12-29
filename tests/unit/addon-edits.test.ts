@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -22,6 +23,8 @@ import {
 import {
   createPreviewFiles,
   fileAtAddress,
+  parseDevAddress,
+  pathKey,
   pathOf,
   type PreviewFiles,
 } from "../../src/addon/preview-files";
@@ -130,6 +133,7 @@ async function start({
   }
   return {
     ...{ root, write, told, restarts, asked, load },
+    editsOpen: () => edits.open(),
     /** Null when the page waits for a restart, and then the file it leads to. */
     async open(): Promise<{ page: number; palette: string } | null> {
       const page = await edits.open();
@@ -516,6 +520,119 @@ describe("a new file that takes over an import", () => {
     app.see("add", "src/part/index.js");
     expect(app.restarts).toHaveLength(1);
   });
+  it("restarts when an alias-folder file is deleted and another folder has a rival", async () => {
+    const app = await start();
+    app.write("first/palette.js", 'export const color = "blue";');
+    await app.editsOpen();
+    await app.load("/first/palette.js");
+    rmSync(join(app.root, "first/palette.js"));
+    app.see("unlink", "first/palette.js");
+    expect(app.restarts).toEqual(["first/palette.js is gone."]);
+  });
+  it("restarts when a nested directory with a rival is added before the watcher reports it", async () => {
+    const app = await start();
+    app.write("src/ui/card.tsx", "export const x = 1;");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(app.root, "src/ui/card.tsx"), old, old);
+    await later(150);
+    await app.open();
+    await app.load("/src/ui/card.tsx");
+    await app.open();
+    app.write("src/own/ui/card.tsx", "export const x = 2;");
+    expect(await app.open()).toBeNull();
+    expect(app.restarts).toEqual(["src/own/ui/card.tsx can take over an import."]);
+  });
+  it("restarts when a rival is added in an existing alias folder before the watcher reports it", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-alias-folder-")));
+    stops.push(async () => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "src/palette"), { recursive: true });
+    mkdirSync(join(root, "first"), { recursive: true });
+    writeFileSync(join(root, "src/palette/index.js"), 'export const color = "red";');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(root, "src/palette/index.js"), old, old);
+    await later(150);
+    const files = createPreviewFiles(root, () => [
+      { find: "@/", replacement: `${root}/first/` },
+    ]);
+    const restarts: string[] = [];
+    const edits = createEdits({
+      root,
+      files,
+      extensions: () => listExtensions(),
+      ask: async () => null,
+      tell: () => {},
+      restart: (reason) => restarts.push(reason),
+    });
+    await edits.open();
+    files.note("/src/palette/index.js");
+    await edits.open();
+    writeFileSync(join(root, "first/palette.js"), 'export const color = "blue";');
+    expect(await edits.open()).toBeNull();
+    expect(restarts).toEqual(["first/palette.js can take over an import."]);
+  });
+  it("restarts when a package.json that a loaded file can depend on changes", async () => {
+    const app = await start();
+    app.write("package.json", '{"name":"app"}');
+    app.write("src/card/package.json", '{"main":"./entry.js"}');
+    app.write("src/card/entry.js", "export const x = 1;");
+    app.write("unrelated/package.json", '{"name":"other"}');
+    const old = new Date(Date.now() - 60_000);
+    for (const f of ["package.json", "src/card/package.json", "src/card/entry.js", "unrelated/package.json"])
+      utimesSync(join(app.root, f), old, old);
+    await later(150);
+    await app.open();
+    await app.load("/src/card/entry.js");
+    // Unrelated package.json causes no restart.
+    app.write("unrelated/package.json", '{"name":"other2"}');
+    app.see("change", "unrelated/package.json");
+    expect(app.restarts).toEqual([]);
+    // Ancestor package.json restarts Storybook.
+    app.write("src/card/package.json", '{"main":"./other.js"}');
+    app.see("change", "src/card/package.json");
+    expect(app.restarts).toEqual(["src/card/package.json changed."]);
+  });
+});
+
+describe("preview-files resolution", () => {
+  it("follows root-relative CSS imports, trailing-slash aliases, tsconfig paths, and symlinks", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-pf-")));
+    const shared = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-shared-")));
+    stops.push(async () => {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(shared, { recursive: true, force: true });
+    });
+    mkdirSync(join(root, "src/parts"), { recursive: true });
+    writeFileSync(
+      join(root, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { paths: { "~/*": ["./src/*"] } } }),
+    );
+    writeFileSync(
+      join(root, "src/app.css"),
+      '@import "/src/parts/root-rel.css";\n@import "@/parts/mid.css";\n@import "~/parts/ts-alias.css";\n',
+    );
+    writeFileSync(join(root, "src/parts/root-rel.css"), "a { color: red; }");
+    writeFileSync(join(root, "src/parts/mid.css"), '@import "./deep.css";');
+    writeFileSync(join(root, "src/parts/deep.css"), "b { color: green; }");
+    writeFileSync(join(root, "src/parts/ts-alias.css"), "c { color: blue; }");
+    writeFileSync(join(shared, "card.ts"), "export const x = 1;");
+    symlinkSync(shared, join(root, "src/shared"));
+
+    const files = createPreviewFiles(root, () => [
+      { find: "@/", replacement: `${root}/src/` },
+    ]);
+    files.note("/src/app.css");
+    files.note("/src/shared/card.ts");
+
+    expect(files.has(pathOf(root, "src/parts/root-rel.css"))).toBe(true);
+    expect(files.addressesOf(pathOf(root, "src/parts/root-rel.css"))).toEqual(["/src/app.css"]);
+    expect(files.has(pathOf(root, "src/parts/mid.css"))).toBe(true);
+    expect(files.has(pathOf(root, "src/parts/deep.css"))).toBe(true);
+    expect(files.addressesOf(pathOf(root, "src/parts/deep.css"))).toEqual(["/src/app.css"]);
+    expect(files.has(pathOf(root, "src/parts/ts-alias.css"))).toBe(true);
+    expect(files.has(pathOf(root, "src/shared/card.ts"))).toBe(true);
+    expect(files.has(pathOf(shared, "card.ts"))).toBe(true);
+    expect(files.addressesOf(pathOf(shared, "card.ts"))).toEqual(["/src/shared/card.ts"]);
+  });
 });
 
 describe("fileAtAddress", () => {
@@ -537,6 +654,23 @@ describe("fileAtAddress", () => {
     const other = pathOf(app.root, "src/other.js");
     const outside = fileAtAddress("/nowhere", posix.join("/@fs", other));
     expect(outside).toBe(other);
+  });
+  it("normalizes Windows drive-letter paths and /@fs/ addresses on any platform", () => {
+    expect(parseDevAddress("C:/app", "/src/Card.tsx", "win32")).toBe(
+      "C:/app/src/Card.tsx",
+    );
+    expect(parseDevAddress("C:\\app", "/@fs/c:/repo/Card.tsx", "win32")).toBe(
+      "c:/repo/Card.tsx",
+    );
+    expect(parseDevAddress("C:\\app", "/@fs/C:/repo/Card.tsx", "win32")).toBe(
+      "C:/repo/Card.tsx",
+    );
+    expect(pathKey("C:\\app\\src\\Card.tsx", "win32")).toBe(
+      pathKey("c:/app/src/card.tsx", "win32"),
+    );
+    expect(pathKey("/app/src/Card.tsx", "linux")).not.toBe(
+      pathKey("/app/src/card.tsx", "linux"),
+    );
   });
 });
 

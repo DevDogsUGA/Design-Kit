@@ -1,6 +1,15 @@
 /** Which files of the app the open previews have, and through which address. */
-import { readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  win32,
+} from "node:path";
 import {
   fileSpecifiers,
   SCRIPT_FILE,
@@ -9,6 +18,7 @@ import {
   withoutQuery,
   withoutTilde,
 } from "../core/imports";
+import { createAliasFinder } from "../core/paths";
 import { toPosixPath } from "../core/stories";
 import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
 
@@ -25,6 +35,15 @@ export const isScript = (file: string): boolean => SCRIPT_FILE.test(file);
 /** A path in the form that this folder compares, also on Windows. */
 export const pathOf = (...parts: string[]): string =>
   toPosixPath(resolve(...parts));
+
+/** Canonical map key for a normalized path. Ignores case on Windows only. */
+export function pathKey(
+  file: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const normalized = toPosixPath(file);
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
 
 /** The studio writes these at every action, and no preview shows them. */
 export function isOwnFile(path: string): boolean {
@@ -63,22 +82,50 @@ export function stampOf(file: string): string | undefined {
 const isFile = (path: string): boolean =>
   statSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
-/** The file behind an address of the dev server, or null for anything else. */
-export function fileAtAddress(root: string, address: string): string | null {
-  let path: string;
+const isDirectory = (path: string): boolean =>
+  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+
+function realPathOf(file: string): string | null {
   try {
-    path = decodeURIComponent(new URL(address, "http://localhost").pathname);
+    return pathOf(realpathSync(file));
   } catch {
     return null;
   }
-  if (/^\/@(?!fs\/)|\/node_modules\/|\0/.test(path)) return null;
-  const outside = path.startsWith("/@fs/") ? path.slice("/@fs".length) : null;
+}
+
+/** Pure path resolution for a dev server URL, testable with Windows paths on Linux. */
+export function parseDevAddress(
+  root: string,
+  address: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(new URL(address, "http://localhost").pathname);
+  } catch {
+    return null;
+  }
+  if (/^\/@(?!fs\/)|\/node_modules\/|\0/.test(pathname)) return null;
+  const outside = pathname.startsWith("/@fs/")
+    ? pathname.slice("/@fs".length)
+    : null;
   // `/@fs/C:/app/a.ts` on Windows, and `/@fs/home/app/a.ts` elsewhere.
-  const file =
-    outside === null
-      ? pathOf(join(root, path))
-      : pathOf(outside.replace(/^\/(?=[a-z]:)/i, ""));
-  return isFile(file) ? file : null;
+  if (platform === "win32") {
+    const resolved =
+      outside === null
+        ? win32.resolve(root, pathname.replace(/^\/+/, ""))
+        : win32.resolve(outside.replace(/^\/(?=[a-z]:)/i, ""));
+    return toPosixPath(resolved);
+  }
+  return outside === null
+    ? toPosixPath(posix.resolve(toPosixPath(root), pathname.replace(/^\/+/, "")))
+    : toPosixPath(posix.resolve(outside.replace(/^\/(?=[a-z]:)/i, "")));
+}
+
+/** The file behind an address of the dev server, or null for anything else. */
+export function fileAtAddress(root: string, address: string): string | null {
+  const file = parseDevAddress(root, address);
+  return file !== null && isFile(file) ? file : null;
 }
 
 /** The address without the time that a hot update adds. */
@@ -98,6 +145,8 @@ export interface PreviewFiles {
    */
   addressesOf: (file: string) => string[];
   has: (file: string) => boolean;
+  /** Tracked file paths matching `file` (including via a symlink realpath). */
+  match: (file: string) => string[];
   /** When a preview first asked for it, as in `Date.now()`. */
   firstAskedAt: (file: string) => number;
   /** When the first preview file was asked for, or 0 if none yet. */
@@ -109,6 +158,8 @@ export interface PreviewFiles {
   /** The text of a script at that time. */
   firstTextOf: (file: string) => string | null;
   all: () => string[];
+  /** Existing folders targeted by configured aliases. */
+  aliasFolders: () => string[];
   /** A file of the previews contains the name of this file. */
   isNamed: (file: string) => boolean;
   /** Runs when a new address is noted for a file. */
@@ -119,7 +170,11 @@ export function createPreviewFiles(
   root: string,
   aliases: () => readonly Alias[],
 ): PreviewFiles {
+  /** Map from pathKey(file) to display path. */
+  const display = new Map<string, string>();
   const addresses = new Map<string, Set<string>>();
+  /** Maps pathKey(realpath) -> Set<pathKey(logicalFile)> for symlinked files. */
+  const realLinks = new Map<string, Set<string>>();
   const firstAsked = new Map<
     string,
     {
@@ -130,32 +185,54 @@ export function createPreviewFiles(
     }
   >();
   /** The files that a sheet imports, for the time of the sheet. */
-  const imports = new Map<string, { stamp: string | undefined; files: string[] }>();
+  const imports = new Map<
+    string,
+    { stamp: string | undefined; files: string[] }
+  >();
   const noteListeners: ((file: string, address: string) => void)[] = [];
+  const tsconfigTargets = createAliasFinder(root);
   let earliest = 0;
 
-  function recordFirst(file: string) {
-    if (firstAsked.has(file)) return;
+  function linkRealPath(file: string, key: string) {
+    const real = realPathOf(file);
+    if (real === null) return;
+    const realKey = pathKey(real);
+    if (realKey === key) return;
+    const set = realLinks.get(realKey) ?? new Set();
+    set.add(key);
+    realLinks.set(realKey, set);
+  }
+
+  function recordFirst(file: string): string {
+    const key = pathKey(file);
+    if (!display.has(key)) display.set(key, file);
+    linkRealPath(file, key);
+    if (firstAsked.has(key)) return key;
     const at = Date.now();
     if (earliest === 0) earliest = at;
     const stamp = stampOf(file);
     const bytes = readBytes(file);
-    const text = isScript(file) && bytes !== null ? bytes.toString("utf8") : null;
-    firstAsked.set(file, { at, stamp, bytes, text });
+    const text =
+      isScript(file) && bytes !== null ? bytes.toString("utf8") : null;
+    firstAsked.set(key, { at, stamp, bytes, text });
+    return key;
   }
 
-  function find(specifier: string, from: string): string | null {
-    const loader = from.endsWith(".css") ? "css" : "sass";
-    const text = withoutTilde(withoutQuery(specifier), loader);
-    const alias = aliases().find(({ find: one }) =>
-      typeof one === "string"
-        ? text === one || text.startsWith(`${one}/`)
-        : text.search(one) !== -1,
-    );
-    const path = alias ? text.replace(alias.find, alias.replacement) : text;
-    const base = isAbsolute(path) ? path : join(dirname(from), path);
+  function keysFor(file: string): string[] {
+    const key = pathKey(file);
+    const found = new Set<string>([key]);
+    for (const linked of realLinks.get(key) ?? []) found.add(linked);
+    const real = realPathOf(file);
+    if (real !== null) {
+      const realKey = pathKey(real);
+      for (const linked of realLinks.get(realKey) ?? []) found.add(linked);
+    }
+    return [...found];
+  }
+
+  function probeSheet(base: string): string | null {
     const folder = dirname(base);
-    const name = base.slice(folder.length + 1);
+    const name = basename(base);
     for (const one of [name, `_${name}`, `${name}/index`, `${name}/_index`])
       for (const extension of ["", ".css", ".scss", ".sass", ".less"]) {
         const file = join(folder, one + extension);
@@ -164,74 +241,154 @@ export function createPreviewFiles(
     return null;
   }
 
+  function find(specifier: string, from: string): string | null {
+    const loader = from.endsWith(".css") ? "css" : "sass";
+    const text = withoutTilde(withoutQuery(specifier), loader);
+    const alias = aliases().find(({ find: one }) =>
+      typeof one === "string"
+        ? one.endsWith("/")
+          ? text.startsWith(one)
+          : text === one || text.startsWith(`${one}/`)
+        : text.search(one) !== -1,
+    );
+    if (alias) {
+      const replaced = text.replace(alias.find, alias.replacement);
+      const base = isAbsolute(replaced) ? replaced : resolve(root, replaced);
+      return probeSheet(base);
+    }
+    // Root-relative Vite imports like `@import "/src/parts/tokens.css"` resolve from root.
+    if (text.startsWith("/")) {
+      return probeSheet(join(root, text)) ?? probeSheet(text);
+    }
+    if (!text.startsWith(".")) {
+      for (const target of tsconfigTargets(text)) {
+        const hit = probeSheet(target);
+        if (hit !== null) return hit;
+      }
+    }
+    const base = isAbsolute(text) ? text : join(dirname(from), text);
+    return probeSheet(base);
+  }
+
   function importsOf(sheet: string): string[] {
+    const key = pathKey(sheet);
     const stamp = stampOf(sheet);
-    const known = imports.get(sheet);
+    const known = imports.get(key);
     if (known !== undefined && known.stamp === stamp) return known.files;
     const files = fileSpecifiers(readText(sheet) ?? "", sheet).flatMap(
       ({ text }) => find(text, sheet) ?? [],
     );
     const own = files.filter((file) => !file.includes("/node_modules/"));
-    imports.set(sheet, { stamp, files: own });
+    imports.set(key, { stamp, files: own });
     for (const file of own) recordFirst(file);
     return own;
   }
 
-  /** Each imported file, with the sheets that the previews load. */
+  /** Each imported file key, with the sheet keys that the previews load. */
   function imported(): Map<string, Set<string>> {
     const found = new Map<string, Set<string>>();
-    for (const sheet of [...addresses.keys()].filter(isSheet)) {
+    for (const sheetKey of addresses.keys()) {
+      const sheet = display.get(sheetKey);
+      if (sheet === undefined || !isSheet(sheet)) continue;
       const open = [sheet];
-      const seen = new Set(open);
+      const seen = new Set([sheetKey]);
       for (let one = open.pop(); one !== undefined; one = open.pop())
         for (const file of importsOf(one)) {
-          if (seen.has(file)) continue;
-          seen.add(file);
-          found.set(file, (found.get(file) ?? new Set()).add(sheet));
+          const depKey = pathKey(file);
+          if (seen.has(depKey)) continue;
+          seen.add(depKey);
+          found.set(depKey, (found.get(depKey) ?? new Set()).add(sheetKey));
           if (isSheet(file)) open.push(file);
         }
     }
     return found;
   }
 
+  function lookupFirst(file: string) {
+    for (const key of keysFor(file)) {
+      const entry = firstAsked.get(key);
+      if (entry !== undefined) return entry;
+    }
+    return undefined;
+  }
+
   return {
     note(address) {
       const file = fileAtAddress(root, address);
       if (file === null) return;
-      recordFirst(file);
+      const key = recordFirst(file);
       const clean = cleanAddress(address);
-      const known = addresses.get(file) ?? new Set();
+      const known = addresses.get(key) ?? new Set();
       const isNewAddress = !known.has(clean);
-      addresses.set(file, known.add(clean));
+      addresses.set(key, known.add(clean));
       if (isSheet(file)) {
         // Record initial stamps of imported stylesheets when the parent loads.
         const open = [file];
-        const seen = new Set(open);
+        const seen = new Set([key]);
         for (let one = open.pop(); one !== undefined; one = open.pop())
           for (const dep of importsOf(one)) {
-            if (seen.has(dep)) continue;
-            seen.add(dep);
+            const depKey = pathKey(dep);
+            if (seen.has(depKey)) continue;
+            seen.add(depKey);
             if (isSheet(dep)) open.push(dep);
           }
       }
       if (isNewAddress) for (const listen of noteListeners) listen(file, clean);
     },
     addressesOf(file) {
-      const sheets = imported().get(file) ?? [];
-      return [file, ...sheets].flatMap((one) => [
-        ...(addresses.get(one) ?? []),
-      ]);
+      const deps = imported();
+      const urls = new Set<string>();
+      for (const key of keysFor(file)) {
+        for (const url of addresses.get(key) ?? []) urls.add(url);
+        for (const sheetKey of deps.get(key) ?? [])
+          for (const url of addresses.get(sheetKey) ?? []) urls.add(url);
+      }
+      return [...urls];
     },
-    has: (file) => addresses.has(file) || imported().has(file),
-    firstAskedAt: (file) => firstAsked.get(file)?.at ?? 0,
+    has(file) {
+      const deps = imported();
+      return keysFor(file).some(
+        (key) => addresses.has(key) || deps.has(key),
+      );
+    },
+    match(file) {
+      const deps = imported();
+      const matched: string[] = [];
+      for (const key of keysFor(file)) {
+        if (!addresses.has(key) && !deps.has(key)) continue;
+        const shown = display.get(key);
+        if (shown !== undefined) matched.push(shown);
+      }
+      return matched;
+    },
+    firstAskedAt: (file) => lookupFirst(file)?.at ?? 0,
     earliestAskedAt: () => earliest,
-    firstStampOf: (file) => firstAsked.get(file)?.stamp,
-    firstBytesOf: (file) => firstAsked.get(file)?.bytes ?? null,
-    firstTextOf: (file) => firstAsked.get(file)?.text ?? null,
-    all: () => [...new Set([...addresses.keys(), ...imported().keys()])],
+    firstStampOf: (file) => lookupFirst(file)?.stamp,
+    firstBytesOf: (file) => lookupFirst(file)?.bytes ?? null,
+    firstTextOf: (file) => lookupFirst(file)?.text ?? null,
+    all() {
+      const keys = new Set([...addresses.keys(), ...imported().keys()]);
+      return [...keys].flatMap((key) => {
+        const shown = display.get(key);
+        return shown !== undefined ? [shown] : [];
+      });
+    },
+    aliasFolders() {
+      const folders = new Map<string, string>();
+      for (const { replacement } of aliases()) {
+        const target = isAbsolute(replacement)
+          ? pathOf(replacement)
+          : pathOf(root, replacement);
+        if (isDirectory(target)) folders.set(pathKey(target), target);
+      }
+      return [...folders.values()];
+    },
     isNamed(file) {
-      const name = file.slice(file.lastIndexOf("/") + 1);
-      return [...addresses.keys()].some((one) => readText(one)?.includes(name));
+      const name = basename(file);
+      return [...addresses.keys()].some((key) => {
+        const shown = display.get(key);
+        return shown !== undefined && readText(shown)?.includes(name) === true;
+      });
     },
     onNote(listen) {
       noteListeners.push(listen);
