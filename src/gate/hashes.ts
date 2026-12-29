@@ -258,7 +258,7 @@ const describeOnlyStory = (path: string, content: Buffer): ReviewHash => ({
   kind: "unknown",
   isOnlyStory: true,
   reasons: [
-    `The check cannot read a story of the type "${extname(path)}" or find the files behind it. Write it in TypeScript or JavaScript, or take this type out of "stories" in the config of Storybook`,
+    `The check cannot read a story of the type "${extname(path)}" or find the files behind it. Write it in TypeScript, JavaScript, MDX, Vue, Svelte or Astro, or take this type out of "stories" in the config of Storybook`,
   ],
   files: { [path]: hashSource(content) },
 });

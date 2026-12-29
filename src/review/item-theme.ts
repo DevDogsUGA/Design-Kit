@@ -50,21 +50,23 @@ export function createItemTheme({
     return { trace: () => NO_THEME, all: () => NO_THEME };
 
   const packagesOf = cached((file) =>
-    (files.load(file)?.imports ?? []).flatMap(
-      ({ text, names, isSearched }): FoundNames[] =>
-        (isSearched ? [] : files.resolveAll(text, file)).flatMap((target) =>
-          target.kind === "package"
-            ? [
-                scanner.read({
-                  // The package behind an alias, as the settings name it.
-                  path: target.chosen?.path ?? withoutQuery(text),
-                  from: target.chosen?.by ?? file,
-                  loader: loaderOf(file),
-                  ...(names && { names }),
-                }),
-              ]
-            : [],
-        ),
+    (files.load(file)?.imports ?? []).flatMap((entry): FoundNames[] =>
+      (entry.isSearched
+        ? []
+        : files.resolveAll(entry.text, file, false, entry)
+      ).flatMap((target) =>
+        target.kind === "package"
+          ? [
+              scanner.read({
+                // The package behind an alias, as the settings name it.
+                path: target.chosen?.path ?? withoutQuery(entry.text),
+                from: target.chosen?.by ?? file,
+                loader: entry.loader ?? loaderOf(file),
+                ...(entry.names && { names: entry.names }),
+              }),
+            ]
+          : [],
+      ),
     ),
   );
   const loaded = [

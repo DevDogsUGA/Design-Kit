@@ -6,7 +6,13 @@
 import { dirname, join, posix, resolve } from "node:path";
 import picomatch from "picomatch";
 import type * as TsMorph from "ts-morph";
-import { fileSpecifiers, SCRIPT_FILE, STYLE_FILE } from "../core/imports";
+import {
+  COMPONENT_FILE,
+  fileSpecifiers,
+  MDX_FILE,
+  SCRIPT_FILE,
+  STYLE_FILE,
+} from "../core/imports";
 import {
   loadTs,
   moduleSpecifiers,
@@ -152,9 +158,9 @@ interface StoriesEntry {
 /** As in Storybook, for an entry that names only a folder. */
 const DEFAULT_FILES = "**/*.@(mdx|stories.@(js|jsx|mjs|ts|tsx))";
 
-/** An addon can bring stories of another type, such as ".svelte". */
+/** An addon can bring stories of another type, such as ".marko". */
 export const isReadableStory = (file: string): boolean =>
-  SCRIPT_FILE.test(file) || file.endsWith(".mdx");
+  SCRIPT_FILE.test(file) || MDX_FILE.test(file) || COMPONENT_FILE.test(file);
 
 /**
  * Says which files of the app `stories` in `.storybook/main.*` names, of any

@@ -27,6 +27,7 @@ import {
 } from "../../src/gate/hashes";
 import { readDecideItems } from "../../src/gate/items";
 import { hashSource } from "../../src/review/approval-file";
+import { createSourceReader } from "../../src/review/sources";
 
 type Files = Record<string, string>;
 
@@ -2142,17 +2143,17 @@ describe("the files of the commit", () => {
 
   describe("a story that was a link before", () => {
     const LINK = "apps/web/src/ui/old.stories.tsx";
-    const TAG = "apps/web/src/ui/tag.stories.svelte";
+    const TAG = "apps/web/src/ui/tag.stories.marko";
     const files: Files = {
       "apps/web/.storybook/main.ts":
-        'export default { stories: ["../src/**/*.stories.@(tsx|svelte)"] };\n',
-      "shared/tag.svelte": "<p>One</p>\n",
-      "shared/link.svelte": "<p>One</p>\n",
+        'export default { stories: ["../src/**/*.stories.@(tsx|marko)"] };\n',
+      "shared/tag.marko": "<p>One</p>\n",
+      "shared/link.marko": "<p>One</p>\n",
     };
     const links: Files = {
       [LINK]: "card.stories.tsx",
-      [TAG]: "../../../../shared/link.svelte",
-      "shared/link.svelte": "tag.svelte",
+      [TAG]: "../../../../shared/link.marko",
+      "shared/link.marko": "tag.marko",
     };
     const edit = async (edit: Edit) =>
       listChanges(
@@ -2219,8 +2220,8 @@ describe("the files of the commit", () => {
         }),
       ).toEqual({ "ui/card": "changed", "ui/old": "unknown" });
       expect(
-        await edit({ files: { "shared/tag.svelte": "<p>2</p>\n" } }),
-      ).toEqual({ "ui/tag.stories.svelte": "unknown" });
+        await edit({ files: { "shared/tag.marko": "<p>2</p>\n" } }),
+      ).toEqual({ "ui/tag.stories.marko": "unknown" });
     });
 
     it("waits when a link leads to another file", async () => {
@@ -2229,10 +2230,10 @@ describe("the files of the commit", () => {
       });
       expect(
         await edit({
-          files: { "shared/same.svelte": "<p>One</p>\n" },
-          links: { "shared/link.svelte": "same.svelte" },
+          files: { "shared/same.marko": "<p>One</p>\n" },
+          links: { "shared/link.marko": "same.marko" },
         }),
-      ).toEqual({ "ui/tag.stories.svelte": "unknown" });
+      ).toEqual({ "ui/tag.stories.marko": "unknown" });
     });
 
     it.each([
@@ -3560,21 +3561,21 @@ describe("the stories in Storybook's config", () => {
     const { items } = await review({
       files: {
         ...main(
-          'export default { stories: ["../src/**/*.stories.@(ts|tsx|svelte|json|storyshot)"] };\n',
+          'export default { stories: ["../src/**/*.stories.@(ts|tsx|marko|json|storyshot)"] };\n',
         ),
-        "apps/web/src/ui/tag.stories.svelte": "<script></script>\n",
+        "apps/web/src/ui/tag.stories.marko": "<p>Tag</p>\n",
         "apps/web/src/ui/tag.stories.storyshot": "",
         "apps/web/src/ui/tag.stories.vue": "",
       },
     });
     expect(Object.keys(items).filter((path) => path.includes("/tag."))).toEqual(
-      ["apps/web/src/ui/tag.stories.svelte"],
+      ["apps/web/src/ui/tag.stories.marko"],
     );
-    expect(items["apps/web/src/ui/tag.stories.svelte"]).toEqual({
+    expect(items["apps/web/src/ui/tag.stories.marko"]).toEqual({
       kind: "unknown",
       isOnlyStory: true,
-      reasons: [expect.stringContaining('a story of the type ".svelte"')],
-      files: { "apps/web/src/ui/tag.stories.svelte": expect.any(String) },
+      reasons: [expect.stringContaining('a story of the type ".marko"')],
+      files: { "apps/web/src/ui/tag.stories.marko": expect.any(String) },
     });
   });
 
@@ -3801,5 +3802,445 @@ describe("compareItems", () => {
         after ? { constructor: after } : {},
       ),
     ).toEqual({ constructor: expected });
+  });
+});
+
+describe("Vue, Svelte and Astro files", () => {
+  const storyConfig =
+    'export default { stories: ["../src/**/*.stories.@(tsx|vue|svelte|astro)"] };\n';
+
+  it("tracks edits two imports deep behind TS stories and stories of each type", async () => {
+    const files: Files = {
+      "apps/web/.storybook/main.ts": storyConfig,
+      "apps/web/src/ui/v-icon.vue": "<template><i>v</i></template>\n",
+      "apps/web/src/ui/v-box.vue":
+        '<script setup lang="ts">import Icon from "./v-icon.vue";</script><template><Icon /></template>\n',
+      "apps/web/src/ui/v-host.stories.tsx":
+        'import Box from "./v-box.vue";\nexport default { component: Box };\n',
+      "apps/web/src/ui/v-box.stories.vue":
+        '<script setup lang="ts">import Box from "./v-box.vue";</script><template><Box /></template>\n',
+
+      "apps/web/src/ui/s-icon.svelte": "<i>s</i>\n",
+      "apps/web/src/ui/s-box.svelte":
+        '<script lang="ts">import Icon from "./s-icon.svelte";</script><Icon />\n',
+      "apps/web/src/ui/s-host.stories.tsx":
+        'import Box from "./s-box.svelte";\nexport default { component: Box };\n',
+      "apps/web/src/ui/s-box.stories.svelte":
+        '<script lang="ts">import Box from "./s-box.svelte";</script><Box />\n',
+
+      "apps/web/src/ui/a-icon.astro": "<i>a</i>\n",
+      "apps/web/src/ui/a-box.astro":
+        '---\nimport Icon from "./a-icon.astro";\n---\n<Icon />\n',
+      "apps/web/src/ui/a-host.stories.tsx":
+        'import Box from "./a-box.astro";\nexport default { component: Box };\n',
+      "apps/web/src/ui/a-box.stories.astro":
+        '---\nimport Box from "./a-box.astro";\n---\n<Box />\n',
+    };
+
+    const { before, changes: onVue } = await between(files, {
+      "apps/web/src/ui/v-icon.vue": "<template><i>v2</i></template>\n",
+    });
+    for (const key of [
+      "apps/web/src/ui/v-box.stories.vue",
+      "apps/web/src/ui/s-box.stories.svelte",
+      "apps/web/src/ui/a-box.stories.astro",
+    ]) {
+      expect(before[key]?.kind).toBe("known");
+    }
+    expect(onVue).toEqual({
+      "ui/v-host": "changed",
+      "ui/v-box.stories.vue": "changed",
+    });
+
+    const { changes: onSvelte } = await between(files, {
+      "apps/web/src/ui/s-icon.svelte": "<i>s2</i>\n",
+    });
+    expect(onSvelte).toEqual({
+      "ui/s-host": "changed",
+      "ui/s-box.stories.svelte": "changed",
+    });
+
+    const { changes: onAstro } = await between(files, {
+      "apps/web/src/ui/a-icon.astro": "<i>a2</i>\n",
+    });
+    expect(onAstro).toEqual({
+      "ui/a-host": "changed",
+      "ui/a-box.stories.astro": "changed",
+    });
+
+    const { changes: onUnrelated } = await between(files, {
+      "README.md": "Unrelated\n",
+    });
+    expect(onUnrelated).toEqual({});
+  });
+
+  it("reads multiple scripts, parser modes, block src, markup import() and type imports", async () => {
+    const files: Files = {
+      "apps/web/src/lib/a.ts": "export const a = 1;\n",
+      "apps/web/src/lib/b.ts": "export const b = 2;\n",
+      "apps/web/src/lib/c.ts": "export const c = 3;\n",
+      "apps/web/src/lib/d.ts": "export const d = 4;\n",
+      "apps/web/src/lib/e.ts": "export const e = 5;\n",
+      "apps/web/src/lib/tpl.html": "<p>tpl</p>\n",
+      "apps/web/src/lib/st.css": ".x { color: red; }\n",
+      "apps/web/src/lib/en.json": '{"hi":"hello"}\n',
+      "apps/web/src/lib/lazy.svelte": "<p>lazy</p>\n",
+      "apps/web/src/lib/types-only.ts": "export interface T { id: string }\n",
+      "apps/web/src/lib/inline-type.ts": "export interface U { id: string }\n",
+
+      "apps/web/src/ui/multi.vue": [
+        '<script lang="ts">const v = <string>x; import { a } from "../lib/a";</script>',
+        '<script setup lang="tsx">export const el = <div onClick={() => import("../lib/b")} />;</script>',
+        '<template src="../lib/tpl.html"></template>',
+        '<style src="../lib/st.css"></style>',
+        '<i18n src="../lib/en.json" />',
+      ].join("\n"),
+      "apps/web/src/ui/multi.stories.tsx":
+        'import M from "./multi.vue";\nexport default { component: M };\n',
+
+      "apps/web/src/ui/mod.svelte": [
+        '<script module lang="jsx">export const el = <div onClick={() => import("../lib/c")} />;</script>',
+        '<script lang="ts">',
+        'import type { T } from "../lib/types-only";',
+        'import { type U } from "../lib/inline-type";',
+        "export type Both = T & U;",
+        "</script>",
+        "{#await import('../lib/lazy.svelte') then m}<div />{/await}",
+      ].join("\n"),
+      "apps/web/src/ui/mod.stories.tsx":
+        'import M from "./mod.svelte";\nexport default { component: M };\n',
+
+      "apps/web/src/ui/front.astro": [
+        "---",
+        'import { d } from "../lib/d";',
+        "---",
+        "<div>{await import('../lib/e')}</div>",
+        '<script src="../lib/a.ts"></script>',
+      ].join("\n"),
+      "apps/web/src/ui/front.stories.tsx":
+        'import F from "./front.astro";\nexport default { component: F };\n',
+    };
+
+    const { before, changes: onTypeOnly } = await between(files, {
+      "apps/web/src/lib/types-only.ts": "export interface T { id: number }\n",
+    });
+    expect(onTypeOnly).toEqual({});
+
+    const multi = before["apps/web/src/ui/multi.stories.tsx"];
+    expect(multi?.kind).toBe("known");
+    expect(Object.keys(multi?.files ?? {})).toEqual(
+      expect.arrayContaining([
+        "apps/web/src/lib/a.ts",
+        "apps/web/src/lib/b.ts",
+        "apps/web/src/lib/tpl.html",
+        "apps/web/src/lib/st.css",
+        "apps/web/src/lib/en.json",
+      ]),
+    );
+
+    const mod = before["apps/web/src/ui/mod.stories.tsx"];
+    expect(mod?.kind).toBe("known");
+    expect(Object.keys(mod?.files ?? {})).toEqual(
+      expect.arrayContaining([
+        "apps/web/src/lib/c.ts",
+        "apps/web/src/lib/lazy.svelte",
+        "apps/web/src/lib/inline-type.ts",
+      ]),
+    );
+    expect(Object.keys(mod?.files ?? {})).not.toContain(
+      "apps/web/src/lib/types-only.ts",
+    );
+
+    const front = before["apps/web/src/ui/front.stories.tsx"];
+    expect(front?.kind).toBe("known");
+    expect(Object.keys(front?.files ?? {})).toEqual(
+      expect.arrayContaining([
+        "apps/web/src/lib/a.ts",
+        "apps/web/src/lib/d.ts",
+        "apps/web/src/lib/e.ts",
+      ]),
+    );
+
+    // Inline `type` in braces counts because each compiler treats it differently.
+    const { changes: onInlineType } = await between(files, {
+      "apps/web/src/lib/inline-type.ts": "export interface U { id: number }\n",
+    });
+    expect(onInlineType).toEqual({ "ui/mod": "changed" });
+  });
+
+  it("resolves css, postcss, scss, sass and less style blocks by their own loader", async () => {
+    const files: Files = {
+      "apps/web/src/styles/base.css": ".a { color: red; }\n",
+      "apps/web/src/styles/post.css": ".b { color: blue; }\n",
+      "apps/web/src/styles/_colors.scss": "$c: red;\n",
+      "apps/web/src/styles/_space.sass": "$s: 4px\n",
+      "apps/web/src/styles/vars.less": "@v: 1px;\n",
+      "apps/web/src/ui/styled.vue": [
+        "<template><div /></template>",
+        '<style>@import "../styles/base.css";</style>',
+        '<style lang="postcss">@import "../styles/post.css";</style>',
+        '<style lang="scss">@use "../styles/colors";</style>',
+        '<style lang="sass">\n@use "../styles/space"\n</style>',
+        '<style lang="less">@import "../styles/vars";</style>',
+      ].join("\n"),
+      "apps/web/src/ui/styled.stories.tsx":
+        'import S from "./styled.vue";\nexport default { component: S };\n',
+    };
+
+    const { before, changes } = await between(files, {
+      "apps/web/src/styles/_colors.scss": "$c: green;\n",
+    });
+    const styled = before["apps/web/src/ui/styled.stories.tsx"];
+    expect(styled?.kind).toBe("known");
+    expect(Object.keys(styled?.files ?? {})).toEqual(
+      expect.arrayContaining([
+        "apps/web/src/styles/base.css",
+        "apps/web/src/styles/post.css",
+        "apps/web/src/styles/_colors.scss",
+        "apps/web/src/styles/_space.sass",
+        "apps/web/src/styles/vars.less",
+      ]),
+    );
+    expect(changes).toEqual({ "ui/styled": "changed" });
+  });
+
+  it("counts markup assets, public files and theme names without faulting on missing asset guesses", async () => {
+    const files: Files = {
+      "apps/web/src/assets/logo.png": "png-1",
+      "apps/web/src/assets/hero.png": "png-2",
+      "apps/web/public/images/banner.png": "public-1",
+      "apps/web/src/ui/media.vue": [
+        "<template>",
+        '  <div class="bg-card">',
+        '    <img src="../assets/logo.png" />',
+        '    <img src="~/assets/hero.png" />',
+        '    <img src="./does-not-exist.png" />',
+        '    <img src="~/assets/missing.png" />',
+        '    <img src="/images/banner.png" />',
+        "  </div>",
+        "</template>",
+      ].join("\n"),
+      "apps/web/src/ui/media.stories.tsx":
+        'import M from "./media.vue";\nexport default { component: M };\n',
+    };
+
+    const { before, changes: onAsset } = await between(files, {
+      "apps/web/src/assets/logo.png": "png-changed",
+    });
+    const media = before["apps/web/src/ui/media.stories.tsx"];
+    expect(media?.kind).toBe("known");
+    expect(Object.keys(media?.files ?? {})).toEqual(
+      expect.arrayContaining([
+        "apps/web/src/assets/logo.png",
+        "apps/web/src/assets/hero.png",
+        "apps/web/public/images/banner.png",
+        "apps/web/src/theme.css",
+      ]),
+    );
+    expect(onAsset).toEqual({ "ui/media": "changed" });
+
+    const { changes: onPublic } = await between(files, {
+      "apps/web/public/images/banner.png": "public-2",
+    });
+    expect(onPublic).toEqual({ "ui/media": "changed" });
+
+    const { changes: onTheme } = await between(files, {
+      "apps/web/src/theme.css": THEME.replace(
+        "--color-card: white",
+        "--color-card: gray",
+      ),
+    });
+    expect(onTheme).toEqual({
+      "ui/card": "changed",
+      "ui/media": "changed",
+    });
+  });
+
+  it("handles status tags for component files and stories of these types", async () => {
+    const files: Files = {
+      "apps/web/.storybook/main.ts": storyConfig,
+      "apps/web/src/ui/plain-v.vue": "<template><p>{{ tags }}</p></template>\n",
+      "apps/web/src/ui/plain-v.stories.tsx":
+        'import P from "./plain-v.vue";\nexport default { component: P, tags: ["proposed"] };\n',
+      "apps/web/src/ui/wrap.svelte":
+        "<script>export let composed;</script><slot />\n",
+      "apps/web/src/ui/with-dec.stories.tsx":
+        'import Wrap from "./wrap.svelte";\nexport default { decorators: [Wrap], tags: ["proposed"] };\n',
+      "apps/web/src/ui/direct.stories.svelte":
+        '<script>export const meta = { tags: ["proposed"] };</script><p>Hi</p>\n',
+    };
+
+    // Component that cannot receive Storybook tags does not break tag ignoring;
+    // decorator with `composed` and a .svelte story both count as changed.
+    const { changes } = await between(files, {
+      "apps/web/src/ui/plain-v.stories.tsx":
+        'import P from "./plain-v.vue";\nexport default { component: P, tags: ["agreed"] };\n',
+      "apps/web/src/ui/with-dec.stories.tsx":
+        'import Wrap from "./wrap.svelte";\nexport default { decorators: [Wrap], tags: ["agreed"] };\n',
+      "apps/web/src/ui/direct.stories.svelte":
+        '<script>export const meta = { tags: ["agreed"] };</script><p>Hi</p>\n',
+    });
+    expect(changes).toEqual({
+      "ui/with-dec": "changed",
+      "ui/direct.stories.svelte": "changed",
+    });
+  });
+
+  it("marks unknown languages and unclosed blocks as unknown with actionable reasons", async () => {
+    const { items } = await review({
+      files: {
+        "apps/web/src/ui/pug.vue": '<template lang="pug">p Hi</template>\n',
+        "apps/web/src/ui/pug.stories.tsx":
+          'import P from "./pug.vue";\nexport default { component: P };\n',
+        "apps/web/src/ui/coffee.svelte":
+          '<script lang="coffee">a = 1</script>\n',
+        "apps/web/src/ui/coffee.stories.tsx":
+          'import C from "./coffee.svelte";\nexport default { component: C };\n',
+        "apps/web/src/ui/stylus.astro":
+          '<style lang="stylus">.a\n  color red\n</style>\n',
+        "apps/web/src/ui/stylus.stories.tsx":
+          'import S from "./stylus.astro";\nexport default { component: S };\n',
+        "apps/web/src/ui/open-script.vue": '<script>import "./a";\n',
+        "apps/web/src/ui/open-script.stories.tsx":
+          'import O from "./open-script.vue";\nexport default { component: O };\n',
+        "apps/web/src/ui/open-style.svelte": '<style>.a { color: red; }\n',
+        "apps/web/src/ui/open-style.stories.tsx":
+          'import O from "./open-style.svelte";\nexport default { component: O };\n',
+        "apps/web/src/ui/open-front.astro": '---\nimport "./a";\n',
+        "apps/web/src/ui/open-front.stories.tsx":
+          'import O from "./open-front.astro";\nexport default { component: O };\n',
+      },
+    });
+
+    const check = (name: string, pattern: RegExp) => {
+      const entry = items[`apps/web/src/ui/${name}.stories.tsx`];
+      expect(entry?.kind).toBe("unknown");
+      expect(entry?.files).toBeNull();
+      expect(reasonsOf(entry!)).toEqual([expect.stringMatching(pattern)]);
+    };
+    check("pug", /apps\/web\/src\/ui\/pug\.vue.*pug/i);
+    check("coffee", /apps\/web\/src\/ui\/coffee\.svelte.*coffee/i);
+    check("stylus", /apps\/web\/src\/ui\/stylus\.astro.*stylus/i);
+    check("open-script", /apps\/web\/src\/ui\/open-script\.vue.*script/i);
+    check("open-style", /apps\/web\/src\/ui\/open-style\.svelte.*style/i);
+    check("open-front", /apps\/web\/src\/ui\/open-front\.astro.*frontmatter/i);
+  });
+
+  it("finds hidden imports in Vue, Svelte and Astro files", async () => {
+    const files: Files = {
+      "apps/web/src/lib/hidden-v.ts": "export const v = 1;\n",
+      "apps/web/src/lib/hidden-s.ts": "export const s = 1;\n",
+      "apps/web/src/lib/hidden-a.ts": "export const a = 1;\n",
+      "apps/web/src/ui/hid.vue":
+        '<template><div title="<!--"></div></template>\n<script>const s = "<script>"; import { v } from "../lib/hidden-v";</script>\n',
+      "apps/web/src/ui/hid-v.stories.tsx":
+        'import H from "./hid.vue";\nexport default { component: H };\n',
+      "apps/web/src/ui/hid.svelte":
+        '<!-- <script> -->\n<script>import { s } from "../lib/hidden-s";</script>\n',
+      "apps/web/src/ui/hid-s.stories.tsx":
+        'import H from "./hid.svelte";\nexport default { component: H };\n',
+      "apps/web/src/ui/hid.astro":
+        '---\nconst d = `\n---\n`;\nimport { a } from "../lib/hidden-a";\n---\n<p>---</p>\n',
+      "apps/web/src/ui/hid-a.stories.tsx":
+        'import H from "./hid.astro";\nexport default { component: H };\n',
+    };
+
+    const { changes } = await between(files, {
+      "apps/web/src/lib/hidden-v.ts": "export const v = 2;\n",
+      "apps/web/src/lib/hidden-s.ts": "export const s = 2;\n",
+      "apps/web/src/lib/hidden-a.ts": "export const a = 2;\n",
+    });
+    expect(changes).toEqual({
+      "ui/hid-v": "changed",
+      "ui/hid-s": "changed",
+      "ui/hid-a": "changed",
+    });
+  });
+
+  describe("imports that no file can satisfy", () => {
+    const unresolvedFiles: Files = {
+      // Generated tsconfig is ignored by Git and absent in the commit.
+      "apps/web/tsconfig.json": json({
+        extends: "./.nuxt/tsconfig.json",
+        compilerOptions: { paths: { "~/*": ["./src/*"] } },
+      }),
+      "apps/web/src/ui/unres-astro.astro":
+        '---\nimport { Image } from "astro:assets";\n---\n<Image />\n',
+      "apps/web/src/ui/unres-astro.stories.tsx":
+        'import A from "./unres-astro.astro";\nexport default { component: A };\n',
+      "apps/web/src/ui/unres-svelte.svelte":
+        '<script>import { x } from "$lib/x";</script><p>{x}</p>\n',
+      "apps/web/src/ui/unres-svelte.stories.tsx":
+        'import S from "./unres-svelte.svelte";\nexport default { component: S };\n',
+      "apps/web/src/ui/unres-vue.vue":
+        '<script setup>import { ref } from "#imports";</script><template><div /></template>\n',
+      "apps/web/src/ui/unres-vue.stories.tsx":
+        'import V from "./unres-vue.vue";\nexport default { component: V };\n',
+      "apps/web/src/ui/unres-alias.vue":
+        '<script setup>import { x } from "@/lib/x";</script><template><div /></template>\n',
+      "apps/web/src/ui/unres-alias.stories.tsx":
+        'import V from "./unres-alias.vue";\nexport default { component: V };\n',
+    };
+    let unresolvedItems: ReviewHashes | null = null;
+    const readUnresolved = async () =>
+      (unresolvedItems ??= (await review({ files: unresolvedFiles })).items);
+
+    it.each<[string, string]>([
+      ["astro:assets in .astro", "unres-astro"],
+      ["$lib/x in .svelte", "unres-svelte"],
+      ["#imports in .vue", "unres-vue"],
+      ["a generated tsconfig alias in .vue", "unres-alias"],
+    ])(
+      "falls back to every file of the app and stays known for %s",
+      async (_, name) => {
+        const items = await readUnresolved();
+        const entry = items[`apps/web/src/ui/${name}.stories.tsx`];
+        expect(entry?.kind).toBe("known");
+        // Every tracked file of the app counts, and its imports reach @acme/sdk too.
+        expect(standInsOf(entry!)).toEqual(["@acme/sdk", "web"]);
+        expect(Object.keys(entry?.files ?? {})).toEqual(
+          expect.arrayContaining([
+            "apps/web/src/lib/size.ts",
+            "apps/web/src/ui/plain.tsx",
+            "packages/sdk/src/index.ts",
+          ]),
+        );
+      },
+    );
+  });
+
+  it("also reads Vue, Svelte and Astro files in the studio reader", async () => {
+    const root = checkout({
+      files: {
+        "apps/web/src/ui/leaf.vue": "<template><span>leaf</span></template>\n",
+        "apps/web/src/ui/stem.vue":
+          '<script setup>import Leaf from "./leaf.vue";</script><template><Leaf /></template>\n',
+        "apps/web/src/ui/stem.stories.tsx":
+          'import Stem from "./stem.vue";\nexport default { component: Stem };\n',
+        "apps/web/src/ui/bad.vue": '<template lang="pug">p hi</template>\n',
+        "apps/web/src/ui/bad.stories.tsx":
+          'import Bad from "./bad.vue";\nexport default { component: Bad };\n',
+      },
+    });
+    const reader = createSourceReader({
+      appDir: join(root, "apps/web"),
+      config: {
+        schemaVersion: 1,
+        kitVersion: "0.5.0",
+        framework: "vite",
+        paths: { ...DEFAULT_PATHS, ui: "src/ui", theme: "src/theme.css" },
+      },
+    });
+    const result = await reader.read([
+      { id: "stem", kind: "component", file: "src/ui/stem.stories.tsx" },
+      { id: "bad", kind: "component", file: "src/ui/bad.stories.tsx" },
+    ]);
+    expect(Object.keys(result.stem?.files ?? {})).toEqual(
+      expect.arrayContaining(["src/ui/stem.vue", "src/ui/leaf.vue"]),
+    );
+    expect(result.stem?.problems).toBeUndefined();
+    expect(result.bad?.problems).toEqual([
+      { text: expect.stringMatching(/src\/ui\/bad\.vue.*pug/i), isHidden: true },
+    ]);
   });
 });

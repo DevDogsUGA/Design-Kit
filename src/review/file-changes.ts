@@ -1,5 +1,5 @@
 /** Compares the files of an approval with the files that the item has now. */
-import { MDX_FILE, SCRIPT_FILE } from "../core/imports";
+import { COMPONENT_FILE, MDX_FILE, SCRIPT_FILE } from "../core/imports";
 import type { ApprovalFile } from "./contract";
 import { leavesApp, type MissingFile, missingText } from "./repository";
 
@@ -96,7 +96,8 @@ export function missingFor(
 }
 
 const isOwnCode = (path: string): boolean =>
-  !leavesApp(path) && (SCRIPT_FILE.test(path) || MDX_FILE.test(path));
+  !leavesApp(path) &&
+  (SCRIPT_FILE.test(path) || MDX_FILE.test(path) || COMPONENT_FILE.test(path));
 
 /**
  * What to do about each missing file, without a full stop. `counts` is true for

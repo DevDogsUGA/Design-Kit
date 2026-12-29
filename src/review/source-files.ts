@@ -10,9 +10,11 @@ import {
   sep,
 } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { readComponentFile } from "../core/component-files";
 import type { DesignKitConfig } from "../core/config";
 import {
   besideStyle,
+  COMPONENT_FILE,
   fileSpecifiers,
   findLoadedFile,
   type Loader,
@@ -69,7 +71,7 @@ import { namesIn } from "./theme-names";
 import { createTypeSettings } from "./type-imports";
 import { isRecord } from "./values";
 
-export const STORY_SUFFIX = /\.stories\.[cm]?[jt]sx?$/;
+export const STORY_SUFFIX = /\.stories\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
 /** How long a first read may keep the server from other requests. */
 const MAX_TURN_MS = 25;
 
@@ -94,6 +96,8 @@ export interface SourceFile {
   names: ReadonlySet<string>;
   /** For a style sheet. */
   css: string | null;
+  /** Problems found while reading the file itself, such as an unknown block language. */
+  problems?: readonly Problem[];
   /** Only in a commit. True when code in the file takes `tags` from an object. */
   readsTags?: boolean;
   /**
@@ -161,6 +165,12 @@ export interface Problem {
   isHidden: boolean;
 }
 
+/** Details of one import needed to pick its loader and resolution rules. */
+export type ImportInfo = Pick<
+  ModuleSpecifier,
+  "loader" | "rule" | "isUnclear" | "isOptional"
+>;
+
 export interface OpenFiles {
   load: (file: string) => SourceFile | null;
   /**
@@ -178,7 +188,12 @@ export interface OpenFiles {
    * target. A package often names its source for the dev server and its built file
    * for a build, and a review must not wait for that file.
    */
-  resolveAll: (specifier: string, from: string, isType?: boolean) => Target[];
+  resolveAll: (
+    specifier: string,
+    from: string,
+    isType?: boolean,
+    info?: ImportInfo,
+  ) => Target[];
   /** False for a file of the app that an approval does not cover. */
   isFollowed: (file: string) => boolean;
   /** Where a path of the config leads, such as `paths.theme`. */
@@ -360,11 +375,19 @@ export function createSourceFiles(
       // The file went away after the check above.
       return null;
     }
+    const place = commit ? commit.nameOf(file) : keyOf(file);
+    const parsed = parse(content, file, commit !== undefined, place);
     const source = {
       stamp,
       hash: hashSource(content),
-      ...parse(content, file, commit !== undefined),
-      ...(commit && parseTags(content, file, isInside(storybookFolder, file))),
+      ...parsed,
+      ...(commit &&
+        parseTags(
+          content,
+          file,
+          isInside(storybookFolder, file),
+          parsed.imports,
+        )),
     };
     cache.set(file, source);
     return source;
@@ -415,7 +438,12 @@ export function createSourceFiles(
           source = { ...source, imports };
         }
         // The settings can change without the file, so they are not in its cache.
-        source &&= markTypes(source, () => settingsFor(file).keepsInline);
+        // Compilers for Vue, Svelte and Astro treat inline `type` imports in
+        // braces differently, so those always count.
+        source &&= markTypes(
+          source,
+          () => COMPONENT_FILE.test(file) || settingsFor(file).keepsInline,
+        );
         sources.set(file, source);
       }
       return source;
@@ -441,24 +469,122 @@ export function createSourceFiles(
       specifier: string,
       from: string,
       isType = false,
+      info?: ImportInfo,
     ): Target[] {
-      const sheet = sheetImport(specifier, from);
-      const others = sheet ? findOthers(specifier, from, sheet.loaders) : [];
-      const isOnlyThere =
-        others.length > 0 && resolveAny(specifier, from, false) === null;
-      const all = isOnlyThere ? [] : resolveModes(specifier, from, isType);
-      for (const other of others) {
-        const isKnown = all.some((target) =>
-          target.kind === "file" && other.kind === "file"
-            ? target.file === other.file
-            : target.kind === other.kind,
-        );
-        if (!isKnown) all.push(other);
+      if (SHEET_FILE.test(from)) {
+        const sheet = sheetImport(specifier, from);
+        const others = sheet ? findOthers(specifier, from, sheet.loaders) : [];
+        const isOnlyThere =
+          others.length > 0 && resolveAny(specifier, from, false) === null;
+        const all = isOnlyThere ? [] : resolveModes(specifier, from, isType);
+        appendUnique(all, others);
+        // A guess with nothing behind it is no path. A hidden file is something.
+        return sheet?.isGuess
+          ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
+          : all;
       }
-      // A guess with nothing behind it is no path. A hidden file is something.
-      return sheet?.isGuess
-        ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
-        : all;
+      if (
+        info &&
+        (info.loader !== undefined ||
+          info.rule !== undefined ||
+          info.isUnclear ||
+          info.isOptional)
+      ) {
+        const primary: Loader = info.loader ?? loaderOf(from);
+        if (!isSheetLoader(primary) && info.rule === "guess") {
+          return resolveMarkupGuess(specifier, from);
+        }
+        const meta: SheetMeta = {
+          isUnclear: info.isUnclear === true,
+          isOptional: info.isOptional === true,
+          isGuess: info.rule === "guess",
+        };
+        const loaders = isSheetLoader(primary)
+          ? loadersOf(from, info)
+          : [primary];
+        const others = isSheetLoader(primary)
+          ? findOthers(specifier, from, loaders, primary, meta)
+          : [];
+        const isOnlyThere =
+          others.length > 0 &&
+          resolveAny(specifier, from, false, primary, meta) === null;
+        const all = isOnlyThere
+          ? []
+          : resolveModes(specifier, from, isType, primary, meta);
+        appendUnique(all, others);
+        return meta.isGuess
+          ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
+          : all;
+      }
+      return resolveModes(specifier, from, isType);
+    }
+
+    /**
+     * Resolves a markup asset path such as `<img src="./logo.png">` or
+     * `src="@/assets/logo.png"`. Counts the file when the path leads to one,
+     * flags a hidden link, and ignores paths that lead nowhere.
+     */
+    function resolveMarkupGuess(specifier: string, from: string): Target[] {
+      const path = withoutQuery(specifier);
+      if (path.startsWith("#")) {
+        const mapped = finder.findImport(path, from, "script", false);
+        if (!mapped) return [NO_TARGET];
+        if (/^\.{1,2}\//.test(mapped.target)) {
+          const wanted = join(dirname(mapped.from), mapped.target);
+          const file = findFile(wanted, "script");
+          if (file !== null) {
+            return [
+              withChoice(
+                mapped.from,
+                mapped.target,
+                followPath(wanted, file, mapped.from, "script"),
+              ),
+            ];
+          }
+          const reason =
+            commit && isInside(commit.root, wanted)
+              ? commit.hiddenBy(wanted)
+              : null;
+          return [reason ? hidden(reason) : NO_TARGET];
+        }
+        const entry = finder.find(mapped.target, mapped.from, "script", false);
+        const file = entry?.target ? findFile(entry.target, "script") : null;
+        return file !== null
+          ? [
+              withChoice(
+                mapped.from,
+                mapped.target,
+                followPath(entry!.target!, file, mapped.from, "script"),
+              ),
+            ]
+          : [NO_TARGET];
+      }
+      const wanted = findWanted(path, from, "script");
+      if (wanted !== null) {
+        const file = findFile(wanted, "script");
+        if (file !== null) {
+          const target = followPath(wanted, file, from, "script");
+          if (!commit || target.kind !== "package" || /^[./]/.test(path))
+            return [target];
+          const folder = findSettingsFolder(commit, from);
+          const place = placeInCommit(commit, wanted);
+          const chosen = `./${toPosixPath(relative(folder, place))}`;
+          return [withChoice(join(folder, "tsconfig.json"), chosen, target)];
+        }
+        const reason =
+          commit && isInside(commit.root, wanted)
+            ? commit.hiddenBy(wanted)
+            : null;
+        return [reason ? hidden(reason) : NO_TARGET];
+      }
+      const entry = finder.find(path, from, "script", false);
+      if (entry?.target) {
+        const file = findFile(entry.target, "script");
+        if (file !== null) {
+          return [chosenBy(join(entry.folder, "package.json"), follow(file))];
+        }
+      }
+      return [NO_TARGET];
     }
 
     /** What Vite loads, for the studio and for a build. */
@@ -466,18 +592,22 @@ export function createSourceFiles(
       specifier: string,
       from: string,
       isType: boolean,
+      loader = loaderOf(from),
+      meta?: SheetMeta,
     ): Target[] {
-      const target = resolve(specifier, from, isType);
+      const target = resolve(specifier, from, isType, false, loader, meta);
       // Only a package.json has another answer for a build.
       if (/^[./]/.test(specifier)) return [target];
       if (!commit && !(specifier.startsWith("#") && isInApp(from)))
         return [target];
-      const inBuild = resolve(specifier, from, isType, true);
+      const inBuild = resolve(specifier, from, isType, true, loader, meta);
       const counts =
         !isSameTarget(target, inBuild) &&
         (commit !== undefined ||
           (inBuild.kind === "file" && isInApp(inBuild.file)));
-      const alias = commit ? findBuiltAlias(commit, specifier, from) : [];
+      const alias = commit
+        ? findBuiltAlias(commit, specifier, from, loader)
+        : [];
       return counts ? [target, inBuild, ...alias] : [target, ...alias];
     }
 
@@ -493,8 +623,8 @@ export function createSourceFiles(
       commit: CommitFiles,
       specifier: string,
       from: string,
+      loader = loaderOf(from),
     ): Target[] {
-      const loader = loaderOf(from);
       const path = withoutQuery(specifier);
       if (loader !== "script" || /^[#/]/.test(path)) return [];
       const folder = findSettingsFolder(commit, from);
@@ -539,11 +669,14 @@ export function createSourceFiles(
       specifier: string,
       from: string,
       loaders: readonly Loader[],
+      primary = loaderOf(from),
+      meta?: SheetMeta,
     ): Target[] =>
       loaders.flatMap((loader): Target[] => {
-        if (loader === loaderOf(from)) return [];
-        if (resolveAny(specifier, from, false, loader) === null) return [];
-        const target = resolve(specifier, from, false, false, loader);
+        if (loader === primary) return [];
+        if (resolveAny(specifier, from, false, loader, meta) === null)
+          return [];
+        const target = resolve(specifier, from, false, false, loader, meta);
         if (target.kind === "file")
           return [{ kind: "file", file: target.file }];
         return target.kind === "unknown" ? [target] : [];
@@ -555,9 +688,10 @@ export function createSourceFiles(
       isType = false,
       isProduction = false,
       loader = loaderOf(from),
+      meta?: SheetMeta,
     ): Target {
-      const target = resolveAny(specifier, from, isProduction, loader);
-      if (target === null) return describeNowhere(specifier, from);
+      const target = resolveAny(specifier, from, isProduction, loader, meta);
+      if (target === null) return describeNowhere(specifier, from, meta);
       if (!commit) return target;
       // A build leaves the import of a type out, so its version is no problem.
       if (isType && target.kind !== "file") return NO_TARGET;
@@ -573,8 +707,9 @@ export function createSourceFiles(
       from: string,
       isProduction: boolean,
       loader = loaderOf(from),
+      meta?: SheetMeta,
     ): Target | null {
-      if (sheetImport(specifier, from)?.isUnclear) return null;
+      if ((meta ?? sheetImport(specifier, from))?.isUnclear) return null;
       const path = withoutQuery(specifier);
       // Vite looks in package.json first. An alias in tsconfig.json with the same
       // name can be there for the types.
@@ -593,7 +728,7 @@ export function createSourceFiles(
         const chosen = `./${toPosixPath(relative(folder, place))}`;
         return withChoice(join(folder, "tsconfig.json"), chosen, target);
       }
-      if (SHEET_FILE.test(from))
+      if (isSheetLoader(loader))
         return resolveFromSheet(path, from, loader, isProduction, wanted);
       if (/^[./#]/.test(path)) {
         if (wanted !== null) return describeMissing(wanted);
@@ -658,8 +793,13 @@ export function createSourceFiles(
     }
 
     /** Nobody may approve an item by accident while a file of it is unknown. */
-    function describeNowhere(specifier: string, from: string): Target {
-      const { isUnclear, isOptional } = sheetImport(specifier, from) ?? {};
+    function describeNowhere(
+      specifier: string,
+      from: string,
+      meta?: SheetMeta,
+    ): Target {
+      const { isUnclear, isOptional } =
+        meta ?? sheetImport(specifier, from) ?? {};
       if (isOptional && !isUnclear) return NO_TARGET;
       const place = commit ? commit.nameOf(from) : keyOf(from);
       return hidden(
@@ -1066,7 +1206,7 @@ export function createSourceFiles(
     ): string | null {
       const beside = besideStyle(path, from, commit?.isFile, loader);
       // Sass and Less look there first, and Vite does it for them.
-      if (beside !== null && SHEET_FILE.test(from)) return beside;
+      if (beside !== null && isSheetLoader(loader)) return beside;
       // An alias or a path from the root is about the app's own files.
       if (!isInApp(from))
         return /^\.{1,2}(\/|$)/.test(path)
@@ -1122,7 +1262,7 @@ export function createSourceFiles(
     ): string | null {
       if (!path.startsWith("/")) return null;
       const inApp = join(paths.appDir, path);
-      return findFile(inApp, SHEET_FILE.test(from) ? loader : "script")
+      return findFile(inApp, isSheetLoader(loader) ? loader : "script")
         ? inApp
         : join(paths.appDir, "public", path);
     }
@@ -1250,20 +1390,22 @@ export function createSourceFiles(
       for (const file of found) {
         const source = files.load(file);
         state.push(file, source?.stamp ?? "");
+        if (source?.problems) {
+          for (const problem of source.problems) state.push(problem.text);
+        }
         if (files.writesTypes(file)) state.push("writes types");
         // The files behind a type are often in no item. This reads them because
         // their names decide which export of an index file counts, and because an
         // approval from 0.5.0 has them.
-        const targets = (source?.imports ?? []).flatMap(
-          ({ text, names, isSearched, isType, inlineTypes }) => {
-            state.push(isType ? "type" : (inlineTypes ?? ""));
-            if (inlineTypes !== undefined) differs = true;
-            return files.resolveAll(text, file, isType).map((target) => ({
-              ...{ target, isSearched, isType },
-              isWhole: !names && !isSearched && !isType,
-            }));
-          },
-        );
+        const targets = (source?.imports ?? []).flatMap((entry) => {
+          const { text, names, isSearched, isType, inlineTypes } = entry;
+          state.push(isType ? "type" : (inlineTypes ?? ""));
+          if (inlineTypes !== undefined) differs = true;
+          return files.resolveAll(text, file, isType, entry).map((target) => ({
+            ...{ target, isSearched, isType },
+            isWhole: !names && !isSearched && !isType,
+          }));
+        });
         for (const { target, isSearched, isType, isWhole } of targets) {
           if (isWhole && target.kind === "file")
             differs ||= files.load(target.file)?.exports.isIndex === true;
@@ -1383,6 +1525,29 @@ function withoutPublished(text: string): string {
   }
 }
 
+interface SheetMeta {
+  isUnclear: boolean;
+  isOptional: boolean;
+  isGuess: boolean;
+}
+
+const isSheetLoader = (loader: Loader): boolean =>
+  loader === "less" ||
+  loader === "sass" ||
+  loader === "sass-use" ||
+  loader === "sass-import";
+
+function appendUnique(all: Target[], others: readonly Target[]): void {
+  for (const other of others) {
+    const isKnown = all.some((target) =>
+      target.kind === "file" && other.kind === "file"
+        ? target.file === other.file
+        : target.kind === other.kind,
+    );
+    if (!isKnown) all.push(other);
+  }
+}
+
 /**
  * Approvals from 0.5.0 have the names of an embedded file too, so only the check
  * of a commit leaves them out.
@@ -1391,16 +1556,24 @@ function parse(
   content: Buffer,
   file: string,
   isCommit = false,
+  place = file,
 ): Omit<SourceFile, "stamp" | "hash"> {
   // An image or a font names nothing.
   const text = content.includes(0) ? null : content.toString("utf8");
   const isScript = SCRIPT_FILE.test(file);
   const isStyle = STYLE_FILE.test(file);
-  const imports =
-    text !== null &&
-    (isScript || isStyle || SHEET_FILE.test(file) || MDX_FILE.test(file))
-      ? fileSpecifiers(text, file)
-      : [];
+  const isComponent = COMPONENT_FILE.test(file);
+  let imports: ModuleSpecifier[] = [];
+  let problems: Problem[] = [];
+  if (text !== null) {
+    if (isComponent) {
+      const scan = readComponentFile(text, file, place);
+      imports = scan.imports;
+      problems = scan.problems;
+    } else if (isScript || isStyle || SHEET_FILE.test(file) || MDX_FILE.test(file)) {
+      imports = fileSpecifiers(text, file);
+    }
+  }
   // A guess can be the name of a token, and a promotion does not change it.
   const paths = imports.filter(({ rule }) => rule !== "guess");
   return {
@@ -1411,7 +1584,7 @@ function parse(
         : { names: new Set(), reExports: [], isIndex: false },
     hasDecorators: text !== null && isScript && hasDecorators(text, file),
     component:
-      text !== null && STORY_SUFFIX.test(file)
+      text !== null && isScript && STORY_SUFFIX.test(file)
         ? storyComponentImport(text, file)
         : null,
     names:
@@ -1424,6 +1597,7 @@ function parse(
             ),
           ),
     css: isStyle ? text : null,
+    ...(problems.length > 0 && { problems }),
   };
 }
 
@@ -1432,15 +1606,29 @@ function parseTags(
   content: Buffer,
   file: string,
   isSetup: boolean,
+  imports: readonly ModuleSpecifier[] = [],
 ): Pick<SourceFile, "readsTags" | "tagReceivers" | "sameStatus"> {
   if (content.includes(0)) return { readsTags: false };
   const text = content.toString("utf8");
   const isStory = STORY_SUFFIX.test(file);
-  const same = isStory ? withSameStatus(content, file) : null;
+  const same = isStory && SCRIPT_FILE.test(file) ? withSameStatus(content, file) : null;
+  const setupComponentReceivers =
+    isSetup && COMPONENT_FILE.test(file)
+      ? [
+          ...new Set(
+            imports
+              .filter((entry) => !entry.isType && !entry.isSearched)
+              .map((entry) => entry.text),
+          ),
+        ]
+      : undefined;
   return {
     readsTags: readsTags(text, file),
     ...((same || (isSetup && SCRIPT_FILE.test(file))) && {
       tagReceivers: findTagReceivers(text, file, isStory),
+    }),
+    ...(setupComponentReceivers !== undefined && {
+      tagReceivers: setupComponentReceivers,
     }),
     ...(same && { sameStatus: hashSource(same) }),
   };
@@ -1468,7 +1656,7 @@ export function replaceSpecifiers(
 
 /** Its decorators and its setup can apply to every story. */
 const isStorybookFile = (name: string): boolean =>
-  /\.([cm]?[jt]sx?|mdx|css|json|html)$/.test(name);
+  /\.([cm]?[jt]sx?|mdx|vue|svelte|astro|css|json|html)$/.test(name);
 
 function listStorybookFiles(folder: string): string[] {
   if (!existsSync(folder)) return [];

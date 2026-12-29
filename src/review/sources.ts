@@ -452,13 +452,13 @@ export function createSourceReader({
       runningWith.set(start, running);
       // A set also visits what the loop adds.
       for (const file of running)
-        for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
-          if (isSearched || isType) continue;
-          for (const target of files.resolveAll(text, file)) {
+        for (const entry of load(file)?.imports ?? []) {
+          if (entry.isSearched || entry.isType) continue;
+          for (const target of files.resolveAll(entry.text, file, false, entry)) {
             if (target.kind === "file" && !themeFiles.has(target.file))
               running.add(target.file);
             if (target.kind === "built")
-              for (const entry of target.files) running.add(entry);
+              for (const item of target.files) running.add(item);
           }
         }
       return running;
@@ -538,18 +538,21 @@ export function createSourceReader({
       const seen = new Set([start]);
       // A set also visits what the loop adds.
       for (const file of seen) {
-        for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
+        const source = load(file);
+        if (source?.problems)
+          problems.push(...source.problems.filter((entry) => entry.isHidden));
+        for (const entry of source?.imports ?? []) {
           // The browser loads nothing for a type.
-          if (isSearched || isType) continue;
-          for (const target of files.resolveAll(text, file)) {
+          if (entry.isSearched || entry.isType) continue;
+          for (const target of files.resolveAll(entry.text, file, false, entry)) {
             const more = nothingReached();
             const behindIt =
               target.kind === "file" ? [target.file] : note(target, more);
-            problems.push(...more.problems.filter((entry) => entry.isHidden));
-            for (const entry of behindIt) {
-              if (loaderOf(entry) !== "script") {
-                if (!themeFiles.has(entry)) found.add(entry);
-              } else if (target.kind === "file") seen.add(entry);
+            problems.push(...more.problems.filter((item) => item.isHidden));
+            for (const item of behindIt) {
+              if (loaderOf(item) !== "script") {
+                if (!themeFiles.has(item)) found.add(item);
+              } else if (target.kind === "file") seen.add(item);
             }
           }
         }
@@ -578,21 +581,23 @@ export function createSourceReader({
       let found = reachedFrom.get(file);
       if (found) return found;
       found = { ...nothingReached(), running: [], showsTheme: false };
+      const source = load(file);
+      if (source?.problems) found.problems.push(...source.problems);
       const reached = new Set<string>();
       const running = new Set<string>();
-      const targets = (load(file)?.imports ?? []).flatMap(
-        ({ text, names, isSearched, isType, inlineTypes }, place) =>
-          // `load` says so only for a type that the build of the app leaves out.
-          isSearched || isType
-            ? []
-            : files.resolveAll(text, file).map((target, index) => ({
-                ...{ target, text, names, onlyRuns: inlineTypes !== undefined },
-                // A promotion can change the text of the import, but not its
-                // place.
-                line: (path: string) =>
-                  `${pathInHash(file)} ${place} ${path}${IN_BUILD[index]}`,
-              })),
-      );
+      const targets = (source?.imports ?? []).flatMap((entry, place) => {
+        const { text, names, isSearched, isType, inlineTypes } = entry;
+        // `load` says so only for a type that the build of the app leaves out.
+        return isSearched || isType
+          ? []
+          : files.resolveAll(text, file, false, entry).map((target, index) => ({
+              ...{ target, text, names, onlyRuns: inlineTypes !== undefined },
+              // A promotion can change the text of the import, but not its
+              // place.
+              line: (path: string) =>
+                `${pathInHash(file)} ${place} ${path}${IN_BUILD[index]}`,
+            }));
+      });
       for (const { target, text, names, onlyRuns, line } of targets) {
         for (const entry of note(target, found)) reached.add(entry);
         const choice = choiceOf(target);
