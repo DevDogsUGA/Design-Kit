@@ -119,7 +119,7 @@ jobs:
                 done
                 # The answer always has the number of this one.
                 if [ -z "$above" ]; then
-                  echo "::error::GitHub did not list the pull requests above number $COMMENTED, so this run does not check them. A success there can be wrong until the next daily run. To check one now, run this workflow by hand with its number."
+                  echo "::error::GitHub did not list the pull requests above number $COMMENTED, so this run does not check them. A success there can be wrong until a daily run looks at it. To check one now, run this workflow by hand with its number."
                 fi
                 pulls="$pulls $above"
               fi

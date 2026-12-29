@@ -66,6 +66,12 @@ describe("the addresses in a published preview", () => {
     ],
     ['<script src=" /a.js "></script>', '<script src="./a.js "></script>'],
     ["<SCRIPT SRC=/a.js></SCRIPT>", "<SCRIPT SRC=./a.js></SCRIPT>"],
+    ['<script src="&#47;a.js"></script>', '<script src="./a.js"></script>'],
+    ['<script src="&sol;a.js"></script>', '<script src="./a.js"></script>'],
+    [
+      '<noscript><script src="/a.js"></noscript><script src="/b.js"></script>',
+      '<noscript><script src="/a.js"></noscript><script src="./b.js"></script>',
+    ],
     [
       "<script>a('<b>');</script>\n<script\n  src = '/a.js'\n></script>",
       "<script>a('<b>');</script>\n<script\n  src = './a.js'\n></script>",
@@ -83,6 +89,8 @@ describe("the addresses in a published preview", () => {
     `<script data-note=' src="/a.js"'></script>`,
     '<script src="./a.js" src="/b.js"></script>',
     '<script src="/\\example.com/a.js"></script>',
+    '<script src="/\t/example.com/a.js"></script>',
+    '<script src="/&#x2F;example.com/a.js"></script>',
     '<script async></script>\n<img src="/a.png">',
   ])("leaves %s alone", (html) => {
     expect(fixScripts(html)).toBe(html);

@@ -6,21 +6,34 @@ export type PackageSources = NonNullable<
   NonNullable<DesignKitConfig["review"]>["packageSources"]
 >;
 
+export interface PackageSource {
+  /** From the folder of the package. */
+  path: string;
+  /**
+   * True when the entry leaves the extension out, as in `"dist/*.js": "src/*"`.
+   * The path can still have a dot, such as "src/button.parts".
+   */
+  lacksExtension: boolean;
+}
+
 /**
- * The paths behind `path`. All of them start at the folder of the package. Null
- * when no entry covers it. As in `exports` of a package.json, an entry without a
- * star wins, then the one with the longest text before the star, and then the
- * longest one.
+ * The sources of `path`. Null when no entry covers it. As in `exports` of a
+ * package.json, an entry without a star wins, then the one with the longest text
+ * before the star, and then the longest one.
  */
 export function findPackageSources(
   sources: PackageSources,
   name: string,
   path: string,
-): string[] | null {
+): PackageSource[] | null {
   if (!Object.hasOwn(sources, name)) return null;
   const entries = Object.entries(sources[name]!);
   const exact = entries.find(([key]) => !key.includes("*") && key === path);
-  if (exact) return listOf(exact[1]);
+  if (exact)
+    return listOf(exact[1]).map((text) => ({
+      path: text,
+      lacksExtension: !hasDot(text),
+    }));
   const [best] = entries
     .flatMap(([key, value]) => {
       const [start = "", end] = key.split("*");
@@ -31,15 +44,22 @@ export function findPackageSources(
         path.endsWith(end);
       if (!isMatch) return [];
       const middle = path.slice(start.length, path.length - end.length);
-      return [{ key, start, value, middle }];
+      return [{ key, start, end, value, middle }];
     })
     .sort(
       (a, b) => b.start.length - a.start.length || b.key.length - a.key.length,
     );
-  return best
-    ? listOf(best.value).map((text) => text.replace("*", () => best.middle))
-    : null;
+  if (!best) return null;
+  return listOf(best.value).map((text) => {
+    const source = text.replace("*", () => best.middle);
+    // The left side took the extension away, and the right side adds none.
+    const isCut = best.end.startsWith(".") && text.endsWith("*");
+    return { path: source, lacksExtension: isCut || !hasDot(source) };
+  });
 }
+
+/** Whether the last part of a path has a dot. */
+const hasDot = (path: string): boolean => /\.[^/]*$/.test(path);
 
 const listOf = (value: string | readonly string[]): string[] =>
   typeof value === "string" ? [value] : [...value];

@@ -1029,10 +1029,116 @@ describe("a package whose sources the app names", () => {
     }
   });
 
+  it("counts the source of a file that an alias chose", async () => {
+    const sources = {
+      "@acme/sdk": {
+        "dist/index.js": "src/index.ts",
+        "dist/red.js": "src/red",
+      },
+    } as never;
+    const more = {
+      // It imports nothing that is generated, or the whole package would count.
+      "packages/sdk/src/index.ts": "export const Logo = 1;\n",
+      "packages/sdk/src/red.ts": "export const Logo = 1;\n",
+      "apps/web/tsconfig.json": json({
+        compilerOptions: {
+          paths: {
+            "~/*": ["./src/*"],
+            "@acme/sdk": ["../../packages/sdk/dist/red.js"],
+          },
+        },
+      }),
+    };
+    const badge = { "ui/badge": "changed" };
+    const edits: [string, object][] = [
+      ["src/red.ts", badge],
+      ["src/index.ts", badge],
+      ["src/unused.ts", {}],
+    ];
+    for (const [path, expected] of edits) {
+      const edit = { [`packages/sdk/${path}`]: "export const Logo = 2;\n" };
+      expect(await changesOf(edit, more, sources)).toEqual(expected);
+    }
+  });
+
+  it("keeps the sources of one folder with two names apart", async () => {
+    const dependencies = {
+      ...WEB.dependencies,
+      "@acme/legacy": "workspace:@acme/sdk@*",
+    };
+    const more = {
+      "packages/sdk/src/index.ts": "export const Logo = 1;\n",
+      "apps/web/package.json": json({ ...WEB, dependencies }),
+      "apps/web/src/ui/plain.tsx": `import "@acme/legacy";\n${PLAIN}`,
+    };
+    const root = checkout({
+      ...{ ...INSTALL, files: more },
+      realLinks: {
+        ...INSTALL.realLinks,
+        "apps/web/node_modules/@acme/legacy": "../../../../packages/sdk",
+      },
+    });
+    const sources = {
+      "@acme/sdk": { "dist/index.js": "src/index.ts" },
+      "@acme/legacy": { "dist/index.js": "src/legacy.ts" },
+    };
+    const legacy = (text: string) =>
+      readReviewHashes({
+        root: checkout({
+          files: { ...more, "packages/sdk/src/legacy.ts": text },
+        }),
+        ...{ app: "apps/web", installed: root, packageSources: sources },
+      });
+    const plain = "apps/web/src/ui/plain.stories.tsx";
+    const [before, after] = [await legacy("1;\n"), await legacy("2;\n")];
+    expect(reasonsOf(after[plain]!)).toEqual([]);
+    expect(after[plain]).not.toEqual(before[plain]);
+    const badge = "apps/web/src/ui/badge.stories.tsx";
+    expect(after[badge]).toEqual(before[badge]);
+  });
+
+  it("counts a file behind a link to a folder", async () => {
+    const readme = "shared/tokens/README.md";
+    for (const source of ["tokens", "tokens/", "tokens/README.md"]) {
+      const at = async (text: string) => {
+        const { items, notes } = await readWith(
+          {
+            files: { ...files, [readme]: text, "shared/tokens/a.json": "1\n" },
+            links: { "packages/sdk/tokens": "../../shared/tokens" },
+          },
+          { "@acme/sdk": { "dist/index.js": source } } as never,
+        );
+        expect(notes).toEqual([]);
+        return items;
+      };
+      expect(listChanges(await at("One\n"), await at("Two\n"))).toEqual({
+        "ui/badge": "changed",
+      });
+    }
+  });
+
+  it("takes the whole package for a dot, and no file beside it", async () => {
+    const { items } = await readWith(
+      { files: { ...files, "packages/sdk.ts": "export {};\n" } },
+      { "@acme/sdk": { "dist/index.js": "." } } as never,
+    );
+    const item = items["apps/web/src/ui/badge.stories.tsx"]!;
+    const paths = Object.keys(item.files ?? {});
+    expect(paths).toContain("packages/sdk/src/unused.ts");
+    expect(paths).not.toContain("packages/sdk.ts");
+  });
+
+  it("names each source that is not there", async () => {
+    const gone = { "@acme/sdk": { "dist/*.js": ["one", "src/*", "two"] } };
+    const { notes } = await readWith({ files }, gone as never);
+    expect(notes).toHaveLength(2);
+  });
+
   it("takes no file with another extension for the named one", async () => {
     const sources = { "@acme/sdk": { "dist/index.js": "src/staged.ts" } };
     const more = {
       "packages/sdk/src/staged.tsx": "export {};\n",
+      "packages/sdk/src/staged.ts.ts": "export {};\n",
       "packages/sdk/seeds.json": "{}\n",
     };
     const edit = { "packages/sdk/seeds.json": "[]\n" };

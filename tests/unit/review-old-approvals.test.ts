@@ -1,8 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runDoctor } from "../../src/cli/doctor";
+import { sha256 } from "../../src/core/transaction";
 import { hashSource } from "../../src/review/approval-file";
 import { createReviewBook } from "../../src/review/book";
 import { listFileChanges } from "../../src/review/file-changes";
@@ -222,6 +229,43 @@ describe("with an import of a whole index file", () => {
     write(INDEX, `${lines.reverse().join("\n")}\n`);
     expect(listFileChanges(now.files, await readNow())).toEqual([
       { path: INDEX, kind: "changed" },
+    ]);
+  });
+});
+
+describe("with an index file behind a whole index file", () => {
+  /** The hash that 0.5.0 gave an index file, from its lines. */
+  const hashOf = (...lines: string[]) => sha256(lines.sort().join("\n"));
+  const setUp = (): Record<string, string> => {
+    const card = "src/ui/card.tsx";
+    edit(card, "export", 'import "~/more";\nexport');
+    mkdirSync(join(app, "src/more"));
+    write("src/more/index.ts", 'export { one } from "./inner";\n');
+    write(
+      "src/more/inner.ts",
+      'export { one } from "./state";\nexport { two } from "./other";\n',
+    );
+    write("src/more/state.ts", "export const one = 1;\n");
+    write("src/more/other.ts", "export const two = 2;\n");
+    const own = ["src/more/state.ts", "src/more/other.ts", card].map(
+      (path) => [path, hashSource(readFileSync(join(app, path)))] as const,
+    );
+    return {
+      ...APPROVAL.files,
+      ...Object.fromEntries(own),
+      "src/more/index.ts": hashOf("one one src/more/inner.ts"),
+      "src/more/inner.ts": hashOf("one one src/more/state.ts"),
+    };
+  };
+
+  it("still counts when the approval has every file that runs", async () => {
+    expect(listFileChanges(setUp(), await readNow())).toEqual([]);
+  });
+
+  it("ends for a file that runs and that nobody approved", async () => {
+    const { "src/more/other.ts": _, ...files } = setUp();
+    expect(listFileChanges(files, await readNow())).toEqual([
+      { path: "src/more/other.ts", kind: "new" },
     ]);
   });
 });

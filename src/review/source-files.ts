@@ -50,7 +50,11 @@ import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside } from "./commit-files";
 import { APPROVALS_FOLDER } from "./contract";
 import { isPlainPackage } from "./package-names";
-import { findPackageSources, type PackageSources } from "./package-sources";
+import {
+  findPackageSources,
+  type PackageSource,
+  type PackageSources,
+} from "./package-sources";
 import { createPackageFinder, type FoundPackage } from "./packages";
 import {
   findRepository,
@@ -428,8 +432,8 @@ export function createSourceFiles(
 
     /**
      * An alias in tsconfig.json with the name of an installed package can lead to
-     * a built file, which the commit lacks. The files then come from the package,
-     * and this stands for the file that the alias chose.
+     * a built file, which the commit lacks. A build can load that file or the one
+     * of the package, so both count.
      */
     function findBuiltAlias(
       commit: CommitFiles,
@@ -440,19 +444,14 @@ export function createSourceFiles(
       const path = withoutQuery(specifier);
       if (loader !== "script" || path.startsWith("#")) return [];
       const wanted = findWanted(path, from, loader);
-      if (
-        wanted === null ||
-        !commit.isSource(wanted) ||
+      const isBuilt =
+        wanted !== null &&
+        commit.isSource(wanted) &&
         // Vite loads no types.
-        /\.d\.[cm]?ts$/.test(wanted) ||
-        findFile(wanted, loader) !== null ||
-        !finder.find(path, from, loader)
-      )
-        return [];
-      const folder = findSettingsFolder(commit, from);
-      const chosen = `./${toPosixPath(relative(folder, wanted))}`;
-      const by = join(folder, "tsconfig.json");
-      return [withChoice(by, chosen, NO_TARGET)];
+        !/\.d\.[cm]?ts$/.test(wanted) &&
+        findFile(wanted, loader) === null &&
+        finder.find(path, from, loader) !== null;
+      return isBuilt ? [describeMissing(wanted)] : [];
     }
 
     /**
@@ -807,7 +806,8 @@ export function createSourceFiles(
       loader: Loader,
     ): Target {
       // Many files can import the same one, and each search looks at every path.
-      const key = `${loader} ${owner.folder} ${wanted}`;
+      // One folder can be installed under two names, each with its own sources.
+      const key = `${loader} ${owner.name} ${owner.folder} ${wanted}`;
       let target = built.get(key);
       if (!target) {
         target = findBuiltFile(owner, wanted, loader);
@@ -826,19 +826,18 @@ export function createSourceFiles(
       if (sources === null) return builtIn(owner);
       const files: string[] = [];
       const outside: string[] = [];
+      let isComplete = true;
       for (const source of sources) {
-        const at = join(owner.folder, source);
-        const behind = isInside(owner.folder, at) ? sourcesAt(at) : null;
-        if (behind) {
-          files.push(...behind.files);
-          outside.push(...behind.outside);
-        } else {
-          onNote(
-            `review.packageSources names ${source} as the source of ${path} in ${owner.name}, and there is no such file. So every file of the package counts.`,
-          );
-          return builtIn(owner);
-        }
+        const behind = sourcesAt(owner.folder, source);
+        files.push(...behind.files);
+        outside.push(...behind.outside);
+        if (behind.files.length > 0) continue;
+        isComplete = false;
+        onNote(
+          `review.packageSources names ${source.path} as the source of ${path} in ${owner.name}, and there is no such file. So every file of the package counts.`,
+        );
       }
+      if (!isComplete) return builtIn(owner);
       // An approval of the item would otherwise change its own hash.
       const counted = [...new Set(files)].filter(
         (file) => !isInside(approvals, file),
@@ -855,19 +854,24 @@ export function createSourceFiles(
     }
 
     /**
-     * What the commit has at a path: the file, or everything in the folder and
-     * each file whose name only adds an extension. An index file or a neighbor
-     * with another extension never stands for the rest. A link counts with what
-     * is behind it. Null when nothing is there.
+     * What the commit has at a path in a package: the file, or everything in the
+     * folder. A path that lacks its extension also stands for each file that only
+     * adds one. An index file or a neighbor with another extension never stands
+     * for the rest. A link counts with what is behind it.
      */
-    function sourcesAt(at: string) {
-      if (!commit!.isSource(at)) return null;
-      const all = ["", ...SOURCE_ENDINGS].map((ending) =>
-        commit!.listAll(at + ending),
-      );
-      const files = all.flatMap((entry) => entry.files);
-      const outside = all.flatMap((entry) => entry.outside);
-      return files.length > 0 ? { files, outside } : null;
+    function sourcesAt(
+      folder: string,
+      { path, lacksExtension }: PackageSource,
+    ): { files: string[]; outside: string[] } {
+      const at = join(folder, path).replace(/[\\/]+$/, "");
+      const all = ["", ...(lacksExtension ? SOURCE_ENDINGS : [])]
+        .map((ending) => at + ending)
+        .filter((one) => isInside(folder, one) && commit!.isSource(one))
+        .map((one) => commit!.listAll(one));
+      return {
+        files: all.flatMap((entry) => entry.files),
+        outside: all.flatMap((entry) => entry.outside),
+      };
     }
 
     /** Stands for a file that the package builds. */

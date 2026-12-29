@@ -250,6 +250,8 @@ export function createSourceReader({
     } = {},
   ): Record<string, ItemSources> {
     const { load } = files;
+    /** True for the hashes that an approval from 0.5.0 is compared with. */
+    const isOld = !withTypes && !forPages;
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
     const reachedFrom = new Map<string, Reached>();
@@ -321,9 +323,9 @@ export function createSourceReader({
       const { links } = more;
       const seen = new Set<string>();
       // A loop and not a recursion, because a chain can have thousands of files.
-      const queue = [{ file: start, wanted: names }];
+      const queue: Step[] = [{ file: start, wanted: names }];
       for (let step = queue.pop(); step; step = queue.pop()) {
-        const { file, wanted } = step;
+        const { file, wanted, hasNoLine = false } = step;
         const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
         if (!isIndex || ownersOf(file)) {
           found.add(file);
@@ -355,7 +357,7 @@ export function createSourceReader({
         };
         if (!wanted) more.whole.push(file);
         for (const name of wanted ?? [null]) {
-          const key = `${file}\n${name ?? ""}`;
+          const key = `${file}\n${name ?? ""}\n${hasNoLine}`;
           if (seen.has(key)) continue;
           seen.add(key);
           const holders = name === null ? values : holdersOf(name);
@@ -374,19 +376,26 @@ export function createSourceReader({
                 target.kind === "file"
                   ? lineOf(target) + query
                   : (choiceOf(target)?.path ?? specifier);
-              links.push([
-                file,
-                `${name ?? exported} ${next} ${path}${IN_BUILD[place]}`,
-              ]);
+              if (!hasNoLine)
+                links.push([
+                  file,
+                  `${name ?? exported} ${next} ${path}${IN_BUILD[place]}`,
+                ]);
               for (const entry of note(target, more)) found.add(entry);
-              // An import without a name runs everything behind this file, and
-              // not only what has the names of its exports.
-              const isWhole = name === null || next === null;
-              if (target.kind === "file")
+              if (target.kind !== "file") continue;
+              const to = { file: target.file, hasNoLine };
+              if (name !== null || next === null) {
                 queue.push({
-                  file: target.file,
-                  wanted: isWhole ? undefined : [next],
+                  ...to,
+                  wanted: next === null ? undefined : [next],
                 });
+                continue;
+              }
+              // An import without a name runs everything behind this file, and
+              // not only what has the names of its exports. The lines of 0.5.0
+              // have only those names, so the others give files and no line.
+              queue.push({ ...to, hasNoLine: hasNoLine || isOld });
+              if (isOld && !hasNoLine) queue.push({ ...to, wanted: [next] });
             }
           }
         }
@@ -794,6 +803,15 @@ export function createSourceReader({
       );
     }
   }
+}
+
+/** A file on the way through index files. */
+interface Step {
+  file: string;
+  /** The names that the import takes. Left out when it takes the whole file. */
+  wanted?: readonly string[] | undefined;
+  /** True when the way through this file gives no line for `Reached.links`. */
+  hasNoLine?: boolean;
 }
 
 /** What the names of one import lead to. */

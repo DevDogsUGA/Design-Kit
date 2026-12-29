@@ -75,10 +75,12 @@ export const ADDRESS_SCRIPT = `{
 
 /**
  * A comment, an element whose content is only text, or another tag. So a tag in a
- * comment, in a script or in the value of an attribute is no tag here.
+ * comment, in a script or in the value of an attribute is no tag here. A script
+ * with `<!--` can have the text `</script>` inside a string, and this does not
+ * know that.
  */
 const HTML_PART =
-  /<!--(?:-?>|[^]*?(?:--!?>|$))|<(script|style|textarea|title)(?=[\s/>])((?:[^"'>]|"[^"]*"|'[^']*')*)>[^]*?(?:<\/\1(?=[\s/>])|$)|<[a-z](?:[^"'>]|"[^"]*"|'[^']*')*>/gi;
+  /<!--(?:-?>|[^]*?(?:--!?>|$))|<(script|style|textarea|title|noscript|iframe|noembed|noframes|xmp)(?=[\s/>])((?:[^"'>]|"[^"]*"|'[^']*')*)>[^]*?(?:<\/\1(?=[\s/>])|$)|<[a-z](?:[^"'>]|"[^"]*"|'[^']*')*>/gi;
 const ATTRIBUTE =
   /([^\s"'/>=][^\s/>=]*)(?:(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'>][^\s>]*))?/g;
 
@@ -100,6 +102,18 @@ export const fixScripts = (html: string): string =>
     },
   );
 
+/** A character of an attribute, as itself or as a reference such as `&#47;`. */
+const character = (itself: string, code: number, name: string): string =>
+  `(?:${itself}|&#0*${code}(?!\\d);?|&#x0*${code.toString(16)}(?![\\da-f]);?|&${name};)`;
+const SLASH = character("/", 47, "sol");
+/** The browser removes these from the whole address. */
+const BREAK = `(?:${character("\\t", 9, "Tab")}|${character("\\n", 10, "NewLine")}|${character("\\r", 13, "CR")})`;
+/** The start of an address from the root, and not of one with another host. */
+const ROOT = new RegExp(
+  `^(["']?)(?:${BREAK}|${character("\\s", 32, "Space")})*${SLASH}(?!${BREAK}*(?:${SLASH}|${character("\\\\", 92, "bsol")}))`,
+  "i",
+);
+
 /** The browser ignores spaces around an address, and a second `src`. */
 function fixSource(attributes: string): string {
   let isFixed = false;
@@ -108,7 +122,7 @@ function fixSource(attributes: string): string {
     (all: string, name: string, equals = "", value = "") => {
       if (isFixed || name.toLowerCase() !== "src") return all;
       isFixed = true;
-      return name + equals + value.replace(/^(["']?)\s*\/(?![/\\])/, "$1./");
+      return name + equals + value.replace(ROOT, "$1./");
     },
   );
 }
