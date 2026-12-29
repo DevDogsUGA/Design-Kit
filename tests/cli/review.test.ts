@@ -196,6 +196,7 @@ appendFileSync("starts.txt", port + "\\n");
 const start = readFileSync("starts.txt", "utf8").trim().split("\\n").length;
 ${before}
 require("node:http").createServer((request, response) => {
+  response.setHeader("x-design-kit-token", process.env.DESIGN_KIT_REVIEW_TOKEN ?? "");
   response.end(request.url.startsWith("/__design-kit/edits") ? '{"edits":[]}' : "{}");
 }).listen(port, "127.0.0.1", () => { ${body} });
 `;
@@ -295,7 +296,9 @@ require("node:http").createServer((request, response) => {
     writeProject();
     writeStorybook(`
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
-require("node:http").createServer((_, response) => response.end("<p>")).listen(port, "127.0.0.1");
+require("node:http").createServer((_, response) => response.end("<p>")).listen(port, "127.0.0.1", () => {
+  console.log("Local: http://127.0.0.1:" + port + "/");
+});
 `);
     expect(await review()).toMatchObject({
       code: 3,
@@ -322,6 +325,7 @@ const { writeFileSync } = require("node:fs");
 const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 require("node:http").createServer((_, response) => response.end("{}")).listen(port, "127.0.0.1", () => {
+  console.log("Local: http://127.0.0.1:" + port + "/");
   writeFileSync("started.json", JSON.stringify({ child: child.pid, origin: process.env.DESIGN_KIT_REVIEW_ORIGIN }));
 });
 process.on("SIGTERM", () => {});
