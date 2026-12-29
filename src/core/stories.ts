@@ -1680,6 +1680,8 @@ export interface FileExports {
   reExports: ReExport[];
   /** True when the file only exports from other files. */
   isIndex: boolean;
+  /** Such as "use client". Not set for a file without one. */
+  directives?: string[];
 }
 
 /** Reads what a script file exports, and which files that comes from. */
@@ -1688,6 +1690,7 @@ export function fileExports(content: string, fileName: string): FileExports {
   const file = parseSource(ts, content, fileName);
   const names = new Set<string>();
   const reExports: ReExport[] = [];
+  const directives: string[] = [];
   let isIndex = true;
   for (const statement of file.statements) {
     if (ts.isExportDeclaration(statement)) {
@@ -1717,6 +1720,7 @@ export function fileExports(content: string, fileName: string): FileExports {
       ts.isExpressionStatement(statement) &&
       ts.isStringLiteral(statement.expression)
     ) {
+      directives.push(statement.expression.text);
       continue;
     }
     isIndex = false;
@@ -1744,7 +1748,10 @@ export function fileExports(content: string, fileName: string): FileExports {
       if (statement.name) names.add(statement.name.text);
     }
   }
-  return { names, reExports, isIndex: isIndex && reExports.length > 0 };
+  return {
+    ...{ names, reExports, isIndex: isIndex && reExports.length > 0 },
+    ...(directives.length > 0 && { directives }),
+  };
 }
 
 /**

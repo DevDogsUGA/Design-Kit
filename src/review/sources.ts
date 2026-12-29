@@ -787,7 +787,12 @@ export function createSourceReader({
       for (const [through, used] of lines) {
         // An item can also import the package.json itself.
         const own = found.get(through) ?? [];
-        found.set(through, sha256([...used].sort().concat(own).join("\n")));
+        // Approvals of the studio have no line for "use client".
+        const directives = (commit && load(through)?.exports.directives) ?? [];
+        found.set(
+          through,
+          sha256([...used].sort().concat(directives, own).join("\n")),
+        );
       }
       for (const file of indexes) {
         const source = load(file);

@@ -106,7 +106,7 @@ export const fixScripts = (html: string): string =>
  * The start of an address from the root. Two slashes, or a slash and a reference
  * such as `&#47;`, can start an address with another host, so those stay.
  */
-const ROOT = /^(["']?)\s*\/(?![\t\n\r]*[/\\&])/;
+const ROOT = /^(["']?)[\t\n\f\r ]*\/(?![\t\n\r]*[/\\&])/;
 
 /** The browser ignores spaces around an address, and a second `src`. */
 function fixSource(attributes: string): string {

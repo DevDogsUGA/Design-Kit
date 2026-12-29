@@ -52,6 +52,7 @@ import { APPROVALS_FOLDER } from "./contract";
 import { isPlainPackage } from "./package-names";
 import {
   findPackageSources,
+  hasEntries,
   type PackageSource,
   type PackageSources,
 } from "./package-sources";
@@ -445,7 +446,13 @@ export function createSourceFiles(
       const loader = loaderOf(from);
       const path = withoutQuery(specifier);
       if (loader !== "script" || path.startsWith("#")) return [];
-      const wanted = findWanted(path, from, loader);
+      const written = findWanted(path, from, loader);
+      // A path through node_modules leads to the package's folder in the commit.
+      const [, installed, rest] =
+        /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)([\\/].*)$/.exec(
+          written ?? "",
+        ) ?? [];
+      const wanted = installed ? commit.locate(installed) + rest : written;
       if (
         wanted === null ||
         !commit.isSource(wanted) ||
@@ -456,11 +463,11 @@ export function createSourceFiles(
         return [];
       const entry = finder.find(path, from, loader);
       if (!entry) return [];
+      // Only the same path is surely the same file: `index` can be `index.mjs`.
       const isOther =
         commit.isSource(entry.folder) &&
         isInside(entry.folder, wanted) &&
-        withoutScriptExtension(wanted) !==
-          withoutScriptExtension(entry.target ?? "");
+        wanted !== entry.target;
       const folder = findSettingsFolder(commit, from);
       const chosen = `./${toPosixPath(relative(folder, wanted))}`;
       const target = isOther ? everythingIn(entry) : NO_TARGET;
@@ -838,7 +845,7 @@ export function createSourceFiles(
       const sources = findPackageSources(packageSources, owner.name, path);
       // Only a package without any entry leaves its README out.
       if (sources === null)
-        return Object.hasOwn(packageSources, owner.name)
+        return hasEntries(packageSources, owner.name)
           ? everythingIn(owner)
           : builtIn(owner);
       const all = sources.map((source) => {
@@ -847,7 +854,7 @@ export function createSourceFiles(
           files.length === 0
             ? "there is no such file"
             : files.some((file) => commit!.hiddenBy(file))
-              ? "that is a link or leads through one"
+              ? "a link is on that path or in that folder"
               : null;
         if (problem)
           onNote(

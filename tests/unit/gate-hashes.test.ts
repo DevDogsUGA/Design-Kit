@@ -335,6 +335,14 @@ describe("the order of the exports in an index file", () => {
     expect((await between(withCode(code), swap)).changes).toEqual({});
   });
 
+  it("counts a new directive for an import of a name", async () => {
+    const code = 'import { size } from "~/lib";';
+    const edit = { [INDEX]: `"use client";\n${lines.join("\n")}\n` };
+    expect((await between(withCode(code), edit)).changes).toEqual({
+      "ui/plain": "changed",
+    });
+  });
+
   it("counts in an index file behind the first one", async () => {
     const inner = "apps/web/src/lib/inner.ts";
     const files = {
@@ -901,6 +909,16 @@ describe("a package whose sources the app names", () => {
     );
   });
 
+  it("notices a directive in the index file that an entry names", async () => {
+    const edit = { "packages/sdk/src/index.ts": `"use client";\n${INDEX}` };
+    expect(await changesOf(edit)).toEqual({ "ui/badge": "changed" });
+  });
+
+  it("leaves the README out when the entries of a package are empty", async () => {
+    const edit = { "packages/sdk/README.md": "# New\n" };
+    expect(await changesOf(edit, {}, { "@acme/sdk": {} } as never)).toEqual({});
+  });
+
   it("notices when exports lead to another built file", async () => {
     const exports = { ...SDK.exports, ".": "./dist/other.js" };
     expect(
@@ -974,6 +992,24 @@ describe("a package whose sources the app names", () => {
     expect(reasonsOf(outside["apps/web/src/ui/badge.stories.tsx"]!)[0]).toBe(
       "packages/sdk/src/index.ts is a link that leads out of the repository",
     );
+  });
+
+  it("stays readable for a named file next to a link out of the repository", async () => {
+    const kindWith = async (source: string) => {
+      const { items } = await readWith(
+        {
+          files: {
+            ...files,
+            "packages/sdk/src/index.ts": "export const Logo = 1;\n",
+          },
+          links: { "packages/sdk/src/docs": "../../../../docs" },
+        },
+        { "@acme/sdk": { "dist/index.js": source } } as never,
+      );
+      return items["apps/web/src/ui/badge.stories.tsx"]?.kind;
+    };
+    expect(await kindWith("src/index.ts")).toBe("known");
+    expect(await kindWith("src")).toBe("unknown");
   });
 
   it("never leads out of the package", async () => {
@@ -1064,21 +1100,35 @@ describe("a package whose sources the app names", () => {
     const badge = { "ui/badge": "changed" };
     const README = { "packages/sdk/README.md": "# New\n" };
 
-    it.each(["red.js", "red"])(
+    const PLACES = ["../../packages/sdk", "./node_modules/@acme/sdk"];
+
+    it.each(["red.js", "red", "index.cjs", "index"])(
       "counts everything there for another built file: %s",
       async (name) => {
-        const more = alias(`../../packages/sdk/dist/${name}`);
-        expect(await changesOf(README, more, sources)).toEqual(badge);
+        for (const place of PLACES)
+          expect([
+            place,
+            await changesOf(README, alias(`${place}/dist/${name}`), sources),
+          ]).toEqual([place, badge]);
       },
     );
 
-    it.each(["index.js", "index", "index.d.ts", "red.d.ts"])(
+    it.each(["index.js", "index.d.ts", "red.d.ts"])(
       "counts nothing more for the same file or for types: %s",
       async (name) => {
-        const more = alias(`../../packages/sdk/dist/${name}`);
-        expect(await changesOf(README, more, sources)).toEqual({});
+        for (const place of PLACES)
+          expect([
+            place,
+            await changesOf(README, alias(`${place}/dist/${name}`), sources),
+          ]).toEqual([place, {}]);
       },
     );
+
+    it("notices a switch between two built files in node_modules", async () => {
+      const to = (name: string) =>
+        alias(`./node_modules/@acme/sdk/dist/${name}.js`);
+      expect(await changesOf(to("blue"), to("red"), sources)).toEqual(badge);
+    });
 
     it("notices a switch between two generated files elsewhere", async () => {
       const to = (name: string) => alias(`./.storybook/generated/${name}.js`);
@@ -1146,7 +1196,7 @@ describe("a package whose sources the app names", () => {
         );
         expect(notes).toEqual([
           expect.stringContaining(
-            "and that is a link or leads through one. So",
+            "and a link is on that path or in that folder. So",
           ),
         ]);
         return items;

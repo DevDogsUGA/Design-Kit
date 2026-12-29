@@ -90,6 +90,8 @@ describe("the addresses in a published preview", () => {
     '<script src="/\t/example.com/a.js"></script>',
     '<script src="/&#x2F;example.com/a.js"></script>',
     '<script src="&#47;/example.com/a.js"></script>',
+    // A space that does not break the line is part of the address.
+    '<script src="\u00a0/a.js"></script>',
     '<script async></script>\n<img src="/a.png">',
   ])("leaves %s alone", (html) => {
     expect(fixScripts(html)).toBe(html);

@@ -1050,14 +1050,17 @@ try {
   const search = page.getByRole("searchbox", { name: "Find an item" });
   await search.focus();
   let most = 0;
-  let lostFocus = 0;
+  /** The longest time that a page held the focus, not how often it took it. */
+  let heldMs = 0;
+  let lostAt = null;
   while (await panel.getByRole("progressbar").isVisible()) {
     const [frames, isFocused] = await page.evaluate(() => [
       document.querySelectorAll(".checkFrames iframe").length,
       document.activeElement?.matches(".search input"),
     ]);
     most = Math.max(most, frames);
-    if (!isFocused) lostFocus += 1;
+    lostAt = isFocused ? null : (lostAt ?? Date.now());
+    if (lostAt !== null) heldMs = Math.max(heldMs, Date.now() - lostAt);
     await page.waitForTimeout(40);
   }
   const all = perStory * 7;
@@ -1079,9 +1082,9 @@ try {
   );
   check(
     "A play function does not keep the focus",
-    lostFocus <= 2 &&
+    heldMs < 500 &&
       (await search.evaluate((node) => node === document.activeElement)),
-    `${lostFocus} times without it`,
+    `${heldMs} ms without it`,
   );
   check(
     "Axe, a failed play function and an error are three findings",
