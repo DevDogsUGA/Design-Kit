@@ -14,8 +14,11 @@ const SECTIONS = [
   "optionalDependencies",
   "peerDependencies",
 ];
-/** Leads to a folder or a file. */
-const LOCAL_RANGE = /^(workspace|file|link|portal):/;
+/**
+ * A version, a range or a tag of the registry. Everything else can lead to a
+ * folder, also without a word such as "file:", as in "../render".
+ */
+const REGISTRY_RANGE = /^[^./:\\][^/:\\]*$/;
 /** Files that can set the version of a package for the whole repository. */
 const SHARED_FILES = ["pnpm-workspace.yaml", ".yarnrc.yml", "package.json"];
 
@@ -154,7 +157,7 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       asked.length > 0 &&
       asked.every(
         ({ section, range }) =>
-          !LOCAL_RANGE.test(range) &&
+          REGISTRY_RANGE.test(range) &&
           (section === "optionalDependencies" ||
             (section === "peerDependencies" &&
               valueOf(peer, "optional") === true)),
@@ -168,7 +171,11 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
     optionalOf(name, from) {
       const isOptional =
         [root, installed].every((base) => isOptionalIn(base, name, from)) &&
-        problemOf(name, from) === null;
+        problemOf(name, from) === null &&
+        // An override can lead to a folder too.
+        !SHARED_FILES.some((file) =>
+          linesAbout(name, readFrom(root, file), file).includes(name),
+        );
       folders ??= findFolders();
       // A range such as "^1.0.0" can also lead to a package of the repository.
       if (!isOptional || folders.has(name)) return null;

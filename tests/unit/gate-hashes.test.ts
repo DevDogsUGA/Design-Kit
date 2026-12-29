@@ -951,6 +951,10 @@ describe("a package whose sources the app names", () => {
       "packages/renderer/package.json": json({ name: "renderer" }),
       "packages/renderer/index.js": "export const a = 1;\n",
     };
+    const override = {
+      ...asks("^1.0.0"),
+      "pnpm-workspace.yaml": `${WORKSPACE}overrides:\n  renderer: link:packages/render\n`,
+    };
     const cases: [string, Files, Files, string][] = [
       ["both", asks("^1.0.0"), asks("^1.0.0"), "known"],
       // A pull request cannot give the mark, or a range, on its own.
@@ -960,8 +964,10 @@ describe("a package whose sources the app names", () => {
       ["no mark", asks("^1.0.0", false), asks("^1.0.0", false), "unknown"],
       // The package manager links a package of the repository.
       ["own", asks("^1.0.0"), { ...asks("^1.0.0"), ...own }, "unknown"],
-      ["folder", asks("workspace:*"), asks("workspace:*"), "unknown"],
+      ["override", override, override, "unknown"],
     ];
+    for (const range of ["workspace:*", "file:../render", "../render", ".."])
+      cases.push([range, asks(range), asks(range), "unknown"]);
     for (const [name, there, now, kind] of cases)
       expect([name, await kindWith(there, now)]).toEqual([name, kind]);
   });
