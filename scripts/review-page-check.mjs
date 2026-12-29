@@ -57,7 +57,7 @@ const hash = (digit) => digit.repeat(64);
 const HOSTILE = "<img src=x onerror=window.pwned=1>";
 const file = (name) => `${folder}/${name}`;
 /** What the check says about an approval of a lower pull request. */
-const BELOW = `Someone approved the same content below in the stack, so nobody has to review it here: ${file("tile.stories.tsx")}.`;
+const BELOW = "grace approved it in pull request 11.";
 /** In the public folder of the app, which Storybook copies to its root. */
 const PUBLIC_FILE = "page-check.svg";
 const publicFolder = join(app, "public");
@@ -307,7 +307,7 @@ function gateFile(change = {}, items = null) {
       },
     ],
     otherFiles: [diff("package.json")],
-    notes: ["pnpm-lock.yaml changed.", BELOW],
+    notes: ["pnpm-lock.yaml changed."],
     ...change,
   };
 }
@@ -447,6 +447,14 @@ try {
     { folder: "apps/other", id: "apps--other" },
   ];
   publish("15", gateFile({ apps }, two));
+  const [tileItem, ...rest] = gateFile().items;
+  publish(
+    "16",
+    gateFile({ change: { ...gateFile().change, id: "16" } }, [
+      { ...tileItem, approvedBelow: [BELOW] },
+      ...rest,
+    ]),
+  );
 
   const { server, origin } = await serve(site, Number(option("--port") ?? 0));
   servers.push(server);
@@ -484,6 +492,30 @@ try {
   const stored = () =>
     page.evaluate(() => JSON.stringify(Object.entries(sessionStorage)));
 
+  // ---- A component that someone approved below in a stack
+  await open("16");
+  await page.getByRole("heading", { name: "2 components to review" }).waitFor();
+  await shoot(page, "below");
+  const below = list().getByRole("region", {
+    name: "Approved below in the stack",
+  });
+  check(
+    "A component with an approval from below is in a group of its own",
+    (await below.getByRole("link").allInnerTexts()).join().includes(BELOW) &&
+      (await page.getByText("1 more component had an approval").isVisible()) &&
+      (await page
+        .getByRole("link", { name: `Start with ${HOSTILE}` })
+        .isVisible()),
+  );
+  await below.getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "Hello" }).waitFor();
+  await page.getByText("The content is the same here").waitFor();
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
+  check("A person can still approve it here", true);
+  await step("Finish");
+  await page.getByText("2 changed components without a mark.").waitFor();
+  check("The last step does not ask for a mark on it", true);
+
   // ---- The list
   await open("12");
   await shoot(page, "overview");
@@ -511,13 +543,6 @@ try {
     "The page says that the author's approval does not count",
     await page
       .getByText("ada is the author, so their own approval does not count.")
-      .isVisible(),
-  );
-  check(
-    "The notes name a component that someone approved below in a stack",
-    await page
-      .getByRole("region", { name: "Notes of the check" })
-      .getByText(BELOW)
       .isVisible(),
   );
 

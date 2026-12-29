@@ -11,6 +11,7 @@ import type { ReviewItem } from "./items";
 import { createPackageScanner } from "./package-names";
 import type { PackageSources } from "./package-sources";
 import { createPackageFinder } from "./packages";
+import { createPublicFiles } from "./public-files";
 import type { MissingFile } from "./repository";
 import {
   type Choice,
@@ -130,7 +131,8 @@ interface Reached {
  * trusted checkout, or a package whose built file the commit lacks. The files of
  * `.storybook` and what they import then count for every item, because a
  * decorator or a font there changes how each story looks. The files of `preview`
- * count for every item too, and what they import does not.
+ * count for every item too, and what they import does not. A public file counts
+ * for each item with a file that names its address.
  */
 export function createSourceReader({
   appDir,
@@ -160,6 +162,8 @@ export function createSourceReader({
     finder,
   );
   const { paths, keyOf, pathInHash } = sourceFiles;
+  // The studio does not look for them, or approvals from 0.5.0 would end.
+  const publicFiles = commit && createPublicFiles(commit, paths.appDir);
   const themeSheets = createThemeSheetReader(sourceFiles);
   const entryOf = ({ file }: SourceItem) => join(paths.appDir, file);
   let scanned = finder.version();
@@ -702,6 +706,7 @@ export function createSourceReader({
           ...preview,
           ...theme.built.flatMap((target) => target.quiet),
           ...[...all].flatMap((file) => importsOf(file).quiet),
+          ...[...all].flatMap((file) => publicFiles?.namedBy(file) ?? []),
         ].filter((file) => !all.has(file));
         // The types decide what such a file does, also those behind them.
         if (withTypes && [...all].some(files.writesTypes))

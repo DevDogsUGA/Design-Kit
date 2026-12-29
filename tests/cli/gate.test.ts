@@ -734,18 +734,26 @@ describe("a branch on top of another one", () => {
     git("switch", "--create", "feat/badge");
     writeComponent("badge", '"p-2"');
     commit("Badge");
-    const result = await runJson();
+    const out = join(folder, "gate.json");
+    const result = await runJson("--out", out);
+    const reasons = ["Ada approved it in the branch feat/card."];
     expect(result.gate).toMatchObject({
       state: "pending",
       items: [
         { story: BADGE, state: "waiting" },
-        {
-          story: CARD,
-          state: "approved",
-          reasons: ["Ada approved it in the branch feat/card."],
-        },
+        { story: CARD, state: "approved", reasons },
       ],
     });
+    // The page asks only for the other one.
+    const written = JSON.parse(readFileSync(out, "utf8"));
+    const itemOf = (story: string) =>
+      written.items.find((item: { story: string }) => item.story === story);
+    expect(itemOf(CARD)).toMatchObject({
+      state: "changed",
+      approvedBelow: reasons,
+    });
+    expect(itemOf(BADGE)).not.toHaveProperty("approvedBelow");
+    expect(written.notes.join()).not.toContain("approved");
 
     writeComponent("card", '"bg-card p-3"');
     commit("Another card");

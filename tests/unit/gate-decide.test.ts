@@ -475,11 +475,12 @@ describe("An approval of a change below in a stack", () => {
       state: "passed",
       text: "1 component reviewed.",
       lines: [
-        { state: "approved", reasons: ["ada approved it in pull request 12."] },
+        {
+          ...{ state: "approved", isFromBelow: true },
+          reasons: ["ada approved it in pull request 12."],
+        },
       ],
-      notes: [
-        `Someone approved the same content below in the stack, so nobody has to review it here: ${CARD}.`,
-      ],
+      notes: [],
     });
   });
 
@@ -584,24 +585,25 @@ describe("An approval of a change below in a stack", () => {
     const comments = [
       comment(ADA, [approve(CARD), approve("gone.stories.tsx")]),
     ];
-    const { notes } = run([], { below: [below(comments)] });
-    expect(notes).toHaveLength(1);
-    expect(notes[0]).not.toContain("gone");
+    expect(run([], { below: [below(comments)] }).notes).toEqual([]);
   });
 
-  it("names 20 stories in its note at most", () => {
-    const names = Array.from({ length: 22 }, (_, i) => `story${i}.stories.tsx`);
-    const { notes } = run([], {
-      items: names.map(changed),
-      below: [
-        below([
-          comment(
-            ADA,
-            names.map((name) => approve(name)),
-          ),
-        ]),
-      ],
-    });
-    expect(notes[0]).toContain("story19.stories.tsx and 2 more.");
+  it("names a request below that replaced the approval of the same person", () => {
+    const comments = [
+      comment(ADA, [approve(CARD)]),
+      comment(ADA, [refuse(CARD)]),
+    ];
+    expect(run([], { below: [below(comments)] }).lines).toMatchObject([
+      {
+        state: "waiting",
+        reasons: [
+          "ada asks for a change to it in pull request 12.",
+          "Nobody with write access has approved this version.",
+        ],
+      },
+    ]);
+    // It holds back nothing that someone approved here.
+    const here = [comment(BO, [approve(CARD)])];
+    expect(run(here, { below: [below(comments)] }).state).toBe("passed");
   });
 });

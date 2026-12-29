@@ -1021,9 +1021,23 @@ describe("a package whose sources the app names", () => {
     expect(await changesOf(unused, {}, gone as never)).toEqual({
       "ui/badge": "changed",
     });
+    // The whole package then has a script that imports a generated file.
     expect((await readWith({ files }, gone as never)).notes).toEqual([
       "review.packageSources names gone as the source of dist/index.js in @acme/sdk, and there is no such file. So every file of the package counts.",
+      expect.stringContaining("and none for src/generated/icons.js"),
     ]);
+  });
+
+  it("says that a built file has no entry, and that no package has the name", async () => {
+    const other = { "@acme/sdk": { "dist/theme.css": "scripts/theme.ts" } };
+    expect((await readWith({ files }, other as never)).notes).toEqual([
+      expect.stringContaining("@acme/sdk, and none for dist/index.js."),
+    ]);
+    const typo = { ...SOURCES, "@acme/sdks": { "dist/*.js": "src/*" } };
+    expect((await readWith({ files }, typo as never)).notes).toEqual([
+      "review.packageSources names the package @acme/sdks, and no package.json of the repository has that name. So these entries do nothing.",
+    ]);
+    expect((await readWith({ files })).notes).toEqual([]);
   });
 
   it("counts what is behind a link, and no link out of the repository", async () => {
@@ -1082,7 +1096,7 @@ describe("a package whose sources the app names", () => {
         { files: { ...files, ...more } },
         sources,
       );
-      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain("and there is no such file");
       const item = items["apps/web/src/ui/badge.stories.tsx"]!;
       expect(Object.keys(item.files ?? {})).toContain(
         "packages/sdk/src/unused.ts",
@@ -1264,11 +1278,9 @@ describe("a package whose sources the app names", () => {
           },
           { "@acme/sdk": { "dist/index.js": source } } as never,
         );
-        expect(notes).toEqual([
-          expect.stringContaining(
-            "and a link is on that path or in that folder. So",
-          ),
-        ]);
+        expect(notes[0]).toContain(
+          "and a link is on that path or in that folder. So",
+        );
         return items;
       };
       expect(listChanges(await at("One\n"), await at("Two\n"))).toEqual({
@@ -1291,7 +1303,9 @@ describe("a package whose sources the app names", () => {
   it("names each source that is not there", async () => {
     const gone = { "@acme/sdk": { "dist/*.js": ["one", "src/*", "two"] } };
     const { notes } = await readWith({ files }, gone as never);
-    expect(notes).toHaveLength(2);
+    expect(
+      notes.filter((note) => note.includes("there is no such file")),
+    ).toHaveLength(2);
   });
 
   it.each(["src/staged.ts", "src/staged.ts/"])(
@@ -2550,6 +2564,133 @@ describe("the HTML of Storybook's preview", () => {
     expect((await notesOf(gone)).notes).toEqual([
       "apps/web/.storybook/preview-body.html names setup.js, and no file of the app has that path. A change of it is not noticed.",
     ]);
+  });
+});
+
+describe("a public file that a component names by its address", () => {
+  const PEEK = "apps/web/public/a/peek.png";
+  const naming = (code: string, path = PEEK) => ({
+    "apps/web/src/ui/plain.tsx": `${PLAIN}export const more = <>${code}</>;\n`,
+    [path]: "one",
+  });
+  const changesOf = async (
+    files: Record<string, string>,
+    path = PEEK,
+    content: string | null = "two",
+  ) => (await between(files, { [path]: content })).changes;
+  const plain = { "ui/plain": "changed" };
+
+  it.each([
+    ['<img src="/a/peek.png" />'],
+    ["<img src='/a/peek.png?v=2' />"],
+    ['<img srcSet="/b.png 1x, /a/peek.png 2x" />'],
+    ["<i style={{ background: `url(/a/peek.png)` }} />"],
+    ['<img src={asset("a/peek.png")} />'],
+    ["<img src={`${base}/a/peek.png`} />"],
+    ['<img src="/base/a/peek.png" />'],
+    ["<img src={`/a/${name}.png`} />"],
+    ["<img src={`/a/pe${name}`} />"],
+    ['<img src={"/a/" + name} />'],
+  ])("opens the component for %s", async (code) => {
+    expect(await changesOf(naming(code))).toEqual(plain);
+    expect(await changesOf(naming(code), PEEK, null)).toEqual(plain);
+  });
+
+  it.each([
+    // An import leads to another file.
+    ['<img src={new URL("./a/peek.png", import.meta.url)} />'],
+    ['<img src="/a/peek.png.webp" />'],
+    ['<img src="/a/other-peek.png" />'],
+    ["<img src={`/${name}.png`} />"],
+    ["<img src={`/b/${name}.png`} />"],
+  ])("opens nothing for %s", async (code) => {
+    const beside = { "apps/web/src/ui/a/peek.png": "one" };
+    expect(await changesOf({ ...naming(code), ...beside })).toEqual({});
+  });
+
+  it("takes names with spaces, and no word for a name without a dot", async () => {
+    const spaced = "apps/web/public/my (new) logo.png";
+    for (const name of ["my (new) logo.png", "my%20(new)%20logo.png"])
+      expect(
+        await changesOf(naming(`<img src="/${name}" />`, spaced), spaced),
+      ).toEqual(plain);
+    const bare = "apps/web/public/size";
+    expect(await changesOf(naming("size", bare), bare)).toEqual({});
+    expect(await changesOf(naming('<a href="/size" />', bare), bare)).toEqual(
+      plain,
+    );
+  });
+
+  it("follows a public file to the next one, and one in a story", async () => {
+    const svg = "apps/web/public/a/frame.svg";
+    const files = {
+      ...naming('<img src="/a/frame.svg" />', svg),
+      [svg]: '<svg><image href="/a/peek.png" /></svg>',
+      [PEEK]: "one",
+      "apps/web/src/ui/card.stories.tsx": `${story("Card", "card")}export const Peek = { args: { src: "/a/peek.png" } };\n`,
+    };
+    expect(await changesOf(files)).toEqual({
+      "ui/card": "changed",
+      "ui/plain": "changed",
+    });
+    expect(await changesOf(files, svg, "<svg />")).toEqual(plain);
+  });
+
+  it("knows the folders that the configs name", async () => {
+    const image = '<img src="/peek.png" />';
+    const inStatic = "apps/web/static/peek.png";
+    const inAssets = "apps/web/assets/peek.png";
+    expect(await changesOf(naming(image, inStatic), inStatic)).toEqual({});
+    expect(
+      await changesOf(
+        {
+          ...naming(image, inStatic),
+          "apps/web/vite.config.ts":
+            'export default { publicDir: "static" };\n',
+        },
+        inStatic,
+      ),
+    ).toEqual(plain);
+    expect(
+      await changesOf(
+        {
+          ...naming(image, inAssets),
+          "apps/web/.storybook/main.ts":
+            'export default { staticDirs: ["../public", { from: "../assets", to: "/" }] };\n',
+        },
+        inAssets,
+      ),
+    ).toEqual(plain);
+  });
+
+  it("counts a link and the file behind it", async () => {
+    const files = {
+      "apps/web/src/ui/plain.tsx": naming('<img src="/a/peek.png" />')[
+        "apps/web/src/ui/plain.tsx"
+      ]!,
+      "brand/one.png": "one",
+      "brand/two.png": "one",
+    };
+    const readWith = async (target: string, more: Files = {}) =>
+      read(
+        checkout({
+          files: { ...files, ...more },
+          links: { [PEEK]: `../../../../brand/${target}` },
+        }),
+      );
+    const before = await readWith("one.png");
+    expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
+    const edit = { "brand/one.png": "new" };
+    expect(listChanges(before, await readWith("one.png", edit))).toEqual(plain);
+    expect(listChanges(before, await readWith("two.png"))).toEqual(plain);
+  });
+
+  it("reads a long text without an address in a short time", async () => {
+    const long = `export const picture = "data:image/png;base64,${"a/b+".repeat(500_000)}";\n`;
+    const files = { ...naming(""), "apps/web/src/lib/size.ts": long };
+    const start = performance.now();
+    await read(checkout({ files }));
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 });
 

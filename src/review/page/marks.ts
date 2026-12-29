@@ -31,6 +31,16 @@ export interface PageComment extends RecordComment {
 /** By `story`. A story of an older review can be missing in the page. */
 export type Marks = ReadonlyMap<string, Mark>;
 
+/** The changed items that the person still has to look at, in their order. */
+export const listOpen = (
+  items: readonly PageItem[],
+  marks: Marks,
+): PageItem[] =>
+  items.filter(
+    ({ place, story, approvedBelow }) =>
+      place === "review" && approvedBelow.length === 0 && !marks.has(story),
+  );
+
 export const LONGEST_COMMENT = 5000;
 
 // ---- Changes

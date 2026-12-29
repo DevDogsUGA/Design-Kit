@@ -62,8 +62,6 @@ export interface DecisionLine {
   isFromBelow?: true;
 }
 
-/** How many stories one note names. */
-const NAMED_STORIES = 20;
 const TEXT_LENGTH = 140;
 const NAME_LENGTH = 40;
 const COMMENT_LENGTH = 300;
@@ -150,17 +148,6 @@ export function decide({
         : [`${nameOf(person)} approved ${path}, and there is no such story.`];
     }),
   );
-  const done = lines.filter(({ isFromBelow }) => isFromBelow);
-  if (done.length > 0) {
-    const named = done
-      .slice(0, NAMED_STORIES)
-      .map(({ story }) => plainText(story, PATH_LENGTH))
-      .join(", ");
-    const more = done.length - NAMED_STORIES;
-    notes.push(
-      `Someone approved the same content below in the stack, so nobody has to review it here: ${named}${more > 0 ? ` and ${more} more` : ""}.`,
-    );
-  }
   // Rule 8. It comes before rule 6, because there is nothing to hold back.
   if (lines.length === 0)
     return {
@@ -233,12 +220,12 @@ const listVotes = (reviews: readonly Review[]): Vote[] =>
 /**
  * Who approved the same content below. A request for a change to the component
  * there holds these approvals back, whoever is right. It does not hold back an
- * approval of this change.
+ * approval of this change. Without such an approval, `requests` only informs.
  */
 function readBelow(
   { story, hash }: { story: string; hash: string },
   { blocked, votes }: Carried,
-): { approvals: string[]; reasons: string[] } {
+): { approvals: string[]; reasons: string[]; requests?: string[] } {
   const all = votes.flatMap(({ items, ...vote }) => {
     const mark = items.get(story);
     return mark ? [{ ...vote, mark }] : [];
@@ -247,14 +234,22 @@ function readBelow(
     ({ mark }) => mark.verdict === "approved" && mark.hash === hash,
   );
   const valid = same.filter(({ canApprove }) => canApprove);
-  if (same.length === 0) return { approvals: [], reasons: [] };
   const requests = all
     .filter(({ mark }) => mark.verdict === "changes")
     .map(
       ({ person, change }) =>
-        `${nameOf(person)} asks for a change to it in ${change}, so no approval from below counts.`,
+        `${nameOf(person)} asks for a change to it in ${change}`,
     );
-  const reasons = [...requests, ...blocked];
+  // The request can have replaced the approval of the same person.
+  if (same.length === 0)
+    return {
+      ...{ approvals: [], reasons: [] },
+      requests: requests.map((text) => `${text}.`),
+    };
+  const reasons = [
+    ...requests.map((text) => `${text}, so no approval from below counts.`),
+    ...blocked,
+  ];
   if (reasons.length > 0) return { approvals: [], reasons };
   return valid.length > 0
     ? {
@@ -341,10 +336,12 @@ function describe(
   return {
     story,
     state: "waiting",
-    reasons:
-      reasons.length > 0
+    reasons: [
+      ...(lower.requests ?? []),
+      ...(reasons.length > 0
         ? reasons
-        : ["Nobody with write access has approved this version."],
+        : ["Nobody with write access has approved this version."]),
+    ],
   };
 }
 

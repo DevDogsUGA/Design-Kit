@@ -219,6 +219,25 @@ function readText(file: string): string | undefined {
   }
 }
 
+/**
+ * The name of each package of the repository, and of each one that a
+ * package.json asks for, because a package can be installed under another name.
+ */
+export function listPackageNames(commit: CommitFiles): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const file of commit.list(commit.root)) {
+    if (basename(file) !== "package.json" || !commit.isSource(file)) continue;
+    const manifest = parseObject(commit.readText(file) ?? "");
+    if (typeof manifest?.name === "string") names.add(manifest.name);
+    for (const section of SECTIONS) {
+      const asked = manifest?.[section];
+      if (isRecord(asked))
+        for (const name of Object.keys(asked)) names.add(name);
+    }
+  }
+  return names;
+}
+
 function parseObject(text: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(text);

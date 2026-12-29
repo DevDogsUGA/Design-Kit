@@ -9,6 +9,8 @@
  * - The config of Vite, PostCSS or Tailwind is another one.
  * - A Git ignore rule changes in which files Tailwind looks for classes. A
  *   tracked file still counts, and its class can lose its styles.
+ * - A public file whose address only code puts together, such as
+ *   `/${name}.png`. `public-files.ts` finds the others.
  * - A file that only `import.meta.glob`, an alias in the Vite config or a build
  *   script names. When an import leads to nothing because of that, all files of
  *   the app or the package count.
@@ -34,6 +36,7 @@ import {
   readCommitFiles,
 } from "../review/commit-files";
 import type { PackageSources } from "../review/package-sources";
+import { listPackageNames } from "../review/package-versions";
 import {
   createSourceReader,
   type ItemSources,
@@ -132,6 +135,15 @@ export async function readReviewHashes({
     SETTINGS.map((name) => commit.hiddenBy(join(appDir, name))).find(Boolean);
   if (hidden) throw new Error(`Nobody can read the settings. ${hidden}.`);
   const config = readDesignKitConfig(appDir);
+  const named = Object.keys(packageSources);
+  if (named.length > 0) {
+    const known = listPackageNames(commit);
+    for (const name of named)
+      if (!known.has(name))
+        onNote(
+          `review.packageSources names the package ${name}, and no package.json of the repository has that name. So these entries do nothing.`,
+        );
+  }
 
   const all = listItems(commit, appDir, config, onNote);
   /** Storybook runs the file behind a link, with the imports from there. */

@@ -62,7 +62,16 @@ export type GateItem = {
   /** Only the files that changed. */
   files: FileDiff[];
 } & (
-  | { state: "changed" | "added"; hash: string }
+  | {
+      state: "changed" | "added";
+      hash: string;
+      /**
+       * Who approved the same content in a change below this one in a stack, in
+       * whole sentences. It is there only when nobody has to review the item
+       * here. A later review can end that, so the status is what counts.
+       */
+      approvedBelow?: string[];
+    }
   /** Null when Design-Kit cannot read the item. It needs no review. */
   | { state: "unchanged"; hash: string | null }
   | { state: "removed" }
@@ -269,10 +278,12 @@ function readItem(
   const state = isRecord(value) ? value.state : undefined;
   const more =
     state === "removed" ? [] : [state === "unknown" ? "reasons" : "hash"];
-  const item = readFields(value, where, [
-    ...["story", "app", "files", "state"],
-    ...more,
-  ]);
+  const item = readFields(
+    value,
+    where,
+    [...["story", "app", "files", "state"], ...more],
+    state === "changed" || state === "added" ? ["approvedBelow"] : [],
+  );
   const story = readPath(item.story, `${where}.story`);
   const app =
     apps.find(({ id }) => id === item.app) ??
@@ -291,6 +302,12 @@ function readItem(
         ...shared,
         state,
         hash: readMatch(item.hash, `${where}.hash`, HASH),
+        ...(Object.hasOwn(item, "approvedBelow") && {
+          approvedBelow: readReasons(
+            item.approvedBelow,
+            `${where}.approvedBelow`,
+          ),
+        }),
       };
     case "unchanged":
       return {
@@ -303,20 +320,19 @@ function readItem(
       };
     case "removed":
       return { ...shared, state };
-    case "unknown": {
-      const reasons = readList(
-        item.reasons,
-        `${where}.reasons`,
-        GATE_FILE_LIMITS.reasons,
-        readText,
-      );
-      return reasons.length > 0
-        ? { ...shared, state, reasons }
-        : refuse(`${where}.reasons`, "is empty.");
-    }
+    case "unknown":
+      return {
+        ...{ ...shared, state },
+        reasons: readReasons(item.reasons, `${where}.reasons`),
+      };
     default:
       return refuse(`${where}.state`, "is no known state.");
   }
+}
+
+function readReasons(value: unknown, where: string): string[] {
+  const reasons = readList(value, where, GATE_FILE_LIMITS.reasons, readText);
+  return reasons.length > 0 ? reasons : refuse(where, "is empty.");
 }
 
 const readFiles = (value: unknown, where: string): FileDiff[] => {
@@ -357,16 +373,19 @@ function readFileDiff(value: unknown, where: string): FileDiff {
 
 // ---- Values
 
-/** The value has exactly these keys. */
+/** The value has exactly these keys. Each of `optional` can be missing. */
 function readFields(
   value: unknown,
   where: string,
   keys: readonly string[],
+  optional: readonly string[] = [],
 ): Record<string, unknown> {
   if (!isRecord(value)) return refuse(where, "is no object.");
   const missing = keys.find((key) => !Object.hasOwn(value, key));
   if (missing !== undefined) refuse(where, `has no "${missing}".`);
-  const extra = Object.keys(value).find((key) => !keys.includes(key));
+  const extra = Object.keys(value).find(
+    (key) => !keys.includes(key) && !optional.includes(key),
+  );
   if (extra !== undefined)
     refuse(where, `has an unknown key ${JSON.stringify(extra)}.`);
   return value;

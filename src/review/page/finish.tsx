@@ -6,7 +6,7 @@ import { count, listNames } from "../ui/context";
 import { Icon } from "../ui/ui";
 import type { DraftStore } from "./drafts";
 import { type PageItem, pathText } from "./items";
-import { type Marks, mergeRecord, recordOf, withdraw } from "./marks";
+import { listOpen, type Marks, mergeRecord, recordOf, withdraw } from "./marks";
 import {
   type Found,
   findReviews,
@@ -47,9 +47,7 @@ export function Finish({
   onReload: () => void;
 }) {
   const record = recordOf(gate, items, marks);
-  const open = items.filter(
-    ({ place, story }) => place === "review" && !marks.has(story),
-  );
+  const open = listOpen(items, marks);
   const written = items.filter(({ story }) => drafts.get(story)?.text.trim());
   return (
     <div className="finish scrollArea">
@@ -78,8 +76,9 @@ export function Finish({
         <RecordText gate={gate} text={formatRecord(record)} />
       ) : (
         <p>
-          You have marked nothing yet. Approve a component or ask for a change
-          first.
+          {open.length === 0
+            ? "You have marked nothing, and no component waited for a review when the check wrote this page."
+            : "You have marked nothing yet. Approve a component or ask for a change first."}
         </p>
       )}
       {/* Its approvals would all count as those of another version here. */}

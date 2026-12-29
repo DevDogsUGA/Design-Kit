@@ -34,6 +34,7 @@ import {
 } from "./load";
 import {
   approve,
+  listOpen,
   type Marks,
   readMarks,
   storageKey,
@@ -159,9 +160,7 @@ function Review({ data }: { data: PageData }) {
   }
   const { step, story } = usePlace();
   const item = items.find((one) => one.story === story) ?? null;
-  const open = items.filter(
-    (one) => one.place === "review" && !marks.has(one.story),
-  );
+  const open = listOpen(items, marks);
   return (
     <>
       <header className="pageHead">
@@ -264,7 +263,9 @@ function Overview({
   marks: Marks;
 }) {
   const review = items.filter(({ place }) => place === "review");
-  const first = review.find(({ story }) => !marks.has(story));
+  const waiting = review.filter((item) => item.approvedBelow.length === 0);
+  const below = review.length - waiting.length;
+  const [first] = listOpen(items, marks);
   const problems = gate.apps.flatMap((app) => {
     const state = bundles.get(app.id);
     if (!state || state.kind === "current") return [];
@@ -279,14 +280,24 @@ function Overview({
       <h2>
         {review.length === 0
           ? "No component changed"
-          : `${count(review.length, "component")} to review`}
+          : waiting.length === 0
+            ? "No component waits for a review"
+            : `${count(waiting.length, "component")} to review`}
       </h2>
-      {review.length === 0 ? (
-        <p>This change needs no design review.</p>
-      ) : (
+      {review.length === 0 && <p>This change needs no design review.</p>}
+      {waiting.length > 0 && (
         <p>
           Look at each component, then approve it or ask for a change. At the
           end you copy your review and post it as a comment.
+        </p>
+      )}
+      {below > 0 && (
+        <p>
+          {count(below, waiting.length > 0 ? "more component" : "component")}{" "}
+          had an approval below in the stack when the check wrote this, so
+          nobody has to review {below === 1 ? "it" : "them"} again. A later
+          review there can change that, and the status "Design review" has the
+          newest result.
         </p>
       )}
       <AuthorNote gate={gate} />
@@ -295,7 +306,7 @@ function Overview({
           {problem}
         </p>
       ))}
-      {review.length > 0 && (
+      {(first || marks.size > 0) && (
         <p>
           <a
             className="button primary"

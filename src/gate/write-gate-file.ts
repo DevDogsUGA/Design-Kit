@@ -95,7 +95,7 @@ export interface GateFileOptions {
   authorCanApprove: boolean;
   reading: AppsReading;
   changes: Changes;
-  decision: Pick<Decision, "notes">;
+  decision: Pick<Decision, "notes" | "lines">;
   createdAt: Date;
 }
 
@@ -128,11 +128,17 @@ export async function writeGateFile(
     return [diff];
   };
 
+  const approvedBelow = new Map(
+    options.decision.lines.flatMap(({ story, reasons, isFromBelow }) =>
+      isFromBelow ? [[story, reasons] as const] : [],
+    ),
+  );
   const items = reading.items.map((item) =>
     describeItem(
       item,
       reading,
       (changes.byItem.get(item.story) ?? []).flatMap(take),
+      approvedBelow.get(item.story) ?? [],
     ),
   );
   const listed = new Set([...changes.byItem.values()].flat());
@@ -175,12 +181,18 @@ function describeItem(
   item: AppItem,
   { after }: AppsReading,
   files: FileDiff[],
+  approvedBelow: readonly string[],
 ): GateItem {
   const { story, app } = item;
   switch (item.state) {
     case "changed":
     case "added":
-      return { story, app, files, state: item.state, hash: item.hash };
+      return {
+        ...{ story, app, files, state: item.state, hash: item.hash },
+        ...(approvedBelow.length > 0 && {
+          approvedBelow: cleanTexts(approvedBelow, GATE_FILE_LIMITS.reasons),
+        }),
+      };
     case "removed":
       return { story, app, files, state: item.state };
     case "unknown":

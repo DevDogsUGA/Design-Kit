@@ -55,11 +55,16 @@ const listFew = (names: readonly string[], most: number): string =>
 
 // ---- The list
 
-const PLACE_TITLES = {
+const GROUPS = ["review", "below", "removed", "other"] as const;
+type Group = (typeof GROUPS)[number];
+const GROUP_TITLES = {
   review: "Changed in this pull request",
+  below: "Approved below in the stack",
   other: "All other components",
   removed: "Removed",
-} as const satisfies Record<PageItem["place"], string>;
+} as const satisfies Record<Group, string>;
+const groupOf = ({ place, approvedBelow }: PageItem): Group =>
+  approvedBelow.length > 0 ? "below" : place;
 
 export function ItemList({
   items,
@@ -72,20 +77,20 @@ export function ItemList({
 }) {
   const [showsOthers, setShowsOthers] = useState(false);
   const others = items.filter(({ place }) => place === "other");
-  const places = (["review", "removed", "other"] as const).filter(
-    (place) =>
-      items.some((item) => item.place === place) &&
-      (place !== "other" || showsOthers),
+  const groups = GROUPS.filter(
+    (group) =>
+      items.some((item) => groupOf(item) === group) &&
+      (group !== "other" || showsOthers),
   );
   const hasApps = new Set(items.map(({ app }) => app.id)).size > 1;
   return (
     <nav className="itemList" aria-label="Components">
-      {places.map((place) => {
-        const own = items.filter((item) => item.place === place);
+      {groups.map((group) => {
+        const own = items.filter((item) => groupOf(item) === group);
         const apps = [...new Set(own.map(({ app }) => app))];
         return (
-          <section key={place}>
-            <h2>{PLACE_TITLES[place]}</h2>
+          <section key={group} aria-label={GROUP_TITLES[group]}>
+            <h2>{GROUP_TITLES[group]}</h2>
             {apps.map((app) => (
               <div key={app.id}>
                 {hasApps && <h3>{app.folder === "." ? "Root" : app.folder}</h3>}
@@ -137,8 +142,10 @@ function ItemLink({
       >
         <strong>{item.name}</strong>
         <small>
-          {STATE_NAMES[item.gate.state]}
-          {!item.isOwnChange && ` through ${listFew(item.because, 2)}`}
+          {item.approvedBelow[0] ?? STATE_NAMES[item.gate.state]}
+          {item.approvedBelow.length === 0 &&
+            item.through.length > 0 &&
+            ` through ${listFew(item.through, 2)}`}
           {mark && (
             <span
               className={mark.verdict === "approved" ? "done" : "noted"}
@@ -318,11 +325,23 @@ export function ItemPanel({
             {why}
           </p>
         )}
-        {item.because.length > 0 && (
+        {item.approvedBelow.length > 0 && (
           <p>
-            It uses {listFew(item.because, 10)}, which changed too.
-            {!item.isOwnChange && " None of its own files changed."}
+            {item.approvedBelow.join(" ")} The content is the same here, so
+            nobody had to review it again when the check wrote this page.
           </p>
+        )}
+        {item.through.includes(".storybook") ? (
+          <p>
+            Only files in .storybook changed. They count for every component.
+          </p>
+        ) : (
+          item.because.length > 0 && (
+            <p>
+              It uses {listFew(item.because, 10)}, which changed too.
+              {item.through.length > 0 && " None of its own files changed."}
+            </p>
+          )
         )}
         {gate.files.length > 0 && (
           <a href={placeLink("code", story)}>Show the code</a>

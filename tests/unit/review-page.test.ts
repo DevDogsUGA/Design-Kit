@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { BundleItem, ReviewBundle } from "../../src/bundle/bundle-file";
 import type { GateFile, GateItem } from "../../src/gate/gate-file";
 import { formatRecord, readRecord } from "../../src/gate/record";
-import { ItemPanel } from "../../src/review/page/design";
+import { ItemList, ItemPanel } from "../../src/review/page/design";
 import { Finish } from "../../src/review/page/finish";
 import {
   type BundleState,
@@ -17,6 +17,7 @@ import {
   addComment,
   approve,
   describePin,
+  listOpen,
   type Marks,
   mergeRecord,
   readMarks,
@@ -178,14 +179,15 @@ describe("listPageItems", () => {
     expect(find(items, "button.tsx").because).toEqual([]);
   });
 
+  const changed = (story: string, ...paths: string[]) => ({
+    ...gateItem(story, "changed"),
+    files: paths.map((path) => ({
+      ...{ path, oldPath: null, isRemoved: false },
+      ...{ kind: "text" as const, diff: "" },
+    })),
+  });
+
   it("puts items with an own change before those that changed through another", () => {
-    const changed = (story: string, ...paths: string[]) => ({
-      ...gateItem(story, "changed"),
-      files: paths.map((path) => ({
-        ...{ path, oldPath: null, isRemoved: false },
-        ...{ kind: "text" as const, diff: "" },
-      })),
-    });
     const file = gate([
       changed("card.tsx", "button.css"),
       changed("form.tsx", "button.css", "form.css"),
@@ -204,16 +206,83 @@ describe("listPageItems", () => {
       }),
     );
     // Nothing says which file of Odd changed, so it counts as its own.
-    expect(
-      items.map(({ story, isOwnChange }) => `${story} ${isOwnChange}`),
-    ).toEqual([
-      "odd.tsx true",
+    expect(items.map(({ story, through }) => [story, ...through])).toEqual([
+      ["odd.tsx"],
       // Nobody else has form.css, and three have button.css.
-      "form.tsx true",
-      "button.tsx true",
-      "card.tsx false",
+      ["form.tsx"],
+      ["button.tsx"],
+      ["card.tsx", "Button"],
     ]);
     expect(find(items, "card.tsx").because).toEqual(["Button"]);
+  });
+
+  it("names only the item with the change, and .storybook for a change there", () => {
+    const uses = bundle([
+      item("page.tsx", ["card.tsx", "button.tsx"], "Page"),
+      // Only the story of Card imports Button.
+      item("card.tsx", ["button.tsx"], "Card"),
+      item("button.tsx", [], "Button"),
+    ]);
+    const throughOf = (...items: GateItem[]) => {
+      const file = gate(items);
+      const listed = listPageItems(file, bundles(file, { root: uses }));
+      return Object.fromEntries(
+        listed.map(({ story, through }) => [story, through]),
+      );
+    };
+    expect(
+      throughOf(
+        changed("page.tsx", "button.css"),
+        changed("card.tsx", "button.css"),
+        changed("button.tsx", "button.css"),
+      ),
+    ).toEqual({
+      "page.tsx": ["Button"],
+      "card.tsx": ["Button"],
+      "button.tsx": [],
+    });
+    const head = ".storybook/preview-head.html";
+    expect(
+      throughOf(
+        changed("page.tsx", head, "button.css"),
+        changed("card.tsx", head),
+        changed("button.tsx", head, "button.css"),
+      ),
+    ).toEqual({
+      "page.tsx": ["Button"],
+      "card.tsx": [".storybook"],
+      "button.tsx": [],
+    });
+  });
+
+  it("asks for no review of what someone approved below, and still offers it", () => {
+    const approvedBelow = ["ada approved it in pull request 11."];
+    const file = gate([
+      {
+        ...{ story: "card.tsx", app: "root", state: "changed", files: [] },
+        ...{ hash: hash("a"), approvedBelow },
+      },
+      gateItem("button.tsx", "changed"),
+    ]);
+    const shown = bundle([
+      item("card.tsx", [], "Card"),
+      item("button.tsx", [], "Button"),
+    ]);
+    const items = listPageItems(file, bundles(file, { root: shown }));
+    const card = find(items, "card.tsx");
+    expect(card).toMatchObject({ approvedBelow, approval: { kind: "open" } });
+    const none: Marks = new Map();
+    expect(listOpen(items, none).map(({ name }) => name)).toEqual(["Button"]);
+    expect(
+      listOpen(items, approve(none, find(items, "button.tsx"))),
+    ).toHaveLength(0);
+    expect([...approve(none, card).keys()]).toEqual(["card.tsx"]);
+    const list = renderToStaticMarkup(
+      createElement(ItemList, { items, marks: none, selected: null }),
+    );
+    expect(list).toMatch(
+      /Changed in this pull request.*Button.*Approved below in the stack.*Card.*ada approved it in pull request 11\./,
+    );
   });
 
   it("keeps the items of each app together, in the order of the file", () => {

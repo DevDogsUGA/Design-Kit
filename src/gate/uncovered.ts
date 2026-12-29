@@ -33,6 +33,10 @@ const KINDS: readonly { pattern: RegExp; text: string }[] = [
       /(^|\/)((vite|postcss|tailwind)\.config\.[cm]?[jt]s|\.postcssrc(\.[a-z]+)?)$/,
     text: "The config of Vite, PostCSS or Tailwind changed",
   },
+  {
+    pattern: /(^|\/)public\//,
+    text: "A file in a public folder changed, and no component names its address as text. Only pages can show it, or code that puts the address together",
+  },
 ];
 
 /** `covered` has the paths of files that a review hash covers. */

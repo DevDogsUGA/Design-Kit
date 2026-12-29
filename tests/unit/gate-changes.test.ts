@@ -143,6 +143,7 @@ describe("describeUncovered", () => {
     ["apps/web/vite.config.ts", "Vite, PostCSS or Tailwind"],
     ["postcss.config.mjs", "Vite, PostCSS or Tailwind"],
     ["tailwind.config.js", "Vite, PostCSS or Tailwind"],
+    ["apps/web/public/images/hero.png", "public folder"],
   ])("names %s", async (path, text) => {
     write(path, "x\n");
     const notes = await notesOf();

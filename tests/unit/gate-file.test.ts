@@ -108,6 +108,16 @@ describe("readGateFile", () => {
     expect(readGateFile(JSON.stringify(local)).kind).toBe("read");
   });
 
+  it("reads who approved an item below, and a file without that", () => {
+    const reasons = ["ada approved it in pull request 11."];
+    const read = readGateFile(withValue("items.0.approvedBelow", reasons));
+    expect(read).toMatchObject({
+      kind: "read",
+      gate: { items: [{ approvedBelow: reasons }, {}, {}, {}, {}] },
+    });
+    expect(FILE.items[0]).not.toHaveProperty("approvedBelow");
+  });
+
   it("names a newer version, and refuses every other one", () => {
     expect(readGateFile(withValue("designKitGate", 2))).toMatchObject({
       kind: "newer",
@@ -149,6 +159,9 @@ describe("readGateFile", () => {
     ["items.0.hash", "abc"],
     ["items.0.hash", null],
     ["items.0.reasons", ["x"]],
+    ["items.0.approvedBelow", []],
+    ["items.0.approvedBelow", "ada"],
+    ["items.2.approvedBelow", ["ada approved it."]],
     ["items.1.story", "apps/web/src/card.stories.tsx"],
     ["items.3.hash", HASH],
     ["items.4.reasons", []],

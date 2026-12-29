@@ -2689,6 +2689,7 @@ describe("the workflows of the design review", () => {
     });
     const steps = result.nextSteps.join("\n");
     expect(steps).toContain('require the status "Design review"');
+    expect(steps).toContain('set "authorCanApprove" to true');
     // It is no protection against a person with write access.
     for (const text of [steps, read(REVIEW).replace(/\n# ?/g, " ")]) {
       expect(text).toContain("is a help for reviewers");

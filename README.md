@@ -222,7 +222,7 @@ These changes open an approved item again. `design-kit doctor` reports a changed
 - Another choice for one of its decisions, or a new decision about it. An edit to a design that the decision compares opens the item only when the item's own files import it. When a decision is settled and its items are approved, you can delete the stories of its designs and remove it from `design-review.json`. The approvals stay valid.
 - A check that fails later. Fix it or waive it, and the same approval counts again.
 
-The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports that `additionalData` in the Vite config adds to Sass and Less files, imports in Stylus files, `@plugin` in Less, or packages in `node_modules`. It also does not follow a folder entry such as `"#x/"` in the `imports` of package.json, and it does not notice when two aliases in tsconfig.json change places. For `url()` in a style sheet, it reads package.json with the conditions for `@import`. A change there does not open an item again. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
+The studio does not follow `import.meta.glob`, a computed `import()`, `resolve.alias` in the Vite config, imports that `additionalData` in the Vite config adds to Sass and Less files, imports in Stylus files, `@plugin` in Less, or packages in `node_modules`. It also does not follow a folder entry such as `"#x/"` in the `imports` of package.json, and it does not notice when two aliases in tsconfig.json change places. For `url()` in a style sheet, it reads package.json with the conditions for `@import`. A change there does not open an item again. A new picture in `public` under the same address does not open one either, but [the check of a pull request](#check-a-design-review) notices it. When `x.ts` and `x.tsx` lie side by side, a vinext app can load another file than the review shows, so give them different names.
 
 ### Comment on a preview
 
@@ -431,10 +431,11 @@ A pull request has one status and one record for all apps. The list of apps come
 
 #### What the check does not notice
 
-These changes hold nothing back. The notes in the summary name the first six:
+These changes hold nothing back. The notes in the summary name the first seven:
 
 - The lockfile, a patch of a package, or the settings of the package manager.
 - The config of Vite, PostCSS or Tailwind.
+- A file in a `public` folder whose address no component has as text. Only a page can use it, or code that puts the address together, such as `` `${folder}/${name}.png` ``.
 - Another version of a package in a `package.json`, when no changed component imports it.
 - A story that is gone or renamed to something else while its component stays, and an app that moved to another folder. Only a component with a story in a checked app needs a review. A story that is gone waits only when a new app could show it, when a link or a submodule took the place of its folder, or when its file is still there and only code names the stories.
 - An edit of a story that only the code of the Storybook config names, or that is outside the app. A note also says when code can add stories to a list.
@@ -443,7 +444,11 @@ These changes hold nothing back. The notes in the summary name the first six:
 - A Git ignore rule that changes in which files Tailwind looks for classes.
 - The source of a generated file outside a package, when an alias in `tsconfig.json` has the name of that package and leads to the file. A switch of the alias counts.
 
-A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component. The `manager` files and `.lock` files there are an exception, because no preview shows them. They count only for the components that import them, and for every component when another file in `.storybook` does. When a component imports a file that another package of the repository builds, every file of that package counts, unless [`review.packageSources`](#built-files-of-a-package) names its source. The README, change log, license and tests of a package without that setting count only when another file that counts names them, or when an alias leads to [another built file](#built-files-of-a-package). So any other edit in that package asks for a new review of each component that uses its built files.
+A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component. The `manager` files and `.lock` files there are an exception, because no preview shows them. They count only for the components that import them, and for every component when another file in `.storybook` does.
+
+A picture or another file in a public folder counts for each component that has its address as text, such as `src="/images/logo.png"`. The files that a component uses count here too. When code adds only the end of the address, as in `/icons/${name}.svg`, every file with that start counts. The public folders are `public` in the app, and those that `publicDir` in the Vite config or `staticDirs` in `.storybook/main` names as text. The check reads the text and runs no code, so an address in a comment counts too.
+
+When a component imports a file that another package of the repository builds, every file of that package counts, unless [`review.packageSources`](#built-files-of-a-package) names its source. The README, change log, license and tests of a package without that setting count only when another file that counts names them, or when an alias leads to [another built file](#built-files-of-a-package). So any other edit in that package asks for a new review of each component that uses its built files.
 
 #### Built files of a package
 
@@ -470,14 +475,14 @@ To have only the source of a built file count, name it in `review.packageSources
 - An entry without a `*` wins. Then the one with the longest text before the `*` wins, and then the longest one.
 - An import of a name from the index file of the package counts the file that has the name, as in [an index file of the app](#what-opens-an-approved-item-again). The build also loads the files of the other exports, and an edit there opens nothing. Without an entry, every file of the package counts.
 - When a source imports a file that another script generates, add an entry for that file too, as for the icons above.
-- As soon as a package has one entry, everything in it counts, also its README, in three cases: a built file has no entry, a source is not there, or a source is a Git link or behind one. The summary names each such source. Everything also counts when an alias in `tsconfig.json` leads an import of the package to another built file in it, with or without an entry. For an alias with several places, this holds for each place before the first file that Git has, except for a `.d.ts` file. A path with an extension finds only that file, so `src/theme.ts` does not find `src/theme.tsx`.
+- As soon as a package has one entry, everything in it counts, also its README, in three cases: a built file has no entry, a source is not there, or a source is a Git link or behind one. The summary names each such source, and the first built file of a package that has no entry. It also says when no package of the repository has the name in the setting. Everything also counts when an alias in `tsconfig.json` leads an import of the package to another built file in it, with or without an entry. For an alias with several places, this holds for each place before the first file that Git has, except for a `.d.ts` file. A path with an extension finds only that file, so `src/theme.ts` does not find `src/theme.tsx`.
 - The build config of the package, its `tsconfig.json` and other scripts of its build do not count for a file with an entry. When such a file changes what the component looks like, add it to the list.
 - The check takes the setting from the merge base, for both commits. A pull request that changes the setting is still checked with the old one, and a note says so.
 - The studio does not use the setting. An approval file counts the built files as they are on disk.
 
 #### Stacked pull requests and approval files
 
-The check compares a pull request with the default branch, also when it targets another branch. So the upper pull request of a stack lists the components of the lower ones too, until those are merged. Nobody has to review them twice: an approval in a lower pull request counts in the upper one too, when the component has the same review hash there. A status belongs to a commit, and anyone with write access can give a pull request another target afterward. With the target as the base, an old status would then pass a change that nobody has reviewed.
+The check compares a pull request with the default branch, also when it targets another branch. So the upper pull request of a stack lists the components of the lower ones too, until those are merged. Nobody has to review them twice: an approval in a lower pull request counts in the upper one too, when the component has the same review hash there. The review page lists such a component under "Approved below in the stack", with the person and the pull request. A published page shows a new approval from below only after the next build of the upper pull request. The status and the summary have it at once. A status belongs to a commit, and anyone with write access can give a pull request another target afterward. With the target as the base, an old status would then pass a change that nobody has reviewed.
 
 These rules hold for approvals from below:
 
@@ -485,7 +490,7 @@ These rules hold for approvals from below:
 - The person has write access, and is the author of neither the upper nor that lower pull request. With `review.authorCanApprove`, the author counts too.
 - While anyone with write access asks for a change to the component in a pull request below, no approval from below counts for it. While a review there is edited, damaged or from a newer version of Design-Kit, none counts for any component. An approval in the upper pull request itself still counts.
 - When a comment starts the check of a lower pull request, it also starts the check of those above it, up to 20 levels and 200 pull requests. When GitHub does not list them in four tries, the run shows an error, and a success above can be wrong until a daily run looks at that pull request. To check one sooner, run `design-review.yml` by hand with its number. Merging or closing a lower one starts no check. A daily run then checks the upper ones again, within its limit of 200 pull requests.
-- After a merge of the lower pull request with "Squash and merge", rebase the upper one on the default branch. Otherwise the merge base stays the old one, and the upper one still lists the components of the lower one.
+- After a merge of the lower pull request with "Squash and merge", rebase the upper one on the default branch, or merge the default branch into it. Otherwise the merge base stays the old one, and the upper one still lists the components of the lower one.
 - With `--host local`, the lower branches are those that are part of the current one, have a local review and are not in the default branch.
 
 A design review of a pull request and [the approval files of the studio](#review-and-approve) are two records, and neither one counts for the other. An approval file is about the component as it is on disk. A comment is about the change. So the check can pass while `doctor --strict` still reports `approvals.outdated`, and a pull request that only adds approval files can wait for a review, because Approve changes the status tag in the story file.
@@ -658,7 +663,7 @@ The command also writes `shown.json`, with a digest of the Storybook files that 
 
 The page works from any subfolder of a site. It has three steps:
 
-1. **Design.** Changed and new components come first. A component that uses the code of a changed one counts as changed too, and the page names the one that it uses. An edit of only the stories of a component seldom changes another one. It can when another file imports them, or when a name in them, such as a class or an animation, is also in the theme. You open each story in the sizes and themes of the app, approve the component, or write what has to change. A comment can name an element that you pick in the preview.
+1. **Design.** Changed and new components come first. A component that uses the code of a changed one counts as changed too, and the page names the one that it uses. An edit of only the stories of a component seldom changes another one. It can when another file imports them, or when a name in them, such as a class or an animation, is also in the theme. A component with an approval from [a lower pull request of the stack](#stacked-pull-requests-and-approval-files) has a group of its own and does not wait for you. You open each story in the sizes and themes of the app, approve the component, or write what has to change. A comment can name an element that you pick in the preview.
 2. **Code.** This step shows the changed files of each component, and the files that belong to none. On GitHub, each line number links to that line of the pull request, where you can comment on it.
 3. **Finish.** The page lists every component that you approve or want changed, and writes the text of your review. You post it as a new comment on the pull request. An edited comment does not count, so post a new one to change your mind.
 

@@ -352,6 +352,8 @@ export function createSourceFiles(
     const found = new Map<string, string | null>();
     const outside = new Map<string, Target>();
     const built = new Map<string, Target>();
+    /** Packages with a note about a built file without an entry. */
+    const withoutEntry = new Set<string>();
     const aliases = new Map<string, (alias: string) => string[]>();
     const approvals = join(paths.appDir, APPROVALS_FOLDER);
     const settingsFor = createTypeSettings(
@@ -857,11 +859,17 @@ export function createSourceFiles(
     ): Target {
       const path = toPosixPath(relative(owner.folder, wanted));
       const sources = findPackageSources(packageSources, owner.name, path);
-      // Only a package without any entry leaves its README out.
-      if (sources === null)
-        return Object.hasOwn(packageSources, owner.name)
-          ? everythingIn(owner)
-          : builtIn(owner);
+      if (sources === null) {
+        // Only a package without any entry leaves its README out.
+        if (!Object.hasOwn(packageSources, owner.name)) return builtIn(owner);
+        // One file is enough, because a build can write hundreds of them.
+        if (!withoutEntry.has(owner.name))
+          onNote(
+            `review.packageSources has entries for ${owner.name}, and none for ${path}. So every file of the package counts for each component that uses ${path}. Other built files of the package can lack an entry too.`,
+          );
+        withoutEntry.add(owner.name);
+        return everythingIn(owner);
+      }
       const all = sources.map((source) => {
         const files = sourcesAt(owner.folder, source);
         const problem =
