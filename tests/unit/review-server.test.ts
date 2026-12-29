@@ -327,8 +327,12 @@ describe("the review server", () => {
     expect(await run()).toEqual({ run: 1, isStarting: true });
     // While Storybook starts again, actions that depend on previews are refused
     // for the new run and without the header; taking back checks or marks stays allowed.
+    const headerSets: Record<string, string>[] = [
+      { "x-design-kit-run": "1" },
+      {},
+    ];
     for (const action of seen) {
-      for (const headers of [{ "x-design-kit-run": "1" }, {}]) {
+      for (const headers of headerSets) {
         const refused = await post(action, headers);
         expect(refused.status).toBe(200);
         expect(await refused.json()).toEqual({
