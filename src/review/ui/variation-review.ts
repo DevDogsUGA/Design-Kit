@@ -9,7 +9,7 @@ import type { Failure } from "./data";
 import { isWorkspaceCovered } from "./drawer";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
 import { type Picked, type Previews, settlePicks, sightOf } from "./previews";
-import { isBeforeRestart, isLate } from "./reports";
+import { marksToTakeBack, type OldCode } from "./reports";
 import { isTyping } from "./shortcuts";
 import { firstOpenStep, isCovered } from "./status";
 import { currentAddress, navigate } from "./use-address";
@@ -70,9 +70,7 @@ export function useVariationReview(
    * before a restart of Storybook, because they can be about old code. The
    * answer has the items that lost a mark.
    */
-  takeBackMarks: (
-    because: { edit: string } | "restart",
-  ) => Promise<readonly string[]>;
+  takeBackMarks: (because: OldCode) => Promise<readonly string[]>;
 } {
   const { project, links, act } = useStudio();
   const { run, isRunning, failure } = useAction();
@@ -149,12 +147,8 @@ export function useVariationReview(
   );
 
   const sent = useRef<{ item: string; key: VariationKey; at: number }[]>([]);
-  async function takeBackMarks(because: { edit: string } | "restart") {
-    const late = sent.current.filter((mark) =>
-      because === "restart"
-        ? isBeforeRestart(mark)
-        : mark.item === because.edit && isLate(mark),
-    );
+  async function takeBackMarks(because: OldCode) {
+    const late = marksToTakeBack(sent.current, because);
     sent.current = sent.current.filter((mark) => !late.includes(mark));
     const taken: string[] = [];
     for (const id of new Set(late.map((mark) => mark.item))) {

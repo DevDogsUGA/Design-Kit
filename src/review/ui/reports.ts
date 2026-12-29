@@ -26,8 +26,22 @@ const RESTART_LATE_MS = 15_000;
 export const isLate = ({ at }: { at: number }): boolean =>
   Date.now() - at < LATE_MS;
 /** The same for a restart of Storybook that begins now. */
-export const isBeforeRestart = ({ at }: { at: number }): boolean =>
+const isBeforeRestart = ({ at }: { at: number }): boolean =>
   Date.now() - at < RESTART_LATE_MS;
+
+/** Why the last pictures of an item, or of all items, can be of old code. */
+export type OldCode = { edit: string } | "restart";
+
+/** The marks that can be about the old code. */
+export const marksToTakeBack = <T extends { item: string; at: number }>(
+  marks: readonly T[],
+  because: OldCode,
+): T[] =>
+  marks.filter((mark) =>
+    because === "restart"
+      ? isBeforeRestart(mark)
+      : mark.item === because.edit && isLate(mark),
+  );
 
 /** What a preview found in one variation. */
 export interface Report {

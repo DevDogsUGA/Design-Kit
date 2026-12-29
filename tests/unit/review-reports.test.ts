@@ -9,7 +9,11 @@ import {
 } from "../../src/review/contract";
 import { mergeDevices } from "../../src/review/project";
 import type { Outcome } from "../../src/review/ui/data";
-import { createReportQueue, issuesOf } from "../../src/review/ui/reports";
+import {
+  createReportQueue,
+  issuesOf,
+  marksToTakeBack,
+} from "../../src/review/ui/reports";
 import type { ColorScheme } from "../../src/theme/types";
 
 const phone = "plain/phone/light";
@@ -423,6 +427,24 @@ describe("the queue of check results", () => {
     expect(page.requests).toHaveLength(3);
     expect(page.rulesOf(desktop)).toEqual([UNCHECKED]);
     expect(page.rulesOf(phone)).toEqual([]);
+  });
+});
+
+describe("the approvals of variations that can be about old code", () => {
+  const ago = (item: string, seconds: number) => ({
+    ...{ item, seconds },
+    at: Date.now() - seconds * 1000,
+  });
+  const secondsOf = (because: Parameters<typeof marksToTakeBack>[1]) =>
+    marksToTakeBack(
+      [ago("tag", 1), ago("tag", 10), ago("chip", 2), ago("chip", 20)],
+      because,
+    ).map(({ item, seconds }) => `${item} ${seconds}`);
+  it("are the newest ones of the edited item", () => {
+    expect(secondsOf({ edit: "tag" })).toEqual(["tag 1"]);
+  });
+  it("are older ones too, of every item, when Storybook starts again", () => {
+    expect(secondsOf("restart")).toEqual(["tag 1", "tag 10", "chip 2"]);
   });
 });
 
