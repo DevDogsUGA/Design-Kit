@@ -4,7 +4,11 @@
  * of the file. When a language, HTML reference or block boundary is unclear, it
  * reports a problem so the item becomes unknown instead of missing a file.
  */
-import { cssSpecifiers, sheetImports, type SheetSyntax } from "./sheet-imports";
+import {
+  componentCssSpecifiers,
+  sheetImports,
+  type SheetSyntax,
+} from "./sheet-imports";
 import { type ModuleSpecifier, moduleSpecifiers } from "./stories";
 
 /** Component files of Vue, Svelte and Astro, which hold scripts, styles and markup. */
@@ -78,47 +82,45 @@ const MAX_SCAN_CHARS = 20_000_000;
 const BUDGET_CHUNK = 4096;
 const DYNAMIC_PARSE_WEIGHT = 500;
 
-const BLOCK_TAGS: Record<
-  "script" | "style",
-  { open: RegExp; close: RegExp; label: string }
-> = {
-  script: {
-    open: /<script(?=[\s/>]|$)/gi,
-    close: /<\/script(?=[\s>])/gi,
-    label: "<script>",
-  },
-  style: {
-    open: /<style(?=[\s/>]|$)/gi,
-    close: /<\/style(?=[\s>])/gi,
-    label: "<style>",
-  },
-};
+const BLOCK_TAGS: Record<"script" | "style", { open: RegExp; close: RegExp }> =
+  {
+    script: {
+      open: /<script(?=[\s/>]|$)/gi,
+      close: /<\/script(?=[\s>])/gi,
+    },
+    style: {
+      open: /<style(?=[\s/>]|$)/gi,
+      close: /<\/style(?=[\s>])/gi,
+    },
+  };
 const TEMPLATE_OPEN = /<template(?=[\s/>]|$)/gi;
 const URL_SCHEME = /^(\/\/|[a-z][a-z\d+.-]*:)/i;
 const MAY_IMPORT =
   /\b(?:import|export|require|URL|(?:do|un)?[Mm]ock|importActual|importMock|requireActual|requireMock)\b/;
 const MARKUP_ATTR_START =
   /(?<![\w:-])(src|href|xlink:href|poster|srcset)\s*=\s*/gi;
-const DYNAMIC_IMPORT = /(?<![\w$.])import\s*\(/g;
-const JS_TRIVIA = /\s+|\/\*[\s\S]*?\*\/|\/\/[^\n]*/y;
-const HTML_QUOTE = /^(&quot;|&apos;|&#0*(?:34|39);?|&#x0*(?:22|27);?)/i;
+/** A comment can stand before the bracket. */
+const DYNAMIC_IMPORT = /(?<![\w$.])import(?![\w$])/g;
+const ESCAPED_CSS_URL = /url\(\s*[^\s"'()\\]*\\/i;
+const NOT_SPACE = /\S|$/g;
 
-/** The names that HTML has for characters of a path or an address. */
-const HTML_REFERENCES = new Map([
-  ["amp", "&"],
-  ["apos", "'"],
-  ["colon", ":"],
-  ["commat", "@"],
-  ["equals", "="],
-  ["lowbar", "_"],
-  ["num", "#"],
-  ["percnt", "%"],
-  ["period", "."],
-  ["plus", "+"],
-  ["quest", "?"],
-  ["quot", '"'],
-  ["sol", "/"],
-]);
+const HTML_REFERENCE = /&(?:#x([\da-f]+);?|#(\d+);?|([a-z][a-z\d]*);)/gi;
+const HAS_UNKNOWN_REFERENCE = /&(?:#|[a-z][a-z\d]*;)/i;
+
+/** The names that HTML has for the characters of ASCII. No letter or digit has one. */
+const HTML_REFERENCES = new Map(
+  Object.entries({
+    ...{ Tab: "\t", NewLine: "\n", excl: "!", quot: '"', QUOT: '"', num: "#" },
+    ...{ dollar: "$", percnt: "%", amp: "&", AMP: "&", apos: "'", lpar: "(" },
+    ...{ rpar: ")", ast: "*", midast: "*", plus: "+", comma: ",", period: "." },
+    ...{ sol: "/", colon: ":", semi: ";", lt: "<", LT: "<", equals: "=" },
+    ...{ gt: ">", GT: ">", quest: "?", commat: "@", lsqb: "[", lbrack: "[" },
+    ...{ bsol: "\\", rsqb: "]", rbrack: "]", Hat: "^", lowbar: "_" },
+    ...{ UnderBar: "_", grave: "`", DiacriticalGrave: "`", lcub: "{" },
+    ...{ lbrace: "{", verbar: "|", vert: "|", VerticalLine: "|", rcub: "}" },
+    rbrace: "}",
+  }),
+);
 
 const SCRIPT_LANGS = new Map<string, string>([
   ...["ts", "typescript", "mts", "cts"].map((k): [string, string] => [
@@ -133,6 +135,10 @@ const SCRIPT_LANGS = new Map<string, string>([
   ]),
 ]);
 
+/**
+ * A browser runs no script of these types. Vue and Svelte still compile the
+ * imports of one at the top of a file, so they are read as well.
+ */
 const DATA_SCRIPT_TYPES = new Set([
   "application/json",
   "application/ld+json",
@@ -151,33 +157,58 @@ const STYLE_SYNTAXES = new Map<string, StyleSyntax>([
   ["less", "less"],
 ]);
 
-/**
- * Decodes HTML numeric references (`&#46;`, `&#x2e;`) and path-safe named
- * references (`&period;`, `&sol;`). Unknown or out-of-range references stay in
- * `text` and are returned in `unknown`.
- */
-export function decodeHtmlReferences(text: string): {
+/** A text without HTML references, and where each part stood before. */
+export interface DecodedText {
   text: string;
+  /** References that nobody here knows. They stay in `text`. */
   unknown: string[];
-} {
-  const unknown: string[] = [];
-  const decoded = text.replace(
-    /&(?:#x([\da-f]+);?|#(\d+);?|([a-z][a-z\d]*);)/gi,
-    (all: string, hex?: string, decimal?: string, name?: string) => {
-      if (name !== undefined) {
-        const known = HTML_REFERENCES.get(name);
-        if (known !== undefined) return known;
-        unknown.push(all);
-        return all;
-      }
-      const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
-      if (code > 0 && code <= 0x10ffff) return String.fromCodePoint(code);
-      unknown.push(all);
-      return all;
-    },
-  );
-  return { text: decoded, unknown };
+  /** The place in the original text of a place in `text`. */
+  toRaw: (position: number) => number;
 }
+
+/** Decodes `&#46;`, `&#x2e;` and the names of characters that code or a path can have. */
+export function decodeHtmlReferences(raw: string): DecodedText {
+  const parts: string[] = [];
+  const unknown: string[] = [];
+  /** Pairs of a place in the new text and the same place in the old one. */
+  const places: [number, number][] = [[0, 0]];
+  let from = 0;
+  let length = 0;
+  for (const match of raw.matchAll(HTML_REFERENCE)) {
+    const [whole, hex, decimal, name] = match;
+    const char =
+      name === undefined
+        ? charOf(hex ? Number.parseInt(hex, 16) : Number(decimal))
+        : HTML_REFERENCES.get(name);
+    if (char === undefined) {
+      unknown.push(whole);
+      continue;
+    }
+    parts.push(raw.slice(from, match.index), char);
+    length += match.index - from + char.length;
+    from = match.index + whole.length;
+    places.push([length, from]);
+  }
+  parts.push(raw.slice(from));
+  return {
+    text: parts.join(""),
+    unknown,
+    toRaw(position) {
+      let low = 0;
+      let high = places.length - 1;
+      while (low < high) {
+        const middle = (low + high + 1) >>> 1;
+        if (places[middle]![0] <= position) low = middle;
+        else high = middle - 1;
+      }
+      const [start, rawStart] = places[low]!;
+      return rawStart + position - start;
+    },
+  };
+}
+
+const charOf = (code: number): string | undefined =>
+  code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : undefined;
 
 export function componentKindOf(file: string): ComponentKind | null {
   if (file.endsWith(".vue")) return "vue";
@@ -234,8 +265,12 @@ export function readComponentFile(
           : "sass";
     const list =
       style.syntax === "css"
-        ? cssSpecifiers(style.text)
+        ? componentCssSpecifiers(style.text)
         : sheetImports(style.text, style.syntax);
+    if (style.syntax === "css" && ESCAPED_CSS_URL.test(style.text))
+      ctx.addProblem(
+        `${ctx.displayName} has a path with an escape in url(), and Design-Kit cannot read it. Put the path in quotes, without the escape`,
+      );
     for (const s of list) {
       found.push({
         ...s,
@@ -246,7 +281,7 @@ export function readComponentFile(
     }
   }
   if (!ctx.exceeded()) found.push(...findDynamicImports(content, kind, ctx));
-  if (!ctx.exceeded()) found.push(...findMarkupAssets(content, ctx));
+  if (!ctx.exceeded()) found.push(...findMarkupAssets(content, kind, ctx));
 
   return { imports: mergeSpecifiers(found), problems: ctx.problems() };
 }
@@ -321,13 +356,18 @@ function scanComponentParts(
       for (const attr of attributes) {
         if (attr.name !== "lang") continue;
         const lang = attr.value.trim().toLowerCase();
-        if (lang !== "" && lang !== "html") {
+        if (lang !== "" && lang !== "html" && !isSpokenLanguage(lang)) {
           ctx.addProblem(
             `${ctx.displayName} has a <template> block with the language "${attr.value}", and Design-Kit cannot read it. Write the template in HTML`,
           );
         }
       }
-      blockRefs.push(...readBlockSrc(attributes, undefined, ctx));
+      const refs = readBlockSrc(attributes, undefined, ctx);
+      blockRefs.push(...refs);
+      if (kind === "vue" && refs.length > 0)
+        ctx.addProblem(
+          `${ctx.displayName} takes its template from "${refs[0]!.text}", and Design-Kit cannot read what that file uses. Put the template into the .vue file`,
+        );
     }
   }
   if (kind === "vue" && !ctx.exceeded()) {
@@ -335,6 +375,13 @@ function scanComponentParts(
   }
   return { scripts, styles, blockRefs };
 }
+
+/**
+ * `lang="en"` or `lang="pt-br"` on a template inside the markup says what people
+ * speak. "md" is the only short name of a language for templates.
+ */
+const isSpokenLanguage = (lang: string): boolean =>
+  /^[a-z]{2}(-[a-z\d]+)*$/.test(lang) && lang !== "md";
 
 function scanTagBlocks(
   content: string,
@@ -346,7 +393,7 @@ function scanTagBlocks(
   ) => (start: number, end: number) => void,
 ): void {
   if (ctx.exceeded()) return;
-  const { open, close, label } = BLOCK_TAGS[tag];
+  const { open, close } = BLOCK_TAGS[tag];
   const openings = findTagOpenings(content, open, allowBraces, ctx);
   if (ctx.exceeded() || openings.length === 0) return;
   const closings = [...content.matchAll(close)].map((m) => m.index);
@@ -354,17 +401,14 @@ function scanTagBlocks(
     if (ctx.exceeded()) break;
     const onBody = onOpening(opening.attributes);
     if (opening.isSelfClosing) continue;
+    // No compiler accepts a tag without an end, so this is only text.
+    if (opening.tagEnd === -1) continue;
     const start = opening.tagEnd + 1;
-    const closePos =
-      opening.tagEnd === -1 ? -1 : findNextClose(closings, start);
-    if (closePos === -1) {
-      ctx.addProblem(
-        `${ctx.displayName} has an unclosed ${label} block, and Design-Kit cannot tell where it ends. Close the ${label} block`,
-      );
-      continue;
-    }
-    if (!ctx.take(closePos - start)) break;
-    onBody(start, closePos);
+    // Without a closing tag it is only text too, or no compiler accepts the file.
+    // Reading the rest of the file makes sure that no import gets lost.
+    const end = findNextClose(closings, start) ?? content.length;
+    if (!ctx.take(end - start)) break;
+    onBody(start, end);
   }
 }
 
@@ -414,7 +458,10 @@ function findAstroFrontmatter(
   };
 }
 
-function findNextClose(closings: readonly number[], from: number): number {
+function findNextClose(
+  closings: readonly number[],
+  from: number,
+): number | undefined {
   let low = 0;
   let high = closings.length;
   while (low < high) {
@@ -422,7 +469,7 @@ function findNextClose(closings: readonly number[], from: number): number {
     if (closings[mid]! < from) low = mid + 1;
     else high = mid;
   }
-  return low < closings.length ? closings[low]! : -1;
+  return closings[low];
 }
 
 function findTagOpenings(
@@ -588,7 +635,6 @@ function resolveScriptLang(
   const defaultFile = kind === "astro" ? "block.ts" : "block.js";
   let langFile: string | null = null;
   let typeFile: string | null = null;
-  let isDataBlock = false;
   for (const attr of attributes) {
     const normalized = attr.value.trim().toLowerCase();
     if (attr.name === "lang") {
@@ -602,11 +648,12 @@ function resolveScriptLang(
       }
       langFile = mapped;
     } else if (attr.name === "type") {
-      if (normalized === "" || normalized === "module") continue;
-      if (DATA_SCRIPT_TYPES.has(normalized)) {
-        isDataBlock = true;
+      if (
+        normalized === "" ||
+        normalized === "module" ||
+        DATA_SCRIPT_TYPES.has(normalized)
+      )
         continue;
-      }
       const bare = normalized.replace(/^(?:text|application)\//, "");
       const mapped =
         bare === "ecmascript" ? "block.js" : SCRIPT_LANGS.get(bare);
@@ -619,7 +666,7 @@ function resolveScriptLang(
       typeFile = mapped === "block.js" ? defaultFile : mapped;
     }
   }
-  return langFile ?? (isDataBlock ? null : (typeFile ?? defaultFile));
+  return langFile ?? typeFile ?? defaultFile;
 }
 
 function resolveStyleLang(
@@ -772,98 +819,79 @@ function skipNestedTemplate(
 }
 
 /**
- * Finds literal `import("./x")` calls in markup expressions, letting TypeScript
- * parse the string literal so escapes are decoded as in a script.
+ * Finds literal `import("./x")` calls in markup expressions. Vue decodes the HTML
+ * references of an expression first. TypeScript parses each path, so an escape
+ * counts as in a script.
  */
 function findDynamicImports(
   content: string,
   kind: ComponentKind,
   ctx: ScanContext,
 ): ModuleSpecifier[] {
-  if (!content.includes("import")) return [];
+  const { text, toRaw } =
+    kind === "vue" && content.includes("&")
+      ? decodeHtmlReferences(content)
+      : { text: content, toRaw: (position: number) => position };
   const found: ModuleSpecifier[] = [];
-  for (const m of content.matchAll(DYNAMIC_IMPORT)) {
-    if (ctx.exceeded()) break;
-    const openPos = skipJsTrivia(content, m.index + m[0].length);
-    const literal = readDynamicLiteral(content, openPos, kind === "vue");
+  for (const match of text.matchAll(DYNAMIC_IMPORT)) {
+    const after = match.index + match[0].length;
+    const open = skipJsTrivia(text, after);
+    if (!ctx.take(open - after + 1)) break;
+    if (text[open] !== "(") continue;
+    const from = skipJsTrivia(text, open + 1);
+    const literal = readLiteral(text, from);
+    if (!ctx.take((literal?.end ?? from) - open + 1)) break;
     if (!literal) continue;
-    const next = content[skipJsTrivia(content, literal.afterClose)];
-    if (next !== ")" && next !== ",") continue;
-    if (!ctx.take(literal.afterClose - openPos + DYNAMIC_PARSE_WEIGHT)) break;
-
-    let inner = literal.inner;
-    if (kind === "vue" && inner.includes("&")) {
-      const decoded = decodeHtmlReferences(inner);
-      if (decoded.unknown.length > 0 && !URL_SCHEME.test(decoded.text.trim())) {
-        ctx.addProblem(
-          unknownReferenceReason(ctx.displayName, decoded.unknown[0]!),
-        );
-        continue;
-      }
-      inner = decoded.text;
-    }
+    const end = skipJsTrivia(text, literal.end + 1);
+    if (!ctx.take(end - literal.end + DYNAMIC_PARSE_WEIGHT)) break;
+    if (text[end] !== ")" && text[end] !== ",") continue;
     const [parsed] = moduleSpecifiers(
-      `import(${literal.quote}${inner}${literal.quote})`,
-      "expr.ts",
+      `import(${text.slice(from, literal.end + 1)})`,
+      "expression.ts",
     );
-    if (parsed && parsed.text !== "") {
-      found.push({ text: parsed.text, start: literal.start, end: literal.end });
-    }
+    if (!parsed || parsed.text === "") continue;
+    const [unknown] =
+      kind === "vue" ? (HAS_UNKNOWN_REFERENCE.exec(parsed.text) ?? []) : [];
+    if (unknown !== undefined && !URL_SCHEME.test(parsed.text))
+      ctx.addProblem(unknownReferenceReason(ctx.displayName, parsed.text));
+    else
+      found.push({
+        text: parsed.text,
+        start: toRaw(from + 1),
+        end: toRaw(literal.end),
+      });
   }
   return found;
 }
 
-function readDynamicLiteral(
-  content: string,
-  from: number,
-  allowHtmlQuotes: boolean,
-) {
-  const ch = content[from];
-  let quote: '"' | "'" | "`";
-  let closeToken: string;
-  if (ch === '"' || ch === "'" || ch === "`") {
-    quote = ch;
-    closeToken = ch;
-  } else if (allowHtmlQuotes) {
-    const entity = HTML_QUOTE.exec(content.slice(from, from + 8))?.[1];
-    const decoded = entity ? decodeHtmlReferences(entity).text : "";
-    if (!entity || (decoded !== '"' && decoded !== "'")) return null;
-    quote = decoded;
-    closeToken = entity;
-  } else return null;
-
-  const start = from + closeToken.length;
-  for (let pos = start; pos < content.length;) {
-    const cur = content[pos]!;
-    if (cur === "\\") {
-      pos += content[pos + 1] === "\r" && content[pos + 2] === "\n" ? 3 : 2;
-      continue;
-    }
-    if (content.startsWith(closeToken, pos)) {
-      return {
-        quote,
-        inner: content.slice(start, pos),
-        start,
-        end: pos,
-        afterClose: pos + closeToken.length,
-      };
-    }
-    if ((cur === "\r" || cur === "\n") && closeToken !== "`") return null;
-    if (closeToken.length > 1 && (cur === '"' || cur === "'")) return null;
-    if (closeToken === "`" && cur === "$" && content[pos + 1] === "{")
+/** `end` is the place of the closing quote. Null for code, and for an open text. */
+function readLiteral(text: string, from: number): { end: number } | null {
+  const quote = text[from];
+  if (quote !== '"' && quote !== "'" && quote !== "`") return null;
+  for (let pos = from + 1; pos < text.length; pos += 1) {
+    const char = text[pos]!;
+    if (char === quote) return { end: pos };
+    if (quote === "`" ? char === "$" && text[pos + 1] === "{" : char === "\n")
       return null;
-    pos += 1;
+    if (char === "\\") pos += text.startsWith("\r\n", pos + 1) ? 2 : 1;
   }
   return null;
 }
 
+/** The next place behind spaces and comments. The caller counts what this reads. */
 function skipJsTrivia(content: string, from: number): number {
   let pos = from;
   while (pos < content.length) {
-    JS_TRIVIA.lastIndex = pos;
-    const match = JS_TRIVIA.exec(content);
-    if (!match) break;
-    pos += match[0].length;
+    NOT_SPACE.lastIndex = pos;
+    const next = NOT_SPACE.exec(content)?.index ?? content.length;
+    const close = content.startsWith("/*", next)
+      ? "*/"
+      : content.startsWith("//", next)
+        ? "\n"
+        : null;
+    if (close === null) return next;
+    const end = content.indexOf(close, next + 2);
+    pos = end === -1 ? content.length : end + close.length;
   }
   return pos;
 }
@@ -871,14 +899,23 @@ function skipJsTrivia(content: string, from: number): number {
 /**
  * Finds relative and aliased asset paths in HTML attributes (`src`, `href`,
  * `xlink:href`, `poster`, `srcset`) as optional guesses. Root-relative public
- * paths (`/images/logo.png`) are left to `public-files.ts`.
+ * paths (`/images/logo.png`) are left to `public-files.ts`. Vue turns a path with
+ * `@`, `~` or `#` at its start into an import. Such a path counts like one in a
+ * script, also when nothing in the commit says where its alias leads.
  */
 function findMarkupAssets(
   content: string,
+  kind: ComponentKind,
   ctx: ScanContext,
 ): ModuleSpecifier[] {
   const found: ModuleSpecifier[] = [];
-  const emitGuess = (raw: string, start: number, end: number) => {
+  const emit = (
+    raw: string,
+    start: number,
+    end: number,
+    isImport: boolean,
+    isLink = false,
+  ) => {
     const decoded = decodeHtmlReferences(raw);
     const trimmed = decoded.text.trim();
     if (
@@ -886,7 +923,10 @@ function findMarkupAssets(
       /[\r\n{}]/.test(trimmed) ||
       URL_SCHEME.test(trimmed) ||
       trimmed.startsWith("/") ||
-      (trimmed.startsWith("#") && !trimmed.includes("/"))
+      // A part of the page, unless Vue takes it from package.json.
+      (trimmed.startsWith("#") &&
+        !trimmed.includes("/") &&
+        (!isImport || isLink || trimmed === "#"))
     ) {
       return;
     }
@@ -897,23 +937,16 @@ function findMarkupAssets(
       return;
     }
     const text = decodeUriPath(trimmed);
-    found.push({ text, start, end, rule: "guess", isOptional: true });
-    // Vue strips a leading `~/` or `~` from asset URLs, while Vite apps can
-    // also define a `~/` alias in tsconfig.json, so both forms count as guesses.
-    const stripped = text.startsWith("~/")
-      ? text.slice(2)
-      : text.startsWith("~")
-        ? text.slice(1)
-        : "";
-    if (stripped !== "") {
-      found.push({
-        text: stripped,
-        start,
-        end,
-        rule: "guess",
-        isOptional: true,
-      });
+    const guess = { start, end, rule: "guess", isOptional: true } as const;
+    if (!isImport || !/^[@~#]/.test(text)) {
+      found.push({ ...guess, text });
+      return;
     }
+    // Vue takes `~pkg/logo.png` from a package. It takes the sign off `~/logo.png`
+    // too, but an app can have that as an alias.
+    const isPackage = /^~[^/]/.test(text);
+    found.push({ text: isPackage ? text.slice(1) : text, start, end });
+    if (text.startsWith("~/")) found.push({ ...guess, text: text.slice(2) });
   };
 
   for (const m of content.matchAll(MARKUP_ATTR_START)) {
@@ -942,21 +975,30 @@ function findMarkupAssets(
     }
     if (m[1]!.toLowerCase() === "srcset") {
       for (const entry of splitSrcset(rawValue, valueOffset))
-        emitGuess(entry.text, entry.start, entry.end);
+        emit(entry.text, entry.start, entry.end, kind === "vue");
       continue;
     }
     const lead = rawValue.length - rawValue.trimStart().length;
     const rawTrimmed = rawValue.trim();
     if (rawTrimmed !== "") {
-      emitGuess(
+      emit(
         rawTrimmed,
         valueOffset + lead,
         valueOffset + lead + rawTrimmed.length,
+        kind === "vue" &&
+          (m[1]!.toLowerCase() !== "href" || !isInLink(content, m.index)),
+        /href$/i.test(m[1]!),
       );
     }
   }
   return found;
 }
+
+/** `href` of a link is an address, and Vue does not import it. */
+const isInLink = (content: string, at: number): boolean =>
+  /^<(?:a|area|base|link)\s/i.test(
+    content.slice(Math.max(0, at - 2000), at).match(/<[a-z][^<]*$/i)?.[0] ?? "",
+  );
 
 function splitSrcset(value: string, offset: number) {
   const entries: { text: string; start: number; end: number }[] = [];

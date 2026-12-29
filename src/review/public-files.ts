@@ -9,6 +9,7 @@
  * of `${BASE}/helmet.png`. It misses an address that only code puts together.
  */
 import { dirname, posix, resolve } from "node:path";
+import { decodeHtmlReferences } from "../core/component-files";
 import {
   COMPONENT_FILE,
   MDX_FILE,
@@ -162,7 +163,11 @@ export function createPublicFiles(
     let files = direct.get(file);
     if (!files) {
       const isText = TEXT_FILES.some((pattern) => pattern.test(file));
-      const text = isText ? (commit.readText(file) ?? "") : "";
+      const raw = isText ? (commit.readText(file) ?? "") : "";
+      const text =
+        COMPONENT_FILE.test(file) && raw.includes("&")
+          ? `${raw}\n${decodeHtmlReferences(raw).text}`
+          : raw;
       files = [...addressesIn(text, file)].flatMap((address) =>
         (byAddress.get(address) ?? []).flatMap(withTarget),
       );

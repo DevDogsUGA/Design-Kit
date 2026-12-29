@@ -4,10 +4,14 @@
  * report a problem so the item becomes unknown. Each case also asserts what the
  * compiler imports so a compiler change cannot make a test vacuous.
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import * as astro from "@astrojs/compiler-rs";
 import * as vue from "@vue/compiler-sfc";
 import * as svelte from "svelte/compiler";
-import { describe, expect, it } from "vitest";
+import { preprocessCSS, resolveConfig } from "vite";
+import { afterAll, describe, expect, it } from "vitest";
 import { readComponentFile } from "../../src/core/component-files";
 import { cssSpecifiers, sheetImports } from "../../src/core/sheet-imports";
 import { moduleSpecifiers } from "../../src/core/stories";
@@ -225,10 +229,49 @@ const VUE_CASES: Case[] = [
     compiler: ["./real1"],
   },
   {
+    name: "importWithComment",
+    text: `<template><p @click="import /* a */ ('./real1.js')"></p></template>`,
+    compiler: ["./real1.js"],
+  },
+  {
+    name: "importWithTwoQuoteReferences",
+    text: `<template><p @click="import(&quot;./real1.js&#34;)"></p></template>`,
+    compiler: ["./real1.js"],
+  },
+  {
+    name: "importInReferences",
+    text: `<template><p @click="&#105;mport&lpar;&apos;./re&#97;l1.js'&rpar;"></p></template>`,
+    compiler: ["./real1.js"],
+  },
+  {
+    name: "dataScriptType",
+    text: `<script setup type="application/json">${I(1)}</script><template>{{x1}}</template>`,
+    compiler: ["./real1"],
+  },
+  {
+    name: "scriptTextInAttr",
+    text: `<template><p title="A tag such as <script>">a</p></template>`,
+    compiler: [],
+  },
+  {
+    name: "templateInEnglish",
+    text: `<template><template lang="en" v-if="a">a</template></template>`,
+    compiler: [],
+  },
+  {
+    name: "aliasAsset",
+    text: `<template><img src="@/real1.png"><video poster="~pkg/real2.png" /></template>`,
+    compiler: ["@/real1.png", "pkg/real2.png"],
+  },
+  {
+    name: "hashAsset",
+    text: `<template><img src="#real1.png"></template>`,
+    compiler: ["#real1.png"],
+  },
+  {
     name: "fakeStyleInAttr",
     text: `<docs title="<style>"></docs>\n<script>${I(1)}\nexport default {x1}</script>`,
     compiler: ["./real1"],
-    expectProblem: true,
   },
   {
     name: "commentOpen",
@@ -308,6 +351,7 @@ const VUE_CASES: Case[] = [
   {
     name: "templateSrc",
     text: `<template src="./real1.html"></template><script>export default {}</script>`,
+    expectProblem: true,
     compiler: ["./real1.html"],
   },
   {
@@ -521,6 +565,21 @@ const SVELTE_CASES: Case[] = [
     compiler: ["./real1.svelte"],
   },
   {
+    name: "awaitCommentBeforeBracket",
+    text: `{#await import /* a */ ("./real1.svelte") then m}{m}{/await}`,
+    compiler: ["./real1.svelte"],
+  },
+  {
+    name: "scriptTextInAttr",
+    text: `<p title="A tag such as <script>">a</p>`,
+    compiler: [],
+  },
+  {
+    name: "dataScriptType",
+    text: `<script type="application/json">${I(1)}</script>{x1}`,
+    compiler: ["./real1"],
+  },
+  {
     name: "awaitConcat",
     text: `{#await import("./real1" + ".svelte") then m}{m}{/await}`,
     compiler: [],
@@ -696,7 +755,9 @@ function checkScan(
     return;
   }
   expect(scan.problems).toEqual([]);
-  const found = scan.imports.map((entry) => entry.text.replace(/#.*$/, ""));
+  const found = scan.imports.map((entry) =>
+    entry.text.replace(/(?<!^)#.*$/, ""),
+  );
   for (const path of real) {
     if (unseen.includes(path)) continue;
     expect(found).toContain(path);
@@ -734,6 +795,44 @@ describe("Astro compiler comparison", () => {
       checkScan("a.astro", text, real, expectProblem, unseen);
     },
   );
+});
+
+describe("Vite's CSS plugins", () => {
+  const folder = mkdtempSync(join(tmpdir(), "design-kit-styles-"));
+  afterAll(() => rmSync(folder, { recursive: true }));
+
+  it.each([
+    '@import "./real.css";',
+    "@import './real.css' layer(a);",
+    "@import url(./real.css);",
+    '@import url( "./real.css" ) screen;',
+    '@import /* a */ "./real.css";',
+    '@import/* a */"./real.css";',
+    '@import"./real.css";',
+    '@IMPORT "./real.css";',
+    '/* @import "./gone.css"; */\n@import "./real.css";',
+    '@import /* "*\\/" */ "./real.css";',
+    "@import url(/* a */ ./real.css);",
+    "@import url(./re\\61l.css);",
+    '@import "./re\\61l.css";',
+  ])("load no file of %s that the scan misses", async (css) => {
+    writeFileSync(join(folder, "real.css"), ".a { color: red; }\n");
+    const config = await resolveConfig(
+      { configFile: false, root: folder, logLevel: "silent" },
+      "build",
+    );
+    const deps = await preprocessCSS(css, join(folder, "a.css"), config).then(
+      (result) => [...(result.deps ?? [])].map((path) => basename(path)),
+      () => [],
+    );
+    const scan = readComponentFile(`<style>${css}</style>`, "a.vue");
+    const found = scan.imports.map(({ text }) => basename(text));
+    // An escape leads nowhere as it stands there, and that counts every file.
+    const isSafe =
+      scan.problems.length > 0 || found.some((path) => path.includes("\\"));
+    if (!isSafe) expect(found).toEqual(expect.arrayContaining(deps));
+    if (css === '@import "./real.css";') expect(deps).toEqual(["real.css"]);
+  });
 });
 
 describe("dynamic import limits shared with scripts", () => {

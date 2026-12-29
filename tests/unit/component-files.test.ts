@@ -149,7 +149,10 @@ describe("scripts in Vue, Svelte and Astro", () => {
       '<i18n src="./en.json" />',
     ].join("\n");
     const { imports, problems } = readComponentFile(vue, "badge.vue");
-    expect(problems).toEqual([]);
+    // The template can use files that nobody reads here.
+    expect(problems).toMatchObject([
+      { text: expect.stringMatching(/badge\.html/) },
+    ]);
     expect(
       imports.map(({ text, loader, rule }) => ({ text, loader, rule })),
     ).toEqual([
@@ -230,7 +233,7 @@ describe("styles in Vue, Svelte and Astro", () => {
 });
 
 describe("markup asset paths", () => {
-  it("emits optional guesses for relative and aliased asset paths and skips URLs and public paths", () => {
+  it("guesses relative paths, imports aliases of Vue, and skips URLs and public paths", () => {
     const vue = [
       "<template>",
       '  <img src="./logo.png" srcset="./a.png 1x, @/assets/b.png 2x" />',
@@ -254,9 +257,13 @@ describe("markup asset paths", () => {
       "./clip.mp4",
       "./icons.svg#close",
     ]);
+    // Svelte and Astro leave such a path as it is.
+    expect(
+      readComponentFile('<img src="@/a.png" />', "card.svelte").imports,
+    ).toMatchObject([{ text: "@/a.png", rule: "guess" }]);
     for (const entry of imports) {
-      expect(entry.rule).toBe("guess");
-      expect(entry.isOptional).toBe(true);
+      const rule = entry.text.startsWith("@") ? undefined : "guess";
+      expect(entry.rule).toBe(rule);
       expect(vue.slice(entry.start, entry.end)).toBe(entry.text);
     }
   });
@@ -295,20 +302,41 @@ describe("problems for unknown languages and unclosed blocks", () => {
     ]);
   });
 
-  it("reports unclosed script, style and Astro frontmatter blocks", () => {
-    expect(
-      readComponentFile('<script>import "./a";', "a.vue", "src/a.vue").problems,
-    ).toEqual([
-      { text: expect.stringMatching(/src\/a\.vue.*script/i), isHidden: true },
-    ]);
+  it("reads a block without an end up to the end of the file", () => {
+    expect(readPaths('<script>import "./a";', "a.vue")).toEqual({
+      imports: ["./a"],
+      problems: [],
+    });
+    expect(readPaths('<style>@import "./a.css";', "a.svelte")).toEqual({
+      imports: ["./a.css"],
+      problems: [],
+    });
+  });
 
+  it("reports an external template of Vue and an escape in url()", () => {
     expect(
-      readComponentFile('<style>@import "./a.css";', "a.svelte", "src/a.svelte")
+      readComponentFile('<template src="./b.html" />', "a.vue", "src/a.vue"),
+    ).toMatchObject({
+      imports: [{ text: "./b.html" }],
+      problems: [{ text: expect.stringMatching(/src\/a\.vue.*b\.html/) }],
+    });
+    expect(
+      readComponentFile("<style>.a{b:url(./\\61.png)}</style>", "a.vue")
         .problems,
-    ).toEqual([
-      { text: expect.stringMatching(/src\/a\.svelte.*style/i), isHidden: true },
-    ]);
+    ).toMatchObject([{ text: expect.stringMatching(/escape/) }]);
+  });
 
+  it("knows the language of a person from the language of a template", () => {
+    const problemsOf = (lang: string) =>
+      readComponentFile(`<template lang="${lang}">a</template>`, "a.vue")
+        .problems.length;
+    expect(["en", "pt-BR", "zh-Hans", "html", ""].map(problemsOf)).toEqual([
+      0, 0, 0, 0, 0,
+    ]);
+    expect(["pug", "md"].map(problemsOf)).toEqual([1, 1]);
+  });
+
+  it("reports Astro frontmatter without an end", () => {
     expect(
       readComponentFile('---\nimport "./a";\n', "a.astro", "src/a.astro")
         .problems,
@@ -400,22 +428,27 @@ describe("hidden text and overlapping ranges", () => {
 
 describe("HTML character references and block type attributes", () => {
   it("decodes numeric and path-safe named references and reports unknown ones", () => {
-    expect(decodeHtmlReferences("./real&#49;.png")).toEqual({
+    expect(decodeHtmlReferences("./real&#49;.png")).toMatchObject({
       text: "./real1.png",
       unknown: [],
     });
-    expect(decodeHtmlReferences("./real&#x31;&period;png")).toEqual({
+    expect(decodeHtmlReferences("./real&#x31;&period;png")).toMatchObject({
       text: "./real1.png",
       unknown: [],
     });
-    expect(decodeHtmlReferences("./caf&eacute;.png")).toEqual({
+    expect(decodeHtmlReferences("./caf&eacute;.png")).toMatchObject({
       text: "./caf&eacute;.png",
       unknown: ["&eacute;"],
     });
-    expect(decodeHtmlReferences("./x&#0;.png")).toEqual({
+    expect(decodeHtmlReferences("./x&#0;.png")).toMatchObject({
       text: "./x&#0;.png",
       unknown: ["&#0;"],
     });
+
+    const raw = "a&lpar;b&#41;c";
+    const { text, toRaw } = decodeHtmlReferences(raw);
+    expect(text).toBe("a(b)c");
+    expect([...text].map((_, at) => raw[toRaw(at)])).toEqual([..."a&b&c"]);
   });
 
   it("handles type attributes on script and style blocks and expression langs", () => {
@@ -497,6 +530,15 @@ describe("character budget on 1 MB hostile files", () => {
       },
     ]);
     expect(ms1).toBeLessThan(2000);
+
+    const comments = `${"import /* ".repeat(100_000)}*/`;
+    const quotes = "import('".repeat(125_000);
+    const links = '<a href="./a">'.repeat(70_000);
+    for (const text of [comments, quotes, links]) {
+      const start = performance.now();
+      readComponentFile(text, "hostile.vue");
+      expect(performance.now() - start).toBeLessThan(2000);
+    }
 
     const closed = `${"<script>".repeat(130_000)}</script>`;
     const start2 = performance.now();

@@ -3881,7 +3881,6 @@ describe("Vue, Svelte and Astro files", () => {
       "apps/web/src/lib/c.ts": "export const c = 3;\n",
       "apps/web/src/lib/d.ts": "export const d = 4;\n",
       "apps/web/src/lib/e.ts": "export const e = 5;\n",
-      "apps/web/src/lib/tpl.html": "<p>tpl</p>\n",
       "apps/web/src/lib/st.css": ".x { color: red; }\n",
       "apps/web/src/lib/en.json": '{"hi":"hello"}\n',
       "apps/web/src/lib/lazy.svelte": "<p>lazy</p>\n",
@@ -3891,7 +3890,6 @@ describe("Vue, Svelte and Astro files", () => {
       "apps/web/src/ui/multi.vue": [
         '<script lang="ts">const v = <string>x; import { a } from "../lib/a";</script>',
         '<script setup lang="tsx">export const el = <div onClick={() => import("../lib/b")} />;</script>',
-        '<template src="../lib/tpl.html"></template>',
         '<style src="../lib/st.css"></style>',
         '<i18n src="../lib/en.json" />',
       ].join("\n"),
@@ -3932,7 +3930,6 @@ describe("Vue, Svelte and Astro files", () => {
       expect.arrayContaining([
         "apps/web/src/lib/a.ts",
         "apps/web/src/lib/b.ts",
-        "apps/web/src/lib/tpl.html",
         "apps/web/src/lib/st.css",
         "apps/web/src/lib/en.json",
       ]),
@@ -4015,7 +4012,6 @@ describe("Vue, Svelte and Astro files", () => {
         '    <img src="../assets/logo.png" />',
         '    <img src="~/assets/hero.png" />',
         '    <img src="./does-not-exist.png" />',
-        '    <img src="~/assets/missing.png" />',
         '    <a href="fades">link</a>',
         '    <img src="/images/banner.png" />',
         "  </div>",
@@ -4057,6 +4053,54 @@ describe("Vue, Svelte and Astro files", () => {
     });
   });
 
+  it("counts a built asset, an unknown alias and a public file behind HTML references", async () => {
+    const story = (name: string) =>
+      `import C from "./${name}.vue";\nexport default { component: C };\n`;
+    const files: Files = {
+      "apps/web/public/images/logo.svg": "<svg>1</svg>\n",
+      "apps/web/src/assets/hero.png": "png-1",
+      "apps/web/src/lib/palette.css": ".a { color: red; }\n",
+      "packages/sdk/src/logo.svg": "<svg>1</svg>\n",
+      "packages/sdk/package.json": json({
+        ...SDK,
+        exports: { ...SDK.exports, "./logo.svg": "./dist/logo.svg" },
+      }),
+      "apps/web/src/ui/built.vue":
+        '<template><img src="~@acme/sdk/logo.svg"></template>\n',
+      "apps/web/src/ui/built.stories.tsx": story("built"),
+      // Only a file that Git ignores says where "@" leads, as in Nuxt.
+      "apps/web/src/ui/alias.vue":
+        '<template><img src="@/assets/hero.png"></template>\n',
+      "apps/web/src/ui/alias.stories.tsx": story("alias"),
+      "apps/web/src/ui/shown.vue":
+        '<template><img src="/images/log&#111;.svg"></template>\n',
+      "apps/web/src/ui/shown.stories.tsx": story("shown"),
+      "apps/web/src/ui/tint.vue":
+        '<template><p /></template><style>@import /* a */ "../lib/palette.css";</style>\n',
+      "apps/web/src/ui/tint.stories.tsx": story("tint"),
+    };
+    const before = await read(checkout({ files }));
+    const after = async (edit: Files) =>
+      listChanges(
+        before,
+        await read(checkout({ files: { ...files, ...edit } })),
+      );
+
+    // The alias leads nowhere, so every file of the app counts for that one.
+    expect(await after({ "apps/web/src/assets/hero.png": "png-2" })).toEqual({
+      "ui/alias": "changed",
+    });
+    expect(
+      await after({ "packages/sdk/src/logo.svg": "<svg>2</svg>\n" }),
+    ).toMatchObject({ "ui/built": "changed" });
+    expect(
+      await after({ "apps/web/public/images/logo.svg": "<svg>2</svg>\n" }),
+    ).toMatchObject({ "ui/shown": "changed" });
+    expect(
+      await after({ "apps/web/src/lib/palette.css": ".a { color: blue; }\n" }),
+    ).toMatchObject({ "ui/tint": "changed" });
+  });
+
   it("handles status tags for component files and stories of these types", async () => {
     const files: Files = {
       "apps/web/.storybook/main.ts": storyConfig,
@@ -4087,7 +4131,7 @@ describe("Vue, Svelte and Astro files", () => {
     });
   });
 
-  it("marks unknown languages and unclosed blocks as unknown with actionable reasons", async () => {
+  it("marks unknown languages and external templates as unknown with actionable reasons", async () => {
     const { items } = await review({
       files: {
         "apps/web/src/ui/pug.vue": '<template lang="pug">p Hi</template>\n',
@@ -4101,12 +4145,10 @@ describe("Vue, Svelte and Astro files", () => {
           '<style lang="stylus">.a\n  color red\n</style>\n',
         "apps/web/src/ui/stylus.stories.tsx":
           'import S from "./stylus.astro";\nexport default { component: S };\n',
-        "apps/web/src/ui/open-script.vue": '<script>import "./a";\n',
-        "apps/web/src/ui/open-script.stories.tsx":
-          'import O from "./open-script.vue";\nexport default { component: O };\n',
-        "apps/web/src/ui/open-style.svelte": "<style>.a { color: red; }\n",
-        "apps/web/src/ui/open-style.stories.tsx":
-          'import O from "./open-style.svelte";\nexport default { component: O };\n',
+        "apps/web/src/ui/outside.vue": '<template src="./outside.html" />\n',
+        "apps/web/src/ui/outside.html": '<img src="./tile.svg">\n',
+        "apps/web/src/ui/outside.stories.tsx":
+          'import O from "./outside.vue";\nexport default { component: O };\n',
         "apps/web/src/ui/open-front.astro": '---\nimport "./a";\n',
         "apps/web/src/ui/open-front.stories.tsx":
           'import O from "./open-front.astro";\nexport default { component: O };\n',
@@ -4122,8 +4164,7 @@ describe("Vue, Svelte and Astro files", () => {
     check("pug", /apps\/web\/src\/ui\/pug\.vue.*pug/i);
     check("coffee", /apps\/web\/src\/ui\/coffee\.svelte.*coffee/i);
     check("stylus", /apps\/web\/src\/ui\/stylus\.astro.*stylus/i);
-    check("open-script", /apps\/web\/src\/ui\/open-script\.vue.*script/i);
-    check("open-style", /apps\/web\/src\/ui\/open-style\.svelte.*style/i);
+    check("outside", /apps\/web\/src\/ui\/outside\.vue.*outside\.html/i);
     check("open-front", /apps\/web\/src\/ui\/open-front\.astro.*frontmatter/i);
   });
 

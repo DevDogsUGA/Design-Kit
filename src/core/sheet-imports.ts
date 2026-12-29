@@ -14,8 +14,11 @@ const CSS_PATH =
   /(@(?:import|reference|config|plugin|source)\s+(?:url\(\s*)?|\burl\(\s*)(?:(["'])([^"'\n]+)\2|([^\s"'()\\;]+)(?=\s*\)))/g;
 
 /** Finds `@import`, `@reference`, `@config`, `@plugin`, `@source` and `url()` in CSS. */
-export function cssSpecifiers(content: string): ModuleSpecifier[] {
-  return [...content.matchAll(CSS_PATH)].flatMap((match) => {
+export function cssSpecifiers(
+  content: string,
+  pattern = CSS_PATH,
+): ModuleSpecifier[] {
+  return [...content.matchAll(pattern)].flatMap((match) => {
     const [, before = "", quote = "", quoted, plain] = match;
     const text = quoted ?? plain ?? "";
     // An address or a data URL is no file. `#x` can be an element of the page,
@@ -23,10 +26,39 @@ export function cssSpecifiers(content: string): ModuleSpecifier[] {
     if (/^(\/\/|[a-z][a-z\d+.-]*:)/i.test(text)) return [];
     const start = match.index + before.length + quote.length;
     const end = start + text.length;
-    return before.startsWith("@source")
+    return /^@source/i.test(before)
       ? [{ text, start, end, isSearched: true as const }]
       : [{ text, start, end }];
   });
+}
+
+/** Also `@IMPORT "x"` and `@import"x"`, which `CSS_PATH` leaves out. */
+const ANY_CSS_PATH = new RegExp(CSS_PATH.source.replace("\\s+", "\\s*"), "gi");
+
+/**
+ * The same for a `<style>` block, also with a comment before the path. An approval
+ * from 0.5.0 has the hash of a `.css` file without those paths, so `cssSpecifiers`
+ * leaves them out. A comment sign can be part of a path, so both texts count, and
+ * a path can be in the result twice.
+ */
+export function componentCssSpecifiers(content: string): ModuleSpecifier[] {
+  const plain = withoutComments(content);
+  return [content, ...(plain === content ? [] : [plain])].flatMap((text) =>
+    cssSpecifiers(text, ANY_CSS_PATH),
+  );
+}
+
+/** Puts spaces in the place of each comment, so every position stays. */
+function withoutComments(css: string): string {
+  const parts: string[] = [];
+  let from = 0;
+  for (;;) {
+    const start = css.indexOf("/*", from);
+    const end = start === -1 ? -1 : css.indexOf("*/", start + 2);
+    if (end === -1) return parts.join("") + css.slice(from);
+    parts.push(css.slice(from, start), " ".repeat(end + 2 - start));
+    from = end + 2;
+  }
 }
 
 /**
