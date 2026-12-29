@@ -2542,6 +2542,139 @@ describe("project detection", () => {
   });
 });
 
+describe("the workflows of the design review", () => {
+  const BUILD = ".github/workflows/design-build.yml";
+  const REVIEW = ".github/workflows/design-review.yml";
+  const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
+  const createRepository = (folder = app) =>
+    spawnSync("git", ["init", "--quiet", folder]);
+  const hashes = () => readDesignKitConfig(app).templateHashes ?? {};
+
+  it("adds none without the flag, and says nothing about them", async () => {
+    createRepository();
+    writeProject();
+    const result = await init();
+    expect(exists(".github")).toBe(false);
+    expect(result.nextSteps.join()).not.toContain("Design review");
+  });
+
+  it("adds both with the flag, and says what a person has to do", async () => {
+    createRepository();
+    writeProject();
+    write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    const result = await init({ githubWorkflows: true });
+    expect(result.created).toEqual(expect.arrayContaining([BUILD, REVIEW]));
+    expect(read(REVIEW)).toContain("pnpm exec design-kit gate --host github");
+    expect(hashes()).toMatchObject({
+      [BUILD]: sha256(read(BUILD)),
+      [REVIEW]: sha256(read(REVIEW)),
+    });
+    const steps = result.nextSteps.join("\n");
+    expect(steps).toContain('require the status "Design review"');
+    expect(steps).toContain("Design-Kit changes no setting on GitHub.");
+    expect(steps).not.toContain("has no lockfile");
+    // A second run has nothing to add.
+    const again = await init({ githubWorkflows: true });
+    expect([...again.created, ...again.updated]).toEqual([]);
+    expect(again.nextSteps.join()).not.toContain("Design review");
+  });
+
+  it("keeps a file of the project with the same name", async () => {
+    createRepository();
+    writeProject();
+    write(REVIEW, "name: Mine\n");
+    const result = await init({ githubWorkflows: true });
+    expect(read(REVIEW)).toBe("name: Mine\n");
+    expect(result.skipped).toContainEqual({ path: REVIEW, reason: "modified" });
+    expect(Object.keys(hashes())).not.toContain(REVIEW);
+  });
+
+  it("asks a person once, and takes No for an answer", async () => {
+    createRepository();
+    writeProject();
+    const confirm = vi.fn(async () => false);
+    const ask = (options: Partial<InitOptions> = {}) =>
+      init({ yes: false, ...options }, { terminal, confirm });
+    await ask();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(exists(".github")).toBe(false);
+    await ask({ githubWorkflows: false });
+    expect(confirm).toHaveBeenCalledOnce();
+
+    confirm.mockResolvedValueOnce(true);
+    await ask();
+    expect(exists(REVIEW)).toBe(true);
+    // Nor does a deleted file come back.
+    rmSync(join(app, REVIEW));
+    await ask();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(exists(REVIEW)).toBe(false);
+  });
+
+  it("changes nothing when the person cancels the question", async () => {
+    createRepository();
+    writeProject();
+    const before = snapshot();
+    await expect(
+      init({ yes: false }, { terminal, confirm: async () => Symbol("cancel") }),
+    ).rejects.toThrow(PromptCancelledError);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("needs a Git repository", async () => {
+    writeProject();
+    const before = snapshot();
+    expect(await init({ githubWorkflows: true })).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      diagnostics: [{ id: "init.no-repository" }],
+    });
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("puts them at the root for an app in a folder, and update keeps them current", async () => {
+    const repository = app;
+    createRepository();
+    app = join(repository, "apps", "site");
+    try {
+      writeProject();
+      const result = await init({ githubWorkflows: true });
+      const path = `../../${REVIEW}`;
+      const file = join(repository, REVIEW);
+      expect(result.created).toContain(path);
+      expect(result.nextSteps.join()).toContain("has no lockfile of pnpm");
+      const current = readFileSync(file, "utf8");
+
+      const update = () =>
+        runUpdate(
+          {
+            ...{ cwd: app, yes: true, json: false, dryRun: false },
+            ...{ onPrepare: false, checkComponents: false },
+            applyComponents: false,
+          },
+          { run: createRun(), terminal, stderr: () => undefined },
+        );
+      const old = "name: Older\n";
+      writeFileSync(file, old);
+      writeDesignKitConfig(app, {
+        ...readDesignKitConfig(app),
+        templateHashes: { ...hashes(), [path]: sha256(old) },
+      });
+      expect((await update()).updated).toContain(path);
+      expect(readFileSync(file, "utf8")).toBe(current);
+
+      writeFileSync(file, `${current}# Mine\n`);
+      expect((await update()).skipped).toContainEqual({
+        path,
+        reason: "modified",
+      });
+      expect(readFileSync(file, "utf8")).toBe(`${current}# Mine\n`);
+    } finally {
+      app = repository;
+    }
+  });
+});
+
 describe("a dark theme under another selector than .dark", () => {
   const nextSteps = async (css: string) => {
     writeProject({ css });

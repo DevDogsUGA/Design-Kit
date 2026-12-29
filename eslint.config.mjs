@@ -27,12 +27,15 @@ export default defineConfig([
   {
     files: [
       "src/gate/decide.ts",
+      "src/gate/gate-file.ts",
       "src/gate/record.ts",
       "src/host/**",
       "src/prototype/**",
       "src/storybook/**",
       "src/theme/**",
       "src/review/ui/**",
+      "src/review/design-check.ts",
+      "src/bundle/bundle-file.ts",
     ],
     // It reads files and starts Git.
     ignores: ["src/host/local.ts"],

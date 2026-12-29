@@ -83,9 +83,13 @@ export async function readCommitFiles(options: {
       path,
     );
     if (copy) ownCopies.add(copy[0]);
+    // A link or a submodule can hold every package, or every one of a scope.
+    if (/[\\/]node_modules([\\/]@[^\\/]+)?$/i.test(path)) ownCopies.add(path);
   }
   const isNested = isInside(root, installed) && installed !== root;
   const kinds = new Map<string, Entry["kind"] | null>();
+  /** Folders node_modules outside the trusted checkout that its links lead to. */
+  const stores = new Set<string>();
 
   const isSource = (path: string) =>
     isInside(root, path) &&
@@ -117,19 +121,28 @@ export async function readCommitFiles(options: {
     const inCommit =
       isInside(root, path) && !(isNested && isInside(installed, path));
     const trusted = inCommit ? join(installed, relative(root, path)) : path;
+    // The settings of a trusted package can name a folder of the repository.
+    if (isInstalledSource(trusted))
+      return join(root, relative(installed, trusted));
     if (!existsSync(trusted)) return trusted;
     const real = realpathSync.native(trusted);
-    return isInside(installed, real) &&
-      !FOREIGN.test(toPosixPath(real.slice(installed.length)))
-      ? join(root, relative(installed, real))
-      : real;
+    if (isInstalledSource(real)) return join(root, relative(installed, real));
+    const [store] = /^.*[\\/]node_modules(?=[\\/])/i.exec(real) ?? [];
+    if (store && isTrusted(trusted)) stores.add(store);
+    return real;
   }
+
+  const isInstalledSource = (path: string) =>
+    isInside(installed, path) &&
+    !FOREIGN.test(toPosixPath(path.slice(installed.length)));
 
   /**
    * A path outside the commit has to be in node_modules of the trusted checkout,
-   * or in the store that its links lead to.
+   * or in a store that a link there leads to.
    */
-  const isTrusted = (path: string) => FOREIGN.test(toPosixPath(path));
+  const isTrusted = (path: string) =>
+    (isInside(installed, path) && !isInstalledSource(path)) ||
+    [...stores].some((store) => isInside(store, path));
 
   function isFile(path: string): boolean {
     const at = locate(path);
@@ -160,14 +173,18 @@ export async function readCommitFiles(options: {
       return isReadable ? readFileSync(at, "utf8") : undefined;
     },
     realPath: locate,
-    hiddenBy(path) {
-      for (let at = path; isInside(root, at); at = dirname(at)) {
-        const kind = kindOf(at);
-        if (kind === "link" || kind === "submodule")
-          return `${nameOf(at)} is a ${kind}`;
-      }
-      return null;
+    checkReference(path, from) {
+      // Someone trusts the settings in a package of the trusted checkout.
+      if (!isSource(locate(from))) return;
+      const reason = isInside(root, path)
+        ? (hiddenBy(path) ?? hiddenBy(`${path}.json`))
+        : `${path} is outside the repository`;
+      if (reason)
+        throw new Error(
+          `Nobody can read the settings that ${nameOf(locate(from))} refers to. ${reason}.`,
+        );
     },
+    hiddenBy,
     idOf(path) {
       const entry = entries.get(path);
       return entry && entry.kind !== "file" ? entry.id : null;
@@ -187,12 +204,24 @@ export async function readCommitFiles(options: {
     },
     hasOwnCopy(name, from) {
       if (ownCopies.size === 0) return false;
-      for (let at = dirname(from); isInside(root, at); at = dirname(at))
-        if (ownCopies.has(join(at, "node_modules", name))) return true;
+      for (let at = dirname(from); isInside(root, at); at = dirname(at)) {
+        const folder = join(at, "node_modules");
+        const own = [folder, join(folder, dirname(name)), join(folder, name)];
+        if (own.some((path) => ownCopies.has(path))) return true;
+      }
       return false;
     },
     nameOf,
   };
+
+  function hiddenBy(path: string): string | null {
+    for (let at = path; isInside(root, at); at = dirname(at)) {
+      const kind = kindOf(at);
+      if (kind === "link" || kind === "submodule")
+        return `${nameOf(at)} is a ${kind}`;
+    }
+    return null;
+  }
 
   function nameOf(path: string): string {
     return toPosixPath(relative(root, path));
@@ -238,6 +267,9 @@ async function readIndex(root: string): Promise<Map<string, Entry>> {
     const match = /^(\d+) ([0-9a-f]+) \d\t([^]+)$/.exec(line);
     if (!match) continue;
     const [, mode, id = "", path = ""] = match;
+    // The hashes use forward slashes, so "a\b" would pass for "a/b".
+    if (path.includes("\\"))
+      throw new Error(`A name with a backslash is not supported: "${path}"`);
     entries.set(
       join(root, path),
       mode === LINK_MODE

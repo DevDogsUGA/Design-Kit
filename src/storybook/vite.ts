@@ -1,5 +1,10 @@
 import type { InlineConfig, Plugin, PluginOption } from "vite";
-import { REVIEW_ORIGIN_VARIABLE, reviewFramePlugin } from "./review-plugin";
+import {
+  BUNDLE_ORIGIN_VARIABLE,
+  bundleFramePlugin,
+  REVIEW_ORIGIN_VARIABLE,
+  reviewFramePlugin,
+} from "./review-plugin";
 
 export interface FilterPluginsOptions {
   /** More plugin names to remove. A string must match the whole name. */
@@ -59,6 +64,9 @@ export function createStorybookViteConfig(
     // stories without the script.
     if (reviewOrigin && !process.env.VITEST)
       plugins.push(reviewFramePlugin(reviewOrigin));
+    const bundleOrigin = process.env[BUNDLE_ORIGIN_VARIABLE];
+    if (bundleOrigin && !process.env.VITEST)
+      plugins.push(bundleFramePlugin(bundleOrigin));
     return { ...config, ...resolve, plugins };
   };
 }

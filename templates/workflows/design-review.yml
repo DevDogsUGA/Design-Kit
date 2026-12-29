@@ -1,0 +1,164 @@
+name: Design review
+
+# This workflow decides whether the design review of a pull request passed, and
+# sets the status "Design review" on its newest commit. Require that status in the
+# rules of the default branch.
+#
+# It always runs from the default branch. The files of a pull request are only
+# data here. No step runs, installs or builds anything from them. Keep it so when
+# you change this file, because the job may set the status of every commit.
+on:
+  # After "Design build", also when that failed. A push to a pull request cannot
+  # start this workflow itself.
+  workflow_run:
+    workflows: [Design build]
+    types: [completed]
+  # A review is a comment.
+  issue_comment:
+    types: [created, edited, deleted]
+  # A pull request can change its own "Design build", and then nothing starts this
+  # workflow. This run looks for open pull requests without the status.
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      pull:
+        description: The number of the pull request
+        required: true
+        type: string
+
+# Each job gets only what it names.
+permissions: {}
+
+jobs:
+  # Nobody waits for this job in a queue, so a comment without a review cannot
+  # push the run of a real one out.
+  find:
+    name: Find the pull request
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      (github.event.action == 'deleted' ||
+      contains(github.event.comment.body, 'designKitReview') ||
+      contains(github.event.changes.body.from, 'designKitReview')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pull-requests: read
+      statuses: read
+    outputs:
+      pulls: ${{ steps.find.outputs.pulls }}
+    steps:
+      - name: Find the number
+        id: find
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          COMMENTED: ${{ github.event.issue.number }}
+          CHOSEN: ${{ inputs.pull }}
+          BUILT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          open="repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100"
+          case "$EVENT" in
+            issue_comment) pulls="$COMMENTED" ;;
+            workflow_dispatch) pulls="$CHOSEN" ;;
+            # The event has no number for a pull request from a fork.
+            workflow_run)
+              pulls="$(gh api --paginate "$open" --jq '.[] | select(.head.sha == env.BUILT) | .number')"
+              ;;
+            schedule)
+              pulls=""
+              list="$(gh api --paginate "$open" --jq '.[] | "\(.number) \(.head.sha)"')"
+              while read -r number commit; do
+                if [ -z "$number" ]; then continue; fi
+                found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/status?per_page=100" --jq '.statuses[] | select(.context == "Design review") | .state')"
+                if [ -z "$found" ]; then pulls="$pulls $number"; fi
+              done <<< "$list"
+              ;;
+          esac
+          if [[ ! "$pulls" =~ ^[0-9[:space:]]*$ ]]; then
+            echo "The number of a pull request has only digits."
+            exit 1
+          fi
+          # GitHub takes at most 256 jobs. The next daily run finds the rest.
+          pulls="$(jq --null-input --compact-output --arg pulls "$pulls" '[$pulls | scan("[0-9]+") | tonumber] | unique | .[:200]')"
+          echo "Pull requests: $pulls"
+          echo "pulls=$pulls" >> "$GITHUB_OUTPUT"
+
+  # The required status has the name "Design review", so this job has another one.
+  gate:
+    name: Check pull request ${{ matrix.pull }}
+    needs: find
+    if: needs.find.outputs.pulls != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pull: ${{ fromJSON(needs.find.outputs.pulls) }}
+    # Each run reads every comment again, so the last one is right.
+    concurrency:
+      group: design-review-${{ matrix.pull }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # No cache here, because the build of a pull request could fill it.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install the packages of the default branch without their scripts
+        shell: bash
+        run: npm ci --ignore-scripts
+      - name: Fetch the files of the pull request as data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ matrix.pull }}
+          # Settings of the runner can name filters, such as the one of Git LFS.
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: "1"
+        run: |
+          pull="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL")"
+          head="$(jq --raw-output '.head.sha' <<< "$pull")"
+          branch="$(jq --raw-output '.base.repo.default_branch | @uri' <<< "$pull")"
+          base="$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$head?per_page=1&page=2" --jq '.merge_base_commit.sha')"
+          # Only this command gets the token. A private repository needs it.
+          git -c credential.helper= \
+            -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+            fetch --quiet --no-tags --no-recurse-submodules --depth=1 origin "$head" "$base"
+          # A link becomes a small text file, so nothing leads out of a folder.
+          git -c core.symlinks=false -c core.hooksPath=/dev/null \
+            worktree add --quiet --detach "$RUNNER_TEMP/head" "$head"
+          git -c core.symlinks=false -c core.hooksPath=/dev/null \
+            worktree add --quiet --detach "$RUNNER_TEMP/base" "$base"
+      - name: Check the design review
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PULL: ${{ matrix.pull }}
+        run: |
+          # Names of files and people are in the log. Without this, a line that
+          # starts with two colons would be a command for the runner.
+          stop="$(openssl rand -hex 16)"
+          echo "::stop-commands::$stop"
+          trap 'echo "::$stop::"' EXIT
+          app="$(git ls-files -- design-kit.json '*/design-kit.json' | sed -n 1p)"
+          cd "$(dirname "$app")"
+          npx --no -- design-kit gate --host github \
+            --pull "$PULL" --repository "$GITHUB_REPOSITORY" \
+            --head-dir "$RUNNER_TEMP/head" --base-dir "$RUNNER_TEMP/base"

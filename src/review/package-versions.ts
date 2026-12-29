@@ -20,16 +20,20 @@ const SHARED_FILES = ["pnpm-workspace.yaml", ".yarnrc.yml", "package.json"];
 export interface PackageVersions {
   /**
    * Why the installed package can be another one than the commit gets. Null when
-   * both ask for the same range.
+   * both ask for the same range. For a package of the repository, only shared
+   * settings that name it count. Its files are in the hash, so an edit for
+   * another package must not open each item that uses it.
    */
-  problemOf: (name: string, from: string) => string | null;
+  problemOf: (name: string, from: string, isLocal?: boolean) => string | null;
   /** True when a package.json above `from` asks for the package. */
   isAsked: (name: string, from: string) => boolean;
   /**
-   * The folder of a package of the repository that the package manager copies
-   * into node_modules, where it is no link. Null for every other package.
+   * The folders with this package name, when a package.json asks for a package
+   * of the repository. The package manager can copy such a package into
+   * node_modules, where it is no link. Null for every other package, and for an
+   * archive such as "file:vendor/a.tgz", because nothing here unpacks one.
    */
-  folderOfCopy: (name: string, from: string) => string | null;
+  foldersOf: (name: string, from: string) => readonly string[] | null;
 }
 
 export function createPackageVersions(commit: CommitFiles): PackageVersions {
@@ -37,7 +41,7 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
   const manifests = new Map<string, Record<string, unknown> | null>();
   const texts = new Map<string, string>();
   const answers = new Map<string, string | null>();
-  let folders: Map<string, string> | null = null;
+  let folders: Map<string, string[]> | null = null;
 
   /** The text of a file in the commit or in the trusted checkout. */
   function readFrom(base: string, path: string): string {
@@ -60,6 +64,19 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
     return manifest;
   }
 
+  /** Every folder of the commit with a package.json, by the name in it. */
+  function findFolders(): Map<string, string[]> {
+    const found = new Map<string, string[]>();
+    for (const file of commit.list(root)) {
+      if (basename(file) !== "package.json" || !commit.isSource(file)) continue;
+      const folder = dirname(file);
+      const name = readManifest(root, relative(root, folder))?.name;
+      if (typeof name === "string")
+        found.set(name, [...(found.get(name) ?? []), folder]);
+    }
+    return found;
+  }
+
   /** What the nearest package.json that names the package asks for. */
   function findRanges(base: string, name: string, from: string): string[] {
     for (let folder = relative(root, dirname(from)); ; folder = above(folder)) {
@@ -76,7 +93,11 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
     }
   }
 
-  function compare(name: string, from: string): string | null {
+  function compare(
+    name: string,
+    from: string,
+    isLocal: boolean,
+  ): string | null {
     const [asked, there] = [root, installed].map((base) =>
       findRanges(base, name, from).join(" and "),
     );
@@ -84,43 +105,37 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       range ? `${name} ${range}` : `no version of ${name}`;
     if (asked !== there)
       return `The pull request asks for ${describe(asked)}, and the default branch asks for ${describe(there)}`;
-    const changed = SHARED_FILES.find(
-      (file) =>
-        linesAbout(name, readFrom(root, file), file) !==
-        linesAbout(name, readFrom(installed, file), file),
-    );
+    const changed = SHARED_FILES.find((file) => {
+      const [now = "", before = ""] = [root, installed].map((base) =>
+        linesAbout(name, readFrom(base, file), file),
+      );
+      const isNamed = now.includes(name) || before.includes(name);
+      return now !== before && (isNamed || !isLocal);
+    });
     return changed === undefined
       ? null
       : `${changed} can set another version of ${name} than on the default branch`;
   }
 
   return {
-    problemOf(name, from) {
+    problemOf(name, from, isLocal = false) {
       if (root === installed) return null;
-      const key = `${name}\n${dirname(from)}`;
+      const key = `${name} ${isLocal}\n${dirname(from)}`;
       let answer = answers.get(key);
       if (answer === undefined) {
-        answer = compare(name, from);
+        answer = compare(name, from, isLocal);
         answers.set(key, answer);
       }
       return answer;
     },
     isAsked: (name, from) => findRanges(root, name, from).length > 0,
-    folderOfCopy(name, from) {
+    foldersOf(name, from) {
       const isLocal = findRanges(root, name, from).some((range) =>
-        /^(workspace|file|link|portal):/.test(range),
+        /^(workspace|file|link|portal):(?!.*\.(tgz|tar|tar\.gz)$)/.test(range),
       );
       if (!isLocal) return null;
-      folders ??= new Map(
-        commit.list(root).flatMap((file) => {
-          if (basename(file) !== "package.json" || !commit.isSource(file))
-            return [];
-          const folder = dirname(file);
-          const found = readManifest(root, relative(root, folder))?.name;
-          return typeof found === "string" ? [[found, folder] as const] : [];
-        }),
-      );
-      return folders.get(name) ?? null;
+      folders ??= findFolders();
+      return folders.get(name) ?? [];
     },
   };
 }
