@@ -350,7 +350,7 @@ function checkStorybookFiles(
       file: main ?? ".storybook/main.ts",
     });
   }
-  if (hasViteConfig && !hasMain && !mainText.includes(REVIEW_ADDON)) {
+  if (!hasMain && !mainText.includes(REVIEW_ADDON)) {
     diagnostics.push({
       id: "storybook.addon",
       severity: "warning",

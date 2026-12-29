@@ -22,7 +22,7 @@ export interface Edit {
   page: number;
 }
 
-/** The first script of a preview page has the number of the page here. */
+/** The review script of a preview page has the number of the page here. */
 export const PAGE_ATTRIBUTE = "data-design-kit-page";
 
 export interface ReviewRect {

@@ -6,14 +6,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addressOfBuilder,
   experimental_devServer,
+  experimental_serverChannel,
   findAdapter,
   previewHead,
   staticDirs,
+  viteFinal,
 } from "../../src/addon/preset";
 import { isOwnFile } from "../../src/addon/preview-files";
 import {
+  EDIT_EVENT,
+  EDITS_PATH,
+  PAGE_ATTRIBUTE,
+} from "../../src/review/frame-messages";
+import {
   isPageOrigin,
   REVIEW_ADDON,
+  REVIEW_PROPS_PATH,
+  REVIEW_TOKEN_HEADER,
+  REVIEW_TOKEN_VARIABLE,
 } from "../../src/storybook/review-settings";
 import {
   createStorybookMain,
@@ -243,6 +253,279 @@ describe("builder adapter lookup", () => {
       ).rejects.toThrow(/unsupported changeDetectionAdapter/);
     } finally {
       rmSync(app, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("experimental_devServer, viteFinal, and preview scripts", () => {
+  it("returns the config unchanged from viteFinal", () => {
+    const config = { resolve: { extensions: [".web.ts", ".ts"] }, base: "/" };
+    expect(viteFinal(config)).toBe(config);
+  });
+
+  it("handles edits, props, own-header filtering, and review tokens in experimental_devServer", async () => {
+    const appDir = mkdtempSync(join(tmpdir(), "design-kit-devserver-"));
+    try {
+      mkdirSync(join(appDir, "src"), { recursive: true });
+      const card = join(appDir, "src/card.js");
+      const ignored = join(appDir, "src/ignored.js");
+      writeFileSync(card, "export const a = 1;\n");
+      writeFileSync(ignored, "export const b = 2;\n");
+
+      const builderPath = join(appDir, "fake-builder.mjs");
+      writeFileSync(
+        builderPath,
+        `let listen = null;
+export function trigger(event) { listen?.(event); }
+export function changeDetectionAdapter() {
+  return {
+    getResolveConfig: async () => ({ projectRoot: ${JSON.stringify(appDir)}, alias: [] }),
+    onFileChange: (fn) => { listen = fn; },
+  };
+}
+`,
+      );
+
+      vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
+      vi.stubEnv(REVIEW_TOKEN_VARIABLE, "tok-123");
+      const emitted: { event: string; data: unknown }[] = [];
+      experimental_serverChannel({
+        emit: (event, data) => emitted.push({ event, data }),
+      });
+
+      const handlers: Parameters<Parameters<typeof experimental_devServer>[0]["use"]>[0][] = [];
+      experimental_devServer(
+        { use: (fn) => handlers.push(fn) },
+        {
+          port: 1,
+          presets: { apply: async () => ({ builder: builderPath }) },
+        },
+      );
+      expect(handlers).toHaveLength(1);
+      const handler = handlers[0]!;
+
+      async function call(
+        url: string,
+        headers: Record<string, string | undefined> = {},
+      ) {
+        const resHeaders = new Map<string, string>();
+        let nextCalled = false;
+        let status = 0;
+        let body = "";
+        let resolveEnd!: () => void;
+        const ended = new Promise<void>((resolve) => {
+          resolveEnd = resolve;
+        });
+        handler(
+          { url, headers },
+          {
+            set statusCode(code: number) {
+              status = code;
+            },
+            get statusCode() {
+              return status;
+            },
+            setHeader(name, value) {
+              resHeaders.set(name.toLowerCase(), value);
+            },
+            end(text) {
+              body = text;
+              resolveEnd();
+            },
+          },
+          () => {
+            nextCalled = true;
+            resolveEnd();
+          },
+        );
+        await ended;
+        return { status, headers: resHeaders, body, nextCalled };
+      }
+
+      // Wait for followEdits to resolve via /__design-kit/edits.
+      const initial = await call(`${EDITS_PATH}?since=0`);
+      expect(initial.status).toBe(200);
+      expect(initial.headers.get(REVIEW_TOKEN_HEADER)).toBe("tok-123");
+      expect(JSON.parse(initial.body)).toEqual({ edits: [] });
+
+      // Own-header request is not noted; preview request is noted.
+      expect((await call("/src/ignored.js", { "x-design-kit": "1" })).nextCalled).toBe(true);
+      expect((await call("/src/card.js")).nextCalled).toBe(true);
+
+      const builderMod: unknown = await import(addressOfBuilder(builderPath));
+      if (
+        typeof builderMod !== "object" ||
+        builderMod === null ||
+        !("trigger" in builderMod) ||
+        typeof builderMod.trigger !== "function"
+      )
+        throw new Error("missing trigger");
+      builderMod.trigger({ kind: "change", path: ignored });
+      builderMod.trigger({ kind: "change", path: card });
+
+      expect(emitted).toEqual([
+        { event: EDIT_EVENT, data: { page: 1, urls: ["/src/card.js"] } },
+      ]);
+      const after = await call(`${EDITS_PATH}?since=0`);
+      expect(JSON.parse(after.body)).toEqual({
+        edits: [{ page: 1, urls: ["/src/card.js"] }],
+      });
+
+      // Props route handles docgen errors with a JSON 500 response.
+      const props = await call(`${REVIEW_PROPS_PATH}?id=ui-button`);
+      expect(props.status).toBe(500);
+      expect(JSON.parse(props.body)).toMatchObject({ error: expect.any(String) });
+    } finally {
+      rmSync(appDir, { recursive: true, force: true });
+    }
+  });
+
+  it("executes early.ts and appends both address and storage scripts", async () => {
+    const appended: string[] = [];
+    let removed = 0;
+    const prevDocument = globalThis.document;
+    Object.defineProperty(globalThis, "document", {
+      value: {
+        createElement: () => ({
+          textContent: "",
+          remove() {
+            removed += 1;
+          },
+        }),
+        head: {
+          append(node: { textContent: string }) {
+            appended.push(node.textContent);
+          },
+        },
+      },
+      configurable: true,
+    });
+    try {
+      vi.resetModules();
+      await import("../../src/addon/early");
+      expect(appended).toHaveLength(2);
+      expect(removed).toBe(2);
+      expect(appended[0]).toContain("location");
+      expect(appended[1]).toContain("localStorage");
+    } finally {
+      Object.defineProperty(globalThis, "document", {
+        value: prevDocument,
+        configurable: true,
+      });
+    }
+  });
+
+  it("connects frame.ts to the Storybook channel and catches up when the socket opens", async () => {
+    // Load review-frame while window is undefined so react-grab initializes in Node mode.
+    await import("../../src/storybook/review-frame");
+    vi.useFakeTimers();
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevLocation = globalThis.location;
+    const prevHistory = globalThis.history;
+    const prevPerformance = globalThis.performance;
+    const prevObserver = globalThis.PerformanceObserver;
+    const prevFetch = globalThis.fetch;
+
+    const posted: unknown[] = [];
+    const fetched: string[] = [];
+    let socketOpenListener: (() => void) | undefined;
+    const channelListeners = new Map<string, ((data: unknown) => void)[]>();
+
+    const fakeWindow: Record<string, unknown> = {
+      parent: { postMessage: (msg: unknown) => posted.push(msg) },
+      addEventListener: () => {},
+    };
+    const fakeDocument = {
+      currentScript: {
+        dataset: { origin: REVIEW },
+        getAttribute: (name: string) => (name === PAGE_ATTRIBUTE ? "3" : null),
+      },
+      referrer: `${REVIEW}/`,
+      documentElement: {
+        dataset: {} as Record<string, string>,
+        addEventListener: () => {},
+      },
+      addEventListener: () => {},
+    };
+    Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
+    Object.defineProperty(globalThis, "document", { value: fakeDocument, configurable: true });
+    Object.defineProperty(globalThis, "location", {
+      value: { href: "http://127.0.0.1:6006/iframe.html", origin: "http://127.0.0.1:6006", replace: () => {} },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "history", {
+      value: { pushState: () => {}, replaceState: () => {}, back: () => {}, forward: () => {}, go: () => {} },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "performance", {
+      value: {
+        now: () => 200,
+        getEntriesByType: () => [{ name: "http://127.0.0.1:6006/src/card.js", startTime: 50 }],
+      },
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "PerformanceObserver", {
+      value: class {
+        observe() {}
+      },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "fetch", {
+      value: async (url: string) => {
+        fetched.push(url);
+        return {
+          ok: true,
+          json: async () => ({ edits: [{ page: 4, urls: ["/src/card.js"] }] }),
+        };
+      },
+      configurable: true,
+    });
+
+    try {
+      await import("../../src/addon/frame");
+      fakeWindow.__STORYBOOK_ADDONS_CHANNEL__ = {
+        on(event: string, listener: (data: unknown) => void) {
+          channelListeners.set(event, [...(channelListeners.get(event) ?? []), listener]);
+        },
+        transports: [
+          {
+            isReady: false,
+            socket: {
+              readyState: 0,
+              addEventListener(type: string, fn: () => void) {
+                if (type === "open") socketOpenListener = fn;
+              },
+            },
+          },
+        ],
+      };
+      await vi.advanceTimersByTimeAsync(25);
+      expect(channelListeners.has(EDIT_EVENT)).toBe(true);
+      expect(fetched).toEqual([]);
+      socketOpenListener?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetched).toEqual([`${EDITS_PATH}?since=3`]);
+      expect(
+        posted.some(
+          (m) =>
+            typeof m === "object" && m !== null && "type" in m && m.type === "updated",
+        ),
+      ).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, "performance", {
+        value: prevPerformance,
+        writable: true,
+        configurable: true,
+      });
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true });
+      Object.defineProperty(globalThis, "document", { value: prevDocument, configurable: true });
+      Object.defineProperty(globalThis, "location", { value: prevLocation, configurable: true });
+      Object.defineProperty(globalThis, "history", { value: prevHistory, configurable: true });
+      Object.defineProperty(globalThis, "PerformanceObserver", { value: prevObserver, configurable: true });
+      Object.defineProperty(globalThis, "fetch", { value: prevFetch, configurable: true });
     }
   });
 });

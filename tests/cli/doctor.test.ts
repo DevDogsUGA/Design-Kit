@@ -391,7 +391,10 @@ describe("Storybook", () => {
   });
 
   it("needs the plugin filter only in a vinext project", async () => {
-    write(".storybook/main.ts", "export default {};\n");
+    write(
+      ".storybook/main.ts",
+      'export default { addons: ["@devdogsuga/design-kit/storybook/preset"] };\n',
+    );
     expect((await doctor()).diagnostics).toEqual([]);
     writeConfig({ framework: "vinext" });
     expect(await onlyDiagnostic()).toEqual(error("storybook.vinext-filter"));
@@ -403,6 +406,8 @@ describe("Storybook", () => {
   });
 
   it("names the addon that a Storybook config without createStorybookMain needs", async () => {
+    write(".storybook/main.ts", "export default { addons: [] };\n");
+    expect(await onlyDiagnostic()).toEqual(warning("storybook.addon"));
     const own = (addons: string) =>
       write(
         ".storybook/main.ts",

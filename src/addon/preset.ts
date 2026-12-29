@@ -109,7 +109,6 @@ interface Adapter {
 let channel: Channel | null = null;
 let extensions = listExtensions();
 let following: Promise<{ edits: Edits; files: PreviewFiles }> | null = null;
-let isRestarting = false;
 
 export function experimental_serverChannel(own: Channel): Channel {
   channel = own;
@@ -148,8 +147,6 @@ export async function previewHead(
   const frame = `<script defer vite-ignore src="./${FOLDER}/frame.iife.js" data-origin="${escapeText(use.origin)}"></script>`;
   if (use.kind === "review") {
     const page = await (await following)?.edits.open();
-    // Storybook ends now, and the studio opens the page again.
-    if (page === null) return new Promise(() => {});
     return `<script>performance.setResourceTimingBufferSize(100000)</script>\n${head ?? ""}\n${frame.replace(" src=", ` ${PAGE_ATTRIBUTE}="${page ?? 0}" src=`)}`;
   }
   return [
@@ -190,11 +187,6 @@ export function experimental_devServer(
       request.url ?? "",
       "http://localhost",
     );
-    if (isRestarting) {
-      // The studio waits for the next Storybook.
-      sendJson(response, 503, { error: "Storybook starts again." });
-      return;
-    }
     if (pathname === REVIEW_PROPS_PATH) {
       void readProps(searchParams.get("id") ?? "").then(
         (argTypes) => sendJson(response, 200, { argTypes }),
@@ -246,7 +238,6 @@ async function followEdits(options: PresetOptions) {
       }
     },
     restart(reason) {
-      isRestarting = true;
       console.log(`Storybook starts again. ${reason}`);
       process.exit(RESTART_EXIT_CODE);
     },
