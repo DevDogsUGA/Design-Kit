@@ -58,7 +58,7 @@ SOFTWARE.
 
 ## React Grab and Bippy
 
-`dist/storybook-review-frame.js`, the script in each preview of `design-kit review`, contains parts of [React Grab](https://github.com/aidenybai/react-grab) and [Bippy](https://github.com/aidenybai/bippy). React Grab has this license:
+`dist/preview/frame.iife.js`, the script in each preview of `design-kit review`, contains parts of [React Grab](https://github.com/aidenybai/react-grab) and [Bippy](https://github.com/aidenybai/bippy). React Grab has this license:
 
 ```text
 MIT License

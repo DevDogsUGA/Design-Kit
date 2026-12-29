@@ -134,6 +134,7 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
 | `approvals.unreviewed`             | Information | `promote` moved the component without a review in the studio                                                                                                                                                                                      |
 | `approvals.absent`                 | Information | Components in the `ui` folder have a story and no approval file. One line has the count and the first five names. It does not show while an approval file is damaged                                                                              |
 | `recovery.open`                    | Warning     | [A killed command](#after-a-killed-command) left files half changed                                                                                                                                                                               |
+| `storybook.addon`                  | Warning     | `.storybook/main.ts` calls only `createStorybookViteConfig()`, and [the addon for the previews](#storybook-options) is missing                                                                                                                    |
 | `storybook.annotations-deprecated` | Warning     | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)                                                                                                                                                       |
 | `prototype.canvas-deprecated`      | Warning     | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                                                                                                                                                            |
 
@@ -165,6 +166,8 @@ The studio uses port 4400, or a free port when 4400 is in use. `--port <number>`
 Each preview is a page of Storybook at the real width and height of the device, so media queries work as they do in the app. The studio hides the empty space around a small component.
 
 In the studio's previews, a link to another page does nothing, and the Agentation toolbar stays off.
+
+When you add a file that takes the place of another one in an import, such as `card.ts` beside `card/index.ts`, Storybook starts again. The same happens when you delete such a file. The previews say so for some seconds and then open by themselves. Your comments, your decisions and an unsaved note stay. The studio takes back a check or an approval of a variation that came shortly before, because it can be about the old file.
 
 The Settings button sets the theme of the studio in this browser, and edits `design-kit.json`. A save changes only the settings that you edited, and keeps your comments. The studio refuses a save while an approval or another Design-Kit command runs. When the generated Storybook files have to change too, the window names the command to run, and says when to start the studio again.
 
@@ -870,6 +873,15 @@ export default createStorybookMain({
 });
 ```
 
+`createStorybookMain()` also loads the addon `@devdogsuga/design-kit/storybook/preset`, which `design-kit review` and `design-kit bundle` need. It does nothing in your own Storybook and in story tests. When your `main.ts` calls only `createStorybookViteConfig()`, add the addon yourself:
+
+```ts
+// .storybook/main.ts
+addons: ["@devdogsuga/design-kit/storybook/preset"],
+```
+
+Without that line `design-kit review` stops with `review.addon-missing`, and `doctor` reports `storybook.addon`.
+
 Pass the same aliases to `createStorybookTestProject()` in the Vitest config, so the story tests use the stubs too.
 
 `createStorybookTestProject()` also accepts `launchArgs` for Chromium, `contextOptions` for Playwright's `browser.newContext()`, and `optimizeDeps` to pre-bundle extra packages alongside installed shadcn component packages. When `launchArgs` includes `--force-device-scale-factor=1.25` and `contextOptions` does not set `viewport`, `deviceScaleFactor`, or `isMobile`, the helper sets `viewport: null` on Vitest 4 and `deviceScaleFactor: 1.25` on Vitest 5 so the scale applies in both versions.
@@ -935,7 +947,6 @@ Install the new version, then run `npx --no -- design-kit update`. It says when 
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.
 - The keys `review.breakpoints` and `review.pages` in `design-kit.json`.
-- The entry `@devdogsuga/design-kit/storybook/review-frame`. The studio adds it to the previews, and apps do not import it.
 - The variables `DESIGN_KIT_WEBHOOK_URL` and `DESIGN_KIT_WEBHOOK_SECRET`.
 - The checks of `doctor` in [Check the setup](#check-the-setup). An app that uses a deprecated option now gets a warning, which fails `doctor --strict`.
 - A killed `promote` or `add` no longer leaves files half changed. See [After a killed command](#after-a-killed-command) for its new diagnostics.

@@ -1351,6 +1351,66 @@ try {
   );
   await page.setViewportSize({ width: 1500, height: 900 });
 
+  // ---- A file that takes over an import, so Storybook starts again
+
+  await open("/library/comments-board");
+  await setInspect(true);
+  await preview.getByRole("button", { name: /Clicked/ }).click();
+  await field.fill("Not saved yet");
+  const before = (await readComments()).length;
+  const waiting = page.locator(".frame .preview.waiting");
+  const badge = preview.locator(".list strong").first();
+  const readProps = async () => {
+    // The answer waits for the next Storybook.
+    const answer = await context.request.get(
+      `${origin}/_design-kit/props?id=comments-row`,
+    );
+    return answer.ok() ? Object.keys((await answer.json()).argTypes) : [];
+  };
+  const taking = join(app, folder, "badge.js");
+  const texts = [await badge.innerText()];
+  const notices = [];
+  const propsThen = [];
+  for (const isAdded of [true, false]) {
+    if (isAdded)
+      // Vite looks for ".js" before ".tsx".
+      writeFileSync(
+        taking,
+        `import { createElement } from "react";
+export const Badge = () => createElement("strong", null, "Taken over");
+`,
+      );
+    else rmSync(taking);
+    await waiting.waitFor({ timeout: 20_000 });
+    notices.push(await waiting.innerText());
+    if (shots && isAdded)
+      await page.screenshot({ path: join(shots, "restart.png") });
+    propsThen.push((await readProps()).join());
+    await settled();
+    texts.push(await badge.innerText());
+  }
+  check(
+    "The previews say that Storybook starts again, and then open by themselves",
+    notices.length === 2 &&
+      notices.every((text) => text.startsWith("Storybook starts again,")) &&
+      texts.join() === "One badge,Taken over,One badge",
+    texts.join(),
+  );
+  await box.waitFor();
+  check(
+    "The comments and an unsaved one stay during a restart",
+    (await field.inputValue()) === "Not saved yet" &&
+      (await readComments()).length === before,
+  );
+  check(
+    "The prop types wait for the restart and show no error",
+    propsThen.every((names) => names === "name") &&
+      (await page.locator(".propEditor").count()) === 1 &&
+      (await page.locator(".details [role=alert]").count()) === 0,
+    propsThen.join(" | "),
+  );
+  await field.press("Escape");
+
   // ---- An item that leaves the app
 
   await open("/library/comments-row", null);
