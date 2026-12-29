@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 import type { ColorScheme } from "../../theme/types";
-import type { Size } from "../arrange";
+import { crop, type Size } from "../arrange";
 import {
   frameMessage,
   type FrameMessage,
@@ -27,33 +27,12 @@ import { pressKey, turnWheel } from "./frame-input";
 import { issuesOf } from "./reports";
 import { cls } from "./ui";
 
-/** Space around the content, for focus rings and shadows. */
-const MARGIN = 24;
-const SMALLEST = 240;
 /** Time for a loaded page to render its story before it is loaded again. */
 const RETRY_MS = 8000;
 const RETRIES = 4;
 /** Time for the server to find an edit that the page has announced. */
 const EDIT_MS = 2500;
 const NO_ARGS = {};
-
-/** The part of the device to show, or all of it before the first message. */
-function crop(rect: ReviewRect | null, device: Size): ReviewRect {
-  if (!rect) return { x: 0, y: 0, ...device };
-  // The space is the same on both sides, also when the content is near an edge.
-  const sides = Math.min(MARGIN, rect.x) * 2;
-  const ends = Math.min(MARGIN, rect.y) * 2;
-  const width = Math.min(device.width, Math.max(SMALLEST, rect.width + sides));
-  const height = Math.min(device.height, rect.height + ends);
-  const place = (start: number, size: number, shown: number, all: number) =>
-    Math.max(0, Math.min(all - shown, start + (size - shown) / 2));
-  return {
-    x: place(rect.x, rect.width, width, device.width),
-    y: place(rect.y, rect.height, height, device.height),
-    width,
-    height,
-  };
-}
 
 /** Lets the reviewer point at the elements of a preview. */
 export interface FrameTools {
