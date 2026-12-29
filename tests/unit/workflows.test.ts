@@ -141,6 +141,8 @@ describe.each(PACKAGE_MANAGERS)("The workflows with %s", (packageManager) => {
       "pull-requests": "read",
     });
     expect(jobs.publish).toContain("vars.DESIGN_REVIEW_PAGES != ''");
+    // A person without GitHub Pages builds the page from this file.
+    expect(jobs.gate).not.toContain("DESIGN_REVIEW_PAGES != ''");
     expect(rightsOf(jobs.find ?? "")).toEqual({
       "pull-requests": "read",
       statuses: "read",

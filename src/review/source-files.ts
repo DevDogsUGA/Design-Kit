@@ -41,11 +41,13 @@ import {
   hasDecorators,
   type ModuleSpecifier,
   type ProjectImports,
+  setStoryStatus,
   storyComponentImport,
   toPosixPath,
 } from "../core/stories";
 import { splitPackageSpecifier } from "../core/theme-files";
 import { runCommand, sha256 } from "../core/transaction";
+import { StoryMetaError } from "../vitest/story-meta";
 import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside } from "./commit-files";
 import { APPROVALS_FOLDER } from "./contract";
@@ -339,7 +341,11 @@ export function createSourceFiles(
     }
     const source = {
       stamp,
-      hash: hashSource(content),
+      hash: hashSource(
+        commit && STORY_SUFFIX.test(file)
+          ? withSameStatus(content, file)
+          : content,
+      ),
       ...parse(content, file, commit !== undefined),
     };
     cache.set(file, source);
@@ -1376,6 +1382,24 @@ function parse(
           ),
     css: isStyle ? text : null,
   };
+}
+
+/**
+ * The story with one fixed status tag in its meta, so that its hash says nothing
+ * about the status. Every other edit stays in the hash. The same content comes
+ * back when Design-Kit could not set the tag there, for example because the story
+ * shows it. Approvals of the studio have the hash of the file as it is.
+ */
+function withSameStatus(content: Buffer, file: string): Buffer {
+  const text = content.toString("utf8");
+  // Different bytes that are no text would otherwise become the same text.
+  if (!Buffer.from(text).equals(content)) return content;
+  try {
+    return Buffer.from(setStoryStatus(text, "proposed", file));
+  } catch (error) {
+    if (!(error instanceof StoryMetaError)) throw error;
+    return content;
+  }
 }
 
 export function replaceSpecifiers(

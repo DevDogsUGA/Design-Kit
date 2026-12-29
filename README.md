@@ -494,7 +494,13 @@ These rules hold for approvals from below:
 - After a merge of the lower pull request with "Squash and merge", rebase the upper one on the default branch, or merge the default branch into it. Otherwise the merge base stays the old one, and the upper one still lists the components of the lower one.
 - With `--host local`, the lower branches are those that are part of the current one, have a local review and are not in the default branch.
 
-A design review of a pull request and [the approval files of the studio](#review-and-approve) are two records, and neither one counts for the other. An approval file is about the component as it is on disk. A comment is about the change. So the check can pass while `doctor --strict` still reports `approvals.outdated`, and a pull request that only adds approval files can wait for a review, because Approve changes the status tag in the story file.
+A design review of a pull request and [the approval files of the studio](#review-and-approve) are two records, and neither one counts for the other. An approval file is about the component as it is on disk. A comment is about the change. So the check can pass while `doctor --strict` still reports `approvals.outdated`.
+
+Approve in the studio changes the status tag of the component's story, for example `proposed` to `agreed`. The check ignores that change, so a pull request with only approval files and status tags needs no review, and an approval in the pull request stays valid. A note names each story where only the tag changed, because anyone can write `agreed` by hand. These changes still need a review:
+
+- another edit in the same story file, or a tag other than `open`, `proposed` and `agreed`
+- a status tag of one story and not of its meta, or of a docs page
+- a status tag that the story also shows, or that code puts together
 
 #### How strong the check is
 
@@ -733,6 +739,19 @@ npx --no -- design-kit publish --site site --sweep --open 12,15
 ```
 
 An empty list removes nothing and exits with 2. When no pull request is open, pass `--open none`.
+
+#### Without GitHub Pages
+
+A page on GitHub Pages is usually public, also the one of a private repository. You can open the review page on your own computer instead. The two workflows store what it needs for 7 days: the run of "Design build" has the artifact `design-build`, and the run of "Design review" after it has `gate-<number>`.
+
+```sh
+gh run download <run of Design review> --name gate-12 --dir review
+gh run download <run of Design build> --name design-build --dir review/bundle
+npx --no -- design-kit publish --site review/site --pull 12 --gate review/gate.json --bundle review/bundle
+npx http-server review/site/pr/12 --cors -a 127.0.0.1 -c-1
+```
+
+Both runs have to be for the newest commit of the pull request, or `publish` refuses the build. A review that you post does not change the stored result.
 
 #### As a trusted job on GitHub
 

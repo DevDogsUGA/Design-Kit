@@ -247,16 +247,19 @@ describe("the review hash", () => {
   it("covers the files of an item by their paths from the root", () => {
     const item = base["apps/web/src/ui/plain.stories.tsx"];
     if (item?.kind !== "known") throw new Error("The item is unknown");
+    const hashOf = (text: string) => hashSource(Buffer.from(text));
     // It names nothing of the theme, so the theme is not here.
-    expect(item.files).toEqual(
-      Object.fromEntries(
-        [
-          "apps/web/src/lib/size.ts",
-          "apps/web/src/ui/plain.stories.tsx",
-          "apps/web/src/ui/plain.tsx",
-        ].map((path) => [path, hashSource(Buffer.from(MAIN[path]!))]),
+    expect(item.files).toEqual({
+      "apps/web/src/lib/size.ts": hashOf(MAIN["apps/web/src/lib/size.ts"]!),
+      // Each story counts as if it had this status.
+      "apps/web/src/ui/plain.stories.tsx": hashOf(
+        story("Plain", "plain").replace(
+          "default {",
+          'default {\n  tags: ["proposed"],',
+        ),
       ),
-    );
+      "apps/web/src/ui/plain.tsx": hashOf(PLAIN),
+    });
     const lines = Object.entries(item.files).map((entry) => entry.join(" "));
     const text = ["design-kit-review-hash 1", ...lines.sort()].join("\n");
     expect(item.hash).toBe(createHash("sha256").update(text).digest("hex"));
@@ -284,6 +287,91 @@ describe("the review hash", () => {
       expect(Object.keys(changes)).toEqual(expected);
       expect(new Set(Object.values(changes))).toEqual(new Set(["changed"]));
     }
+  });
+});
+
+describe("the status tag of a story", () => {
+  const PATH = "apps/web/src/ui/plain.stories.tsx";
+  const START = 'import { Plain } from "./plain";\n';
+  const meta = (tags: string) =>
+    `${START}export default {\n  component: Plain,\n  tags: ${tags},\n};\n`;
+  const changesOf = async (before: string | Buffer, after: string | Buffer) => {
+    const [old, now] = [checkout(), checkout()];
+    for (const [root, content] of [
+      [old, before],
+      [now, after],
+    ] as const)
+      writeFileSync(join(root, PATH), content);
+    return listChanges(await read(old), await read(now));
+  };
+  const changed = { "ui/plain": "changed" };
+  const shown = (tag: string) =>
+    `${START}const meta = { component: Plain, tags: ["${tag}"] };\nexport default meta;\n`;
+
+  it.each<[string, string, string]>([
+    ["another status", meta('["proposed"]'), meta('["agreed"]')],
+    [
+      "another status beside other tags",
+      meta('["autodocs", "agreed", "beta"]'),
+      meta('["autodocs", "open", "beta"]'),
+    ],
+    ["the first status", meta('["autodocs"]'), meta('["autodocs", "agreed"]')],
+    [
+      "the first tags, as Approve writes them",
+      `${START}export default { component: Plain };\n`,
+      `${START}export default {\n  tags: ["agreed"], component: Plain };\n`,
+    ],
+    [
+      "a status in a constant of the tags",
+      `${START}const tags = ["proposed"];\nexport default { component: Plain, tags };\n`,
+      `${START}const tags = ["agreed"];\nexport default { component: Plain, tags };\n`,
+    ],
+    [
+      "another status with Windows line endings",
+      meta('["proposed"]').replaceAll("\n", "\r\n"),
+      meta('["agreed"]'),
+    ],
+  ])("asks for no review: %s", async (_, before, after) => {
+    expect(await changesOf(before, after)).toEqual({});
+  });
+
+  it.each<[string, string | Buffer, string | Buffer]>([
+    ["another tag", meta('["proposed", "a"]'), meta('["agreed", "b"]')],
+    [
+      "another edit of the story",
+      meta('["proposed"]'),
+      `${meta('["agreed"]')}export const New = {};\n`,
+    ],
+    [
+      "the status of one story",
+      `${meta('["agreed"]')}export const A = { tags: ["open"] };\n`,
+      `${meta('["agreed"]')}export const A = { tags: ["proposed"] };\n`,
+    ],
+    [
+      "a status that the story shows",
+      `${shown("proposed")}export const A = { args: { label: meta.tags[0] } };\n`,
+      `${shown("agreed")}export const A = { args: { label: meta.tags[0] } };\n`,
+    ],
+    [
+      "tags that code puts together",
+      meta('["proposed"].concat([])'),
+      meta('["agreed"].concat([])'),
+    ],
+    [
+      "a byte that is no text",
+      Buffer.concat([Buffer.from(`${meta('["agreed"]')}// `), Buffer.of(0xff)]),
+      Buffer.concat([Buffer.from(`${meta('["agreed"]')}// `), Buffer.of(0xfe)]),
+    ],
+  ])("asks for a review: %s", async (_, before, after) => {
+    expect(await changesOf(before, after)).toEqual(changed);
+  });
+
+  it("keeps the review hash, so an approval stays", async () => {
+    const [before, after] = [
+      await review({ files: { [PATH]: meta('["proposed"]') } }),
+      await review({ files: { [PATH]: meta('["agreed"]') } }),
+    ];
+    expect(after.item("plain")).toEqual(before.item("plain"));
   });
 });
 

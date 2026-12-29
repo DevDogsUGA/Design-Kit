@@ -7,6 +7,7 @@ import {
   type Commits,
   listChangedFiles,
   readDiffs,
+  readTexts,
 } from "./diff";
 import {
   type FileDiff,
@@ -75,9 +76,34 @@ export async function readChanges(
             `These stories are gone or moved out of the check: ${listNames(gone)}. Only a component with a story in a checked app needs a review, so look whether the component is gone too.`,
           ]
         : []),
+      ...(await describeStatusChanges(folder, files, before, after)),
       ...(await describeUncovered(folder, files, covered)),
     ],
   };
+}
+
+/** The hash of a story leaves its status tag out, so nothing else names it. */
+async function describeStatusChanges(
+  folder: string,
+  files: readonly ChangedFile[],
+  before: Readonly<Record<string, ReviewHash>>,
+  after: Readonly<Record<string, ReviewHash>>,
+): Promise<string[]> {
+  const stories: string[] = [];
+  for (const file of files) {
+    const hash = filesOf(before, file.path).get(file.path);
+    if (!hash || hash !== filesOf(after, file.path).get(file.path)) continue;
+    const [old, now] = await readTexts(folder, file);
+    // The hash leaves out the kind of line ending too.
+    const isSame =
+      old?.replaceAll("\r\n", "\n") === now?.replaceAll("\r\n", "\n");
+    if (!isSame) stories.push(file.path);
+  }
+  return stories.length > 0
+    ? [
+        `In these stories only the status tag changed, and that alone needs no review: ${listNames(stories)}.`,
+      ]
+    : [];
 }
 
 function filesOf(

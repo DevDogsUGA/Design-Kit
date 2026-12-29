@@ -221,6 +221,33 @@ describe("design-kit gate --host local", () => {
     expect((await run()).exitCode).toBe(0);
   });
 
+  it("passes when only the status tag of a story changed, with a note", async () => {
+    const story = (tag: string, more = "") =>
+      write(
+        CARD,
+        `import { card } from "./card";\nexport default { component: card, tags: ["${tag}"] };\n${more}`,
+      );
+    story("proposed");
+    git("switch", "main");
+    commit("Propose the card");
+    git("switch", "--create", "feat/agree");
+    story("agreed");
+    write(`${APP}/design-approvals/card.json`, "{}\n");
+    commit("Approve the card in the studio");
+    const note = `In these stories only the status tag changed, and that alone needs no review: ${CARD}.`;
+    expect(await runJson()).toMatchObject({
+      exitCode: 0,
+      gate: { state: "passed", items: [], notes: [note] },
+    });
+
+    story("agreed", "export const New = {};\n");
+    commit("Another story");
+    const { exitCode, gate } = await runJson();
+    expect(exitCode).toBe(1);
+    expect(gate?.items.map((item) => item.story)).toEqual([CARD]);
+    expect(gate?.notes).toEqual([]);
+  });
+
   it("does not count files that are not committed, and says so", async () => {
     writeComponent("card", '"bg-card p-2"');
     write("notes.txt", "x\n");

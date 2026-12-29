@@ -16,6 +16,8 @@
  *   the app or the package count.
  * - A script behind an unused export of an index file changes the page when it
  *   loads. Style sheets there do count.
+ * - The meta of a story gets another status tag, such as `agreed`. This is on
+ *   purpose, because Approve in the studio does that.
  *
  * `onNote` gets what the reader sees that it cannot read: stories that only code
  * names, stories outside the app, and paths in the preview HTML without a file.

@@ -302,15 +302,16 @@ jobs:
             --pull "$PULL" --repository "$GITHUB_REPOSITORY" \
             --head-dir "$RUNNER_TEMP/head" --base-dir "$RUNNER_TEMP/base" \
             --out "$RUNNER_TEMP/gate.json" "${options[@]}"
+      # Without GitHub Pages, a person can download it and build the page from it.
       - name: Keep the result for the review page
-        if: github.event_name == 'workflow_run' && vars.DESIGN_REVIEW_PAGES != ''
+        if: github.event_name == 'workflow_run'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gate-${{ matrix.pull }}
           path: ${{ runner.temp }}/gate.json
           # A run without a result leaves no file.
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 7
 
   # Off until the variable DESIGN_REVIEW_PAGES has the address of the site, because
   # a preview is public, also the one of a fork that nobody has read.
