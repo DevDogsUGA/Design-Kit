@@ -52,7 +52,6 @@ import { APPROVALS_FOLDER } from "./contract";
 import { isPlainPackage } from "./package-names";
 import {
   findPackageSources,
-  hasEntries,
   type PackageSource,
   type PackageSources,
 } from "./package-sources";
@@ -436,7 +435,8 @@ export function createSourceFiles(
      * a built file, which the commit lacks. The import then counts the files of
      * the package, and this adds where the alias leads. When that is another file
      * of the same package, the whole package counts. An alias to another place can
-     * be there only for the types, so nothing behind it counts.
+     * be there only for the types, so nothing behind it counts. An alias can have
+     * several places, and a build takes the first one that it has written.
      */
     function findBuiltAlias(
       commit: CommitFiles,
@@ -445,31 +445,37 @@ export function createSourceFiles(
     ): Target[] {
       const loader = loaderOf(from);
       const path = withoutQuery(specifier);
-      if (loader !== "script" || path.startsWith("#")) return [];
-      const written = findWanted(path, from, loader);
-      // A path through node_modules leads to the package's folder in the commit.
-      const [, installed, rest] =
-        /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)([\\/].*)$/.exec(
-          written ?? "",
-        ) ?? [];
-      const wanted = installed ? commit.locate(installed) + rest : written;
-      if (
-        wanted === null ||
-        !commit.isSource(wanted) ||
+      if (loader !== "script" || /^[#/]/.test(path)) return [];
+      const folder = findSettingsFolder(commit, from);
+      const listed = findAliases(commit, folder)(path);
+      const single = listed.length > 0 ? null : findWanted(path, from, loader);
+      const all = (single === null ? listed : [single]).map((file) => {
+        // A path through node_modules leads to the package's folder in the commit.
+        const [, installed, rest] =
+          /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)([\\/].*)$/.exec(
+            file,
+          ) ?? [];
+        return installed ? commit.locate(installed) + rest : file;
+      });
+      const first = all.findIndex((file) => findFile(file, loader) !== null);
+      const missing = (first < 0 ? all : all.slice(0, first)).filter(
         // Vite loads no types.
-        /\.d\.[cm]?ts$/.test(wanted) ||
-        findFile(wanted, loader) !== null
-      )
-        return [];
-      const entry = finder.find(path, from, loader);
+        (file) => commit.isSource(file) && !/\.d\.[cm]?ts$/.test(file),
+      );
+      const entry = missing.length > 0 && finder.find(path, from, loader);
       if (!entry) return [];
       // Only the same path is surely the same file: `index` can be `index.mjs`.
+      // The import counts what `entry` gives only when the commit has no place.
       const isOther =
         commit.isSource(entry.folder) &&
-        isInside(entry.folder, wanted) &&
-        wanted !== entry.target;
-      const folder = findSettingsFolder(commit, from);
-      const chosen = `./${toPosixPath(relative(folder, wanted))}`;
+        missing.some(
+          (file) =>
+            isInside(entry.folder, file) &&
+            (first >= 0 || file !== entry.target),
+        );
+      const chosen = missing
+        .map((file) => `./${toPosixPath(relative(folder, file))}`)
+        .join(" ");
       const target = isOther ? everythingIn(entry) : NO_TARGET;
       return [withChoice(join(folder, "tsconfig.json"), chosen, target)];
     }
@@ -776,6 +782,14 @@ export function createSourceFiles(
         if (finder.find(types, from, "script")) return NO_TARGET;
         // Nobody asks for such a package, so it is an alias in the Vite config.
         if (!isAsked) return builtBeside(from);
+        // Nobody has to install it, so the code works without it.
+        const optional = finder.versions?.optionalOf(name, from);
+        if (optional)
+          return withChoice(
+            optional.manifest,
+            `${name} ${optional.range}`,
+            NO_TARGET,
+          );
         return {
           kind: "unknown",
           problem: {
@@ -845,7 +859,7 @@ export function createSourceFiles(
       const sources = findPackageSources(packageSources, owner.name, path);
       // Only a package without any entry leaves its README out.
       if (sources === null)
-        return hasEntries(packageSources, owner.name)
+        return Object.hasOwn(packageSources, owner.name)
           ? everythingIn(owner)
           : builtIn(owner);
       const all = sources.map((source) => {
@@ -1029,13 +1043,18 @@ export function createSourceFiles(
       from: string,
     ): string | null {
       if (path.startsWith("/")) return null;
-      const folder = findSettingsFolder(commit, from);
+      const find = findAliases(commit, findSettingsFolder(commit, from));
+      return chooseAliasTarget(find(path), commit);
+    }
+
+    /** Gives every place of an alias in the tsconfig.json of a folder. */
+    function findAliases(commit: CommitFiles, folder: string) {
       let find = aliases.get(folder);
       if (!find) {
         find = createAliasFinder(folder, commit);
         aliases.set(folder, find);
       }
-      return chooseAliasTarget(find(path), commit);
+      return find;
     }
 
     /** In Vite, "/src/a.ts" starts at the app folder, and "/a.png" at `public`. */

@@ -71,10 +71,18 @@ export async function readDecideItems({
   };
 }
 
-/** Empty without a valid design-kit.json. Then each package counts as a whole. */
+/**
+ * Empty without a valid design-kit.json. Then each package counts as a whole. A
+ * package with an empty map is left out, because the map says nothing about it.
+ */
 function readPackageSources(appDir: string): PackageSources {
   try {
-    return readDesignKitConfig(appDir).review?.packageSources ?? {};
+    const { review } = readDesignKitConfig(appDir);
+    return Object.fromEntries(
+      Object.entries(review?.packageSources ?? {}).filter(
+        ([, sources]) => Object.keys(sources).length > 0,
+      ),
+    );
   } catch (error) {
     if (!(error instanceof DesignKitConfigError)) throw error;
     return {};

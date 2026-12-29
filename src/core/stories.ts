@@ -1680,7 +1680,10 @@ export interface FileExports {
   reExports: ReExport[];
   /** True when the file only exports from other files. */
   isIndex: boolean;
-  /** Such as "use client". Not set for a file without one. */
+  /**
+   * Such as "use client", as the file writes them. A string after other code is
+   * no directive. Not set for a file without one.
+   */
   directives?: string[];
 }
 
@@ -1720,7 +1723,8 @@ export function fileExports(content: string, fileName: string): FileExports {
       ts.isExpressionStatement(statement) &&
       ts.isStringLiteral(statement.expression)
     ) {
-      directives.push(statement.expression.text);
+      if (statement === file.statements[directives.length])
+        directives.push(statement.expression.getText(file).slice(1, -1));
       continue;
     }
     isIndex = false;

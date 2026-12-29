@@ -910,13 +910,46 @@ describe("a package whose sources the app names", () => {
   });
 
   it("notices a directive in the index file that an entry names", async () => {
-    const edit = { "packages/sdk/src/index.ts": `"use client";\n${INDEX}` };
-    expect(await changesOf(edit)).toEqual({ "ui/badge": "changed" });
+    const index = "packages/sdk/src/index.ts";
+    const client = `"use client";\n${INDEX}`;
+    const badge = { "ui/badge": "changed" };
+    expect(await changesOf({ [index]: client })).toEqual(badge);
+    // After other code, or with an escape, it is no directive for React.
+    for (const text of [
+      `${INDEX}"use client";\n`,
+      `"use\\x20client";\n${INDEX}`,
+    ])
+      expect([
+        text,
+        await changesOf({ [index]: text }, { [index]: client }),
+      ]).toEqual([text, badge]);
+    expect(await changesOf({ [index]: `${INDEX}"use client";\n` })).toEqual({});
   });
 
-  it("leaves the README out when the entries of a package are empty", async () => {
-    const edit = { "packages/sdk/README.md": "# New\n" };
-    expect(await changesOf(edit, {}, { "@acme/sdk": {} } as never)).toEqual({});
+  it("does not wait for an optional package that nobody installed", async () => {
+    const adapter = "packages/sdk/src/adapter.ts";
+    const withRange = (range: string): Files => ({
+      [adapter]: 'export * from "renderer";\n',
+      "packages/sdk/package.json": json({
+        ...SDK,
+        peerDependencies: { renderer: range },
+        peerDependenciesMeta: { renderer: { optional: true } },
+      }),
+    });
+    const edit = { "packages/sdk/src/logo.ts": "export const Logo = 2;\n" };
+    const badge = { "ui/badge": "changed" };
+    expect(await changesOf(edit, withRange("^1.0.0"), {} as never)).toEqual(
+      badge,
+    );
+    // Without the mark, the default branch has to install it.
+    const required = json({ ...SDK, peerDependencies: { renderer: "^1.0.0" } });
+    expect(
+      await changesOf(
+        edit,
+        { ...withRange("^1.0.0"), "packages/sdk/package.json": required },
+        {} as never,
+      ),
+    ).toEqual({ "ui/badge": "unknown" });
   });
 
   it("notices when exports lead to another built file", async () => {
@@ -1088,12 +1121,12 @@ describe("a package whose sources the app names", () => {
     const sources = {
       "@acme/sdk": { "dist/index.js": "src/index.ts", "dist/red.js": "gone" },
     } as never;
-    const alias = (target: string): Files => ({
+    const alias = (...targets: string[]): Files => ({
       // It imports nothing that is generated, or the whole package would count.
       "packages/sdk/src/index.ts": "export const Logo = 1;\n",
       "apps/web/tsconfig.json": json({
         compilerOptions: {
-          paths: { "~/*": ["./src/*"], "@acme/sdk": [target] },
+          paths: { "~/*": ["./src/*"], "@acme/sdk": targets },
         },
       }),
     });
@@ -1123,6 +1156,23 @@ describe("a package whose sources the app names", () => {
           ]).toEqual([place, {}]);
       },
     );
+
+    it("counts each place of an alias that a build can write", async () => {
+      const sdk = "../../packages/sdk";
+      const local = "./local/sdk.js";
+      const cases: [string[], object][] = [
+        [[local, `${sdk}/dist/red.js`], badge],
+        [[local, `${sdk}/dist/index.js`], {}],
+        // The build takes its own file, and the commit has only the second one.
+        [[`${sdk}/dist/index.js`, `${sdk}/src/index.ts`], badge],
+        [[`${sdk}/src/index.ts`, `${sdk}/dist/red.js`], {}],
+      ];
+      for (const [targets, expected] of cases)
+        expect([
+          targets,
+          await changesOf(README, alias(...targets), sources),
+        ]).toEqual([targets, expected]);
+    });
 
     it("notices a switch between two built files in node_modules", async () => {
       const to = (name: string) =>
@@ -1285,6 +1335,16 @@ describe("a package whose sources the app names", () => {
     expect(await compare(config(SOURCES), logo)).toMatchObject({
       ...{ stories: [badge], notes: [] },
     });
+    // An empty map is no setting. So a README does not count, and no note comes.
+    const empty = config({ "@acme/sdk": {} });
+    const readme = { "packages/sdk/README.md": "# New\n" };
+    for (const [before, after] of [
+      [config(), empty],
+      [empty, readme],
+    ] as const)
+      expect(await compare(before, after)).toMatchObject({
+        ...{ stories: [], notes: [] },
+      });
   });
 });
 

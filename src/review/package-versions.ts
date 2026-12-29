@@ -28,6 +28,15 @@ export interface PackageVersions {
   /** True when a package.json above `from` asks for the package. */
   isAsked: (name: string, from: string) => boolean;
   /**
+   * The package.json that asks for the package, and its range, when it has the
+   * package only in `optionalDependencies` or as an optional peer. Null for every
+   * other package.
+   */
+  optionalOf: (
+    name: string,
+    from: string,
+  ) => { manifest: string; range: string } | null;
+  /**
    * The folders with this package name, when a package.json asks for a package
    * of the repository. The package manager can copy such a package into
    * node_modules, where it is no link. Null for every other package, and for an
@@ -84,20 +93,20 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
   }
 
   /** What the nearest package.json that names the package asks for. */
-  function findRanges(base: string, name: string, from: string): string[] {
+  function findAsked(base: string, name: string, from: string) {
     for (let folder = relative(root, dirname(from)); ; folder = above(folder)) {
       const manifest = readManifest(base, folder);
-      const ranges = SECTIONS.flatMap((section) => {
-        const entries = manifest?.[section];
-        const range =
-          isRecord(entries) && Object.hasOwn(entries, name)
-            ? entries[name]
-            : null;
-        return typeof range === "string" ? [range] : [];
+      const asked = SECTIONS.flatMap((section) => {
+        const range = valueOf(manifest?.[section], name);
+        return typeof range === "string" ? [{ section, range }] : [];
       });
-      if (ranges.length > 0 || folder === "") return [...new Set(ranges)];
+      if (asked.length > 0 || folder === "") return { folder, manifest, asked };
     }
   }
+
+  const findRanges = (base: string, name: string, from: string): string[] => [
+    ...new Set(findAsked(base, name, from).asked.map(({ range }) => range)),
+  ];
 
   function compare(
     name: string,
@@ -135,6 +144,19 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
       return answer;
     },
     isAsked: (name, from) => findRanges(root, name, from).length > 0,
+    optionalOf(name, from) {
+      const { folder, manifest, asked } = findAsked(root, name, from);
+      const peer = valueOf(manifest?.peerDependenciesMeta, name);
+      const isOptional = ({ section }: { section: string }) =>
+        section === "optionalDependencies" ||
+        (section === "peerDependencies" && valueOf(peer, "optional") === true);
+      return asked.length > 0 && asked.every(isOptional)
+        ? {
+            manifest: join(root, folder, "package.json"),
+            range: asked.map(({ range }) => range).join(" and "),
+          }
+        : null;
+    },
     foldersOf(name, from, isCopy = false) {
       const isLocal = findRanges(root, name, from).some(
         (range) =>
@@ -149,6 +171,9 @@ export function createPackageVersions(commit: CommitFiles): PackageVersions {
     },
   };
 }
+
+const valueOf = (record: unknown, key: string): unknown =>
+  isRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined;
 
 const above = (folder: string): string => {
   const parent = dirname(folder);

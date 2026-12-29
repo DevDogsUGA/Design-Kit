@@ -58,10 +58,6 @@ export function findPackageSources(
   });
 }
 
-/** An empty map for a package says nothing about it. */
-export const hasEntries = (sources: PackageSources, name: string): boolean =>
-  Object.hasOwn(sources, name) && Object.keys(sources[name]!).length > 0;
-
 /** Whether the last part of a path has a dot. */
 const hasDot = (path: string): boolean => /\.[^/]*$/.test(path);
 
