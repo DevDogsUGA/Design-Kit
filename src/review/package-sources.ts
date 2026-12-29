@@ -61,5 +61,6 @@ export function findPackageSources(
 /** Whether the last part of a path has a dot. */
 const hasDot = (path: string): boolean => /\.[^/]*$/.test(path);
 
+/** A slash at the end of a folder says nothing more. */
 const listOf = (value: string | readonly string[]): string[] =>
-  typeof value === "string" ? [value] : [...value];
+  [value].flat().map((path) => path.replace(/\/+$/, ""));

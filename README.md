@@ -441,8 +441,9 @@ These changes hold nothing back. The notes in the summary name the first six:
 - An edit of a file behind a story of another type than TypeScript, JavaScript or MDX, such as `.svelte`. When the config of Storybook names such a story as text, a new or edited one holds the status back, because Design-Kit cannot check it.
 - A file that only `import.meta.glob`, an alias in the Vite config or a build script names.
 - A Git ignore rule that changes in which files Tailwind looks for classes.
+- The source of a generated file outside a package, when an alias in `tsconfig.json` has the name of that package and leads to the file. A switch of the alias counts.
 
-A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component, except in the `manager` files and the `.lock` files that no other file there imports. The `manager` files change Storybook's own page, which no review shows, and no preview loads a `.lock` file. When a component imports a file that another package of the repository builds, every file of that package counts, unless [`review.packageSources`](#built-files-of-a-package) names its source. Its README, change log, license and tests count only when another file that counts names them. So any other edit in that package asks for a new review of each component that uses its built files.
+A story that is a Git link counts with the file behind it. Nobody can approve a change of it, so put the story there as a file. A change in `.storybook` counts for every component, except in the `manager` files and the `.lock` files that no other file there imports. The `manager` files change Storybook's own page, which no review shows. When a component imports a file that another package of the repository builds, every file of that package counts, unless [`review.packageSources`](#built-files-of-a-package) names its source. Its README, change log, license and tests count only when another file that counts names them. So any other edit in that package asks for a new review of each component that uses its built files.
 
 #### Built files of a package
 
@@ -464,12 +465,12 @@ To have only the source of a built file count, name it in `review.packageSources
 }
 ```
 
-- The first key is the name of a package of the repository. Every path below it starts at the folder of that package and stays in it. A link in Git counts with the file behind it, also when that file is in another folder of the repository.
+- The first key is the name of a package of the repository. Every path below it starts at the folder of that package and stays in it.
 - The left side is a file that a build writes and that Git does not have. The right side is a file, a folder, or a list of both. A `*` stands for the same text on both sides. A folder counts with every file in it. The extension of a script can be left out, so `src/*` finds `src/button.ts` and `src/button.tsx` for `dist/button.js`. Then a folder `src/button` counts too.
 - An entry without a `*` wins. Then the one with the longest text before the `*` wins, and then the longest one.
 - An import of a name from the index file of the package counts the file that has the name, as in [an index file of the app](#what-opens-an-approved-item-again). The build also loads the files of the other exports, and an edit there opens nothing. Without an entry, every file of the package counts.
 - When a source imports a file that another script generates, add an entry for that file too, as for the icons above.
-- A built file without an entry, or with a source that is not there, still counts with every file of the package. The summary names each missing source. A path with an extension finds only that file, so `src/theme.ts` does not find `src/theme.tsx`.
+- Everything in the package counts, also its README, in three cases: a built file has no entry, a source is not there, or a source is a Git link or behind one. The summary names each such source. The same holds when an alias in `tsconfig.json` leads an import of the package to another built file in it. A path with an extension finds only that file, so `src/theme.ts` does not find `src/theme.tsx`.
 - The build config of the package, its `tsconfig.json` and other scripts of its build do not count for a file with an entry. When such a file changes what the component looks like, add it to the list.
 - The check takes the setting from the merge base, for both commits. A pull request that changes the setting is still checked with the old one, and a note says so.
 - The studio does not use the setting. An approval file counts the built files as they are on disk.
@@ -483,7 +484,7 @@ These rules hold for approvals from below:
 - The lower pull request is open, and its branch is the target of the upper one, or of another one between them. Branches of forks do not count. With more than 20 pull requests below, none of them counts.
 - The person has write access, and is the author of neither the upper nor that lower pull request. With `review.authorCanApprove`, the author counts too.
 - While anyone with write access asks for a change to the component in a pull request below, no approval from below counts for it. While a review there is edited, damaged or from a newer version of Design-Kit, none counts for any component. An approval in the upper pull request itself still counts.
-- When a comment starts the check of a lower pull request, it also starts the check of those above it. When GitHub does not list them in four tries, the run shows an error, and a success above can be wrong until a daily run looks at that pull request. To check one sooner, run `design-review.yml` by hand with its number. Merging or closing a lower one starts no check. The daily run then checks the upper ones again.
+- When a comment starts the check of a lower pull request, it also starts the check of those above it, up to 20 levels. When GitHub does not list them in four tries, the run shows an error, and a success above can be wrong until a daily run looks at that pull request. To check one sooner, run `design-review.yml` by hand with its number. Merging or closing a lower one starts no check. A daily run then checks the upper ones again, within its limit of 200 pull requests.
 - After a merge of the lower pull request with "Squash and merge", rebase the upper one on the default branch. Otherwise the merge base stays the old one, and the upper one still lists the components of the lower one.
 - With `--host local`, the lower branches are those that are part of the current one, have a local review and are not in the default branch.
 
@@ -657,7 +658,7 @@ The command also writes `shown.json`, with a digest of the Storybook files that 
 
 The page works from any subfolder of a site. It has three steps:
 
-1. **Design.** Changed and new components come first. A component that uses the code of a changed one counts as changed too, and the page names the one that it uses. An edit of only the stories of a component seldom changes another one. It does when another file imports them, or when they start or stop to name a class that the theme has a rule for. You open each story in the sizes and themes of the app, approve the component, or write what has to change. A comment can name an element that you pick in the preview.
+1. **Design.** Changed and new components come first. A component that uses the code of a changed one counts as changed too, and the page names the one that it uses. An edit of only the stories of a component seldom changes another one. It does when another file imports them, or when a name in them, such as a class or an animation, is also in the theme. You open each story in the sizes and themes of the app, approve the component, or write what has to change. A comment can name an element that you pick in the preview.
 2. **Code.** This step shows the changed files of each component, and the files that belong to none. On GitHub, each line number links to that line of the pull request, where you can comment on it.
 3. **Finish.** The page lists every component that you approve or want changed, and writes the text of your review. You post it as a new comment on the pull request. An edited comment does not count, so post a new one to change your mind.
 

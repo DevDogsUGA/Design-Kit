@@ -189,17 +189,22 @@ export function createSourceReader({
         scanner.clear();
         scanned = finder.version();
       }
-      let known: Record<string, ItemSources> | null = null;
-      const result = describeItems(items, entries, opened, {
-        others,
-        withTypes: () =>
+      const { storybook } = opened;
+      /** Runs once, and only when an item needs it. */
+      const describeWithTypes = (isOld: boolean) => {
+        let known: Record<string, ItemSources> | null = null;
+        return () =>
           (known ??= describeItems(
             items,
             entries,
-            { files: opened.files.withTypes(), storybook: opened.storybook },
-            { others },
-          )),
-        isCompared: !commit && opened.differs,
+            { files: opened.files.withTypes(), storybook },
+            { others, isOld },
+          ));
+      };
+      const result = describeItems(items, entries, opened, {
+        others,
+        withTypes: describeWithTypes(false),
+        ...(!commit && opened.differs && { before: describeWithTypes(true) }),
       });
       last = { state, result };
       return result;
@@ -233,7 +238,8 @@ export function createSourceReader({
     {
       forPages,
       withTypes,
-      isCompared = false,
+      before,
+      isOld = false,
       others = [],
     }: {
       /** Components that own files too, and that this does not describe. */
@@ -245,13 +251,13 @@ export function createSourceReader({
       ) => void;
       /** Describes the same items with every import of a type. */
       withTypes?: () => Record<string, ItemSources>;
-      /** Adds `ItemSources.withTypes`. */
-      isCompared?: boolean;
+      /** The same with `isOld`, for `ItemSources.withTypes`. */
+      before?: () => Record<string, ItemSources>;
+      /** Gives an index file the lines that it had in 0.5.0, and no others. */
+      isOld?: boolean;
     } = {},
   ): Record<string, ItemSources> {
     const { load } = files;
-    /** True for the hashes that an approval from 0.5.0 is compared with. */
-    const isOld = !withTypes && !forPages;
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
     const reachedFrom = new Map<string, Reached>();
@@ -699,7 +705,7 @@ export function createSourceReader({
         ].filter((file) => !all.has(file));
         // The types decide what such a file does, also those behind them.
         if (withTypes && [...all].some(files.writesTypes))
-          return [id, withTypes()[id]!];
+          return [id, compare(id, withTypes()[id]!)];
 
         const uses = new Set<string>();
         const mine = new Set([entry]);
@@ -726,30 +732,30 @@ export function createSourceReader({
             ...[...all].flatMap((file) => importsOf(file).problems),
           ].map((problem) => [problem.text, problem]),
         );
-        const found = hashes(all, quiet, traced);
-        const old = isCompared ? withTypes?.()[id] : undefined;
-        const isSame =
-          !old ||
-          (isDeepStrictEqual(old.files, found) &&
-            (old.missing?.length ?? 0) === missing.length);
         return [
           id,
-          {
-            files: found,
+          compare(id, {
+            files: hashes(all, quiet, traced),
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
             ...(standIns.size > 0 && { standIns: [...standIns].sort() }),
             ...(problems.size > 0 && { problems: [...problems.values()] }),
-            ...(!isSame && {
-              withTypes: {
-                files: old.files,
-                ...(old.missing && { missing: old.missing }),
-              },
-            }),
-          },
+          }),
         ];
       }),
     );
+
+    /** Adds what an approval from 0.5.0 can have, when that is something else. */
+    function compare(id: string, now: ItemSources): ItemSources {
+      const old = before?.()[id];
+      const isSame =
+        !old ||
+        (isDeepStrictEqual(old.files, now.files) &&
+          (old.missing?.length ?? 0) === (now.missing?.length ?? 0));
+      if (isSame) return now;
+      const { files, missing } = old;
+      return { ...now, withTypes: { files, ...(missing && { missing }) } };
+    }
 
     function hashes(
       all: Iterable<string>,
@@ -771,7 +777,7 @@ export function createSourceReader({
         const source = load(file);
         if (source) found.set(file, source.hash);
         const { links, whole } = importsOf(file);
-        if (withTypes) for (const entry of whole) indexes.add(entry);
+        if (!isOld) for (const entry of whole) indexes.add(entry);
         for (const [through, line] of links) {
           const known = lines.get(through);
           if (known) known.add(line);
@@ -789,7 +795,7 @@ export function createSourceReader({
         if (!source) continue;
         // Its lines decide which file runs first. The hash of 0.5.0 lacks them.
         if (!named) found.set(file, source.hash);
-        else if (withTypes) found.set(file, sha256(`${named}\n${source.hash}`));
+        else if (!isOld) found.set(file, sha256(`${named}\n${source.hash}`));
       }
       for (const [file, hash] of traced.hashes) {
         // A built file can come from any part of a sheet in the same package.

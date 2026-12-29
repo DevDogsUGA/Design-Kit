@@ -102,17 +102,11 @@ export const fixScripts = (html: string): string =>
     },
   );
 
-/** A character of an attribute, as itself or as a reference such as `&#47;`. */
-const character = (itself: string, code: number, name: string): string =>
-  `(?:${itself}|&#0*${code}(?!\\d);?|&#x0*${code.toString(16)}(?![\\da-f]);?|&${name};)`;
-const SLASH = character("/", 47, "sol");
-/** The browser removes these from the whole address. */
-const BREAK = `(?:${character("\\t", 9, "Tab")}|${character("\\n", 10, "NewLine")}|${character("\\r", 13, "CR")})`;
-/** The start of an address from the root, and not of one with another host. */
-const ROOT = new RegExp(
-  `^(["']?)(?:${BREAK}|${character("\\s", 32, "Space")})*${SLASH}(?!${BREAK}*(?:${SLASH}|${character("\\\\", 92, "bsol")}))`,
-  "i",
-);
+/**
+ * The start of an address from the root. Two slashes, or a slash and a reference
+ * such as `&#47;`, can start an address with another host, so those stay.
+ */
+const ROOT = /^(["']?)\s*\/(?![\t\n\r]*[/\\&])/;
 
 /** The browser ignores spaces around an address, and a second `src`. */
 function fixSource(attributes: string): string {

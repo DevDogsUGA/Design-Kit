@@ -433,6 +433,25 @@ describe("an import of a type", () => {
       expect(Object.keys(changes)).toEqual(expected);
     });
 
+    it("notices another order behind an index file, with metadata", async () => {
+      const inner = "apps/web/src/boot/inner.ts";
+      const lines = (two: string) =>
+        `export { one } from "./state";\nexport { two } from "../lib/${two}";\n`;
+      const files = {
+        ...withCode(
+          `import "~/boot";\nimport "~/lib/alpha";\nimport "~/lib/beta";\n${DECORATED}`,
+        ),
+        ...settings({ emitDecoratorMetadata: true }),
+        "apps/web/src/boot/index.ts": 'export { one } from "./inner";\n',
+        [inner]: lines("alpha"),
+        "apps/web/src/boot/state.ts": "export const one = 1;\n",
+        "apps/web/src/lib/alpha.ts": "export const two = 1;\n",
+        "apps/web/src/lib/beta.ts": "export const two = 2;\n",
+      };
+      const { changes } = await between(files, { [inner]: lines("beta") });
+      expect(changes).toEqual({ "ui/plain": "changed" });
+    });
+
     it.each([
       ["with the setting", true, ["ui/plain"]],
       ["without it", false, []],
@@ -1029,36 +1048,53 @@ describe("a package whose sources the app names", () => {
     }
   });
 
-  it("counts the source of a file that an alias chose", async () => {
+  describe("with an alias of the package", () => {
     const sources = {
-      "@acme/sdk": {
-        "dist/index.js": "src/index.ts",
-        "dist/red.js": "src/red",
-      },
+      "@acme/sdk": { "dist/index.js": "src/index.ts", "dist/red.js": "gone" },
     } as never;
-    const more = {
+    const alias = (target: string): Files => ({
       // It imports nothing that is generated, or the whole package would count.
       "packages/sdk/src/index.ts": "export const Logo = 1;\n",
-      "packages/sdk/src/red.ts": "export const Logo = 1;\n",
       "apps/web/tsconfig.json": json({
         compilerOptions: {
-          paths: {
-            "~/*": ["./src/*"],
-            "@acme/sdk": ["../../packages/sdk/dist/red.js"],
-          },
+          paths: { "~/*": ["./src/*"], "@acme/sdk": [target] },
         },
       }),
-    };
+    });
     const badge = { "ui/badge": "changed" };
-    const edits: [string, object][] = [
-      ["src/red.ts", badge],
-      ["src/index.ts", badge],
-      ["src/unused.ts", {}],
-    ];
-    for (const [path, expected] of edits) {
-      const edit = { [`packages/sdk/${path}`]: "export const Logo = 2;\n" };
-      expect(await changesOf(edit, more, sources)).toEqual(expected);
-    }
+    const README = { "packages/sdk/README.md": "# New\n" };
+
+    it.each(["red.js", "red"])(
+      "counts everything there for another built file: %s",
+      async (name) => {
+        const more = alias(`../../packages/sdk/dist/${name}`);
+        expect(await changesOf(README, more, sources)).toEqual(badge);
+      },
+    );
+
+    it.each(["index.js", "index", "index.d.ts", "red.d.ts"])(
+      "counts nothing more for the same file or for types: %s",
+      async (name) => {
+        const more = alias(`../../packages/sdk/dist/${name}`);
+        expect(await changesOf(README, more, sources)).toEqual({});
+      },
+    );
+
+    it("notices a switch between two generated files elsewhere", async () => {
+      const to = (name: string) => alias(`./.storybook/generated/${name}.js`);
+      expect(await changesOf(to("b"), to("a"), sources)).toEqual(badge);
+    });
+
+    it("stays readable when the alias leads to types behind a link", async () => {
+      const { items } = await readWith(
+        {
+          files: { ...alias("./types/sdk"), "shared/types/sdk.d.ts": "" },
+          links: { "apps/web/types": "../../shared/types" },
+        },
+        sources,
+      );
+      expect(items["apps/web/src/ui/badge.stories.tsx"]?.kind).toBe("known");
+    });
   });
 
   it("keeps the sources of one folder with two names apart", async () => {
@@ -1108,7 +1144,11 @@ describe("a package whose sources the app names", () => {
           },
           { "@acme/sdk": { "dist/index.js": source } } as never,
         );
-        expect(notes).toEqual([]);
+        expect(notes).toEqual([
+          expect.stringContaining(
+            "and that is a link or leads through one. So",
+          ),
+        ]);
         return items;
       };
       expect(listChanges(await at("One\n"), await at("Two\n"))).toEqual({
@@ -1134,22 +1174,35 @@ describe("a package whose sources the app names", () => {
     expect(notes).toHaveLength(2);
   });
 
-  it("takes no file with another extension for the named one", async () => {
-    const sources = { "@acme/sdk": { "dist/index.js": "src/staged.ts" } };
-    const more = {
-      "packages/sdk/src/staged.tsx": "export {};\n",
-      "packages/sdk/src/staged.ts.ts": "export {};\n",
-      "packages/sdk/seeds.json": "{}\n",
-    };
-    const edit = { "packages/sdk/seeds.json": "[]\n" };
-    expect(await changesOf(edit, more, sources as never)).toEqual({
+  it.each(["src/staged.ts", "src/staged.ts/"])(
+    "takes no file with another extension for %s",
+    async (source) => {
+      const sources = { "@acme/sdk": { "dist/index.js": source } } as never;
+      const more = {
+        "packages/sdk/src/staged.tsx": "export {};\n",
+        "packages/sdk/src/staged.ts.ts": "export {};\n",
+        "packages/sdk/seeds.json": "{}\n",
+      };
+      const badge = { "ui/badge": "changed" };
+      // The setting can name a README, so that counts too.
+      for (const path of ["seeds.json", "README.md"]) {
+        const edit = { [`packages/sdk/${path}`]: "[]\n" };
+        expect(await changesOf(edit, more, sources)).toEqual(badge);
+      }
+      const { notes } = await readWith(
+        { files: { ...files, ...more } },
+        sources,
+      );
+      expect(notes[0]).toContain("names src/staged.ts as the source");
+    },
+  );
+
+  it("counts everything for a built file without an entry", async () => {
+    const sources = { "@acme/sdk": { "dist/theme.css": "scripts/theme.ts" } };
+    const edit = { "packages/sdk/README.md": "# New\n" };
+    expect(await changesOf(edit, {}, sources as never)).toEqual({
       "ui/badge": "changed",
     });
-    const { notes } = await readWith(
-      { files: { ...files, ...more } },
-      sources as never,
-    );
-    expect(notes[0]).toContain("names src/staged.ts as the source");
   });
 
   it("comes from the merge base, so a pull request hides no change", async () => {

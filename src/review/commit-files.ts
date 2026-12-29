@@ -48,9 +48,8 @@ export interface CommitFiles extends FileHost {
   /** Everything that the commit has in a folder, sorted. */
   list: (folder: string) => string[];
   /**
-   * The same, and what the links in it lead to. `folder` can also be a file, and
-   * a folder above it can be a link. `outside` has the links in it that lead out
-   * of the commit or to nothing.
+   * The same, and what the links in it lead to. `outside` has the links that
+   * lead out of the commit or to nothing.
    */
   listAll: (folder: string) => { files: string[]; outside: string[] };
   /** True when the commit has its own copy of a package that `from` can import. */
@@ -207,9 +206,7 @@ export async function readCommitFiles(options: {
         : null;
     },
     listAll(folder) {
-      const { at, links } = throughLinks(folder);
-      const files = new Set(isSource(at) ? list(at) : []);
-      if (files.size === 0) return { files: [], outside: [] };
+      const files = new Set(list(folder));
       const outside: string[] = [];
       // A set also visits what the loop adds.
       for (const path of files) {
@@ -219,7 +216,7 @@ export async function readCommitFiles(options: {
         if (behind.length === 0) outside.push(path);
         for (const entry of behind) files.add(entry);
       }
-      return { files: [...new Set([...links, ...files])].sort(), outside };
+      return { files: [...files].sort(), outside };
     },
     hasOwnCopy(name, from) {
       if (ownCopies.size === 0) return false;
@@ -232,31 +229,6 @@ export async function readCommitFiles(options: {
     },
     nameOf,
   };
-
-  /**
-   * Where a path leads when a folder above it is a link of the commit, and those
-   * links. The path itself can still be one.
-   */
-  function throughLinks(path: string): { at: string; links: string[] } {
-    const links: string[] = [];
-    let at = path;
-    let link = linkAbove(at);
-    while (link !== undefined && !links.includes(link)) {
-      links.push(link);
-      at = join(
-        resolve(dirname(link), readLink(link)),
-        at.slice(link.length + 1),
-      );
-      link = isSource(at) ? linkAbove(at) : undefined;
-    }
-    return { at, links };
-  }
-
-  function linkAbove(path: string): string | undefined {
-    for (let at = dirname(path); isInside(root, at); at = dirname(at))
-      if (entries.get(at)?.kind === "link") return at;
-    return undefined;
-  }
 
   function hiddenBy(path: string): string | null {
     for (let at = path; isInside(root, at); at = dirname(at)) {
