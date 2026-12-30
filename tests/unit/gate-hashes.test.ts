@@ -4337,6 +4337,16 @@ describe("a component of a type without a reader", () => {
       { "native.dart": DART },
     ],
     [
+      "is selected beside a render story",
+      'import Native from "./native.zig";\nexport default { render: () => Native() };\n',
+      { "native.zig": 'const palette = @import("palette.zig");\n' },
+    ],
+    [
+      "is imported by a render story from another folder",
+      'import Native from "../screens/native.zig";\nexport default { render: () => Native() };\n',
+      { "../screens/native.zig": 'const palette = @import("palette.zig");\n' },
+    ],
+    [
       "nobody knows and that is the component",
       'import Native from "./native.widget";\nexport default { component: Native };\n',
       { "native.widget": "Native = 1\n" },
@@ -4364,7 +4374,14 @@ describe("a component of a type without a reader", () => {
   it("is known when the story names only files that import nothing", async () => {
     const names = [
       ...["logo.png", "logo.svg", "face.woff2", "words.txt", "rows.csv"],
-      ...["wave.glsl", "guide.pdf", "query.graphql", "data.yaml", "a.riv"],
+      ...[
+        "wave.glsl",
+        "guide.pdf",
+        "query.graphql",
+        "data.yaml",
+        "a.riv",
+        "a.wasm",
+      ],
     ];
     const hash = await hashOf(
       {
@@ -4379,6 +4396,34 @@ describe("a component of a type without a reader", () => {
     );
     expect(hash.kind).toBe("known");
   });
+
+  it.each(["raw", "url"])(
+    "keeps a .gts asset imported with ?%s readable",
+    async (query) => {
+      const file = "apps/web/src/ui/sample.gts";
+      const story = "apps/web/src/ui/sample.stories.js";
+      const hash = await hashOf(
+        {
+          [story]: `import sample from "./sample.gts?${query}";\nexport default { component: sample };\n`,
+          [file]: 'import palette from "./palette.gts";\n',
+        },
+        "sample.stories.js",
+      );
+      expect(hash).toMatchObject({
+        kind: "known",
+        files: { [file]: expect.any(String) },
+      });
+      const changed = await hashOf(
+        {
+          [story]: `import sample from "./sample.gts?${query}";\nexport default { component: sample };\n`,
+          [file]: "new bytes\n",
+        },
+        "sample.stories.js",
+      );
+      expect(changed).toMatchObject({ kind: "known" });
+      expect(changed).not.toEqual(hash);
+    },
+  );
 
   it("does not count beside a component with a reader", async () => {
     const hash = await hashOf(

@@ -22,22 +22,12 @@ const PLAIN_FILE = new RegExp(
     "woff2?|ttf|otf|eot",
     "mp[34]|webm|mov|wav|ogg|m4a|aac|flac|vtt",
     "mdx?|pdf|html?",
-    "map|snap|lock|log|bak|orig|zip|gz|wasm|bin",
+    "map|snap|lock|log|bak|orig|zip|gz|wasm|bin|glsl|riv",
   ].join("|")})$`,
   "i",
 );
 
-/**
- * Languages whose files can import others, and that no reader of Design-Kit
- * knows. The list of `PLAIN_FILE` cannot be complete, so a type that is in none
- * of the two is a source file only when it is the component of a story.
- */
-const FOREIGN_SOURCE =
-  /\.(?:dart|swift|kts?|java|scala|groovy|mm?|hh?|hpp|cc|cpp|cxx|cs|fs|vb|xaml|razor|cshtml|vbhtml|go|rs|py|rb|php|erb|haml|slim|hbs|handlebars|mustache|twig|liquid|njk|jinja2?|pug|jade|ejs|eta|marko|riot|imba|elm|purs|resi?|mli?|hs|cljs?|cljc|exs?|heex|leex|eex|lua|civet|coffee|ls|gjs|gts)$/i;
-
 export const isPlainFile = (file: string): boolean => PLAIN_FILE.test(file);
-export const isForeignSource = (file: string): boolean =>
-  FOREIGN_SOURCE.test(file);
 
 /** Two files of the same rank are "several", and nobody chooses between them. */
 export type FoundComponent =

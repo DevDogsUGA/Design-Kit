@@ -2,11 +2,7 @@
 import { basename, dirname, extname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DesignKitConfig } from "../core/config";
-import {
-  isForeignSource,
-  isPlainFile,
-  pickComponent,
-} from "../core/find-component";
+import { isPlainFile, pickComponent } from "../core/find-component";
 import {
   COMPONENT_FILE,
   loaderOf,
@@ -788,33 +784,40 @@ export function createSourceReader({
     function describeUnread(commit: CommitFiles, story: string): Problem[] {
       const source = load(story);
       if (!source) return [];
-      const named = source.imports
-        .filter((item) => !item.isType && !item.isSearched)
-        .flatMap(({ text }) => filesBehind(text, story));
+      const assets = new Set<string>();
+      const named = new Set<string>();
+      for (const entry of source.imports) {
+        if (entry.isType || entry.isSearched) continue;
+        for (const target of files.resolveAll(
+          entry.text,
+          story,
+          false,
+          entry,
+        )) {
+          if (target.kind !== "file") continue;
+          if (isAssetQuery(entry.text) || entry.rule === "asset")
+            assets.add(target.file);
+          else
+            for (const file of behind(target.file, entry.names, owners).files)
+              named.add(file);
+        }
+      }
+      const folder = dirname(story);
       const beside = pickComponent(
         commit
-          .list(dirname(story))
-          .filter((file) => dirname(file) === dirname(story))
+          .list(folder)
+          .filter((file) => dirname(file) === folder)
           .map((file) => basename(file)),
         basename(story).replace(STORY_SUFFIX, ""),
       );
-      if (beside.kind === "file") named.push(join(dirname(story), beside.name));
-      const { component } = source;
-      const shown = component
-        ? filesBehind(component.specifier, story).flatMap(
-            (file) =>
-              behind(
-                file,
-                component.name === null ? undefined : [component.name],
-                owners,
-              ).files,
-          )
-        : [];
-      const unread = new Set([
-        ...named.filter(isForeignSource),
-        ...shown.filter((file) => !hasReader(file) && !isPlainFile(file)),
-      ]);
-      return [...unread].map((file) => ({
+      if (beside.kind === "file") {
+        const file = join(folder, beside.name);
+        if (!assets.has(file)) named.add(file);
+      }
+      const unread = [...named].filter(
+        (file) => !hasReader(file) && !isPlainFile(file),
+      );
+      return unread.map((file) => ({
         text: `${commit.nameOf(file)} is a source file of the type "${extname(file)}", and the check cannot read what it imports`,
         isHidden: true,
       }));
@@ -978,3 +981,7 @@ function distinct(files: readonly MissingFile[]): MissingFile[] {
 /** True for a type of file whose imports Design-Kit finds. */
 const hasReader = (file: string): boolean =>
   SCRIPT_FILE.test(file) || COMPONENT_FILE.test(file) || MDX_FILE.test(file);
+
+/** A raw or URL import uses the file itself. */
+const isAssetQuery = (specifier: string): boolean =>
+  /(?:^|&)(?:raw|url)(?:[=&]|$)/.test(/\?([^#]*)/.exec(specifier)?.[1] ?? "");
