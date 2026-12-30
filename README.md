@@ -1,12 +1,12 @@
 # Design-Kit
 
-Design-Kit is a component workflow for sites that use shadcn/ui, Tailwind CSS v4, and Storybook 11. Base components start as drafts. A person reviews them in the review studio, and an approval moves them into the folder that pages may import.
+Design-Kit is a component workflow for apps with Storybook 11. It works with any framework that Storybook supports, and it has extra parts for shadcn/ui and Tailwind CSS v4. Base components start as drafts. A person reviews them in the review studio, and an approval moves them into the folder that pages may import.
 
 The package is published on npm as [`@devdogsuga/design-kit`](https://www.npmjs.com/package/@devdogsuga/design-kit).
 
 ## Get started
 
-You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Node 22.20, 24, or 26 and later. The commands use npm. [Package managers](#package-managers) has the ones for pnpm, Yarn and Bun, with another one for the first install.
+You need Node 22.20, 24, or 26 and later, and an app on React 19 with Vite 8, [Vite+](https://viteplus.dev) or [vinext](https://vinext.dev). For another framework, read [Other frameworks](#other-frameworks) first. The commands use npm. [Package managers](#package-managers) has the ones for pnpm, Yarn and Bun, with another one for the first install.
 
 1. **Set up the app.** Run this in the app directory:
 
@@ -40,15 +40,17 @@ You need an app on React 19 with Vite 8 or [vinext](https://vinext.dev), and Nod
 
 ## What the package contains
 
-| Part                               | Purpose                                                                    |
-| :--------------------------------- | :------------------------------------------------------------------------- |
-| `design-kit` command               | `init`, `add`, `review`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
-| `@devdogsuga/design-kit/eslint`    | A flat config preset that rejects an import of a draft outside a story     |
-| `@devdogsuga/design-kit/vitest`    | Assertions for color contrast and story coverage                           |
-| `@devdogsuga/design-kit/storybook` | Storybook config factories, status badges, and blocks for token pages      |
-| `@devdogsuga/design-kit/prototype` | `<PrototypeCanvas />`, which shows design variants side by side            |
-| `schema.json`                      | JSON Schema for `design-kit.json`, the config file in each app             |
-| `design-review.schema.json`        | JSON Schema for `design-review.json`, the designs to choose from           |
+| Part                                      | Purpose                                                                    |
+| :---------------------------------------- | :------------------------------------------------------------------------- |
+| `design-kit` command                      | `init`, `add`, `review`, `promote`, `update`, `doctor`, `mcp`, and `skill` |
+| `@devdogsuga/design-kit/eslint`           | A flat config preset that rejects an import of a draft outside a story     |
+| `@devdogsuga/design-kit/vitest`           | Assertions for color contrast and story coverage                           |
+| `@devdogsuga/design-kit/storybook`        | Storybook config factories, status badges, and blocks for token pages      |
+| `@devdogsuga/design-kit/storybook/base`   | The config factories and badges without React, and `mountHtmlPage`         |
+| `@devdogsuga/design-kit/storybook/blocks` | The blocks for token pages alone                                           |
+| `@devdogsuga/design-kit/prototype`        | `<PrototypeCanvas />`, which shows design variants side by side            |
+| `schema.json`                             | JSON Schema for `design-kit.json`, the config file in each app             |
+| `design-review.schema.json`               | JSON Schema for `design-review.json`, the designs to choose from           |
 
 The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
@@ -56,7 +58,7 @@ The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
 `init` adds the script `review`, which starts the review studio, unless `package.json` has a script with that name. It also adds `design-kit update --on-prepare` to the `prepare` script in `package.json`. After an install, that script offers to update the generated files when the package is newer than they are. Pass `--no-prepare` to leave the script out. Pass `--disable-telemetry` to persist `disableTelemetry: true` in `design-kit.json` so `.storybook/main.ts` stays managed by `design-kit update`.
 
-When the app has no `components.json`, `init` looks at your CSS files first.
+When the app has Tailwind CSS and no `components.json`, `init` looks at your CSS files first. An app without Tailwind CSS needs no `components.json`, as [Without Tailwind CSS](#without-tailwind-css) says.
 
 - If `design-kit.json` already names the theme file, or one CSS file imports Tailwind CSS and has your own variables or rules, `init` writes `components.json` with that file, the first import alias of the source folder in `tsconfig.json`, and the style `radix-nova`. It does not change your styles.
 - If one CSS file only loads Tailwind CSS, and no other file sets variables or names that import, `init` runs `shadcn init` with the preset `nova`. That adds packages, writes the variables of the preset to the file, and can load its font in the root layout. Look at those files before you commit. To choose another preset, run `shadcn init` yourself before `init`.
@@ -77,6 +79,57 @@ The contrast checks find a dark theme under the selector of `@custom-variant dar
 `init`, `doctor`, and `update` take the selector of the dark theme from the same function as the contrast checks without `scopes`, and then `init` records both color schemes. The theme switcher that they generate in `.storybook/preview.ts` sets what the rules with that selector read. That is a class, such as `dark` for `.dark` and `:root.dark`, or an attribute, such as `data-theme="dark"`. For the light theme the attribute is `light`, or `default` when the dark theme itself uses the value `light`. When the rules need something else, such as `[data-dark]` without a value, you write the decorator. `doctor` reports `theme.dark-switch` for such a theme when the app has both color schemes and `.storybook/preview.ts` is still the generated file. After any edit to that file, `doctor` does not check whether its switcher works. A run of `init` keeps the `colorSchemes` of an existing `design-kit.json`. If an earlier version recorded only `light` for such an app, pass `--color-schemes light,dark` once, and then run `design-kit update`.
 
 When `components.json` points `aliases.utils` at an existing local helper file that exports `cn` and does not import `cn`, and `package.json` does not declare `cn`, `init` skips installing the `cn` package. `add` and `update --apply-components` then rewrite bare `cn` imports in drafts, hooks, and downloaded registry stories to `aliases.utils`. Every name that a file imports from `cn` must be exported by the helper. Otherwise `add` rolls back with `add.unsupported-utils-import`, and `update` skips the component with `update.unsupported-utils-import`.
+
+### Without Tailwind CSS
+
+An app has Tailwind CSS when a `package.json` from the app up to the root of the repository lists `tailwindcss` or a package that starts with `@tailwindcss/`, or when the theme file imports it. When Design-Kit cannot read one of these files, it assumes that the app has Tailwind CSS.
+
+In an app without it, `init` installs no Tailwind package, no `cn` and no starter components, and writes no `components.json`. `init` takes the one CSS file with custom properties as the theme file. When there are several or none, name the file with `--theme src/styles/theme.css`. The contrast checks and the page Foundations need only custom properties, and no `@theme`.
+
+Everything except `add` works without `components.json`. `add` needs it, because it installs components of shadcn. The lint rules about class names are off, and `doctor` says so in one line. The rules about folders and stories stay on.
+
+### Other frameworks
+
+`framework` in `design-kit.json` is `"vite"` or `"vinext"`, another name, or missing. For another name, or none, Design-Kit has no list of site pages, so the studio has no site preview, and `add` writes no stories. Everything else works.
+
+`init` selects `"vite"` for apps that list a TanStack Router package. Vite and Vite+ alone are enough to set up React Storybook without a site preview.
+
+1. Run `npx storybook@latest init`. It finds the Storybook package for the framework, such as `@storybook/vue3-vite`.
+2. Run `npx @devdogsuga/design-kit init`. It keeps your `.storybook/main.ts`, and says what to change in it.
+
+`@devdogsuga/design-kit/storybook` imports React. `@devdogsuga/design-kit/storybook/base` has the same functions without it, and `framework` is required:
+
+```ts
+// .storybook/main.ts
+import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";
+
+export default createStorybookMain({ framework: "@storybook/vue3-vite" });
+```
+
+```ts
+// .storybook/preview.ts
+import { createStorybookPreview } from "@devdogsuga/design-kit/storybook/base";
+
+import "../src/styles/theme.css";
+
+export default createStorybookPreview();
+```
+
+`createStorybookPreview()` in this entry has no options `addons` and `annotations`. Storybook itself adds what the addons in `main.ts` need. The default list of stories has only `.stories.ts` and `.stories.tsx` files, so pass `stories` when you have others.
+
+The default of `/storybook/base` loads JavaScript and TypeScript story files throughout the app. The default of `/storybook` loads only `.stories.ts` and `.stories.tsx` under `src`. Both defaults load MDX under `src`. Set `stories` to choose other paths.
+
+`createStorybookTestProject()` then extends the Vite config of the app. So the story tests get the plugin of the framework, such as `@vitejs/plugin-vue`, and the CSS options from there.
+
+Story tests need Vite. When the package of the framework does not depend on `@storybook/builder-vite`, `createStorybookMain()` leaves out `@storybook/addon-vitest`. `promote` and Approve then run only ESLint, and `promote` warns with `promote.no-story-tests`.
+
+### Component files
+
+A `.tsx`, `.jsx`, `.vue`, `.svelte` or `.astro` file in the `ui` or draft folder is a component, and the story coverage test asks for its story. A file of any other type, such as `.ts` or `.dart`, is a component only when a story with its name is beside it. A story is a file that ends in `.stories.ts`, `.stories.tsx`, `.stories.js` or `.stories.jsx`.
+
+When two files could be the component, such as `card.vue` and `card.tsx`, the test and `promote` report both and choose none. A file from the list above wins over a `.ts` or `.js` file, and that one wins over every other type.
+
+`promote` changes the imports of a component that it moves. It cannot do that in a file of another type, such as `.dart`, so it moves the file as it is and says so.
 
 ### Package managers
 
@@ -401,6 +454,8 @@ In an entry, `*` matches one or more characters. An entry also matches the class
 
 ## Storybook options
 
+An app without React uses the entry of [Other frameworks](#other-frameworks).
+
 `createStorybookMain()` accepts `disableTelemetry: true`, which stops Storybook from sending usage data.
 
 Storybook takes its plugins and CSS options from your Vite config. A package of components without a `vite.config.ts` needs one with the plugin of Tailwind CSS. Without it, stories have no styles in the studio, although the story tests load Tailwind CSS by themselves. The story tests do not read the CSS options, so pass the same `css` to their project: `{ ...createStorybookTestProject({ ... }), css: { ... } }`. `doctor` warns about both cases, unless only running the config would show them.
@@ -436,6 +491,54 @@ Without that line `design-kit review` stops with `review.addon-missing`, and `do
 Pass the same aliases to `createStorybookTestProject()` in the Vitest config, so the story tests use the stubs too.
 
 `createStorybookTestProject()` also accepts `launchArgs` for Chromium, `contextOptions` for Playwright's `browser.newContext()`, and `optimizeDeps` to pre-bundle extra packages alongside installed shadcn component packages. When `launchArgs` includes `--force-device-scale-factor=1.25` and `contextOptions` does not set `viewport`, `deviceScaleFactor`, or `isMobile`, the helper sets `viewport: null` on Vitest 4 and `deviceScaleFactor: 1.25` on Vitest 5 so the scale applies in both versions.
+
+## Pages that a server sends
+
+A server can send a page as HTML, without a framework in the browser. `mountHtmlPage(root, page)` shows such a page in a story. `HtmlPage` from `@devdogsuga/design-kit/storybook` does the same as a React component.
+
+```ts
+// src/portal.stories.ts, with @storybook/html-vite
+import { mountHtmlPage } from "@devdogsuga/design-kit/storybook/base";
+import { portalPage } from "../server/portal-page";
+
+export default { title: "Pages/Portal", tags: ["proposed"] };
+
+export const SignedOut = {
+  render: (_args, { canvasElement }) => {
+    const root = document.createElement("div");
+    canvasElement.replaceChildren(root);
+    mountHtmlPage(root, {
+      ...portalPage({ title: "Portal" }),
+      globals: { fetch: async () => Response.json({ signedIn: false }) },
+    });
+    return root;
+  },
+};
+```
+
+| Field     | Value                                                                 |
+| :-------- | :-------------------------------------------------------------------- |
+| `html`    | The markup of the body                                                |
+| `css`     | Optional. The styles, which count while the page is mounted           |
+| `script`  | Optional. The text of a classic script, which runs after the markup   |
+| `globals` | Optional. Names that the script finds before the global ones, by name |
+
+Call the function of your server that makes the page, and do not copy its output. The story then imports the file of the server, so an edit there opens the approval of the page again. A browser loads that file too, so it must not need a `node:` module when it loads. Move the markup, the CSS and the script to a file of their own if it does.
+
+`mountHtmlPage` returns a function that removes the markup, styles, timers and listeners. It also cleans up when Storybook removes the root or when you mount a page in the same root again. With a script, `root` must already be in the document.
+
+No form is sent, and the listeners of the page still run. A link does not leave the preview, except one to a place in the same page, such as `#top`.
+
+The page differs from a real one in these points:
+
+- The script runs in a function. A `var` or a `function` at its top level is not global.
+- An attribute such as `onclick="save()"` finds only what the script puts on `window`, as in `window.save = save`.
+- `setTimeout`, `setInterval` and `requestAnimationFrame` stop with the page, including calls through the script's `window`.
+- The styles use CSS `@scope`, with the mount root taking the place of `:root`, `html` and `body` in leading selectors. Fonts, animation names and rules loaded by CSS `@import` are shared across the preview document while the page is mounted.
+- A `<script>` tag inside `html` does not run. Pass its text as `script`.
+- A script that sets `location.href` leaves the preview. Pass a stand-in for `location` in `globals`.
+
+In `HtmlPage`, keep the object for `globals` outside the function that renders the story. A new object mounts the page again.
 
 ## Prototype comparison and annotations
 
@@ -522,7 +625,7 @@ If a step fails, the command prints the folder and leaves it in place. Run one f
 
 `node scripts/browser-checks.mjs <fixture>` sets up a copy of a fixture with `init` and runs the browser checks of the studio in it, as CI does. It takes about 12 minutes. Names of checks after the fixture, such as `studio frame`, run only those. Chromium comes from `pnpm exec playwright install --only-shell chromium`. To add a check, add its script to the list in that file.
 
-Each check is also a script of its own. They write files into the app and remove them at the end, so use a copy of an app. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. All of these except `review-frame-check.mjs` start the studio and take `--port` for its port. All five take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
+Each check is also a script of its own. They write files into the app and remove them at the end, so use a copy of an app. `node scripts/review-check.mjs <app>` runs `design-kit review` in an app that has this build of the kit, and checks the studio in Chromium. `node scripts/review-frame-check.mjs <app> <folder>` checks the script inside the previews. `node scripts/review-approval-check.mjs <app>` checks review and approval. It writes test drafts and approvals into the app, and removes them at the end. `node scripts/review-comments-check.mjs <app>` checks Inspect, the comments and the pins in the same way. `node scripts/review-site-check.mjs <app>` checks the site preview, with a component and pages that it writes and removes. `node scripts/html-page-check.mjs <app>` checks `mountHtmlPage` and `HtmlPage` in Chromium without Storybook. All of these except `review-frame-check.mjs` and `html-page-check.mjs` start the studio and take `--port` for its port. All six take `--screenshots <folder>`. `node scripts/review-theme-check.mjs <app> <edits file>` makes each theme edit, compares the computed styles of every story, and fails when a story changed but its item stayed approved. It restores the theme at the end.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the source folders and the rules between them.
 

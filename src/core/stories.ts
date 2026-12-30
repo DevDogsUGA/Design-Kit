@@ -1909,15 +1909,17 @@ export interface ProjectImports {
 }
 
 /**
- * Resolves import paths through tsconfig.json and components.json. Without
- * `host` it looks for files on the disk.
+ * Resolves import paths through tsconfig.json and components.json. Null stands
+ * for an app without components.json. Without `host` it looks for files on the
+ * disk.
  */
 export function createProjectImports(
   paths: ResolvedProjectPaths,
-  components: Pick<ComponentsConfig, "aliases" | "resolved">,
+  components: Pick<ComponentsConfig, "aliases" | "resolved"> | null,
   host?: FileHost,
 ): ProjectImports {
-  const { aliases, resolved } = components;
+  const aliases = components?.aliases ?? {};
+  const resolved = components?.resolved;
   const folders = (
     [
       [aliases.ui, paths.ui],
@@ -1950,7 +1952,7 @@ export function createProjectImports(
     },
     specifier(folder, name, fromFolder) {
       const alias = aliases[folder];
-      const target = resolved[folder];
+      const target = resolved?.[folder] ?? null;
       // An alias that points to another folder would break the import.
       return alias &&
         (target === null || resolve(paths.appDir, target) === paths[folder])

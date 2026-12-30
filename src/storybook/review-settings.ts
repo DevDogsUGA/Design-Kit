@@ -55,3 +55,7 @@ export function isPageOrigin(value: string): boolean {
   if (!/^https?:\/\/[^*]+$/.test(value) || !URL.canParse(value)) return false;
   return new URL(value).origin === value;
 }
+
+/** Script story files that the gate counts by extension. */
+export const BASE_STORY_GLOB =
+  "../**/*.stories.@([cm][jt]s|[cm][jt]sx|[jt]s|[jt]sx)";

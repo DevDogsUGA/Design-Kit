@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, extname, join, posix } from "node:path";
 import {
   afterAll,
   afterEach,
@@ -17,6 +17,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest";
 import { DEFAULT_PATHS, DesignKitConfigError } from "../../src/core/config";
 import {
@@ -27,6 +28,7 @@ import {
 } from "../../src/gate/hashes";
 import { readDecideItems } from "../../src/gate/items";
 import { hashSource } from "../../src/review/approval-file";
+import { readCommitFiles } from "../../src/review/commit-files";
 import { createSourceReader } from "../../src/review/sources";
 
 type Files = Record<string, string>;
@@ -3557,6 +3559,31 @@ describe("the stories in Storybook's config", () => {
     expect(notes).toEqual([]);
   });
 
+  it.each([
+    'createStorybookMain({ framework: "@storybook/vue3-vite" })',
+    'createStorybookMain({ framework: { name: "@storybook/vue3-vite", options: {} } })',
+  ])("are the usual ones for %s of /storybook/base", async (call) => {
+    const { notes, paths } = await notesOf(
+      main(
+        `import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default ${call};\n`,
+      ),
+    );
+    expect(paths.sort()).toEqual([...today].sort());
+    expect(notes).toEqual([]);
+  });
+
+  it("can be in the options of /storybook/base", async () => {
+    const { notes, paths } = await notesOf(
+      main(
+        'import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/vue3-vite", stories: ["../docs"] });\n',
+      ),
+    );
+    expect(paths.filter((path) => path.endsWith(".mdx"))).toEqual([
+      "apps/web/docs/start/Intro.mdx",
+    ]);
+    expect(notes).toEqual([]);
+  });
+
   it("can have a type that nobody can read here", async () => {
     const { items } = await review({
       files: {
@@ -4287,5 +4314,145 @@ describe("Vue, Svelte and Astro files", () => {
         isHidden: true,
       },
     ]);
+  });
+});
+
+it("looks up a story's siblings without scanning the commit paths", async () => {
+  const root = checkout();
+  const appDir = join(root, "apps/web");
+  const commit = await readCommitFiles({ root, installed: trusted });
+  const list = vi.spyOn(commit, "list");
+  const reader = createSourceReader({
+    appDir,
+    commit,
+    config: {
+      schemaVersion: 1,
+      kitVersion: "0.5.0",
+      paths: { ...DEFAULT_PATHS, theme: "src/app.css" },
+    },
+  });
+  await reader.read([
+    { id: "plain", kind: "component", file: "src/ui/plain.stories.tsx" },
+    { id: "another", kind: "component", file: "src/ui/card.stories.tsx" },
+  ]);
+  expect(list).not.toHaveBeenCalledWith(join(appDir, "src/ui"));
+});
+
+describe("a component of a type without a reader", () => {
+  const DART = 'import "theme.dart";\nclass Native extends Widget {}\n';
+  const hashOf = async (files: Record<string, string>, name: string) =>
+    (await read(checkout({ files })))[`apps/web/src/ui/${name}`]!;
+
+  it.each<[name: string, story: string, files: Record<string, string>]>([
+    [
+      "the story imports as its component",
+      'import Native from "./native.dart";\nexport default { component: Native };\n',
+      { "native.dart": DART },
+    ],
+    [
+      "the story names in an address",
+      'const file = new URL("../screens/home.swift", import.meta.url);\nexport default { render: () => file.href };\n',
+      { "../screens/home.swift": "import SwiftUI\n" },
+    ],
+    [
+      "is beside the story",
+      'export default { render: () => "<img src=native.png>" };\n',
+      { "native.dart": DART },
+    ],
+    [
+      "is selected beside a render story",
+      'import Native from "./native.zig";\nexport default { render: () => Native() };\n',
+      { "native.zig": 'const palette = @import("palette.zig");\n' },
+    ],
+    [
+      "is imported by a render story from another folder",
+      'import Native from "../screens/native.zig";\nexport default { render: () => Native() };\n',
+      { "../screens/native.zig": 'const palette = @import("palette.zig");\n' },
+    ],
+    [
+      "nobody knows and that is the component",
+      'import Native from "./native.widget";\nexport default { component: Native };\n',
+      { "native.widget": "Native = 1\n" },
+    ],
+  ])("is unknown when it %s", async (_name, text, files) => {
+    const hash = await hashOf(
+      {
+        "apps/web/src/ui/native.stories.js": text,
+        ...Object.fromEntries(
+          Object.entries(files).map(([path, content]) => [
+            posix.join("apps/web/src/ui", path),
+            content,
+          ]),
+        ),
+      },
+      "native.stories.js",
+    );
+    expect(hash).toMatchObject({ kind: "unknown", files: null });
+    const [path = ""] = Object.keys(files);
+    expect(hash.kind === "unknown" && hash.reasons.join()).toContain(
+      `"${extname(path)}"`,
+    );
+  });
+
+  it("is known when the story names only files that import nothing", async () => {
+    const names = [
+      ...["logo.png", "logo.svg", "face.woff2", "words.txt", "rows.csv"],
+      ...[
+        "wave.glsl",
+        "guide.pdf",
+        "query.graphql",
+        "data.yaml",
+        "a.riv",
+        "a.wasm",
+      ],
+    ];
+    const hash = await hashOf(
+      {
+        "apps/web/src/ui/pictures.stories.js": `${names.map((name, index) => `import file${index} from "./files/${name}";`).join("\n")}\nexport default { render: () => file0 };\n`,
+        ...Object.fromEntries(
+          names.map((name) => [`apps/web/src/ui/files/${name}`, "text\n"]),
+        ),
+        // A story of pictures does not name the file that they come from.
+        "apps/web/lib/native.dart": DART,
+      },
+      "pictures.stories.js",
+    );
+    expect(hash.kind).toBe("known");
+  });
+
+  it.each(["raw", "url"])(
+    "keeps a .gts asset imported with ?%s readable",
+    async (query) => {
+      const file = "apps/web/src/ui/sample.gts";
+      const story = "apps/web/src/ui/sample.stories.js";
+      const hash = await hashOf(
+        {
+          [story]: `import sample from "./sample.gts?${query}";\nexport default { component: sample };\n`,
+          [file]: 'import palette from "./palette.gts";\n',
+        },
+        "sample.stories.js",
+      );
+      expect(hash).toMatchObject({
+        kind: "known",
+        files: { [file]: expect.any(String) },
+      });
+      const changed = await hashOf(
+        {
+          [story]: `import sample from "./sample.gts?${query}";\nexport default { component: sample };\n`,
+          [file]: "new bytes\n",
+        },
+        "sample.stories.js",
+      );
+      expect(changed).toMatchObject({ kind: "known" });
+      expect(changed).not.toEqual(hash);
+    },
+  );
+
+  it("does not count beside a component with a reader", async () => {
+    const hash = await hashOf(
+      { "apps/web/src/ui/plain.dart": DART },
+      "plain.stories.tsx",
+    );
+    expect(hash).toEqual(base["apps/web/src/ui/plain.stories.tsx"]);
   });
 });

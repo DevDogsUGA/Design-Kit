@@ -67,8 +67,9 @@ import {
   runCommand,
   sha256,
 } from "../core/transaction";
+import { findStories, LOADED_STORY } from "../core/find-component";
 import { SHADCN_VERSION } from "../core/upstream";
-import { findStories, LOADED_STORY } from "../vitest/story-coverage";
+import { findPlugin } from "../plugins";
 import { StoryMetaError } from "../vitest/story-meta";
 import {
   describeMissingUtilsImports,
@@ -246,14 +247,14 @@ async function add(
   result: CommandResult,
   isHeld?: () => boolean,
 ): Promise<CommandResult> {
-  const project = loadProject(options.cwd);
+  const loaded = loadProject(options.cwd);
   const invalid = options.components.filter(
     (spec) =>
       !parseComponent(spec) &&
       // Without a valid config, nothing shows whether the file exists.
-      ("diagnostic" in project
+      ("diagnostic" in loaded
         ? !LOCAL_NAME.test(spec)
-        : !isLocalComponent(project, spec)),
+        : !isLocalComponent(loaded, spec)),
   );
   if (invalid.length > 0) {
     return refuse(
@@ -267,9 +268,26 @@ async function add(
       ),
     );
   }
-  if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
+  if ("diagnostic" in loaded) return refuse(result, 2, loaded.diagnostic);
+  const { components, paths } = loaded;
+  if (components === null) {
+    return refuse(result, 2, {
+      ...errorDiagnostic(
+        "components.missing",
+        "add installs components of shadcn, and shadcn needs components.json. The app has no such file. Nothing was changed.",
+      ),
+      file: "components.json",
+      fix: "Write a component by hand in the draft folder, or set up shadcn and Tailwind CSS in this app first.",
+    });
+  }
+  const project: ShadcnProject = { ...loaded, components };
 
-  const { paths } = project;
+  if (options.stories && findPlugin(project.config.framework) === null) {
+    options = { ...options, stories: false };
+    result.nextSteps.push(
+      "Design-Kit has no plugin for the framework of this app, so add writes no story. Write a story beside each new component.",
+    );
+  }
   if (resolve(paths.appDir, project.components.theme) !== paths.theme) {
     return refuse(result, 2, {
       ...errorDiagnostic(
@@ -438,7 +456,7 @@ class AddRun {
   constructor(
     options: AddOptions,
     deps: AddDeps,
-    project: Project,
+    project: ShadcnProject,
     transaction: FileTransaction,
     result: CommandResult,
   ) {
@@ -1373,10 +1391,19 @@ function storyOf(file: string): string {
 export interface Project {
   config: DesignKitConfig;
   paths: ResolvedProjectPaths;
+  /** Null for an app without components.json, which uses no shadcn. */
+  components: ComponentsConfig | null;
+}
+
+/** An app that `add` can install components of shadcn in. */
+interface ShadcnProject extends Project {
   components: ComponentsConfig;
 }
 
-/** Reads design-kit.json and components.json, or explains what is wrong. */
+/**
+ * Reads design-kit.json and components.json, or explains what is wrong. The app
+ * can be without components.json, but not with an invalid one.
+ */
 export function loadProject(
   appDir: string,
 ): Project | { diagnostic: Diagnostic } {
@@ -1393,7 +1420,7 @@ export function loadProject(
     };
   }
   const components = readComponentsConfig(appDir);
-  if (!components.ok) {
+  if (!components.ok && components.reason !== "missing") {
     return {
       diagnostic: {
         ...errorDiagnostic("components.invalid", components.message),
@@ -1404,7 +1431,7 @@ export function loadProject(
   return {
     config,
     paths: resolveProjectPaths(appDir, config),
-    components: components.config,
+    components: components.ok ? components.config : null,
   };
 }
 
@@ -1443,7 +1470,7 @@ export interface WorkingImportsOptions {
  */
 export function createWorkingImports(
   paths: ResolvedProjectPaths,
-  components: Pick<ComponentsConfig, "aliases" | "resolved">,
+  components: Pick<ComponentsConfig, "aliases" | "resolved"> | null,
   { moves, withBrokenAliases = false }: WorkingImportsOptions = {},
 ): WorkingImports {
   const imports = createProjectImports(paths, components);

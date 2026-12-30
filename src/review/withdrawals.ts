@@ -3,12 +3,13 @@
  * an approval, so it goes with it. The component stays in its folder.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join, posix } from "node:path";
+import { extname, join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { addExclude } from "../cli/promote";
 import { CONFIG_FILE_NAME, type DesignKitConfig } from "../core/config";
+import { findComponent, LOADED_STORY } from "../core/find-component";
+import { COMPONENT_FILE } from "../core/imports";
 import { setStoryStatus } from "../core/stories";
-import { LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
   approvalPath,
@@ -42,6 +43,12 @@ export async function planWithdrawalEdits(
   // Approve changes no tag of a docs page either.
   if (kind === "docs" || !existsSync(join(appDir, file)))
     return { edits: [], changes: [] };
+  // The gate reads only the tags of a script. It would take a change here for
+  // one of the component.
+  if (COMPONENT_FILE.test(file))
+    throw new Error(
+      `Design-Kit cannot change the tags of a story of the type "${extname(file)}", so nothing was withdrawn. Remove the tag "agreed" in ${file} and delete ${approvalPath(approval.item)} yourself. The item then waits for a review.`,
+    );
   const before = readFileSync(join(appDir, file));
   const content = before.toString("utf8");
   const tags = readTags(content, file, approval.item);
@@ -106,21 +113,24 @@ function listAsUnapproved(
   { paths }: DesignKitConfig,
   story: string,
 ): FileEdit[] {
-  const component = story.replace(LOADED_STORY, ".tsx");
-  const isInUi =
-    posix.dirname(story) === posix.normalize(paths.ui).replace(/\/$/, "");
+  const folder = posix.dirname(story);
+  const name = posix.basename(story);
+  const found = findComponent(
+    join(appDir, folder),
+    name.replace(LOADED_STORY, ""),
+  );
+  const isInUi = folder === posix.normalize(paths.ui).replace(/\/$/, "");
   const file = join(appDir, CONFIG_FILE_NAME);
   if (
-    component === story ||
+    !LOADED_STORY.test(name) ||
     !isInUi ||
-    /\.(test|spec)\.tsx$/.test(basename(component)) ||
-    !existsSync(join(appDir, component)) ||
+    found.kind !== "file" ||
     !existsSync(file)
   )
     return [];
   const before = readFileSync(file);
   const content = before.toString("utf8");
-  const text = addExclude(content, component);
+  const text = addExclude(content, posix.join(folder, found.name));
   return text === content ? [] : [{ path: CONFIG_FILE_NAME, before, text }];
 }
 

@@ -13,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import {
   createImportResolver,
-  detectFramework,
   detectPackageManager,
   type FileHost,
   findGitRoot,
@@ -26,6 +25,7 @@ import {
   resolveTsconfigAlias,
 } from "../../src/core/paths";
 import { toPosixPath } from "../../src/core/stories";
+import { detectFramework } from "../../src/plugins";
 import { kitDriftNotice, readKitDriftNotice } from "../../src/core/version";
 
 let dir: string;
@@ -170,7 +170,14 @@ describe("detectPackageManager", () => {
 
 describe("detectFramework", () => {
   it.each([
-    [{ devDependencies: { vite: "8.4.4" } }, "vite"],
+    [{ devDependencies: { vite: "8.4.4" } }, null],
+    [
+      {
+        dependencies: { "@tanstack/react-router": "1.168.0" },
+        devDependencies: { vite: "8.4.4" },
+      },
+      "vite",
+    ],
     [
       { dependencies: { vinext: "1.4.9" }, devDependencies: { vite: "8.4.4" } },
       "vinext",

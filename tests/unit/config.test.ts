@@ -42,7 +42,54 @@ const withPath = (key: string, value: unknown) => ({
   paths: { ...createConfig().paths, [key]: value },
 });
 
+/** One of each release, with every key that its own tests had. */
+const old = {
+  "0.1.0": {
+    $schema: "./node_modules/@devdogsuga/design-kit/schema.json",
+    ...{ schemaVersion: 1, kitVersion: "0.1.0", framework: "vinext" },
+    paths: {
+      ...{ draft: "src/components/ui-draft", ui: "src/components/ui" },
+      ...{ components: "src/components", routes: "src/routes" },
+      ...{ hooks: "src/hooks", foundations: "src/design" },
+      theme: "src/styles/app.css",
+    },
+    storyCoverage: { exclude: ["src/ui/legacy.tsx"] },
+    templateHashes: { ".storybook/main.ts": HASH },
+    upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
+  },
+  get "0.2.0"() {
+    const colorSchemes = ["light", "dark"];
+    return { ...this["0.1.0"], kitVersion: "0.2.0", colorSchemes };
+  },
+  get "0.3.1"() {
+    return { ...this["0.2.0"], kitVersion: "0.3.1" };
+  },
+  get "0.4.0"() {
+    return { ...this["0.3.1"], kitVersion: "0.4.0", disableTelemetry: true };
+  },
+  get "0.4.1"() {
+    return { ...this["0.4.0"], kitVersion: "0.4.1", packageManager: "yarn" };
+  },
+  get "0.5.0"() {
+    const breakpoints = { phone: { width: 390, height: 844 } };
+    const pages = { "/events/[id]": "/events/42?tab=map#where" };
+    const review = { breakpoints, pages };
+    return { ...this["0.4.1"], kitVersion: "0.5.0", review };
+  },
+};
+
+const { framework: _, ...withoutFramework } = createConfig();
+
 const valid: [name: string, config: unknown][] = [
+  ...Object.entries(old).map(([version, config]): [string, unknown] => [
+    `a config of ${version}`,
+    config,
+  ]),
+  ["no framework", withoutFramework],
+  [
+    "a framework without a plugin",
+    { ...createConfig(), framework: "Ruby on Rails" },
+  ],
   ["the required keys only", createConfig()],
   [
     "every key",
@@ -124,8 +171,8 @@ const invalid: [name: string, config: unknown, error: string][] = [
   ["null", null, "JSON object"],
   [
     "a missing key",
-    { ...createConfig(), framework: undefined },
-    "framework must be",
+    { ...createConfig(), kitVersion: undefined },
+    "kitVersion must be",
   ],
   ["an unknown key", { ...createConfig(), draft: "src" }, "draft is not a"],
   ["a newer schema", { ...createConfig(), schemaVersion: 2 }, "schemaVersion"],
@@ -134,7 +181,8 @@ const invalid: [name: string, config: unknown, error: string][] = [
     { ...createConfig(), kitVersion: "^0.1.0" },
     "kitVersion",
   ],
-  ["another framework", { ...createConfig(), framework: "next" }, "framework"],
+  ["an empty framework", { ...createConfig(), framework: "" }, "framework"],
+  ["a framework list", { ...createConfig(), framework: ["vite"] }, "framework"],
   [
     "no color scheme",
     { ...createConfig(), colorSchemes: [] },
@@ -362,7 +410,9 @@ describe("validateDesignKitConfig", () => {
   });
 
   it("reports every problem at once", () => {
-    const result = validateDesignKitConfig({ schemaVersion: 3, paths: {} });
+    const result = validateDesignKitConfig({
+      ...{ schemaVersion: 3, framework: "", paths: {} },
+    });
     expect(result.ok ? 0 : result.errors.length).toBe(10);
   });
 });

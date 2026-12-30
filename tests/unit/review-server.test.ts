@@ -570,6 +570,34 @@ describe("the review server", () => {
         status: "off",
       });
     });
+
+    it("is unavailable for a framework without a plugin", async () => {
+      const { framework: _, ...others } = config;
+      const other = await startReviewServer({ ...options(0), config: others });
+      writeFileSync(join(app, "design-kit.json"), JSON.stringify(others));
+      try {
+        const address = storybook.address();
+        if (typeof address !== "object" || !address) throw new Error("No port");
+        other.setStorybook(`http://127.0.0.1:${address.port}`);
+        const login = await fetch(other.url, { redirect: "manual" });
+        const own = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+        const response = await fetch(`${other.origin}/_design-kit/site`, {
+          method: "POST",
+          headers: {
+            ...{ cookie: own, origin: other.origin },
+            "content-type": "application/json",
+          },
+          body: '{"type":"start"}',
+        });
+        expect(await response.json()).toEqual({
+          ...{ status: "unavailable", origin: null, error: null },
+          pages: [],
+        });
+      } finally {
+        writeFileSync(join(app, "design-kit.json"), JSON.stringify(config));
+        await other.close();
+      }
+    });
   });
   it("passes on Storybook's error", async () => {
     broken = true;

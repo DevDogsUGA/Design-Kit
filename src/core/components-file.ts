@@ -1,7 +1,6 @@
-import { globSync, readFileSync } from "node:fs";
-import { basename, join, normalize, sep } from "node:path";
+import { existsSync, globSync, readFileSync } from "node:fs";
+import { basename, dirname, join, normalize, sep } from "node:path";
 import postcss from "postcss";
-import type { Framework } from "./config";
 import {
   type ComponentsConfigResult,
   findAliasPrefix,
@@ -9,6 +8,7 @@ import {
   parseComponentsConfig,
   resolveTsconfigAlias,
 } from "./paths";
+import { importsTailwind, namesTailwind } from "./theme-files";
 
 /** How `init` gets a components.json in an app that has none. */
 export type ComponentsPlan =
@@ -32,7 +32,7 @@ export type ComponentsPlan =
  */
 export function planComponentsFile(
   appDir: string,
-  framework: Framework,
+  rsc: boolean,
   configuredTheme: string | undefined,
 ): ComponentsPlan {
   const files = findStyleFiles(appDir);
@@ -83,7 +83,7 @@ export function planComponentsFile(
     {
       $schema: "https://ui.shadcn.com/schema.json",
       style: "radix-nova",
-      rsc: framework === "vinext",
+      rsc,
       tsx: true,
       tailwind: {
         config: "",
@@ -104,6 +104,29 @@ export function planComponentsFile(
     2,
   )}\n`;
   return { kind, text, components: parseComponentsConfig(appDir, text) };
+}
+
+/**
+ * The CSS files that can be the theme of an app without Tailwind CSS: those that
+ * set variables for more than one component, and that belong to no other package
+ * inside the app. `importsTailwind` is true when a file of the app does.
+ */
+export function findPlainThemes(appDir: string): {
+  importsTailwind: boolean;
+  themes: string[];
+} {
+  const files = findStyleFiles(appDir);
+  return {
+    importsTailwind: files.some((file) => file.isEntry),
+    themes: files.filter(({ hasTheme }) => hasTheme).map(({ path }) => path),
+  };
+}
+
+/** True when a folder between the app and the file has its own package.json. */
+function isInPackage(appDir: string, path: string): boolean {
+  for (let folder = dirname(path); folder !== "."; folder = dirname(folder))
+    if (existsSync(join(appDir, folder, "package.json"))) return true;
+  return false;
 }
 
 function stop(reason: string): ComponentsPlan {
@@ -135,7 +158,6 @@ const SHADCN_TEXTS = [
   "@import 'tailwindcss'",
   "@tailwind base",
 ];
-const TAILWIND_IMPORT = /^(?:url\(\s*)?["']?tailwindcss(?=["'/\s)]|$)/;
 /** An import of a part, such as "tailwindcss/theme.css", is a choice. */
 const SETUP_IMPORT =
   /^(?:url\(\s*)?["']?(?:tailwindcss|tw-animate-css)(?=["'\s)]|$)/;
@@ -166,6 +188,7 @@ function findStyleFiles(appDir: string): StyleFile[] {
       // Elsewhere than on Windows, a file name can have a backslash.
       .map((path) => normalize(path).split(sep).join("/"))
       .sort()
+      .filter((path) => !isInPackage(appDir, path))
       .map((path) => readStyleFile(appDir, path))
   );
 }
@@ -195,18 +218,30 @@ function readStyleFile(appDir: string, path: string): StyleFile {
   }
   return {
     ...text,
-    isEntry: isCss && root.nodes.some(importsTailwind),
+    isEntry:
+      isCss && (namesTailwind(root) || referencesTailwind(appDir, path, root)),
     hasOwnStyles: root.nodes.some(isDesign),
     hasTheme: isCss && !BUILD_FOLDER.test(path) && setsVariables(root, path),
   };
 }
 
-function importsTailwind(node: postcss.ChildNode): boolean {
-  return (
-    node.type === "atrule" &&
-    (node.name === "tailwind" ||
-      (node.name === "import" && TAILWIND_IMPORT.test(node.params)))
-  );
+/** A reference can point to styles supplied by another package. */
+function referencesTailwind(
+  appDir: string,
+  path: string,
+  root: postcss.Root,
+): boolean {
+  if (
+    !root.nodes.some(
+      (node) => node.type === "atrule" && /^reference$/i.test(node.name),
+    )
+  )
+    return false;
+  try {
+    return importsTailwind([path], appDir);
+  } catch {
+    return true;
+  }
 }
 
 /** False for what a new project has in its file to load Tailwind CSS. */

@@ -1,6 +1,14 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readDesignKitConfig } from "../core/config";
+import {
+  componentKey,
+  isComponentType,
+  listNames,
+  LOADED_STORY,
+  pickComponent,
+  storyNameFor,
+} from "../core/find-component";
 import { readMetaTags, StoryMetaError } from "./story-meta";
 
 export interface StoryCoverageOptions {
@@ -22,21 +30,6 @@ export interface StoryCoverageReport {
 
 const STATUS_TAGS = ["open", "proposed", "agreed"] as const;
 type StatusTag = (typeof STATUS_TAGS)[number];
-
-/** Story files that Storybook loads. */
-export const LOADED_STORY = /\.stories\.tsx?$/;
-
-/**
- * Lists the stories that exist beside a component, given the path of the
- * component or of one of its stories. `.stories.tsx` comes first. Storybook
- * gives both files the same ID, so a component may have only one.
- */
-export function findStories(file: string): string[] {
-  const base = file.replace(/(\.stories)?\.tsx?$/, "");
-  return [`${base}.stories.tsx`, `${base}.stories.ts`].filter((story) =>
-    existsSync(story),
-  );
-}
 
 /**
  * Checks the story of every component directly inside the `ui` and `draft`
@@ -65,7 +58,11 @@ export function checkStoryCoverage(
 
   const withoutStory = new Set(
     [...ui.components, ...draft.components].filter(
-      (file) => !ui.stories.has(file) && !draft.stories.has(file),
+      (file) =>
+        !ui.stories.has(file) &&
+        !draft.stories.has(file) &&
+        !ui.unclear.has(file) &&
+        !draft.unclear.has(file),
     ),
   );
   const exclude = [
@@ -90,7 +87,7 @@ export function checkStoryCoverage(
     fail(
       file,
       "missing-story",
-      `The component has no story. Add ${posix.basename(file, ".tsx")}.stories.tsx beside it.`,
+      `The component has no story. Add ${storyNameFor(file)} beside it.`,
     );
   }
 
@@ -98,6 +95,14 @@ export function checkStoryCoverage(
     [ui, "agreed"],
     [draft, "proposed"],
   ] as const) {
+    for (const [story, names] of folder.several) {
+      for (const name of names) reported.add(name);
+      fail(
+        story,
+        "several-components",
+        `${names.map((name) => posix.basename(name)).join(" and ")} can both be the component of this story. Keep one of them, or give the other one another name.`,
+      );
+    }
     for (const [component, [file, other]] of folder.stories) {
       if (other !== undefined) {
         if (folder.components.has(component)) reported.add(component);
@@ -178,34 +183,36 @@ export function assertStoryCoverage(
 
 interface ComponentFolder {
   components: Set<string>;
-  /** One or two story files, by the path of their component. */
-  stories: Map<string, [string, string?]>;
+  /** One story file or more, by the path of their component. */
+  stories: Map<string, [string, ...string[]]>;
+  /** By a story: the files that can all be its component. */
+  several: Map<string, string[]>;
+  /** The same files. */
+  unclear: Set<string>;
 }
 
-/**
- * Lists the `.tsx` components and their stories directly inside a folder. Tests
- * are left out.
- */
+/** Lists the components and their stories directly inside a folder. */
 function readFolder(rootDir: string, folder: string): ComponentFolder {
-  const components: ComponentFolder["components"] = new Set();
+  const names = listNames(join(rootDir, folder));
+  const at = (name: string) => posix.join(folder, name);
+  const components = new Set(names.filter(isComponentType).map(at));
   const stories: ComponentFolder["stories"] = new Map();
-  const directory = join(rootDir, folder);
-  if (!existsSync(directory)) return { components, stories };
-  const entries = readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
-  for (const name of entries) {
-    const file = posix.join(folder, name);
-    if (LOADED_STORY.test(name)) {
-      const component = file.replace(LOADED_STORY, ".tsx");
-      const first = stories.get(component)?.[0];
-      stories.set(component, first === undefined ? [file] : [first, file]);
-    } else if (name.endsWith(".tsx") && !/\.(test|spec)\.tsx$/.test(name)) {
-      components.add(file);
+  const several: ComponentFolder["several"] = new Map();
+  for (const name of names.filter((name) => LOADED_STORY.test(name))) {
+    const stem = name.replace(LOADED_STORY, "");
+    const found = pickComponent(names, stem);
+    if (found.kind === "several") {
+      several.set(at(name), found.names.map(at));
+      continue;
     }
+    const component = at(found.kind === "file" ? found.name : `${stem}.tsx`);
+    if (found.kind === "file") components.add(component);
+    const known = stories.get(component);
+    if (known) known.push(at(name));
+    else stories.set(component, [at(name)]);
   }
-  return { components, stories };
+  const unclear = new Set([...several.values()].flat());
+  return { components, stories, several, unclear };
 }
 
 /** Returns the only status tag of a story, or why it has none. */
@@ -229,8 +236,4 @@ function readStatus(
     };
   }
   return status;
-}
-
-function componentKey(file: string): string {
-  return posix.basename(file, ".tsx").toLowerCase();
 }

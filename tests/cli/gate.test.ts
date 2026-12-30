@@ -365,6 +365,8 @@ describe("design-kit gate --host local", () => {
       `const config = ${LIST};\nexport = config;`,
       `module.exports = ${LIST};`,
       `export default createStorybookMain({ addons: ["x"] });`,
+      `import { createStorybookMain } from "@devdogsuga/design-kit/storybook";\nexport default createStorybookMain({});`,
+      `import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/html-vite" });`,
       `const shared = ${LIST};\nexport default { ...shared, addons: [] };`,
       "export default { stories: [] };",
     ])(

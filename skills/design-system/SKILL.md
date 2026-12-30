@@ -6,13 +6,15 @@ paths:
   - "**/components/ui-draft/**"
   - "**/components/ui/**"
   - "**/src/ui/**"
-  - "**/*.stories.{ts,tsx}"
+  - "**/*.stories.{ts,tsx,js,jsx}"
   - "**/src/design/**"
 ---
 
 # Design system
 
 Read `design-kit.json` in the app directory for the folder paths. Run every command from that directory. This skill calls the folders `ui-draft` and `ui`.
+
+An app can use any framework, and it can have no Tailwind CSS and no shadcn. Write a component in the file type of the app, such as `.tsx` or `.vue`. Without `components.json`, the parts of this skill about `add`, `update --check-components` and the `shadcn` lint rules do not apply.
 
 ## Before you edit
 
@@ -31,6 +33,8 @@ Never write the `agreed` tag yourself.
 
 ## Add a base component
 
+Without `components.json`, `add` stops. Write `ui-draft/<name>` with the file extension of the app, and a story beside it with the `proposed` tag. Then continue with step 4.
+
 1. Run `npx --no -- design-kit add <name> --json`. Do not run `shadcn add`.
 2. Read `themeTokensAdded` in the result. If it is not empty, tell the user which tokens were added to the theme file.
 3. Edit the files in `ui-draft`. If `add` created a fallback story, replace it with real component states before promoting. For a component that shadcn does not have, create `ui-draft/<name>.tsx`, then run the same command to add its story.
@@ -43,7 +47,7 @@ Do not import from `ui-draft` in a page or a composed component. Do not disable 
 
 A component in `ui` that is listed in `storyCoverage.exclude` in `design-kit.json` has no approved story. To adopt it without moving it:
 
-1. Write a story with the `proposed` tag beside it in `ui`, or run `npx --no -- design-kit add <name> --json` to create a starter story. The command does not overwrite the component.
+1. Write a story with the `proposed` tag beside it in `ui`, or run `npx --no -- design-kit add <name> --json` to create a starter story in an app with `components.json`. The command does not overwrite the component.
 2. Edit the story to show the component's real states.
 3. Ask the user to review it. When the user approves it in the studio, nothing is left to do. After the user approves it in another way, run `npx --no -- design-kit promote <name> --json`. The command marks the story `agreed` and removes the exclusion.
 

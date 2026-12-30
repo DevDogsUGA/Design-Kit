@@ -1,10 +1,17 @@
-import type { TagBadgeParameters } from "storybook-addon-tag-badges/manager-helpers";
+interface StatusBadge {
+  tags: string;
+  badge: {
+    text: string;
+    style: "purple" | "yellow" | "green";
+    tooltip: string;
+  };
+}
 
 /**
  * Badges for the three status tags. The addon shows one badge per sidebar entry
  * and picks the first match, so `open` hides a decided status.
  */
-export const tagBadgeConfig: TagBadgeParameters = [
+export const tagBadgeConfig: StatusBadge[] = [
   {
     tags: "open",
     badge: {
@@ -31,21 +38,53 @@ export const tagBadgeConfig: TagBadgeParameters = [
   },
 ];
 
-/**
- * Adds the status badges in front of the addon's default badges. Call it from
- * `.storybook/manager.ts`.
- *
- * The imports are dynamic because the addon reads `document` when it loads, and
- * Storybook also loads this module in Node. The addon reads its config again
- * each time it draws a badge, so a later `setConfig` call still applies.
- */
+const releaseLabels = new Map([
+  ["alpha", { text: "Alpha", shortText: "α" }],
+  ["beta", { text: "Beta", shortText: "β" }],
+  ["rc", { text: "Release candidate", shortText: "rc" }],
+  ["experimental", { text: "Experimental", shortText: "exp" }],
+]);
+
+/** The default badges of storybook-addon-tag-badges 4.1.2. */
+const defaultBadges = [
+  { tags: "new", badge: { text: "New", style: "green" } },
+  {
+    tags: [...releaseLabels.keys()],
+    badge: ({ tag }: { tag: string }) => ({
+      ...releaseLabels.get(tag),
+      style: "purple",
+    }),
+  },
+  {
+    tags: "deprecated",
+    badge: { text: "Deprecated", shortText: "depr", style: "yellow" },
+  },
+  {
+    tags: "outdated",
+    badge: { text: "Outdated", shortText: "old", style: "orange" },
+  },
+  { tags: "danger", badge: { text: "Danger", shortText: "⚠︎", style: "red" } },
+  {
+    tags: ["code-only"],
+    badge: { text: "Code Only", shortText: "code", style: "grey" },
+  },
+  {
+    tags: [{ prefix: "v" }, { prefix: "version" }],
+    badge: ({ tag }: { tag: string }) => {
+      const version = tag.slice(tag.indexOf(":") + 1);
+      return {
+        text: version,
+        style: version.startsWith("0") ? "turquoise" : "blue",
+      };
+    },
+  },
+];
+
+/** Adds status badges before the default badges in `.storybook/manager.ts`. */
 export function registerTagBadges(): void {
-  Promise.all([
-    import("storybook/manager-api"),
-    import("storybook-addon-tag-badges/manager-helpers"),
-  ])
-    .then(([{ addons }, { defaultConfig }]) => {
-      addons.setConfig({ tagBadges: [...tagBadgeConfig, ...defaultConfig] });
+  void import("storybook/manager-api")
+    .then(({ addons }) => {
+      addons.setConfig({ tagBadges: [...tagBadgeConfig, ...defaultBadges] });
     })
     .catch((error: unknown) => {
       console.error("Design-Kit could not register the status badges.", error);

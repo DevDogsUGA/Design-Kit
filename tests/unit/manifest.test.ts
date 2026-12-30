@@ -1,14 +1,18 @@
+import { spawnSync } from "node:child_process";
 import {
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { satisfies } from "semver";
 import ts from "typescript";
@@ -21,6 +25,7 @@ import {
   storyRegistryUrl,
   TAG_BADGES_VERSION,
 } from "../../src/core/upstream";
+import { moduleSpecifiers } from "../../src/core/stories";
 import {
   KIT_VERSION,
   kitDriftNotice,
@@ -43,6 +48,8 @@ describe("package.json", () => {
       "./eslint",
       "./vitest",
       "./storybook",
+      "./storybook/blocks",
+      "./storybook/base",
       "./storybook/next-link",
       "./storybook/next-navigation",
       "./storybook/preset",
@@ -214,6 +221,180 @@ describe("the built types", () => {
     expect(imported.length).toBeGreaterThan(0);
     expect(imported.filter(({ wants, gets }) => wants !== gets)).toEqual([]);
   });
+});
+
+it("keeps framework plugins out of both built gate commands", () => {
+  const dist = join(import.meta.dirname, "../../dist");
+  const pathsIn = (text: string) =>
+    moduleSpecifiers(text, "chunk.js")
+      .map(({ text: path }) => path)
+      .filter((path) => /^\.\.?\/.*\.js$/.test(path));
+  const cli = readFileSync(join(dist, "cli.js"), "utf8");
+  const commands = pathsIn(cli).filter((path) =>
+    /^\.\/(?:cli\/|node-)?gate(?:-|\.js)/.test(path),
+  );
+  expect(commands).toHaveLength(2);
+  const pending = new Set(commands.map((path) => join(dist, path)));
+  for (const file of pending) {
+    const text = readFileSync(file, "utf8");
+    expect(
+      /storybook\.vinext-filter|\b(?:vitePlugin|vinextPlugin)\b/.test(text),
+      file,
+    ).toBe(false);
+    for (const path of pathsIn(text)) pending.add(join(dirname(file), path));
+  }
+});
+
+describe("the built /storybook/base entry", () => {
+  it("loads in an app without React and without a framework of Storybook", () => {
+    const app = mkdtempSync(join(tmpdir(), "design-kit-no-react-"));
+    try {
+      const root = join(import.meta.dirname, "../..");
+      const modules = join(app, "node_modules");
+      const kit = join(modules, "@devdogsuga/design-kit");
+      cpSync(join(root, "dist"), join(kit, "dist"), { recursive: true });
+      cpSync(join(root, "package.json"), join(kit, "package.json"));
+      for (const name of ["jsonc-parser", "postcss", "semver", "storybook"])
+        symlinkSync(
+          realpathSync(join(root, "node_modules", name)),
+          join(modules, name),
+          "junction",
+        );
+      const { status, stdout, stderr } = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `import * as base from "@devdogsuga/design-kit/storybook/base";
+const isMissing = (name) => import(name).then(() => false, ({ code }) => code === "ERR_MODULE_NOT_FOUND");
+const { addons } = base.createStorybookMain({ framework: "@storybook/html-vite" });
+console.log(JSON.stringify({
+  missing: [await isMissing("react"), await isMissing("@storybook/react-vite"), await isMissing("@devdogsuga/design-kit/storybook")],
+  names: Object.keys(base).sort(),
+  last: addons.at(-1),
+  tags: base.createStorybookPreview({ colorSchemes: ["dark"] }).tags,
+}));`,
+        ],
+        // pnpm sets NODE_PATH, which could find React in this repository.
+        { cwd: app, encoding: "utf8", env: { ...process.env, NODE_PATH: "" } },
+      );
+      expect(stderr).toBe("");
+      expect(status).toBe(0);
+      expect(JSON.parse(stdout)).toEqual({
+        missing: [true, true, true],
+        names: [
+          "createStorybookMain",
+          "createStorybookPreview",
+          "mountHtmlPage",
+          "registerTagBadges",
+          "tagBadgeConfig",
+        ],
+        last: "@devdogsuga/design-kit/storybook/preset",
+        tags: ["autodocs"],
+      });
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
+  });
+});
+
+it("loads the built blocks and registers badges with no React runtime or declarations", () => {
+  const app = mkdtempSync(join(tmpdir(), "design-kit-react-free-"));
+  try {
+    const root = join(import.meta.dirname, "../..");
+    const modules = join(app, "node_modules");
+    const kit = join(modules, "@devdogsuga/design-kit");
+    cpSync(join(root, "dist"), join(kit, "dist"), { recursive: true });
+    cpSync(join(root, "package.json"), join(kit, "package.json"));
+    for (const name of ["culori", "postcss", "jsonc-parser", "semver", "vite"])
+      symlinkSync(
+        realpathSync(join(root, "node_modules", name)),
+        join(modules, name),
+        "junction",
+      );
+    mkdirSync(join(modules, "@types"));
+    symlinkSync(
+      realpathSync(join(root, "node_modules/@types/node")),
+      join(modules, "@types/node"),
+      "junction",
+    );
+    const storybook = join(modules, "storybook");
+    mkdirSync(storybook);
+    writeFileSync(
+      join(storybook, "package.json"),
+      JSON.stringify({
+        name: "storybook",
+        type: "module",
+        exports: {
+          "./manager-api": "./manager.js",
+          "./theming/create": "./theming.js",
+        },
+      }),
+    );
+    writeFileSync(
+      join(storybook, "manager.js"),
+      `
+export const addons = { setConfig(config) { console.log(JSON.stringify(config.tagBadges.map(({ tags }) => tags))); } };
+`,
+    );
+    const resolve = createRequire(join(root, "package.json")).resolve;
+    writeFileSync(
+      join(storybook, "theming.js"),
+      `export * from ${JSON.stringify(pathToFileURL(resolve("storybook/theming/create")).href)};\n`,
+    );
+    const script = `
+import { registerTagBadges, tagBadgeConfig } from "@devdogsuga/design-kit/storybook/base";
+import { ScaleSpecimens, ContrastMatrix } from "@devdogsuga/design-kit/storybook/blocks";
+registerTagBadges();
+if (!ScaleSpecimens({ css: ":root { --text-md: 1rem }" }) ||
+    !ContrastMatrix({ css: ":root { --ink: black }", pairs: [] }) ||
+    tagBadgeConfig.length !== 3) throw new Error("Expected docs blocks and badges");
+`;
+    const runtime = spawnSync(
+      process.execPath,
+      ["--input-type=module", "--eval", script],
+      {
+        cwd: app,
+        encoding: "utf8",
+        env: { ...process.env, NODE_PATH: "" },
+      },
+    );
+    const file = join(app, "main.mts");
+    writeFileSync(file, script);
+    const program = ts.createProgram([file], {
+      ...{
+        module: ts.ModuleKind.NodeNext,
+        target: ts.ScriptTarget.ES2023,
+        noEmit: true,
+        strict: true,
+        types: ["node"],
+        typeRoots: [join(modules, "@types")],
+      },
+    });
+    expect(
+      ts
+        .getPreEmitDiagnostics(program)
+        .map((diagnostic) =>
+          ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
+        ),
+    ).toEqual([]);
+    expect(runtime.stderr).toBe("");
+    expect(runtime.status).toBe(0);
+    expect(JSON.parse(runtime.stdout)).toEqual([
+      "open",
+      "proposed",
+      "agreed",
+      "new",
+      ["alpha", "beta", "rc", "experimental"],
+      "deprecated",
+      "outdated",
+      "danger",
+      ["code-only"],
+      [{ prefix: "v" }, { prefix: "version" }],
+    ]);
+  } finally {
+    rmSync(app, { recursive: true, force: true });
+  }
 });
 
 describe("optional agentation bundling", () => {

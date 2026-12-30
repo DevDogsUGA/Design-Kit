@@ -28,6 +28,8 @@ export {
   type CreateStorybookPreviewOptions,
   type StorybookPreview,
 } from "./config";
+export type { HtmlPageSource } from "./html-page";
+export { HtmlPage } from "./html-page-react";
 export {
   createNextStorybookAliases,
   createStorybookViteConfig,

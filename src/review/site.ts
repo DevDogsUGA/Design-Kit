@@ -33,7 +33,11 @@ export interface SitePage {
 export type SiteRoute = Omit<SitePage, "item" | "uses">;
 
 export interface SiteState {
-  status: "off" | "starting" | "ready" | "failed";
+  /**
+   * "unavailable" when the kit has no plugin that lists the pages of the
+   * framework. Then nothing starts.
+   */
+  status: "unavailable" | "off" | "starting" | "ready" | "failed";
   /** Null until it is ready. */
   origin: string | null;
   /** The last output of a server that failed. */

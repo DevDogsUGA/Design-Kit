@@ -100,7 +100,9 @@ export async function startReviewServer(
   async function readSite(): Promise<SiteState> {
     if (!site) throw new HttpError(503, "The studio is still starting.");
     const pages = await book.readSitePages();
-    return { ...site.state(), pages };
+    return pages === null
+      ? { status: "unavailable", origin: null, error: null, pages: [] }
+      : { ...site.state(), pages };
   }
 
   async function answerAgent(
@@ -225,8 +227,9 @@ export async function startReviewServer(
           typeof body === "object" && body !== null && "type" in body
             ? body.type
             : null;
-        if (type === "start") site?.start();
-        else if (type === "stop") await site?.stop();
+        if (type === "start") {
+          if ((await readSite()).status !== "unavailable") site?.start();
+        } else if (type === "stop") await site?.stop();
         else throw new HttpError(400, '"type" must be "start" or "stop".');
         sendJson(response, 200, await readSite());
         return;

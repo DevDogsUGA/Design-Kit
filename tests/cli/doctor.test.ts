@@ -97,7 +97,7 @@ function writeProject(): void {
   writeJson("package.json", {
     type: "module",
     dependencies: { cn: "0.5.2" },
-    devDependencies: { vite: "8.4.4" },
+    devDependencies: { tailwindcss: "4.3.0", vite: "8.4.4" },
   });
   writeJson("tsconfig.json", {
     compilerOptions: { paths: { "~/*": ["./src/*"] } },
@@ -268,8 +268,20 @@ describe("kit.update-available", () => {
 });
 
 describe("components.json", () => {
-  it("must exist", async () => {
+  it("must exist when design-kit.json lists components of shadcn", async () => {
     remove("components.json");
+    writeConfig({
+      upstreamComponents: {
+        button: { hash: "a".repeat(64), shadcnVersion: "4.24.1" },
+      },
+    });
+    expect(await onlyDiagnostic()).toEqual(error("components.invalid"));
+  });
+
+  it("can be missing without such components, but not be invalid", async () => {
+    remove("components.json");
+    expect((await doctor({ strict: true })).diagnostics).toEqual([]);
+    write("components.json", "{}");
     expect(await onlyDiagnostic()).toEqual(error("components.invalid"));
   });
 
@@ -318,7 +330,7 @@ describe("components.json", () => {
       type: "module",
       imports: { "#components/*": "./src/components/*" },
       dependencies: { cn: "0.5.2", "@acme/ui": "workspace:*" },
-      devDependencies: { vite: "8.4.4" },
+      devDependencies: { tailwindcss: "4.3.0", vite: "8.4.4" },
     });
     expect((await doctor()).diagnostics).toEqual([]);
   });
@@ -329,7 +341,7 @@ describe("components.json", () => {
         type: "module",
         imports: { "#ui/*": target },
         dependencies: { cn: "0.5.2" },
-        devDependencies: { vite: "8.4.4" },
+        devDependencies: { tailwindcss: "4.3.0", vite: "8.4.4" },
       });
     writeComponents("new-york", "#ui");
     writeImport("./src/components/ui/*");
@@ -425,6 +437,11 @@ describe("Storybook", () => {
     own('"@devdogsuga/design-kit/storybook/preset"');
     expect((await doctor()).diagnostics).toEqual([]);
     write(".storybook/main.ts", "export default createStorybookMain();\n");
+    expect((await doctor()).diagnostics).toEqual([]);
+    write(
+      ".storybook/main.ts",
+      'import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/react-vite" });\n',
+    );
     expect((await doctor()).diagnostics).toEqual([]);
   });
 
@@ -862,6 +879,15 @@ describe("approvals", () => {
       expect((await doctor()).diagnostics).toEqual([]);
     });
 
+    it("approvals.absent names a component of any type", async () => {
+      write(`${paths.ui}/a.vue`, "<template><i /></template>\n");
+      write(`${paths.ui}/a.stories.js`, storyCode);
+      write(`${paths.ui}/helper.js`, "");
+      expect((await onlyDiagnostic()).message).toBe(
+        `1 component in ${paths.ui} has no approval file: a.`,
+      );
+    });
+
     it("approvals.absent leaves out what another check reports", async () => {
       remove(FILE);
       writeConfig({ storyCoverage: { exclude: [component] } });
@@ -1115,8 +1141,23 @@ describe("deprecated options", () => {
   });
 });
 
+describe("tailwind.none", () => {
+  it("says that the lint rules are off, and checks no cn tables", async () => {
+    writeJson("package.json", { devDependencies: { vite: "8.4.4" } });
+    write(paths.theme, ":root { --text-section: 2rem; }\n");
+    remove("components.json");
+    const result = await doctor({ strict: true });
+    expect(result.ok).toBe(true);
+    expect(result.diagnostics).toMatchObject([
+      { id: "tailwind.none", severity: "info" },
+    ]);
+  });
+});
+
 describe("cn.missing", () => {
-  beforeEach(() => writeJson("package.json", { devDependencies: {} }));
+  beforeEach(() =>
+    writeJson("package.json", { devDependencies: { tailwindcss: "4.3.0" } }),
+  );
 
   it("reports every file that imports cn", async () => {
     write("src/components/nav/nav.tsx", 'import { cn } from "cn";\n');
@@ -1737,7 +1778,9 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
     const helper =
       'import { clsx } from "clsx";\nexport const cn = (...inputs: string[]) => clsx(inputs);\n';
     beforeEach(() => {
-      writeJson("package.json", { devDependencies: { vite: "8.4.4" } });
+      writeJson("package.json", {
+        devDependencies: { tailwindcss: "4.3.0", vite: "8.4.4" },
+      });
       writeJson("components.json", {
         style: "new-york",
         tailwind: { css: paths.theme },
@@ -1828,7 +1871,9 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
 
     it("checks the cn tables when package.json lists cn", async () => {
       write("src/lib/cn.ts", helper);
-      writeJson("package.json", { dependencies: { cn: "0.5.2" } });
+      writeJson("package.json", {
+        dependencies: { cn: "0.5.2", tailwindcss: "4.3.0" },
+      });
       expect((await doctor()).diagnostics.map(({ id }) => id)).toContain(
         "cn.custom-theme",
       );

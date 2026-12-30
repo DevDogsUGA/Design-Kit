@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactElement, ReactNode } from "react";
+/** @jsxRuntime classic */
+/** @jsx element */
 import { formatRatio, measureContrast } from "../theme/contrast";
 import { parseTheme, resolveToken } from "../theme/parse";
 import type {
@@ -9,6 +10,71 @@ import type {
   ScaleName,
   ThemeScaleToken,
 } from "../theme/types";
+
+type InlineStyle = Record<string, string | number | undefined>;
+type DocsChild = DocsElement | string | false | readonly DocsChild[];
+
+/* eslint-disable @typescript-eslint/no-namespace -- TypeScript reads classic JSX types from the factory. */
+declare namespace element {
+  namespace JSX {
+    type Element = DocsElement;
+    interface IntrinsicAttributes {
+      key?: string | number;
+    }
+    type IntrinsicElements = {
+      [
+        Tag in
+          | "div"
+          | "span"
+          | "code"
+          | "p"
+          | "table"
+          | "caption"
+          | "thead"
+          | "tr"
+          | "th"
+          | "tbody"
+          | "td"
+      ]: IntrinsicAttributes & {
+        children?: DocsChild;
+        style?: InlineStyle;
+        scope?: "col";
+        "aria-hidden"?: "true";
+      };
+    };
+  }
+}
+/* eslint-enable @typescript-eslint/no-namespace */
+
+/** An element that Storybook's MDX renderer can display. */
+interface DocsElement {
+  type: string;
+  props: unknown;
+  key: string | null;
+}
+
+type DocsCell = element.JSX.Element | string;
+
+/** Builds the element records that Storybook's React 19 renderer accepts. */
+function element(
+  type: string | ((props: never) => DocsElement),
+  properties: Record<string, unknown> | null,
+  ...children: unknown[]
+) {
+  const { key, ...props } = properties ?? {};
+  delete props.__source;
+  delete props.__self;
+  if (children.length > 0)
+    props.children = children.length === 1 ? children[0] : children;
+  return {
+    $$typeof: Symbol.for("react.transitional.element"),
+    type,
+    key: key === undefined ? null : String(key),
+    props,
+    _owner: null,
+    _store: { validated: 1 },
+  };
+}
 
 /** Without it, samples would inherit the font of Storybook's docs page. */
 const DEFAULT_FONT_FAMILY = "var(--font-sans, inherit)";
@@ -30,7 +96,7 @@ export function ContrastMatrix({
   disallowed,
   scopes,
   fontFamily = DEFAULT_FONT_FAMILY,
-}: ContrastMatrixProps): ReactElement {
+}: ContrastMatrixProps): DocsElement {
   const report = measureContrast({ css, pairs, disallowed, scopes });
   const rowsByScope = new Map<string, ContrastRow[]>();
   for (const row of report.rows) {
@@ -40,7 +106,7 @@ export function ContrastMatrix({
   }
 
   return (
-    <>
+    <div style={{ display: "contents" }}>
       {[...rowsByScope].map(([scope, rows]) => (
         <Table
           key={scope}
@@ -89,7 +155,7 @@ export function ContrastMatrix({
           ])}
         />
       )}
-    </>
+    </div>
   );
 }
 
@@ -120,7 +186,7 @@ export function ScaleSpecimens({
   scales = Object.keys(SCALE_LABELS) as ScaleName[],
   sampleText = "Sample text",
   fontFamily = DEFAULT_FONT_FAMILY,
-}: ScaleSpecimensProps): ReactElement {
+}: ScaleSpecimensProps): DocsElement {
   const theme = parseTheme(css);
   const declared = scales
     .map((scale) => ({
@@ -133,7 +199,7 @@ export function ScaleSpecimens({
     return <p>The theme CSS declares no values for these scales.</p>;
   }
   return (
-    <>
+    <div style={{ display: "contents" }}>
       {declared.map(({ scale, tokens }) => (
         <Table
           key={scale}
@@ -160,7 +226,7 @@ export function ScaleSpecimens({
           ])}
         />
       ))}
-    </>
+    </div>
   );
 }
 
@@ -174,7 +240,7 @@ function Specimen({
   token: ThemeScaleToken;
   sampleText: string;
   fontFamily: string;
-}): ReactElement {
+}): DocsElement {
   const value = resolveValue(theme, token.token, token.value);
   switch (token.scale) {
     case "spacing":
@@ -243,7 +309,7 @@ function resolveValue(theme: ParsedTheme, token: string, raw: string): string {
   }
 }
 
-const cellStyle: CSSProperties = {
+const cellStyle: InlineStyle = {
   padding: "0.5rem 0.75rem",
   borderBottom: "1px solid currentColor",
   textAlign: "left",
@@ -257,8 +323,8 @@ function Table({
 }: {
   caption: string;
   columns: string[];
-  rows: ReactNode[][];
-}): ReactElement {
+  rows: DocsCell[][];
+}): DocsElement {
   return (
     <table style={{ borderCollapse: "collapse", margin: "1.5rem 0" }}>
       <caption

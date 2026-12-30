@@ -531,7 +531,7 @@ function Written({ written }: Pick<SettingsFile, "written">) {
         <dt>Kit version</dt>
         <dd>{kitVersion || "Unknown"}</dd>
         <dt>Framework</dt>
-        <dd>{framework || "Unknown"}</dd>
+        <dd>{framework || "Not set"}</dd>
         <dt>Generated files</dt>
         <dd>{list(files)}</dd>
         <dt>shadcn sources</dt>

@@ -134,6 +134,25 @@ const update = (
 const updateDiagnostics = (result: Awaited<ReturnType<typeof runUpdate>>) =>
   result.diagnostics.filter(({ id }) => id.startsWith("update."));
 
+describe("an app without components.json", () => {
+  it("is updated, and no component is compared with shadcn", async () => {
+    rmSync(join(app, "components.json"));
+    writeConfig({
+      kitVersion: "0.5.0",
+      upstreamComponents: {
+        button: { hash: "a".repeat(64), shadcnVersion: "4.24.1" },
+      },
+    });
+    const fetchUpstream = vi.fn(async () => "");
+    const result = await update({ checkComponents: true }, { fetchUpstream });
+    expect(JSON.parse(read("design-kit.json"))).toMatchObject({
+      kitVersion: KIT_VERSION,
+    });
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    expect(result.nextSteps.join("\n")).toContain("no components.json");
+  });
+});
+
 describe("what only init writes", () => {
   const INIT = 'Run "npx --no -- design-kit init --yes --components none';
   const block = (text: string) =>

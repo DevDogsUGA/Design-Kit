@@ -304,6 +304,12 @@ function Props({
           Storybook did not send the prop types. {docgen.error}
         </p>
       )}
+      {docgen.status === "ready" && docgen.value === null && (
+        <p>
+          No prop types. The Storybook package of this framework does not read
+          them, so this list has only the props that the story sets.
+        </p>
+      )}
       <p>
         {isLoading
           ? "Loading the props."

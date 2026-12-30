@@ -13,7 +13,7 @@ import { compareStoryCss } from "../../src/core/story-css";
 let app: string;
 beforeEach(() => {
   app = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-story-css-")));
-  write("package.json", "{}\n");
+  write("package.json", '{ "devDependencies": { "tailwindcss": "4.3.0" } }\n');
   write(".storybook/main.ts", MAIN);
   write("vite.config.ts", vite("plugins: [react(), tailwindcss()]"));
   write("vitest.config.ts", vitest(PROJECT));
@@ -48,7 +48,7 @@ import { storybookTest } from "@storybook/addon-vitest/vitest-plugin";
 import { defineConfig } from "vitest/config";
 export default defineConfig({ ${rest} test: { projects: [{ extends: true, test: { name: "unit" } }, ${project}] } });
 `;
-const problems = () => compareStoryCss(app);
+const problems = () => compareStoryCss(app, "src/app.css");
 
 const SCSS = "css: { preprocessorOptions: { scss: {} }, devSourcemap: true }";
 
@@ -257,5 +257,15 @@ it("says nothing without story tests", () => {
   write("vitest.config.ts", vite("test: {}"));
   expect(problems()).toEqual([]);
   rmSync(join(app, "vitest.config.ts"));
+  expect(problems()).toEqual([]);
+});
+
+it("compares nothing when the story tests of another framework read the Vite config", () => {
+  write("vite.config.ts", vite(`plugins: [vue()], ${SCSS}`));
+  expect(problems()).not.toEqual([]);
+  write(
+    ".storybook/main.ts",
+    'import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/vue3-vite" });\n',
+  );
   expect(problems()).toEqual([]);
 });

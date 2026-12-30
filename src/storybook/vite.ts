@@ -3,9 +3,10 @@ import { REVIEW_FILES, REVIEW_ORIGIN_VARIABLE } from "./review-settings";
 
 /**
  * Vite finds these only when a story asks for them. It then replaces its files,
- * and a preview that is loading fails.
+ * and a preview that is loading fails. These are the entries of an app with
+ * React.
  */
-const LATE_ENTRIES = [
+export const REACT_ENTRIES: readonly string[] = [
   "@devdogsuga/design-kit/storybook",
   "@devdogsuga/design-kit/storybook/next-link",
   "@devdogsuga/design-kit/storybook/next-navigation",
@@ -50,10 +51,12 @@ export async function filterCloudflarePlugins(
 /**
  * Returns a `viteFinal` function that filters the plugins, applies
  * `options.alias`, and keeps every other key. In a vinext app it also turns on
- * `resolve.tsconfigPaths`, unless the config sets it.
+ * `resolve.tsconfigPaths`, unless the config sets it. `lateEntries` are the
+ * entries of Design-Kit that a story can import.
  */
 export function createStorybookViteConfig(
   options: FilterPluginsOptions = {},
+  lateEntries: readonly string[] = REACT_ENTRIES,
 ): (config: InlineConfig) => Promise<InlineConfig> {
   return async (config) => {
     const all = await flattenPlugins(config.plugins);
@@ -70,17 +73,17 @@ export function createStorybookViteConfig(
     return {
       ...config,
       ...resolve,
-      ...(isReview && reviewSettings(config)),
+      ...(isReview && reviewSettings(config, lateEntries)),
       plugins,
     };
   };
 }
 
 /** Vite's settings for the Storybook of `design-kit review`. */
-function reviewSettings({
-  optimizeDeps,
-  server,
-}: InlineConfig): Pick<InlineConfig, "cacheDir" | "optimizeDeps" | "server"> {
+function reviewSettings(
+  { optimizeDeps, server }: InlineConfig,
+  lateEntries: readonly string[],
+): Pick<InlineConfig, "cacheDir" | "optimizeDeps" | "server"> {
   const watch = server?.watch;
   const ignored = watch?.ignored ?? [];
   return {
@@ -89,7 +92,7 @@ function reviewSettings({
     cacheDir: "node_modules/.cache/design-kit-review",
     optimizeDeps: {
       ...optimizeDeps,
-      include: [...(optimizeDeps?.include ?? []), ...LATE_ENTRIES],
+      include: [...(optimizeDeps?.include ?? []), ...lateEntries],
     },
     // Null turns the watcher off.
     ...(watch !== null && {

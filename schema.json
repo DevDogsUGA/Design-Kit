@@ -5,7 +5,7 @@
   "description": "The design-kit.json file beside an app's components.json. Every path is relative to this file and uses forward slashes.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "kitVersion", "framework", "paths"],
+  "required": ["schemaVersion", "kitVersion", "paths"],
   "properties": {
     "$schema": { "type": "string" },
     "schemaVersion": {
@@ -17,7 +17,11 @@
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
     },
-    "framework": { "enum": ["vite", "vinext"] },
+    "framework": {
+      "description": "The framework of the app. Design-Kit has a plugin for \"vite\" and for \"vinext\". With another name, or without this key, the site preview and the generated stories of `add` are missing.",
+      "type": "string",
+      "minLength": 1
+    },
     "colorSchemes": {
       "description": "Color schemes that the app supports. Storybook gets a theme switcher for both, and a dark docs page for dark alone. Without this key, a dark theme in the theme file means both.",
       "type": "array",

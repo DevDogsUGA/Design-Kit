@@ -203,7 +203,7 @@ export function experimental_devServer(
       "http://localhost",
     );
     if (pathname === REVIEW_PROPS_PATH) {
-      void readProps(searchParams.get("id") ?? "").then(
+      void readProps(options, searchParams.get("id") ?? "").then(
         (argTypes) => sendJson(response, 200, { argTypes }),
         (error: unknown) =>
           sendJson(response, 500, {
@@ -347,7 +347,14 @@ export function addressOfBuilder(
   return pathToFileURL(file).href;
 }
 
-async function readProps(id: string): Promise<unknown> {
+/** Null when the framework of the app gives Storybook no prop types. */
+async function readProps(
+  { presets }: PresetOptions,
+  id: string,
+): Promise<unknown> {
+  const providers = await presets.apply("experimental_docgenProvider", []);
+  // Without one, Storybook does not start the service.
+  if (Array.isArray(providers) && providers.length === 0) return null;
   const { getService } = await import("storybook/internal/core-server");
   // Storybook may change an internal service in any release. The studio then
   // shows the error and edits only the props that the story sets.

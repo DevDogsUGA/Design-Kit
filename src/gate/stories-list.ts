@@ -16,7 +16,7 @@ type Stories = FinalList | "none" | "unknown";
 
 /** Functions that return the list of their argument, and where they come from. */
 const HELPERS = new Map([
-  ["createStorybookMain", /^@devdogsuga\/design-kit\/storybook$/],
+  ["createStorybookMain", /^@devdogsuga\/design-kit\/storybook(?:\/base)?$/],
   ["defineMain", /^@storybook\//],
 ]);
 

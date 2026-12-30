@@ -828,6 +828,39 @@ describe("corrections", () => {
     expect(result.created).toEqual([`${DRAFT}/hero.tsx`]);
   });
 
+  it.each([undefined, "astro"])(
+    "writes no story for the framework %s, which has no plugin",
+    async (framework) => {
+      write("design-kit.json", {
+        ...{ schemaVersion: 1, kitVersion: "0.1.0", framework },
+        paths: { ...DEFAULT_PATHS, theme: THEME },
+      });
+      const result = await add("button", {
+        runCommand: fakeCommands({
+          button: { "button.tsx": component("button") },
+        }),
+      });
+      expect(result.ok).toBe(true);
+      expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+      expect(exists(`${DRAFT}/button.stories.tsx`)).toBe(false);
+      expect(result.nextSteps.join("\n")).toContain("no plugin");
+    },
+  );
+
+  it("needs components.json, and changes nothing without it", async () => {
+    rmSync(join(dir, "components.json"));
+    const before = readTree();
+    const run = fakeCommands({});
+    const result = await add("button", { runCommand: run });
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]).toMatchObject({
+      id: "components.missing",
+      message: expect.stringContaining("needs components.json"),
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(readTree()).toEqual(before);
+  });
+
   it("removes the story of an approved component", async () => {
     write(`${UI}/button.tsx`, "// approved\n");
     write(`${UI}/button.stories.tsx`, "// approved\n");

@@ -300,6 +300,7 @@ export function changeDetectionAdapter() {
         emit: (event, data) => emitted.push({ event, data }),
       });
 
+      let providers: unknown[] = ["a provider"];
       const handlers: Parameters<
         Parameters<typeof experimental_devServer>[0]["use"]
       >[0][] = [];
@@ -307,7 +308,12 @@ export function changeDetectionAdapter() {
         { use: (fn) => handlers.push(fn) },
         {
           port: 1,
-          presets: { apply: async () => ({ builder: builderPath }) },
+          presets: {
+            apply: async (name) =>
+              name === "experimental_docgenProvider"
+                ? providers
+                : { builder: builderPath },
+          },
         },
       );
       expect(handlers).toHaveLength(1);
@@ -388,6 +394,12 @@ export function changeDetectionAdapter() {
       expect(JSON.parse(props.body)).toMatchObject({
         error: expect.any(String),
       });
+
+      // A framework without a provider has no prop types, and that is no error.
+      providers = [];
+      const none = await call(`${REVIEW_PROPS_PATH}?id=ui-button`);
+      expect(none.status).toBe(200);
+      expect(JSON.parse(none.body)).toEqual({ argTypes: null });
     } finally {
       rmSync(appDir, { recursive: true, force: true });
     }

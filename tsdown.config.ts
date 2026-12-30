@@ -76,16 +76,28 @@ const builds: UserConfig[] = [
         "zod-to-json-schema",
       ],
       onlyImport: declaredPackages,
+      neverBundle: /^\.\/gate(?:-github)?\.js$/,
     },
     banner: ({ fileName }) =>
       fileName === "cli.js" ? "#!/usr/bin/env node" : undefined,
+  },
+  {
+    // Both gate commands read the commit as data and load no framework plugins.
+    ...shared,
+    name: "gate",
+    platform: "node",
+    dts: false,
+    entry: {
+      "cli/gate": "src/cli/gate.ts",
+      "cli/gate-github": "src/cli/gate-github.ts",
+    },
   },
   {
     // Storybook loads this entry in the browser. Building it apart from the
     // Node entries keeps their shared chunks out of it, and the browser
     // platform makes `onlyImport` reject `node:` modules. Splitting blocks,
     // config, and the Agentation decorator into separate chunks keeps a
-    // `tagBadgeConfig`-only import tiny. The two Next.js stubs and `prototype`
+    // `tagBadgeConfig`-only import tiny. `storybook-base` loads no React. The two Next.js stubs and `prototype`
     // are package entries of their own.
     ...shared,
     name: "storybook",
@@ -93,6 +105,7 @@ const builds: UserConfig[] = [
     entry: {
       storybook: "src/storybook/index.ts",
       "storybook-agentation": "src/storybook/agentation.tsx",
+      "storybook-base": "src/storybook/base.ts",
       "storybook-blocks": "src/storybook/blocks.tsx",
       "storybook-config": "src/storybook/config.ts",
       "storybook-next-link": "src/storybook/next-link.tsx",

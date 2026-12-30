@@ -878,6 +878,69 @@ describe("story coverage", () => {
   });
 });
 
+describe("story coverage of other types than .tsx", () => {
+  const failures = () =>
+    checkStoryCoverage({ rootDir: dir }).failures.map(
+      ({ file, rule }) => `${file} ${rule}`,
+    );
+  beforeEach(() => writeConfig());
+
+  it.each(["jsx", "vue", "svelte", "astro"])(
+    "asks for a story of a .%s file",
+    (type) => {
+      write(`${UI}/card.${type}`);
+      expect(checkStoryCoverage({ rootDir: dir })).toMatchObject({
+        components: 1,
+        failures: [
+          {
+            file: `${UI}/card.${type}`,
+            rule: "missing-story",
+            message: expect.stringContaining(
+              `card.stories.${type === "jsx" ? "jsx" : "ts"}`,
+            ),
+          },
+        ],
+      });
+      writeConfig({ exclude: [`${UI}/card.${type}`] });
+      expect(failures()).toEqual([]);
+      writeConfig();
+      write(`${UI}/card.stories.js`, story("agreed"));
+      expect(failures()).toEqual([]);
+      write(`${DRAFT}/Card.tsx`);
+      expect(failures()).toContain(`${DRAFT}/Card.tsx duplicate-name`);
+    },
+  );
+
+  it.each(["ts", "js", "dart", "swift"])(
+    "counts a .%s file only with a story",
+    (type) => {
+      write(`${UI}/card.${type}`);
+      expect(checkStoryCoverage({ rootDir: dir })).toMatchObject({
+        ...{ components: 0, failures: [] },
+      });
+      write(`${UI}/card.stories.ts`, story("proposed"));
+      expect(checkStoryCoverage({ rootDir: dir }).components).toBe(1);
+      expect(failures()).toEqual([`${UI}/card.stories.ts wrong-status`]);
+    },
+  );
+
+  it("chooses none of two files of the same rank", () => {
+    write(`${UI}/card.vue`);
+    write(`${UI}/card.tsx`);
+    write(`${UI}/card.stories.ts`, story("agreed"));
+    const { failures: found } = checkStoryCoverage({ rootDir: dir });
+    expect(found).toMatchObject([{ rule: "several-components" }]);
+    expect(found[0]!.message).toContain("card.tsx and card.vue");
+  });
+
+  it("reports two stories of any of the four types", () => {
+    write(`${UI}/card.vue`);
+    write(`${UI}/card.stories.ts`, story("agreed"));
+    write(`${UI}/card.stories.jsx`, story("agreed"));
+    expect(failures()).toEqual([`${UI}/card.stories.jsx duplicate-story`]);
+  });
+});
+
 describe("readMetaTags", () => {
   it.each([
     [
@@ -1142,6 +1205,36 @@ describe("createStorybookTestProject", () => {
         options: { configDir: join(dir, ".storybook") },
       },
     ]);
+  });
+
+  describe("with a Storybook for another framework", () => {
+    const setFramework = (framework: string) =>
+      write(
+        ".storybook/main.ts",
+        `export default createStorybookMain({ framework: ${JSON.stringify(framework)} });\n`,
+      );
+
+    it("takes the plugins and the CSS options from the Vite config of the app", async () => {
+      setFramework("@storybook/vue3-vite");
+      write("vite.config.ts", "export default {};\n");
+      const project = createStorybookTestProject({ rootDir: dir });
+      expect(project.extends).toBe(join(dir, "vite.config.ts"));
+      expect(await pluginsOf(project)).toEqual([
+        expect.objectContaining({ name: "@storybook/addon-vitest" }),
+      ]);
+    });
+
+    it("stands alone for React, and without a Vite config", async () => {
+      setFramework("@storybook/vue3-vite");
+      const projects = [createStorybookTestProject({ rootDir: dir })];
+      write("vite.config.ts", "export default {};\n");
+      setFramework("@storybook/react-vite");
+      projects.push(createStorybookTestProject({ rootDir: dir }));
+      for (const project of projects) {
+        expect(project.extends).toBe(false);
+        expect(await pluginsOf(project)).toHaveLength(2);
+      }
+    });
   });
 
   describe("in a run of design-kit review", () => {

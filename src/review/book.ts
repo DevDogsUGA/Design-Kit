@@ -129,8 +129,11 @@ export interface ReviewBook {
   saveSettings: (request: SettingsRequest) => Promise<SettingsAnswer>;
   /** What other previews open again. Null while nobody can say that. */
   countReopened: (previews: Partial<Previews>) => Promise<Reopened | null>;
-  /** The pages of the site, with the items that each one shows. */
-  readSitePages: () => Promise<SitePage[]>;
+  /**
+   * The pages of the site, with the items that each one shows. Null when the kit
+   * cannot list the pages of the framework.
+   */
+  readSitePages: () => Promise<SitePage[] | null>;
   /** The same pages without the items, which need every import of the app. */
   readRoutes: () => Promise<SiteRoute[]>;
   /** Refuses new requests, and waits for every one that it has. */
@@ -1175,12 +1178,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     readRoutes: () =>
       track(async () => {
         const { config: current } = (await readCurrent()).snapshot;
-        return readPages(appDir, current).map(({ files: _, ...page }) => page);
+        return (readPages(appDir, current) ?? []).map(
+          ({ files: _, ...page }) => page,
+        );
       }),
     readSitePages: () =>
       track(async () => {
         const { facts, config: current } = (await readCurrent()).snapshot;
         const pages = readPages(appDir, current);
+        if (pages === null) return null;
         if (pageSources?.config !== current)
           pageSources = {
             config: current,

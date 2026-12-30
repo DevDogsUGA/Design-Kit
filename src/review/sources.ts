@@ -1,8 +1,15 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DesignKitConfig } from "../core/config";
-import { loaderOf, MDX_FILE, withoutQuery } from "../core/imports";
+import { isPlainFile, pickComponent } from "../core/find-component";
+import {
+  COMPONENT_FILE,
+  loaderOf,
+  MDX_FILE,
+  SCRIPT_FILE,
+  withoutQuery,
+} from "../core/imports";
 import type { ReExport } from "../core/stories";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
@@ -754,6 +761,7 @@ export function createSourceReader({
         const problems = new Map(
           [
             ...problemsForAll,
+            ...(commit ? describeUnread(commit, entry) : []),
             ...[...all].flatMap((file) => importsOf(file).problems),
           ].map((problem) => [problem.text, problem]),
         );
@@ -769,6 +777,50 @@ export function createSourceReader({
         ];
       }),
     );
+
+    /**
+     * Only for a commit. A source file whose imports nobody can read, when it is
+     * the component of the story or when the story names it. An edit behind it
+     * shows in no hash. Outside a commit this would stop every approval.
+     */
+    function describeUnread(commit: CommitFiles, story: string): Problem[] {
+      const source = load(story);
+      if (!source) return [];
+      const assets = new Set<string>();
+      const named = new Set<string>();
+      for (const entry of source.imports) {
+        if (entry.isType || entry.isSearched) continue;
+        for (const target of files.resolveAll(
+          entry.text,
+          story,
+          false,
+          entry,
+        )) {
+          if (target.kind !== "file") continue;
+          if (isAssetQuery(entry.text) || entry.rule === "asset")
+            assets.add(target.file);
+          else
+            for (const file of behind(target.file, entry.names, owners).files)
+              named.add(file);
+        }
+      }
+      const folder = dirname(story);
+      const beside = pickComponent(
+        commit.namesIn(folder),
+        basename(story).replace(STORY_SUFFIX, ""),
+      );
+      if (beside.kind === "file") {
+        const file = join(folder, beside.name);
+        if (!assets.has(file)) named.add(file);
+      }
+      const unread = [...named].filter(
+        (file) => !hasReader(file) && !isPlainFile(file),
+      );
+      return unread.map((file) => ({
+        text: `${commit.nameOf(file)} is a source file of the type "${extname(file)}", and the check cannot read what it imports`,
+        isHidden: true,
+      }));
+    }
 
     /** Adds what an approval from 0.5.0 can have, when that is something else. */
     function compare(id: string, now: ItemSources): ItemSources {
@@ -924,3 +976,11 @@ function distinct(files: readonly MissingFile[]): MissingFile[] {
     (a, b) => (a.file < b.file ? -1 : 1),
   );
 }
+
+/** True for a type of file whose imports Design-Kit finds. */
+const hasReader = (file: string): boolean =>
+  SCRIPT_FILE.test(file) || COMPONENT_FILE.test(file) || MDX_FILE.test(file);
+
+/** A raw or URL import uses the file itself. */
+const isAssetQuery = (specifier: string): boolean =>
+  /(?:^|&)(?:raw|url)(?:[=&]|$)/.test(/\?([^#]*)/.exec(specifier)?.[1] ?? "");

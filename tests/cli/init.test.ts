@@ -33,6 +33,7 @@ import { runSkill } from "../../src/cli/skill";
 import { runUpdate } from "../../src/cli/update";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
 import {
+  DEFAULT_PATHS,
   type ColorScheme,
   DEFAULT_STARTER_COMPONENTS,
   readDesignKitConfig,
@@ -119,7 +120,10 @@ function writeProject(
     name: "site",
     packageManager: "pnpm@12.21.0",
     scripts: { test: "vitest run" },
-    devDependencies: { vite: "8.4.4", vitest: "5.1.2" },
+    devDependencies: {
+      ...{ tailwindcss: "4.3.0", vite: "8.4.4", vitest: "5.1.2" },
+      "@tanstack/react-router": "1.168.0",
+    },
     ...changes.packageJson,
   });
   writeJson("components.json", {
@@ -2497,12 +2501,340 @@ describe("starter components", () => {
   });
 });
 
+it("lists components of every known type without a story", async () => {
+  writeProject();
+  for (const name of ["a.jsx", "b.vue", "c.svelte", "d.astro", "e.tsx"])
+    write(`src/components/ui/${name}`, "");
+  for (const name of ["f.vue", "f.stories.js", "g.ts", "h.test.jsx"])
+    write(`src/components/ui/${name}`, "");
+  await init();
+  expect(readDesignKitConfig(app).storyCoverage).toEqual({
+    exclude: ["a.jsx", "b.vue", "c.svelte", "d.astro", "e.tsx"].map(
+      (name) => `src/components/ui/${name}`,
+    ),
+  });
+});
+
+describe("an app without Tailwind CSS", () => {
+  const writePlain = (css: Record<string, string> = {}) => {
+    writeProject({
+      packageJson: {
+        dependencies: { react: "19.3.1" },
+        devDependencies: { vite: "8.4.4", vitest: "5.1.2" },
+      },
+    });
+    rmSync(join(app, "components.json"));
+    for (const [path, text] of Object.entries(css)) write(path, text);
+  };
+
+  it("gets no components.json, no cn and no components", async () => {
+    writePlain({ "src/reset.css": "body { margin: 0; }\n" });
+    const run = createRun();
+    const runAdd = vi.fn();
+    const result = await init({ components: undefined, runAdd }, { run });
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(readDesignKitConfig(app)).toMatchObject({
+      colorSchemes: ["light", "dark"],
+      paths: { theme: "src/styles/app.css", ui: "src/components/ui" },
+    });
+    expect(exists("components.json")).toBe(false);
+    expect(exists("src/lib/cn.ts")).toBe(false);
+    expect(runAdd).not.toHaveBeenCalled();
+    expect(
+      installedPackages(run).filter((name) => /^(?:cn|tailwind)/.test(name)),
+    ).toEqual([]);
+    expect(JSON.stringify(run.mock.calls)).not.toContain("shadcn");
+    expect(result.nextSteps.join("\n")).toContain("does not use Tailwind CSS");
+    expect(read("src/design/Foundations.mdx")).toContain("app.css?raw");
+    const again = snapshot();
+    expect(await init()).toMatchObject({ ok: true, updated: [], created: [] });
+    expect(snapshot()).toEqual(again);
+  });
+
+  it.each<[string, Partial<InitOptions>, string]>([
+    ["--components button", { components: ["button"] }, "--components"],
+    ["--custom-tokens on", { customTokens: "on" }, "--custom-tokens on"],
+    ["a missing --theme", { theme: "src/gone.css" }, "src/gone.css"],
+    ["a --theme of Sass", { theme: "src/theme.scss" }, "src/theme.scss"],
+  ])("refuses %s and changes nothing", async (_name, options, message) => {
+    writePlain({ "src/theme.scss": "$a: 1px;\n" });
+    const before = snapshot();
+    const result = await init(options);
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]!.message).toContain(message);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["several files", { "src/other.css": ":root { --a: 1px; }\n" }],
+    ["no file", { "src/styles/app.css": "body { margin: 0; }\n" }],
+  ])("names --theme when %s can be the theme", async (_name, css) => {
+    writePlain(css);
+    const before = snapshot();
+    const result = await init();
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]!.message).toContain("Pass --theme <file>");
+    expect(snapshot()).toEqual(before);
+    expect((await init({ theme: "./src/styles/app.css" })).ok).toBe(true);
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
+  });
+
+  it("leaves out the CSS of another package inside the app", async () => {
+    writePlain({ "deck/theme/style.css": ":root { --a: 1px; }\n" });
+    writeJson("deck/package.json", { name: "deck" });
+    expect((await init()).ok).toBe(true);
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
+  });
+
+  it("asks which file is the theme", async () => {
+    writePlain({ "src/other.css": ":root { --a: 1px; }\n" });
+    const selectTheme = vi.fn(async () => "src/other.css");
+    const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
+    const result = await init(
+      { yes: false, colorSchemes: ["light"] },
+      { selectTheme, terminal },
+    );
+    expect(result.ok).toBe(true);
+    expect(selectTheme).toHaveBeenCalledExactlyOnceWith([
+      "src/other.css",
+      "src/styles/app.css",
+    ]);
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/other.css");
+  });
+
+  it("refuses a --theme that is not the one of the app", async () => {
+    writeProject();
+    write("src/other.css", ":root { --a: 1px; }\n");
+    const before = snapshot();
+    const result = await init({ theme: "src/other.css" });
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]!.message).toContain("src/styles/app.css");
+    expect(snapshot()).toEqual(before);
+  });
+});
+
 describe("project detection", () => {
   it("exits 2 for an unsupported project", async () => {
     expect(await init()).toMatchObject({ exitCode: 2, ok: false });
     writeJson("package.json", { dependencies: { next: "16.0.0" } });
     expect((await init()).diagnostics[0]!.id).toBe("init.unsupported-project");
     expect(Object.keys(snapshot())).toEqual(["package.json"]);
+  });
+
+  /** An app that already ran `storybook init` for a framework. */
+  const writeOtherApp = (framework: string, main = true) => {
+    writeProject({
+      packageJson: {
+        dependencies: { vue: "3.6.0" },
+        devDependencies: {
+          ...{ storybook: "11.0.7", [framework]: "11.0.7" },
+          vitest: "5.1.2",
+        },
+      },
+    });
+    if (main)
+      write(
+        ".storybook/main.ts",
+        `export default { framework: "${framework}", stories: ["../src/**/*.stories.ts"] };\n`,
+      );
+  };
+
+  it.each([
+    { dependencies: { next: "16.0.0" }, devDependencies: {} },
+    { dependencies: { vue: "3.6.0" }, devDependencies: { vite: "8.4.4" } },
+  ])("asks for Storybook first and changes nothing: %j", async (packages) => {
+    writeProject({ packageJson: packages });
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({ exitCode: 2, ok: false });
+    expect(result.diagnostics[0]!.message).toContain("storybook@latest init");
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("ignores Tailwind in a nested package when choosing a plain theme", async () => {
+    writeOtherApp("@storybook/html-vite");
+    rmSync(join(app, "components.json"));
+    rmSync(join(app, "tsconfig.json"));
+    write("src/styles/app.css", ":root { --ink: black; }");
+    writeJson("packages/widget/package.json", { name: "widget" });
+    write("packages/widget/style.css", '@import "tailwindcss";');
+
+    expect(await init({ install: false })).toMatchObject({ ok: true });
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
+    expect(exists("components.json")).toBe(false);
+  });
+
+  it("keeps an app theme that references a nested package's Tailwind CSS", async () => {
+    writeOtherApp("@storybook/html-vite");
+    rmSync(join(app, "components.json"));
+    write(
+      "src/styles/app.css",
+      '@reference "../../packages/widget/style.css";\n:root { --ink: black; }',
+    );
+    writeJson("packages/widget/package.json", { name: "widget" });
+    write("packages/widget/style.css", '@import "tailwindcss";');
+
+    expect(await init({ install: false })).toMatchObject({ ok: true });
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
+    expect(exists("components.json")).toBe(true);
+  });
+
+  it("uses a workspace Storybook framework with options before its name", async () => {
+    writeOtherApp("@acme/storybook", false);
+    write(
+      ".storybook/main.ts",
+      'export default { framework: { options: { builder: { name: "ignore" } }, name: "@acme/storybook" } };',
+    );
+    expect(await init({ framework: "other", install: false })).toMatchObject({
+      ok: true,
+    });
+    expect(read(".storybook/manager.ts")).toContain(
+      '"@devdogsuga/design-kit/storybook/base"',
+    );
+  });
+
+  it.each([
+    "src/design",
+    "src/design/contrast.ts",
+    ".storybook/preview.ts",
+    "eslint.config.mjs",
+  ])("writes nothing when %s has the wrong kind", async (path) => {
+    writeOtherApp("@storybook/html-vite");
+    if (path === "eslint.config.mjs") rmSync(join(app, path));
+    if (path === "src/design") write(path, "Keep this file.\n");
+    else mkdirSync(join(app, path), { recursive: true });
+    const before = snapshot();
+    const run = createRun();
+    expect(await init({ framework: "other" }, { run })).toMatchObject({
+      ok: false,
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({ file: path }),
+      ]),
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("writes nothing when two planned targets need the same path for different kinds", async () => {
+    writeOtherApp("@storybook/html-vite");
+    rmSync(join(app, ".gitignore"));
+    writeJson("design-kit.json", {
+      schemaVersion: 1,
+      kitVersion: KIT_VERSION,
+      paths: {
+        ...DEFAULT_PATHS,
+        theme: "src/styles/app.css",
+        foundations: ".gitignore/design",
+      },
+    });
+    const before = snapshot();
+    expect(await init({ install: false })).toMatchObject({
+      ok: false,
+      diagnostics: [expect.objectContaining({ file: ".gitignore" })],
+    });
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("sets up Vue with Vite without selecting the TanStack Router plugin", async () => {
+    writeOtherApp("@storybook/vue3-vite");
+    const manifest = readPackage();
+    writeJson("package.json", {
+      ...manifest,
+      devDependencies: { ...manifest.devDependencies, vite: "8.4.4" },
+    });
+    const result = await init({ install: false });
+    expect(result.ok).toBe(true);
+    expect(readDesignKitConfig(app)).not.toHaveProperty("framework");
+    expect(result.nextSteps.join("\n")).toContain("site preview");
+  });
+
+  it("keeps an explicit vite framework without suggesting that the site preview is unavailable", async () => {
+    writeOtherApp("@storybook/vue3-vite");
+    writeJson("design-kit.json", {
+      schemaVersion: 1,
+      kitVersion: KIT_VERSION,
+      framework: "vite",
+      paths: { ...DEFAULT_PATHS, theme: "src/styles/app.css" },
+    });
+    const result = await init({ install: false });
+    expect(result.ok).toBe(true);
+    expect(readDesignKitConfig(app).framework).toBe("vite");
+    expect(result.nextSteps.join("\n")).not.toContain("no site preview");
+  });
+
+  it("sets up an app that has Storybook and no plugin", async () => {
+    writeOtherApp("@storybook/vue3-vite", false);
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({ exitCode: 0, ok: true });
+    expect(readDesignKitConfig(app)).not.toHaveProperty("framework");
+    expect(read(".storybook/main.ts")).toContain(
+      'from "@devdogsuga/design-kit/storybook/base"',
+    );
+    expect(read(".storybook/main.ts")).toContain(
+      'framework: "@storybook/vue3-vite"',
+    );
+    for (const file of ["preview.ts", "manager.ts"])
+      expect(read(`.storybook/${file}`)).toContain(
+        '"@devdogsuga/design-kit/storybook/base"',
+      );
+    // Storybook itself adds the preview part of the addon for themes.
+    expect(read(".storybook/preview.ts")).toContain(
+      'import { withThemeByClassName } from "@storybook/addon-themes";',
+    );
+    expect(read(".storybook/preview.ts")).not.toContain("addons");
+    const packages = installedPackages(run).join(" ");
+    expect(packages).toContain("@storybook/addon-vitest@11.0.7");
+    expect(packages).not.toContain("@storybook/react-vite");
+    expect(result.nextSteps.join("\n")).toContain("no plugin for");
+    expect(readPackage().scripts["test:stories"]).toContain("vitest run");
+  });
+
+  it("keeps the config of Storybook and says what to add", async () => {
+    writeOtherApp("@storybook/vue3-vite");
+    const before = read(".storybook/main.ts");
+    const result = await init();
+    expect(result.exitCode).toBe(0);
+    expect(read(".storybook/main.ts")).toBe(before);
+    expect(result.nextSteps.join("\n")).toContain(
+      'createStorybookMain({ framework: "@storybook/vue3-vite" })',
+    );
+  });
+
+  it("leaves the story tests out when Storybook has no Vite", async () => {
+    writeOtherApp("@storybook/angular");
+    const run = createRun();
+    const before = read("vitest.config.ts");
+    const result = await init({}, { run });
+    expect(result.exitCode).toBe(0);
+    const packages = installedPackages(run).join(" ");
+    expect(packages).not.toContain("addon-vitest");
+    expect(packages).not.toContain("playwright");
+    expect(readPackage().scripts).not.toHaveProperty("test:stories");
+    expect(read("vitest.config.ts")).toBe(before);
+    expect(result.nextSteps.join("\n")).toContain("does not build with Vite");
+  });
+
+  it("writes any name of --framework", async () => {
+    writeOtherApp("@storybook/vue3-vite");
+    expect((await init({ framework: "nuxt" })).exitCode).toBe(0);
+    expect(readDesignKitConfig(app).framework).toBe("nuxt");
+  });
+
+  it("sets up React Storybook with Vite+ alone", async () => {
+    writeProject({
+      packageJson: {
+        dependencies: { react: "19.3.1" },
+        devDependencies: { "vite-plus": "1.3.0" },
+      },
+    });
+    expect((await init()).exitCode).toBe(0);
+    expect(readDesignKitConfig(app)).not.toHaveProperty("framework");
+    expect(read(".storybook/main.ts")).toContain(
+      '"@devdogsuga/design-kit/storybook"',
+    );
   });
 
   it("exits 2 for an invalid design-kit.json and changes nothing", async () => {
@@ -3205,7 +3537,14 @@ describe("an app with its own styles and no components.json", () => {
     ],
     [
       "no file imports Tailwind CSS",
-      () => write("src/styles/app.css", DARK_CSS),
+      () => {
+        write("src/styles/app.css", DARK_CSS);
+        const { devDependencies, ...others } = readPackage();
+        writeJson("package.json", {
+          ...others,
+          devDependencies: { ...devDependencies, tailwindcss: "4.3.0" },
+        });
+      },
       "No CSS file of the app imports Tailwind CSS",
     ],
     [
@@ -3486,7 +3825,7 @@ describe("design-kit init", () => {
     ["--color-schemes", "sepia"],
     ["--color-schemes", "dark,dark"],
     ["--color-schemes", "light,dark,light"],
-    ["--framework", "next"],
+    ["--framework", " "],
     ["--custom-tokens", "maybe"],
     ["--package-manager", "deno"],
     ["--components", ","],
@@ -3526,7 +3865,7 @@ describe("--json with arguments that Commander handles", () => {
   it.each<[string, string[], string]>([
     ["add", ["add", "--json"], "missing required argument 'component'"],
     ["promote", ["--json", "promote"], "unknown option '--json'"],
-    ["init", ["init", "--framework", "unknown", "--json"], "unknown"],
+    ["init", ["init", "--framework", "", "--json"], "--framework"],
     ["init", ["init", "--json", "--components", ","], "separated by commas"],
     [
       "init",

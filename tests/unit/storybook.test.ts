@@ -48,10 +48,6 @@ vi.mock("react", async (importOriginal) =>
 vi.mock("storybook/manager-api", () => ({
   addons: { setConfig: mocks.setConfig },
 }));
-// The real module reads `document` when it loads.
-vi.mock("storybook-addon-tag-badges/manager-helpers", () => ({
-  defaultConfig: [{ tags: "new", badge: { text: "New" } }],
-}));
 vi.mock("@storybook/addon-themes", () => ({
   default: () => ({ initialGlobals: { theme: "" } }),
   withThemeByClassName: mocks.withThemeByClassName,
@@ -103,9 +99,11 @@ describe("tagBadgeConfig", () => {
   it("is registered in front of the addon's default badges", async () => {
     registerTagBadges();
     await vi.waitFor(() => expect(mocks.setConfig).toHaveBeenCalledOnce());
-    expect(mocks.setConfig).toHaveBeenCalledWith({
-      tagBadges: [...tagBadgeConfig, { tags: "new", badge: { text: "New" } }],
-    });
+    const [call] = mocks.setConfig.mock.calls;
+    expect(call?.[0]?.tagBadges.slice(0, 4)).toEqual([
+      ...tagBadgeConfig,
+      { tags: "new", badge: { text: "New", style: "green" } },
+    ]);
   });
 });
 

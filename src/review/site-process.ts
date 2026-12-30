@@ -7,10 +7,14 @@ import type { SiteState, ThemeSwitch } from "./site";
 import { SITE_READY_PATH } from "./site-plugin";
 import type { SiteServerOptions } from "./site-server";
 
+type ProcessState = Omit<SiteState, "pages" | "status"> & {
+  status: Exclude<SiteState["status"], "unavailable">;
+};
+
 export interface SiteProcess {
   /** Where the site is once it runs. It never changes. */
   origin: string;
-  state: () => Omit<SiteState, "pages">;
+  state: () => ProcessState;
   /** Does nothing while the site starts or runs. */
   start: () => void;
   stop: () => Promise<void>;
@@ -46,7 +50,7 @@ export async function createSiteProcess({
     throw new Error("The system gave no free port for the site preview.");
   const { port } = address;
   const origin = `http://127.0.0.1:${port}`;
-  let state: Omit<SiteState, "pages"> = {
+  let state: ProcessState = {
     ...{ status: "off", origin: null, error: null },
   };
   let stopping = new AbortController();
