@@ -240,6 +240,39 @@ describe("the queue of check results", () => {
       ...{ results: [[phone]], asked: [phone] },
     });
   });
+  it("joins no reports from different runs of Storybook", async () => {
+    const page = start();
+    page.rerun([play]);
+    page.openNext();
+    await page.report([]);
+    expect(page.requests).toMatchObject([
+      { run: 1, results: [[phone]], asked: [] },
+    ]);
+  });
+  it("keeps no old play failure or request when a new run reports during a refusal", async () => {
+    const page = start();
+    page.rerun([play]);
+    await vi.advanceTimersByTimeAsync(300);
+    page.openNext();
+    page.add([]);
+    page.restart(true);
+    await page.answer();
+    expect(page.requests[1]).toMatchObject({
+      run: 1,
+      results: [[phone]],
+      asked: [],
+    });
+  });
+  it("takes back a queued check without its result or request", async () => {
+    const page = start();
+    page.rerun([play]);
+    page.openNext();
+    page.queue.takeBackAll();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(page.requests).toMatchObject([
+      { run: undefined, results: [[phone, UNCHECKED]], asked: [] },
+    ]);
+  });
   it("joins no reports about different code", async () => {
     const page = start();
     page.rerun([play]);

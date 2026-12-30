@@ -236,7 +236,7 @@ export function useVariationReview(
     if (isPending(variation))
       setPicks((before) => [
         ...before.filter(({ key }) => key !== variation.key),
-        { item: item.id, key: variation.key, code, source },
+        { item: item.id, key: variation.key, code, source, run: storybook.run },
       ]);
     if (shown.includes(variation)) return;
     navigate(
@@ -254,13 +254,15 @@ export function useVariationReview(
     );
   }
   useEffect(() => {
-    if (picks.length === 0 || cover.isOn) return;
+    if (picks.length === 0) return;
     if (!isOpen || !item || !review) {
       setPicks([]);
       return;
     }
     const { waiting, ready, reason } = settlePicks({
-      ...{ picks, item, review, shown, previews },
+      ...{ picks, item, review, shown },
+      previews: cover.isOn ? new Map() : previews,
+      run: storybook.run,
     });
     if (waiting.length === picks.length) return;
     setPicks(waiting);
@@ -302,7 +304,8 @@ export function useVariationReview(
     isSeen: (variation) => sight(variation) === "seen",
     isFlagged: ({ key, isApproved }) => !isApproved && flagged.has(key),
     approved: variations.filter(({ isApproved }) => isApproved).length,
-    isWaiting: ({ key }) => picks.some((other) => other.key === key),
+    isWaiting: ({ key }) =>
+      picks.some((other) => other.key === key && other.run === storybook.run),
     failure:
       dropped?.at === currentAddress()
         ? dropped

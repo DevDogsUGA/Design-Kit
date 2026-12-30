@@ -65,10 +65,15 @@ const runsAgain = ({ item }: Report): Failure => ({
 
 /**
  * The later report, with what the server must still hear from an earlier one
- * about the same code: the reviewer's request, and a failed play function.
+ * about the same code and run: the reviewer's request and a failed play function.
  */
 function join(before: Report | undefined, report: Report): Report {
-  if (before?.result.code !== report.result.code) return report;
+  if (
+    report.run === null ||
+    before?.run !== report.run ||
+    before.result.code !== report.result.code
+  )
+    return report;
   const { result, isAsked } = report;
   const { issues } = result;
   return {

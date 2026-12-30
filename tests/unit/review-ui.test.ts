@@ -300,15 +300,20 @@ describe("what the previews show", () => {
     isShown = true,
     isApproved = false,
     found = [preview()],
+    pickedRun = 0,
+    run = 0,
   }) {
     const mine = { ...variation, isApproved };
-    const { waiting, ready, reason } = settlePicks({
-      picks: [{ item: "tag", key, code, source }],
+    const picked = { item: "tag", key, code, source, run: pickedRun };
+    const args = {
+      picks: [picked],
+      run,
       item: { id: "tag", name: "Tag" },
       review: review("ready", { source: "later", variations: [mine] }),
       shown: isShown ? [mine] : [],
       previews: new Map(found.map((one, index) => [String(index), one])),
-    });
+    };
+    const { waiting, ready, reason } = settlePicks(args);
     return [waiting.length, ready.length, reason];
   }
   it("sends a click after its preview has rendered", () => {
@@ -325,6 +330,14 @@ describe("what the previews show", () => {
       dropped("Tag changed"),
     );
     expect(settle({ isShown: false })).toEqual(dropped("left the screen"));
+  });
+  it("drops a variation click when Storybook starts again", () => {
+    const dropped = [0, 0, expect.stringContaining("click again")];
+    expect(settle({ run: 1, found: [] })).toEqual(dropped);
+    expect(settle({ run: 1, found: [preview({ run: 1 })] })).toEqual(dropped);
+    expect(
+      settle({ run: 1, pickedRun: 1, found: [preview({ run: 1 })] }),
+    ).toEqual([0, 1, null]);
   });
   it("drops a click when a decision changed after it", () => {
     // The decision gives the item another source and the same code.
