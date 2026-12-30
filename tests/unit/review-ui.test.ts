@@ -17,6 +17,7 @@ import { createReview, EMPTY_REVIEW } from "../../src/review/rules";
 import {
   ApprovalNote,
   ApproveButton,
+  refusedApproval,
   ApproveStep,
   PromotionNote,
   WithdrawalNote,
@@ -40,6 +41,7 @@ import {
   searchCommands,
 } from "../../src/review/ui/palette-search";
 import {
+  previewsOf,
   settlePicks,
   type ShownPreview,
   sightOf,
@@ -253,6 +255,7 @@ describe("what the previews show", () => {
     storyId: "tag--plain",
     code: "now",
     hasRendered: true,
+    run: 0,
     ...more,
   });
   const sight = (...found: ShownPreview[]) =>
@@ -268,6 +271,13 @@ describe("what the previews show", () => {
     // Another phone width gives the item another code.
     expect(sight(preview({ code: "before" }))).toBe("loading");
     expect(sight(preview({ code: null }))).toBe("loading");
+  });
+  it("counts no preview of an earlier Storybook", () => {
+    const previews = new Map([
+      ["old", preview()],
+      ["new", preview({ run: 1 })],
+    ]);
+    expect([...previewsOf(previews, 1).keys()]).toEqual(["new"]);
   });
   it("does not mix up items or variations", () => {
     expect(sight(preview({ item: "chip" }))).toBe("loading");
@@ -958,6 +968,21 @@ describe("Approve while Storybook starts again", () => {
       ),
     );
     expect(stepHtml).toContain("Storybook is starting again.");
+  });
+
+  it("opens the dialog again only for the Storybook that the reviewer saw", () => {
+    const failure = { error: "Approve would change more.", hasOtherPlan: true };
+    expect(
+      refusedApproval("ui-button", failure, { askedAt: 0, now: 0 }),
+    ).toMatchObject({ hasOtherPlan: true, failure });
+    const late = refusedApproval("ui-button", failure, { askedAt: 0, now: 1 });
+    expect(late.hasOtherPlan).toBe(false);
+    expect(late.failure?.error).toContain("Storybook started again after");
+    // Another reason keeps its own text.
+    const other = { error: "A check failed." };
+    expect(
+      refusedApproval("ui-button", other, { askedAt: 0, now: 1 }).failure,
+    ).toEqual(other);
   });
 
   it("keeps the preview run of an approval sent after checks finish", async () => {

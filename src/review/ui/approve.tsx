@@ -30,6 +30,28 @@ export interface Approval {
   hasOtherPlan?: boolean;
 }
 
+/**
+ * What the page says about an approval that the server refused. The dialog opens
+ * again only for the Storybook whose previews the reviewer saw.
+ */
+export function refusedApproval(
+  item: string,
+  failure: Failure & { hasOtherPlan?: boolean },
+  { askedAt, now }: Record<"askedAt" | "now", number>,
+): Approval {
+  const hasOtherPlan = failure.hasOtherPlan === true && askedAt === now;
+  return {
+    ...{ item, isRunning: false, hasOtherPlan },
+    failure:
+      failure.hasOtherPlan === true && !hasOtherPlan
+        ? {
+            error:
+              "Storybook started again after you clicked Approve, and Approve would now change other files. Look at the new previews, then approve again.",
+          }
+        : failure,
+  };
+}
+
 /** What was on screen when the reviewer pressed Approve. */
 export interface SeenApproval {
   source: string;
@@ -324,18 +346,18 @@ export function ApproveButton({
   } | null>(null);
   const { state, storybook } = useStudio();
   const isRunning = approval?.isRunning === true || state?.approving != null;
-  /** True from the click on Approve in this dialog until its answer. */
-  const isAsked = useRef(false);
+  /** The run at the click on Approve in this dialog. Null after its answer. */
+  const askedAt = useRef<number | null>(null);
   useEffect(() => {
     if (approval?.isRunning) return;
     // The dialog opens again, and loads the new list.
-    if (isAsked.current && approval?.hasOtherPlan)
+    if (askedAt.current === storybook.run && approval?.hasOtherPlan)
       setOpened({
         source: review.source,
         run: storybook.run,
         failure: approval.failure,
       });
-    isAsked.current = false;
+    askedAt.current = null;
     // Only the answer opens it.
   }, [approval]);
   return (
@@ -366,7 +388,7 @@ export function ApproveButton({
           failure={opened.failure}
           onClose={() => setOpened(null)}
           onApprove={(plan) => {
-            isAsked.current = true;
+            askedAt.current = opened.run;
             onApprove({ source: opened.source, plan });
           }}
         />

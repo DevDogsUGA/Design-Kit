@@ -39,7 +39,7 @@ import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
 import { pageAt } from "../site";
 import { useAnnotations } from "./annotations";
-import type { Approval, SeenApproval } from "./approve";
+import { type Approval, refusedApproval, type SeenApproval } from "./approve";
 import { ViewBar } from "./bars";
 import { type Reports, useChecks } from "./check-run";
 import { listCommands, type Picks } from "./commands";
@@ -287,8 +287,10 @@ function useApproval({
   const { project, state, storybook } = useStudio();
   const [approval, setApproval] = useState<Approval | null>(null);
   const done = useRef(onDone);
+  const runNow = useRef(storybook.run);
   useLayoutEffect(() => {
     done.current = onDone;
+    runNow.current = storybook.run;
   });
   async function approve(item: ReviewItem, seen: SeenApproval) {
     const atRun = storybook.run;
@@ -299,10 +301,11 @@ function useApproval({
       ? { ok: false, ...unsaved }
       : await act({ type: "approve", item: item.id, ...seen }, atRun);
     if (!outcome.ok) {
-      setApproval({
-        ...{ item: item.id, isRunning: false, failure: outcome },
-        hasOtherPlan: "hasOtherPlan" in outcome && outcome.hasOtherPlan,
-      });
+      setApproval(
+        refusedApproval(item.id, outcome, {
+          ...{ askedAt: atRun, now: runNow.current },
+        }),
+      );
       return;
     }
     setApproval(null);
