@@ -122,7 +122,7 @@ function writeProject(
     scripts: { test: "vitest run" },
     devDependencies: {
       ...{ tailwindcss: "4.3.0", vite: "8.4.4", vitest: "5.1.2" },
-      "@tanstack/react-router": "1.168.0",
+      react: "19.3.1",
     },
     ...changes.packageJson,
   });
@@ -223,7 +223,9 @@ const installedPackages = (run: ReturnType<typeof createRun>) =>
 
 describe("generated files", () => {
   it("sets up a theme with dark mode", async () => {
-    writeProject();
+    writeProject({
+      packageJson: { dependencies: { "@tanstack/react-router": "1.168.0" } },
+    });
     const run = createRun();
     const result = await init({}, { run });
     expect(result).toMatchObject({ ok: true, exitCode: 0, command: "init" });

@@ -651,9 +651,10 @@ async function initialize(
     }
   }
 
-  if (plugin === null)
+  // A second run has nothing new to say about it.
+  if (plugin === null && existingConfig === null)
     result.nextSteps.push(
-      `Design-Kit has no plugin for ${framework === undefined ? "the framework of this app" : `the framework "${framework}"`}. The studio has no site preview. Set "framework" in design-kit.json if the app has a supported router. The "add" command writes no stories.`,
+      `Design-Kit has no plugin for ${framework === undefined ? "the framework of this app" : `the framework "${framework}"`}. The studio has no site preview. Set "framework" in design-kit.json if the app has a supported router.`,
     );
   if (isPlain)
     result.nextSteps.push(

@@ -33,6 +33,7 @@ import {
   findMissingAliases,
   formatDesignKitCommand,
   isYarnClassic,
+  listPackages,
   type PackageManager,
   projectFolders,
   readComponentsConfig,
@@ -69,7 +70,7 @@ import {
 } from "../core/transaction";
 import { findStories, LOADED_STORY } from "../core/find-component";
 import { SHADCN_VERSION } from "../core/upstream";
-import { findPlugin } from "../plugins";
+import { findStorybookFramework } from "../core/storybook-framework";
 import { StoryMetaError } from "../vitest/story-meta";
 import {
   describeMissingUtilsImports,
@@ -282,10 +283,10 @@ async function add(
   }
   const project: ShadcnProject = { ...loaded, components };
 
-  if (options.stories && findPlugin(project.config.framework) === null) {
+  if (options.stories && !showsReact(paths.appDir)) {
     options = { ...options, stories: false };
     result.nextSteps.push(
-      "Design-Kit has no plugin for the framework of this app, so add writes no story. Write a story beside each new component.",
+      "This app uses a Storybook renderer other than React. Write a story beside each new component.",
     );
   }
   if (resolve(paths.appDir, project.components.theme) !== paths.theme) {
@@ -1398,6 +1399,18 @@ export interface Project {
 /** An app that `add` can install components of shadcn in. */
 interface ShadcnProject extends Project {
   components: ComponentsConfig;
+}
+
+/**
+ * False when Storybook renders something else than React. The packages of
+ * Storybook say so by their name. For another package, the app has to list React.
+ */
+function showsReact(appDir: string): boolean {
+  const framework = findStorybookFramework(appDir);
+  if (framework === null) return true;
+  return framework.startsWith("@storybook/")
+    ? /^@storybook\/(?:react-|nextjs(?:-|$))/.test(framework)
+    : "react" in listPackages(appDir);
 }
 
 /**

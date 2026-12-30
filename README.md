@@ -90,7 +90,7 @@ Everything except `add` works without `components.json`. `add` needs it, because
 
 ### Other frameworks
 
-`framework` in `design-kit.json` is `"vite"` or `"vinext"`, another name, or missing. For another name, or none, Design-Kit has no list of site pages, so the studio has no site preview, and `add` writes no stories. Everything else works.
+`framework` in `design-kit.json` is `"vite"` or `"vinext"`, another name, or missing. For another name, or none, Design-Kit has no list of site pages, so the studio has no site preview. Everything else works. `add` writes a React story, except in an app whose Storybook uses another renderer.
 
 `init` selects `"vite"` for apps that list a TanStack Router package. Vite and Vite+ alone are enough to set up React Storybook without a site preview.
 

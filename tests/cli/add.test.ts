@@ -829,8 +829,12 @@ describe("corrections", () => {
   });
 
   it.each([undefined, "astro"])(
-    "writes no story for the framework %s, which has no plugin",
+    "writes a React story when the site framework is %s",
     async (framework) => {
+      write("package.json", {
+        name: "site",
+        dependencies: { react: "19.3.1" },
+      });
       write("design-kit.json", {
         ...{ schemaVersion: 1, kitVersion: "0.1.0", framework },
         paths: { ...DEFAULT_PATHS, theme: THEME },
@@ -842,10 +846,25 @@ describe("corrections", () => {
       });
       expect(result.ok).toBe(true);
       expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
-      expect(exists(`${DRAFT}/button.stories.tsx`)).toBe(false);
-      expect(result.nextSteps.join("\n")).toContain("no plugin");
+      expect(exists(`${DRAFT}/button.stories.tsx`)).toBe(true);
     },
   );
+
+  it.each([
+    { "@storybook/vue3-vite": "11.0.7" },
+    { "@storybook/vue3-vite": "11.0.7", react: "19.3.1" },
+    { "storybook-solidjs-vite": "11.0.7" },
+  ])("writes no React story for the packages %j", async (dependencies) => {
+    write("package.json", { name: "site", dependencies });
+    const result = await add("button", {
+      runCommand: fakeCommands({
+        button: { "button.tsx": component("button") },
+      }),
+    });
+    expect(result.ok).toBe(true);
+    expect(exists(`${DRAFT}/button.tsx`)).toBe(true);
+    expect(exists(`${DRAFT}/button.stories.tsx`)).toBe(false);
+  });
 
   it("needs components.json, and changes nothing without it", async () => {
     rmSync(join(dir, "components.json"));
