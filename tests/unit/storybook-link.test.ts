@@ -163,6 +163,12 @@ describe("the restart loop guard", () => {
       "4 times in a row",
     );
   });
+  it("stops a rapid loop whose restart reasons alternate", () => {
+    const guard = createRestartGuard({ now: () => 1000 });
+    for (let i = 0; i < 29; i += 1)
+      expect(guard.record(i % 2 === 0 ? "A" : "B")).toBeNull();
+    expect(guard.record("B")).toContain("30 times");
+  });
   it("resets on alternating reasons or outside the window", () => {
     let time = 1000;
     const guard = createRestartGuard({

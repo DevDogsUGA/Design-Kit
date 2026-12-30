@@ -100,7 +100,14 @@ async function start({
     edits = createEdits({
       ...{ root, files, waitMs },
       extensions: () => listExtensions(),
-      ask: (address) => serve(current, address).catch(() => null),
+      ask: (address) =>
+        serve(current, address).catch((error: unknown) => {
+          if (error instanceof Error && "code" in error) {
+            if (error.code === "ERR_LOAD_URL") return { status: 404 };
+            if (error.code === "ERR_CLOSED_SERVER") return null;
+          }
+          return { status: 500 };
+        }),
       tell: (edit) => told.push(edit),
       restart: (reason) => {
         restarts.push(reason);
@@ -326,6 +333,104 @@ describe("an edit", () => {
     expect(await app.open()).not.toBeNull();
     expect(app.restarts).toEqual([]);
   });
+  it("restarts when an intermediate answer changes but a fresh answer is unavailable", async () => {
+    const app = await start({ waitMs: 300 });
+    const file = join(app.root, "src/other.js");
+    const files = createPreviewFiles(app.root, () => []);
+    const restarts: string[] = [];
+    let cached = "export {};";
+    const edits = createEdits({
+      root: app.root,
+      files,
+      waitMs: 150,
+      extensions: () => listExtensions(),
+      ask: async (address) => (address.includes("?") ? null : cached),
+      tell: () => {},
+      restart: (reason) => restarts.push(reason),
+    });
+
+    files.note("/src/other.js");
+    app.write("src/other.js", 'export const word = "v2";');
+    edits.report("change", file);
+    await later(50);
+    cached = 'export const word = "v1";';
+
+    expect(await edits.open()).toBeNull();
+    expect(restarts).toEqual(["The builder keeps the old src/other.js."]);
+  });
+
+  it("checks every address that serves an edited file", async () => {
+    const app = await start({ waitMs: 300 });
+    const file = join(app.root, "src/data.json");
+    const files = createPreviewFiles(app.root, () => []);
+    const restarts: string[] = [];
+    app.write("src/data.json", '{"v":0}');
+    const edits = createEdits({
+      root: app.root,
+      files,
+      waitMs: 150,
+      extensions: () => listExtensions(),
+      ask: async (address) =>
+        address === "/src/data.json?import"
+          ? "export default {v:0};"
+          : address.includes("?import")
+            ? "export default {v:1};"
+            : readFileSync(file, "utf8"),
+      tell: () => {},
+      restart: (reason) => restarts.push(reason),
+    });
+
+    files.note("/src/data.json");
+    files.note("/src/data.json?import");
+    app.write("src/data.json", '{"v":1}');
+    edits.report("change", file);
+
+    expect(await edits.open()).toBeNull();
+    expect(restarts).toEqual(["The builder keeps the old src/data.json."]);
+  });
+
+  it("shows a syntax error and then the correction without a restart", async () => {
+    const app = await start({
+      waitMs: 300,
+      plugins: [
+        {
+          name: "parse-scripts",
+          transform(code, id) {
+            if (id.split("?")[0]?.endsWith("/other.js")) this.parse(code);
+          },
+        },
+      ],
+    });
+    await app.open();
+
+    app.write("src/other.js", "export const word = ;");
+    app.see("change", "src/other.js");
+    expect(await app.editsOpen()).toBe(1);
+    await expect(app.load("/src/other.js")).rejects.toThrow();
+
+    app.write("src/other.js", 'export const word = "fixed";');
+    app.see("change", "src/other.js");
+    expect(await app.editsOpen()).toBe(2);
+    expect(await app.load("/src/other.js")).toContain('"fixed"');
+    expect(app.restarts).toEqual([]);
+  });
+
+  it("waits for the watcher when a loaded file without a rival disappears", async () => {
+    const app = await start({ waitMs: 500 });
+    await app.open();
+
+    rmSync(join(app.root, "src/other.js"));
+    let number: number | null | undefined;
+    const opening = app.editsOpen().then((page) => (number = page));
+    await later(75);
+    expect(number).toBeUndefined();
+
+    app.see("unlink", "src/other.js");
+    expect(await opening).toBe(1);
+    await expect(app.load("/src/other.js")).rejects.toThrow();
+    expect(app.restarts).toEqual([]);
+  });
+
   it("waits when a file changes with an older preserved mtime", async () => {
     const app = await start({ waitMs: 250 });
     await app.open();
@@ -586,6 +691,21 @@ describe("a new file that takes over an import", () => {
     expect(await edits.open()).toBeNull();
     expect(restarts).toEqual(["first/palette.js can take over an import."]);
   });
+  it("does not restart when add writes dependencies to package.json", async () => {
+    const app = await start();
+    app.write("package.json", '{"name":"app","type":"module"}');
+    await app.open();
+
+    app.write(
+      "package.json",
+      '{"name":"app","type":"module","dependencies":{"a":"1.0.0"}}',
+    );
+    expect(await app.open()).not.toBeNull();
+    app.see("change", "package.json");
+    expect(await app.open()).not.toBeNull();
+    expect(app.restarts).toEqual([]);
+  });
+
   it("restarts when a package.json that a loaded file can depend on changes", async () => {
     const app = await start();
     app.write("package.json", '{"name":"app"}');

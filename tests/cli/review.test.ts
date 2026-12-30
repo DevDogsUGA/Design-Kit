@@ -189,7 +189,11 @@ process.exit(1);
     }
   });
   /** `body` runs when Storybook answers. `start` is 1 for the first process. */
-  const runs = (body: string, before = "") => `
+  const runs = (
+    body: string,
+    before = "",
+    head = '<script data-design-kit-page="0"></script>',
+  ) => `
 const { appendFileSync, readFileSync } = require("node:fs");
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 appendFileSync("starts.txt", port + "\\n");
@@ -197,6 +201,7 @@ const start = readFileSync("starts.txt", "utf8").trim().split("\\n").length;
 ${before}
 require("node:http").createServer((request, response) => {
   response.setHeader("x-design-kit-token", process.env.DESIGN_KIT_REVIEW_TOKEN ?? "");
+  if (request.url === "/iframe.html") return response.end(${JSON.stringify(head)});
   response.end(request.url.startsWith("/__design-kit/edits") ? '{"edits":[]}' : "{}");
 }).listen(port, "127.0.0.1", () => { ${body} });
 `;
@@ -213,6 +218,14 @@ require("node:http").createServer((request, response) => {
       ],
     },
   });
+  it("reports when a custom previewHead drops the addon script", async () => {
+    writeProject();
+    writeStorybook(
+      runs("setTimeout(() => process.exit(1), 500);", "", "<p>App head</p>"),
+    );
+    expect(await review()).toMatchObject(stopped("previewHead"));
+  });
+
   it("starts Storybook again on the same port when the addon asks for it", async () => {
     writeProject();
     writeStorybook(

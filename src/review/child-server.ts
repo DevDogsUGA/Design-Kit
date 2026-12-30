@@ -41,6 +41,7 @@ export async function startChildServer({
   check?: (
     response: Response,
     output: () => string,
+    signal: AbortSignal,
   ) => boolean | Promise<boolean>;
   /** Makes the error of a server that did not start. */
   fail: (message: string, exitCode: number | null) => Error;
@@ -89,12 +90,17 @@ export async function startChildServer({
           `${name} did not answer in ${START_TIMEOUT_MS / 1000} seconds.\n${lastLines()}`,
           null,
         );
-      const answered = await fetch(origin + path, {
-        signal: AbortSignal.any([waitSignal, AbortSignal.timeout(30_000)]),
-      })
-        .then((response) => check(response, () => output))
-        .catch(() => false);
-      if (answered && !done)
+      const attempt = AbortSignal.any([
+        waitSignal,
+        AbortSignal.timeout(30_000),
+      ]);
+      const answered = await Promise.race([
+        exited.then(() => false),
+        fetch(origin + path, { signal: attempt })
+          .then((response) => check(response, () => output, attempt))
+          .catch(() => false),
+      ]);
+      if (answered && !waitSignal.aborted)
         return { origin, exited, exitCode: () => child.exitCode, stop };
       if (!done)
         await sleep(200, undefined, { signal: waitSignal }).catch(() => {});

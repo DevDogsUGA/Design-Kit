@@ -79,6 +79,42 @@ describe("startChildServer", () => {
     }
   });
 
+  it("fails when the child exits while the readiness check is still waiting", async () => {
+    const http = createHttpServer((_, res) => res.end("{}"));
+    await new Promise<void>((done) => http.listen(0, "127.0.0.1", done));
+    const address = http.address();
+    if (typeof address !== "object" || !address) throw new Error("no port");
+    stops.push(
+      () =>
+        new Promise<void>((done) => {
+          http.close(() => done());
+          http.closeAllConnections();
+        }),
+    );
+
+    const start = Date.now();
+    let checked = false;
+    await expect(
+      startChildServer({
+        name: "Storybook",
+        args: ["-e", "setTimeout(() => process.exit(1), 300)"],
+        cwd: tmpdir(),
+        env: {},
+        port: address.port,
+        path: "/index.json",
+        signal: new AbortController().signal,
+        check: async () => {
+          checked = true;
+          await new Promise((done) => setTimeout(done, 2000).unref());
+          return true;
+        },
+        fail: (message) => new Error(message),
+      }),
+    ).rejects.toThrow("Storybook did not start.");
+    expect(checked).toBe(true);
+    expect(Date.now() - start).toBeLessThan(1500);
+  });
+
   it("verifies the response with check before accepting a running server", async () => {
     const other = createHttpServer((_, res) => {
       res.statusCode = 200;

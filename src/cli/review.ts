@@ -5,7 +5,7 @@ import { isInteractive } from "../core/notifier";
 import { packageRoot } from "../core/package-root";
 import { readAppName } from "../core/paths";
 import { STATE_FOLDER } from "../core/recovery";
-import { EDITS_PATH } from "../review/frame-messages";
+import { EDITS_PATH, PAGE_ATTRIBUTE } from "../review/frame-messages";
 import {
   MCP_PATH,
   type ReviewServer,
@@ -266,13 +266,14 @@ async function checkReviewAddon(
     exited.abort();
     return output;
   });
+  const probeSignal = AbortSignal.any([
+    signal,
+    exited.signal,
+    AbortSignal.timeout(ADDON_TIMEOUT_MS),
+  ]);
   try {
     const response = await fetch(`${storybook.origin}${EDITS_PATH}?since=0`, {
-      signal: AbortSignal.any([
-        signal,
-        exited.signal,
-        AbortSignal.timeout(ADDON_TIMEOUT_MS),
-      ]),
+      signal: probeSignal,
     });
     const body: unknown = await response.json().catch(() => null);
     if (
@@ -280,8 +281,18 @@ async function checkReviewAddon(
       typeof body === "object" &&
       body !== null &&
       "edits" in body
-    )
-      return { kind: "ready" };
+    ) {
+      const preview = await fetch(`${storybook.origin}/iframe.html`, {
+        signal: probeSignal,
+      });
+      if (preview.ok && (await preview.text()).includes(` ${PAGE_ATTRIBUTE}="`))
+        return { kind: "ready" };
+      return {
+        kind: "failed",
+        message:
+          "The Storybook preview has no Design-Kit script. If .storybook/main.ts defines previewHead, include the head argument in what it returns.",
+      };
+    }
     if (
       response.status === 500 &&
       typeof body === "object" &&

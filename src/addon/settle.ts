@@ -9,7 +9,6 @@ import {
   pathKey,
   type PreviewFiles,
   readBytes,
-  readText,
 } from "./preview-files";
 
 const LOOK_MS = 25;
@@ -17,18 +16,19 @@ const FRESH_PARAM = "__design_kit_check";
 const SOURCE_MAP_TAIL =
   /\r?\n?\/\/# sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,[\w+/=]+\s*$/;
 
+/** Null means the builder did not answer. A status means it answered with an error. */
+export type BuilderAnswer = string | { status: number } | null;
+
 export interface SettlerOptions {
   root: string;
   files: PreviewFiles;
-  ask: (address: string) => Promise<string | null>;
+  ask: (address: string) => Promise<BuilderAnswer>;
   waitMs: number;
   isRestarting: () => boolean;
   onRestart: (reason: string) => void;
 }
 
 export interface Settler {
-  /** Fetches and stores the current served output of an address once. */
-  prime: (file: string, address: string) => void;
   /**
    * Checks whether the builder serves the current disk content for a file that
    * may have been pre-transformed before its first preview request.
@@ -53,11 +53,9 @@ export function createSettler({
   onRestart,
 }: SettlerOptions): Settler {
   /** Deduplicates concurrent requests to the same address. */
-  const inFlight = new Map<string, Promise<string | null>>();
-  /** Last confirmed output from the builder for each address. */
-  const lastServed = new Map<string, string>();
+  const inFlight = new Map<string, Promise<BuilderAnswer>>();
   /** Last confirmed disk bytes for each file. */
-  const confirmedBytes = new Map<string, Buffer>();
+  const confirmedBytes = new Map<string, Buffer | null>();
   /** Active settle loop per file, so a newer edit cancels the older one. */
   const settling = new Map<
     string,
@@ -67,9 +65,13 @@ export function createSettler({
   const verifying = new Map<string, Promise<boolean>>();
   let freshCounter = 0;
 
-  const nextQuery = () => `${FRESH_PARAM}=${(freshCounter += 1)}`;
+  function nextQuery(address: string): string {
+    const name = address.split("?")[0]?.split("/").at(-1) ?? "";
+    // Some transforms match the extension at the very end of the address.
+    return `${FRESH_PARAM}=${(freshCounter += 1)}-${encodeURIComponent(name)}`;
+  }
 
-  function askOnce(address: string): Promise<string | null> {
+  function askOnce(address: string): Promise<BuilderAnswer> {
     const running = inFlight.get(address);
     if (running) return running;
     const done = Promise.resolve()
@@ -83,33 +85,17 @@ export function createSettler({
   }
 
   function baselineBytesOf(file: string): Buffer | null {
-    return confirmedBytes.get(pathKey(file)) ?? files.firstBytesOf(file);
+    const key = pathKey(file);
+    return (
+      confirmedBytes.get(key) ??
+      (confirmedBytes.has(key) ? null : files.firstBytesOf(file))
+    );
   }
 
   function hasChangedBytes(file: string): boolean {
     const current = readBytes(file);
     const before = baselineBytesOf(file);
-    if (current === null || before === null) return true;
-    return !current.equals(before);
-  }
-
-  function confirm(
-    file: string,
-    address: string,
-    bytes: Buffer | null,
-    served: string,
-  ) {
-    lastServed.set(address, served);
-    if (bytes !== null) confirmedBytes.set(pathKey(file), bytes);
-  }
-
-  function prime(file: string, address: string) {
-    const key = pathKey(file);
-    if (isRestarting() || lastServed.has(address) || settling.has(key)) return;
-    void askOnce(address).then((served) => {
-      if (served !== null && !lastServed.has(address) && !settling.has(key))
-        lastServed.set(address, served);
-    });
+    return !sameBytes(current, before);
   }
 
   function verify(file: string): Promise<boolean> {
@@ -124,98 +110,69 @@ export function createSettler({
   }
 
   async function verifyOnce(file: string): Promise<boolean> {
-    const [address] = files.addressesOf(file);
-    if (address === undefined) return true;
-    const served = await askOnce(address);
-    if (served === null) return true;
-    const diskText = readText(file);
-    if (isScript(file) && diskText !== null) {
-      if ((sourceIn(served) ?? served) === diskText) {
-        lastServed.set(address, served);
-        return true;
-      }
-    }
-    const query = nextQuery();
-    const fresh = await askOnce(withQuery(address, query));
-    if (
-      fresh !== null &&
-      normalizeServed(served, query) === normalizeServed(fresh, query)
-    ) {
-      lastServed.set(address, served);
-      return true;
-    }
-    // When the builder skips transforming a fresh-query non-script (such as
-    // Vite's JSON plugin), fresh is raw disk text while served is ESM output.
-    if (
-      fresh === null ||
-      (!isScript(file) &&
-        diskText !== null &&
-        stripSourceMap(fresh) === diskText &&
-        stripSourceMap(served) !== diskText)
-    ) {
-      lastServed.set(address, served);
-      return true;
-    }
-    return false;
+    const bytes = readBytes(file);
+    return checkAddresses(file, bytes, new Map());
+  }
+
+  async function checkAddresses(
+    file: string,
+    bytes: Buffer | null,
+    freshChecks: Map<
+      string,
+      { query: string; body: Exclude<BuilderAnswer, null> }
+    >,
+  ): Promise<boolean> {
+    const diskText = bytes?.toString("utf8");
+    const checks = await Promise.all(
+      files.addressesOf(file).map(async (address) => {
+        const served = await askOnce(address);
+        if (served === null) return false;
+        if (
+          typeof served === "string" &&
+          isScript(file) &&
+          (sourceIn(served) ?? served) === diskText
+        )
+          return true;
+        let fresh = freshChecks.get(address);
+        if (fresh === undefined) {
+          const query = nextQuery(address);
+          const body = await askOnce(withQuery(address, query));
+          if (body === null) return false;
+          fresh = { query, body };
+          freshChecks.set(address, fresh);
+        }
+        if (typeof served === "string" && typeof fresh.body === "string")
+          return (
+            normalizeServed(served, fresh.query) ===
+            normalizeServed(fresh.body, fresh.query)
+          );
+        // The normal address must show the error too. A failed probe alone
+        // cannot tell us whether the normal address still serves old code.
+        return (
+          typeof served === "object" &&
+          typeof fresh.body === "object" &&
+          served.status === fresh.body.status &&
+          (served.status === 404 || served.status === 500)
+        );
+      }),
+    );
+    return checks.every(Boolean) && sameBytes(readBytes(file), bytes);
   }
 
   async function settleFile(file: string, signal: AbortSignal): Promise<void> {
     const start = Date.now();
-    const [address] = files.addressesOf(file);
-    if (address === undefined) return;
-    const diskBytes = readBytes(file);
-    const diskText = diskBytes !== null ? diskBytes.toString("utf8") : null;
-    const beforeBytes = baselineBytesOf(file);
-    const beforeText =
-      beforeBytes !== null ? beforeBytes.toString("utf8") : null;
-    let baseline = lastServed.get(address);
-    let freshCheck: { query: string; body: string | null } | undefined;
+    const bytes = readBytes(file);
+    const freshChecks = new Map<
+      string,
+      { query: string; body: Exclude<BuilderAnswer, null> }
+    >();
 
     while (!signal.aborted && !isRestarting()) {
-      const served = await askOnce(address);
+      const isCurrent = await checkAddresses(file, bytes, freshChecks);
       if (signal.aborted || isRestarting()) return;
-      // An error is about the new text, because the old one worked.
-      if (served === null) return;
-      if (
-        isScript(file) &&
-        diskText !== null &&
-        (sourceIn(served) ?? served) === diskText
-      ) {
-        confirm(file, address, diskBytes, served);
+      if (isCurrent) {
+        confirmedBytes.set(pathKey(file), bytes);
         return;
-      }
-      if (freshCheck === undefined) {
-        const query = nextQuery();
-        const body = await askOnce(withQuery(address, query));
-        if (signal.aborted || isRestarting()) return;
-        freshCheck = { query, body };
-      }
-      if (
-        freshCheck.body !== null &&
-        normalizeServed(served, freshCheck.query) ===
-          normalizeServed(freshCheck.body, freshCheck.query)
-      ) {
-        confirm(file, address, diskBytes, served);
-        return;
-      }
-      const baselineMatchesRaw =
-        baseline !== undefined &&
-        beforeText !== null &&
-        stripSourceMap(baseline) === beforeText;
-      const freshSkippedTransform =
-        freshCheck.body === null ||
-        (!baselineMatchesRaw &&
-          diskText !== null &&
-          stripSourceMap(freshCheck.body) === diskText &&
-          stripSourceMap(served) !== diskText);
-      if (freshSkippedTransform) {
-        if (baseline === undefined) {
-          baseline = served;
-          if (!lastServed.has(address)) lastServed.set(address, served);
-        } else if (served !== baseline) {
-          confirm(file, address, diskBytes, served);
-          return;
-        }
       }
       if (Date.now() - start > waitMs) {
         onRestart(`The builder keeps the old ${fromRoot(root, file)}.`);
@@ -226,7 +183,6 @@ export function createSettler({
   }
 
   return {
-    prime,
     verify,
     hasChangedBytes,
     start(file) {
@@ -253,6 +209,10 @@ export function createSettler({
       settling.clear();
     },
   };
+}
+
+function sameBytes(left: Buffer | null, right: Buffer | null): boolean {
+  return left === null || right === null ? left === right : left.equals(right);
 }
 
 function withQuery(address: string, query: string): string {

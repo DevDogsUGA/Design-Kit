@@ -15,9 +15,10 @@ import {
   pathKey,
   pathOf,
   type PreviewFiles,
+  readText,
   stampOf,
 } from "./preview-files";
-import { createSettler, sourceIn } from "./settle";
+import { type BuilderAnswer, createSettler, sourceIn } from "./settle";
 import { canTakeOver } from "./takeover";
 
 export { sourceIn };
@@ -48,8 +49,7 @@ export interface EditsOptions {
   extensions: () => readonly string[];
   /** Pairs of draft and approved folders that are never takeover rivals. */
   separateFolders?: readonly (readonly [string, string])[];
-  /** What the builder serves at an address now. Null for an error. */
-  ask: (address: string) => Promise<string | null>;
+  ask: (address: string) => Promise<BuilderAnswer>;
   tell: (edit: Edit) => void;
   /** Starts Storybook again. It may still return. */
   restart: (reason: string) => void;
@@ -79,7 +79,10 @@ export function createEdits({
   waitMs = WATCHER_WAIT_MS,
 }: EditsOptions): Edits {
   /** The state of a file that the builder reported through its watcher. */
-  const known = new Map<string, { stamp: string; look: number }>();
+  const known = new Map<
+    string,
+    { stamp: string | undefined; look: number; wasLoaded: boolean }
+  >();
   /** Loaded files verified to match what the builder serves before any watcher report. */
   const verified = new Set<string>();
   /** Counts what the builder said, so a preview knows what came after it. */
@@ -89,18 +92,19 @@ export function createEdits({
   /** Ancestor `package.json` stamps for loaded files, keyed by `pathKey`. */
   const packageStamps = new Map<
     string,
-    { path: string; stamp: string | undefined }
+    { path: string; stamp: string | undefined; resolution: string | null }
   >();
   const edits: Edit[] = [];
   let revision = 0;
   let isRestarting = false;
 
   const stat = (path: string) => statSync(path, { throwIfNoEntry: false });
-  function remember(file: string) {
-    const key = pathKey(file);
-    const stamp = stampOf(file);
-    if (stamp === undefined) known.delete(key);
-    else known.set(key, { stamp, look: (looks += 1) });
+  function remember(file: string, wasLoaded: boolean) {
+    known.set(pathKey(file), {
+      stamp: stampOf(file),
+      look: (looks += 1),
+      wasLoaded,
+    });
   }
   function namesIn(folder: string): Set<string> {
     try {
@@ -170,8 +174,11 @@ export function createEdits({
       const pkgKey = pathKey(pkg);
       if (!packageStamps.has(pkgKey)) {
         const stamp = stampOf(pkg);
-        if (stamp !== undefined)
-          packageStamps.set(pkgKey, { path: pkg, stamp });
+        packageStamps.set(pkgKey, {
+          path: pkg,
+          stamp,
+          resolution: packageResolution(pkg),
+        });
       }
       if (pathKey(dir) === rootKey) break;
       const parent = pathOf(dirname(dir));
@@ -188,10 +195,7 @@ export function createEdits({
     snapshotPackages(file);
   }
 
-  files.onNote((file, address) => {
-    snapshotNear(file);
-    if (!isScript(file)) settler.prime(file, address);
-  });
+  files.onNote(snapshotNear);
 
   const takesOver = (file: string, others: readonly string[]) =>
     others.some((other) =>
@@ -210,6 +214,17 @@ export function createEdits({
       loaded.some((one) => pathKey(one).startsWith(prefix)) ||
       takesOver(file, loaded)
     );
+  }
+
+  function packageChanged(file: string) {
+    const entry = packageStamps.get(pathKey(file));
+    if (entry === undefined) return isDependedPackageJson(file);
+    const stamp = stampOf(entry.path);
+    if (stamp === entry.stamp) return false;
+    const resolution = packageResolution(entry.path);
+    if (resolution !== entry.resolution) return true;
+    entry.stamp = stamp;
+    return false;
   }
 
   /** A new file or folder, which no preview has. */
@@ -300,16 +315,14 @@ export function createEdits({
     const file = pathOf(path);
     if (isRestarting || file.includes("/node_modules/")) return;
     const matched = files.match(file);
-    remember(file);
+    remember(file, matched.length > 0);
     for (const one of matched)
-      if (pathKey(one) !== pathKey(file)) remember(one);
+      if (pathKey(one) !== pathKey(file)) remember(one, true);
     if (matched.length > 0) {
       announce(file);
-      if (event !== "unlink") {
-        for (const one of matched) settler.start(one);
-      }
+      for (const one of matched) settler.start(one);
     } else if (event !== "add") announce(file);
-    if (isDependedPackageJson(file)) {
+    if (basename(file) === "package.json" && packageChanged(file)) {
       restartFor(`${fromRoot(root, file)} changed.`);
       return;
     }
@@ -328,8 +341,8 @@ export function createEdits({
     const startLook = looks;
     const waiting = new Map<string, string>();
     const earliest = files.earliestAskedAt();
-    for (const { path: pkg, stamp } of packageStamps.values()) {
-      if (stampOf(pkg) !== stamp) {
+    for (const { path: pkg } of packageStamps.values()) {
+      if (packageChanged(pkg)) {
         restartFor(`${fromRoot(root, pkg)} changed.`);
         return null;
       }
@@ -337,14 +350,14 @@ export function createEdits({
     for (const file of files.all()) {
       const key = pathKey(file);
       const stamp = stampOf(file);
-      if (stamp === undefined) continue;
       const last = known.get(key);
-      const baseline = last?.stamp ?? files.firstStampOf(file);
+      const baseline =
+        last === undefined ? files.firstStampOf(file) : last.stamp;
       if (stamp !== baseline) {
         if (settler.hasChangedBytes(file)) waiting.set(key, file);
         continue;
       }
-      if (!last && !verified.has(key)) {
+      if (!last?.wasLoaded && !verified.has(key)) {
         const found = stat(file);
         if (
           earliest > 0 &&
@@ -377,7 +390,8 @@ export function createEdits({
         )
           waiting.set(pathKey(path), path);
     const isDone = (key: string, file: string) =>
-      (known.get(key)?.look ?? 0) > startLook || stampOf(file) === undefined;
+      (known.get(key)?.look ?? 0) > startLook ||
+      (stampOf(file) === undefined && !files.has(file));
     while (!isRestarting) {
       for (const [key, file] of waiting)
         if (isDone(key, file)) waiting.delete(key);
@@ -389,10 +403,6 @@ export function createEdits({
     }
     await settler.waitAll();
     if (isRestarting) return null;
-    for (const file of files.all()) {
-      const [address] = isScript(file) ? [] : files.addressesOf(file);
-      if (address !== undefined) settler.prime(file, address);
-    }
     return revision;
   }
 
@@ -405,4 +415,34 @@ export function createEdits({
       return edits.filter(({ page }) => page > number);
     },
   };
+}
+
+/** Fields a builder can use when it resolves a package import. */
+function packageResolution(file: string): string | null {
+  const text = readText(file);
+  if (text === null) return null;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value === "object" && value !== null && !Array.isArray(value))
+      return JSON.stringify(
+        Object.entries(value)
+          .filter(([key]) =>
+            [
+              "name",
+              "imports",
+              "exports",
+              "main",
+              "module",
+              "browser",
+              "type",
+              "jsnext:main",
+              "jsnext",
+            ].includes(key),
+          )
+          .sort(([a], [b]) => a.localeCompare(b)),
+      );
+  } catch {
+    // The builder can report the invalid manifest after a restart.
+  }
+  return text;
 }

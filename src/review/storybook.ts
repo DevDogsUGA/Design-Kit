@@ -30,6 +30,7 @@ export type RunningStorybook = ChildServer;
 
 /** Stop after this many consecutive restarts for the same reason in the window. */
 export const RESTART_LOOP_LIMIT = 4;
+const RESTART_LIMIT = 30;
 export const RESTART_LOOP_WINDOW_MS = 120_000;
 
 /** Reads the last restart reason printed by the Storybook addon. */
@@ -54,9 +55,14 @@ export function createRestartGuard({
 } = {}): { record: (reason: string) => string | null } {
   let lastReason: string | null = null;
   let times: number[] = [];
+  let allTimes: number[] = [];
   return {
     record(reason) {
       const at = now();
+      allTimes = allTimes.filter((one) => at - one <= windowMs);
+      allTimes.push(at);
+      if (allTimes.length >= RESTART_LIMIT)
+        return `Storybook restarted ${RESTART_LIMIT} times within ${Math.round(windowMs / 1000)} seconds. Last reason: ${reason || "unknown"}.`;
       if (reason !== lastReason) {
         lastReason = reason;
         times = [at];
@@ -121,13 +127,13 @@ export async function startStorybook({
     // An index with an error also answers. The studio shows that error.
     path: "/index.json",
     signal,
-    async check(response, output) {
+    async check(response, output, attempt) {
       if (response.headers.get(REVIEW_TOKEN_HEADER) === token) return true;
       // Storybook handles /index.json before experimental_devServer, so verify
       // the per-process token on the addon's own endpoint too.
       const addonOk = await fetch(
         `http://127.0.0.1:${port}${EDITS_PATH}?since=0`,
-        { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) },
+        { signal: AbortSignal.any([attempt, AbortSignal.timeout(5000)]) },
       ).then(
         (res) => res.headers.get(REVIEW_TOKEN_HEADER) === token,
         () => false,

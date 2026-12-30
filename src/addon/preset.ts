@@ -27,6 +27,7 @@ import {
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
   REVIEW_TOKEN_VARIABLE,
+  WATCHER_WAIT_MS,
 } from "../storybook/review-settings";
 import { createEdits, type Edits } from "./edits";
 import {
@@ -230,9 +231,15 @@ async function followEdits(options: PresetOptions) {
       try {
         const response = await fetch(
           `http://127.0.0.1:${options.port}${address}`,
-          { headers: { [OWN_HEADER]: "1" } },
+          {
+            headers: { [OWN_HEADER]: "1" },
+            signal: AbortSignal.timeout(WATCHER_WAIT_MS),
+          },
         );
-        return response.ok ? await response.text() : null;
+        if (response.ok) return await response.text();
+        const { status } = response;
+        await response.body?.cancel();
+        return { status };
       } catch {
         return null;
       }
