@@ -259,6 +259,26 @@ export function findAliasPrefix(appDir: string): string | null {
   return null;
 }
 
+/**
+ * The alias that `shadcn init` 4.24.1 picks. It compares the text of each target,
+ * so it does not see `"app/*"` as the folder of `"./app/*"`. Without a match it
+ * takes the first alias.
+ */
+export function findShadcnPrefix(appDir: string): string | null {
+  const [first] = readTsconfigPaths(join(resolve(appDir), "tsconfig.json"));
+  if (first === undefined) return null;
+  const entries = Object.entries(first.paths);
+  const [key] =
+    entries.find(([, targets]) =>
+      targets.some((target) =>
+        ["./*", "./src/*", "./app/*", "./resources/js/*"].includes(target),
+      ),
+    ) ??
+    entries[0] ??
+    [];
+  return key?.replace(/\/\*$/, "") ?? null;
+}
+
 export const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
 
 export function withoutScriptExtension(path: string): string {

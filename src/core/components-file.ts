@@ -11,6 +11,7 @@ import {
   type ComponentsConfigResult,
   findAliasPrefix,
   findImportedFile,
+  findShadcnPrefix,
   parseComponentsConfig,
   resolveTsconfigAlias,
 } from "./paths";
@@ -78,7 +79,12 @@ export function planComponentsFile(
     kind = "shadcn";
   }
 
-  const prefix = findAliasPrefix(appDir);
+  const folderPrefix = findAliasPrefix(appDir);
+  // Only shadcn writes the file of a new app, with the alias that it picks.
+  const prefix =
+    kind === "shadcn" && folderPrefix !== null
+      ? (findShadcnPrefix(appDir) ?? folderPrefix)
+      : folderPrefix;
   if (prefix === null) {
     return stop(
       'tsconfig.json has no import alias for the source folder, such as "~/*": ["./src/*"].',
@@ -278,14 +284,77 @@ function isDesign(node: postcss.ChildNode): boolean {
   return !SETUP_RULES.has(node.name);
 }
 
-/** In a CSS module, a variable of a class belongs to one component. */
+/**
+ * False when each variable of the file belongs to one component. In a CSS module
+ * that is a variable of a class. In another file, it is a variable that only the
+ * rules of one class set and use. Tailwind CSS reads `@theme` in both.
+ */
 function setsVariables(root: postcss.Root, path: string): boolean {
   const isModule = path.endsWith(".module.css");
+  const uses = new Map<string, (string | null)[]>();
+  const settings: { name: string; className: string | null }[] = [];
   let found = false;
-  root.walkDecls(/^--/, ({ parent }) => {
-    found ||=
-      !isModule ||
-      (parent instanceof postcss.Rule && /:root|:global/.test(parent.selector));
+  root.walkDecls((declaration) => {
+    const { parent, prop, value } = declaration;
+    const className = classOf(declaration);
+    if (prop.startsWith("--")) {
+      settings.push({ name: prop, className });
+      found ||= isModule
+        ? isInTheme(declaration) ||
+          (parent instanceof postcss.Rule &&
+            /:root|:global/.test(parent.selector))
+        : className === null;
+    }
+    for (const [, name = ""] of value.matchAll(/var\(\s*(--[\w-]+)/g))
+      uses.set(name, [...(uses.get(name) ?? []), className]);
   });
-  return found;
+  if (found || isModule) return found;
+  return settings.some(({ name, className }) => {
+    const users = uses.get(name);
+    // Without a use here, another file has to use it.
+    if (users === undefined) return true;
+    const setters = settings
+      .filter((other) => other.name === name)
+      .map((other) => other.className);
+    return [...users, ...setters].some((user) => !isPartOf(user, className));
+  });
+}
+
+/** What the node is in, from the inside out. */
+function parentsOf(node: postcss.Node): postcss.Node[] {
+  return node.parent ? [node.parent, ...parentsOf(node.parent)] : [];
+}
+
+function isInTheme(node: postcss.ChildNode): boolean {
+  return parentsOf(node).some(
+    (parent) => parent instanceof postcss.AtRule && parent.name === "theme",
+  );
+}
+
+/**
+ * The class that the outermost rule around a node starts with, or null. The
+ * class of a theme, such as `.dark`, is no component.
+ */
+function classOf(node: postcss.ChildNode): string | null {
+  const outermost = parentsOf(node).findLast(
+    (parent) => parent instanceof postcss.Rule,
+  );
+  const names = (outermost?.selectors ?? []).map(
+    (selector) => /^\.([\w-]+)/.exec(selector)?.[1] ?? null,
+  );
+  const component = names.find((name) =>
+    names.every((other) => isPartOf(other, name)),
+  );
+  return !component || /dark|light|theme/i.test(component) ? null : component;
+}
+
+/** `.card__title` and `.card--wide` are parts of `.card`. */
+function isPartOf(name: string | null, component: string | null): boolean {
+  return (
+    name !== null &&
+    component !== null &&
+    (name === component ||
+      name.startsWith(`${component}__`) ||
+      name.startsWith(`${component}--`))
+  );
 }

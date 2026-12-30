@@ -380,13 +380,15 @@ async function checkEslint(
   diagnostics: Diagnostic[],
 ): Promise<void> {
   const file = findRouteFile(appDir, config.paths.routes);
-  const report = (message: string) =>
+  const report = (message: string, fix?: string) =>
     diagnostics.push({
       id: "eslint.preset-missing",
       severity: "error",
       message,
       file: findConfigFile(appDir, "eslint.config") ?? undefined,
-      fix: 'Add { ignores: ["storybook-static/**"] } and ...designKit({ rootDir: import.meta.dirname }) from "@devdogsuga/design-kit/eslint" to the ESLint config.',
+      fix:
+        fix ??
+        'Add { ignores: ["storybook-static/**"] } and ...designKit({ rootDir: import.meta.dirname }) from "@devdogsuga/design-kit/eslint" to the ESLint config.',
     });
 
   const { command, args } = localCommand(appDir, "eslint", [
@@ -395,6 +397,13 @@ async function checkEslint(
   ]);
   const output = await run(command, args, { cwd: appDir });
   if (output.exitCode !== 0) {
+    if (!isInstalled(appDir, "eslint")) {
+      report(
+        "ESLint is not installed, so no rule checks the imports of drafts.",
+        "Add eslint to devDependencies in package.json and install the packages.",
+      );
+      return;
+    }
     report(
       `ESLint could not read its config for ${file}:\n${combinedOutput(output)}`,
     );
@@ -2506,15 +2515,8 @@ export function localCommand(
   tool: string,
   args: readonly string[],
 ): CommandLine {
-  const candidates =
-    process.platform === "win32" ? [`${tool}.cmd`, tool] : [tool];
-  for (let folder = resolve(appDir); ; folder = dirname(folder)) {
-    for (const candidate of candidates) {
-      const file = join(folder, "node_modules", ".bin", candidate);
-      if (existsSync(file)) return { command: file, args: [...args] };
-    }
-    if (dirname(folder) === folder) break;
-  }
+  const file = findInstalledTool(appDir, tool);
+  if (file !== null) return { command: file, args: [...args] };
   // Yarn Plug'n'Play has no node_modules folder.
   const runner = {
     npm: ["npx", "--no", "--"],
@@ -2525,6 +2527,34 @@ export function localCommand(
     bun: ["bun", "x", "--no-install"],
   }[detectPackageManager(appDir)];
   return { command: runner[0]!, args: [...runner.slice(1), tool, ...args] };
+}
+
+/** The file of a tool in the nearest node_modules/.bin that has it. */
+function findInstalledTool(appDir: string, tool: string): string | null {
+  const candidates =
+    process.platform === "win32" ? [`${tool}.cmd`, tool] : [tool];
+  for (const folder of foldersUpFrom(appDir)) {
+    for (const candidate of candidates) {
+      const file = join(folder, "node_modules", ".bin", candidate);
+      if (existsSync(file)) return file;
+    }
+  }
+  return null;
+}
+
+/** With Yarn Plug'n'Play, only Yarn knows, so the answer is true. */
+function isInstalled(appDir: string, tool: string): boolean {
+  return (
+    findInstalledTool(appDir, tool) !== null ||
+    foldersUpFrom(appDir).some((folder) => existsSync(join(folder, ".pnp.cjs")))
+  );
+}
+
+/** The folder and each one that it is in. */
+function foldersUpFrom(path: string): string[] {
+  const folder = resolve(path);
+  const parent = dirname(folder);
+  return parent === folder ? [folder] : [folder, ...foldersUpFrom(parent)];
 }
 
 /** Command line that downloads a pinned package and runs it once. */

@@ -580,6 +580,8 @@ async function initialize(
       cnAlias ? cnPlugin : null,
       result,
     ));
+  if (hasUnitProject)
+    await checkTestInclude(files, config.paths.foundations, result);
   configurePackageJson(files, {
     hasUnitProject,
     hasStoryTests,
@@ -1940,6 +1942,8 @@ const UNIT_PROJECT = `{
   test: { name: "unit" },
 }`;
 
+const UNIT_SCRIPT = "vitest run --project unit";
+
 /** Projects that `test.projects` has whichever way the config file runs. */
 interface TestProjects {
   /** A project whose `test.name` is "unit", which `--project unit` needs. */
@@ -2224,6 +2228,10 @@ async function configureVitest(
     (parse(files.read("package.json")!) as Manifest).scripts ?? {};
   const askFor = (edit: string) => {
     result.nextSteps.push(edit);
+    if (test === undefined)
+      result.nextSteps.push(
+        `After that edit, add the script "test": "${UNIT_SCRIPT}" to package.json.`,
+      );
     const scoped = scopeTestScript(test);
     if (scoped === null) return;
     result.nextSteps.push(
@@ -2324,6 +2332,91 @@ test: {
   return hasUnitProject;
 }
 
+/** Says when the project named "unit" does not run the test of Design-Kit. */
+async function checkTestInclude(
+  files: ProjectFiles,
+  foundations: string,
+  result: CommandResult,
+): Promise<void> {
+  const name = posix.join(normalizePath(foundations), "design-kit.test");
+  const test = findConfigFile(files.appDir, name) ?? `${name}.ts`;
+  const file =
+    findConfigFile(files.appDir, "vitest.config") ??
+    (files.read("vitest.config.ts") === null
+      ? findConfigFile(files.appDir, "vite.config")
+      : "vitest.config.ts");
+  const text = file && files.read(file);
+  if (!file || !text) return;
+  await editSource(file, text, (source) => {
+    const patterns = readUnitPatterns(source);
+    if (
+      patterns !== null &&
+      patterns.length > 0 &&
+      !picomatch(patterns, { dot: true })(test)
+    )
+      result.nextSteps.push(
+        `Add "${test}" to the include of the unit tests in ${file}. No pattern there matches it, so the contrast test does not run.`,
+      );
+    return true;
+  });
+}
+
+/**
+ * The `include` of the project named "unit". Empty for the default of Vitest,
+ * which has each test file. Null when only running the config shows it.
+ */
+function readUnitPatterns(source: Source): string[] | null {
+  const { Node } = loadTsMorph();
+  const readPatterns = (test: TsMorph.Node | string): string[] | null => {
+    if (test === "absent") return [];
+    if (typeof test === "string" || !Node.isObjectLiteralExpression(test))
+      return null;
+    const include = readProperty(test, "include");
+    if (include === "absent") return [];
+    const list =
+      typeof include === "string" ? undefined : resolveStatic(include);
+    if (!Node.isArrayLiteralExpression(list)) return null;
+    const patterns = list
+      .getElements()
+      .flatMap((item) =>
+        Node.isStringLiteral(item) || Node.isNoSubstitutionTemplateLiteral(item)
+          ? [item.getLiteralValue().replace(/^\.\//, "")]
+          : [],
+      );
+    return patterns.length === list.getElements().length ? patterns : null;
+  };
+
+  const shared = readPatterns(findValue(source, ["test"]));
+  const projects = findValue(source, ["test", "projects"]);
+  if (projects === "absent" || shared === null) return shared;
+  const list =
+    typeof projects === "string" ? undefined : resolveStatic(projects);
+  if (!Node.isArrayLiteralExpression(list)) return null;
+  for (const item of list.getElements()) {
+    const project = resolveStatic(item);
+    if (!Node.isObjectLiteralExpression(project)) continue;
+    const test = readProperty(project, "test");
+    if (typeof test === "string" || !Node.isObjectLiteralExpression(test))
+      continue;
+    const name = readProperty(test, "name");
+    if (typeof name === "string" || !/^["'`]unit["'`]$/.test(name.getText()))
+      continue;
+    const own = readPatterns(test);
+    const base = readProperty(project, "extends");
+    if (own === null || base === "unknown") return null;
+    if (
+      base === "absent" ||
+      (typeof base !== "string" && base.getText() === "false")
+    )
+      return own;
+    // Vitest joins both lists for `extends: true`. A path names another file.
+    return typeof base !== "string" && base.getText() === "true"
+      ? [...shared, ...own]
+      : null;
+  }
+  return null;
+}
+
 function renderVitestConfig(aliases: Record<string, string>): string {
   const entries = Object.entries(aliases).map(
     ([find, folder]) =>
@@ -2361,6 +2454,7 @@ function configurePackageJson(
     ["build-storybook", "storybook build"],
     ["review", "design-kit review"],
   ];
+  if (hasUnitProject) wantedScripts.push(["test", UNIT_SCRIPT]);
   if (hasStoryTests)
     wantedScripts.splice(2, 0, [
       "test:stories",

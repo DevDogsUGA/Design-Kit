@@ -1417,6 +1417,54 @@ export default defineConfig([
     expect(readPackage().scripts.test).toContain("--project unit");
   });
 
+  describe("the include of the unit tests", () => {
+    const TEST = "src/design/design-kit.test.ts";
+    const NOTE = `Add "${TEST}" to the include`;
+    const nextSteps = async (config: string) => {
+      writeProject();
+      write("vitest.config.ts", config);
+      return (await init()).nextSteps.join("\n");
+    };
+
+    it.each([
+      'export default { test: { include: ["tests/**/*.test.ts"] } };\n',
+      'const tests = ["tests/**"];\nexport default { test: { include: tests } };\n',
+      'export default { test: { projects: [{ test: { name: "unit", include: ["tests/**"] } }] } };\n',
+      'export default { test: { include: ["tests/**"], projects: [{ extends: true, test: { name: "unit" } }] } };\n',
+    ])("leaves the test of Design-Kit out in %j", async (config) => {
+      expect(await nextSteps(config)).toContain(NOTE);
+    });
+
+    it.each([
+      "export default {};\n",
+      'export default { test: { include: ["./src/**/*.test.ts"] } };\n',
+      'export default { test: { include: ["tests/**", "src/**/*.{test,spec}.?(c|m)[jt]s?(x)"] } };\n',
+      'export default { test: { include: ["tests/**"], projects: [{ test: { name: "unit" } }] } };\n',
+      'export default { test: { include: ["tests/**"], projects: [{ extends: true, test: { name: "unit", include: ["src/**"] } }] } };\n',
+      // Only running the file shows these.
+      "export default { test: { include: [...shared] } };\n",
+      'export default { test: { projects: [{ extends: "./base.ts", test: { name: "unit", include: ["tests/**"] } }] } };\n',
+    ])("has the test of Design-Kit, or may have it, in %j", async (config) => {
+      expect(await nextSteps(config)).not.toContain(NOTE);
+    });
+  });
+
+  it("adds a test script to an app without one", async () => {
+    writeProject({ packageJson: { scripts: {} } });
+    await init();
+    expect(readPackage().scripts.test).toBe("vitest run --project unit");
+  });
+
+  it("asks for a test script when a person must add the project", async () => {
+    writeProject({ packageJson: { scripts: {} } });
+    write("vitest.config.ts", "export default mergeConfig(a, b);\n");
+    const { nextSteps } = await init();
+    expect(readPackage().scripts).not.toHaveProperty("test");
+    expect(nextSteps.join("\n")).toContain(
+      'add the script "test": "vitest run --project unit"',
+    );
+  });
+
   describe("a project named unit", () => {
     const storybook = 'createStorybookTestProject({ rootDir: "." })';
 
@@ -2838,6 +2886,15 @@ describe("a dark theme under another selector than .dark", () => {
     expect(await report(["light"])).not.toContain("scopes");
   });
 
+  it.each([
+    "/* .dark { --background: #111; } */\n",
+    '[data-theme="dark"] { color-scheme: dark; }\n',
+  ])("finds no dark theme in %j", async (css) => {
+    writeProject({ css: LIGHT + css });
+    expect(await report()).not.toContain("scopes");
+    expect(readDesignKitConfig(app).colorSchemes).toEqual(["light"]);
+  });
+
   const PREVIEW = ".storybook/preview.ts";
   const template = () =>
     readFileSync(join(root, "templates/storybook/preview.ts"), "utf8");
@@ -3359,6 +3416,47 @@ describe("an app with its own styles and no components.json", () => {
   });
 
   it.each([
+    ".logo { --logo-size: 6rem; width: var(--logo-size); }",
+    ".logo { --logo-size: 6rem; }\n@media (width > 40rem) { .logo { --logo-size: 8rem; } }\n.logo img, .logo__mark { width: var(--logo-size); }",
+    "@layer components { .logo { --logo-size: 6rem; & img { width: var(--logo-size); } } }",
+  ])("runs shadcn init beside a variable of one component: %s", async (css) => {
+    writeStyledProject({ css: BARE_CSS });
+    write("src/App.css", css);
+    const run = createRun();
+    await init({}, { run });
+    expect(run.mock.calls[0]?.[1]).toContain("shadcn@4.24.1");
+  });
+
+  it.each([
+    ".app { --size: 6rem; }\n.card { width: var(--size); }",
+    ".app { --size: 6rem; }",
+    ".app, body { --size: 6rem; width: var(--size); }",
+    ".night { --size: 1px; }\n.card { --size: 6rem; width: var(--size); }",
+    ".dark { --size: 6rem; width: var(--size); }",
+    ":root { --size: 6rem; }\n.card { width: var(--size); }",
+  ])("stops for a variable of more than one component: %s", async (css) => {
+    writeStyledProject({ css: BARE_CSS });
+    write("src/App.css", css);
+    const result = await init();
+    expect(result.exitCode).toBe(2);
+    expect(result.diagnostics[0]?.message).toContain(
+      "the variables are in src/App.css",
+    );
+  });
+
+  it("stops for @theme in a CSS module, which shadcn would override", async () => {
+    writeStyledProject({ css: BARE_CSS });
+    write("src/card.module.css", "@theme { --color-primary: #c00; }");
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result.exitCode).toBe(2);
+    expect(result.diagnostics[0]?.message).toContain(
+      "the variables are in src/card.module.css",
+    );
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.each([
     [
       "several files import Tailwind CSS",
       () => write("src/admin.css", OWN_CSS),
@@ -3672,6 +3770,18 @@ describe("--dry-run", () => {
     const result = await init();
     expect(plan.created).toEqual(result.created);
     expect([...plan.updated].sort()).toEqual([...result.updated].sort());
+  });
+
+  it.each([
+    [{ "@app/*": ["app/*"], "@/*": ["./src/*"] }, "src/components/ui"],
+    [{ "@/*": ["src/*"] }, "src/components/ui"],
+    [{ "@/*": ["./src/*"], "~/*": ["./*"] }, "src/components/ui"],
+  ])("names the folder that shadcn picks for %j", async (aliases, folder) => {
+    writeProject({ css: BARE_CSS });
+    rmSync(join(app, "components.json"));
+    writeJson("tsconfig.json", { compilerOptions: { paths: aliases } });
+    const plan = await init({ dryRun: true });
+    expect(plan.created).toContain(`${folder}/.gitkeep`);
   });
 
   it("uses the paths that shadcn init would write", async () => {

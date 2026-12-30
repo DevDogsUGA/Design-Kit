@@ -520,7 +520,25 @@ describe("eslint.preset-missing", () => {
     expect(diagnostic.message).toContain(pattern);
   });
 
+  it("says that ESLint is missing when no folder has it", async () => {
+    // pnpm prints the first line for a command that it does not find.
+    const run = vi.fn<RunCommandFn>(async (_, args) =>
+      args.includes("--print-config")
+        ? { exitCode: 1, stdout: "undefined\n", stderr: "" }
+        : { exitCode: 0, stdout: "", stderr: "" },
+    );
+    const { message, fix } = await onlyDiagnostic(run);
+    expect(message).toContain("ESLint is not installed");
+    expect(message).not.toContain("undefined");
+    expect(fix).toContain("Add eslint to devDependencies");
+
+    // Yarn Plug'n'Play has no folder with the files of a package.
+    write(".pnp.cjs", "");
+    expect((await onlyDiagnostic(run)).message).toContain("could not read");
+  });
+
   it("reports an ESLint that fails", async () => {
+    write("node_modules/.bin/eslint", "");
     const run = vi.fn<RunCommandFn>(async (_, args) =>
       args.includes("--print-config")
         ? { exitCode: 2, stdout: "", stderr: "Bad config" }
