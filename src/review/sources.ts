@@ -502,10 +502,11 @@ export function createSourceReader({
         : { by: target.manifest, path: lineOf(target) };
     }
 
-    const lineOf = (target: Extract<Target, { kind: "file" }>): string =>
-      target.builtAs === undefined
+    function lineOf(target: Extract<Target, { kind: "file" }>): string {
+      return target.builtAs === undefined
         ? pathInHash(target.file)
         : `${pathInHash(target.file)} for ${target.builtAs}`;
+    }
 
     /** Keeps what a target says about the item, and gives the files behind it. */
     function note(

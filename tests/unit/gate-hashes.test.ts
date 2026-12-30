@@ -254,6 +254,26 @@ const standInsOf = (item: ReviewHash) =>
   item.kind === "known" ? item.standIns : null;
 
 describe("the review hash", () => {
+  it("reads a story whose component comes from an index in another folder", async () => {
+    const entry = "apps/web/src/pages/one.stories.tsx";
+    const component = "apps/web/src/ui/plain.tsx";
+    const { after, changes } = await between(
+      {
+        "apps/web/src/ui/index.ts": 'export { Plain } from "./plain";',
+        [entry]:
+          'import { Plain } from "../ui"; export default { component: Plain };',
+      },
+      { [component]: "export const Plain = () => 2;" },
+    );
+    expect(after[entry]).toMatchObject({
+      kind: "known",
+      files: {
+        [component]: hashSource(Buffer.from("export const Plain = () => 2;")),
+      },
+    });
+    expect(changes["pages/one"]).toBe("changed");
+  });
+
   it("covers the files of an item by their paths from the root", () => {
     const item = base["apps/web/src/ui/plain.stories.tsx"];
     if (item?.kind !== "known") throw new Error("The item is unknown");
