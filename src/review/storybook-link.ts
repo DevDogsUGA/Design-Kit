@@ -73,7 +73,7 @@ export function createStorybookLink({
     } catch {
       return { kind: "gone" };
     }
-    // The addon of Design-Kit answers this while Storybook ends.
+    // A server that ends or still starts can answer with this.
     if (response.status === 503) return { kind: "gone" };
     if (!response.ok)
       throw new HttpError(
