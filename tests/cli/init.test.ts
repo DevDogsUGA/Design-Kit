@@ -2577,6 +2577,13 @@ describe("an app without Tailwind CSS", () => {
     expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
   });
 
+  it("leaves out the CSS of another package inside the app", async () => {
+    writePlain({ "deck/theme/style.css": ":root { --a: 1px; }\n" });
+    writeJson("deck/package.json", { name: "deck" });
+    expect((await init()).ok).toBe(true);
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
+  });
+
   it("asks which file is the theme", async () => {
     writePlain({ "src/other.css": ":root { --a: 1px; }\n" });
     const selectTheme = vi.fn(async () => "src/other.css");

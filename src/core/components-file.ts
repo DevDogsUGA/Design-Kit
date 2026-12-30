@@ -1,5 +1,5 @@
-import { globSync, readFileSync } from "node:fs";
-import { basename, join, normalize, sep } from "node:path";
+import { existsSync, globSync, readFileSync } from "node:fs";
+import { basename, dirname, join, normalize, sep } from "node:path";
 import postcss from "postcss";
 import {
   type ComponentsConfigResult,
@@ -107,8 +107,8 @@ export function planComponentsFile(
 
 /**
  * The CSS files that can be the theme of an app without Tailwind CSS: those that
- * set variables for more than one component. `importsTailwind` is true when a
- * file of the app does.
+ * set variables for more than one component, and that belong to no other package
+ * inside the app. `importsTailwind` is true when a file of the app does.
  */
 export function findPlainThemes(appDir: string): {
   importsTailwind: boolean;
@@ -117,8 +117,17 @@ export function findPlainThemes(appDir: string): {
   const files = findStyleFiles(appDir);
   return {
     importsTailwind: files.some((file) => file.isEntry),
-    themes: files.filter((file) => file.hasTheme).map(({ path }) => path),
+    themes: files
+      .filter(({ hasTheme, path }) => hasTheme && !isInPackage(appDir, path))
+      .map(({ path }) => path),
   };
+}
+
+/** True when a folder between the app and the file has its own package.json. */
+function isInPackage(appDir: string, path: string): boolean {
+  for (let folder = dirname(path); folder !== "."; folder = dirname(folder))
+    if (existsSync(join(appDir, folder, "package.json"))) return true;
+  return false;
 }
 
 function stop(reason: string): ComponentsPlan {
