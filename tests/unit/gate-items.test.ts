@@ -69,14 +69,6 @@ describe("listDecideItems", () => {
     ]);
   });
 
-  it("says that it does not see behind an unchanged story of another type", () => {
-    const story = { ...unknown("1", "Nobody can read it"), isOnlyStory: true };
-    const all = { a: story, b: story, c: known("1") };
-    expect(listDecideItems(all, all).notes).toEqual([
-      "The check cannot read the type of the story a and 1 more. The story did not change, so nothing waits for it, but a change of the files behind it is not noticed.",
-    ]);
-  });
-
   it("has no trouble with a story that has the name of a method", () => {
     const head = Object.fromEntries([["constructor", known("1")]]);
     expect(listDecideItems({}, head).items).toEqual([

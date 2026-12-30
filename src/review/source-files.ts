@@ -13,7 +13,7 @@ import {
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { readComponentFile } from "../core/component-files";
 import { listNames, pickComponent } from "../core/find-component";
-import type { DesignKitConfig } from "../core/config";
+import { CONFIG_FILE_NAME, type DesignKitConfig } from "../core/config";
 import {
   besideStyle,
   COMPONENT_FILE,
@@ -52,7 +52,7 @@ import { splitPackageSpecifier } from "../core/theme-files";
 import { runCommand, sha256 } from "../core/transaction";
 import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside, readCommitFiles } from "./commit-files";
-import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "./contract";
+import { APPROVALS_FOLDER } from "./contract";
 import { isPlainPackage } from "./package-names";
 import {
   findPackageSources,
@@ -172,6 +172,9 @@ export type ImportInfo = Pick<
   ModuleSpecifier,
   "loader" | "rule" | "isUnclear" | "isOptional" | "isUrl" | "isWorker"
 >;
+
+/** `about` is the file that the note names, when it is about only one. */
+export type OnNote = (note: string, about?: string) => void;
 
 /** Everything that the repository has of one package. */
 export type BuiltTarget = Extract<Target, { kind: "built" }>;
@@ -343,10 +346,11 @@ export function readsOnlyBytes(
 export const needsPackageFiles = (file: string): boolean =>
   ![...HAS_READER, ...HAS_NO_IMPORTS].some((type) => type.test(file));
 
-/** True for what the studio writes in the folder of any app. */
-const isStudioFile = (path: string): boolean =>
-  basename(path) === DESIGN_FILE_NAME ||
-  path.split("/").includes(APPROVALS_FOLDER);
+/** Approvals and designs in the folder of an app, which is the first group. */
+const REVIEW_FILE =
+  /^(.*\/)?(?:design-approvals\/[^/]+\.json|design-review\.json)$/;
+/** The studio writes these too. A commit counts them, so it can hide nothing. */
+const STUDIO_FILE = /^(.*?\/)?(?:\.design-kit\/.+|design-kit\.json)$/;
 /** A path inside a quoted string, or a relative path without quotes. */
 const SOURCE_PATH =
   /"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`\r\n]+)`|(?:^|[\s(<])((?:\.{1,2}[/\\])+[^\s)>;,]+)/gm;
@@ -372,7 +376,7 @@ export function createSourceFiles(
     /** Only with `commit`, and never from a commit that nobody trusts. */
     packageSources?: PackageSources;
     /** Gets a whole sentence for each source that is not there. */
-    onNote?: (note: string) => void;
+    onNote?: OnNote;
   },
   finder = createPackageFinder(commit),
 ): SourceFiles {
@@ -1136,7 +1140,9 @@ export function createSourceFiles(
 
     /** An approval of an item would otherwise change its own hash. */
     const withoutApprovals = (files: readonly string[]): string[] =>
-      [...new Set(files)].filter((file) => !isInside(approvals, file));
+      [...new Set(files)].filter(
+        (file) => dirname(file) !== approvals || !file.endsWith(".json"),
+      );
 
     /**
      * Every file that the commit has of a package, also a README. A setting can
@@ -1238,6 +1244,7 @@ export function createSourceFiles(
           folders[0] === index.root ? "the repository" : owners.join(", ");
         onNote(
           `Design-Kit cannot read what ${index.nameOf(file)} imports. So every file of ${scope} counts for each component that uses it.`,
+          file,
         );
       }
       fallbackByFile.set(file, targets);
@@ -1255,7 +1262,16 @@ export function createSourceFiles(
     ): BuiltTarget {
       let counted = withoutReviewFiles.get(folder);
       if (!counted) {
-        const isCounted = (file: string) => !isStudioFile(index.nameOf(file));
+        const isInApp = (file: string, type: RegExp) => {
+          const [found, app = ""] = type.exec(index.nameOf(file)) ?? [];
+          return (
+            found !== undefined &&
+            index.isFile(join(index.root, app, CONFIG_FILE_NAME))
+          );
+        };
+        const isCounted = (file: string) =>
+          !isInApp(file, REVIEW_FILE) &&
+          (commit !== undefined || !isInApp(file, STUDIO_FILE));
         counted = {
           ...target,
           files: target.files.filter(isCounted),

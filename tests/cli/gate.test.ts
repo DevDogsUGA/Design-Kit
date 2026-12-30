@@ -128,7 +128,7 @@ async function runMarko() {
   return {
     state: gate?.state,
     story: gate?.items.find(({ story }) => story.endsWith(".marko")),
-    notes: gate?.notes.filter((note) => note.includes("the type of the story")),
+    notes: gate?.notes.filter((note) => note.includes("cannot read what")),
   };
 }
 async function save(...items: RecordItem[]) {
@@ -837,10 +837,19 @@ describe("a story of a type that the check cannot read", () => {
     expect(await runMarko()).toMatchObject({
       state: "pending",
       story: {
-        state: "unknown",
-        reasons: [expect.stringContaining(".marko")],
+        state: "waiting",
+        reasons: ["Nobody with write access has approved this version."],
       },
-      notes: [],
+      notes: [expect.stringContaining(TAG)],
+    });
+  });
+
+  it("waits when another file of its package changes", async () => {
+    write(`${APP}/src/lib/behind.ts`, "export const text = 1;\n");
+    commit("Add a file");
+    expect(await runMarko()).toMatchObject({
+      state: "pending",
+      story: { state: "waiting" },
     });
   });
 

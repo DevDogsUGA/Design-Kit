@@ -19,6 +19,7 @@ import {
   type OpenFiles,
   type Problem,
   type BuiltTarget,
+  type OnNote,
   needsPackageFiles,
   readsOnlyBytes,
   STORY_SUFFIX,
@@ -159,7 +160,7 @@ export function createSourceReader({
   preview?: readonly string[];
   /** For files that the commit lacks, from a commit that someone trusts. */
   packageSources?: PackageSources;
-  onNote?: (note: string) => void;
+  onNote?: OnNote;
 }): SourceReader & PageSourceReader {
   const finder = createPackageFinder(commit);
   const scanner = createPackageScanner(finder, commit?.locate);

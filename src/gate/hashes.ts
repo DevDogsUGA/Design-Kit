@@ -44,11 +44,8 @@ import {
   type ItemSources,
   type SourceItem,
 } from "../review/sources";
-import {
-  findPreviewFiles,
-  type OnNote,
-  readStoriesConfig,
-} from "./storybook-files";
+import type { OnNote } from "../review/source-files";
+import { findPreviewFiles, readStoriesConfig } from "./storybook-files";
 
 export type ReviewHash =
   | {
@@ -99,7 +96,7 @@ export interface ReviewHashOptions {
    * makes no item unknown, such as a story that only code names. Show them to
    * the person who reads the result.
    */
-  onNote?: (note: string) => void;
+  onNote?: OnNote;
 }
 
 /** Settings that decide where imports lead. A link would hide them. */

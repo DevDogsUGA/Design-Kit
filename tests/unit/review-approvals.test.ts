@@ -348,6 +348,49 @@ describe("an item with a file whose imports nobody can read", () => {
     await isCurrent(approvals["routes-home"]!);
   });
 
+  it("keeps its approval when Approve takes a draft off the coverage list", async () => {
+    files();
+    configure([`${DRAFT}/button.tsx`]);
+    const page = component("src/routes", "home", {
+      code: 'import "../lib/ink.styl";\n',
+    });
+    const draft = component(DRAFT, "button");
+    expect((await approve(page)).outcome).toMatchObject({ ok: true });
+    expect((await approve(draft)).outcome).toMatchObject({ ok: true });
+    const { approvals } = await readApprovals(dir);
+    await isCurrent(approvals["routes-home"]!);
+  });
+
+  it("keeps its approval while the studio saves its own files", async () => {
+    files();
+    const page = component("src/routes", "home", {
+      code: 'import "../lib/ink.styl";\n',
+    });
+    const { outcome } = await approve(page);
+    if (!outcome.ok) throw new Error(outcome.error);
+    write(".design-kit/review.json", "{}");
+    write("design-review.json", "{}");
+    write("design-approvals/other.json", "{}");
+    configure([`${UI}/other.tsx`]);
+    await isCurrent(outcome.approval);
+  });
+
+  it("opens again after a withdrawal changes a story of the package", async () => {
+    files();
+    const page = component("src/routes", "home", {
+      code: 'import "../lib/ink.styl";\n',
+    });
+    expect((await approve(component(DRAFT, "button"))).outcome.ok).toBe(true);
+    const { outcome } = await approve(page);
+    if (!outcome.ok) throw new Error(outcome.error);
+    const story = `${UI}/button.stories.tsx`;
+    expect(await withdraw(item(story, "ui-button"))).toBeNull();
+    const { [story]: now, ...rest } = await reviewOf(page);
+    const { [story]: before, ...others } = outcome.approval.files;
+    expect(now).not.toBe(before);
+    expect(rest).toEqual(others);
+  });
+
   it.each([true, false])(
     "moves a draft, with its files in Git: %s",
     async (isTracked) => {

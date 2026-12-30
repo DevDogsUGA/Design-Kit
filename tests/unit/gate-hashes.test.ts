@@ -4677,13 +4677,39 @@ describe("files that count by how Vite loads them", () => {
     ],
     [
       "an approval in the package",
-      { [storyFile]: usesZig, [`${asset}/input.zig`]: "" },
+      {
+        [storyFile]: usesZig,
+        [`${asset}/input.zig`]: "",
+        "packages/shared/design-kit.json": "{}",
+      },
       {
         "apps/web/design-approvals/other.json": "{}",
         "apps/web/design-review.json": "{}",
         "packages/shared/design-approvals/other.json": "{}",
       },
       "unchanged",
+    ],
+    ...[
+      "apps/web/design-approvals/behind.zig",
+      "apps/web/src/design-approvals/behind.json",
+      "packages/shared/src/design-approvals/behind.zig",
+      "packages/shared/design-review.json",
+      "apps/web/.design-kit/behind.zig",
+    ].map((path): [string, Files, Files, "changed"] => [
+      `${path}, which is no file of the studio`,
+      { [storyFile]: usesZig, [`${asset}/input.zig`]: "", [path]: "one" },
+      { [path]: "two" },
+      "changed",
+    ]),
+    [
+      "the repository for a file outside every package",
+      {
+        [storyFile]: usesZig.replace("..", "../../../.."),
+        "reference/input.zig": "",
+        [loose]: "one",
+      },
+      { [loose]: "two" },
+      "changed",
     ],
   ])("looks at %s", async (_, files, edit, change) => {
     const { before, after } = await between(files, edit);

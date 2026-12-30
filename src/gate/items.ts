@@ -49,7 +49,11 @@ export async function readDecideItems({
     onNote: (note: string) => void unread.add(note),
   };
   const after = await readReviewHashes({ ...options, root: head });
-  const before = await readBaseHashes({ ...options, root: base });
+  const before = await readBaseHashes({
+    ...{ ...options, root: base },
+    // The head names each such file that is still there.
+    onNote: (note, about) => about === undefined && options.onNote(note),
+  });
   if (!isDeepStrictEqual(readPackageSources(join(head, app)), packageSources))
     unread.add(
       "The pull request changes review.packageSources in design-kit.json. The check uses the value of the default branch, so the new one starts after the merge.",

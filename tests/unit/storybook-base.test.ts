@@ -217,7 +217,6 @@ it("imports no React and no framework of Storybook", async () => {
     );
   expect(imports.sort()).toEqual([
     "jsonc-parser",
-    "postcss",
     "semver",
     "storybook/manager-api",
     "storybook/theming/create",
