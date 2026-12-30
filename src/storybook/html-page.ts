@@ -1,3 +1,5 @@
+import postcss from "postcss";
+
 /**
  * Shows a page that a server sends as HTML inside a story. This file loads no
  * React. The markup is in the page of the preview and not in a frame, so
@@ -13,12 +15,8 @@ export interface HtmlPageSource {
   globals?: Record<string, unknown>;
 }
 
-interface MountedPage {
-  /** False for a root that the story puts into the document later. */
-  wasInDocument: boolean;
-  unmount: () => void;
-}
-const mounted = new Map<HTMLElement, MountedPage>();
+const mounted = new WeakMap<HTMLElement, () => void>();
+let nextScope = 0;
 
 /**
  * Puts the page into `root` and runs its script. Returns a function that takes
@@ -31,9 +29,7 @@ export function mountHtmlPage(
   root: HTMLElement,
   { html, css, script, globals = {} }: HtmlPageSource,
 ): () => void {
-  // Storybook can drop the root of a story without a call of `unmount`.
-  for (const [other, { wasInDocument, unmount }] of mounted)
-    if (other === root || (wasInDocument && !other.isConnected)) unmount();
+  mounted.get(root)?.();
   if (script !== undefined && !root.isConnected)
     throw new Error(
       "mountHtmlPage needs a root that is already in the document, because the script of the page looks for its elements there. Append the root first.",
@@ -41,24 +37,35 @@ export function mountHtmlPage(
 
   const undo: (() => void)[] = [];
   const unmount = () => {
-    if (mounted.get(root)?.unmount !== unmount) return;
+    if (mounted.get(root) !== unmount) return;
     mounted.delete(root);
     for (const step of undo.reverse()) step();
     root.replaceChildren();
   };
-  mounted.set(root, { wasInDocument: root.isConnected, unmount });
+  mounted.set(root, unmount);
 
   try {
-    if (css !== undefined) undo.push(addStyles(css));
+    undo.push(observeRemoval(root, unmount));
+    if (css !== undefined) undo.push(addStyles(root, css));
     root.innerHTML = html;
     undo.push(keepForms(root), keepLinks(root));
     if (script !== undefined) {
-      const timers = createTimers(() => {
-        if (!root.isConnected) unmount();
-        return root.isConnected;
-      });
-      undo.push(timers.stop);
-      undo.push(runScript(script, { ...timers.functions, ...globals }));
+      const listeners = trackScriptListeners(root);
+      const timers = createTimers(listeners.run);
+      undo.push(listeners.remove, timers.stop);
+      const pageWindow = windowWithTimers(window, timers.functions);
+      runScript(
+        listeners.run,
+        script,
+        {
+          ...timers.functions,
+          window: pageWindow,
+          self: pageWindow,
+          globalThis: pageWindow,
+          ...globals,
+        },
+        pageWindow,
+      );
     }
   } catch (error) {
     unmount();
@@ -67,11 +74,74 @@ export function mountHtmlPage(
   return unmount;
 }
 
-function addStyles(css: string): () => void {
-  const style = document.createElement("style");
-  style.textContent = css;
-  document.head.append(style);
-  return () => style.remove();
+function observeRemoval(root: HTMLElement, unmount: () => void): () => void {
+  let wasConnected = root.isConnected;
+  const observer = new MutationObserver((records) => {
+    if (root.isConnected) wasConnected = true;
+    else if (
+      wasConnected ||
+      records.some(({ addedNodes }) =>
+        [...addedNodes].some((node) => node === root || node.contains(root)),
+      )
+    )
+      unmount();
+  });
+  observer.observe(root.ownerDocument, { childList: true, subtree: true });
+  const tree = root.getRootNode();
+  if (tree instanceof ShadowRoot)
+    observer.observe(tree, { childList: true, subtree: true });
+  return () => observer.disconnect();
+}
+
+const PAGE_SCOPE = "data-design-kit-page";
+const PAGE_GLOBAL_RULE =
+  /^(?:font-face|(?:-webkit-)?keyframes|import|namespace|charset)$/i;
+const ROOT_SELECTOR =
+  /^(?:html|body|:root)(?=$|[\s.#:[>+~])(?:(?:\s*>\s*|\s+)(?:html|body)(?=$|[\s.#:[>+~]))?/i;
+
+function addStyles(root: HTMLElement, css: string): () => void {
+  const { ownerDocument } = root;
+  const style = ownerDocument.createElement("style");
+  const before = root.getAttribute(PAGE_SCOPE);
+  const scope = String(++nextScope);
+  style.textContent = scopeStyles(css, `[${PAGE_SCOPE}="${scope}"]`);
+  root.setAttribute(PAGE_SCOPE, scope);
+  ownerDocument.head.append(style);
+  return () => {
+    style.remove();
+    if (before === null) root.removeAttribute(PAGE_SCOPE);
+    else root.setAttribute(PAGE_SCOPE, before);
+  };
+}
+
+function scopeStyles(css: string, scope: string): string {
+  let sheet: postcss.Root;
+  try {
+    sheet = postcss.parse(css);
+  } catch {
+    return `@scope (${scope}) {\n${css}\n}`;
+  }
+  // These at-rules define names or load sheets at document level.
+  const global = sheet.nodes
+    .filter(
+      (node) => node.type === "atrule" && PAGE_GLOBAL_RULE.test(node.name),
+    )
+    .map((node) => {
+      node.remove();
+      return (
+        node.toString() +
+        (node.type === "atrule" && node.nodes === undefined ? ";" : "")
+      );
+    });
+  sheet.walkRules((rule) => {
+    if (rule.parent?.type === "atrule" && /keyframes$/i.test(rule.parent.name))
+      return;
+    rule.selector = postcss.list
+      .comma(rule.selector)
+      .map((text) => text.replace(ROOT_SELECTOR, ":scope"))
+      .join(", ");
+  });
+  return `${global.join("\n")}\n@scope (${scope}) {\n${sheet.toString()}\n}`;
 }
 
 /** `form.submit()` fires no event, so its function has to change. */
@@ -111,12 +181,31 @@ function isDialogForm(
   form: HTMLFormElement,
   submitter: HTMLElement | null,
 ): boolean {
-  const method =
-    submitter?.getAttribute("formmethod") ?? form.getAttribute("method");
-  return method?.trim().toLowerCase() === "dialog";
+  if (
+    (submitter instanceof HTMLButtonElement ||
+      submitter instanceof HTMLInputElement) &&
+    submitter.hasAttribute("formmethod")
+  )
+    return submitter.formMethod === "dialog";
+  return form.method === "dialog";
 }
 
+interface FragmentClick {
+  before: string;
+  after: string;
+  event: MouseEvent;
+}
+
+const fragmentOwners = new WeakMap<
+  Window,
+  { root: HTMLElement; before: string; after: string }
+>();
+
 function keepLinks(root: HTMLElement): () => void {
+  const doc = root.ownerDocument;
+  const view = doc.defaultView;
+  if (!view) return () => {};
+  let click: FragmentClick | undefined;
   const onClick = (event: MouseEvent) => {
     const link = event
       .composedPath()
@@ -133,20 +222,54 @@ function keepLinks(root: HTMLElement): () => void {
       event.metaKey ||
       event.shiftKey ||
       event.altKey;
-    // The preview of Storybook has `<base target="_parent">`, which would load
-    // the preview in place of the studio, also for a place in the same page.
-    if (address.trim().startsWith("#") && !opensOther)
-      link.setAttribute("target", "_self");
-    else event.preventDefault();
+    const current = new URL(view.location.href);
+    const target = address.trim().startsWith("#")
+      ? new URL(address, doc.baseURI)
+      : null;
+    if (
+      opensOther ||
+      !target ||
+      target.origin !== current.origin ||
+      target.pathname !== current.pathname ||
+      target.search !== current.search
+    ) {
+      event.preventDefault();
+      return;
+    }
+    // The preview of Storybook has a base target of _parent.
+    link.setAttribute("target", "_self");
+    if (current.href !== target.href)
+      click = { before: current.href, after: target.href, event };
   };
-  const { pathname, search, hash } = location;
+  const claim = (from: string, to: string) => {
+    if (
+      click?.before !== from ||
+      click.after !== to ||
+      click.event.defaultPrevented
+    )
+      return;
+    const last = fragmentOwners.get(view);
+    const before =
+      last?.root === root && last.after === from ? last.before : from;
+    fragmentOwners.set(view, { root, before, after: to });
+    click = undefined;
+  };
+  const changed = ({ oldURL, newURL }: HashChangeEvent) =>
+    claim(oldURL, newURL);
   root.addEventListener("click", onClick, true);
   root.addEventListener("auxclick", onClick, true);
+  view.addEventListener("hashchange", changed);
   return () => {
     root.removeEventListener("click", onClick, true);
     root.removeEventListener("auxclick", onClick, true);
-    if (location.hash !== hash)
-      history.replaceState(history.state, "", `${pathname}${search}${hash}`);
+    view.removeEventListener("hashchange", changed);
+    if (click) claim(click.before, view.location.href);
+    const change = fragmentOwners.get(view);
+    if (change?.root === root) {
+      fragmentOwners.delete(view);
+      if (view.location.href === change.after)
+        view.history.replaceState(view.history.state, "", change.before);
+    }
   };
 }
 
@@ -155,8 +278,8 @@ interface Timers {
   stop: () => void;
 }
 
-/** Timers that run only while `isShown` returns true, and that `stop` ends. */
-function createTimers(isShown: () => boolean): Timers {
+/** Timers that stop with their page. */
+function createTimers(run: (callback: () => void) => void): Timers {
   const timeouts = new Set<number>();
   const intervals = new Set<number>();
   const frames = new Set<number>();
@@ -167,7 +290,7 @@ function createTimers(isShown: () => boolean): Timers {
     typeof handler === "function"
       ? (...args: unknown[]) => {
           onRun();
-          if (isShown()) handler.apply(window, args);
+          if (!isStopped) run(() => handler.apply(window, args));
         }
       : handler;
 
@@ -194,11 +317,11 @@ function createTimers(isShown: () => boolean): Timers {
         intervals.add(id);
         return id;
       },
-      requestAnimationFrame(run: FrameRequestCallback) {
+      requestAnimationFrame(callback: FrameRequestCallback) {
         if (isStopped) return 0;
         const id = window.requestAnimationFrame((time) => {
           frames.delete(id);
-          if (isShown()) run(time);
+          if (!isStopped) run(() => callback(time));
         });
         frames.add(id);
         return id;
@@ -213,51 +336,77 @@ function createTimers(isShown: () => boolean): Timers {
   };
 }
 
-/**
- * Runs the script in a function, so its names are gone after it and a second
- * run declares them again. The inner function lets the script declare a name
- * that is also in `globals`. Returns what removes the listeners that the script
- * added to the window and the document while it ran.
- */
+/** Window methods keep their normal receiver when called through the page. */
+function windowWithTimers(
+  view: Window,
+  timers: Record<string, unknown>,
+): Window {
+  const methods = new Map<unknown, unknown>();
+  const proxy: Window = new Proxy(view, {
+    get(target, key) {
+      if (typeof key === "string" && Object.hasOwn(timers, key))
+        return timers[key];
+      const value: unknown = Reflect.get(target, key, target);
+      if (value === target) return proxy;
+      if (typeof value !== "function" || "prototype" in value) return value;
+      if (!methods.has(value)) methods.set(value, value.bind(target));
+      return methods.get(value);
+    },
+  });
+  return proxy;
+}
+
+/** The inner function lets a script declare a name also present in `globals`. */
 function runScript(
+  execute: (callback: () => void) => void,
   script: string,
   globals: Record<string, unknown>,
-): () => void {
+  pageWindow: Window,
+): void {
   const run: unknown = new Function(
     ...Object.keys(globals),
     `return function () {\n${script}\n};\n//# sourceURL=design-kit-html-page.js`,
   )(...Object.values(globals));
-  if (typeof run !== "function") return () => {};
+  if (typeof run === "function") execute(() => run.call(pageWindow));
+}
 
-  const remove = () => {
-    for (const { removeAll } of recorded) removeAll();
+function trackScriptListeners(root: HTMLElement) {
+  const removals: (() => void)[] = [];
+  const targets = [root, document, window];
+  let stopped = false;
+  return {
+    run(callback: () => void) {
+      if (stopped) return;
+      const late: (() => void)[] = [];
+      const restore = targets.map((target) =>
+        recordListeners(target, late, removals),
+      );
+      try {
+        callback();
+        // The preview finished loading long ago.
+        for (const listener of late) listener();
+      } finally {
+        for (const undo of restore.reverse()) undo();
+      }
+    },
+    remove() {
+      stopped = true;
+      for (const removal of removals) removal();
+      removals.length = 0;
+    },
   };
-  const late: (() => void)[] = [];
-  const recorded = [window, document].map((target) =>
-    recordListeners(target, late),
-  );
-  try {
-    try {
-      run.call(window);
-    } finally {
-      for (const { restore } of recorded) restore();
-    }
-    // The preview finished loading long ago, so these events do not come again.
-    for (const listener of late) listener();
-  } catch (error) {
-    remove();
-    throw error;
-  }
-  return remove;
 }
 
 const LOAD_EVENTS = new Set(["DOMContentLoaded", "load"]);
 
-/** Notes each listener until `restore`, and removes all of them with `removeAll`. */
-function recordListeners(target: Window | Document, late: (() => void)[]) {
+/** Records listeners added during one call into the page's script. */
+function recordListeners(
+  target: HTMLElement | Window | Document,
+  late: (() => void)[],
+  removals: (() => void)[],
+): () => void {
   const own = Object.getOwnPropertyDescriptor(target, "addEventListener");
   const add = target.addEventListener.bind(target);
-  const removals: (() => void)[] = [];
   Object.defineProperty(target, "addEventListener", {
     configurable: true,
     writable: true,
@@ -267,7 +416,7 @@ function recordListeners(target: Window | Document, late: (() => void)[]) {
       options?: boolean | AddEventListenerOptions,
     ) => {
       if (listener === null) return;
-      if (LOAD_EVENTS.has(type)) {
+      if (!(target instanceof HTMLElement) && LOAD_EVENTS.has(type)) {
         late.push(() => {
           const event = new Event(type);
           if (typeof listener === "function") listener.call(target, event);
@@ -276,16 +425,12 @@ function recordListeners(target: Window | Document, late: (() => void)[]) {
         return;
       }
       add(type, listener, options);
-      removals.push(() => target.removeEventListener(type, listener, options));
+      const capture = typeof options === "boolean" ? options : options?.capture;
+      removals.push(() => target.removeEventListener(type, listener, capture));
     },
   });
-  return {
-    restore() {
-      if (own) Object.defineProperty(target, "addEventListener", own);
-      else Reflect.deleteProperty(target, "addEventListener");
-    },
-    removeAll() {
-      for (const removal of removals) removal();
-    },
+  return () => {
+    if (own) Object.defineProperty(target, "addEventListener", own);
+    else Reflect.deleteProperty(target, "addEventListener");
   };
 }

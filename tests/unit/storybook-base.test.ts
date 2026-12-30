@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import picomatch from "picomatch";
 import { create, themes } from "storybook/theming/create";
 import { build, type InlineConfig, type Rolldown } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,11 +39,55 @@ const optionsOf = (value: unknown) => {
 
 describe("createStorybookMain of /storybook/base", () => {
   it("returns the config of /storybook with another framework", () => {
-    const { viteFinal: _, ...own } = createStorybookMain({
+    const {
+      viteFinal: _,
+      stories: _baseStories,
+      ...own
+    } = createStorybookMain({
       framework: "@storybook/vue3-vite",
     });
-    const { viteFinal: __, ...other } = react.createStorybookMain();
+    const {
+      viteFinal: __,
+      stories: _reactStories,
+      ...other
+    } = react.createStorybookMain();
     expect(own).toEqual({ ...other, framework: "@storybook/vue3-vite" });
+  });
+
+  it("defaults to the script stories that the gate counts", () => {
+    const base = createStorybookMain({ framework: "@storybook/html-vite" });
+    const legacy = react.createStorybookMain();
+    const paths = [
+      "../src/demo.stories.js",
+      "../src/demo.stories.jsx",
+      "../src/demo.stories.ts",
+      "../src/demo.stories.tsx",
+      "../more/demo.stories.mts",
+      "../demo.stories.cjs",
+    ];
+    const match = (globs: unknown) => {
+      if (!Array.isArray(globs)) throw new Error("Expected story globs");
+      return picomatch(globs);
+    };
+    expect(paths.filter(match(base.stories))).toEqual(paths);
+    expect(paths.filter(match(legacy.stories))).toEqual(paths.slice(2, 4));
+    expect(match(base.stories)("../src/design/Foundations.mdx")).toBe(true);
+  });
+
+  it("keeps the review addon last even when the caller lists it", () => {
+    const { addons } = createStorybookMain({
+      framework: "@storybook/html-vite",
+      addons: [PRESET, "extra", PRESET],
+    });
+    expect(addons).toEqual([
+      "@storybook/addon-docs",
+      "@storybook/addon-a11y",
+      "@storybook/addon-themes",
+      VITEST,
+      "storybook-addon-tag-badges",
+      "extra",
+      PRESET,
+    ]);
   });
 
   it("passes the object of a framework on", () => {
@@ -171,8 +216,8 @@ it("imports no React and no framework of Storybook", async () => {
     );
   expect(imports.sort()).toEqual([
     "jsonc-parser",
+    "postcss",
     "semver",
-    "storybook-addon-tag-badges/manager-helpers",
     "storybook/manager-api",
     "storybook/theming/create",
   ]);

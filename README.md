@@ -117,6 +117,8 @@ export default createStorybookPreview();
 
 `createStorybookPreview()` in this entry has no options `addons` and `annotations`. Storybook itself adds what the addons in `main.ts` need. The default list of stories has only `.stories.ts` and `.stories.tsx` files, so pass `stories` when you have others.
 
+The default of `/storybook/base` loads JavaScript and TypeScript story files throughout the app. The default of `/storybook` loads only `.stories.ts` and `.stories.tsx` under `src`. Both defaults load MDX under `src`. Set `stories` to choose other paths.
+
 `createStorybookTestProject()` then extends the Vite config of the app. So the story tests get the plugin of the framework, such as `@vitejs/plugin-vue`, and the CSS options from there.
 
 Story tests need Vite. When the package of the framework does not depend on `@storybook/builder-vite`, `createStorybookMain()` leaves out `@storybook/addon-vitest`. `promote` and Approve then run only ESLint, and `promote` warns with `promote.no-story-tests`.
@@ -523,7 +525,7 @@ export const SignedOut = {
 
 Call the function of your server that makes the page, and do not copy its output. The story then imports the file of the server, so an edit there opens the approval of the page again. A browser loads that file too, so it must not need a `node:` module when it loads. Move the markup, the CSS and the script to a file of their own if it does.
 
-`mountHtmlPage` returns a function that takes the page back: the markup, the styles, the timers and the listeners on the root. It also removes the listeners that the script added to `window` and `document` while it ran. A second call with the same root does this first. With a script, `root` must already be in the document.
+`mountHtmlPage` returns a function that removes the markup, styles, timers and listeners. It also cleans up when Storybook removes the root or when you mount a page in the same root again. With a script, `root` must already be in the document.
 
 No form is sent, and the listeners of the page still run. A link does not leave the preview, except one to a place in the same page, such as `#top`.
 
@@ -531,7 +533,8 @@ The page differs from a real one in these points:
 
 - The script runs in a function. A `var` or a `function` at its top level is not global.
 - An attribute such as `onclick="save()"` finds only what the script puts on `window`, as in `window.save = save`.
-- `setTimeout`, `setInterval` and `requestAnimationFrame` stop with the page. A timer that the script starts through `window.setTimeout` does not.
+- `setTimeout`, `setInterval` and `requestAnimationFrame` stop with the page, including calls through the script's `window`.
+- The styles use CSS `@scope`, with the mount root taking the place of `:root`, `html` and `body` in leading selectors. Fonts, animation names and rules loaded by CSS `@import` are shared across the preview document while the page is mounted.
 - A `<script>` tag inside `html` does not run. Pass its text as `script`.
 - A script that sets `location.href` leaves the preview. Pass a stand-in for `location` in `globals`.
 

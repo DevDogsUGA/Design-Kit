@@ -8,6 +8,7 @@ import {
   type SharedMainOptions,
   type StorybookFramework,
 } from "./main";
+import { BASE_STORY_GLOB } from "./review-settings";
 import {
   createPreview,
   type PreviewSettings,
@@ -38,9 +39,12 @@ export function createStorybookMain({
   framework,
   ...options
 }: CreateStorybookMainOptions): Record<string, unknown> {
-  return createMain(framework, options, [
-    "@devdogsuga/design-kit/storybook/base",
-  ]);
+  return createMain(
+    framework,
+    options,
+    ["@devdogsuga/design-kit/storybook/base"],
+    ["../src/**/*.mdx", BASE_STORY_GLOB],
+  );
 }
 
 export type CreateStorybookPreviewOptions = SharedPreviewOptions;

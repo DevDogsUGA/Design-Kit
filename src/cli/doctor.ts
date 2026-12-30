@@ -88,7 +88,7 @@ import { fileAt } from "../review/repository";
 import type { ItemSources } from "../review/sources";
 import { readStorySources } from "../review/story-files";
 import { hasLinkedState } from "../review/studio-file";
-import { REVIEW_ADDON } from "../storybook/review-settings";
+import { BASE_STORY_GLOB, REVIEW_ADDON } from "../storybook/review-settings";
 import { describeMissingDarkTheme } from "../theme/contrast";
 import { findDarkSwitch, parseTheme } from "../theme/parse";
 import type { DarkSwitch } from "../theme/types";
@@ -2131,8 +2131,9 @@ function renderMain(
   }
   const stories = ["src", ...folders].flatMap((folder) => [
     `../${folder}/**/*.mdx`,
-    `../${folder}/**/*.stories.@(ts|tsx)`,
+    ...(framework === null ? [`../${folder}/**/*.stories.@(ts|tsx)`] : []),
   ]);
+  if (framework !== null) stories.push(BASE_STORY_GLOB);
   // One line with both options is longer than 80 columns, so Prettier would
   // split it.
   const lines = [

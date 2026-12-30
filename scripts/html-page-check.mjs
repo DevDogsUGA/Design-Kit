@@ -1,4 +1,4 @@
-/* global document, Event, getComputedStyle, HTMLFormElement, location, setTimeout, window */
+/* global document, Event, getComputedStyle, HTMLFormElement, Promise, location, setTimeout, window */
 // Checks mountHtmlPage and HtmlPage in a real browser:
 //
 //   node scripts/html-page-check.mjs <app directory> [--screenshots <folder>]
@@ -85,21 +85,197 @@ const errors = [];
 page.on("pageerror", (error) => errors.push(error.message));
 
 /** Runs `test` in a new frame, and then looks whether anything left it. */
+const failures = [];
 async function check(name, test) {
-  await page.goto(origin);
-  const frame = page.frames().find((one) => one.url().endsWith("/frame"));
-  assert.ok(frame, "The frame did not load.");
-  await frame.waitForFunction(() => "mountHtmlPage" in window);
-  await test(frame);
-  await page.waitForTimeout(100);
-  assert.deepEqual(left, [], `${name}: a request left the preview`);
-  assert.equal(context.pages().length, 1, `${name}: another tab opened`);
-  assert.equal(await page.title(), "Studio", `${name}: the studio went away`);
-  assert.deepEqual(errors, [], `${name}: errors in the page`);
-  console.log(`ok ${name}`);
+  left.length = 0;
+  errors.length = 0;
+  try {
+    await page.goto(origin);
+    const frame = page.frames().find((one) => one.url().endsWith("/frame"));
+    assert.ok(frame, "The frame did not load.");
+    await frame.waitForFunction(() => "mountHtmlPage" in window);
+    await test(frame);
+    await page.waitForTimeout(100);
+    assert.deepEqual(left, [], `${name}: a request left the preview`);
+    assert.equal(context.pages().length, 1, `${name}: another tab opened`);
+    assert.equal(await page.title(), "Studio", `${name}: the studio went away`);
+    assert.deepEqual(errors, [], `${name}: errors in the page`);
+    console.log(`ok ${name}`);
+  } catch (error) {
+    console.error(`${name}: ${error.message}`);
+    failures.push(name);
+  }
 }
 
 try {
+  await check(
+    "removes script listeners before reusing a root",
+    async (frame) => {
+      const calls = await frame.evaluate(() => {
+        const root = document.getElementById("root");
+        let count = 0;
+        const mount = () =>
+          window.mountHtmlPage(root, {
+            html: "<button>Count</button>",
+            script: `document.getElementById("root").addEventListener("click", count, { capture: true });`,
+            globals: { count: () => count++ },
+          });
+        mount();
+        const unmount = mount();
+        root.querySelector("button").click();
+        unmount();
+        root.click();
+        return count;
+      });
+      assert.equal(calls, 1);
+    },
+  );
+
+  await check(
+    "cleans up a removed root without waiting for a timer",
+    async (frame) => {
+      const result = await frame.evaluate(async () => {
+        const root = document.getElementById("root");
+        let calls = 0;
+        window.mountHtmlPage(root, {
+          html: "<p>Text</p>",
+          css: "p { color: red; }",
+          script: 'window.addEventListener("resize", count);',
+          globals: { count: () => calls++ },
+        });
+        root.remove();
+        await Promise.resolve();
+        window.dispatchEvent(new Event("resize"));
+        return [
+          calls,
+          document.head.querySelectorAll("style").length,
+          root.childElementCount,
+        ];
+      });
+      assert.deepEqual(result, [0, 0, 0]);
+    },
+  );
+
+  await check("stops timers started through window", async (frame) => {
+    const calls = await frame.evaluate(async () => {
+      const root = document.getElementById("root");
+      const calls = [];
+      window.mountHtmlPage(root, {
+        html: "",
+        script: `
+          window.setInterval(() => calls.push("interval"), 10);
+          window.setTimeout(() => calls.push("timeout"), 10);
+          window.requestAnimationFrame(() => calls.push("frame"));
+        `,
+        globals: { calls },
+      })();
+      await new Promise((done) => setTimeout(done, 100));
+      return calls;
+    });
+    assert.deepEqual(calls, []);
+  });
+
+  await check("leaves the fragment set by another page", async (frame) => {
+    await frame.evaluate(() => {
+      const first = document.getElementById("root");
+      const second = document.body.appendChild(document.createElement("div"));
+      window.first = window.mountHtmlPage(first, { html: "<p>Other page</p>" });
+      window.second = window.mountHtmlPage(second, {
+        html: '<a href="#details">Details</a><p id="details">Details</p>',
+      });
+    });
+    await frame.click('a[href="#details"]');
+    assert.equal(await frame.evaluate(() => location.hash), "#details");
+    await frame.evaluate(() => window.first());
+    assert.equal(await frame.evaluate(() => location.hash), "#details");
+    await frame.evaluate(() => window.second());
+    assert.equal(await frame.evaluate(() => location.hash), "");
+  });
+
+  await check(
+    "blocks a fragment resolved against a different base URL",
+    async (frame) => {
+      await frame.evaluate(() => {
+        const base = document.head.appendChild(document.createElement("base"));
+        base.href = "/other-path/";
+        window.mountHtmlPage(document.getElementById("root"), {
+          html: '<a href="#help">Help</a>',
+        });
+      });
+      await frame.click('a[href="#help"]');
+      assert.equal(new URL(frame.url()).pathname, "/frame");
+      assert.equal(new URL(frame.url()).hash, "");
+    },
+  );
+
+  await check("blocks forms with an invalid dialog method", async (frame) => {
+    const prevented = await frame.evaluate(() => {
+      const root = document.getElementById("root");
+      window.mountHtmlPage(root, {
+        html: `
+          <iframe name="form-target"></iframe>
+          <form id="invalid" method=" dialog " action="/invalid-method" target="form-target"><button>Send</button></form>
+          <form id="override" method="dialog"><button formmethod=" dialog ">Send</button></form>`,
+      });
+      const invalid = document.getElementById("invalid");
+      invalid.submit();
+      return [...root.querySelectorAll("form")].map((form) => {
+        const event = new window.SubmitEvent("submit", {
+          bubbles: true,
+          cancelable: true,
+          submitter: form.querySelector("button"),
+        });
+        return !form.dispatchEvent(event);
+      });
+    });
+    assert.deepEqual(prevented, [true, true]);
+  });
+
+  await check("scopes page CSS and preserves page styles", async (frame) => {
+    const result = await frame.evaluate(() => {
+      const first = document.getElementById("root");
+      const second = document.body.appendChild(document.createElement("div"));
+      const html = '<button class="action">Action</button>';
+      window.mountHtmlPage(first, {
+        html,
+        css: `
+          :root { --ink: rgb(1, 2, 3); }
+          html { --size: 22px; }
+          body { --weight: 700; }
+          html body .action {
+            color: var(--ink);
+            font-size: var(--size);
+            font-weight: var(--weight);
+            animation: html-page-pulse 5s infinite;
+          }
+          @keyframes html-page-pulse { from { opacity: 0.5; } to { opacity: 1; } }
+          @font-face { font-family: HtmlPageCheck; src: local("Arial"); }
+        `,
+      });
+      window.mountHtmlPage(second, { html, css: ".action { color: blue; }" });
+      const button = first.querySelector("button");
+      const style = getComputedStyle(button);
+      return [
+        style.color,
+        style.fontSize,
+        style.fontWeight,
+        button.getAnimations().length,
+        [...document.fonts].some(({ family }) => family === "HtmlPageCheck"),
+        getComputedStyle(second.querySelector("button")).color,
+        getComputedStyle(document.body).getPropertyValue("--weight"),
+      ];
+    });
+    assert.deepEqual(result, [
+      "rgb(1, 2, 3)",
+      "22px",
+      "700",
+      1,
+      true,
+      "rgb(0, 0, 255)",
+      "",
+    ]);
+  });
+
   await check("takes everything back", async (frame) => {
     const result = await frame.evaluate(async () => {
       const root = document.getElementById("root");
@@ -340,6 +516,7 @@ try {
       ["", 0],
     ]);
   });
+  assert.deepEqual(failures, [], "HTML page checks failed.");
 } catch (error) {
   if (shots) await page.screenshot({ path: join(shots, "html-page.png") });
   throw error;

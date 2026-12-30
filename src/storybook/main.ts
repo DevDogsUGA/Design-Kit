@@ -38,6 +38,7 @@ export function createMain(
   framework: StorybookFramework,
   options: SharedMainOptions,
   lateEntries: readonly string[],
+  defaultStories = ["../src/**/*.mdx", "../src/**/*.stories.@(ts|tsx)"],
 ): Record<string, unknown> {
   const notice = readKitDriftNotice(process.cwd());
   if (notice) console.error(notice);
@@ -50,10 +51,7 @@ export function createMain(
 
   return {
     framework,
-    stories: options.stories ?? [
-      "../src/**/*.mdx",
-      "../src/**/*.stories.@(ts|tsx)",
-    ],
+    stories: options.stories ?? defaultStories,
     addons: [
       ...new Set([
         "@storybook/addon-docs",
@@ -61,11 +59,10 @@ export function createMain(
         ...(hasThemeSwitcher ? ["@storybook/addon-themes"] : []),
         ...(buildsWithVite(framework) ? ["@storybook/addon-vitest"] : []),
         "storybook-addon-tag-badges",
-        ...(options.addons ?? []),
-        // It works only for `design-kit review` and `design-kit bundle`. The last
-        // addon puts its script in front of what the others add to a preview.
-        REVIEW_ADDON,
+        ...(options.addons ?? []).filter((addon) => addon !== REVIEW_ADDON),
       ]),
+      // The last addon puts its script in front of what the others add.
+      REVIEW_ADDON,
     ],
     staticDirs: options.staticDirs ?? [],
     ...(options.disableTelemetry ? { core: { disableTelemetry: true } } : {}),
