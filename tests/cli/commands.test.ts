@@ -31,6 +31,16 @@ describe("the command list", () => {
     expect(stdout).not.toMatch(/\b(gate|bundle)\b/i);
   });
 
+  it("shows the same help for the command help", async () => {
+    const { stdout: list } = await run("--help");
+    vi.restoreAllMocks();
+    expect(await run("help")).toMatchObject({ exitCode: 0, stdout: list });
+    vi.restoreAllMocks();
+    const { exitCode, stdout } = await run("help", "review");
+    expect(exitCode).toBe(0);
+    expect(stdout).toMatch(/^Usage: design-kit review/);
+  });
+
   it.each(["gate", "bundle"])("still handles %s when named", async (name) => {
     const { exitCode, stdout } = await run(name, "--help");
     expect(exitCode).toBe(0);

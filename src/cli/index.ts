@@ -82,6 +82,8 @@ export function createCli(
     .configureOutput(output)
     .description("Draft, review, and promote shadcn/ui components.")
     .version(KIT_VERSION)
+    // Commander leaves this command out when the root has an action.
+    .helpCommand(true)
     // Subcommands inherit this. Without it, Commander ends the process itself.
     .exitOverride();
 

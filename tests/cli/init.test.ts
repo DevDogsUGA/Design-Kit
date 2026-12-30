@@ -23,7 +23,12 @@ import {
   sha256,
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
-import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
+import {
+  type InitDeps,
+  type InitOptions,
+  ProjectFiles,
+  runInit,
+} from "../../src/cli/init";
 import { runSkill } from "../../src/cli/skill";
 import { runUpdate } from "../../src/cli/update";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
@@ -2544,6 +2549,28 @@ describe("project detection", () => {
     expect(await init()).toMatchObject({ exitCode: 3 });
     expect(await init({ install: false })).toMatchObject({ exitCode: 2 });
     expect(exists("design-kit.json")).toBe(false);
+  });
+});
+
+describe("a file that appears while init runs", () => {
+  it("stays as it is", async () => {
+    const path = ".storybook/preview.ts";
+    writeProject();
+    const plain = ProjectFiles.prototype.create;
+    vi.spyOn(ProjectFiles.prototype, "create").mockImplementation(function (
+      this: ProjectFiles,
+      ...args
+    ) {
+      if (args[0] === path) write(path, "// Mine\n");
+      return plain.apply(this, args);
+    });
+    const result = await init();
+    vi.restoreAllMocks();
+    expect(read(path)).toBe("// Mine\n");
+    expect(result.skipped).toContainEqual({ path, reason: "modified" });
+    expect(result.created).not.toContain(path);
+    const { templateHashes = {} } = readDesignKitConfig(app);
+    expect(Object.keys(templateHashes)).not.toContain(path);
   });
 });
 
