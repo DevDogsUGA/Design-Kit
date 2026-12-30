@@ -169,6 +169,68 @@ async function start({
   };
 }
 
+describe("configuration and linked stylesheets", () => {
+  it("follows a Sass partial through a workspace package manifest", async () => {
+    const app = await start();
+    app.write(
+      "src/theme.scss",
+      '@use "@team/tokens" as tokens; .button { color: tokens.$label; }',
+    );
+    app.write(
+      "packages/tokens/package.json",
+      '{"name":"@team/tokens","sass":"./tokens.scss"}',
+    );
+    app.write("packages/tokens/tokens.scss", "$label: red;");
+    mkdirSync(join(app.root, "node_modules/@team"), { recursive: true });
+    symlinkSync(
+      join(app.root, "packages/tokens"),
+      join(app.root, "node_modules/@team/tokens"),
+      "junction",
+    );
+    expect(await app.load("/src/theme.scss")).toContain("color: red");
+    app.write("packages/tokens/tokens.scss", "$label: blue;");
+    app.see("change", "packages/tokens/tokens.scss");
+    expect(app.told.at(-1)?.urls).toContain("/src/theme.scss");
+  });
+
+  it("restarts for an untracked style file while a loaded import is unresolved", async () => {
+    const app = await start({
+      plugins: [
+        {
+          name: "custom-sass-import",
+          enforce: "pre",
+          transform(source, id) {
+            if (!id.endsWith("/theme.scss")) return;
+            return {
+              code: source.replace("@use 'virtual:tokens';", ""),
+              map: null,
+            };
+          },
+        },
+      ],
+    });
+    app.write("src/theme.scss", "@use 'virtual:tokens'; p { color: red; }");
+    app.write("parts/_tokens.scss", "$label: red;");
+    await app.load("/src/theme.scss");
+    app.write("parts/_tokens.scss", "$label: blue;");
+    app.see("change", "parts/_tokens.scss");
+    expect(app.restarts).toEqual(["parts/_tokens.scss changed."]);
+  });
+
+  it.each([
+    "vite.config.ts",
+    ".storybook/main.ts",
+    "postcss.config.js",
+    "tailwind.config.mjs",
+  ])("restarts when %s changes before the watcher reports it", async (file) => {
+    const app = await start();
+    await app.open();
+    app.write(file, "export default {};");
+    expect(await app.editsOpen()).toBeNull();
+    expect(app.restarts).toEqual([`${file} changed.`]);
+  });
+});
+
 describe("an edit", () => {
   it("is told with the addresses that have the file", async () => {
     const app = await start();

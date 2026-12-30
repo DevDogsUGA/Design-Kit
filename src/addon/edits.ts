@@ -13,6 +13,7 @@ import { createInstalledPackages, type InstalledPackages } from "./installed";
 import {
   fromRoot,
   isScript,
+  isSheet,
   pathKey,
   pathOf,
   type PreviewFiles,
@@ -58,6 +59,7 @@ export interface EditsOptions {
    */
   restart: (reason: string, because: "file" | "package", file?: string) => void;
   installed?: InstalledPackages;
+  settings?: ReturnType<typeof createSettingsCheck>;
   waitMs?: number;
 }
 
@@ -87,6 +89,7 @@ export function createEdits({
   tell,
   restart,
   installed = createInstalledPackages({ root }),
+  settings = createSettingsCheck(root),
   waitMs = WATCHER_WAIT_MS,
 }: EditsOptions): Edits {
   /** The state of a file that the builder reported through its watcher. */
@@ -179,6 +182,11 @@ export function createEdits({
   installed.follow(pathOf(root));
   function lookAtPackages() {
     if (isRestarting) return "restarting";
+    const setting = settings.changed();
+    if (setting !== undefined) {
+      restartFor(`${fromRoot(root, setting)} changed.`, "file", setting);
+      return "restarting";
+    }
     const state = installed.look();
     if (state.kind !== "changed") return state.kind;
     restartFor(state.reason, "package", state.file);
@@ -407,7 +415,19 @@ export function createEdits({
   function report(event: FileEvent, path: string) {
     const file = pathOf(path);
     if (isRestarting || file.includes("/node_modules/")) return;
+    if (settings.has(file)) {
+      restartFor(`${fromRoot(root, file)} changed.`, "file", file);
+      return;
+    }
     const matched = files.match(file);
+    if (
+      matched.length === 0 &&
+      isSheet(file) &&
+      files.hasUnresolvedSheetImport()
+    ) {
+      restartFor(`${fromRoot(root, file)} changed.`, "file", file);
+      return;
+    }
     remember(file, matched.length > 0);
     for (const one of matched)
       if (pathKey(one) !== pathKey(file)) remember(one, true);
@@ -431,6 +451,9 @@ export function createEdits({
   }
 
   async function open(): Promise<number | null> {
+    const setting = settings.changed();
+    if (setting !== undefined)
+      restartFor(`${fromRoot(root, setting)} changed.`, "file", setting);
     await waitForPackages();
     if (isRestarting) return null;
     const start = Date.now();
@@ -554,4 +577,41 @@ function packageResolution(file: string): PackageResolution {
     // The builder can report the invalid manifest after a restart.
   }
   return { kind: "unavailable", value: text };
+}
+
+/** Settings can make the builder reload itself before its watcher reports them. */
+export function createSettingsCheck(root: string) {
+  const folders = [pathOf(root), pathOf(root, ".storybook")];
+  const has = (file: string) => {
+    const relative = fromRoot(root, file);
+    return /^(?:(?:vite|postcss|tailwind|next|astro|svelte)\.config\.[cm]?[jt]s|(?:tsconfig|jsconfig)(?:\.[^/]+)?\.json|\.env(?:\.[^/]+)?|\.storybook\/(?:main|preview|middleware)\.[cm]?[jt]sx?|\.storybook\/preview-(?:head|body)\.html|\.postcssrc(?:\.[^/]+)?)$/.test(
+      relative,
+    );
+  };
+  const read = () => {
+    const stamps = new Map<string, string | undefined>();
+    for (const folder of folders) {
+      let names: string[];
+      try {
+        names = readdirSync(folder);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        const file = pathOf(folder, name);
+        if (has(file)) stamps.set(file, stampOf(file));
+      }
+    }
+    return stamps;
+  };
+  const before = read();
+  return {
+    has,
+    changed() {
+      const current = read();
+      return [...new Set([...before.keys(), ...current.keys()])].find(
+        (file) => before.get(file) !== current.get(file),
+      );
+    },
+  };
 }

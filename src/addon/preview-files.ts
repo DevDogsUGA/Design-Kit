@@ -20,6 +20,11 @@ import {
 } from "../core/imports";
 import { createAliasFinder } from "../core/paths";
 import { toPosixPath } from "../core/stories";
+import {
+  findPackageFolder,
+  resolveExportsSubpath,
+  splitPackageSpecifier,
+} from "../core/theme-files";
 import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
 
 /** As in Vite's `resolve.alias`. */
@@ -29,7 +34,9 @@ export interface Alias {
 }
 
 export const isSheet = (file: string): boolean =>
-  STYLE_FILE.test(file) || SHEET_FILE.test(file);
+  STYLE_FILE.test(file) ||
+  SHEET_FILE.test(file) ||
+  /\.(?:pcss|postcss|styl|stylus)$/.test(file);
 export const isScript = (file: string): boolean => SCRIPT_FILE.test(file);
 
 /** A path in the form that this folder compares, also on Windows. */
@@ -168,6 +175,7 @@ export interface PreviewFiles {
   aliasFolders: () => string[];
   /** A file of the previews contains the name of this file. */
   isNamed: (file: string) => boolean;
+  hasUnresolvedSheetImport: () => boolean;
   /** Runs when a new address is noted for a file. */
   onNote: (listen: (file: string, address: string) => void) => void;
 }
@@ -193,7 +201,7 @@ export function createPreviewFiles(
   /** The files that a sheet imports, for the time of the sheet. */
   const imports = new Map<
     string,
-    { stamp: string | undefined; files: string[] }
+    { stamp: string | undefined; files: string[]; unresolved: boolean }
   >();
   const noteListeners: ((file: string, address: string) => void)[] = [];
   const tsconfigTargets = createAliasFinder(root);
@@ -240,7 +248,17 @@ export function createPreviewFiles(
     const folder = dirname(base);
     const name = basename(base);
     for (const one of [name, `_${name}`, `${name}/index`, `${name}/_index`])
-      for (const extension of ["", ".css", ".scss", ".sass", ".less"]) {
+      for (const extension of [
+        "",
+        ".css",
+        ".scss",
+        ".sass",
+        ".less",
+        ".styl",
+        ".stylus",
+        ".pcss",
+        ".postcss",
+      ]) {
         const file = join(folder, one + extension);
         if (isFile(file)) return pathOf(file);
       }
@@ -273,7 +291,38 @@ export function createPreviewFiles(
       }
     }
     const base = isAbsolute(text) ? text : join(dirname(from), text);
-    return probeSheet(base);
+    return probeSheet(base) ?? packageSheet(text, from);
+  }
+
+  function packageSheet(specifier: string, from: string): string | null {
+    if (specifier.startsWith(".") || isAbsolute(specifier)) return null;
+    const parts = splitPackageSpecifier(specifier);
+    const folder = parts && findPackageFolder(from, parts.name);
+    if (!parts || !folder) return null;
+    const manifest = readManifest(join(folder, "package.json"));
+    const condition = from.endsWith(".less")
+      ? "less"
+      : SHEET_FILE.test(from)
+        ? "sass"
+        : "style";
+    const target = resolveExportsSubpath(manifest.exports, parts.subpath, [
+      condition,
+      "style",
+      "import",
+      "browser",
+      "development",
+      "default",
+    ]);
+    const entry = (value: unknown) =>
+      typeof value === "string" ? probeSheet(join(folder, value)) : null;
+    const selected = entry(target);
+    if (selected !== null && isSheet(selected)) return selected;
+    if (parts.subpath !== ".") return entry(parts.subpath);
+    for (const field of new Set([condition, "style", "sass", "less", "main"])) {
+      const hit = entry(manifest[field]);
+      if (hit !== null && isSheet(hit)) return hit;
+    }
+    return probeSheet(join(folder, "index"));
   }
 
   function importsOf(sheet: string): string[] {
@@ -281,13 +330,44 @@ export function createPreviewFiles(
     const stamp = stampOf(sheet);
     const known = imports.get(key);
     if (known !== undefined && known.stamp === stamp) return known.files;
-    const files = fileSpecifiers(readText(sheet) ?? "", sheet).flatMap(
-      ({ text }) => find(text, sheet) ?? [],
-    );
-    const own = files.filter((file) => !file.includes("/node_modules/"));
-    imports.set(key, { stamp, files: own });
-    for (const file of own) recordFirst(file);
-    return own;
+    const text = readText(sheet) ?? "";
+    const sources = fileSpecifiers(text, sheet);
+    if (/\.styl(?:us)?$/.test(sheet))
+      for (const match of text.matchAll(
+        /^\s*@(?:import|require)\s+["']([^"']+)["']/gm,
+      )) {
+        const name = match[1];
+        if (name)
+          sources.push({
+            text: name,
+            start: match.index,
+            end: match.index + match[0].length,
+          });
+      }
+    const own = new Set<string>();
+    let unresolved = [
+      ...text.matchAll(
+        /@(?:use|forward|import|require)\s+["']([a-z][a-z\d+.-]*):/gi,
+      ),
+    ].some(([, scheme]) => !/^(?:https?|data|sass|pkg)$/i.test(scheme ?? ""));
+    for (const source of sources) {
+      if (source.isUnclear) {
+        unresolved = true;
+        continue;
+      }
+      if (/^(?:https?:|data:|sass:|#|\/\/)/i.test(source.text)) continue;
+      const found = find(source.text, sheet);
+      if (found === null) {
+        if (source.rule !== "asset") unresolved = true;
+        continue;
+      }
+      const real = realPathOf(found);
+      if (real !== null && !real.includes("/node_modules/")) own.add(real);
+    }
+    const names = [...own];
+    imports.set(key, { stamp, files: names, unresolved });
+    for (const file of names) recordFirst(file);
+    return names;
   }
 
   /** Every file that a sheet leads to, without the sheet. */
@@ -399,6 +479,10 @@ export function createPreviewFiles(
         return shown !== undefined && readText(shown)?.includes(name) === true;
       });
     },
+    hasUnresolvedSheetImport() {
+      imported();
+      return [...imports.values()].some(({ unresolved }) => unresolved);
+    },
     onNote(listen) {
       noteListeners.push(listen);
     },
@@ -408,3 +492,18 @@ export function createPreviewFiles(
 /** A path from the folder of the app, for the rule in `takeover.ts`. */
 export const fromRoot = (root: string, file: string): string =>
   toPosixPath(relative(root, file));
+
+function readManifest(file: string): Record<string, unknown> {
+  try {
+    const manifest: unknown = JSON.parse(readText(file) ?? "");
+    if (
+      typeof manifest === "object" &&
+      manifest !== null &&
+      !Array.isArray(manifest)
+    )
+      return Object.fromEntries(Object.entries(manifest));
+  } catch {
+    // A package manager may be replacing the file.
+  }
+  return {};
+}

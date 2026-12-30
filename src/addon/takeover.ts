@@ -4,7 +4,16 @@
 const VITE_EXTENSIONS = [
   ...[".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json"],
 ];
-const SHEET_EXTENSIONS = [".css", ".scss", ".sass", ".less"];
+const SHEET_EXTENSIONS = [
+  ".css",
+  ".scss",
+  ".sass",
+  ".less",
+  ".pcss",
+  ".postcss",
+  ".styl",
+  ".stylus",
+];
 
 export interface TakeOverOptions {
   /** Pairs of folders that hold drafts and their approved files, never rivals. */

@@ -138,7 +138,10 @@ export function splitPackageSpecifier(
 }
 
 /** Finds `node_modules/<name>` in the folder of `fromFile` or a parent. */
-function findPackageFolder(fromFile: string, name: string): string | null {
+export function findPackageFolder(
+  fromFile: string,
+  name: string,
+): string | null {
   let folder = dirname(fromFile);
   for (;;) {
     const candidate = join(folder, "node_modules", name);

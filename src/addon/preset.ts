@@ -40,7 +40,7 @@ import {
   REVIEW_TOKEN_VARIABLE,
   WATCHER_WAIT_MS,
 } from "../storybook/review-settings";
-import { createEdits, type Edits } from "./edits";
+import { createEdits, createSettingsCheck, type Edits } from "./edits";
 import { createInstalledPackages } from "./installed";
 import {
   type Alias,
@@ -223,7 +223,11 @@ export function experimental_devServer(
   stopWithReview();
   const packages = preparePackages(process.cwd());
   prepare = packages;
-  following = followEdits(options, packages.installed);
+  following = followEdits(
+    options,
+    packages.installed,
+    createSettingsCheck(process.cwd()),
+  );
   let files: PreviewFiles | null = null;
   following.then(
     (found) => (files = found.files),
@@ -281,6 +285,7 @@ export function experimental_devServer(
 async function followEdits(
   options: PresetOptions,
   installed: ReturnType<typeof createInstalledPackages>,
+  settings: ReturnType<typeof createSettingsCheck>,
 ) {
   const adapter = await findAdapter(options);
   const { projectRoot, alias } = await adapter.getResolveConfig();
@@ -289,7 +294,7 @@ async function followEdits(
   const files = createPreviewFiles(root, () => aliases);
   const separateFolders = readSeparateFolders(root);
   const edits = createEdits({
-    ...{ root, files, separateFolders, installed },
+    ...{ root, files, separateFolders, installed, settings },
     extensions: () => extensions,
     tell: (edit) => channel?.emit(EDIT_EVENT, edit),
     async ask(address) {
