@@ -24,10 +24,9 @@ import { renameInEvents } from "./events";
 import { type FileList, nameOfList } from "./file-list";
 import type { ReviewItem } from "./items";
 import { rememberMove, settleEarlierMoves } from "./moves";
-import { forgetAsked, keepPlay } from "./play-answers";
+import { forgetAsked, isAboutNow, keepPlay } from "./play-answers";
 import { DEVICE_IDS, isSameSize, isThemed } from "./project";
 import {
-  isAboutNow,
   isWaived,
   type Progress,
   type Review,

@@ -15,6 +15,11 @@ export interface PreviewReport {
      * for and no page has named it.
      */
     stories: string[] | null;
+    /**
+     * More stories that such a page has shown. A page loads each file once, so
+     * they can use it too.
+     */
+    nearStories?: string[];
   }[];
   /** What the watcher of the builder saw since Storybook started. */
   events: { kind: (typeof EVENTS)[number]; file: string }[];
@@ -39,8 +44,13 @@ export function parseReport(value: unknown): PreviewReport | null {
     const stories =
       entry.stories === null ? null : readList(entry.stories, readText);
     if (stories === null && entry.stories !== null) return null;
+    const nearStories = readList(entry.nearStories ?? [], readText);
+    if (nearStories === null) return null;
     // The addon writes a path with forward slashes, also on Windows.
-    return { file: resolve(entry.file), stories };
+    return {
+      ...{ file: resolve(entry.file), stories },
+      ...(nearStories.length > 0 && { nearStories }),
+    };
   });
   const events = readList(value.events, (entry) => {
     if (!isRecord(entry) || typeof entry.file !== "string") return null;
@@ -52,7 +62,9 @@ export function parseReport(value: unknown): PreviewReport | null {
 }
 
 export function parsePageLoads(value: unknown): PageLoads | null {
-  if (!isRecord(value) || typeof value.story !== "string") return null;
+  if (!isRecord(value)) return null;
+  const { page, story } = value;
+  if (typeof page !== "string" || typeof story !== "string") return null;
   const addresses = readList(value.addresses, readText);
-  return addresses && { story: value.story, addresses };
+  return addresses && { page, story, addresses };
 }

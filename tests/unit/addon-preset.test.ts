@@ -389,6 +389,7 @@ export function changeDetectionAdapter() {
 
       // The review server asks which page has loaded which file.
       const list = JSON.stringify({
+        page: "1",
         story: "ui-button--default",
         addresses: ["/button.css?t=1767139200000", "/gone.ts"],
       });

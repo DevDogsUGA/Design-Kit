@@ -765,8 +765,13 @@ try {
     const source = item && (await readState()).items[item].source;
     const plan =
       action.type in plans ? await versionOfPlan(action.type, item) : undefined;
+    const storybook = await context.request.get(
+      `${origin}/_design-kit/storybook`,
+    );
+    const { run } = await storybook.json();
     const answer = await context.request.post(`${origin}/_design-kit/review`, {
-      headers: { origin },
+      // The server refuses a mark that does not say which previews it is about.
+      headers: { origin, "x-design-kit-run": String(run) },
       data: { item, source, plan, ...action },
       timeout: APPROVAL_MS,
     });

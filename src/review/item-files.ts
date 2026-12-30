@@ -586,14 +586,22 @@ export function createItemFiles({
     unnamed: Map<string, string[]>;
   } {
     const byComponent = new Map<string, Set<string>>();
+    const nearComponent = new Map<string, Set<string>>();
     const nobody = new Set<string>();
-    for (const { file, stories } of report.files) {
-      if (stories === null) nobody.add(file);
-      for (const story of stories ?? []) {
+    const note = (
+      where: Map<string, Set<string>>,
+      file: string,
+      stories: readonly string[],
+    ) => {
+      for (const story of stories) {
         const name = componentOf(story);
-        const files = byComponent.get(name) ?? new Set();
-        byComponent.set(name, files.add(file));
+        where.set(name, (where.get(name) ?? new Set()).add(file));
       }
+    };
+    for (const { file, stories, nearStories = [] } of report.files) {
+      if (stories === null) nobody.add(file);
+      note(byComponent, file, stories ?? []);
+      note(nearComponent, file, nearStories);
     }
     /** Files that the reader gives to some item, so it knows who uses them. */
     const known = new Set(
@@ -619,7 +627,14 @@ export function createItemFiles({
         );
       };
       const isUnknown = (file: string) => !known.has(file);
-      files.set(id, [...mine, ...[...nobody].filter(isUnknown)].filter(isMine));
+      const near = [...pages].flatMap((page) => [
+        ...(nearComponent.get(page) ?? []),
+      ]);
+      files.set(id, [
+        ...new Set(
+          [...mine, ...[...nobody, ...near].filter(isUnknown)].filter(isMine),
+        ),
+      ]);
       if (mine.length === 0)
         unnamed.set(
           id,

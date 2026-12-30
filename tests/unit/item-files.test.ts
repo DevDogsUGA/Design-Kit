@@ -267,6 +267,25 @@ describe("a file on the list of the item", () => {
     expect(await changed("tooltip")).toBeNull();
   });
 
+  it("counts what the page of the item loaded for another story, unless it belongs to another item", async () => {
+    const near = {
+      stories: ["form--default"],
+      nearStories: ["tooltip--default"],
+    };
+    files.report({
+      ...EMPTY_REPORT,
+      files: [
+        { file: at("src/generated/table.ts"), ...near },
+        { file: at("src/ui/form.tsx"), ...near },
+        { file: at("src/ui/tooltip.tsx"), stories: ["tooltip--default"] },
+      ],
+    });
+    append("src/ui/form.tsx");
+    expect(await changed("tooltip")).toBeNull();
+    append("src/generated/table.ts");
+    expect(await changed("tooltip")).toBe("src/generated/table.ts");
+  });
+
   it("counts a loaded file for every item when no page has named it", async () => {
     append("src/generated/table.ts");
     files.report({

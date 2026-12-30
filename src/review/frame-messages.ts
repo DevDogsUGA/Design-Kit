@@ -20,6 +20,9 @@ export const PREVIEW_FILES_PATH = "/__design-kit/files";
 
 /** The addresses that the page of a story has loaded. */
 export interface PageLoads {
+  /** A name that only this page has. The studio shows several stories in one. */
+  page: string;
+  /** The story that the page showed when the files came. */
   story: string;
   addresses: string[];
 }

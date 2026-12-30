@@ -15,8 +15,7 @@ const origin = script?.dataset.origin ?? "";
 const page = script?.getAttribute(PAGE_ATTRIBUTE) ?? null;
 
 // Only the pages of a dev server have a number.
-if (page !== null)
-  sendPageLoads(new URLSearchParams(location.search).get("id"));
+if (page !== null) sendPageLoads();
 startReviewFrame(
   origin === OWN_ORIGIN ? location.origin : origin,
   page === null ? undefined : followStorybook(Number(page)),

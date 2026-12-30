@@ -23,6 +23,10 @@ export function createLoadedFiles(
 ): LoadedFiles {
   /** By address that has a file. Empty until a page names it. */
   const stories = new Map<string, Set<string>>();
+  const pages = new Map<
+    string,
+    { stories: Set<string>; addresses: Set<string> }
+  >();
   /** By kind and file, because a file can change a thousand times. */
   const events = new Map<string, FileEvent>();
 
@@ -38,8 +42,19 @@ export function createLoadedFiles(
 
   return {
     ask: (address) => void storiesOf(address),
-    name({ story, addresses }) {
-      for (const address of addresses) storiesOf(address)?.add(story);
+    name({ page, story, addresses }) {
+      const known = pages.get(page) ?? {
+        stories: new Set(),
+        addresses: new Set(),
+      };
+      pages.set(page, known);
+      known.stories.add(story);
+      for (const address of addresses) {
+        const named = storiesOf(address);
+        if (!named) continue;
+        named.add(story);
+        known.addresses.add(address);
+      }
     },
     watch(event) {
       const name = `${event.kind} ${event.file}`;
@@ -50,6 +65,15 @@ export function createLoadedFiles(
     report(extensions) {
       const found = new Map<string, Set<string>>();
       const unnamed = new Set<string>();
+      const near = new Map<string, Set<string>>();
+      for (const page of pages.values())
+        if (page.stories.size > 1)
+          for (const address of page.addresses)
+            for (const file of files.sourcesOf(address))
+              near.set(
+                file,
+                new Set([...(near.get(file) ?? []), ...page.stories]),
+              );
       for (const [address, named] of stories)
         // A sheet has the text of every sheet that it imports.
         for (const file of files.sourcesOf(address)) {
@@ -60,7 +84,7 @@ export function createLoadedFiles(
         }
       return {
         files: [...found].flatMap(([file, named]) => [
-          ...(named.size > 0 ? [{ file, stories: [...named] }] : []),
+          ...(named.size > 0 ? [nameStories(file, named, near.get(file))] : []),
           // Another page can have asked for it, and has not said so yet.
           ...(unnamed.has(file) ? [{ file, stories: null }] : []),
         ]),
@@ -68,5 +92,17 @@ export function createLoadedFiles(
         extensions: [...extensions],
       };
     },
+  };
+}
+
+function nameStories(
+  file: string,
+  named: ReadonlySet<string>,
+  near: Iterable<string> = [],
+): PreviewReport["files"][number] {
+  const nearStories = [...near].filter((story) => !named.has(story));
+  return {
+    ...{ file, stories: [...named] },
+    ...(nearStories.length > 0 && { nearStories }),
   };
 }

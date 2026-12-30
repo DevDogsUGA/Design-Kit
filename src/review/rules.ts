@@ -44,6 +44,7 @@ import type { ReviewItem, ReviewStory } from "./items";
 import { findEarlierMoves, listMoves, type SavedMove } from "./moves";
 import {
   applyAnswer,
+  isAboutNow,
   isTesting,
   passedOnlyInTest,
   type PlayAnswer,
@@ -246,16 +247,6 @@ export const EMPTY_REVIEW: SavedReview = {
   seen: null,
   lists: {},
 };
-
-/** True while the previews still show what the entry is about. */
-export const isAboutNow = (
-  facts: Pick<Facts, "sources" | "currentLists">,
-  id: string,
-  { source, lists = [] }: Stamp,
-): boolean =>
-  source === own(facts.sources, id)?.source &&
-  (facts.currentLists === undefined ||
-    (lists.length > 0 && lists.every((name) => facts.currentLists?.has(name))));
 
 /**
  * Whether the previews of an approval got a theme. An older version did not say
