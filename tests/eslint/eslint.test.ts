@@ -239,6 +239,19 @@ describe.each<EslintPackage>(["eslint", "eslint-v9", "eslint-v9-minimum"])(
   },
 );
 
+describe("a story in JavaScript", () => {
+  it("may import a draft, and no production file may import it", async () => {
+    const root = createProject({
+      "src/components/card.stories.js": `import "@/components/ui-draft/card";\n${STORY_EXPORTS}`,
+      "src/components/ui-draft/card.tsx": "export const Card = 1;\n",
+      "src/routes/page.tsx": 'import "../components/card.stories.js";\n',
+    });
+    expect(summarize(await lint(root))).toEqual([
+      "src/routes/page.tsx:1 error boundaries/dependencies",
+    ]);
+  });
+});
+
 describe("an app without Tailwind CSS", () => {
   const files = {
     // The repository of the app ends here, not at the checkout of Design-Kit.

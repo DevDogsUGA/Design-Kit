@@ -1576,6 +1576,46 @@ describe("a withdrawal", () => {
     expect(exists(APPROVAL)).toBe(false);
   });
 
+  it.each(["vue", "dart"])(
+    "works for a .%s component that Approve moved",
+    async (type) => {
+      write(`${DRAFT}/button.${type}`, "text\n");
+      write(
+        `${DRAFT}/button.stories.ts`,
+        `import X from "./button.${type}";\nexport default { component: X, tags: ["proposed"] };\nexport const Default = {};\n`,
+      );
+      const story = `${UI}/button.stories.ts`;
+      const { outcome } = await approve(
+        item(`${DRAFT}/button.stories.ts`, "ui-draft-button"),
+        () => [item(story, "ui-button")],
+      );
+      if (!outcome.ok) throw new Error(outcome.error);
+      expect(Object.keys(outcome.approval.files)).toContain(
+        `${UI}/button.${type}`,
+      );
+      expect(await withdraw(item(story, "ui-button"))).toBeNull();
+      expect(read(story)).toContain('"proposed"');
+      expect(read("design-kit.json")).toContain(`${UI}/button.${type}`);
+      expect(checkStoryCoverage({ rootDir: dir }).failures).toEqual([]);
+    },
+  );
+
+  it.each(["vue", "svelte", "astro"])(
+    "refuses a story that is a .%s file, and changes nothing",
+    async (type) => {
+      const file = `src/components/panel.stories.${type}`;
+      write(file, "<p>agreed</p>\n");
+      const panel = item(file, "components-panel");
+      const { outcome } = await approve(panel, () => [panel]);
+      if (!outcome.ok) throw new Error(outcome.error);
+      const before = readTree();
+      await expect(plan(panel)).resolves.toMatchObject({
+        problem: expect.stringContaining(`"agreed" in ${file}`),
+      });
+      expect(readTree()).toEqual(before);
+    },
+  );
+
   it("can be approved again, and the files are then as before", async () => {
     await approveDraft();
     const { [APPROVAL]: _, ...before } = readTree();

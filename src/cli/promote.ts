@@ -1,5 +1,13 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, posix, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  join,
+  posix,
+  resolve,
+  sep,
+} from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
@@ -18,7 +26,16 @@ import type {
 } from "../core/cli-types";
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
+  componentPath,
+  findComponent,
+  findStories,
+  isPlainFile,
+  LOADED_STORY,
+  storyNameFor,
+} from "../core/find-component";
+import {
   besideStyle,
+  COMPONENT_FILE,
   fileSpecifiers,
   findLoadedFile,
   loadersOf,
@@ -90,7 +107,6 @@ import {
   possibleDraftIds,
 } from "../review/design-ids";
 import { planPromotionFiles, writePromotionFiles } from "../review/promotions";
-import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
 import {
   changeProject,
@@ -179,7 +195,8 @@ export function listChanges(
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
-const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css|scss|sass|less)$/;
+const REWRITTEN_FILE =
+  /\.([cm]?[jt]sx?|vue|svelte|astro|mdx|css|scss|sass|less)$/;
 /** Folders that hold no source files. Other dot folders are skipped too. */
 const SKIPPED_FOLDERS = new Set([
   "node_modules",
@@ -237,7 +254,7 @@ async function promoteLocked(
   const names: string[] = [];
   const inPlace = new Set<string>();
   for (const name of new Set(options.components)) {
-    const approved = join(paths.ui, `${name}.tsx`);
+    const approved = componentPath(paths.ui, name);
     if (!existsSync(approved) || existsSync(draftFile(paths, name))) {
       names.push(name);
     } else if (isExcluded(project, approved)) {
@@ -290,6 +307,7 @@ async function promoteLocked(
   try {
     deps.onStep?.("move");
     const plan = await planPromotion(selection, project);
+    result.nextSteps.push(...describeUnchecked(plan.moves, paths));
     result.moved = plan.moves.map(({ from, to }) => ({
       from: displayPath(paths, from),
       to: displayPath(paths, to),
@@ -497,22 +515,38 @@ function selectComponents(
           `${displayPath(paths, file)} does not exist.`,
         ),
         // `add` accepts other names only for a file that exists.
-        fix: `${PLAIN_NAME.test(name) ? "Run" : "Create the file, then run"} "${formatDesignKitCommand(paths.appDir, `add ${name}`)}".`,
+        fix: existsSync(paths.componentsFile)
+          ? `${PLAIN_NAME.test(name) ? "Run" : "Create the file, then run"} "${formatDesignKitCommand(paths.appDir, `add ${name}`)}".`
+          : "Create the file and a story beside it.",
       });
       continue;
     }
-    const files = siblingFiles(staysInPlace ? paths.ui : paths.draft, name);
+    const folder = staysInPlace ? paths.ui : paths.draft;
+    const component = findComponent(folder, name);
+    if (component.kind === "several") {
+      selection.diagnostics.push({
+        ...errorDiagnostic(
+          "promote.several-components",
+          `${component.names.join(" and ")} can both be the component ${name}, so nothing was promoted.`,
+        ),
+        file: displayPath(paths, join(folder, component.names[0]!)),
+        fix: "Keep one of them, or give the other one another name.",
+      });
+      continue;
+    }
+    const files = siblingFiles(folder, name);
     if (staysInPlace) selection.inPlace.set(name, files);
     else {
       selection.files.set(name, files);
       selection.collisions.push(
-        ...new Set(
-          files.flatMap((from) => {
+        ...new Set([
+          ...files.flatMap((from) => {
             const to = join(paths.ui, basename(from));
             if (LOADED_STORY.test(to)) return findStories(to);
             return existsSync(to) ? [to] : [];
           }),
-        ),
+          ...describeTaken(paths, name),
+        ]),
       );
     }
     selection.diagnostics.push(...checkStory(name, staysInPlace, paths));
@@ -550,9 +584,10 @@ function checkStory(
   staysInPlace: boolean,
   paths: ResolvedProjectPaths,
 ): Diagnostic[] {
-  const base = join(staysInPlace ? paths.ui : paths.draft, name);
-  const [story, other] = findStories(`${base}.tsx`);
-  const file = displayPath(paths, story ?? `${base}.stories.tsx`);
+  const component = componentPath(staysInPlace ? paths.ui : paths.draft, name);
+  const [story, other] = findStories(component);
+  const newStory = storyNameFor(component);
+  const file = displayPath(paths, story ?? join(dirname(component), newStory));
   if (story === undefined) {
     return [
       {
@@ -561,7 +596,11 @@ function checkStory(
           `${name} has no story file.`,
         ),
         file,
-        fix: `Run "${formatDesignKitCommand(paths.appDir, `add ${name}`)}".`,
+        // `add` writes stories only for the files of shadcn.
+        fix:
+          component.endsWith(".tsx") && existsSync(paths.componentsFile)
+            ? `Run "${formatDesignKitCommand(paths.appDir, `add ${name}`)}".`
+            : `Write ${newStory} beside the component.`,
       },
     ];
   }
@@ -606,7 +645,7 @@ function checkStory(
           `The story of ${name} already has the "agreed" tag, but storyCoverage.exclude still lists the component.`,
         ),
         file,
-        fix: `If a person approved ${name}, remove ${displayPath(paths, join(paths.ui, `${name}.tsx`))} from storyCoverage.exclude in design-kit.json. If not, set the tag to "proposed" and ask for a review.`,
+        fix: `If a person approved ${name}, remove ${displayPath(paths, component)} from storyCoverage.exclude in design-kit.json. If not, set the tag to "proposed" and ask for a review.`,
       });
     } else if (found.length !== 1 || found[0] !== "proposed") {
       notProposed(
@@ -644,7 +683,10 @@ function draftImports(
 ): { from: string; target: string }[] {
   const found = new Map<string, { from: string; target: string }>();
   for (const from of files) {
-    if (!SCRIPT_FILE.test(from) && !MDX_FILE.test(from)) continue;
+    if (
+      ![SCRIPT_FILE, MDX_FILE, COMPONENT_FILE].some((type) => type.test(from))
+    )
+      continue;
     for (const { text } of fileSpecifiers(readFileSync(from, "utf8"), from)) {
       const path = imports.resolve(withoutQuery(text), dirname(from));
       if (!path || !isInside(path, paths.draft)) continue;
@@ -672,7 +714,19 @@ function siblingFiles(folder: string, name: string): string[] {
 }
 
 function draftFile(paths: ResolvedProjectPaths, name: string): string {
-  return join(paths.draft, `${name}.tsx`);
+  return componentPath(paths.draft, name);
+}
+
+/** The files in `ui` that already are the component with this name. */
+function describeTaken(paths: ResolvedProjectPaths, name: string): string[] {
+  const found = findComponent(paths.ui, name);
+  const names =
+    found.kind === "file"
+      ? [found.name]
+      : found.kind === "several"
+        ? found.names
+        : [];
+  return names.map((file) => join(paths.ui, file));
 }
 
 /**
@@ -721,6 +775,26 @@ interface PromotionPlan {
   updates: Map<string, string>;
   /** The files as the plan read them. */
   sources: Map<string, Buffer>;
+}
+
+/** What a person has to do for the files that promote cannot read or export. */
+function describeUnchecked(
+  moves: PromotionPlan["moves"],
+  paths: ResolvedProjectPaths,
+): string[] {
+  const steps: string[] = [];
+  for (const { to } of moves) {
+    const file = displayPath(paths, to);
+    if (!REWRITTEN_FILE.test(to) && !isPlainFile(to))
+      steps.push(
+        `promote moved ${file} without a change to its text. It cannot read files of the type "${extname(to)}", so it did not check their imports. Check the imports in this file, and in the files that import it.`,
+      );
+    if (COMPONENT_FILE.test(to) && existsSync(join(paths.ui, "index.ts")))
+      steps.push(
+        `promote added no export of ${file} to ${displayPath(paths, join(paths.ui, "index.ts"))}, because such a file has only a default export. Add one with a name if other files need it.`,
+      );
+  }
+  return steps;
 }
 
 /** How long the plan may keep the review server from other requests. */
@@ -783,7 +857,7 @@ async function planPromotion(
 
   for (const name of selection.inPlace.keys()) {
     // The story may also import a draft that moves.
-    for (const story of findStories(join(paths.ui, `${name}.tsx`))) {
+    for (const story of findStories(componentPath(paths.ui, name))) {
       update(story, (content) => setStoryStatus(content, "agreed", story));
     }
   }
@@ -791,7 +865,12 @@ async function planPromotion(
   const index = join(paths.ui, "index.ts");
   if (existsSync(index)) {
     update(index, (content) =>
-      addIndexExports(content, [...selection.files.keys()]),
+      addIndexExports(
+        content,
+        [...selection.files.keys()].filter((name) =>
+          SCRIPT_FILE.test(draftFile(paths, name)),
+        ),
+      ),
     );
   }
 
@@ -843,11 +922,13 @@ async function planPromotion(
   }
 
   const promoted = [
-    ...selection.files.keys(),
-    ...selection.inPlace.keys(),
-  ].flatMap((name) =>
+    ...[...selection.files.keys()].map((name) => draftFile(paths, name)),
+    ...[...selection.inPlace.keys()].map((name) =>
+      componentPath(paths.ui, name),
+    ),
+  ].flatMap((file) =>
     [paths.ui, paths.draft].map((folder) =>
-      displayPath(paths, join(folder, `${name}.tsx`)),
+      displayPath(paths, join(folder, basename(file))),
     ),
   );
   update(paths.configFile, (config) => {

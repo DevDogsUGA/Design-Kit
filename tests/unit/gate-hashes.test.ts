@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, extname, join, posix } from "node:path";
 import {
   afterAll,
   afterEach,
@@ -4287,5 +4287,79 @@ describe("Vue, Svelte and Astro files", () => {
         isHidden: true,
       },
     ]);
+  });
+});
+
+describe("a component of a type without a reader", () => {
+  const DART = 'import "theme.dart";\nclass Native extends Widget {}\n';
+  const hashOf = async (files: Record<string, string>, name: string) =>
+    (await read(checkout({ files })))[`apps/web/src/ui/${name}`]!;
+
+  it.each<[name: string, story: string, files: Record<string, string>]>([
+    [
+      "the story imports as its component",
+      'import Native from "./native.dart";\nexport default { component: Native };\n',
+      { "native.dart": DART },
+    ],
+    [
+      "the story names in an address",
+      'const file = new URL("../screens/home.swift", import.meta.url);\nexport default { render: () => file.href };\n',
+      { "../screens/home.swift": "import SwiftUI\n" },
+    ],
+    [
+      "is beside the story",
+      'export default { render: () => "<img src=native.png>" };\n',
+      { "native.dart": DART },
+    ],
+    [
+      "nobody knows and that is the component",
+      'import Native from "./native.widget";\nexport default { component: Native };\n',
+      { "native.widget": "Native = 1\n" },
+    ],
+  ])("is unknown when it %s", async (_name, text, files) => {
+    const hash = await hashOf(
+      {
+        "apps/web/src/ui/native.stories.js": text,
+        ...Object.fromEntries(
+          Object.entries(files).map(([path, content]) => [
+            posix.join("apps/web/src/ui", path),
+            content,
+          ]),
+        ),
+      },
+      "native.stories.js",
+    );
+    expect(hash).toMatchObject({ kind: "unknown", files: null });
+    const [path = ""] = Object.keys(files);
+    expect(hash.kind === "unknown" && hash.reasons.join()).toContain(
+      `"${extname(path)}"`,
+    );
+  });
+
+  it("is known when the story names only files that import nothing", async () => {
+    const names = [
+      ...["logo.png", "logo.svg", "face.woff2", "words.txt", "rows.csv"],
+      ...["wave.glsl", "guide.pdf", "query.graphql", "data.yaml", "a.riv"],
+    ];
+    const hash = await hashOf(
+      {
+        "apps/web/src/ui/pictures.stories.js": `${names.map((name, index) => `import file${index} from "./files/${name}";`).join("\n")}\nexport default { render: () => file0 };\n`,
+        ...Object.fromEntries(
+          names.map((name) => [`apps/web/src/ui/files/${name}`, "text\n"]),
+        ),
+        // A story of pictures does not name the file that they come from.
+        "apps/web/lib/native.dart": DART,
+      },
+      "pictures.stories.js",
+    );
+    expect(hash.kind).toBe("known");
+  });
+
+  it("does not count beside a component with a reader", async () => {
+    const hash = await hashOf(
+      { "apps/web/src/ui/plain.dart": DART },
+      "plain.stories.tsx",
+    );
+    expect(hash).toEqual(base["apps/web/src/ui/plain.stories.tsx"]);
   });
 });

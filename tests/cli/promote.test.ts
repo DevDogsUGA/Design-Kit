@@ -200,6 +200,107 @@ async function expectRefusal(
   return result;
 }
 
+describe("a component of another type than .tsx", () => {
+  const PLAIN_STORY = (file: string) =>
+    `import X from "./${file}";\nexport default { component: X, tags: ["proposed"] };\nexport const Default = {};\n`;
+  const files: Record<string, (path: string) => string> = {
+    vue: (path) =>
+      `<script setup lang="ts">\nimport { size } from "${path}";\n</script>\n<template><p>{{ size }}</p></template>\n`,
+    svelte: (path) =>
+      `<script>\nimport { size } from "${path}";\n</script>\n<p>{size}</p>\n`,
+    astro: (path) =>
+      `---\nimport { size } from "${path}";\n---\n<p>{size}</p>\n`,
+    jsx: (path) =>
+      `import { size } from "${path}";\nexport default () => size;\n`,
+  };
+
+  it.each(Object.keys(files))(
+    "moves a .%s file and rewrites its imports",
+    async (type) => {
+      write("src/components/ui-draft/parts/deep.ts", "");
+      write("src/lib/size.ts", "export const size = 1;\n");
+      write(`${DRAFT}/card.${type}`, files[type]!("./../../lib/size"));
+      write(`${DRAFT}/card.stories.js`, PLAIN_STORY(`card.${type}`));
+      write(
+        `src/routes/page.${type}`,
+        files[type]!(`../components/ui-draft/card.${type}`),
+      );
+      write(`${UI}/index.ts`, "");
+      const result = await promote("card");
+      expect(result).toMatchObject({ ok: true, exitCode: 0 });
+      expect(read(`${UI}/card.${type}`)).toBe(files[type]!("./../../lib/size"));
+      expect(exists(`${DRAFT}/card.${type}`)).toBe(false);
+      expect(read(`${UI}/card.stories.js`)).toContain('"agreed"');
+      expect(read(`src/routes/page.${type}`)).toBe(
+        files[type]!(`../components/ui/card.${type}`),
+      );
+      const isScript = type === "jsx";
+      expect(read(`${UI}/index.ts`)).toBe(
+        isScript ? 'export * from "./card";\n' : "",
+      );
+      expect(result.nextSteps.join("\n").includes("no export")).toBe(!isScript);
+    },
+  );
+
+  it("rewrites an import that another folder makes wrong", async () => {
+    configure("src/ui", "~/ui");
+    write("src/lib/size.ts", "export const size = 1;\n");
+    write(`${DRAFT}/card.vue`, files.vue!("../../lib/size"));
+    write(`${DRAFT}/card.stories.ts`, PLAIN_STORY("card.vue"));
+    expect((await promote("card")).ok).toBe(true);
+    expect(read("src/ui/card.vue")).toBe(files.vue!("../lib/size"));
+  });
+
+  it("stops when a .vue file imports another draft", async () => {
+    write(`${DRAFT}/card.vue`, files.vue!("./badge.vue"));
+    write(`${DRAFT}/card.stories.ts`, PLAIN_STORY("card.vue"));
+    write(`${DRAFT}/badge.vue`, "<template><i /></template>\n");
+    await expectRefusal(() => promote("card"), 1, ["promote.draft-dependency"]);
+  });
+
+  it("moves an unknown type as it is, and says so", async () => {
+    const text = 'import "../ui-draft/theme.dart";\r\nclass Card {}\n';
+    write(`${DRAFT}/card.dart`, text);
+    write(`${DRAFT}/card.stories.js`, PLAIN_STORY("card.dart"));
+    const result = await promote("card");
+    expect(result.ok).toBe(true);
+    expect(read(`${UI}/card.dart`)).toBe(text);
+    expect(result.nextSteps.join("\n")).toContain(
+      `did not check their imports`,
+    );
+  });
+
+  it("refuses two files of the same rank", async () => {
+    write(`${DRAFT}/card.vue`, "");
+    write(`${DRAFT}/card.tsx`, "");
+    write(`${DRAFT}/card.stories.ts`, PLAIN_STORY("card.vue"));
+    const result = await expectRefusal(() => promote("card"), 1, [
+      "promote.several-components",
+    ]);
+    expect(result.diagnostics[0]!.message).toContain("card.tsx and card.vue");
+  });
+
+  it("refuses a draft when ui has the name with another type", async () => {
+    write(`${DRAFT}/card.vue`, "");
+    write(`${DRAFT}/card.stories.ts`, PLAIN_STORY("card.vue"));
+    write(`${UI}/card.tsx`, "");
+    await expectRefusal(() => promote("card"), 4, ["promote.target-exists"]);
+  });
+
+  it("takes an excluded .vue file off the list", async () => {
+    write(`${UI}/card.vue`, "");
+    write(`${UI}/card.stories.ts`, PLAIN_STORY("card.vue"));
+    const config = JSON.parse(read("design-kit.json")) as object;
+    write("design-kit.json", {
+      ...config,
+      storyCoverage: { exclude: [`${UI}/card.vue`] },
+    });
+    expect((await promote("card")).ok).toBe(true);
+    expect(read("design-kit.json")).not.toContain("card.vue");
+    expect(read(`${UI}/card.stories.ts`)).toContain('"agreed"');
+  });
+});
+
 describe("preconditions", () => {
   it("exits 2 for a bad name or a bad config", async () => {
     await expectRefusal(() => promote(["../button", "a.b"]), 2, [

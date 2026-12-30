@@ -1,8 +1,19 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DesignKitConfig } from "../core/config";
-import { loaderOf, MDX_FILE, withoutQuery } from "../core/imports";
+import {
+  isForeignSource,
+  isPlainFile,
+  pickComponent,
+} from "../core/find-component";
+import {
+  COMPONENT_FILE,
+  loaderOf,
+  MDX_FILE,
+  SCRIPT_FILE,
+  withoutQuery,
+} from "../core/imports";
 import type { ReExport } from "../core/stories";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
@@ -752,6 +763,7 @@ export function createSourceReader({
         const problems = new Map(
           [
             ...problemsForAll,
+            ...(commit ? describeUnread(commit, entry) : []),
             ...[...all].flatMap((file) => importsOf(file).problems),
           ].map((problem) => [problem.text, problem]),
         );
@@ -767,6 +779,46 @@ export function createSourceReader({
         ];
       }),
     );
+
+    /**
+     * Only for a commit. A source file whose imports nobody can read, when it is
+     * the component of the story or when the story names it. An edit behind it
+     * shows in no hash. Outside a commit this would stop every approval.
+     */
+    function describeUnread(commit: CommitFiles, story: string): Problem[] {
+      const source = load(story);
+      if (!source) return [];
+      const named = source.imports
+        .filter((item) => !item.isType && !item.isSearched)
+        .flatMap(({ text }) => filesBehind(text, story));
+      const beside = pickComponent(
+        commit
+          .list(dirname(story))
+          .filter((file) => dirname(file) === dirname(story))
+          .map((file) => basename(file)),
+        basename(story).replace(STORY_SUFFIX, ""),
+      );
+      if (beside.kind === "file") named.push(join(dirname(story), beside.name));
+      const { component } = source;
+      const shown = component
+        ? filesBehind(component.specifier, story).flatMap(
+            (file) =>
+              behind(
+                file,
+                component.name === null ? undefined : [component.name],
+                owners,
+              ).files,
+          )
+        : [];
+      const unread = new Set([
+        ...named.filter(isForeignSource),
+        ...shown.filter((file) => !hasReader(file) && !isPlainFile(file)),
+      ]);
+      return [...unread].map((file) => ({
+        text: `${commit.nameOf(file)} is a source file of the type "${extname(file)}", and the check cannot read what it imports`,
+        isHidden: true,
+      }));
+    }
 
     /** Adds what an approval from 0.5.0 can have, when that is something else. */
     function compare(id: string, now: ItemSources): ItemSources {
@@ -922,3 +974,7 @@ function distinct(files: readonly MissingFile[]): MissingFile[] {
     (a, b) => (a.file < b.file ? -1 : 1),
   );
 }
+
+/** True for a type of file whose imports Design-Kit finds. */
+const hasReader = (file: string): boolean =>
+  SCRIPT_FILE.test(file) || COMPONENT_FILE.test(file) || MDX_FILE.test(file);

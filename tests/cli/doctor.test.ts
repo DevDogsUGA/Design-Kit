@@ -874,6 +874,15 @@ describe("approvals", () => {
       expect((await doctor()).diagnostics).toEqual([]);
     });
 
+    it("approvals.absent names a component of any type", async () => {
+      write(`${paths.ui}/a.vue`, "<template><i /></template>\n");
+      write(`${paths.ui}/a.stories.js`, storyCode);
+      write(`${paths.ui}/helper.js`, "");
+      expect((await onlyDiagnostic()).message).toBe(
+        `1 component in ${paths.ui} has no approval file: a.`,
+      );
+    });
+
     it("approvals.absent leaves out what another check reports", async () => {
       remove(FILE);
       writeConfig({ storyCoverage: { exclude: [component] } });

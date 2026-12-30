@@ -39,7 +39,7 @@ export interface DesignKitEslintOptions {
   storybook?: boolean;
 }
 
-const STORY_FILES = "**/*.stories.{ts,tsx}";
+const STORY_FILES = "**/*.stories.{ts,tsx,js,jsx}";
 
 const TRACK_UTILITIES = [
   "grid-cols",

@@ -32,6 +32,12 @@ import {
 } from "../core/config";
 import { describeReplacement, findDeprecatedUses } from "../core/deprecations";
 import {
+  findStories,
+  listNames,
+  LOADED_STORY,
+  pickComponent,
+} from "../core/find-component";
+import {
   CN_TABLES,
   type ComponentsConfig,
   createImportResolver,
@@ -86,11 +92,7 @@ import { REVIEW_ADDON } from "../storybook/review-settings";
 import { describeMissingDarkTheme } from "../theme/contrast";
 import { findDarkSwitch, parseTheme } from "../theme/parse";
 import type { DarkSwitch } from "../theme/types";
-import {
-  checkStoryCoverage,
-  findStories,
-  LOADED_STORY,
-} from "../vitest/story-coverage";
+import { checkStoryCoverage } from "../vitest/story-coverage";
 import { describeOpenRecoveries } from "./recover";
 import { renderSkillCommands } from "./skill";
 
@@ -1302,15 +1304,20 @@ function reportAbsentApprovals(
     ),
   );
   if (!existsSync(join(appDir, ui))) return;
-  const names = readdirSync(join(appDir, ui))
+  const files = listNames(join(appDir, ui));
+  const names = [
+    ...new Set(
+      files
+        .filter((file) => LOADED_STORY.test(file))
+        .map((file) => file.replace(LOADED_STORY, "")),
+    ),
+  ]
     .sort()
-    .flatMap((file) => {
-      const name = basename(file, ".tsx");
-      const path = `${ui}/${file}`;
-      if (name === file || LOADED_STORY.test(file) || excluded.has(path))
+    .flatMap((name) => {
+      const found = pickComponent(files, name);
+      if (found.kind !== "file" || excluded.has(`${ui}/${found.name}`))
         return [];
-      const [story] = findStories(join(appDir, path));
-      if (story === undefined) return [];
+      const [story = ""] = findStories(join(appDir, ui, found.name));
       return approvals.some((one) => isAbout(one, `${ui}/${basename(story)}`))
         ? []
         : [name];

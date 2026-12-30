@@ -61,6 +61,11 @@ import {
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
+import {
+  findStories,
+  isComponentType,
+  listNames,
+} from "../core/find-component";
 import { STATE_FOLDER } from "../core/recovery";
 import {
   findStorybookFramework,
@@ -92,7 +97,6 @@ import { REVIEW_ADDON } from "../storybook/review-settings";
 import { hasToken, parseTheme } from "../theme/parse";
 import { detectFramework, findPlugin } from "../plugins";
 import { hasCode } from "../review/lock";
-import { findStories } from "../vitest/story-coverage";
 import {
   CN_MODULE,
   CN_TABLES,
@@ -839,18 +843,11 @@ function createConfig(
 
 function listComponentsWithoutStory(appDir: string, ui: string): string[] {
   const folder = join(appDir, ui);
-  if (!existsSync(folder)) return [];
-  const names = readdirSync(folder, { withFileTypes: true })
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => entry.name);
-  return names
+  return listNames(folder)
     .filter(
       (name) =>
-        name.endsWith(".tsx") &&
-        !/\.(stories|test|spec)\.tsx$/.test(name) &&
-        findStories(join(folder, name)).length === 0,
+        isComponentType(name) && findStories(join(folder, name)).length === 0,
     )
-    .sort()
     .map((name) => posix.join(ui, name));
 }
 

@@ -67,9 +67,9 @@ import {
   runCommand,
   sha256,
 } from "../core/transaction";
+import { findStories, LOADED_STORY } from "../core/find-component";
 import { SHADCN_VERSION } from "../core/upstream";
 import { findPlugin } from "../plugins";
-import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { StoryMetaError } from "../vitest/story-meta";
 import {
   describeMissingUtilsImports,

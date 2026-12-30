@@ -2499,6 +2499,20 @@ describe("starter components", () => {
   });
 });
 
+it("lists components of every known type without a story", async () => {
+  writeProject();
+  for (const name of ["a.jsx", "b.vue", "c.svelte", "d.astro", "e.tsx"])
+    write(`src/components/ui/${name}`, "");
+  for (const name of ["f.vue", "f.stories.js", "g.ts", "h.test.jsx"])
+    write(`src/components/ui/${name}`, "");
+  await init();
+  expect(readDesignKitConfig(app).storyCoverage).toEqual({
+    exclude: ["a.jsx", "b.vue", "c.svelte", "d.astro", "e.tsx"].map(
+      (name) => `src/components/ui/${name}`,
+    ),
+  });
+});
+
 describe("an app without Tailwind CSS", () => {
   const writePlain = (css: Record<string, string> = {}) => {
     writeProject({

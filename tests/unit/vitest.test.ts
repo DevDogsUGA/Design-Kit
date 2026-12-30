@@ -878,6 +878,69 @@ describe("story coverage", () => {
   });
 });
 
+describe("story coverage of other types than .tsx", () => {
+  const failures = () =>
+    checkStoryCoverage({ rootDir: dir }).failures.map(
+      ({ file, rule }) => `${file} ${rule}`,
+    );
+  beforeEach(() => writeConfig());
+
+  it.each(["jsx", "vue", "svelte", "astro"])(
+    "asks for a story of a .%s file",
+    (type) => {
+      write(`${UI}/card.${type}`);
+      expect(checkStoryCoverage({ rootDir: dir })).toMatchObject({
+        components: 1,
+        failures: [
+          {
+            file: `${UI}/card.${type}`,
+            rule: "missing-story",
+            message: expect.stringContaining(
+              `card.stories.${type === "jsx" ? "jsx" : "ts"}`,
+            ),
+          },
+        ],
+      });
+      writeConfig({ exclude: [`${UI}/card.${type}`] });
+      expect(failures()).toEqual([]);
+      writeConfig();
+      write(`${UI}/card.stories.js`, story("agreed"));
+      expect(failures()).toEqual([]);
+      write(`${DRAFT}/Card.tsx`);
+      expect(failures()).toContain(`${DRAFT}/Card.tsx duplicate-name`);
+    },
+  );
+
+  it.each(["ts", "js", "dart", "swift"])(
+    "counts a .%s file only with a story",
+    (type) => {
+      write(`${UI}/card.${type}`);
+      expect(checkStoryCoverage({ rootDir: dir })).toMatchObject({
+        ...{ components: 0, failures: [] },
+      });
+      write(`${UI}/card.stories.ts`, story("proposed"));
+      expect(checkStoryCoverage({ rootDir: dir }).components).toBe(1);
+      expect(failures()).toEqual([`${UI}/card.stories.ts wrong-status`]);
+    },
+  );
+
+  it("chooses none of two files of the same rank", () => {
+    write(`${UI}/card.vue`);
+    write(`${UI}/card.tsx`);
+    write(`${UI}/card.stories.ts`, story("agreed"));
+    const { failures: found } = checkStoryCoverage({ rootDir: dir });
+    expect(found).toMatchObject([{ rule: "several-components" }]);
+    expect(found[0]!.message).toContain("card.tsx and card.vue");
+  });
+
+  it("reports two stories of any of the four types", () => {
+    write(`${UI}/card.vue`);
+    write(`${UI}/card.stories.ts`, story("agreed"));
+    write(`${UI}/card.stories.jsx`, story("agreed"));
+    expect(failures()).toEqual([`${UI}/card.stories.jsx duplicate-story`]);
+  });
+});
+
 describe("readMetaTags", () => {
   it.each([
     [

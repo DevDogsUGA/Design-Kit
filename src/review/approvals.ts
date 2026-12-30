@@ -22,6 +22,7 @@ import {
 import { withFilesLock } from "../cli/recover";
 import type { CommandResult, Diagnostic } from "../core/cli-types";
 import type { DesignKitConfig } from "../core/config";
+import { componentPath, LOADED_STORY } from "../core/find-component";
 import { toPosixPath } from "../core/stories";
 import {
   FileConflict,
@@ -30,7 +31,6 @@ import {
   sha256,
   withFileTransaction,
 } from "../core/transaction";
-import { LOADED_STORY } from "../vitest/story-coverage";
 import {
   approvalPath,
   type FileChange,
@@ -143,7 +143,8 @@ export async function planApproval(
     const sources = await createSourceReader({ appDir, config }).read([item]);
     const found = sources[item.id];
     const problem =
-      describeMissing(found) ?? describeUnseen(item, component, found?.files);
+      describeMissing(found) ??
+      describeUnseen(appDir, item, component, found?.files);
     if (problem) return { files: [], problem };
     const result = await promote(appDir, component, { dryRun: true }, deps);
     if (!result.ok) return { files: [], problem: describe(result).error };
@@ -410,7 +411,7 @@ export async function runApproval(
       });
     }
 
-    const unseen = describeUnseen(item, component, reviewed);
+    const unseen = describeUnseen(appDir, item, component, reviewed);
     if (unseen) return { ok: false, error: unseen };
     let expected = reviewed;
     let storyFile = item.file;
@@ -505,11 +506,15 @@ const movedPath = (from: string, { moved }: PromotedChange): string =>
  * seen the file that the approval would move.
  */
 function describeUnseen(
+  appDir: string,
   { file }: ReviewItem,
   component: string,
   files: Hashes = {},
 ): string | null {
-  const path = posix.join(posix.dirname(file), `${component}.tsx`);
+  const path = posix.join(
+    posix.dirname(file),
+    basename(componentPath(join(appDir, dirname(file)), component)),
+  );
   return Object.hasOwn(files, path)
     ? null
     : `${file} does not import ${path}, so the review does not show the component that Approve would move. Import it in the story, and review the item again.`;
@@ -736,7 +741,7 @@ async function prepare(
   }
   const isListed =
     dirname(story) === paths.ui &&
-    isExcluded(project, join(paths.ui, `${name}.tsx`));
+    isExcluded(project, componentPath(paths.ui, name));
   return { ...start, component: isListed ? name : null };
 }
 
