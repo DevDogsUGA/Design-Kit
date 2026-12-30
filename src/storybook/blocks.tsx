@@ -12,6 +12,7 @@ import type {
 } from "../theme/types";
 
 type InlineStyle = Record<string, string | number | undefined>;
+type DocsChild = DocsElement | string | false | readonly DocsChild[];
 
 /* eslint-disable @typescript-eslint/no-namespace -- TypeScript reads classic JSX types from the factory. */
 declare namespace element {
@@ -35,6 +36,7 @@ declare namespace element {
           | "tbody"
           | "td"
       ]: IntrinsicAttributes & {
+        children?: DocsChild;
         style?: InlineStyle;
         scope?: "col";
         "aria-hidden"?: "true";

@@ -348,7 +348,8 @@ function windowWithTimers(
         return timers[key];
       const value: unknown = Reflect.get(target, key, target);
       if (value === target) return proxy;
-      if (typeof value !== "function" || "prototype" in value) return value;
+      if (typeof value !== "function" || Object.hasOwn(value, "prototype"))
+        return value;
       if (!methods.has(value)) methods.set(value, value.bind(target));
       return methods.get(value);
     },

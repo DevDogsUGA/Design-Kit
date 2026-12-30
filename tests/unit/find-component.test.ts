@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   isComponentType,
-  isForeignSource,
   isPlainFile,
   pickComponent,
   storyNameFor,
@@ -74,11 +73,24 @@ it("gives a story the type that fits its component", () => {
   ]);
 });
 
-it("tells source files from files that import nothing", () => {
-  for (const name of ["a.dart", "a.swift", "a.kt", "a.hbs"])
-    expect([isForeignSource(name), isPlainFile(name)]).toEqual([true, false]);
-  for (const name of ["a.png", "a.csv", "a.woff2", "a.css"])
-    expect([isForeignSource(name), isPlainFile(name)]).toEqual([false, true]);
-  for (const name of ["a.tsx", "a.vue", "a.glsl", "a.riv"])
-    expect(isForeignSource(name)).toBe(false);
+it("keeps plain files out of component selection", () => {
+  const story = "a.stories.ts";
+  for (const extension of ["dart", "swift", "kt", "hbs", "tsx", "vue", "zig"]) {
+    const name = `a.${extension}`;
+    expect(isPlainFile(name)).toBe(false);
+    expect(pickComponent([name, story], "a")).toEqual({ kind: "file", name });
+  }
+  for (const extension of [
+    "png",
+    "csv",
+    "woff2",
+    "css",
+    "glsl",
+    "riv",
+    "wasm",
+  ]) {
+    const name = `a.${extension}`;
+    expect(isPlainFile(name)).toBe(true);
+    expect(pickComponent([name, story], "a")).toEqual({ kind: "none" });
+  }
 });

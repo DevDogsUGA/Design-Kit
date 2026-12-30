@@ -67,7 +67,8 @@ describe("createStorybookMain of /storybook/base", () => {
     ];
     const match = (globs: unknown) => {
       if (!Array.isArray(globs)) throw new Error("Expected story globs");
-      return picomatch(globs);
+      const matches = picomatch(globs);
+      return (path: string) => matches(path);
     };
     expect(paths.filter(match(base.stories))).toEqual(paths);
     expect(paths.filter(match(legacy.stories))).toEqual(paths.slice(2, 4));
