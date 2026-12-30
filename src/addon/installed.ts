@@ -63,6 +63,8 @@ export function createInstalledPackages({
     string,
     { stamp: string | undefined; value: Manifest }
   >();
+  /** Vite can retain a package for this run after its declaration is removed. */
+  const resolvedNames = new Map<string, Set<string>>();
   let pending: { at: number; key: string } | null = null;
 
   function manifest(folder: string): Manifest {
@@ -91,10 +93,16 @@ export function createInstalledPackages({
           locks.set(file, stampOf(file));
         }
       const keys = local ? [...LISTS, "devDependencies"] : LISTS;
-      const names = new Set(keys.flatMap((key) => info.names.get(key) ?? []));
+      const known = resolvedNames.get(from) ?? new Set<string>();
+      const names = new Set([
+        ...known,
+        ...keys.flatMap((key) => info.names.get(key) ?? []),
+      ]);
       for (const name of names) {
         const resolved = find(name, from);
         if (resolved === null) continue;
+        known.add(name);
+        resolvedNames.set(from, known);
         const { folder, entry } = resolved;
         const version = manifest(folder).version;
         packages.set(`${from}\0${name}`, { ...resolved, version });
@@ -189,9 +197,6 @@ function findChange(
   for (const [key, previous] of before.packages) {
     const name = key.slice(key.indexOf("\0") + 1);
     const next = current.packages.get(key);
-    // Removing a declaration does not remove the package or change its files.
-    if (!next && stampOf(join(previous.folder, "package.json")) !== undefined)
-      continue;
     if (
       next &&
       next.folder === previous.folder &&

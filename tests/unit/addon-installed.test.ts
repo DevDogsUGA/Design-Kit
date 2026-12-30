@@ -59,6 +59,18 @@ describe("the installed packages", () => {
     expect(app.lookAfter(1000)).toMatchObject({ kind: "changed" });
   });
 
+  it("keeps watching installed files after their declaration is removed", () => {
+    const app = start();
+    app.write("package.json", { dependencies: {} });
+    expect(app.lookAfter(0)).toEqual({ kind: "same" });
+    app.write("node_modules/card/package.json", { version: "1.0.1" });
+    expect(app.lookAfter(0)).toMatchObject({ kind: "waiting" });
+    expect(app.lookAfter(1000)).toMatchObject({
+      kind: "changed",
+      reason: "The package card changed from 1.0.0 to 1.0.1.",
+    });
+  });
+
   it("detects a patch to a transitive file without a lockfile or manifest change", () => {
     const app = start();
     app.write("node_modules/deep/index.js", "Old code");

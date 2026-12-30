@@ -167,7 +167,7 @@ export async function runReview(
       await taken;
       return cause.kind === "package";
     }
-    async function start(port?: number, forcePackages = false) {
+    const start = async (port?: number, forcePackages = false) => {
       while (!stopping.signal.aborted) {
         restarts.started();
         try {
@@ -190,7 +190,7 @@ export async function runReview(
         }
       }
       throw stopping.signal.reason;
-    }
+    };
     storybook = await start();
     let addon = await checkReviewAddon(storybook, stopping.signal);
     while (

@@ -819,7 +819,11 @@ describe("a new file that takes over an import", () => {
     install("used", "1.0.0");
     const root = app.root;
     const files = createPreviewFiles(root, () => []);
-    const restarts: string[][] = [];
+    const restarts: [
+      reason: string,
+      kind: "file" | "package",
+      file: string | undefined,
+    ][] = [];
     const edits = createEdits({
       ...{ root, files, waitMs: 3000 },
       extensions: () => listExtensions(),

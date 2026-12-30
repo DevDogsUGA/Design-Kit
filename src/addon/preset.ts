@@ -265,9 +265,9 @@ export function experimental_devServer(
     if (pathname === REVIEW_PROOF_PATH) {
       void following
         ?.then(async ({ edits }) => {
-          const page =
-            edits.lookAtPackages() === "same" ? await edits.open() : null;
-          sendJson(response, 200, { ok: page !== null, page });
+          const page = await edits.open();
+          const ok = page !== null && edits.lookAtPackages() === "same";
+          sendJson(response, 200, { ok, page });
         })
         .catch(() => sendJson(response, 200, { ok: false }));
       return;

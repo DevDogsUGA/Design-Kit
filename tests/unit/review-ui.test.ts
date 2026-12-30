@@ -914,7 +914,6 @@ describe("Approve while Storybook starts again", () => {
           reports: {
             report: () => {},
             takeBack: () => {},
-            takeBackAll: () => {},
             flush: async () => null,
             failure: null,
             isAxeMissing: false,
