@@ -84,7 +84,7 @@ When `components.json` points `aliases.utils` at an existing local helper file t
 
 An app has Tailwind CSS when a `package.json` from the app up to the root of the repository lists `tailwindcss` or a package that starts with `@tailwindcss/`, or when the theme file imports it. When Design-Kit cannot read one of these files, it assumes that the app has Tailwind CSS.
 
-In an app without it, `init` installs no Tailwind package, no `cn` and no starter components, and writes no `components.json`. `init` takes the one CSS file with custom properties as the theme file. When there are several or none, name the file with `--theme src/styles/theme.css`. The contrast checks and the page Foundations need only custom properties, and no `@theme`.
+In an app without it, `init` installs no Tailwind package, no `cn` and no starter components, and writes no `components.json`. `init` takes the one CSS file with custom properties as the theme file. When there are several or none, name the file with `--theme src/styles/theme.css`. The contrast checks and the page Foundations need only custom properties, and no `@theme`. The page Foundations also needs React 19 in the docs of Storybook. With React 18 it shows an error.
 
 Everything except `add` works without `components.json`. `add` needs it, because it installs components of shadcn. The lint rules about class names are off, and `doctor` says so in one line. The rules about folders and stories stay on.
 
@@ -115,7 +115,7 @@ import "../src/styles/theme.css";
 export default createStorybookPreview();
 ```
 
-`createStorybookPreview()` in this entry has no options `addons` and `annotations`. Storybook itself adds what the addons in `main.ts` need. The default list of stories has only `.stories.ts` and `.stories.tsx` files, so pass `stories` when you have others.
+`createStorybookPreview()` in this entry has no options `addons` and `annotations`. Storybook itself adds what the addons in `main.ts` need.
 
 The default of `/storybook/base` loads JavaScript and TypeScript story files throughout the app. The default of `/storybook` loads only `.stories.ts` and `.stories.tsx` under `src`. Both defaults load MDX under `src`. Set `stories` to choose other paths.
 
