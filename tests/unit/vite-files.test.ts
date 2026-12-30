@@ -2,6 +2,9 @@
  * Compares the files that the review counts for an item with the files that the
  * installed Vite loads for it.
  */
+import { writeFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   type AppFiles,
@@ -227,4 +230,67 @@ describe.each([
       if (!keeps) expect(more).toEqual([]);
     },
   );
+});
+
+describe("a file that a script imports by its address, its text or as a worker", () => {
+  const css: AppFiles = {
+    "src/ui/a.css": '@import "./b.css";\n.a { color: red }\n',
+    "src/ui/b.css": '.b { content: "one" }\n',
+  };
+  const scss: AppFiles = {
+    "src/ui/a.scss": '@use "./b";\n.a { color: red }\n',
+    "src/ui/b.scss": '.b { content: "one" }\n',
+  };
+  const worker: AppFiles = {
+    "src/ui/w.ts": 'import { far } from "./far";\nself.postMessage(far);\n',
+    "src/ui/far.ts": 'export const far = "one";\n',
+  };
+  const used = (from: string) => `import x from "${from}"; console.log(x);\n`;
+  const address = 'new URL("./w.ts", import.meta.url)';
+
+  it.each<[code: string, files: AppFiles, behind: string, isBuilt: boolean]>([
+    [used("./a.css?url"), css, "b.css", true],
+    [used("./a.css?inline"), css, "b.css", true],
+    [used("./a.css?raw"), css, "b.css", false],
+    [used("./a.scss?url"), scss, "b.scss", true],
+    [used("./w.ts?url"), worker, "far.ts", false],
+    [used("./w.ts?raw"), worker, "far.ts", false],
+    [used("./w.ts?worker"), worker, "far.ts", true],
+    [used("./w.ts?worker&url"), worker, "far.ts", true],
+    [`console.log(${address}.href);\n`, worker, "far.ts", false],
+    [`new Worker(${address});\n`, worker, "far.ts", true],
+    [`new Worker(${address}, { type: "module" });\n`, worker, "far.ts", true],
+    [`new SharedWorker(${address});\n`, worker, "far.ts", true],
+    [`new window.Worker(${address});\n`, worker, "far.ts", false],
+  ])("%s", async (code, files, behind, isBuilt) => {
+    const item = "src/ui/item.ts";
+    const all: AppFiles = { "package.json": "{}", [item]: code, ...files };
+    /** The code and the files that a build writes. */
+    const outputOf = async (dir: string) => {
+      const result = await build({
+        ...{ root: dir, configFile: false, logLevel: "silent" },
+        build: {
+          ...{ write: false, minify: false, assetsInlineLimit: 0 },
+          rolldownOptions: { input: `${dir}/${item}` },
+        },
+      });
+      if (!Array.isArray(result) && !("output" in result))
+        throw new Error("The build watches its files");
+      return [result]
+        .flat()
+        .flatMap(({ output }) => output)
+        .map((one) =>
+          one.type === "chunk" ? one.code : Buffer.from(one.source).toString(),
+        );
+    };
+    const path = `src/ui/${behind}`;
+    const dir = writeApp(all);
+    const before = await outputOf(dir);
+    const counted = await filesInReview(dir, [item]);
+    // The output has comments with the path of the app, so this is the same app.
+    writeFileSync(`${dir}/${path}`, all[path]!.replace("one", "two"));
+    const after = await outputOf(dir);
+    expect(isDeepStrictEqual(before, after)).toBe(!isBuilt);
+    expect(counted[item]?.includes(path)).toBe(isBuilt);
+  });
 });

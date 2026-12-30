@@ -309,6 +309,79 @@ describe("an item that stays in its place", () => {
   });
 });
 
+describe("an item with a file whose imports nobody can read", () => {
+  /** The files of the item, as a studio reads them after the approval. */
+  const isCurrent = async (approval: ApprovalFile) => {
+    const moved = item(approval.storyFile ?? "", approval.item);
+    expect(await reviewOf(moved)).toEqual(approval.files);
+  };
+  const files = () => {
+    write("src/lib/other.ts", "export const other = 1;\n");
+    write("src/lib/ink.styl", "$ink = red\n");
+  };
+
+  it("keeps its approval when Git gets the files later", async () => {
+    files();
+    const page = component("src/routes", "home", {
+      code: 'import "../lib/ink.styl";\n',
+    });
+    const { outcome } = await approve(page);
+    if (!outcome.ok) throw new Error(outcome.error);
+    expect(outcome.approval.files).toHaveProperty("src/lib/other.ts");
+    await isCurrent(outcome.approval);
+    git("add", "-A");
+    git("commit", "-q", "-m", "all");
+    await isCurrent(outcome.approval);
+  });
+
+  it("keeps its approval when Approve moves a draft of the same package", async () => {
+    files();
+    const page = component("src/routes", "home", {
+      code: 'import "../lib/ink.styl";\n',
+    });
+    const draft = component(DRAFT, "button");
+    const { outcome } = await approve(page);
+    if (!outcome.ok) throw new Error(outcome.error);
+    expect(outcome.approval.files).toHaveProperty(`${DRAFT}/button.tsx`);
+    expect((await approve(draft)).outcome).toMatchObject({ ok: true });
+    const { approvals } = await readApprovals(dir);
+    await isCurrent(approvals["routes-home"]!);
+  });
+
+  it.each([true, false])(
+    "moves a draft, with its files in Git: %s",
+    async (isTracked) => {
+      files();
+      write(
+        "design-review.json",
+        JSON.stringify({
+          schemaVersion: 1,
+          designs: [{ id: "round", name: "Round" }],
+          items: [
+            { id: "ui-draft-button", name: "Button", versions: { round: "a" } },
+          ],
+          decisions: [],
+        }),
+      );
+      write(`${DRAFT}/button.styl`, '@import "../../lib/ink"\n');
+      write(`${DRAFT}/button.extra.styl`, "a\n");
+      const draft = component(DRAFT, "button", {
+        code: 'import "./button.styl";\n',
+      });
+      if (isTracked) {
+        git("add", "-A");
+        git("commit", "-q", "-m", "all");
+      }
+      const { outcome } = await approve(draft);
+      if (!outcome.ok) throw new Error(outcome.error);
+      await isCurrent(outcome.approval);
+      git("add", "-A");
+      git("commit", "-q", "-m", "moved");
+      await isCurrent(outcome.approval);
+    },
+  );
+});
+
 describe("a draft", () => {
   it("moves first, and the file has the new id and the new hashes", async () => {
     const draft = component(DRAFT, "button");

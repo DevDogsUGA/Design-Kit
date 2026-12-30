@@ -83,14 +83,22 @@ const MOST_LINKS = 40;
 const LINK_MODE = "120000";
 const SUBMODULE_MODE = "160000";
 
-/** Throws when Git cannot say which files the commit has. */
+/**
+ * Throws when Git cannot say which files the commit has. `withNew` adds the files
+ * that nobody has added to Git yet and that Git does not ignore. The studio needs
+ * them, because the same files are in the commit later.
+ */
 export async function readCommitFiles(options: {
   root: string;
   installed: string;
+  withNew?: boolean;
 }): Promise<CommitFiles> {
   const root = realpathSync.native(options.root);
   const installed = realpathSync.native(options.installed);
   const entries = await readIndex(root);
+  if (options.withNew)
+    for (const path of await listNewFiles(root))
+      entries.set(path, { kind: "file" });
   const paths = [...entries.keys()].sort();
   const folders = new Set<string>([root]);
   const ownCopies = new Set<string>();
@@ -301,25 +309,8 @@ async function readIndex(root: string): Promise<Map<string, Entry>> {
     throw new Error(
       `${root} is not the top folder of a Git checkout, so nothing says which files the commit has.`,
     );
-  const { status, stdout, stderr, error } = await runCommand(
-    "git",
-    ["ls-files", "--stage", "-z"],
-    {
-      cwd: root,
-      // A Git hook sets these, and they would name another repository.
-      env: {
-        GIT_DIR: undefined,
-        GIT_WORK_TREE: undefined,
-        GIT_INDEX_FILE: undefined,
-      },
-    },
-  );
-  if (status !== 0)
-    throw new Error(
-      `Git cannot list the files in ${root}: ${error?.message ?? stderr.trim()}`,
-    );
   const entries = new Map<string, Entry>();
-  for (const line of stdout.split("\0")) {
+  for (const line of await listWithGit(root, ["--stage"])) {
     const match = /^(\d+) ([0-9a-f]+) \d\t([^]+)$/.exec(line);
     if (!match) continue;
     const [, mode, id = "", path = ""] = match;
@@ -336,4 +327,34 @@ async function readIndex(root: string): Promise<Map<string, Entry>> {
     );
   }
   return entries;
+}
+
+/** A path that ends with a slash is another repository in this one. */
+const listNewFiles = async (root: string): Promise<string[]> =>
+  (await listWithGit(root, ["--others", "--exclude-standard"]))
+    .filter((path) => path !== "" && !/\/$|\\/.test(path))
+    .map((path) => join(root, path));
+
+async function listWithGit(
+  root: string,
+  flags: readonly string[],
+): Promise<string[]> {
+  const { status, stdout, stderr, error } = await runCommand(
+    "git",
+    ["ls-files", ...flags, "-z"],
+    {
+      cwd: root,
+      // A Git hook sets these, and they would name another repository.
+      env: {
+        GIT_DIR: undefined,
+        GIT_WORK_TREE: undefined,
+        GIT_INDEX_FILE: undefined,
+      },
+    },
+  );
+  if (status !== 0)
+    throw new Error(
+      `Git cannot list the files in ${root}: ${error?.message ?? stderr.trim()}`,
+    );
+  return stdout.split("\0");
 }

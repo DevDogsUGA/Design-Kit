@@ -1515,6 +1515,11 @@ export interface ModuleSpecifier {
   isSearched?: true;
   /** Set for `new URL("./x", import.meta.url)`, which can name a folder. */
   isUrl?: true;
+  /**
+   * Set together with `isUrl` inside `new Worker()` and `new SharedWorker()`. A
+   * build makes a file of its own from such a worker, with all its imports.
+   */
+  isWorker?: true;
   /** Set for `import type` and `export type`, which a build leaves out. */
   isType?: true;
   /**
@@ -1563,7 +1568,7 @@ export function moduleSpecifiers(
   const add = (
     node: Node | undefined,
     names?: string[],
-    type: TypeMark & Pick<ModuleSpecifier, "isUrl"> = {},
+    type: TypeMark & Pick<ModuleSpecifier, "isUrl" | "isWorker"> = {},
   ) => {
     if (node && ts.isStringLiteralLike(node)) {
       found.push({
@@ -1575,9 +1580,17 @@ export function moduleSpecifiers(
       });
     }
   };
+  const workers = new Set<Node>();
   const stack: Node[] = [file];
   while (stack.length > 0) {
     const node = stack.pop()!;
+    if (
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      /^(Shared)?Worker$/.test(node.expression.text)
+    )
+      for (const script of node.arguments?.slice(0, 1) ?? [])
+        workers.add(script);
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       add(node.moduleSpecifier, namesTaken(ts, node), typeMark(ts, node));
     } else if (ts.isExternalModuleReference(node)) {
@@ -1596,7 +1609,10 @@ export function moduleSpecifiers(
         add(node.arguments[0]);
       }
     } else if (isFileUrl(ts, node)) {
-      add(node.arguments?.[0], undefined, { isUrl: true });
+      add(node.arguments?.[0], undefined, {
+        isUrl: true,
+        ...(workers.has(node) && { isWorker: true }),
+      });
     }
     const children: Node[] = [];
     ts.forEachChild(node, (child) => {

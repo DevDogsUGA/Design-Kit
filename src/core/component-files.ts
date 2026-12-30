@@ -1085,6 +1085,7 @@ function preferSpecifier(
   const isType = a.isType && b.isType ? true : undefined;
   const isSearched = a.isSearched || b.isSearched ? true : undefined;
   const isUrl = a.isUrl && b.isUrl ? true : undefined;
+  const isWorker = a.isWorker || b.isWorker ? true : undefined;
   const isUnclear = a.isUnclear || b.isUnclear ? true : undefined;
   const isOptional = a.isOptional && b.isOptional ? true : undefined;
   const names =
@@ -1102,6 +1103,7 @@ function preferSpecifier(
     ...(names && { names }),
     ...(isSearched && { isSearched }),
     ...(isUrl && { isUrl }),
+    ...(isWorker && { isWorker }),
     ...(isType && { isType }),
     ...(inlineTypes && { inlineTypes }),
     ...(rule && { rule }),

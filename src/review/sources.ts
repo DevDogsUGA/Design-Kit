@@ -18,6 +18,7 @@ import {
   createSourceFiles,
   type OpenFiles,
   type Problem,
+  type BuiltTarget,
   needsPackageFiles,
   readsOnlyBytes,
   STORY_SUFFIX,
@@ -97,8 +98,11 @@ interface Reached {
   files: string[];
   /** The file itself counts for an import that takes bytes or an address. */
   assets: string[];
-  /** Everything from an unreadable file's package that counts as bytes. */
-  fallback: Extract<Target, { kind: "built" }>[];
+  /**
+   * Everything that counts for the imports of files that nobody can read. What
+   * these files import themselves does not count.
+   */
+  fallback: BuiltTarget[];
   /**
    * Everything that a build loads for the imports that it keeps without a name,
    * such as `import { type T }` with `verbatimModuleSyntax`. Those imports only
@@ -272,9 +276,10 @@ export function createSourceReader({
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
     const reachedFrom = new Map<string, Reached>();
+    const countedIn = new Map<BuiltTarget, string[]>();
     const stylesOf = new Map<
       string,
-      Pick<Reached, "files" | "assets" | "problems">
+      Pick<Reached, "files" | "assets" | "fallback" | "problems">
     >();
     const runningWith = new Map<string, Set<string>>();
     const owners = findOwners();
@@ -353,6 +358,7 @@ export function createSourceReader({
         const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
         if (!isIndex || ownersOf(file)) {
           found.add(file);
+          more.fallback.push(...files.packagesBehind(file));
           continue;
         }
         const values = reExports.filter(
@@ -453,6 +459,7 @@ export function createSourceReader({
       for (const file of running)
         into.links.push([index, `${name} runs ${pathInHash(file)}`]);
       into.assets.push(...held.assets);
+      into.fallback.push(...held.fallback);
       into.standIns.push(...held.standIns);
       into.quiet.push(...held.quiet);
       into.problems.push(...held.problems);
@@ -560,10 +567,11 @@ export function createSourceReader({
      */
     function stylesBehind(
       start: string,
-    ): Pick<Reached, "files" | "assets" | "problems"> {
+    ): Pick<Reached, "files" | "assets" | "fallback" | "problems"> {
       let styles = stylesOf.get(start);
       if (styles) return styles;
       const found = new Set<string>();
+      const fallback = new Set<BuiltTarget>();
       const assets = new Set<string>();
       const problems: Problem[] = [];
       const seen = new Set([start]);
@@ -594,13 +602,20 @@ export function createSourceReader({
             problems.push(...more.problems.filter((item) => item.isHidden));
             for (const item of behindIt) {
               if (loaderOf(item) !== "script" || needsPackageFiles(item)) {
-                if (!themeFiles.has(item)) found.add(item);
+                if (themeFiles.has(item)) continue;
+                found.add(item);
+                if (target.kind !== "file") continue;
+                for (const entry of files.packagesBehind(item))
+                  fallback.add(entry);
               } else if (target.kind === "file") seen.add(item);
             }
           }
         }
       }
-      styles = { files: [...found], assets: [...assets], problems };
+      styles = {
+        ...{ files: [...found], assets: [...assets], problems },
+        fallback: [...fallback],
+      };
       stylesOf.set(start, styles);
       return styles;
     }
@@ -628,7 +643,6 @@ export function createSourceReader({
       if (source?.problems) found.problems.push(...source.problems);
       const reached = new Set<string>();
       const assets = new Set<string>();
-      found.fallback = files.unreadableSource(file);
       const running = new Set<string>();
       const targets = (source?.imports ?? []).flatMap((entry, place) => {
         const { text, names, isSearched, isType, inlineTypes } = entry;
@@ -672,6 +686,7 @@ export function createSourceReader({
           const styles = stylesBehind(target.file);
           for (const entry of styles.files) reached.add(entry);
           for (const entry of styles.assets) assets.add(entry);
+          found.fallback.push(...styles.fallback);
           found.problems.push(...styles.problems);
         }
         for (const entry of next.assets)
@@ -680,6 +695,7 @@ export function createSourceReader({
         found.whole.push(...next.whole);
         found.missing.push(...next.missing);
         found.standIns.push(...next.standIns);
+        found.fallback.push(...next.fallback);
         found.quiet.push(...next.quiet);
         found.problems.push(...next.problems);
       }
@@ -780,20 +796,25 @@ export function createSourceReader({
           ...(commit ? setup : []),
         ]);
         const assets = new Set<string>();
-        const fallback = new Set<Extract<Target, { kind: "built" }>>();
+        // An import names each of these. Nobody imports most of the files in
+        // `.storybook` and in a package without its build.
+        const fallback = new Set(
+          [...roots[index]!, ...traced.files].flatMap((file) =>
+            files.packagesBehind(file),
+          ),
+        );
         for (const file of all) {
           for (const target of importsOf(file).assets) assets.add(target);
           for (const target of importsOf(file).fallback) fallback.add(target);
         }
-        const bytes = new Set([
-          ...assets,
-          ...[...fallback].flatMap(({ files, quiet }) => [...files, ...quiet]),
-        ]);
         const quiet = new Set([
           ...preview,
           ...theme.built.flatMap((target) => target.quiet),
+          ...[...fallback].flatMap(everythingIn),
           ...[...all].flatMap((file) => importsOf(file).quiet),
-          ...[...all].flatMap((file) => publicFiles?.namedBy(file) ?? []),
+          ...[...all, ...assets].flatMap(
+            (file) => publicFiles?.namedBy(file) ?? [],
+          ),
         ]);
         // The types decide what such a file does, also those behind them.
         if (withTypes && [...all].some(files.writesTypes))
@@ -819,20 +840,22 @@ export function createSourceReader({
         ]);
         const standIns = new Set([
           ...theme.built.map((target) => target.package),
-          ...[...fallback].map((target) => target.package),
+          ...(commit ? [...fallback].map((target) => target.package) : []),
           ...[...all].flatMap((file) => importsOf(file).standIns),
         ]);
         const problems = new Map(
           [
             ...problemsForAll,
-            ...[...fallback].flatMap((target) => target.problems),
+            ...(commit
+              ? [...fallback].flatMap((target) => target.problems)
+              : []),
             ...[...all].flatMap((file) => importsOf(file).problems),
           ].map((problem) => [problem.text, problem]),
         );
         return [
           id,
           compare(id, {
-            files: hashes(all, quiet, bytes, assets, traced),
+            files: hashes(all, quiet, assets, traced),
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
             ...(standIns.size > 0 && { standIns: [...standIns].sort() }),
@@ -841,6 +864,18 @@ export function createSourceReader({
         ];
       }),
     );
+
+    /** Also the public files that a file of the package names. */
+    function everythingIn(target: BuiltTarget): string[] {
+      let counted = countedIn.get(target);
+      if (!counted) {
+        const own = [...target.files, ...target.quiet];
+        const named = own.flatMap((file) => publicFiles?.namedBy(file) ?? []);
+        counted = [...own, ...named];
+        countedIn.set(target, counted);
+      }
+      return counted;
+    }
 
     /** Adds what an approval from 0.5.0 can have, when that is something else. */
     function compare(id: string, now: ItemSources): ItemSources {
@@ -912,19 +947,16 @@ export function createSourceReader({
     function hashes(
       all: ReadonlySet<string>,
       quiet: ReadonlySet<string>,
-      bytes: ReadonlySet<string>,
       assets: ReadonlySet<string>,
       traced: TracedTheme,
     ): Record<string, string> {
       const found = new Map<string, string>();
-      for (const file of bytes) {
-        if (assets.has(file) || !all.has(file)) {
-          const hash = load(file)?.hash;
-          if (hash !== undefined) found.set(file, hash);
-        }
+      for (const file of assets) {
+        const hash = load(file)?.hash;
+        if (hash !== undefined) found.set(file, hash);
       }
       for (const file of quiet) {
-        if (all.has(file)) continue;
+        if (all.has(file) || assets.has(file)) continue;
         const hash = hashOf(file, all);
         if (hash !== null) found.set(file, hash);
       }

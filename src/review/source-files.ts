@@ -4,6 +4,7 @@ import { isBuiltin } from "node:module";
 import {
   basename,
   dirname,
+  extname,
   join,
   relative,
   resolve as resolvePath,
@@ -51,7 +52,7 @@ import { splitPackageSpecifier } from "../core/theme-files";
 import { runCommand, sha256 } from "../core/transaction";
 import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside, readCommitFiles } from "./commit-files";
-import { APPROVALS_FOLDER } from "./contract";
+import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "./contract";
 import { isPlainPackage } from "./package-names";
 import {
   findPackageSources,
@@ -169,12 +170,20 @@ export interface Problem {
 /** Details of one import needed to pick its loader and resolution rules. */
 export type ImportInfo = Pick<
   ModuleSpecifier,
-  "loader" | "rule" | "isUnclear" | "isOptional" | "isUrl"
+  "loader" | "rule" | "isUnclear" | "isOptional" | "isUrl" | "isWorker"
 >;
 
+/** Everything that the repository has of one package. */
+export type BuiltTarget = Extract<Target, { kind: "built" }>;
+
 export interface OpenFiles {
+  /** The files beside a story that can be its component. */
   componentFiles: (story: string) => readonly string[];
-  unreadableSource: (file: string) => Extract<Target, { kind: "built" }>[];
+  /**
+   * For a file whose imports nobody can read: every file of its package, and of
+   * the packages that this one needs from the repository. Empty for other files.
+   */
+  packagesBehind: (file: string) => BuiltTarget[];
   load: (file: string) => SourceFile | null;
   /**
    * The same files with every import of a type as an import of its code. An
@@ -275,29 +284,48 @@ const EMBEDDED_FILE =
  */
 const NO_PREVIEW_FILE = /\.lock$|^manager(-head|-body)?\.\w+$/;
 
-const READABLE_SOURCE = (file: string): boolean =>
-  SCRIPT_FILE.test(file) ||
-  COMPONENT_FILE.test(file) ||
-  MDX_FILE.test(file) ||
-  CSS_FILE.test(file) ||
-  SHEET_FILE.test(file);
+/** The types whose imports Design-Kit finds. */
+const HAS_READER = [
+  SCRIPT_FILE,
+  COMPONENT_FILE,
+  MDX_FILE,
+  CSS_FILE,
+  SHEET_FILE,
+];
 
-const ADDRESS_ASSET =
-  /\.(?:png|apng|jpe?g|jfif|gif|svg|webp|avifs?|ico|cur|bmp|tiff?|heic|psd|jxl|hdr|glb|ktx2|woff2?|tt[fc]|otf|eot|mp[34]|webm|mov|wav|ogg|opus|m4a|aac|flac|vtt|pdf|wasm|bin)$/i;
+/** Images, fonts, sound and video. */
+const MEDIA_FILE =
+  /\.(?:png|apng|jpe?g|jfif|gif|svg|webp|avifs?|ico|cur|bmp|tiff?|heic|psd|jxl|hdr|ktx2|woff2?|tt[fc]|otf|eot|mp[34]|webm|mov|wav|ogg|opus|m4a|aac|flac|vtt|pdf)$/i;
+const DATA_FILE =
+  /\.(?:json|jsonc|json5|jsonl|csv|tsv|txt|map|snap|lock|log|bak|orig|zip|gz)$/i;
+/**
+ * The types that cannot import anything. The list only avoids needless reviews.
+ * For a type that is missing here, more files count, and that costs one review
+ * too many. It never holds a pull request for ever, and it lets no change pass.
+ */
+const HAS_NO_IMPORTS = [MEDIA_FILE, DATA_FILE];
+
+/** Assets that can name other files, such as the textures of a model. */
+const LINKING_ASSET = /\.(?:glb|gltf|wasm|bin)$/i;
+/** Vite builds these for `?url` too, and then it follows their imports. */
+const BUILT_SHEET = /\.(?:css|less|sass|scss|styl|stylus|pcss|postcss|sss)$/i;
 
 /**
- * These types have no imports for a build. A missing type can cause an extra
- * review because more files count. A missing type cannot block every pull
- * request or let an edit pass.
+ * True when an import takes only the bytes or the address of a file. Then nothing
+ * behind the file counts. A build follows the imports of a worker, and those of a
+ * style sheet with `?url`. `tests/unit/vite-files.test.ts` compares this with
+ * Vite.
  */
-const BYTE_FILE =
-  /\.(?:json|jsonc|json5|jsonl|csv|tsv|txt|map|snap|lock|log|bak|orig|zip|gz)$/i;
-
 export function readsOnlyBytes(
   file: string,
   specifier: string,
-  { isUrl, rule }: Pick<ImportInfo, "isUrl" | "rule"> = {},
+  {
+    isUrl,
+    isWorker,
+    rule,
+  }: Pick<ImportInfo, "isUrl" | "isWorker" | "rule"> = {},
 ): boolean {
+  if (isWorker) return false;
   if (isUrl || rule === "asset") return true;
   const query = specifier.slice(withoutQuery(specifier).length);
   const params = query.startsWith("?")
@@ -305,24 +333,23 @@ export function readsOnlyBytes(
     : [];
   if (params.some((part) => /^(?:worker|sharedworker)(?:=|$)/.test(part)))
     return false;
-  return (
-    params.some((part) => part === "raw" || part === "url") ||
-    (ADDRESS_ASSET.test(file) &&
-      params.some((part) => part === "inline" || part === "no-inline"))
-  );
+  if (params.includes("url")) return !BUILT_SHEET.test(file);
+  if (params.includes("raw")) return true;
+  const isAsset = MEDIA_FILE.test(file) || LINKING_ASSET.test(file);
+  return isAsset && (params.includes("inline") || params.includes("no-inline"));
 }
 
-export function needsPackageFiles(file: string): boolean {
-  return (
-    !READABLE_SOURCE(file) &&
-    (!ADDRESS_ASSET.test(file) || /\.(?:glb|wasm|bin)$/i.test(file)) &&
-    !BYTE_FILE.test(file)
-  );
-}
+/** True for a file that can have imports, and that nobody can read here. */
+export const needsPackageFiles = (file: string): boolean =>
+  ![...HAS_READER, ...HAS_NO_IMPORTS].some((type) => type.test(file));
 
-/** A path inside a quoted string or an unquoted relative path. */
+/** True for what the studio writes in the folder of any app. */
+const isStudioFile = (path: string): boolean =>
+  basename(path) === DESIGN_FILE_NAME ||
+  path.split("/").includes(APPROVALS_FOLDER);
+/** A path inside a quoted string, or a relative path without quotes. */
 const SOURCE_PATH =
-  /"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`\r\n]+)`|(?:^|[\s(<])((?:\.\.[/\\])+[^\s)>;,]+)/gm;
+  /"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`\r\n]+)`|(?:^|[\s(<])((?:\.{1,2}[/\\])+[^\s)>;,]+)/gm;
 const DEPENDENCY_FIELDS = [
   "dependencies",
   "devDependencies",
@@ -355,7 +382,7 @@ export function createSourceFiles(
   const storybookFolder = join(paths.appDir, ".storybook");
   const cache = new Map<string, SourceFile>();
   let settings: Settings | null = null;
-  const foldersInCommit = new Map<string, Extract<Target, { kind: "built" }>>();
+  const foldersInCommit = new Map<string, BuiltTarget>();
   const announced = new Set<string>();
 
   const isInApp = (file: string) =>
@@ -411,10 +438,6 @@ export function createSourceFiles(
   }
 
   /** An approval covers nothing in `.storybook`, so this is only for a commit. */
-  const isPreviewHtml = (file: string): boolean =>
-    dirname(file) === storybookFolder &&
-    /^preview-(?:head|body)\.html$/.test(basename(file));
-
   const isBesidePreviews = (file: string): boolean =>
     commit !== undefined &&
     isInside(storybookFolder, file) &&
@@ -465,16 +488,15 @@ export function createSourceFiles(
   }: Settings): OpenFiles & { prepareFallback: () => Promise<void> } {
     let inventory = commit;
     let triedInventory = commit !== undefined;
-    const fallbackByFile = new Map<
-      string,
-      Extract<Target, { kind: "built" }>[]
-    >();
+    const fallbackByFile = new Map<string, BuiltTarget[]>();
+    const leadingOut = new Map<string, boolean>();
+    const withoutReviewFiles = new Map<string, BuiltTarget>();
     let workspace: Map<string, string[]> | undefined;
     const manifests = new Map<string, Record<string, unknown>>();
     const neighbors = new Map<string, readonly string[]>();
     const fallbackFolders = commit
       ? foldersInCommit
-      : new Map<string, Extract<Target, { kind: "built" }>>();
+      : new Map<string, BuiltTarget>();
 
     const sources = new Map<string, SourceFile | null>();
     const found = new Map<string, string | null>();
@@ -1174,66 +1196,101 @@ export function createSourceFiles(
       ).map((name) => join(folder, name));
     }
 
-    function unreadableSource(
-      file: string,
-    ): Extract<Target, { kind: "built" }>[] {
-      // The gate already reads the declared assets in Storybook's preview HTML.
-      if (
-        !inventory?.isSource(file) ||
-        !needsPackageFiles(file) ||
-        isPreviewHtml(file)
-      )
-        return [];
+    function packagesBehind(file: string): BuiltTarget[] {
+      if (!inventory?.isSource(file) || !needsPackageFiles(file)) return [];
       const known = fallbackByFile.get(file);
       if (known) return known;
       const index = inventory;
-      let folder = dirname(file);
-      while (
-        folder !== index.root &&
-        !index.isFile(join(folder, "package.json"))
-      )
-        folder = dirname(folder);
-      const text = index.readText(file) ?? "";
-      const leaves = [...text.matchAll(SOURCE_PATH)].some(
-        ([, double, single, template, bare]) => {
-          const path = (double ?? single ?? template ?? bare ?? "").replaceAll(
-            "\\",
-            "/",
-          );
-          if (!/(?:^|\/)\.\.\//.test(path) && !path.startsWith("/"))
-            return false;
-          return !isInside(folder, resolvePath(dirname(file), path));
-        },
-      );
-      const root = leaves ? index.root : folder;
-      const packages = new Set([root]);
-      if (root !== index.root) {
+      let own = dirname(file);
+      while (own !== index.root && !index.isFile(join(own, "package.json")))
+        own = dirname(own);
+      const packages = new Set([own]);
+      if (own !== index.root) {
         workspace ??= workspaceFolders(index);
-        for (const dir of packages) {
-          for (const path of dependenciesOf(index, dir, workspace))
-            packages.add(path);
-        }
+        // A set also visits what the loop adds.
+        for (const folder of packages)
+          for (const other of dependenciesOf(index, folder, workspace))
+            packages.add(other);
       }
-      const targets = [...packages].map((dir) => {
-        const { name } = manifestOf(index, dir);
+      // Nobody can say which files of this type the first one imports.
+      const type = extname(file);
+      const folders = [...packages].some((folder) =>
+        leadsOut(index, folder, type),
+      )
+        ? [index.root]
+        : [...packages];
+      const targets = folders.map((folder) => {
+        const { name } = manifestOf(index, folder);
         const label =
           typeof name === "string"
             ? name
-            : index.nameOf(dir) || "the repository";
-        return packageFiles(index, label, dir);
+            : index.nameOf(folder) || "the repository";
+        return withoutReviews(
+          index,
+          packageFiles(index, label, folder),
+          folder,
+        );
       });
       if (commit && !announced.has(file)) {
         announced.add(file);
+        const owners = targets.map(({ package: name }) => name);
         const scope =
-          root === index.root
-            ? "the repository"
-            : targets.map(({ package: name }) => name).join(", ");
+          folders[0] === index.root ? "the repository" : owners.join(", ");
         onNote(
-          `${index.nameOf(file)} has imports that Design-Kit cannot read. The check counts the files of ${scope}.`,
+          `Design-Kit cannot read what ${index.nameOf(file)} imports. So every file of ${scope} counts for each component that uses it.`,
         );
       }
       fallbackByFile.set(file, targets);
       return targets;
+    }
+
+    /**
+     * The studio writes these files itself, and an approval would otherwise end
+     * the approvals of the other items.
+     */
+    function withoutReviews(
+      index: CommitFiles,
+      target: BuiltTarget,
+      folder: string,
+    ): BuiltTarget {
+      let counted = withoutReviewFiles.get(folder);
+      if (!counted) {
+        const isCounted = (file: string) => !isStudioFile(index.nameOf(file));
+        counted = {
+          ...target,
+          files: target.files.filter(isCounted),
+          quiet: target.quiet.filter(isCounted),
+        };
+        withoutReviewFiles.set(folder, counted);
+      }
+      return counted;
+    }
+
+    /** True when a file of this type names a path outside its package. */
+    function leadsOut(
+      index: CommitFiles,
+      folder: string,
+      type: string,
+    ): boolean {
+      const key = `${type} ${folder}`;
+      let leads = leadingOut.get(key);
+      if (leads === undefined) {
+        leads = index
+          .list(folder)
+          .filter((file) => extname(file) === type && index.isSource(file))
+          .some((file) =>
+            [...(index.readText(file) ?? "").matchAll(SOURCE_PATH)]
+              .map(([, ...found]) => found.find((text) => text) ?? "")
+              .map((text) => text.replaceAll("\\", "/"))
+              .some(
+                (path) =>
+                  /(?:^|\/)\.\.\//.test(path) &&
+                  !isInside(folder, resolvePath(dirname(file), path)),
+              ),
+          );
+        leadingOut.set(key, leads);
+      }
+      return leads;
     }
 
     function manifestOf(
@@ -1301,7 +1358,7 @@ export function createSourceFiles(
       name: string,
       files: readonly string[],
       outside: readonly string[],
-    ): Extract<Target, { kind: "built" }> {
+    ): BuiltTarget {
       const isQuiet = (file: string) => QUIET_FILE.test(toPosixPath(file));
       return {
         kind: "built",
@@ -1532,15 +1589,19 @@ export function createSourceFiles(
         resolveAll,
         isFollowed,
         componentFiles,
-        unreadableSource,
+        packagesBehind,
       },
       async prepareFallback() {
         if (triedInventory || !repository) return;
         triedInventory = true;
-        inventory = await readCommitFiles({
-          root: repository.root,
-          installed: repository.root,
-        });
+        const { root } = repository;
+        try {
+          inventory = await readCommitFiles({
+            ...{ root, installed: root, withNew: true },
+          });
+        } catch {
+          // Without a list, the studio counts the file and nothing behind it.
+        }
       },
       resolvePath: resolveConfigPath,
       writesTypes: (file: string) =>
@@ -1616,7 +1677,7 @@ export function createSourceFiles(
               if (!isSearched) {
                 found.add(target.file);
                 if (
-                  (!isType || !commit) &&
+                  !isType &&
                   needsPackageFiles(target.file) &&
                   !readsOnlyBytes(target.file, entry.text, entry)
                 )
@@ -1645,7 +1706,7 @@ export function createSourceFiles(
       if (!commit && unreadable.size > 0) {
         await files.prepareFallback();
         for (const file of unreadable)
-          for (const target of files.unreadableSource(file)) {
+          for (const target of files.packagesBehind(file)) {
             for (const entry of target.files) quiet.add(entry);
             for (const entry of target.quiet) quiet.add(entry);
           }

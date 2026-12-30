@@ -2169,6 +2169,8 @@ describe("the files of the commit", () => {
     const files: Files = {
       "apps/web/.storybook/main.ts":
         'export default { stories: ["../src/**/*.stories.@(tsx|marko)"] };\n',
+      // Nobody can read what a .marko file imports, so its package counts.
+      "shared/package.json": json({ name: "tags" }),
       "shared/tag.marko": "<p>One</p>\n",
       "shared/link.marko": "<p>One</p>\n",
     };
@@ -4374,6 +4376,7 @@ describe("files that count by how Vite loads them", () => {
     { name: "a worker URL", query: "?worker&url", reads: true },
     { name: "a shared worker URL", query: "?url&sharedworker", reads: true },
     { name: "new URL", query: "", reads: false },
+    { name: "new Worker", query: "", reads: true },
     { name: "CSS url()", query: "", reads: false },
   ];
   const types = [
@@ -4384,16 +4387,32 @@ describe("files that count by how Vite loads them", () => {
       follows: true,
     },
     {
+      name: "a CSS sheet",
+      ext: ".css",
+      text: '@import "./behind.css";',
+      follows: true,
+      isSheet: true,
+    },
+    {
+      name: "a Sass sheet",
+      ext: ".scss",
+      text: '@use "./behind";',
+      follows: true,
+      isSheet: true,
+    },
+    {
       name: "a PostCSS sheet",
       ext: ".pcss",
       text: '@import "./behind.pcss";',
       follows: true,
+      isSheet: true,
     },
     {
       name: "a .postcss sheet",
       ext: ".postcss",
       text: '@import "./behind.pcss";',
       follows: true,
+      isSheet: true,
     },
     {
       name: "JSON",
@@ -4419,18 +4438,21 @@ describe("files that count by how Vite loads them", () => {
 
   it.each(depths)("counts the right files %s", async (depth) => {
     const matrix = imports.flatMap(({ name, query, reads }) =>
-      types.map(({ name: type, ext, text, follows }) => ({
+      types.map(({ name: type, ext, text, follows, isSheet }) => ({
         name: `${name} of ${type}`,
         mode: name,
         query,
         ext,
         text,
-        behind: reads && follows,
+        // Vite builds a style sheet for its address too.
+        behind: follows && (reads || (query === "?url" && isSheet === true)),
       })),
     );
     const files: Files = {
       [`${asset}/behind.ts`]: "export default 1;",
       [`${asset}/behind.pcss`]: ".before {}",
+      [`${asset}/behind.css`]: ".before {}",
+      [`${asset}/behind.scss`]: ".before {}",
       "packages/unrelated/package.json": json({ name: "unrelated" }),
       "packages/unrelated/src/other.ts": "export default 1;",
     };
@@ -4444,12 +4466,15 @@ describe("files that count by how Vite loads them", () => {
       const route = `apps/web/src/ui/${holder}`;
       const rendered = "export default { render: () => x };";
       const isIndex = depth === "through an index";
-      if (row.mode === "new URL" || row.mode === "CSS url()") {
+      if (["new URL", "new Worker", "CSS url()"].includes(row.mode)) {
         const prefix = isIndex ? "../" : "";
+        const address = `new URL("${prefix}${specifier}", import.meta.url)`;
         const script =
           row.mode === "new URL"
-            ? `const x = new URL("${prefix}${specifier}", import.meta.url).href;`
-            : `import "./${holder}.css"; const x = "";`;
+            ? `const x = ${address}.href;`
+            : row.mode === "new Worker"
+              ? `const x = new Worker(${address}, { type: "module" });`
+              : `import "./${holder}.css"; const x = "";`;
         if (row.mode === "CSS url()") {
           const sheet = isIndex ? `${route}/${holder}.css` : `${route}.css`;
           files[sheet] = `.a { background: url("${prefix}${specifier}"); }`;
@@ -4481,6 +4506,8 @@ describe("files that count by how Vite loads them", () => {
           ...files,
           [`${asset}/behind.ts`]: "export default 2;",
           [`${asset}/behind.pcss`]: ".after {}",
+          [`${asset}/behind.css`]: ".after {}",
+          [`${asset}/behind.scss`]: ".after {}",
         },
       }),
     );
@@ -4552,7 +4579,7 @@ describe("files that count by how Vite loads them", () => {
       "changed",
     );
     expect(result.notes).toContain(
-      `${input} has imports that Design-Kit cannot read. The check counts the files of web, @acme/sdk, @acme/shared.`,
+      `Design-Kit cannot read what ${input} imports. So every file of web, @acme/sdk, @acme/shared counts for each component that uses it.`,
     );
 
     const outside = {
@@ -4566,6 +4593,104 @@ describe("files that count by how Vite loads them", () => {
     expect(Object.keys(wide[storyFile]?.files ?? {})).not.toContain(
       "packages/sdk/README.md",
     );
+  });
+
+  const usesZig =
+    'import x from "../reference/input.zig"; export default { render: () => x };';
+  const loose = "packages/unrelated/notes.txt";
+  it.each<
+    [name: string, files: Files, edit: Files, change: "changed" | "unchanged"]
+  >([
+    [
+      "a file in .storybook that nobody imports",
+      {
+        [storyFile]: "export default { render: () => null };",
+        "apps/web/.storybook/Dockerfile": "COPY ../../packages .\n",
+      },
+      { "apps/web/src/lib/size.ts": "export const size = 2;" },
+      "unchanged",
+    ],
+    [
+      "a file that nobody imports in a package without its build",
+      {
+        [storyFile]:
+          'import { Logo } from "@acme/sdk"; export default { render: () => Logo };',
+        "packages/sdk/Makefile": "all:\n\tcd ../../packages/unrelated\n",
+        [loose]: "one",
+      },
+      { [loose]: "two" },
+      "unchanged",
+    ],
+    [
+      "a public file that the text of a page names",
+      {
+        [storyFile]:
+          'import x from "../reference/a.html?raw"; export default { render: () => x };',
+        [`${asset}/a.html`]: '<img src="/hero.png">',
+        "apps/web/public/hero.png": "one",
+      },
+      { "apps/web/public/hero.png": "two" },
+      "changed",
+    ],
+    [
+      "a second file of the type that leads out of the package",
+      {
+        [storyFile]: usesZig,
+        [`${asset}/input.zig`]: 'const p = @import("behind.zig");',
+        [`${asset}/behind.zig`]: `const p = @import("../../../../${loose}");`,
+        [loose]: "one",
+      },
+      { [loose]: "two" },
+      "changed",
+    ],
+    [
+      "a path without quotes that leads out of the package",
+      {
+        [storyFile]:
+          'import "../reference/a.styl"; export default { render: () => null };',
+        [`${asset}/a.styl`]: `@import ./../../../../${loose}\n`,
+        [loose]: "one",
+      },
+      { [loose]: "two" },
+      "changed",
+    ],
+    [
+      "an address from the root of the site, which stays in the package",
+      {
+        [storyFile]: usesZig,
+        [`${asset}/input.zig`]: 'const image = "/hero.png";',
+        [loose]: "one",
+      },
+      { [loose]: "two" },
+      "unchanged",
+    ],
+    [
+      "the status tag of another story in the package",
+      { [storyFile]: usesZig, [`${asset}/input.zig`]: "" },
+      {
+        "apps/web/src/ui/plain.stories.tsx": story("Plain", "plain").replace(
+          "default {",
+          'default {\n  tags: ["agreed"],',
+        ),
+      },
+      "unchanged",
+    ],
+    [
+      "an approval in the package",
+      { [storyFile]: usesZig, [`${asset}/input.zig`]: "" },
+      {
+        "apps/web/design-approvals/other.json": "{}",
+        "apps/web/design-review.json": "{}",
+        "packages/shared/design-approvals/other.json": "{}",
+      },
+      "unchanged",
+    ],
+  ])("looks at %s", async (_, files, edit, change) => {
+    const { before, after } = await between(files, edit);
+    expect(after[storyFile]?.kind).toBe("known");
+    if (change === "unchanged")
+      expect(after[storyFile]?.files).toEqual(before[storyFile]?.files);
+    expect(compareItems(before, after)[storyFile]).toBe(change);
   });
 
   it("uses the tracked package files in the studio after they change", async () => {
