@@ -69,6 +69,14 @@ describe("listDecideItems", () => {
     ]);
   });
 
+  it("says why nobody can read an unchanged story", () => {
+    const story = unknown("1", "Nobody can read it");
+    const all = { a: story, b: story, c: known("1") };
+    expect(listDecideItems(all, all).notes).toEqual([
+      "Nobody can read it. The files of a and 1 more did not change, so this needs no review.",
+    ]);
+  });
+
   it("has no trouble with a story that has the name of a method", () => {
     const head = Object.fromEntries([["constructor", known("1")]]);
     expect(listDecideItems({}, head).items).toEqual([
