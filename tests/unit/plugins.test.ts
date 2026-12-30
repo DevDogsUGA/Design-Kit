@@ -20,6 +20,7 @@ import {
   storybookUsesVite,
 } from "../../src/core/storybook-framework";
 import { detectFramework, findPlugin } from "../../src/plugins";
+import { sourcesOf } from "../../src/plugins/preview";
 import { readPages } from "../../src/review/site-pages";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -113,6 +114,11 @@ it.each([
   expect(
     result?.messages.filter(({ ruleId }) => ruleId === "no-restricted-imports"),
   ).toHaveLength(count);
+});
+
+it("gives an element of no known framework no source", async () => {
+  const element: Element = Object.create(null);
+  expect(await sourcesOf(element)).toEqual([]);
 });
 
 describe("the framework of Storybook", () => {

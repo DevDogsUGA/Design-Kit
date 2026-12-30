@@ -1,5 +1,5 @@
 /** What the review knows about an element of a preview. */
-import { fiberOf, sourcesOf } from "../plugins/react/preview";
+import { sourcesOf } from "../plugins/preview";
 import type { ReviewRect } from "../review/frame-messages";
 import { pathTo } from "./element-path";
 
@@ -90,7 +90,7 @@ export async function describe(element: Element): Promise<ReviewElement> {
     sources: [],
   };
   try {
-    found.sources = await sourcesOf(fiberOf(element));
+    found.sources = await sourcesOf(element);
   } catch {
     // The element still has a path without its source.
   }

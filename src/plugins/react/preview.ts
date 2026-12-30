@@ -45,7 +45,7 @@ function jsxOf(fiber: Fiber): Jsx | null {
 const ownerOf = (fiber: Fiber) => fiber._debugOwner as Fiber | null | undefined;
 
 /** An element that React did not render has none. */
-export function fiberOf(element: Element): Fiber | null {
+function fiberOf(element: Element): Fiber | null {
   try {
     return getFiberFromHostInstance(element);
   } catch {
@@ -67,10 +67,10 @@ export function componentOf(element: Element): string | null {
 }
 
 /** The JSX of each owner has the next component outward. */
-export async function sourcesOf(start: Fiber | null): Promise<ReviewSource[]> {
+export async function sourcesOf(element: Element): Promise<ReviewSource[]> {
   const sources: ReviewSource[] = [];
   for (
-    let fiber: Fiber | null | undefined = start;
+    let fiber: Fiber | null | undefined = fiberOf(element);
     fiber && sources.length < 8;
     fiber = ownerOf(fiber)
   ) {
