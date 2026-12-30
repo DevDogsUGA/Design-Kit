@@ -804,10 +804,7 @@ export function createSourceReader({
       }
       const folder = dirname(story);
       const beside = pickComponent(
-        commit
-          .list(folder)
-          .filter((file) => dirname(file) === folder)
-          .map((file) => basename(file)),
+        commit.namesIn(folder),
         basename(story).replace(STORY_SUFFIX, ""),
       );
       if (beside.kind === "file") {

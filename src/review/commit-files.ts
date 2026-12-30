@@ -15,7 +15,15 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join, normalize, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  join,
+  normalize,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import type { FileHost } from "../core/paths";
 import { toPosixPath } from "../core/stories";
 import { runCommand } from "../core/transaction";
@@ -52,6 +60,8 @@ export interface CommitFiles extends FileHost {
   behindLinks: (path: string) => string | null;
   /** Everything that the commit has in a folder, sorted. */
   list: (folder: string) => string[];
+  /** File names directly in one folder, sorted. */
+  namesIn: (folder: string) => readonly string[];
   /**
    * The same, and what the links in it lead to. `outside` has the links that
    * lead out of the commit or to nothing.
@@ -84,12 +94,13 @@ export async function readCommitFiles(options: {
   const paths = [...entries.keys()].sort();
   const folders = new Set<string>([root]);
   const ownCopies = new Set<string>();
+  const namesByFolder = new Map<string, string[]>();
   for (const path of paths) {
-    for (
-      let folder = dirname(path);
-      !folders.has(folder);
-      folder = dirname(folder)
-    )
+    const parent = dirname(path);
+    const siblings = namesByFolder.get(parent) ?? [];
+    siblings.push(basename(path));
+    namesByFolder.set(parent, siblings);
+    for (let folder = parent; !folders.has(folder); folder = dirname(folder))
       folders.add(folder);
     const copy = /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/i.exec(
       path,
@@ -171,6 +182,7 @@ export async function readCommitFiles(options: {
 
   return {
     ...{ root, installed, isSource, locate, isFile, list },
+    namesIn: (folder) => namesByFolder.get(folder) ?? [],
     isFolder(path) {
       const at = locate(path);
       if (isSource(at)) return folders.has(at);

@@ -17,6 +17,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest";
 import { DEFAULT_PATHS, DesignKitConfigError } from "../../src/core/config";
 import {
@@ -27,6 +28,7 @@ import {
 } from "../../src/gate/hashes";
 import { readDecideItems } from "../../src/gate/items";
 import { hashSource } from "../../src/review/approval-file";
+import { readCommitFiles } from "../../src/review/commit-files";
 import { createSourceReader } from "../../src/review/sources";
 
 type Files = Record<string, string>;
@@ -4313,6 +4315,27 @@ describe("Vue, Svelte and Astro files", () => {
       },
     ]);
   });
+});
+
+it("looks up a story's siblings without scanning the commit paths", async () => {
+  const root = checkout();
+  const appDir = join(root, "apps/web");
+  const commit = await readCommitFiles({ root, installed: trusted });
+  const list = vi.spyOn(commit, "list");
+  const reader = createSourceReader({
+    appDir,
+    commit,
+    config: {
+      schemaVersion: 1,
+      kitVersion: "0.5.0",
+      paths: { ...DEFAULT_PATHS, theme: "src/app.css" },
+    },
+  });
+  await reader.read([
+    { id: "plain", kind: "component", file: "src/ui/plain.stories.tsx" },
+    { id: "another", kind: "component", file: "src/ui/card.stories.tsx" },
+  ]);
+  expect(list).not.toHaveBeenCalledWith(join(appDir, "src/ui"));
 });
 
 describe("a component of a type without a reader", () => {
