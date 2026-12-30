@@ -9,6 +9,7 @@ import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Edit } from "../review/frame-messages";
 import { WATCHER_WAIT_MS } from "../storybook/review-settings";
+import { createInstalledPackages } from "./installed";
 import {
   fromRoot,
   isScript,
@@ -51,8 +52,11 @@ export interface EditsOptions {
   separateFolders?: readonly (readonly [string, string])[];
   ask: (address: string) => Promise<BuilderAnswer>;
   tell: (edit: Edit) => void;
-  /** Starts Storybook again. It may still return. */
-  restart: (reason: string) => void;
+  /**
+   * Starts Storybook again. It may still return. After a package changed, the
+   * copy that the builder prepared of it must not be used again.
+   */
+  restart: (reason: string, because: "file" | "package") => void;
   waitMs?: number;
 }
 
@@ -66,6 +70,11 @@ export interface Edits {
   open: () => Promise<number | null>;
   /** The edits after a number. Null when they are no longer known. */
   since: (number: number) => Edit[] | null;
+  /**
+   * Starts Storybook again when a package that a preview can have was replaced.
+   * No watcher reports packages, so something has to call this now and then.
+   */
+  lookAtPackages: () => "same" | "waiting" | "restarting";
 }
 
 export function createEdits({
@@ -150,11 +159,21 @@ export function createEdits({
     return found;
   }
 
-  function restartFor(reason: string) {
+  function restartFor(reason: string, because: "file" | "package" = "file") {
     if (isRestarting) return;
     isRestarting = true;
     settler.abortAll();
-    restart(reason);
+    restart(reason, because);
+  }
+
+  const installed = createInstalledPackages({ root, waitMs });
+  installed.follow(pathOf(root));
+  function lookAtPackages() {
+    if (isRestarting) return "restarting";
+    const state = installed.look();
+    if (state.kind !== "changed") return state.kind;
+    restartFor(state.reason, "package");
+    return "restarting";
   }
 
   const settler = createSettler({
@@ -185,6 +204,7 @@ export function createEdits({
           resolution: packageResolution(pkg),
           recheck: undefined,
         });
+        if (stamp !== undefined) installed.follow(dir);
       }
       if (pathKey(dir) === rootKey) break;
       const parent = pathOf(dirname(dir));
@@ -263,7 +283,7 @@ export function createEdits({
         }
         if (status === "pending") pending = true;
       }
-      if (!pending) return;
+      if (!pending && lookAtPackages() !== "waiting") return;
       await sleep(LOOK_MS);
     }
   }
@@ -447,6 +467,7 @@ export function createEdits({
   return {
     report,
     open,
+    lookAtPackages,
     since(number) {
       const [first] = edits;
       if (number < revision && (!first || first.page > number + 1)) return null;

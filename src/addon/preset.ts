@@ -4,9 +4,9 @@
  * of Storybook, and Storybook loads it only in Node. In any other Storybook, and
  * in story tests, it does nothing.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { readDesignKitConfig } from "../core/config";
@@ -45,6 +45,8 @@ const OWN_HEADER = "x-design-kit";
 const REACT_HOOK = "__REACT_DEVTOOLS_GLOBAL_HOOK__";
 /** Maximum time to wait for the builder to expose its change detection adapter. */
 const ADAPTER_TIMEOUT_MS = 30_000;
+/** An open preview must not keep a package for long after an install. */
+const PACKAGES_MS = 1000;
 
 type Use =
   | { kind: "none" }
@@ -109,6 +111,8 @@ interface Adapter {
 
 let channel: Channel | null = null;
 let extensions = listExtensions();
+/** Where Vite keeps the packages that it prepared. */
+let cacheDir: string | undefined;
 let following: Promise<{ edits: Edits; files: PreviewFiles }> | null = null;
 
 export function experimental_serverChannel(own: Channel): Channel {
@@ -116,11 +120,12 @@ export function experimental_serverChannel(own: Channel): Channel {
   return own;
 }
 
-/** Only reads the setting of the app. */
-export function viteFinal<T extends { resolve?: { extensions?: string[] } }>(
-  config: T,
-): T {
+/** Only reads the settings of the app. */
+export function viteFinal<
+  T extends { resolve?: { extensions?: string[] }; cacheDir?: string },
+>(config: T): T {
   extensions = listExtensions(config.resolve?.extensions);
+  cacheDir = config.cacheDir;
   return config;
 }
 
@@ -244,14 +249,18 @@ async function followEdits(options: PresetOptions) {
         return null;
       }
     },
-    restart(reason) {
+    restart(reason, because) {
       console.log(`Storybook starts again. ${reason}`);
+      // Vite compares only its lockfile, and that one can be the same.
+      if (because === "package" && cacheDir !== undefined)
+        rmSync(resolve(root, cacheDir, "deps/_metadata.json"), { force: true });
       process.exit(RESTART_EXIT_CODE);
     },
   });
   adapter.onFileChange(({ kind, path }) => {
     if (!isOwnFile(path)) edits.report(kind, path);
   });
+  setInterval(edits.lookAtPackages, PACKAGES_MS).unref();
   return { edits, files };
 }
 

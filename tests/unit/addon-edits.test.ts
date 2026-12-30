@@ -743,6 +743,41 @@ describe("a new file that takes over an import", () => {
     expect(app.restarts).toEqual([]);
   });
 
+  it("restarts when an install replaces a package, and not when it adds one", async () => {
+    const app = await start();
+    const install = (name: string, version: string) =>
+      app.write(
+        `node_modules/${name}/package.json`,
+        JSON.stringify({ name, version }),
+      );
+    app.write("package.json", '{"dependencies":{"used":"1.0.0"}}');
+    install("used", "1.0.0");
+    const root = app.root;
+    const files = createPreviewFiles(root, () => []);
+    const restarts: string[][] = [];
+    const edits = createEdits({
+      ...{ root, files, waitMs: 3000 },
+      extensions: () => listExtensions(),
+      ask: async () => null,
+      tell: () => {},
+      restart: (...reason) => restarts.push(reason),
+    });
+    app.write(
+      "package.json",
+      '{"dependencies":{"used":"1.0.0","fresh":"1.0.0"}}',
+    );
+    install("fresh", "1.0.0");
+    app.write("yarn.lock", "fresh");
+    expect(await edits.open()).toBe(0);
+    install("used", "2.0.0");
+    // Also without another preview.
+    while (edits.lookAtPackages() === "waiting") await later(50);
+    expect(restarts).toEqual([
+      ["The package used changed from 1.0.0 to 2.0.0.", "package"],
+    ]);
+    expect(await edits.open()).toBeNull();
+  });
+
   it("waits through a package.json replacement that only changes dependencies", async () => {
     const app = await start({ waitMs: 300 });
     app.write("package.json", '{"name":"app","type":"module"}');
