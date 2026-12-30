@@ -32,7 +32,6 @@ import {
   hashFiles,
   isInside,
   isMountPoint,
-  findRunAtWork,
   measureFolder,
   overlap,
   recoverOutput,
@@ -373,7 +372,7 @@ describe("replaceFolder", () => {
     );
 
     it("does not say that a folder with such a name is an old output", () => {
-      const [found] = describeKept("bundle", {
+      const [found] = describeKept({
         ...{ replaced: null, changed: [path("a")] },
       });
       expect(found).toMatchObject({
@@ -566,7 +565,7 @@ describe("replaceFolder", () => {
       expect(read(`${folder}/new/a.txt`)).toBe("half");
       expect(read(`${folder}/old/a.txt`)).toBe("0");
       expect(read(`${folder}/${keptName("0")}/a.txt`)).toBe("0");
-      const [found] = describeRecovered("bundle", "out", recover());
+      const [found] = describeRecovered("out", recover());
       expect(found).toMatchObject({
         ...{ id: "bundle.stopped-run", severity: "warning" },
         message: expect.stringContaining(path(folder)),
@@ -594,13 +593,9 @@ describe("replaceFolder", () => {
         "$1ffffffff",
       );
       expect(elsewhere).toContain("ffffffff");
-      for (const [folder, state] of [
-        [running, "maybe"],
-        [elsewhere, "no"],
-      ] as const) {
+      for (const folder of [running, elsewhere]) {
         // Such a run can have made its folder a moment ago.
         mkdirSync(path(folder));
-        expect(findRunAtWork(path("out"))).toBe(state);
         expect(recover()).toEqual(nothing);
         expect(existsSync(path(folder))).toBe(true);
         for (const names of [["new"], ["new", "old"]]) {
@@ -610,7 +605,7 @@ describe("replaceFolder", () => {
             isRestored: false,
             left: [{ path: path(folder), names, mayBeAtWork: true }],
           });
-          expect(describeRecovered("bundle", "out", found)).toMatchObject([
+          expect(describeRecovered("out", found)).toMatchObject([
             {
               ...{ id: "bundle.stopped-run", severity: "warning" },
               message: expect.stringContaining("cannot tell"),
@@ -623,20 +618,16 @@ describe("replaceFolder", () => {
     });
 
     it("never touches the folder of a run at work", async () => {
-      expect(findRunAtWork(path("out"))).toBe("no");
       const other = await replaceFolder({
         ...{ out: path("out"), refusal },
         write: async (folder) => {
           await put("2")(folder);
           expect(recover()).toEqual(nothing);
-          expect(findRunAtWork(path("out"))).toBe("yes");
-          expect(findRunAtWork(path("other"))).toBe("no");
           expect(readdirSync(folder)).toEqual(["a.txt"]);
           return null;
         },
       });
       expect(other.kind).toBe("written");
-      expect(findRunAtWork(path("out"))).toBe("no");
     });
 
     it.runIf(process.platform === "linux")(

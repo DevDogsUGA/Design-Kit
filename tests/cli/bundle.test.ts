@@ -203,7 +203,7 @@ const diagnostic = (id: string, message = "") => ({
 });
 
 describe("design-kit bundle", () => {
-  it("writes the built Storybook and what the review page needs to know", async () => {
+  it("writes the built Storybook and its review metadata", async () => {
     writeProject();
     writeStorybook();
     write(

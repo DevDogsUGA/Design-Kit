@@ -1,7 +1,6 @@
 /**
- * The folders that `design-kit bundle` and `design-kit review-page` write. A
- * second run may replace the files of the first one, and nothing that anyone
- * changed or added since.
+ * The output folder of `design-kit bundle`. Another run can replace the
+ * previous output only when its files and folders still match.
  */
 import { createHash } from "node:crypto";
 import {
@@ -26,15 +25,14 @@ import nodePath, { basename, dirname, join, resolve } from "node:path";
 import type { Diagnostic } from "../core/cli-types";
 import { sha256 } from "../core/files";
 import { startOf } from "../core/recovery";
-import { walk } from "./files";
 import { hasCode, isRunning } from "../review/lock";
-import { shownFolder } from "./shown-folder";
 import {
   BUNDLE_FILE_NAME,
   readBundle,
   type ReviewBundle,
   STORYBOOK_FOLDER,
 } from "./bundle-file";
+import { walk } from "./files";
 import { IMAGES_FILE_NAME, IMAGES_FOLDER } from "./images-file";
 
 type FolderSize = ReviewBundle["storybook"];
@@ -71,7 +69,7 @@ function removeEmptyFolders(folder: string): void {
 }
 
 /** The SHA-256 of each file by its path. A link has null, and nobody follows it. */
-export type FileHashes = ReadonlyMap<string, string | null>;
+type FileHashes = ReadonlyMap<string, string | null>;
 
 export function hashFiles(folder: string): FileHashes {
   const hashes = new Map<string, string | null>();
@@ -119,7 +117,7 @@ const ENTRIES: readonly string[] = [
 ];
 
 /** The digest of some entries of a bundle, or null without any of them. */
-export function digestOfPart(
+function digestOfPart(
   files: FileHashes,
   part: keyof typeof PARTS,
 ): string | null {
@@ -127,20 +125,6 @@ export function digestOfPart(
     PARTS[part].some((name) => path === name || path.startsWith(`${name}/`)),
   );
   return own.length === 0 ? null : digestOfFiles(new Map(own));
-}
-
-/**
- * Puts the version of the Storybook files in a copied bundle into the name of
- * their folder. Returns the digest of the files, for `shown.json`. Null without
- * any, or with a link.
- */
-export function nameStorybook(bundle: string): string | null {
-  const folder = join(bundle, STORYBOOK_FOLDER);
-  const digest = existsSync(folder)
-    ? digestOfPart(hashFiles(bundle), "storybook")
-    : null;
-  if (digest !== null) renameSync(folder, join(bundle, shownFolder(digest)));
-  return digest;
 }
 
 /** The text of `review.json`, with the digests of everything in `folder`. */
@@ -178,7 +162,7 @@ export function refusalOfFolder(folder: string): string | null {
  * code can write any digest, so this finds an edit or a second build, and says
  * nothing about where the bundle came from.
  */
-export function findMismatch(
+function findMismatch(
   folder: string,
   /** The text of `review.json`. */
   text: string,
@@ -202,7 +186,7 @@ export function findMismatch(
 }
 
 /** Someone who adds an empty folder wants to put something into it. */
-export function refusalOfEmpty(folder: string): string | null {
+function refusalOfEmpty(folder: string): string | null {
   const empty = findEmptyFolder(folder);
   return empty === null
     ? null
@@ -265,15 +249,11 @@ const unescapeMount = (path: string): string =>
     String.fromCharCode(Number.parseInt(code, 8)),
   );
 
-/** `command` is the start of the id, such as "bundle". */
-export const describeMountPoint = (
-  command: string,
-  out: string,
-): Diagnostic => ({
-  id: `${command}.out-is-mount-point`,
+export const describeMountPoint = (out: string): Diagnostic => ({
+  id: "bundle.out-is-mount-point",
   severity: "error",
   message: `The folder ${out} is a mount point, such as a volume of a container. Design-Kit replaces its output as a whole, and the system does not allow that for a mount point.`,
-  fix: `Pass a folder inside it, such as --out ${join(out, command)}.`,
+  fix: `Pass a folder inside it, such as --out ${join(out, "bundle")}.`,
 });
 
 // ---- Replacing a folder
@@ -304,7 +284,7 @@ function removeEmpty(folder: string): boolean {
 }
 
 /** Where the files of earlier runs are now. All of them are whole paths. */
-export interface KeptOutput {
+interface KeptOutput {
   /** The output that this run replaced, or null without one. */
   replaced: string | null;
   /**
@@ -316,21 +296,21 @@ export interface KeptOutput {
   hasOtherModes?: true;
 }
 
-export type Replaced<Problem> =
+type Replaced<Problem> =
   | { kind: "written"; kept: KeptOutput }
   /** `write` said what is wrong. */
   | { kind: "failed"; problem: Problem }
   /** Someone changed the old output meanwhile. `reason` is a whole sentence. */
   | { kind: "refused"; reason: string };
 
-/** `command` is the start of the ids, such as "bundle". */
-export function describeKept(
-  command: string,
-  { replaced, changed, hasOtherModes }: KeptOutput,
-): Diagnostic[] {
+export function describeKept({
+  replaced,
+  changed,
+  hasOtherModes,
+}: KeptOutput): Diagnostic[] {
   return [
     ...changed.map((folder) => ({
-      id: `${command}.old-output-changed`,
+      id: "bundle.old-output-changed",
       severity: "warning" as const,
       message: `The content of ${folder} is not the one that its name says. The folder may be yours, so Design-Kit keeps it.`,
       fix: "Take the files that you need from it, and delete the folder yourself. A folder of yours can stay.",
@@ -339,7 +319,7 @@ export function describeKept(
       ? []
       : [
           {
-            id: `${command}.old-output`,
+            id: "bundle.old-output",
             severity: "info" as const,
             message: `The output of the run before is now in ${replaced}. The next run deletes it if the content of its files stays the same.${hasOtherModes ? " Some files that both outputs have had other permissions there. Set them again if you need them." : ""}`,
           },
@@ -414,16 +394,7 @@ function listWork(out: string): WorkFolder[] {
   });
 }
 
-/**
- * Says if a run of this computer fills or replaces the folder `out`. "maybe" can
- * stay forever, because a new process can have the id of a stopped run.
- */
-export function findRunAtWork(out: string): "yes" | "maybe" | "no" {
-  const states = new Set(listWork(out).map(({ state }) => state));
-  return states.has("at work") ? "yes" : states.has("alive") ? "maybe" : "no";
-}
-
-export interface Recovered {
+interface Recovered {
   /** The output was missing, and it is back now. */
   isRestored: boolean;
   /** The work folders of other runs that still have something in them. */
@@ -486,14 +457,12 @@ function namesIn(folder: string): string[] {
   }
 }
 
-/** `command` is the start of the ids, such as "bundle". */
 export const describeRecovered = (
-  command: string,
   out: string,
   { isRestored, left }: Recovered,
 ): Diagnostic[] => [
   ...left.map(({ path, names, mayBeAtWork }) => ({
-    id: `${command}.stopped-run`,
+    id: "bundle.stopped-run",
     severity: "warning" as const,
     message: [
       mayBeAtWork
@@ -512,7 +481,7 @@ export const describeRecovered = (
   ...(isRestored
     ? [
         {
-          id: `${command}.output-restored`,
+          id: "bundle.output-restored",
           severity: "info" as const,
           message: `An earlier run was stopped while it replaced ${out}, so Design-Kit put the old output back first.`,
         },
