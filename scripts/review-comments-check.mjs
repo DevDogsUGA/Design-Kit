@@ -175,13 +175,23 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
+  /** True from a change that starts Storybook again until its next preview. */
+  let isRestartWanted = false;
   page.on("pageerror", (error) => {
     // Storybook ends while its old preview reads the list of stories. The studio
     // opens that preview again.
     const isOldPreview =
       error.message === "Failed to fetch" &&
       error.stack?.includes("getStoryIndexFromServer");
-    if (!isOldPreview) errors.push(`${error.message} ${error.stack ?? ""}`);
+    // Or the old preview has just loaded, and its Vite client finds no server.
+    const isOldClient =
+      isRestartWanted &&
+      error.message.startsWith("WebSocket closed without opened") &&
+      error.stack?.includes("/@vite/client");
+    if (!isOldPreview && !isOldClient)
+      errors.push(
+        `${new Date().toISOString()} ${error.message} ${error.stack ?? ""}`,
+      );
   });
   page.on("response", async (response) => {
     if (response.status() < 400 || !response.url().startsWith(origin)) return;
@@ -1379,6 +1389,7 @@ try {
   const notices = [];
   const propsThen = [];
   for (const isAdded of [true, false]) {
+    isRestartWanted = true;
     if (isAdded)
       // Vite looks for ".js" before ".tsx".
       writeFileSync(
@@ -1395,6 +1406,7 @@ export const Badge = () => createElement("strong", null, "Taken over");
     propsThen.push((await readProps()).join());
     await settled();
     texts.push(await oneBadge.innerText());
+    isRestartWanted = false;
   }
   check(
     "The previews say that Storybook starts again, and then open by themselves",
@@ -1472,7 +1484,10 @@ export const Badge = () => createElement("strong", null, "Taken over");
   check(
     "No error in the page",
     errors.length === 0,
-    [...new Set(errors)].join("\n      "),
+    [
+      ...new Set(errors),
+      ...(output.match(/^Storybook starts again.*$/gm) ?? []),
+    ].join("\n      "),
   );
 } catch (error) {
   check("The check ran to the end", false, error.stack);
