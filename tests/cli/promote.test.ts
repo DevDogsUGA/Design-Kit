@@ -296,6 +296,79 @@ describe("a component of another type than .tsx", () => {
     await expectRefusal(() => promote("card"), 1, ["promote.draft-dependency"]);
   });
 
+  it("checks the tags of a second story that it moves", async () => {
+    draft("card");
+    const extra = `${DRAFT}/card.compact.stories.tsx`;
+    write(
+      extra,
+      read(`${DRAFT}/card.stories.tsx`) +
+        '\nexport const Open = { tags: ["open"] };',
+    );
+    const result = await promote("card");
+    expect(result.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "promote.open-question", file: extra }),
+      ]),
+    );
+    expect(exists(extra)).toBe(true);
+  });
+
+  it("names a JSX helper that belongs to a separate component", async () => {
+    draft("card", 'import "./card.parts";');
+    write(`${DRAFT}/card.parts.tsx`, "export const Parts = () => null;");
+    const result = await promote("card");
+    expect(result.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "promote.draft-dependency",
+          fix: expect.stringMatching(
+            /a component of its own.*Rename it to card\.parts\.ts /,
+          ),
+        }),
+      ]),
+    );
+  });
+
+  it("names a sheet that belongs to another draft", async () => {
+    write(
+      `${DRAFT}/card.vue`,
+      '<template><p /></template>\n<style lang="scss">\n@use "./card.compact" as c;\n</style>\n',
+    );
+    write(`${DRAFT}/card.stories.ts`, PLAIN_STORY("card.vue"));
+    write(`${DRAFT}/card.compact.vue`, "<template><p /></template>\n");
+    write(`${DRAFT}/card.compact.stories.ts`, PLAIN_STORY("card.compact.vue"));
+    write(`${DRAFT}/card.compact.scss`, "$ink: red;");
+    const { diagnostics } = await expectRefusal(() => promote("card"), 1, [
+      "promote.draft-dependency",
+    ]);
+    expect(diagnostics[0]?.message).toContain("card.compact.scss");
+  });
+
+  it("leaves a sheet used by two drafts and reports its import", async () => {
+    draft("card");
+    draft("second");
+    write(`${DRAFT}/card.module.scss`, '@use "./shared";');
+    write(`${DRAFT}/second.module.scss`, '@use "./shared";');
+    write(`${DRAFT}/_shared.scss`, "$ink: red;");
+    await expectRefusal(() => promote("card"), 1, ["promote.draft-dependency"]);
+  });
+
+  it.each([
+    ["scss", '@use "./shared";', "_shared.scss"],
+    ["pcss", '@import "./shared.pcss";', "shared.pcss"],
+  ])(
+    "moves an imported .%s sheet if no other draft uses it",
+    async (type, text, sheet) => {
+      draft("card");
+      write(`${DRAFT}/card.module.${type}`, text);
+      write(`${DRAFT}/${sheet}`, "p {}");
+      expect((await promote("card")).ok).toBe(true);
+      expect(read(`${UI}/card.module.${type}`)).toBe(text);
+      expect(read(`${UI}/${sheet}`)).toBe("p {}");
+      expect(exists(`${DRAFT}/${sheet}`)).toBe(false);
+    },
+  );
+
   it("moves an unknown type as it is, and says so", async () => {
     const text = 'import "../ui-draft/theme.dart";\r\nclass Card {}\n';
     write(`${DRAFT}/card.dart`, text);
@@ -1571,10 +1644,14 @@ import "${specifier}";
     write(`${DRAFT}/dialog.scss`, '@use "card.vars" as *;\n');
     write("src/page.less", '@import "components/ui-draft/card";\n');
     const result = await promote("card");
+    expect(result).toMatchObject({ ok: true, diagnostics: [] });
+    expect(exists("src/ui/parts/_index.scss")).toBe(true);
+    expect(exists("src/ui/_shared.scss")).toBe(true);
+    expect(exists("src/ui/shared-less.less")).toBe(true);
     expect(read("src/ui/card.module.scss")).toBe(
       `@use "../styles/tones" as t;
-@use "../components/ui-draft/shared";
-@use '../components/ui-draft/parts';
+@use "shared";
+@use './parts';
 @import "card.vars", "./card.vars.scss", "~/ui/card.vars";
 @import "../../themes/#{$name}";
 @use "sass:math";
@@ -1583,10 +1660,10 @@ import "${specifier}";
 `,
     );
     expect(read("src/ui/card.print.sass")).toBe(
-      "@import ../styles/tones, ../components/ui-draft/shared\n",
+      "@import ../styles/tones, shared\n",
     );
     expect(read("src/ui/card.less")).toBe(
-      '@import (reference) "../components/ui-draft/shared-less";\n',
+      '@import (reference) "shared-less";\n',
     );
     expect(read(`${DRAFT}/dialog.scss`)).toBe(
       '@use "../../ui/card.vars" as *;\n',
@@ -1609,9 +1686,10 @@ import "${specifier}";
     write(`${DRAFT}/card.a b.png`, "");
     write(`${DRAFT}/_my dep.scss`, "");
     await promote("card");
+    expect(exists("src/ui/_my dep.scss")).toBe(true);
     expect(read("src/ui/card.module.scss")).toBe(
-      `@use "../components/ui-draft/my dep" as a;
-@use "../components/ui-draft/my%20dep" as b;
+      `@use "my dep" as a;
+@use "my%20dep" as b;
 .a { background: url("../a (1).png"), url(../a%20%281%29.png), url("../components/ui-draft/gone%20.png"); }
 .b { background: url("card.a b.png"), url(card.a\\ b.png); }
 `,
@@ -1632,9 +1710,12 @@ import "${specifier}";
     for (const file of ["_lib.scss", "_only.import.scss", "_shared.scss"])
       write(`${DRAFT}/${file}`, "");
     await promote("card");
+    expect(exists("src/ui/_lib.scss")).toBe(true);
+    expect(exists("src/ui/_only.import.scss")).toBe(true);
+    expect(exists(`${DRAFT}/_shared.scss`)).toBe(true);
     expect(read("src/ui/card.module.scss")).toBe(
-      `@use "../components/ui-draft/lib";
-@import "../components/ui-draft/only";
+      `@use "lib";
+@import "only";
 @mixin load-css($a) { content: $a; }
 .a { @include load-css("shared"); @include lib.load-css("shared"); }
 `,

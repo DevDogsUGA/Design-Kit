@@ -5,6 +5,7 @@ import {
   extname,
   join,
   posix,
+  relative,
   resolve,
   sep,
 } from "node:path";
@@ -32,6 +33,7 @@ import {
   findComponent,
   findStories,
   isPlainFile,
+  isComponentType,
   listNames,
   LOADED_STORY,
   pickComponent,
@@ -40,10 +42,10 @@ import {
 import {
   besideStyle,
   COMPONENT_FILE,
+  CSS_FILE,
   fileSpecifiers,
   findLoadedFile,
   loadersOf,
-  MDX_FILE,
   SCRIPT_FILE,
   SHEET_FILE,
   STYLE_FILE,
@@ -70,13 +72,13 @@ import {
 import {
   applyTextEdits,
   fileExports,
-  findImportedFile,
   isFallbackStory,
   type ModuleSpecifier,
   openStories,
   type ProjectImports,
   relativeSpecifier,
   setStoryStatus,
+  toPosixPath,
   STATUS_TAGS,
   type TextEdit,
   withoutScriptExtension,
@@ -204,7 +206,7 @@ export function listChanges(
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
 const REWRITTEN_FILE =
-  /\.([cm]?[jt]sx?|vue|svelte|astro|mdx|css|scss|sass|less)$/;
+  /\.([cm]?[jt]sx?|vue|svelte|astro|mdx|css|pcss|postcss|scss|sass|less)$/;
 /** Folders that hold no source files. Other dot folders are skipped too. */
 const SKIPPED_FOLDERS = new Set([
   "node_modules",
@@ -519,6 +521,15 @@ function selectComponents(
   const queue = [...names];
   const queued = new Set(names);
   const imported: { name: string; from: string; target: string }[] = [];
+  const draftRefs = new Map<string, DraftImports>();
+  const referencesFrom = (from: string) => {
+    const known = draftRefs.get(from);
+    if (known) return known;
+    const found = draftImports(from, paths, imports);
+    draftRefs.set(from, found);
+    return found;
+  };
+  let draftFiles: string[] | undefined;
 
   for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
     const staysInPlace = inPlace.has(name);
@@ -550,13 +561,44 @@ function selectComponents(
       continue;
     }
     const files = siblingFiles(folder, name);
+    if (!staysInPlace) {
+      const added = new Set<string>();
+      const all = new Set(files);
+      for (const from of all) {
+        for (const { target } of referencesFrom(from)) {
+          if (
+            !isStyleSheet(target) ||
+            componentOf(target, paths) ||
+            all.has(target)
+          )
+            continue;
+          all.add(target);
+          added.add(target);
+        }
+      }
+      if (added.size > 0) {
+        draftFiles ??= sourceFiles(paths.draft);
+        const users = draftFiles.flatMap(referencesFrom);
+        // A sheet stays with any draft that still needs it, including a sheet
+        // that cannot move because another draft imports it.
+        let previous: number;
+        do {
+          previous = added.size;
+          for (const { from, target } of users) {
+            if (all.has(from) || !added.delete(target)) continue;
+            all.delete(target);
+          }
+        } while (added.size !== previous);
+        files.push(...[...added].sort());
+      }
+    }
     if (staysInPlace) selection.inPlace.set(name, files);
     else {
       selection.files.set(name, files);
       selection.collisions.push(
         ...new Set([
           ...files.flatMap((from) => {
-            const to = join(paths.ui, basename(from));
+            const to = approvedPath(paths, from);
             if (LOADED_STORY.test(to)) return findStories(to);
             return existsSync(to) ? [to] : [];
           }),
@@ -564,11 +606,12 @@ function selectComponents(
         ]),
       );
     }
-    selection.diagnostics.push(...checkStory(name, staysInPlace, paths));
+    selection.diagnostics.push(...checkStory(name, staysInPlace, paths, files));
 
-    for (const { from, target } of draftImports(files, paths, imports)) {
+    const moving = new Set(files);
+    for (const { from, target } of files.flatMap(referencesFrom)) {
       const dependency = componentOf(target, paths);
-      if (dependency === name) continue;
+      if (moving.has(target) || dependency === name) continue;
       if (withDeps && dependency) {
         if (!queued.has(dependency)) queue.push(dependency);
         queued.add(dependency);
@@ -576,19 +619,29 @@ function selectComponents(
     }
   }
 
+  const moving = new Set([...selection.files.values()].flat());
+  const seen = new Set<string>();
   for (const { name, from, target } of imported) {
+    if (moving.has(target) || seen.has(target)) continue;
+    seen.add(target);
     const dependency = componentOf(target, paths);
     if (dependency && selection.files.has(dependency)) continue;
     const shown = displayPath(paths, target);
+    const helper =
+      dependency?.startsWith(`${name}.`) &&
+      isComponentType(target) &&
+      /\.[jt]sx$/.test(target);
     selection.diagnostics.push({
       ...errorDiagnostic(
         "promote.draft-dependency",
         `${basename(from)} imports ${shown}, which is still in the draft folder.`,
       ),
       file: displayPath(paths, from),
-      fix: dependency
-        ? `Ask for a review of ${dependency}, then run "${formatDesignKitCommand(paths.appDir, `promote ${name} --with-deps`)}".`
-        : `Move ${shown} out of the draft folder. It is not a component, so this command cannot promote it.`,
+      fix: helper
+        ? `${basename(target)} counts as a component of its own, because its name ends like the one of a component. Rename it to ${basename(target).slice(0, -1)} and keep JSX out of it. Or write a story for it, and promote it with --with-deps.`
+        : dependency
+          ? `Ask for a review of ${dependency}, then run "${formatDesignKitCommand(paths.appDir, `promote ${name} --with-deps`)}".`
+          : `Move ${shown} out of the draft folder. It is not a component, so this command cannot promote it.`,
     });
   }
   return selection;
@@ -598,6 +651,7 @@ function checkStory(
   name: string,
   staysInPlace: boolean,
   paths: ResolvedProjectPaths,
+  files: readonly string[],
 ): Diagnostic[] {
   const component = componentPath(staysInPlace ? paths.ui : paths.draft, name);
   const [story, other] = findStories(component);
@@ -631,6 +685,21 @@ function checkStory(
       },
     ];
   }
+  return files
+    .filter((path) => LOADED_STORY.test(path))
+    .flatMap((path) =>
+      checkStoryFile(name, staysInPlace, paths, component, path),
+    );
+}
+
+function checkStoryFile(
+  name: string,
+  staysInPlace: boolean,
+  paths: ResolvedProjectPaths,
+  component: string,
+  story: string,
+): Diagnostic[] {
+  const file = displayPath(paths, story);
   const content = readFileSync(story, "utf8");
   const diagnostics: Diagnostic[] = [];
   if (isFallbackStory(content)) {
@@ -690,26 +759,34 @@ function checkStory(
   return diagnostics;
 }
 
-/** Files in the draft folder that the given files import, without repeats. */
+type DraftImports = { from: string; target: string }[];
+
+const isStyleSheet = (file: string): boolean =>
+  CSS_FILE.test(file) || SHEET_FILE.test(file);
+
+/** Files in the draft folder that this file imports. */
 function draftImports(
-  files: readonly string[],
+  from: string,
   paths: ResolvedProjectPaths,
   imports: ProjectImports,
-): { from: string; target: string }[] {
-  const found = new Map<string, { from: string; target: string }>();
-  for (const from of files) {
-    if (
-      ![SCRIPT_FILE, MDX_FILE, COMPONENT_FILE].some((type) => type.test(from))
-    )
+): DraftImports {
+  if (!REWRITTEN_FILE.test(from)) return [];
+  const targets = new Set<string>();
+  for (const specifier of fileSpecifiers(readFileSync(from, "utf8"), from)) {
+    const { text, rule, isUnclear, isSearched } = specifier;
+    if (rule === "guess" || rule === "asset" || isUnclear || isSearched)
       continue;
-    for (const { text } of fileSpecifiers(readFileSync(from, "utf8"), from)) {
-      const path = imports.resolve(withoutQuery(text), dirname(from));
-      if (!path || !isInside(path, paths.draft)) continue;
-      const target = findImportedFile(path);
-      if (target && !found.has(target)) found.set(target, { from, target });
+    const path = withoutQuery(text);
+    for (const loader of loadersOf(from, specifier)) {
+      const place =
+        besideStyle(path, from, undefined, loader) ??
+        imports.resolve(path, dirname(from));
+      if (!place || !isInside(place, paths.draft)) continue;
+      const file = findLoadedFile(place, loader);
+      if (file) targets.add(file);
     }
   }
-  return [...found.values()];
+  return [...targets].map((target) => ({ from, target }));
 }
 
 /** The draft component that a file belongs to, or null for a shared file. */
@@ -726,6 +803,10 @@ function siblingFiles(folder: string, name: string): string[] {
         file.startsWith(`${name}.`) && componentStemOf(names, file) === name,
     )
     .map((file) => join(folder, file));
+}
+
+function approvedPath(paths: ResolvedProjectPaths, from: string): string {
+  return join(paths.ui, relative(paths.draft, from));
 }
 
 function draftFile(paths: ResolvedProjectPaths, name: string): string {
@@ -844,7 +925,7 @@ async function planPromotion(
   const targets = new Map(
     [...selection.files.values()]
       .flat()
-      .map((from) => [from, join(paths.ui, basename(from))] as const),
+      .map((from): [string, string] => [from, approvedPath(paths, from)]),
   );
   const rewrite = createImportRewriter(targets, paths, components);
 
@@ -1184,15 +1265,21 @@ function createImportRewriter(
     const { beside, target, file } = place;
     const next = file && targets.get(file);
     const query = text.slice(path.length);
-    const name = basename(target);
+    const destination =
+      next && file
+        ? join(dirname(next), relative(dirname(file), target))
+        : target;
     if (beside === null && !path.startsWith(".")) {
       if (!next) return text;
       // TypeScript finds a sheet only by its whole name.
-      const whole = basename(next);
+      const whole = toPosixPath(relative(paths.ui, next));
       const found = afterMove.specifier("ui", whole, dirname(to), next);
-      return found.slice(0, -whole.length) + name + query;
+      return (
+        found.slice(0, -whole.length) +
+        toPosixPath(relative(paths.ui, destination)) +
+        query
+      );
     }
-    const destination = next ? join(dirname(next), name) : target;
     return resolve(dirname(to), path) === destination
       ? text
       : relativeSpecifier(dirname(to), destination) + query;
