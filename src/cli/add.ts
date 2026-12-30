@@ -46,18 +46,13 @@ import {
   createProjectImports,
   findComponentExport,
   findImportedFile,
-  loadRegistryStory,
-  missingStoryDeps,
-  missingStoryPackages,
   moduleSpecifiers,
   type ProjectImports,
-  type RegistryStory,
   relativeSpecifier,
   renderFallbackStory,
   requiredProps,
   syntaxErrors,
   toPosixPath,
-  transformRegistryStory,
   withoutScriptExtension,
 } from "../core/stories";
 import {
@@ -72,6 +67,13 @@ import { findStories, LOADED_STORY } from "../core/find-component";
 import { hasStories } from "../core/bases";
 import { SHADCN_VERSION } from "../core/upstream";
 import { findPlugin } from "../plugins";
+import {
+  loadRegistryStory,
+  missingStoryDeps,
+  missingStoryPackages,
+  type RegistryStory,
+  transformRegistryStory,
+} from "../plugins/shadcn/story-registry";
 import { StoryMetaError } from "../vitest/story-meta";
 import {
   describeMissingUtilsImports,

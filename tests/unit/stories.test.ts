@@ -10,26 +10,28 @@ import {
 } from "../../src/core/paths";
 import {
   createProjectImports,
-  fetchRegistryStory,
   findImportedFile,
   hasSyntaxErrors,
   isFallbackStory,
-  loadRegistryStory,
-  missingStoryDeps,
-  missingStoryPackages,
   moduleExports,
   moduleSpecifiers,
   openStories,
   renderFallbackStory,
   setStoryStatus,
-  storyComponentImports,
   syntaxErrors,
-  transformRegistryStory,
 } from "../../src/core/stories";
 import {
   LUCIDE_REACT_VERSION,
   storyRegistryUrl,
 } from "../../src/core/upstream";
+import {
+  fetchRegistryStory,
+  loadRegistryStory,
+  missingStoryDeps,
+  missingStoryPackages,
+  storyComponentImports,
+  transformRegistryStory,
+} from "../../src/plugins/shadcn/story-registry";
 import { readMetaTags } from "../../src/vitest/story-meta";
 
 const REGISTRY_STORY = `import { Loader2 } from "lucide-react";
