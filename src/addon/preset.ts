@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import type { InlineConfig, Plugin } from "vite";
 import { readDesignKitConfig } from "../core/config";
 import { packageRoot } from "../core/package-root";
 import {
@@ -120,13 +121,21 @@ export function experimental_serverChannel(own: Channel): Channel {
   return own;
 }
 
-/** Only reads the settings of the app. */
-export function viteFinal<
-  T extends { resolve?: { extensions?: string[] }; cacheDir?: string },
->(config: T): T {
-  extensions = listExtensions(config.resolve?.extensions);
-  cacheDir = config.cacheDir;
-  return config;
+/**
+ * Adds a plugin that only reads the settings of Vite. The `viteFinal` of the
+ * app runs after this one and can still change them, so this function itself
+ * reads nothing.
+ */
+export function viteFinal(config: InlineConfig): InlineConfig {
+  if (readUse().kind !== "review") return config;
+  const plugin: Plugin = {
+    name: "design-kit-read-settings",
+    configResolved(settled) {
+      ({ cacheDir } = settled);
+      extensions = listExtensions(settled.resolve.extensions);
+    },
+  };
+  return { ...config, plugins: [...(config.plugins ?? []), plugin] };
 }
 
 /** Storybook serves this folder, and copies it into a build. */

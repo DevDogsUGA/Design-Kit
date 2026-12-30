@@ -1,7 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
-import { createServer, type InlineConfig } from "vite";
+import { dirname, join, relative } from "node:path";
+import { createServer, type InlineConfig, resolveConfig } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addressOfBuilder,
@@ -385,6 +392,61 @@ export function changeDetectionAdapter() {
       rmSync(appDir, { recursive: true, force: true });
     }
   });
+
+  it("removes the prepared packages of the folder that the app set after an install", async () => {
+    const appDir = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-dep-")));
+    const write = (name: string, text: string) => {
+      mkdirSync(dirname(join(appDir, name)), { recursive: true });
+      writeFileSync(join(appDir, name), text);
+    };
+    const install = (version: string) =>
+      write(
+        "node_modules/dep/package.json",
+        `{"name":"dep","version":"${version}"}`,
+      );
+    const cacheDir = "node_modules/.cache/of-the-app";
+    const own = join(appDir, cacheDir, "deps/_metadata.json");
+    const builder = join(appDir, "builder.mjs");
+    const exit = vi.fn();
+    const { exit: realExit } = process;
+    Object.defineProperty(process, "exit", { value: exit, configurable: true });
+    const log = vi.spyOn(console, "log").mockReturnValue();
+    try {
+      write("package.json", '{"dependencies":{"dep":"1.0.0"}}');
+      install("1.0.0");
+      write(`${cacheDir}/deps/_metadata.json`, "{}");
+      write(
+        "builder.mjs",
+        `export const changeDetectionAdapter = () => ({
+  getResolveConfig: async () => ({ projectRoot: ${JSON.stringify(appDir)}, alias: [] }),
+  onFileChange() {},
+});`,
+      );
+      vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
+      // The app's own viteFinal runs after the one of the addon.
+      const config = viteFinal({ plugins: [] });
+      await resolveConfig(
+        { root: appDir, configFile: false, ...config, cacheDir },
+        "serve",
+      );
+      experimental_devServer(
+        { use: () => {} },
+        { port: 1, presets: { apply: async () => ({ builder }) } },
+      );
+      await previewHead("");
+      expect(existsSync(own)).toBe(true);
+      install("2.0.0");
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(86), 8000);
+      expect(existsSync(own)).toBe(false);
+    } finally {
+      Object.defineProperty(process, "exit", {
+        value: realExit,
+        configurable: true,
+      });
+      log.mockRestore();
+      rmSync(appDir, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   it("executes early.ts and appends both address and storage scripts", async () => {
     const appended: string[] = [];
