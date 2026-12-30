@@ -261,6 +261,7 @@ console.log(JSON.stringify({
         names: [
           "createStorybookMain",
           "createStorybookPreview",
+          "mountHtmlPage",
           "registerTagBadges",
           "tagBadgeConfig",
         ],

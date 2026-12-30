@@ -21,6 +21,7 @@ export type {
   ScaleName,
 } from "../theme/types";
 export { registerTagBadges, tagBadgeConfig } from "./badges";
+export { type HtmlPageSource, mountHtmlPage } from "./html-page";
 export type { StorybookFramework } from "./main";
 
 export interface CreateStorybookMainOptions extends SharedMainOptions {
