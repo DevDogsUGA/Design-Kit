@@ -2526,6 +2526,43 @@ it("lists components of every known type without a story", async () => {
 });
 
 describe("an app without Tailwind CSS", () => {
+  it.each([
+    'url("https://fonts.googleapis.com/css2?family=Inter")',
+    '"normalize.css"',
+    '"@fontsource/inter"',
+  ])("does not turn on Tailwind rules for @import %s", async (specifier) => {
+    writeProject({
+      css: `@import ${specifier};\n${DARK_CSS}`,
+      packageJson: {
+        dependencies: { react: "19.3.1" },
+        devDependencies: { vite: "8.4.4" },
+      },
+    });
+    expect((await init()).ok).toBe(true);
+    expect(read("eslint.config.mjs")).not.toContain("/eslint/tailwind");
+  });
+
+  it("keeps Tailwind rules when an installed package stylesheet uses Tailwind", async () => {
+    writeProject({
+      css: '@import "@acme/brand";\n' + DARK_CSS,
+      packageJson: {
+        dependencies: { react: "19.3.1", "@acme/brand": "1.0.0" },
+        devDependencies: { vite: "8.4.4" },
+      },
+    });
+    writeJson("node_modules/@acme/brand/package.json", {
+      name: "@acme/brand",
+      style: "tokens.css",
+    });
+    write("node_modules/@acme/brand/tokens.css", '@import "tailwindcss";');
+    rmSync(join(app, "components.json"));
+    const result = await init({ install: false, theme: "src/styles/app.css" });
+    expect(result.ok).toBe(true);
+    expect(result.nextSteps.join("\n")).not.toContain(
+      "does not use Tailwind CSS",
+    );
+  });
+
   const writePlain = (css: Record<string, string> = {}) => {
     writeProject({
       packageJson: {

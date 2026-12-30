@@ -271,15 +271,29 @@ export function resolvePackageCss(
   const folder = parts && findPackageFolder(fromFile, parts.name);
   if (parts && folder) {
     try {
-      const manifest = JSON.parse(
+      const manifest: unknown = JSON.parse(
         readFileSync(join(folder, "package.json"), "utf8"),
-      ) as { exports?: unknown };
-      if (manifest.exports !== undefined) {
+      );
+      if (
+        manifest &&
+        typeof manifest === "object" &&
+        "exports" in manifest &&
+        manifest.exports !== undefined
+      ) {
         const target = resolveExportsSubpath(manifest.exports, parts.subpath);
         if (target?.startsWith("./")) {
           const file = resolve(folder, target);
           if (isFile(file)) return file;
         }
+      } else if (
+        manifest &&
+        typeof manifest === "object" &&
+        parts.subpath === "." &&
+        "style" in manifest &&
+        typeof manifest.style === "string"
+      ) {
+        const file = resolve(folder, manifest.style);
+        if (isFile(file)) return file;
       }
     } catch {
       // An unreadable package.json falls through to Node's resolution.
@@ -467,18 +481,32 @@ export function importsTailwind(
   );
   for (const path of files) {
     if (files.size > MAX_ENTRIES) return true;
-    const root = postcss.parse(readFileSync(path, "utf8"), { from: path });
+    let root: postcss.Root;
+    try {
+      root = postcss.parse(readFileSync(path, "utf8"), { from: path });
+    } catch {
+      return true;
+    }
     if (namesTailwind(root)) return true;
     let unclear = false;
     root.walkAtRules(/^(import|reference)$/i, (node) => {
       const specifier = parseImport(node.params)?.specifier;
-      if (specifier && isIgnoredPackageSpecifier(specifier)) return;
-      if (specifier && !isUrlSpecifier(specifier)) {
-        const target = resolveImportTarget(path, specifier);
-        if (target) {
-          files.add(canonicalPath(target.path));
-          return;
-        }
+      if (!specifier) {
+        unclear = true;
+        return false;
+      }
+      if (isIgnoredPackageSpecifier(specifier) || isUrlSpecifier(specifier))
+        return;
+      const target = resolveImportTarget(path, specifier);
+      if (target) {
+        files.add(canonicalPath(target.path));
+        return;
+      }
+      if (!/^[.#/]/.test(specifier)) {
+        const installed = resolvePackageCss(path, specifier);
+        if (installed && /\.(?:css|pcss|postcss)$/i.test(installed))
+          files.add(canonicalPath(installed));
+        return;
       }
       unclear = true;
       return false;
