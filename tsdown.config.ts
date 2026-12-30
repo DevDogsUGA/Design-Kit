@@ -76,9 +76,21 @@ const builds: UserConfig[] = [
         "zod-to-json-schema",
       ],
       onlyImport: declaredPackages,
+      neverBundle: /^\.\/gate(?:-github)?\.js$/,
     },
     banner: ({ fileName }) =>
       fileName === "cli.js" ? "#!/usr/bin/env node" : undefined,
+  },
+  {
+    // Both gate commands read the commit as data and load no framework plugins.
+    ...shared,
+    name: "gate",
+    platform: "node",
+    dts: false,
+    entry: {
+      "cli/gate": "src/cli/gate.ts",
+      "cli/gate-github": "src/cli/gate-github.ts",
+    },
   },
   {
     // Storybook loads this entry in the browser. Building it apart from the

@@ -399,12 +399,12 @@ export function createCli(
       if (wrong !== null) command.error(`error: ${wrong}`);
       await execute("gate", shared, async () => {
         if (host === "local") {
-          const { runLocalGate } = await import("./gate");
+          const { runLocalGate } = await import("./gate.js");
           return runLocalGate({ ...shared, host, add, apps, out });
         }
         if (!pull || !repository || !headDir || !baseDir)
           throw new Error("A flag is missing.");
-        const { runGitHubGate } = await import("./gate-github");
+        const { runGitHubGate } = await import("./gate-github.js");
         return runGitHubGate({
           ...{ ...shared, host, apps, out, pull },
           ...{ repository, headDir, baseDir, recheck },
