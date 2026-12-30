@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, posix, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
@@ -20,8 +20,11 @@ import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
   besideStyle,
   fileSpecifiers,
+  findLoadedFile,
+  loadersOf,
   MDX_FILE,
   SCRIPT_FILE,
+  SHEET_FILE,
   STYLE_FILE,
   withoutQuery,
 } from "../core/imports";
@@ -45,10 +48,10 @@ import {
 } from "../core/paths";
 import {
   applyTextEdits,
-  createProjectImports,
   fileExports,
   findImportedFile,
   isFallbackStory,
+  type ModuleSpecifier,
   openStories,
   type ProjectImports,
   relativeSpecifier,
@@ -93,6 +96,7 @@ import {
   changeProject,
   CommandFailure,
   createResult,
+  createWorkingImports,
   describeOutput,
   displayPath,
   errorDiagnostic,
@@ -100,6 +104,7 @@ import {
   isExcluded,
   loadProject,
   PLAIN_NAME,
+  type Project,
   refuse,
   rollBack,
 } from "./add";
@@ -174,7 +179,7 @@ export function listChanges(
 }
 
 const COMPONENT_NAME = /^[A-Za-z0-9][\w-]*$/;
-const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css)$/;
+const REWRITTEN_FILE = /\.([cm]?[jt]sx?|mdx|css|scss|sass|less)$/;
 /** Folders that hold no source files. Other dot folders are skipped too. */
 const SKIPPED_FOLDERS = new Set([
   "node_modules",
@@ -228,7 +233,7 @@ async function promoteLocked(
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
 
   const { paths } = project;
-  const imports = createProjectImports(paths, project.components);
+  const imports = createWorkingImports(paths, project.components);
   const names: string[] = [];
   const inPlace = new Set<string>();
   for (const name of new Set(options.components)) {
@@ -284,7 +289,7 @@ async function promoteLocked(
   });
   try {
     deps.onStep?.("move");
-    const plan = await planPromotion(selection, paths, imports);
+    const plan = await planPromotion(selection, project);
     result.moved = plan.moves.map(({ from, to }) => ({
       from: displayPath(paths, from),
       to: displayPath(paths, to),
@@ -589,8 +594,10 @@ function checkStory(
       ...errorDiagnostic("promote.not-proposed", message),
       file,
     });
+  let step = "read from";
   try {
     const tags = readMetaTags(content, file);
+    step = "changed in";
     const found = STATUS_TAGS.filter((tag) => tags.has(tag));
     if (staysInPlace && found.length === 1 && found[0] === "agreed") {
       diagnostics.push({
@@ -605,11 +612,14 @@ function checkStory(
       notProposed(
         `The story meta of ${name} must have "proposed" as its only status tag. It has ${found.length === 0 ? "none" : found.map((tag) => `"${tag}"`).join(", ")}.`,
       );
+    } else {
+      // The plan makes this change later, and an error there names no component.
+      setStoryStatus(content, "agreed", file);
     }
   } catch (error) {
     if (!(error instanceof StoryMetaError)) throw error;
     notProposed(
-      `The status of ${name} cannot be read from its story. ${error.message}`,
+      `The status of ${name} cannot be ${step} its story. ${error.message}`,
     );
   }
   for (const { name: exported, readable } of openStories(content, story)) {
@@ -718,15 +728,14 @@ const MAX_TURN_MS = 25;
 
 async function planPromotion(
   selection: Selection,
-  paths: ResolvedProjectPaths,
-  imports: ProjectImports,
+  { paths, components }: Pick<Project, "paths" | "components">,
 ): Promise<PromotionPlan> {
   const targets = new Map(
     [...selection.files.values()]
       .flat()
       .map((from) => [from, join(paths.ui, basename(from))] as const),
   );
-  const rewrite = createImportRewriter(targets, paths, imports);
+  const rewrite = createImportRewriter(targets, paths, components);
 
   const sources = new Map<string, Buffer>();
   const moves = [...targets].map(([from, to]) => {
@@ -983,19 +992,25 @@ type ImportRewriter = (content: string, from: string, to: string) => string;
 
 /**
  * Returns a function that updates the import paths of one file that moves from
- * `from` to `to`. A file that stays has the same path twice. Alias imports
- * stay aliases, and relative imports stay relative.
+ * `from` to `to`. A file that stays has the same path twice. Relative imports
+ * stay relative. An alias import stays one when it leads to the new file.
  */
 function createImportRewriter(
   targets: ReadonlyMap<string, string>,
   paths: ResolvedProjectPaths,
-  imports: ProjectImports,
+  components: Project["components"],
 ): ImportRewriter {
+  const imports = createWorkingImports(paths, components);
+  // Nothing has moved yet, so no file is at the new path of a draft.
+  const afterMove = createWorkingImports(paths, components, { moves: targets });
   // Imports leave out script extensions, so the lookup does too.
   const moved = new Map(
     [...targets].flatMap(([from, to]) => [
-      [from, to] as const,
-      [withoutScriptExtension(from), withoutScriptExtension(to)] as const,
+      [from, { path: to, file: to }] as const,
+      [
+        withoutScriptExtension(from),
+        { path: withoutScriptExtension(to), file: to },
+      ] as const,
     ]),
   );
 
@@ -1012,31 +1027,83 @@ function createImportRewriter(
     const exact = moved.get(target);
     const next = exact ?? moved.get(base);
     if (isBeside || path.startsWith(".")) {
-      const destination = next ? next + (exact ? "" : extension) : target;
+      const destination = next ? next.path + (exact ? "" : extension) : target;
       // Two files that move together keep the import between them.
       if (at(dirname(to)) === destination) return text;
       return relativeSpecifier(dirname(to), destination) + query;
     }
     if (!next) return text;
-    let file = basename(next) + (exact ? "" : extension);
+    let name = basename(next.path) + (exact ? "" : extension);
     // An alias such as "Widget" may name a file whose extension it leaves out.
-    const stem = withoutScriptExtension(file);
-    if (!path.endsWith(file.slice(stem.length))) file = stem;
-    return imports.specifier("ui", file, dirname(to)) + query;
+    const stem = withoutScriptExtension(name);
+    if (!path.endsWith(name.slice(stem.length))) name = stem;
+    return afterMove.specifier("ui", name, dirname(to), next.file) + query;
+  };
+
+  /**
+   * A path in Sass or Less can leave out the extension and the `_` of a file, so
+   * only the file shows whether it moves. The new path leaves out the same.
+   */
+  const nextInSheet = (
+    { text, rule }: ModuleSpecifier,
+    from: string,
+    to: string,
+  ): string => {
+    const path = withoutQuery(text);
+    // Without Vite, Sass can find a file where Vite finds none.
+    const places = loadersOf(from, { rule }).map((loader) => {
+      const beside = besideStyle(path, from, undefined, loader);
+      const target = beside ?? imports.resolve(path, dirname(from));
+      return { beside, target, file: target && findLoadedFile(target, loader) };
+    });
+    const place = places.find(({ file }) => file) ?? places[0];
+    if (!place?.target) return text;
+    const { beside, target, file } = place;
+    const next = file && targets.get(file);
+    const query = text.slice(path.length);
+    const name = basename(target);
+    if (beside === null && !path.startsWith(".")) {
+      if (!next) return text;
+      // TypeScript finds a sheet only by its whole name.
+      const whole = basename(next);
+      const found = afterMove.specifier("ui", whole, dirname(to), next);
+      return found.slice(0, -whole.length) + name + query;
+    }
+    const destination = next ? join(dirname(next), name) : target;
+    return resolve(dirname(to), path) === destination
+      ? text
+      : relativeSpecifier(dirname(to), destination) + query;
   };
 
   return (content, from, to) => {
+    const isSheet = SHEET_FILE.test(from);
     // A tsconfig alias may have any name, so the text alone does not show
     // whether a file imports a promoted component.
     const edits: TextEdit[] = fileSpecifiers(content, from).flatMap(
-      ({ text, start, end }) => {
-        const next = nextSpecifier(text, from, to);
-        return next === text ? [] : [{ start, end, text: next }];
+      (specifier) => {
+        const { text, start, end, isUnclear, rule } = specifier;
+        if (isUnclear || rule === "guess") return [];
+        const next = isSheet
+          ? nextInSheet(specifier, from, to)
+          : nextSpecifier(text, from, to);
+        if (next === text) return [];
+        const isPlain = content.slice(start, end) === text;
+        return [{ start, end, text: isPlain ? next : encodePath(next) }];
       },
     );
     return applyTextEdits(content, edits);
   };
 }
+
+/**
+ * For a path that has escapes in Sass or Less, where a space or a bracket can end
+ * it. Sass, Less and Vite all read percent codes.
+ */
+const encodePath = (path: string): string =>
+  encodeURI(path).replace(
+    /['()]/g,
+    (sign) => `%${sign.charCodeAt(0).toString(16)}`,
+  );
 
 /** Adds `export * from` lines in alphabetical order. */
 function addIndexExports(content: string, names: readonly string[]): string {
@@ -1070,7 +1137,7 @@ function addIndexExports(content: string, names: readonly string[]): string {
   return result;
 }
 
-/** Lists source, MDX, and CSS files. Generated folders are left out. */
+/** Lists source, MDX, CSS, Sass, and Less files, and no generated folders. */
 function sourceFiles(root: string): string[] {
   const files: string[] = [];
   const visit = (folder: string) => {

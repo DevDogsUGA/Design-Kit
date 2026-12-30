@@ -53,6 +53,8 @@ export type FrameMessage =
    */
   | { kind: "finished"; storyId: string; issues: CheckIssue[] | null }
   | { kind: "content"; rect: ReviewRect }
+  /** An image or another file of the story did not load. Only a text to show. */
+  | { kind: "unloaded"; address: string }
   | {
       kind: "wheel";
       x: number;
@@ -267,6 +269,12 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
       if (!hasNumbers(rect, ["x", "y", "width", "height"])) return null;
       return { kind: "content", rect };
     }
+    case "unloaded": {
+      const { address } = data;
+      return typeof address === "string"
+        ? { kind: "unloaded", address: shorten(address) }
+        : null;
+    }
     case "wheel": {
       if (!hasNumbers(data, ["x", "y", "deltaX", "deltaY"])) return null;
       const { x, y, deltaX, deltaY } = data;
@@ -307,6 +315,8 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
 }
 
 const LONGEST_URL = 300;
+const shorten = (url: string): string =>
+  url.length > LONGEST_URL ? `${url.slice(0, LONGEST_URL)}…` : url;
 
 const readPath = (path: unknown): string | null =>
   typeof path === "string" &&
@@ -319,7 +329,7 @@ function readOutside(url: unknown): string | null {
   if (typeof url !== "string" || !URL.canParse(url)) return null;
   const { protocol, href } = new URL(url);
   if (!/^(https?|mailto|tel|sms):$/.test(protocol)) return null;
-  return href.length > LONGEST_URL ? `${href.slice(0, LONGEST_URL)}…` : href;
+  return shorten(href);
 }
 
 function readFound(value: unknown): { path: string; name: string } | null {

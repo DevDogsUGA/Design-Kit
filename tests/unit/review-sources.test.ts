@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS, type DesignKitPaths } from "../../src/core/config";
 import { sha256 } from "../../src/core/transaction";
+import { listFileChanges } from "../../src/review/file-changes";
 import type { ReviewItem } from "../../src/review/items";
 import { createSourceReader } from "../../src/review/sources";
 
@@ -138,7 +139,7 @@ describe("files", () => {
       `import "react";
 import { a } from "~/lib/a";
 import "#lib/date";
-import type { x } from "../lib/folder";
+import { x } from "../lib/folder";
 import "./card.css";
 import logo from "./logo.png?url";
 import "./missing";
@@ -158,6 +159,407 @@ const load = () => import("../lib/lazy");`,
         "src/ui/logo.png",
       ],
       uses: [],
+    });
+  });
+
+  describe("with an import of a type", () => {
+    beforeEach(() => {
+      write("src/lib/types.ts", 'import "./deep";\nexport type T = 1;\n');
+      write("src/lib/deep.ts", "");
+      write("src/lib/a.ts", "export const a = 1;\n");
+      write("src/lib/b.ts", "export const b = 1;\n");
+    });
+    /** Leaves out the component, and the index file, whose exports count. */
+    const filesOf = async (code: string) =>
+      (await read(component("card", code))).card!.files.filter(
+        (file) => !["src/ui/card.tsx", "src/lib/index.ts"].includes(file),
+      );
+
+    it.each([
+      'import type { T } from "../lib/types";',
+      'import type T from "../lib/types";',
+      'import type * as types from "../lib/types";',
+      'export type { T } from "../lib/types";',
+      'export type * from "../lib/types";',
+      'export const size: import("../lib/types").T = 1;',
+      'export const size: typeof import("../lib/types") = {};',
+    ])("leaves out the file and what it imports: %s", async (code) => {
+      expect(await filesOf(code)).toEqual([]);
+    });
+
+    const TYPE_FILES = ["src/lib/deep.ts", "src/lib/types.ts"];
+
+    it.each([
+      'import { T } from "../lib/types";',
+      'import {} from "../lib/types";',
+      // The name of the default import is "type".
+      'import type from "../lib/types";',
+      'import a, { type T } from "../lib/types";',
+      'import { a, type T } from "../lib/types";',
+      'export { a, type T } from "../lib/types";',
+      'import type { T } from "../lib/types";\nimport "../lib/types";',
+      'import type { T } from "../lib/types";\nconst load = () => import("../lib/types");',
+    ])("has the file when a build can keep the import: %s", async (code) => {
+      expect(await filesOf(code)).toEqual(TYPE_FILES);
+    });
+
+    describe.each([
+      'import { type T } from "../lib/types";',
+      'import { type T as U, type V } from "../lib/types";',
+      'export { type T } from "../lib/types";',
+    ])("written as %s", (code) => {
+      const settings = (compilerOptions: object, rest: object = {}) =>
+        JSON.stringify({ compilerOptions, ...rest });
+      const KEEPS = settings({ verbatimModuleSyntax: true });
+
+      it.each<[string, Record<string, string>]>([
+        ["without the setting", {}],
+        [
+          "with the setting off",
+          { "tsconfig.json": settings({ verbatimModuleSyntax: false }) },
+        ],
+        [
+          "with the setting off over a base that has it on",
+          {
+            "tsconfig.json": settings(
+              { verbatimModuleSyntax: false },
+              { extends: "./base.json" },
+            ),
+            "base.json": KEEPS,
+          },
+        ],
+        [
+          "with an option that this TypeScript does not know",
+          { "tsconfig.json": settings({ newOption: true }) },
+        ],
+        [
+          "with the setting only in a project for other files",
+          {
+            "tsconfig.json": settings(
+              {},
+              { references: [{ path: "../sdk" }, { path: "./app.json" }] },
+            ),
+            "app.json": settings({}),
+            "../sdk/tsconfig.json": KEEPS,
+          },
+        ],
+      ])("leaves out the file %s", async (_, files) => {
+        for (const [path, text] of Object.entries(files)) write(path, text);
+        expect(await filesOf(code)).toEqual([]);
+      });
+
+      it.each<[string, Record<string, string>]>([
+        ["when the build keeps the import", { "tsconfig.json": KEEPS }],
+        [
+          "when the setting comes from a base",
+          {
+            "tsconfig.json": settings({}, { extends: "./base.json" }),
+            "base.json": KEEPS,
+          },
+        ],
+        [
+          "when the setting is in a referenced project, as Vite writes it",
+          {
+            "tsconfig.json":
+              '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }',
+            "tsconfig.app.json": `// Vite\n${KEEPS}`,
+          },
+        ],
+        [
+          "when a folder has settings of its own",
+          { "src/tsconfig.json": KEEPS },
+        ],
+        [
+          "with the older setting for this",
+          {
+            "tsconfig.json": settings({ importsNotUsedAsValues: "preserve" }),
+          },
+        ],
+        [
+          "when the base is not there",
+          { "tsconfig.json": '{ "extends": "@acme/tsconfig/web.json" }' },
+        ],
+        [
+          "when a referenced project is not there",
+          { "tsconfig.json": '{ "references": [{ "path": "./gone.json" }] }' },
+        ],
+        ["when nobody can read the settings", { "tsconfig.json": "{ oops" }],
+      ])("has the file %s", async (_, files) => {
+        for (const [path, text] of Object.entries(files)) write(path, text);
+        expect(await filesOf(code)).toEqual(TYPE_FILES);
+      });
+
+      it("notices a change of the setting, also in a base", async () => {
+        write("tsconfig.json", settings({}, { extends: "./base.json" }));
+        write("base.json", settings({}));
+        const card = component("card", code);
+        const before = (await reader.read([card])).card!.files;
+        expect(Object.keys(before)).not.toContain("src/lib/types.ts");
+        write("base.json", KEEPS);
+        const after = (await reader.read([card])).card!.files;
+        expect(Object.keys(after)).toContain("src/lib/types.ts");
+      });
+    });
+
+    describe("in an app that keeps the import", () => {
+      beforeEach(() =>
+        write(
+          "tsconfig.json",
+          '{ "compilerOptions": { "verbatimModuleSyntax": true } }',
+        ),
+      );
+      const RUNS = 'export { deep } from "./deep";';
+
+      it.each<[code: string, index: string, files: string[]]>([
+        // The index file runs, and it runs each file that it exports from.
+        [
+          'import { type T } from "../lib";',
+          'export type { T } from "./types";\nexport { t } from "./types";',
+          ["a", "deep", "types"],
+        ],
+        [
+          'import { type T } from "../lib";',
+          'export type * from "./types";\nexport { t } from "./types";',
+          ["a", "deep", "types"],
+        ],
+        [
+          'import { a, type T } from "../lib";',
+          'export type { T } from "./types";\nexport { t } from "./types";',
+          ["a", "deep", "types"],
+        ],
+        // Another file behind the index file runs it.
+        [
+          'import { type T } from "../lib";',
+          'export type { T } from "./types";\nexport { c } from "./c";',
+          ["a", "c", "deep", "types"],
+        ],
+        // The type goes through an index file that does not run itself.
+        [
+          'import { type T } from "../lib";',
+          'export type { T } from "./more";\nexport { t } from "./types";',
+          ["a", "deep", "types"],
+        ],
+        [
+          'import { type T } from "../lib";',
+          'export { type T } from "./types";',
+          ["a", "deep", "types"],
+        ],
+        // The file that declares the type does not run, and the others do.
+        [
+          'import { type T } from "../lib";',
+          `export type { T } from "./types";\n${RUNS}`,
+          ["a", "deep"],
+        ],
+        [
+          'import {} from "../lib";',
+          `export type { T } from "./types";\n${RUNS}`,
+          ["a", "deep"],
+        ],
+        // Vite leaves this export out, so nothing behind it runs.
+        [
+          'export { type T } from "../lib";',
+          `export type { T } from "./types";\n${RUNS}`,
+          [],
+        ],
+        // An import with a value needs only the names that it takes.
+        [
+          'import { a, type T } from "../lib";',
+          `export type { T } from "./types";\n${RUNS}`,
+          ["a"],
+        ],
+        [
+          'import type { T } from "../lib";',
+          'export type { T } from "./types";\nexport { t } from "./types";',
+          [],
+        ],
+      ])("follows %s through an index file with %s", async (...row) => {
+        const [code, index, names] = row;
+        write("src/lib/c.ts", 'import "./types";\nexport const c = 1;\n');
+        write("src/lib/more/index.ts", 'export type { T } from "../types";\n');
+        write("src/lib/index.ts", `export * from "./a";\n${index}\n`);
+        const found = await filesOf(code);
+        expect(
+          found.filter((file) => file !== "src/lib/more/index.ts"),
+        ).toEqual(names.map((name) => `src/lib/${name}.ts`));
+      });
+
+      it("notices when the index file no longer runs the file", async () => {
+        const card = component("card", 'import { type T } from "../lib";');
+        const type = 'export type { T } from "./types";\n';
+        write("src/lib/index.ts", `${type}export { t } from "./types";\n`);
+        const before = (await reader.read([card])).card!;
+        write("src/lib/index.ts", type);
+        const after = (await reader.read([card])).card!;
+        expect(
+          listFileChanges(before.files, after).map(({ path }) => path),
+        ).toEqual(["src/lib/index.ts"]);
+      });
+
+      it("has the files that run also with metadata for decorators", async () => {
+        write(
+          "tsconfig.json",
+          '{ "compilerOptions": { "verbatimModuleSyntax": true, "emitDecoratorMetadata": true } }',
+        );
+        write(
+          "src/lib/index.ts",
+          'export type { T } from "./types";\nexport { b } from "./b";\n',
+        );
+        const code =
+          'import { type T } from "../lib";\nclass Box { @prop size!: T; }';
+        expect(await filesOf(code)).toEqual(["src/lib/b.ts", ...TYPE_FILES]);
+      });
+
+      it("has no file that only the theme loads", async () => {
+        write("src/theme.css", ".hero { background: url(./hero.png) }\n");
+        write("src/hero.png", "");
+        write("src/lib/b.ts", 'import "../theme.css";\nexport type B = 1;\n');
+        const card = component("card", 'import { type B } from "../lib/b";');
+        // The rule belongs to the component that names the class.
+        const tabs = component("tabs", 'export const name = "hero";');
+        const { card: found, tabs: other } = await read(card, tabs);
+        expect(other?.files).toContain("src/hero.png");
+        expect(found?.files).toEqual(["src/lib/b.ts", "src/ui/card.tsx"]);
+      });
+
+      it("names only the nearest items that it uses", async () => {
+        const icon = component("icon");
+        const button = component("button", 'import "./icon";');
+        const tabs = component("tabs");
+        write(
+          "src/ui/index.ts",
+          'export * from "./button";\nexport { a } from "./more";\n',
+        );
+        // The import takes no name, so this index file runs as a whole.
+        write(
+          "src/ui/more/index.ts",
+          'export { a } from "../../lib/a";\nexport * from "../tabs";\n',
+        );
+        const page = component(
+          "page",
+          'import { type ButtonProps } from "~/ui";',
+          "src/routes",
+        );
+        write(
+          "tsconfig.json",
+          '{ "compilerOptions": { "verbatimModuleSyntax": true, "paths": { "~/*": ["./src/*"] } } }',
+        );
+        expect((await read(icon, button, tabs, page)).page).toEqual({
+          files: [
+            "src/lib/a.ts",
+            "src/routes/page.tsx",
+            "src/ui/button.tsx",
+            "src/ui/icon.tsx",
+            "src/ui/index.ts",
+            "src/ui/more/index.ts",
+            "src/ui/tabs.tsx",
+          ],
+          uses: ["button", "tabs"],
+        });
+      });
+    });
+
+    describe("with metadata for decorators", () => {
+      const METADATA =
+        '{ "compilerOptions": { "experimentalDecorators": true, "emitDecoratorMetadata": true } }';
+      const decorated = `import type { T } from "../lib/types";\nclass Box { @prop size!: T; }`;
+      beforeEach(() =>
+        write(
+          "src/lib/types.ts",
+          'import type { D } from "./deep";\nexport type T = D;\n',
+        ),
+      );
+
+      it("has the files that decide what the build writes", async () => {
+        write("tsconfig.json", METADATA);
+        expect(await filesOf(decorated)).toEqual(TYPE_FILES);
+      });
+
+      it("has them for a component that imports the class", async () => {
+        write("tsconfig.json", METADATA);
+        write("src/lib/box.ts", `${decorated}\nexport { Box };\n`);
+        expect(await filesOf('import { Box } from "../lib/box";')).toEqual([
+          "src/lib/box.ts",
+          ...TYPE_FILES,
+        ]);
+      });
+
+      it("leaves them out without the setting, and without a decorator", async () => {
+        expect(await filesOf(decorated)).toEqual([]);
+        write("tsconfig.json", METADATA);
+        expect(
+          await filesOf(
+            'import type { T } from "../lib/types";\n/** @param a */\nconst at = "@prop";',
+          ),
+        ).toEqual([]);
+      });
+    });
+
+    it.each<[code: string, index: string, files: string[]]>([
+      ['import "../lib";', 'export type { T } from "./types";', ["a"]],
+      [
+        'import * as lib from "../lib";',
+        'export type * from "./types";',
+        ["a"],
+      ],
+      ['import { T } from "../lib";', 'export type { T } from "./types";', []],
+      ['import { type T } from "../lib";', 'export type * from "./types";', []],
+      [
+        'import { T } from "../lib";',
+        'export type * from "./types";\nexport * from "./b";',
+        [],
+      ],
+      [
+        'import { b, T } from "../lib";',
+        'export type { T } from "./types";\nexport * from "./b";',
+        ["b"],
+      ],
+      // At runtime the name is the value.
+      [
+        'import { b } from "../lib";',
+        'export type { b } from "./types";\nexport * from "./b";',
+        ["b"],
+      ],
+      ['import { T } from "../lib";', 'export { type T } from "./types";', []],
+      [
+        'import { T } from "../lib";',
+        'export { t, type T } from "./types";',
+        ["deep", "types"],
+      ],
+      [
+        'import { b, type T } from "../lib";',
+        'export { type T } from "./types";\nexport { b } from "./b";',
+        ["b"],
+      ],
+    ])(
+      "follows %s through an index file with %s",
+      async (code, index, names) => {
+        write("src/lib/index.ts", `export * from "./a";\n${index}\n`);
+        expect(await filesOf(code)).toEqual(
+          names.map((name) => `src/lib/${name}.ts`),
+        );
+      },
+    );
+
+    it("notices when an index file exports the type as a value", async () => {
+      const card = component("card", 'import { T } from "../lib";');
+      write("src/lib/index.ts", 'export type { T } from "./types";\n');
+      const before = (await reader.read([card])).card!.files;
+      write("src/lib/index.ts", 'export { T } from "./types";\n');
+      const after = (await reader.read([card])).card!.files;
+      expect(after).not.toEqual(before);
+      expect(Object.keys(after)).toContain("src/lib/types.ts");
+    });
+
+    it("does not use the component that the type belongs to", async () => {
+      const button = component("button");
+      const card = component(
+        "card",
+        'import type { ButtonProps } from "./button";',
+      );
+      const tabs = component("tabs", 'import { Button } from "./button";');
+      const found = await read(button, card, tabs);
+      expect(found.card).toEqual({ files: ["src/ui/card.tsx"], uses: [] });
+      expect(found.tabs!.uses).toEqual(["button"]);
     });
   });
 
@@ -214,6 +616,120 @@ const load = () => import("../lib/lazy");`,
     ).toEqual(["src/ui/base.css", "src/ui/card.css", "src/ui/card.tsx"]);
   });
 
+  describe("with an import in Sass or Less", () => {
+    const withSheet = (entry: string, text: string) => {
+      write(`src/ui/${entry}`, text);
+      return component("card", `import "./${entry}";`);
+    };
+    const filesOf = async (card: ReviewItem) =>
+      (await reader.read([card])).card!;
+
+    it.each<[entry: string, text: string, file: string]>([
+      ["a.scss", '@use "dep";', "src/ui/_dep.scss"],
+      ["a.scss", '@forward "./dep.scss";', "src/ui/dep.scss"],
+      ["a.scss", '@import "b", "dep";', "src/ui/dep/_index.scss"],
+      ["a.scss", '@import url("dep.css");', "src/ui/dep.css"],
+      ["a.scss", '@include meta.load-css("~/lib/dep");', "src/lib/_dep.sass"],
+      ["a.module.scss", '@use "/src/lib/dep";', "src/lib/_dep.scss"],
+      ["a.sass", "@import dep\n", "src/ui/_dep.sass"],
+      ["a.less", '@import (reference) "dep";', "src/ui/dep.less"],
+      ["a.module.less", '@import "~/lib/dep";', "src/lib/dep.less"],
+    ])("counts the file: %s with %s for %s", async (entry, text, file) => {
+      write("src/ui/_b.scss", "");
+      write(file, ".a { color: red }");
+      write("src/ui/_unused.scss", ".b { color: red }");
+      const card = withSheet(entry, text);
+      const before = await filesOf(card);
+      expect(before.files).toHaveProperty([file]);
+      expect(before.files).not.toHaveProperty(["src/ui/_unused.scss"]);
+      expect(before.problems).toBeUndefined();
+      write("src/ui/_unused.scss", ".b { color: blue }");
+      expect((await filesOf(card)).files).toEqual(before.files);
+      write(file, ".a { color: blue }");
+      expect(listFileChanges(before.files, await filesOf(card))).toEqual([
+        { path: file, kind: "changed" },
+      ]);
+    });
+
+    it("says why nobody can approve the item, until the file is there", async () => {
+      const card = withSheet("a.scss", '@use "abstracts/colors";');
+      const button = component("button");
+      const read = async () => {
+        const found = await reader.read([card, button]);
+        expect(found.button!.problems).toBeUndefined();
+        return (found.card!.problems ?? []).map(({ text }) => text);
+      };
+      expect(await read()).toEqual([
+        'src/ui/a.scss imports "abstracts/colors", and Design-Kit finds no file for it. Write the path from src/ui/a.scss, such as "../styles/colors", or use an alias from tsconfig.json. Design-Kit does not read loadPaths, includePaths, paths or aliases in the Vite config',
+      ]);
+      write("src/ui/a.scss", '@use "abstracts/#{$name}";');
+      expect(await read()).toEqual([
+        expect.stringContaining('imports "abstracts/#{$name}"'),
+      ]);
+      write("src/ui/abstracts/_colors.scss", "");
+      write("src/ui/a.scss", '@use "abstracts/colors";');
+      expect(await read()).toEqual([]);
+    });
+
+    it.each([
+      ["a.scss", '// @use "dep";\n/* @import "dep"; */'],
+      ["a.scss", ".a { content: \"@import 'dep';\" }"],
+      ["a.sass", '// a\n  @use "dep"\n.a\n  color: red\n'],
+      ["a.less", '// @import "dep";\n.a { content: "@import \'dep\';" }'],
+    ])("reads no comment and no text in %s: %s", async (entry, text) => {
+      for (const name of ["_dep.scss", "dep.less"]) write(`src/ui/${name}`, "");
+      const { files, problems } = await filesOf(withSheet(entry, text));
+      expect(problems).toBeUndefined();
+      expect(Object.keys(files).filter((file) => /dep/.test(file))).toEqual([]);
+    });
+
+    it("asks for nothing when a normal project imports", async () => {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      write(".gitignore", "node_modules\n_generated.scss\n");
+      write("node_modules/grid/package.json", '{ "name": "grid" }');
+      write("node_modules/grid/scss/_all.scss", "");
+      write("node_modules/@acme/kit/package.json", '{ "main": "a.js" }');
+      write("node_modules/@acme/kit/_index.scss", "");
+      write("node_modules/@acme/kit/a.js", "");
+      write("src/ui/_generated.scss", "");
+      const card = withSheet(
+        "a.scss",
+        `@use "sass:map";
+@use "grid/scss/all" with ($a: map.get((b: 1), b));
+@use "@acme/kit" as kit;
+@import "~grid/scss/all", "generated";
+@import url("https://fonts.a.b/css?family=A:400,700");
+@import url("https://fonts.a.b/css?family=#{$font}");
+.a { background: url("#{$path}/b.png"); @include kit.load("c"); }
+`,
+      );
+      const { files, problems } = await filesOf(card);
+      expect(problems).toBeUndefined();
+      expect(Object.keys(files)).toEqual([
+        "src/ui/a.scss",
+        "src/ui/card.stories.tsx",
+        "src/ui/card.tsx",
+      ]);
+    });
+
+    it("blocks no item for an import of .storybook", async () => {
+      write(".storybook/preview.ts", 'import "./frame.scss";\n');
+      write(".storybook/frame.scss", '@use "gone";');
+      expect((await filesOf(component("card"))).problems).toBeUndefined();
+    });
+
+    it("blocks the items that a sheet of the theme brings it to", async () => {
+      write("src/theme.css", '@import "./frame.scss";\n');
+      write("src/frame.scss", '@use "dep";');
+      const card = component("card");
+      expect((await filesOf(card)).problems).toHaveLength(1);
+      write("src/_dep.scss", ":root { --a: red }");
+      const { files, problems } = await filesOf(card);
+      expect(problems).toBeUndefined();
+      expect(Object.keys(files)).toContain("src/_dep.scss");
+    });
+  });
+
   describe("with an import through the app's package.json", () => {
     const setMap = (imports: object, more: object = {}) =>
       write("package.json", JSON.stringify({ ...more, imports }));
@@ -234,7 +750,7 @@ const load = () => import("../lib/lazy");`,
       expect(found).toContain("src/live.js");
       expect(found).not.toContain("src/tone.d.ts");
       // The alias still counts for what package.json does not have.
-      const tabs = component("tabs", 'import type { size } from "#size";');
+      const tabs = component("tabs", 'import { size } from "#size";');
       expect(Object.keys(await files(tabs))).toContain("src/size.d.ts");
     });
 
@@ -656,6 +1172,17 @@ describe("the theme", () => {
     expect(await hashes(card, tabs)).toEqual(before);
   });
 
+  it("counts where a mixin of the app with the name load-css gets a token", async () => {
+    write("src/ui/_lib.scss", "@mixin load-css($a) { color: var($a); }");
+    write(
+      "src/ui/a.scss",
+      '@use "lib";\n.a { @include lib.load-css("--tab"); }\n',
+    );
+    const items = [component("card", 'import "./a.scss";'), component("tabs")];
+    const css = (tab: string) => `:root { --card: red; --tab: ${tab}; }\n`;
+    expect(await reopened(items, css("red"), css("blue"))).toEqual(["card"]);
+  });
+
   it("keeps its hash when a promotion changes the paths to a draft", async () => {
     const DRAFTS = DEFAULT_PATHS.draft;
     write(DRAFTS + "/logo.svg", "");
@@ -732,7 +1259,7 @@ describe("a package of the same repository", () => {
   it("gives its files, also those that Git ignores", async () => {
     const card = component(
       "card",
-      'import { Logo } from "@acme/sdk";\nimport "@acme/sdk/palette.css";\nimport type { T } from "@acme/sdk/types";',
+      'import { Logo } from "@acme/sdk";\nimport "@acme/sdk/palette.css";\nimport { type T } from "@acme/sdk/types";',
     );
     expect((await read(card)).card!.files).toEqual([
       "../packages/sdk/dist/palette.css",
@@ -741,6 +1268,15 @@ describe("a package of the same repository", () => {
       "../packages/sdk/src/logo.tsx",
       "src/ui/card.tsx",
     ]);
+    expect(await missing(card)).toEqual([undefined]);
+  });
+
+  it("misses no built file that only gives a type", async () => {
+    rmSync(join(dir, PALETTE));
+    const card = component(
+      "card",
+      'import type { P } from "@acme/sdk/palette.css";',
+    );
     expect(await missing(card)).toEqual([undefined]);
   });
 
@@ -1024,6 +1560,41 @@ describe("uses", () => {
     expect(found.tabs).toEqual({ files: ["src/ui/tabs.tsx"], uses: [] });
     expect(found.sizes).toEqual({ files: ["src/ui/card.tsx"], uses: ["card"] });
   });
+
+  it.each([
+    ["a name", 'export { Plain } from "./plain";', "{ Plain }"],
+    ["another name", 'export { Plain as Box } from "./plain";', "{ Box }"],
+    ["every name", 'export * from "./plain";', "{ Plain }"],
+    ["a default", 'export { default } from "./plain";', "Plain"],
+    ["a package import", 'export { Plain } from "#lib/plain";', "{ Plain }"],
+  ])(
+    "finds the component of a story behind an index file with %s",
+    async (_, index, name) => {
+      const file = index.includes("#lib")
+        ? "src/lib/plain.ts"
+        : "src/ui/plain.tsx";
+      write(
+        file,
+        "export const Plain = () => null;\nexport default () => null;\n",
+      );
+      write("src/ui/index.ts", `${index}\n`);
+      write(
+        "src/pages/one.stories.tsx",
+        `import ${name} from "../ui";\nexport default { component: ${name.replace(/[{} ]/g, "")} };\n`,
+      );
+      const one = item("one", "src/pages/one.stories.tsx");
+      const page = component(
+        "page",
+        `import "~/${file.slice(4)}";`,
+        "src/routes",
+      );
+      const found = await read(one, page);
+      expect(found.one?.files).toEqual(
+        expect.arrayContaining([file, "src/ui/index.ts"]),
+      );
+      expect(found.page?.uses).toEqual(["one"]);
+    },
+  );
 });
 
 describe("index files", () => {

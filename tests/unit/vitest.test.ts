@@ -64,9 +64,10 @@ function write(path: string, content = "", root = dir): void {
 }
 
 function writeConfig(
-  { exclude, kitVersion = KIT_VERSION } = {} as {
+  { exclude, kitVersion = KIT_VERSION, colorSchemes } = {} as {
     exclude?: string[];
     kitVersion?: string;
+    colorSchemes?: string[];
   },
   root = dir,
 ): void {
@@ -76,6 +77,7 @@ function writeConfig(
     framework: "vite",
     paths: { ...DEFAULT_PATHS, theme: "app.css" },
     ...(exclude ? { storyCoverage: { exclude } } : {}),
+    ...(colorSchemes ? { colorSchemes } : {}),
   };
   write("design-kit.json", JSON.stringify(config), root);
   mkdirSync(join(root, UI), { recursive: true });
@@ -942,6 +944,69 @@ describe("defineDesignKitTests", () => {
     rootDir: healthy,
     cssFiles: ["app.css"],
     pairs: [{ foreground: "text", background: "page", use: "Text" }],
+  });
+
+  /** Runs the contrast test alone, as Vitest would. */
+  const runContrast = (
+    css: string,
+    colorSchemes?: string[],
+    options: { scopes?: Record<string, string[]>; foreground?: string } = {},
+  ) => {
+    const { scopes, foreground = "text" } = options;
+    write("app.css", css);
+    writeConfig({ colorSchemes });
+    const tests = new Map<string, () => void>();
+    defineDesignKitTests({
+      rootDir: dir,
+      cssFiles: ["app.css"],
+      pairs: [{ foreground, background: "page", use: "Text" }],
+      scopes,
+      test: (name, run) => tests.set(name, run),
+    });
+    tests.get("Design-Kit color contrast")!();
+  };
+  const LIGHT = ":root { --text: #000; --page: #fff; }\n";
+  const BOTH = ["light", "dark"];
+
+  it("measures a dark theme under :root.dark", () => {
+    const css = `${LIGHT}:root.dark { --text: #333; --page: #222; }`;
+    expect(() => runContrast(css, BOTH)).toThrow(/"Text" in scope "dark"/);
+  });
+
+  it.each([
+    LIGHT,
+    `${LIGHT}@media (prefers-color-scheme: dark) { :root { --page: #000; } }`,
+    `${LIGHT}.night { --page: #000; }`,
+    `${LIGHT}.dark { color-scheme: dark; }`,
+  ])("fails when it finds no dark theme that the config lists: %#", (css) => {
+    expect(() => runContrast(css, BOTH)).toThrow(
+      /finds no dark theme.*pass scopes.*defineDesignKitTests\(\)/s,
+    );
+    // An app that passes scopes says itself what the test measures.
+    expect(() =>
+      runContrast(css, BOTH, { scopes: { base: [":root"] } }),
+    ).not.toThrow();
+  });
+
+  it.each([[undefined], [["light"]], [["dark"]]])(
+    "needs no dark selector with the color schemes %j",
+    (colorSchemes) => {
+      expect(() => runContrast(LIGHT, colorSchemes)).not.toThrow();
+    },
+  );
+
+  it("leaves a missing config to the story coverage test", () => {
+    write("app.css", LIGHT);
+    let contrast = () => {};
+    defineDesignKitTests({
+      rootDir: dir,
+      cssFiles: ["app.css"],
+      pairs: [],
+      test: (name, run) => {
+        if (name.endsWith("contrast")) contrast = run;
+      },
+    });
+    expect(contrast).not.toThrow();
   });
 
   it("registers failing tests and prints the drift notice to stderr", async () => {

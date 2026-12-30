@@ -40,6 +40,16 @@ export interface CommitFiles extends FileHost {
   hiddenBy: (path: string) => string | null;
   /** Git's id of a link or a submodule. Null for a file. */
   idOf: (path: string) => string | null;
+  /**
+   * The links from `path` on, and the file of the commit at their end. Null when
+   * `path` is no link of the commit, or leads to something else.
+   */
+  follow: (path: string) => { links: string[]; file: string } | null;
+  /**
+   * The file or folder of the commit behind a path, also when a folder above it
+   * is a link. The path itself without a link, and null when nothing is there.
+   */
+  behindLinks: (path: string) => string | null;
   /** Everything that the commit has in a folder, sorted. */
   list: (folder: string) => string[];
   /**
@@ -58,6 +68,8 @@ type Entry =
   | { kind: "link"; id: string }
   | { kind: "submodule"; id: string };
 
+/** Linux stops after 40 links too. */
+const MOST_LINKS = 40;
 const LINK_MODE = "120000";
 const SUBMODULE_MODE = "160000";
 
@@ -189,6 +201,30 @@ export async function readCommitFiles(options: {
       const entry = entries.get(path);
       return entry && entry.kind !== "file" ? entry.id : null;
     },
+    follow(path) {
+      const links: string[] = [];
+      let at = path;
+      while (entries.get(at)?.kind === "link" && !links.includes(at)) {
+        links.push(at);
+        at = resolve(dirname(at), readLink(at));
+      }
+      return links.length > 0 && isSource(at) && kindOf(at) === "file"
+        ? { links, file: at }
+        : null;
+    },
+    behindLinks(path) {
+      let at = path;
+      // A loop of links has no end.
+      for (let count = 0; count < MOST_LINKS; count += 1) {
+        const link = isInside(root, at) ? firstLink(at) : null;
+        if (link === null)
+          return isSource(at) && (folders.has(at) || kindOf(at) === "file")
+            ? at
+            : null;
+        at = resolve(dirname(link), readLink(link), relative(link, at));
+      }
+      return null;
+    },
     listAll(folder) {
       const files = new Set(list(folder));
       const outside: string[] = [];
@@ -213,6 +249,14 @@ export async function readCommitFiles(options: {
     },
     nameOf,
   };
+
+  /** The link at the path or at the highest folder above it. */
+  function firstLink(path: string): string | null {
+    let link: string | null = null;
+    for (let at = path; at !== root && isInside(root, at); at = dirname(at))
+      if (entries.get(at)?.kind === "link") link = at;
+    return link;
+  }
 
   function hiddenBy(path: string): string | null {
     for (let at = path; isInside(root, at); at = dirname(at)) {

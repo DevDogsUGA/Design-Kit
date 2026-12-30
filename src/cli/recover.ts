@@ -17,7 +17,7 @@ import {
   STATE_FOLDER,
 } from "../core/recovery";
 import { toPosixPath } from "../core/stories";
-import { hasCode, type Lock, readLock, takeLock } from "../review/lock";
+import { hasCode, isBusy, type Lock, readLock, takeLock } from "../review/lock";
 import { TEST_LOCK_FOLDER, waitForStoryTests } from "../review/test-lock";
 
 const LOCK_FOLDER = "files-lock";
@@ -131,8 +131,11 @@ async function lockFiles(
         };
       }
     } catch (error) {
-      // Another command has just removed the empty state folder.
-      if (!hasCode(error, "ENOENT")) throw error;
+      // Another command has just removed the empty state folder. On a slow disk,
+      // Windows can also need a while to delete the file of a lock.
+      const canPass =
+        hasCode(error, "ENOENT") || (isBusy(error) && Date.now() <= deadline);
+      if (!canPass) throw error;
     }
     if (Date.now() > deadline) return null;
     await sleep(LOCK_POLL_MS);

@@ -9,7 +9,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { DEFAULT_PATHS, DesignKitConfigError } from "../../src/core/config";
 import {
   compareItems,
@@ -17,6 +25,7 @@ import {
   type ReviewHash,
   type ReviewHashes,
 } from "../../src/gate/hashes";
+import { readDecideItems } from "../../src/gate/items";
 import { hashSource } from "../../src/review/approval-file";
 
 type Files = Record<string, string>;
@@ -124,13 +133,23 @@ const INSTALL: Edit = {
 let folder: string;
 let trusted: string;
 let base: ReviewHashes;
+/** The checkouts of the test that runs. A hook such as `beforeAll` keeps its own. */
+let made: string[] = [];
 
 beforeAll(async () => {
   folder = mkdtempSync(join(tmpdir(), "design-kit-gate-"));
   trusted = checkout(INSTALL);
   base = await read(checkout());
 });
-afterAll(() => rmSync(folder, { recursive: true, force: true }));
+// Windows needs more than 30 seconds to delete the checkouts of all tests at once.
+beforeEach(() => {
+  made = [];
+});
+afterEach(() => made.forEach(remove));
+afterAll(() => remove(folder));
+
+const remove = (path: string) =>
+  rmSync(path, { recursive: true, force: true, maxRetries: 5 });
 
 function git(cwd: string, args: string[], input?: string): string {
   return execFileSync("git", ["-c", "core.autocrlf=false", ...args], {
@@ -155,6 +174,7 @@ function checkout({
   submodules = [],
 }: Edit = {}): string {
   const root = mkdtempSync(join(folder, "repo-"));
+  made.push(root);
   git(root, ["init", "-q"]);
   for (const [path, content] of Object.entries({ ...MAIN, ...files }))
     if (content !== null) write(root, path, content);
@@ -192,13 +212,20 @@ const listChanges = (before: ReviewHashes, after: ReviewHashes) =>
       ]),
   );
 
+/** A checkout takes more than a second on Windows, so a loop makes it once. */
+const known = new WeakMap<object, Promise<ReviewHashes>>();
+
 /** The items that are not the same in two checkouts with these files. */
 async function between(
   files: Record<string, string | null>,
   edit: Record<string, string | null>,
   installed = trusted,
 ) {
-  const before = await read(checkout({ files }), installed);
+  const isUsual = installed === trusted;
+  const reading =
+    (isUsual && known.get(files)) || read(checkout({ files }), installed);
+  if (isUsual) known.set(files, reading);
+  const before = await reading;
   const after = await read(
     checkout({ files: { ...files, ...edit } }),
     installed,
@@ -227,16 +254,19 @@ describe("the review hash", () => {
   it("covers the files of an item by their paths from the root", () => {
     const item = base["apps/web/src/ui/plain.stories.tsx"];
     if (item?.kind !== "known") throw new Error("The item is unknown");
+    const hashOf = (text: string) => hashSource(Buffer.from(text));
     // It names nothing of the theme, so the theme is not here.
-    expect(item.files).toEqual(
-      Object.fromEntries(
-        [
-          "apps/web/src/lib/size.ts",
-          "apps/web/src/ui/plain.stories.tsx",
-          "apps/web/src/ui/plain.tsx",
-        ].map((path) => [path, hashSource(Buffer.from(MAIN[path]!))]),
+    expect(item.files).toEqual({
+      "apps/web/src/lib/size.ts": hashOf(MAIN["apps/web/src/lib/size.ts"]!),
+      // Each story counts as if it had this status.
+      "apps/web/src/ui/plain.stories.tsx": hashOf(
+        story("Plain", "plain").replace(
+          "default {",
+          'default {\n  tags: ["proposed"],',
+        ),
       ),
-    );
+      "apps/web/src/ui/plain.tsx": hashOf(PLAIN),
+    });
     const lines = Object.entries(item.files).map((entry) => entry.join(" "));
     const text = ["design-kit-review-hash 1", ...lines.sort()].join("\n");
     expect(item.hash).toBe(createHash("sha256").update(text).digest("hex"));
@@ -267,6 +297,592 @@ describe("the review hash", () => {
   });
 });
 
+describe("the status tag of a story", () => {
+  const PATH = "apps/web/src/ui/plain.stories.tsx";
+  const START = 'import { Plain } from "./plain";\n';
+  const meta = (tags: string) =>
+    `${START}export default {\n  component: Plain,\n  tags: ${tags},\n};\n`;
+  const changesOf = async (before: string | Buffer, after: string | Buffer) => {
+    const [old, now] = [checkout(), checkout()];
+    for (const [root, content] of [
+      [old, before],
+      [now, after],
+    ] as const)
+      writeFileSync(join(root, PATH), content);
+    return listChanges(await read(old), await read(now));
+  };
+  const changed = { "ui/plain": "changed" };
+  const chain = (line: (now: number, last: number) => string) =>
+    Array.from({ length: 40 }, (_, at) => `${line(at + 1, at)}\n`).join("");
+  const shown = (tag: string) =>
+    `${START}const meta = { component: Plain, tags: ["${tag}"] };\nexport default meta;\n`;
+
+  it.each<[string, string, string]>([
+    ["another status", meta('["proposed"]'), meta('["agreed"]')],
+    [
+      "another status beside other tags",
+      meta('["autodocs", "agreed", "beta"]'),
+      meta('["autodocs", "open", "beta"]'),
+    ],
+    ["the first status", meta('["autodocs"]'), meta('["autodocs", "agreed"]')],
+    [
+      "the first tags, as Approve writes them",
+      `${START}export default { component: Plain };\n`,
+      `${START}export default {\n  tags: ["agreed"], component: Plain };\n`,
+    ],
+    [
+      "a status in a constant of the tags",
+      `${START}const tags = ["proposed"];\nexport default { component: Plain, tags };\n`,
+      `${START}const tags = ["agreed"];\nexport default { component: Plain, tags };\n`,
+    ],
+    [
+      "another status with Windows line endings",
+      meta('["proposed"]').replaceAll("\n", "\r\n"),
+      meta('["agreed"]'),
+    ],
+  ])("asks for no review: %s", async (_, before, after) => {
+    expect(await changesOf(before, after)).toEqual({});
+  });
+
+  it.each<[string, string | Buffer, string | Buffer]>([
+    ["another tag", meta('["proposed", "a"]'), meta('["agreed", "b"]')],
+    [
+      "another edit of the story",
+      meta('["proposed"]'),
+      `${meta('["agreed"]')}export const New = {};\n`,
+    ],
+    [
+      "the status of one story",
+      `${meta('["agreed"]')}export const A = { tags: ["open"] };\n`,
+      `${meta('["agreed"]')}export const A = { tags: ["proposed"] };\n`,
+    ],
+    [
+      "a status that the story shows",
+      `${shown("proposed")}export const A = { args: { label: meta.tags[0] } };\n`,
+      `${shown("agreed")}export const A = { args: { label: meta.tags[0] } };\n`,
+    ],
+    [
+      "tags that code puts together",
+      meta('["proposed"].concat([])'),
+      meta('["agreed"].concat([])'),
+    ],
+    [
+      "a byte that is no text",
+      Buffer.concat([Buffer.from(`${meta('["agreed"]')}// `), Buffer.of(0xff)]),
+      Buffer.concat([Buffer.from(`${meta('["agreed"]')}// `), Buffer.of(0xfe)]),
+    ],
+  ])("asks for a review: %s", async (_, before, after) => {
+    expect(await changesOf(before, after)).toEqual(changed);
+  });
+
+  /** The changes after another status, in a story with this text around it. */
+  const changesWith = async (
+    content: (tag: string) => string,
+    files: Files = {},
+  ) =>
+    (
+      await between(
+        { ...files, [PATH]: content("open") },
+        { [PATH]: content("agreed") },
+      )
+    ).changes;
+  const inMeta =
+    (more: string, before = "") =>
+    (tag: string) =>
+      `${START}${before}const meta = { component: Plain, tags: ["${tag}"], ${more} };\nexport default meta;\n`;
+  const inStory = (more: string) => (tag: string) => `${shown(tag)}${more}\n`;
+  const inFactory = (more: string) => (tag: string) =>
+    `import { preview, schema } from "../lib/preview";\n${START}${more.replace("TAG", tag)}\n`;
+  const preview = {
+    "apps/web/src/lib/preview.ts":
+      "export const preview = { meta: (a) => ({ ...a, story: (b) => b }) };\nexport const schema = preview;\n",
+  };
+  const MARK = "apps/web/src/lib/mark.tsx";
+  const PREVIEW = "apps/web/.storybook/preview.tsx";
+  const decorator = (parameter: string, value: string) =>
+    `export const mark = (Story, ${parameter}) => <><Story />{${value}}</>;\n`;
+  const withMark = (more: string) => (tag: string) =>
+    `import { mark } from "../lib/mark";\n${inMeta(more)(tag)}`;
+  const LABEL = {
+    "apps/web/src/lib/label.ts":
+      "export const label = (context) => context.tags[0];\n",
+  };
+
+  it.each<[string, (tag: string) => string, Files?]>([
+    [
+      "in an object of a story",
+      inStory("export const A = { render: () => show({ tags: meta.tags }) };"),
+    ],
+    [
+      "in a list of a story",
+      inStory("export const A = { args: { all: [{ tags: meta.tags }] } };"),
+    ],
+    [
+      "from the context of render",
+      inMeta("render: (args, context) => context.tags.join()"),
+    ],
+    ["from a part of the context", inMeta("render: (args, { tags }) => tags")],
+    ["from the context by a name", inMeta('play: (a) => get(a, "tags")')],
+    ["from this", inMeta("label() { return this.tags[0]; }")],
+    [
+      "from the composed meta",
+      inFactory(
+        'const meta = preview.meta({ component: Plain, tags: ["TAG"] });\nexport const A = meta.story({ args: meta.composed });',
+      ),
+      preview,
+    ],
+    [
+      "from a list that is not of the meta",
+      inFactory(
+        'const field = schema.meta({ tags: ["TAG"] });\nconst meta = preview.meta({ component: Plain });\nexport const A = meta.story({ args: field });',
+      ),
+      preview,
+    ],
+    [
+      "in a decorator of the story",
+      withMark("decorators: [mark]"),
+      { [MARK]: decorator("context", "context.tags") },
+    ],
+    [
+      "in a decorator of Storybook",
+      shown,
+      {
+        [PREVIEW]:
+          'import { mark } from "../src/lib/mark";\nexport default { decorators: [mark] };\n',
+        [MARK]: decorator("{ tags }", "tags"),
+      },
+    ],
+    [
+      "in a named export of the preview",
+      shown,
+      {
+        [PREVIEW]:
+          'import { mark } from "../src/lib/mark";\nexport const decorators = [mark];\n',
+        [MARK]: `import { label } from "./label";\n${decorator("context", "label(context)")}`,
+        ...LABEL,
+      },
+    ],
+    [
+      "in an addon of the repository",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'export default { addons: ["../src/lib/mark"] };\n',
+        [MARK]: `import { label } from "./label";\nexport const decorators = [(Story, context) => label(context)];\n`,
+        ...LABEL,
+      },
+    ],
+    [
+      "in an addon that is a package of the repository",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'export default { addons: [{ name: "@acme/sdk", options: {} }] };\n',
+        "packages/sdk/src/mark.ts":
+          "export const decorators = [(Story, context) => context.tags[0]];\n",
+      },
+    ],
+    [
+      "in a file that a function of the config names",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'export default { previewAnnotations: (all = []) => all.concat("../src/lib/mark") };\n',
+        [MARK]: decorator("{ tags }", "tags"),
+      },
+    ],
+    [
+      "in a decorator that another file of the config makes",
+      shown,
+      {
+        [PREVIEW]:
+          'import { withLabel } from "./decorators";\nexport default { decorators: [withLabel("a")] };\n',
+        "apps/web/.storybook/decorators.tsx":
+          'import { label } from "../src/lib/label";\nexport const withLabel = (a) => (Story, context) => <>{a}{label(context)}</>;\n',
+        ...LABEL,
+      },
+    ],
+    [
+      "in a list of decorators that another file of the config makes",
+      shown,
+      {
+        [PREVIEW]:
+          'import { all } from "./decorators";\nexport default { decorators: all() };\n',
+        "apps/web/.storybook/decorators.tsx":
+          'import { mark } from "../src/lib/mark";\nexport const all = () => [mark];\n',
+        [MARK]: decorator("{ tags }", "tags"),
+      },
+    ],
+    [
+      "in a function that changes the args",
+      shown,
+      {
+        [PREVIEW]:
+          'import { label } from "../src/lib/label";\nexport default { argsEnhancers: [label] };\n',
+        ...LABEL,
+      },
+    ],
+    [
+      "in what a loader gives to the story",
+      inMeta(
+        "loaders: [async (context) => ({ info: JSON.stringify(context) })], render: (args, { loaded }) => loaded.info",
+      ),
+    ],
+    [
+      "in a decorator with a name of its own",
+      inMeta(
+        "decorators: [withInfo]",
+        "function withInfo(Story, context) { return JSON.stringify(context); }\n",
+      ),
+    ],
+    [
+      "in a preview that adds a decorator",
+      (tag) =>
+        `import { own } from "../lib/mark";\n${START}const meta = own.meta({ component: Plain, tags: ["${tag}"] });\nexport const A = meta.story({});\n`,
+      {
+        [MARK]: `${decorator("{ tags }", "tags")}export const own = { meta: (a) => ({ ...a, decorators: [mark], story: (b) => b }) };\n`,
+      },
+    ],
+    [
+      "in a function that gets the whole meta",
+      (tag) =>
+        `import { label } from "../lib/label";\n${shown(tag)}export const A = { args: { text: label(meta) } };\n`,
+      LABEL,
+    ],
+    ...[
+      ["container", "docs: { container: mark }"],
+      ["page", "docs: { page: () => <Mark /> }"],
+      ["source", "docs: { source: { transform: mark } }"],
+      [
+        "container in the file",
+        "docs: { container: ({ context, children }) => show(context, mark) }",
+      ],
+    ].map(([name, docs]): [string, typeof shown, Files] => [
+      `in the ${name} of a docs page`,
+      shown,
+      {
+        [PREVIEW]: `import { mark, mark as Mark } from "../src/lib/mark";\nexport default { parameters: { ${docs} } };\n`,
+        [MARK]: "export const mark = (context) => context.tags[0];\n",
+      },
+    ]),
+    [
+      "with the whole context in the source of a docs page",
+      inMeta(
+        "parameters: { docs: { source: { transform: (code, context) => code + JSON.stringify(context) } } }",
+      ),
+    ],
+    ...[
+      ["an element", "<p><Story />{useLabel()}</p>"],
+      ["a call for an element", 'createElement("p", null, useLabel())'],
+      ["a name", "{ const title = useLabel(); return title; }"],
+    ].map(([name, body]): [string, typeof shown, Files] => [
+      `in a function that a decorator calls in ${name}`,
+      shown,
+      {
+        [PREVIEW]: `import { useLabel } from "../src/lib/label";\nexport default { decorators: [(Story) => ${body}] };\n`,
+        "apps/web/src/lib/label.ts":
+          "export const useLabel = () => useStoryContext().tags[0];\n",
+      },
+    ]),
+    [
+      "in a decorator with the name of a setting",
+      inMeta(
+        "decorators: [title]",
+        "const title = (Story, context) => JSON.stringify(context);\n",
+      ),
+    ],
+    [
+      "in a loader with a name of its own",
+      inMeta(
+        "loaders: [load], render: (args, { loaded }) => loaded.info",
+        "const load = async (context) => ({ info: JSON.stringify(context) });\n",
+      ),
+    ],
+    [
+      "in a decorator with other names",
+      inMeta(
+        "decorators: [frame]",
+        "const frame = (Inner, all) => <><Inner />{JSON.stringify(all)}</>;\n",
+      ),
+    ],
+    ...[
+      [
+        "a function that makes the config",
+        'import { make } from "../src/lib/mark";\nexport default make();\n',
+      ],
+      [
+        "a list of the config",
+        'const more = ["../src/lib/mark"];\nexport default { addons: [...more] };\n',
+      ],
+      [
+        "a function of the config",
+        'function add(all = []) { return [...all, "../src/lib/mark"]; }\nexport default { previewAnnotations: add };\n',
+      ],
+    ].map(([name, config]): [string, typeof shown, Files] => [
+      `in a file behind ${name}`,
+      shown,
+      {
+        "apps/web/.storybook/main.ts": config!,
+        [MARK]: decorator("{ tags }", "tags"),
+      },
+    ]),
+    [
+      "in a decorator with the whole context in the preview",
+      shown,
+      {
+        [PREVIEW]:
+          "export default { decorators: [(Story, context) => JSON.stringify(context)] };\n",
+      },
+    ],
+    [
+      "in a file behind a decorator",
+      withMark("decorators: [mark]"),
+      {
+        [MARK]: `import { label } from "./label";\n${decorator("context", "label(context)")}`,
+        ...LABEL,
+      },
+    ],
+    [
+      "in a story that a function makes",
+      (tag) =>
+        `import { make } from "../lib/mark";\n${shown(tag)}export const A = make({});\n`,
+      {
+        [MARK]: `import { label } from "./label";\nexport const make = (story) => ({ ...story, render: (args, context) => label(context) });\n`,
+        ...LABEL,
+      },
+    ],
+    [
+      "in a story of another file",
+      (tag) =>
+        `import { base } from "../lib/mark";\n${shown(tag)}export const A = { ...base };\n`,
+      { [MARK]: "export const base = { render: (a, { tags }) => tags[0] };\n" },
+    ],
+    [
+      "with the whole context",
+      inMeta("render: (args, context) => JSON.stringify(context)"),
+    ],
+    [
+      "with the rest of the context",
+      inMeta("render: (args, { id, ...rest }) => JSON.stringify(rest)"),
+    ],
+    [
+      "in an old story",
+      (tag) =>
+        `import { mark } from "../lib/mark";\n${shown(tag)}export const A = (args) => null;\nA.decorators = [mark];\n`,
+      { [MARK]: decorator("{ tags }", "tags") },
+    ],
+  ])(
+    "asks for a review when code shows the tag %s",
+    async (_, story, files) => {
+      expect(await changesWith(story, files)).toMatchObject(changed);
+    },
+  );
+
+  it("asks for a review of a component that shows the tag of another story", async () => {
+    const files = {
+      "apps/web/src/ui/card.tsx":
+        'import meta from "./plain.stories";\nexport const Card = () => meta.tags.join();\n',
+    };
+    expect(await changesWith(shown, files)).toEqual({ "ui/card": "changed" });
+    const given = {
+      "apps/web/src/ui/card.tsx":
+        "export const Card = ({ meta }) => meta.tags.join();\n",
+      "apps/web/src/ui/card.stories.tsx": `import meta from "./plain.stories";\n${story("Card", "card")}export const A = { args: { meta } };\n`,
+    };
+    expect(await changesWith(shown, given)).toEqual({ "ui/card": "changed" });
+    const handedOn = {
+      "apps/web/src/lib/all.ts":
+        'import * as Plain from "../ui/plain.stories";\nexport const all = { meta: Plain.default };\n',
+      "apps/web/src/ui/card.tsx":
+        'import { all } from "../lib/all";\nexport const Card = () => all.meta.tags.join();\n',
+    };
+    expect(await changesWith(shown, handedOn)).toEqual({
+      "ui/card": "changed",
+    });
+  });
+
+  it.each<[string, (tag: string) => string, Files?]>([
+    ["nothing", shown],
+    ["args", inStory('export const A = { args: { tags: ["new"] } };')],
+    [
+      "functions that show no context",
+      inMeta(
+        "decorators: [(Story) => <Story />, (Story, context) => Story(context), (Story, context) => Story({ ...context, args: {} })], render: (args, { id }) => id, play: async ({ canvas }) => canvas.focus()",
+      ),
+    ],
+    [
+      "a part of the context in a name",
+      inMeta(
+        "decorators: [(Story, context) => { const { globals } = context; return <Story key={globals.locale} />; }]",
+      ),
+    ],
+    [
+      "imports that get no context",
+      (tag) =>
+        `import { Row, first } from "../lib/mark";\n${inMeta(
+          "args: { row: first([]) }, parameters: { row: Row }, render: (args) => <Row {...args}>{[1].map((item, index) => <i key={index}>{String(index)}</i>)}</Row>",
+        )(
+          tag,
+        )}type Story = StoryObj<typeof meta>;\nexport const A: Story = { args: { ...meta.args } };\n`,
+      {
+        [MARK]:
+          "export const Row = ({ tags }) => tags;\nexport const first = (post) => post.tags;\n",
+      },
+    ],
+    ...[
+      ["a helper", "const name = (first, last) => `${first} ${last}`;"],
+      ["a helper with a list", 'const join = (...parts) => parts.join(" ");'],
+      [
+        "a promise",
+        "const wait = () => new Promise((resolve, reject) => { setTimeout(resolve, 1); on(reject); });",
+      ],
+      [
+        "a ref",
+        "const Box = forwardRef((props, ref) => <div ref={ref} {...props} />);",
+      ],
+      [
+        "a decorator with settings",
+        "const pad = (x, y) => (Story) => <div style={{ padding: [x, y] }}><Story /></div>;",
+      ],
+      [
+        "a play function that starts another",
+        "const play = async (context) => { await A.play(context); };",
+      ],
+    ].map(([name, code]): [string, typeof shown] => [
+      name!,
+      inMeta("args: {}", `${code}\n`),
+    ]),
+    [
+      "the config that Storybook writes",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'import { dirname } from "path";\nimport { fileURLToPath } from "url";\nfunction getAbsolutePath(value) {\n  return dirname(fileURLToPath(import.meta.resolve(`${value}/package.json`)));\n}\nexport default {\n  stories: ["../src/**/*.stories.@(js|jsx|mjs|ts|tsx)"],\n  addons: [getAbsolutePath("@storybook/addon-docs")],\n  framework: getAbsolutePath("@storybook/react-vite"),\n};\n',
+        [PREVIEW]:
+          'const preview = { parameters: { controls: { matchers: { date: /Date$/i } }, a11y: { test: "todo" } } };\nexport default preview;\n',
+      },
+    ],
+    [
+      "an option of an addon that names nothing",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'const root = fileURLToPath(new URL("..", import.meta.url));\nexport default { addons: [{ name: "@storybook/addon-themes", options: { theme: "light" } }] };\n',
+      },
+    ],
+    [
+      "a config that imports a file that reads tags",
+      shown,
+      {
+        "apps/web/.storybook/main.ts":
+          'import { first } from "../src/lib/mark";\nexport default { addons: ["@storybook/addon-docs"], viteFinal: (config, options) => first(config, options) };\n',
+        [MARK]: "export const first = (post) => post.tags[0];\n",
+      },
+    ],
+    [
+      "a preview that gives no context to a file that reads tags",
+      shown,
+      {
+        [PREVIEW]:
+          'import { COLOR } from "../src/lib/mark";\nexport default { parameters: { color: COLOR }, decorators: [(Story) => <Story />] };\n',
+        [MARK]:
+          'export const COLOR = "red";\nexport const first = (post) => post.tags[0];\n',
+      },
+    ],
+    [
+      "a part of the context",
+      inMeta("render: (args, context) => context.globals.locale"),
+    ],
+    [
+      "an old story",
+      inStory(
+        "const Template = (args) => <Plain {...args} />;\nexport const A = Template.bind({});",
+      ),
+    ],
+    [
+      "a story from another one",
+      inStory(
+        "export const A = { args: {} };\nexport const B = { ...A, args: { ...A.args } };",
+      ),
+    ],
+    [
+      "a factory",
+      inFactory(
+        'const meta = preview.meta({ component: Plain, tags: ["TAG"] });\nexport const A = meta.story({ args: {} });\nexport const B = meta.story();',
+      ),
+      preview,
+    ],
+  ])(
+    "asks for no review of a component with tags of its own, and a story with %s",
+    async (_, content, files = {}) => {
+      const own = {
+        "apps/web/src/ui/plain.tsx":
+          "export const Plain = ({ tags }) => <Row tags={tags} />;\n",
+        [PREVIEW]: 'export default { tags: ["autodocs"] };\n',
+      };
+      expect(await changesWith(content, { ...own, ...files })).toEqual({});
+    },
+  );
+
+  it("asks for no review of a story with a decorator that reads no tags", async () => {
+    const files = { [MARK]: decorator("context", "context.globals.locale") };
+    const importer = {
+      "apps/web/src/ui/card.stories.tsx": `import * as Other from "./plain.stories";\n${story("Card", "card")}export const A = { args: Other.A.args };\n`,
+    };
+    expect(
+      await changesWith(withMark("decorators: [mark]"), {
+        ...files,
+        ...importer,
+      }),
+    ).toEqual({});
+  });
+
+  it.each<[string, (tag: string) => string]>([
+    [
+      "arrays in one another",
+      (tag) =>
+        `${START}const a0 = ["${tag}"];\n${chain((now, last) => `const a${now} = [...a${last}, ...a${last}];`)}export default { component: Plain, tags: a40 };\n`,
+    ],
+    [
+      "objects in one another",
+      (tag) =>
+        `${START}const a0 = { component: Plain, tags: ["${tag}"] };\n${chain((now, last) => `const a${now} = { ...a${last}, ...a${last} };`)}export default { ...a40 };\n`,
+    ],
+    [
+      "a name with two values",
+      (tag) =>
+        `${START}var a0 = ["${tag}"];\n${chain((now, last) => `var a${now} = [...a${last}, ...a${last}];`)}var tags = a40;\nvar tags = ["${tag}"];\nexport default { component: Plain, tags };\n`,
+    ],
+    [
+      "a list of names behind other names",
+      (tag) =>
+        `${START}var a0 = "${tag}";\n${Array.from({ length: 900 }, (_, at) => `var a${at + 1} = a${at};\n`).join("")}var tags = [${"a900, ".repeat(900)}];\nvar tags = ["${tag}"];\nexport default { component: Plain, tags };\n`,
+    ],
+    [
+      "a story that makes itself",
+      (tag) =>
+        `${START}export default { component: Plain, tags: ["${tag}", "a"].concat() };\nexport const A = meta.story(A);\n`,
+    ],
+    [
+      "a meta that names itself",
+      (tag) =>
+        `${START}const meta = preview.meta(meta);\nexport const A = { tags: ["${tag}"] };\n`,
+    ],
+  ])("reads a hostile story in a short time: %s", async (_, content) => {
+    const start = performance.now();
+    expect(await changesWith(content)).toEqual(changed);
+    expect(performance.now() - start).toBeLessThan(10_000);
+  });
+
+  it("keeps the review hash, so an approval stays", async () => {
+    const [before, after] = [
+      await review({ files: { [PATH]: meta('["proposed"]') } }),
+      await review({ files: { [PATH]: meta('["agreed"]') } }),
+    ];
+    expect(after.item("plain")).toEqual(before.item("plain"));
+  });
+});
+
 describe("an import", () => {
   it("leads to the index file of a folder, with settings from another file", async () => {
     const { item } = await review({
@@ -286,6 +902,197 @@ describe("an import", () => {
       "apps/web/src/ui/plain.stories.tsx",
       "apps/web/src/ui/plain.tsx",
     ]);
+  });
+});
+
+describe("the order of the exports in an index file", () => {
+  const INDEX = "apps/web/src/lib/index.ts";
+  const lines = ['export { size } from "./size";', 'export { a } from "./a";'];
+  const swap = { [INDEX]: `${[...lines].reverse().join("\n")}\n` };
+  const withCode = (code: string) => ({
+    "apps/web/src/ui/plain.tsx": `${code}\n${PLAIN}`,
+    "apps/web/src/lib/a.ts": "export const a = 1;\n",
+    [INDEX]: `${lines.join("\n")}\n`,
+  });
+
+  it.each([
+    'import "~/lib";',
+    'import * as lib from "~/lib";',
+    'import { size } from "~/lib";\nimport "~/lib";',
+    'export * from "~/lib";',
+    'const lib = import("~/lib");',
+  ])("counts for an import without a name: %s", async (code) => {
+    const { changes } = await between(withCode(code), swap);
+    expect(changes).toEqual({ "ui/plain": "changed" });
+  });
+
+  it("does not count for an import of a name", async () => {
+    const code = 'import { size } from "~/lib";';
+    expect((await between(withCode(code), swap)).changes).toEqual({});
+  });
+
+  it("counts a new directive for an import of a name", async () => {
+    const code = 'import { size } from "~/lib";';
+    const edit = { [INDEX]: `"use client";\n${lines.join("\n")}\n` };
+    expect((await between(withCode(code), edit)).changes).toEqual({
+      "ui/plain": "changed",
+    });
+  });
+
+  it("counts in an index file behind the first one", async () => {
+    const inner = "apps/web/src/lib/inner.ts";
+    const files = {
+      ...withCode('import "~/lib";'),
+      [INDEX]: 'export { size } from "./inner";\n',
+      [inner]: `${lines.join("\n")}\n`,
+    };
+    const plain = { "ui/plain": "changed" };
+    const other = { "apps/web/src/lib/a.ts": "export const a = 2;\n" };
+    expect((await between(files, { [inner]: swap[INDEX]! })).changes).toEqual(
+      plain,
+    );
+    expect((await between(files, other)).changes).toEqual(plain);
+  });
+});
+
+describe("an import of a type", () => {
+  const TYPES = "apps/web/src/lib/types.ts";
+  const withCode = (code: string) => ({
+    "apps/web/src/ui/plain.tsx": `${code}\n${PLAIN}`,
+    "apps/web/src/lib/index.ts":
+      'export { size } from "./size";\nexport type { T } from "./types";\n',
+    [TYPES]: "export type T = 1;\n",
+  });
+  const edit = { [TYPES]: "export type T = 2;\n" };
+
+  it.each([
+    'import type { T } from "~/lib/types";',
+    'export type { T } from "~/lib/types";',
+    'export const a: import("~/lib/types").T = 1;',
+    'import * as lib from "~/lib";',
+    'import { type T } from "~/lib";',
+  ])("asks for no new review after an edit there: %s", async (code) => {
+    const { before, changes } = await between(withCode(code), edit);
+    expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
+    expect(changes).toEqual({});
+  });
+
+  describe("that some builds keep", () => {
+    const settings = (compilerOptions: object) => ({
+      "apps/web/tsconfig.json": json({
+        compilerOptions: { paths: { "~/*": ["./src/*"] }, ...compilerOptions },
+      }),
+    });
+    const inline = 'import { type T } from "~/lib/types";';
+    const runs = {
+      "apps/web/src/lib/index.ts":
+        'export type { T } from "./types";\nexport { t } from "./types";\n',
+    };
+    const DECORATED =
+      'import type { T } from "~/lib/types";\nexport class Box { @prop size!: T; }';
+
+    it.each<[string, Record<string, string>, string[]]>([
+      ["the default settings", withCode(inline), []],
+      [
+        "verbatimModuleSyntax",
+        { ...withCode(inline), ...settings({ verbatimModuleSyntax: true }) },
+        ["ui/plain"],
+      ],
+      [
+        "settings that nobody can read",
+        {
+          ...withCode(inline),
+          "apps/web/tsconfig.json": json({
+            extends: "@acme/not-installed/web.json",
+            compilerOptions: { paths: { "~/*": ["./src/*"] } },
+          }),
+        },
+        ["ui/plain"],
+      ],
+      [
+        "an index file that runs the file",
+        {
+          ...withCode('import { type T } from "~/lib";'),
+          ...{ ...runs, ...settings({ verbatimModuleSyntax: true }) },
+        },
+        ["ui/plain"],
+      ],
+      [
+        "an index file and the default settings",
+        { ...withCode('import { type T } from "~/lib";'), ...runs },
+        [],
+      ],
+      [
+        "metadata for decorators",
+        {
+          ...withCode(DECORATED),
+          ...settings({ emitDecoratorMetadata: true }),
+        },
+        ["ui/plain"],
+      ],
+      ["a decorator without metadata", withCode(DECORATED), []],
+    ])("follows the settings of the app: %s", async (_, files, expected) => {
+      const { before, changes } = await between(files, edit);
+      expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
+      expect(Object.keys(changes)).toEqual(expected);
+    });
+
+    it("notices another order behind an index file, with metadata", async () => {
+      const inner = "apps/web/src/boot/inner.ts";
+      const lines = (two: string) =>
+        `export { one } from "./state";\nexport { two } from "../lib/${two}";\n`;
+      const files = {
+        ...withCode(
+          `import "~/boot";\nimport "~/lib/alpha";\nimport "~/lib/beta";\n${DECORATED}`,
+        ),
+        ...settings({ emitDecoratorMetadata: true }),
+        "apps/web/src/boot/index.ts": 'export { one } from "./inner";\n',
+        [inner]: lines("alpha"),
+        "apps/web/src/boot/state.ts": "export const one = 1;\n",
+        "apps/web/src/lib/alpha.ts": "export const two = 1;\n",
+        "apps/web/src/lib/beta.ts": "export const two = 2;\n",
+      };
+      const { changes } = await between(files, { [inner]: lines("beta") });
+      expect(changes).toEqual({ "ui/plain": "changed" });
+    });
+
+    it.each([
+      ["with the setting", true, ["ui/plain"]],
+      ["without it", false, []],
+    ])(
+      "counts what else the index file runs %s",
+      async (_, verbatimModuleSyntax, expected) => {
+        const path = "apps/web/src/lib/init.ts";
+        const files = {
+          ...withCode('import { type T } from "~/lib";'),
+          ...settings({ verbatimModuleSyntax }),
+          "apps/web/src/lib/index.ts":
+            'export type { T } from "./types";\nexport { config } from "./init";\n',
+          [path]: 'export const config = { color: "red" };\n',
+        };
+        const { changes } = await between(files, {
+          [path]: 'export const config = { color: "blue" };\n',
+        });
+        expect(Object.keys(changes)).toEqual(expected);
+      },
+    );
+  });
+
+  it("counts when the file is also imported for its code", async () => {
+    const code = 'import type { T } from "~/lib/types";\nimport "~/lib/types";';
+    expect((await between(withCode(code), edit)).changes).toEqual({
+      "ui/plain": "changed",
+    });
+  });
+
+  it("makes no item unknown when the file is hidden", async () => {
+    const { item } = await review({
+      files: {
+        "apps/web/src/ui/plain.tsx": `import type { T } from "./linked";\n${PLAIN}`,
+      },
+      links: { "apps/web/src/ui/linked.ts": "../../../../linked.ts" },
+    });
+    expect(item("plain").kind).toBe("known");
   });
 });
 
@@ -423,12 +1230,11 @@ describe("packages", () => {
 });
 
 describe("a package that a build writes", () => {
-  it("counts with every file that Git has of it", async () => {
+  it("counts with every file that a build can read", async () => {
     const item = base["apps/web/src/ui/badge.stories.tsx"]!;
     expect(standInsOf(item)).toEqual(["@acme/sdk"]);
     expect(Object.keys(item.files ?? {})).toEqual(
       expect.arrayContaining([
-        "packages/sdk/README.md",
         "packages/sdk/package.json",
         "packages/sdk/src/index.ts",
         "packages/sdk/src/unused.ts",
@@ -451,7 +1257,7 @@ describe("a package that a build writes", () => {
   it("changes with its files, its packages and the tokens it names", async () => {
     const edits: Files[] = [
       { "packages/sdk/src/unused.ts": "export const unused = 2;\n" },
-      { "packages/sdk/README.md": "# New\n" },
+      { "packages/sdk/src/words.md": "# New\n" },
       { "packages/sdk/src/added.ts": "" },
       { "packages/shared/src/index.ts": 'export const mark = "m-2";\n' },
       { "apps/web/src/theme.css": THEME.replace("blue", "navy") },
@@ -460,6 +1266,101 @@ describe("a package that a build writes", () => {
       expect((await review({ files })).changes).toEqual({
         "ui/badge": "changed",
       });
+  });
+
+  const readme = {
+    "packages/sdk/README.md": "# New, see src/logo.test.ts\n",
+    "packages/sdk/LICENSE": "MIT\n",
+    "packages/sdk/src/logo.test.ts": "export const logo = 1;\n",
+  };
+
+  it("does not count its README and its tests", async () => {
+    expect((await review({ files: readme })).changes).toEqual({});
+    const files = {
+      "packages/sdk/package.json": json({ ...SDK, files: ["README.md"] }),
+    };
+    const { changes } = await between(files, readme);
+    expect(changes).not.toHaveProperty(["ui/badge"]);
+  });
+
+  it.each<[string, Files]>([
+    [
+      "an import",
+      { "packages/sdk/src/index.ts": 'import text from "../README.md?raw";\n' },
+    ],
+    [
+      "an import, beside another file with the same name",
+      {
+        "packages/sdk/src/index.ts": 'import text from "../README.md?raw";\n',
+        // It comes later in the list.
+        "packages/sdk/src/z/README.md": "# Z\n",
+      },
+    ],
+    [
+      "an import through package.json",
+      {
+        "packages/sdk/src/index.ts": 'import text from "#copy?raw";\n',
+        "packages/sdk/package.json": json({
+          ...SDK,
+          imports: { "#copy": "./README.md" },
+        }),
+      },
+    ],
+    [
+      "an export",
+      { "packages/sdk/src/index.ts": 'export * from "./logo.test";\n' },
+    ],
+    [
+      "a script",
+      {
+        "packages/sdk/package.json": json({
+          ...SDK,
+          scripts: { build: "node build.js README.md" },
+        }),
+      },
+    ],
+  ])("counts its README or a test that %s names", async (_, files) => {
+    const { changes } = await between(files, readme);
+    expect(changes).toMatchObject({ "ui/badge": "changed" });
+  });
+
+  it("counts no file of the page around the previews, unless a preview imports it", async () => {
+    const manager = {
+      "apps/web/.storybook/manager.ts": "export const tag = 1;\n",
+      "apps/web/.storybook/manager-head.html": "<title>Kit</title>\n",
+    };
+    expect((await review({ files: manager })).changes).toEqual({});
+    const files = {
+      "apps/web/.storybook/preview.ts": 'import "./manager";\n',
+      "apps/web/.storybook/manager.ts": "export const tag = 0;\n",
+    };
+    const before = await read(checkout({ files }));
+    const after = await read(checkout({ files: { ...files, ...manager } }));
+    expect(Object.values(compareItems(before, after))).toEqual([
+      ...["changed", "changed", "changed"],
+    ]);
+  });
+
+  it("takes no words from a font that a script embeds", async () => {
+    const theme = `${THEME}.kbd { color: red; }\n`;
+    const files = (font: string, color = "red") => ({
+      "apps/web/src/theme.css": theme.replace("color: red", `color: ${color}`),
+      "apps/web/.storybook/preview.ts": 'import "@acme/sdk";\n',
+      "packages/sdk/src/font.ts": `export const font = "${font}";\n`,
+      "apps/web/src/ui/plain.tsx": 'export const Plain = () => "kbd";\n',
+    });
+    const changed = async (font: string) => {
+      const before = await read(checkout({ files: files(font) }));
+      const after = await read(checkout({ files: files(font, "blue") }));
+      return Object.entries(compareItems(before, after)).flatMap(
+        ([story, state]) => (state === "changed" ? [story] : []),
+      );
+    };
+    const text = `${"d09GMgAB".repeat(20)}/Kbd+${"AAAABbQA".repeat(20)}==`;
+    expect(await changed(`data:font/woff2;base64,${text}`)).toEqual([
+      "apps/web/src/ui/plain.stories.tsx",
+    ]);
+    expect(await changed("a Kbd is a key")).toHaveLength(3);
   });
 
   it("counts for the theme with every token that it names", async () => {
@@ -499,7 +1400,10 @@ describe("a package that a build writes", () => {
     const { item, changes } = await review({ files });
     expect(item("badge").kind).toBe("known");
     expect(Object.keys(item("badge").files ?? {})).toEqual(
-      expect.arrayContaining(Object.keys(files)),
+      expect.arrayContaining([
+        "packages/sdk/eslint.config.js",
+        "packages/sdk/package.json",
+      ]),
     );
     expect(changes).toEqual({ "ui/badge": "changed" });
     // The settings of a build can decide what is in the built file.
@@ -551,6 +1455,585 @@ describe("a package that a build writes", () => {
       },
     });
     expect(standInsOf(item("plain"))).toEqual([]);
+  });
+});
+
+describe("a package whose sources the app names", () => {
+  const SOURCES = {
+    "@acme/sdk": {
+      "dist/*.js": "src/*",
+      "dist/theme.css": "scripts/theme.ts",
+      "src/generated/*": ["scripts/icons.ts", "artwork"],
+    },
+  };
+  const INDEX =
+    'export { Logo } from "./logo";\nexport { other } from "./other";\n';
+  const files = {
+    "packages/sdk/src/index.ts": INDEX,
+    "packages/sdk/src/logo.ts":
+      'import { mark } from "@acme/shared";\nimport { icon } from "./generated/icons.js";\nexport const Logo = () => `${mark} ${icon}`;\n',
+    "packages/sdk/src/other.ts": "export const other = 1;\n",
+    "packages/sdk/scripts/theme.ts": 'import "./colors";\n',
+    "packages/sdk/scripts/colors.ts": "export const red = 1;\n",
+    "packages/sdk/scripts/icons.ts": "export const icons = 1;\n",
+    "packages/sdk/artwork/dog/a.svg": "<svg />\n",
+  };
+  const readWith = async (edit: Edit, packageSources = SOURCES) => {
+    const notes = new Set<string>();
+    const items = await readReviewHashes({
+      ...{ root: checkout(edit), app: "apps/web", installed: trusted },
+      ...{ packageSources, onNote: (note) => void notes.add(note) },
+    });
+    return { items, notes: [...notes] };
+  };
+  const changesOf = async (edit: Files, more: Files = {}, sources = SOURCES) =>
+    listChanges(
+      (await readWith({ files: { ...files, ...more } }, sources)).items,
+      (await readWith({ files: { ...files, ...more, ...edit } }, sources))
+        .items,
+    );
+
+  // One test for each edit, because Git is slow on Windows.
+  it.each([
+    ["sdk/src/logo.ts", "export const Logo = 2;\n"],
+    ["sdk/src/index.ts", INDEX.replace("./logo", "./other")],
+    // Behind the generated file, which Git does not have.
+    ["sdk/scripts/icons.ts", "export const icons = 2;\n"],
+    ["sdk/artwork/dog/a.svg", "<svg>2</svg>\n"],
+    ["sdk/artwork/new.svg", "<svg />\n"],
+    ["shared/src/index.ts", "export const mark = 2;\n"],
+  ])("counts %s, which the named source leads to", async (path, content) => {
+    expect(await changesOf({ [`packages/${path}`]: content })).toEqual({
+      "ui/badge": "changed",
+    });
+  });
+
+  it.each([
+    // Another name of the index file.
+    ["src/other.ts", "export const other = 2;\n"],
+    ["src/unused.ts", "export const unused = 2;\n"],
+    ["README.md", "# New\n"],
+    ["package.json", json({ ...SDK, version: "2.0.0" })],
+  ])("does not count %s next to the named source", async (path, content) => {
+    expect(await changesOf({ [`packages/sdk/${path}`]: content })).toEqual({});
+  });
+
+  it("notices a directive in the index file that an entry names", async () => {
+    const index = "packages/sdk/src/index.ts";
+    const client = `"use client";\n${INDEX}`;
+    const badge = { "ui/badge": "changed" };
+    expect(await changesOf({ [index]: client })).toEqual(badge);
+    // After other code, or with an escape, it is no directive for React.
+    for (const text of [
+      `${INDEX}"use client";\n`,
+      `"use\\x20client";\n${INDEX}`,
+    ])
+      expect([
+        text,
+        await changesOf({ [index]: text }, { [index]: client }),
+      ]).toEqual([text, badge]);
+    expect(await changesOf({ [index]: `${INDEX}"use client";\n` })).toEqual({});
+  });
+
+  describe("waits for no package that the default branch has as optional and did not install", () => {
+    const adapter = {
+      "packages/sdk/src/adapter.ts": 'export * from "renderer";\n',
+    };
+    const asks = (range: string, optional = true): Files => ({
+      "packages/sdk/package.json": json({
+        ...SDK,
+        peerDependencies: { renderer: range },
+        ...(optional && {
+          peerDependenciesMeta: { renderer: { optional: true } },
+        }),
+      }),
+    });
+    const kindWith = async (there: Files, now: Files) => {
+      const items = await readReviewHashes({
+        root: checkout({ files: { ...files, ...adapter, ...now } }),
+        app: "apps/web",
+        installed: checkout({ ...INSTALL, files: { ...files, ...there } }),
+      });
+      return items["apps/web/src/ui/badge.stories.tsx"]?.kind;
+    };
+    const own = {
+      "packages/renderer/package.json": json({ name: "renderer" }),
+      "packages/renderer/index.js": "export const a = 1;\n",
+    };
+    const override = {
+      ...asks("^1.0.0"),
+      "pnpm-workspace.yaml": `${WORKSPACE}overrides:\n  renderer: link:packages/render\n`,
+    };
+    const cases: [string, Files, Files, string][] = [
+      ["both", asks("^1.0.0"), asks("^1.0.0"), "known"],
+      // A pull request cannot give the mark, or a range, on its own.
+      ["new mark", asks("^1.0.0", false), asks("^1.0.0"), "unknown"],
+      ["new package", {}, asks("^1.0.0"), "unknown"],
+      ["new range", asks("^1.0.0"), asks("^2.0.0"), "unknown"],
+      ["no mark", asks("^1.0.0", false), asks("^1.0.0", false), "unknown"],
+      // The package manager links a package of the repository.
+      ["own", asks("^1.0.0"), { ...asks("^1.0.0"), ...own }, "unknown"],
+      ["override", override, override, "unknown"],
+      [
+        "at the root too",
+        asks("^1.0.0"),
+        {
+          ...asks("^1.0.0"),
+          "package.json": json({
+            ...{ name: "acme", private: true },
+            dependencies: { renderer: "file:./packages/render" },
+          }),
+        },
+        "unknown",
+      ],
+      [
+        "in another package too",
+        asks("^1.0.0"),
+        {
+          ...asks("^1.0.0"),
+          "packages/shared/package.json": json({
+            ...{ name: "@acme/shared", exports: "./src/index.ts" },
+            dependencies: { renderer: "file:../render" },
+          }),
+        },
+        "unknown",
+      ],
+      [
+        "at the root with another range",
+        asks("^1.0.0"),
+        {
+          ...asks("^1.0.0"),
+          "package.json": json({
+            ...{ name: "acme", private: true },
+            optionalDependencies: { renderer: "^2.0.0" },
+          }),
+        },
+        "unknown",
+      ],
+      [
+        "in node_modules of the pull request",
+        asks("^1.0.0"),
+        {
+          ...asks("^1.0.0"),
+          "packages/sdk/node_modules/renderer/index.js": "export {};\n",
+        },
+        "unknown",
+      ],
+    ];
+    for (const range of ["workspace:*", "file:../render", "../render", ".."])
+      cases.push([range, asks(range), asks(range), "unknown"]);
+    it.each(cases)("%s", async (_, there, now, kind) => {
+      expect(await kindWith(there, now)).toBe(kind);
+    });
+  });
+
+  it("notices when exports lead to another built file", async () => {
+    const exports = { ...SDK.exports, ".": "./dist/other.js" };
+    expect(
+      await changesOf({
+        "packages/sdk/package.json": json({ ...SDK, exports }),
+      }),
+    ).toEqual({ "ui/badge": "changed" });
+  });
+
+  it("holds for a style sheet of the theme", async () => {
+    const theme = {
+      "apps/web/src/theme.css": `@import "@acme/sdk/theme.css";\n${THEME}`,
+    };
+    const edit = (path: string, content: string) =>
+      changesOf({ [`packages/sdk/${path}`]: content }, theme);
+    const all = {
+      ...{ "ui/badge": "changed", "ui/card": "changed" },
+      "ui/plain": "changed",
+    };
+    expect(await edit("scripts/colors.ts", "export const red = 2;\n")).toEqual(
+      all,
+    );
+    expect(await edit("src/unused.ts", "export const unused = 2;\n")).toEqual(
+      {},
+    );
+  });
+
+  it("holds for a file that a build of the app writes", async () => {
+    const more = {
+      "apps/web/src/ui/plain.tsx": `import "../made/routes";\n${PLAIN}`,
+      "apps/web/src/pages/a.txt": "a\n",
+    };
+    const sources = { web: { "src/made/routes": "src/pages" } };
+    const edit = (path: string) =>
+      changesOf({ [path]: "new\n" }, more, sources as never);
+    expect(await edit("apps/web/src/pages/a.txt")).toEqual({
+      "ui/plain": "changed",
+    });
+    expect(await edit("apps/web/src/lib/new.ts")).toEqual({});
+  });
+
+  it("counts the whole package when a source is not there", async () => {
+    const gone = { "@acme/sdk": { "dist/*.js": ["src/*", "gone"] } };
+    const unused = {
+      "packages/sdk/src/unused.ts": "export const unused = 2;\n",
+    };
+    expect(await changesOf(unused, {}, gone as never)).toEqual({
+      "ui/badge": "changed",
+    });
+    // The whole package then has a script that imports a generated file.
+    expect((await readWith({ files }, gone as never)).notes).toEqual([
+      "review.packageSources names gone as the source of dist/index.js in @acme/sdk, and there is no such file. So every file of the package counts.",
+      expect.stringContaining("and none for src/generated/icons.js"),
+    ]);
+  });
+
+  it("says that a built file has no entry, and that no package has the name", async () => {
+    const other = { "@acme/sdk": { "dist/theme.css": "scripts/theme.ts" } };
+    expect((await readWith({ files }, other as never)).notes).toEqual([
+      expect.stringContaining("@acme/sdk, and none for dist/index.js."),
+    ]);
+    const typo = { ...SOURCES, "@acme/sdks": { "dist/*.js": "src/*" } };
+    expect((await readWith({ files }, typo as never)).notes).toEqual([
+      "review.packageSources names the package @acme/sdks, and no package.json of the repository has that name. So these entries do nothing.",
+    ]);
+    expect((await readWith({ files })).notes).toEqual([]);
+  });
+
+  it("counts what is behind a link, and no link out of the repository", async () => {
+    const readLink = async (target: string, more: Files = {}) => {
+      const { items } = await readWith({
+        files: { ...files, "shared/index.ts": "1;\n", ...more },
+        links: { "packages/sdk/src/index.ts": target },
+      });
+      return items;
+    };
+    const inside = "../../../shared/index.ts";
+    expect(
+      listChanges(
+        await readLink(inside),
+        await readLink(inside, { "shared/index.ts": "2;\n" }),
+      ),
+    ).toEqual({ "ui/badge": "changed" });
+    const outside = await readLink("../../../../index.ts");
+    expect(reasonsOf(outside["apps/web/src/ui/badge.stories.tsx"]!)[0]).toBe(
+      "packages/sdk/src/index.ts is a link that leads out of the repository",
+    );
+  });
+
+  it("stays readable for a named file next to a link out of the repository", async () => {
+    const kindWith = async (source: string) => {
+      const { items } = await readWith(
+        {
+          files: {
+            ...files,
+            "packages/sdk/src/index.ts": "export const Logo = 1;\n",
+          },
+          links: { "packages/sdk/src/docs": "../../../../docs" },
+        },
+        { "@acme/sdk": { "dist/index.js": source } } as never,
+      );
+      return items["apps/web/src/ui/badge.stories.tsx"]?.kind;
+    };
+    expect(await kindWith("src/index.ts")).toBe("known");
+    expect(await kindWith("src")).toBe("unknown");
+  });
+
+  it("never leads out of the package", async () => {
+    const more = {
+      "packages/sdk/package.json": json({
+        ...SDK,
+        exports: { ...SDK.exports, ".": "./dist/a..Z.js" },
+      }),
+      "packages/shared.ts": "export const shared = 1;\n",
+    };
+    for (const source of [
+      "*/shared.ts",
+      "node_modules/@acme/shared/src/index.ts",
+    ]) {
+      const sources = { "@acme/sdk": { "dist/a*Z.js": source } } as never;
+      const { items, notes } = await readWith(
+        { files: { ...files, ...more } },
+        sources,
+      );
+      expect(notes[0]).toContain("and there is no such file");
+      const item = items["apps/web/src/ui/badge.stories.tsx"]!;
+      expect(Object.keys(item.files ?? {})).toContain(
+        "packages/sdk/src/unused.ts",
+      );
+      expect(Object.keys(item.files ?? {})).not.toContain("packages/shared.ts");
+    }
+  });
+
+  it("notices a switch between two built files of the same source", async () => {
+    const both = {
+      "dist/red.js": "src/index.ts",
+      "dist/blue.js": "src/index.ts",
+    };
+    const badge = { "ui/badge": "changed" };
+    const to = (color: string) => ({
+      "packages/sdk/package.json": json({
+        ...SDK,
+        exports: { ...SDK.exports, ".": `./dist/${color}.js` },
+      }),
+    });
+    const sources = { "@acme/sdk": both } as never;
+    expect(await changesOf(to("blue"), to("red"), sources)).toEqual(badge);
+    const alias = (color: string) => ({
+      "apps/web/tsconfig.json": json({
+        compilerOptions: {
+          paths: {
+            "~/*": ["./src/*"],
+            "@acme/sdk": [`../../packages/sdk/dist/${color}.js`],
+          },
+        },
+      }),
+    });
+    for (const source of ["src/index.ts", ["src/index.ts", "src/logo.ts"]])
+      expect(
+        await changesOf(alias("blue"), alias("red"), {
+          "@acme/sdk": { "dist/red.js": source, "dist/blue.js": source },
+        } as never),
+      ).toEqual(badge);
+  });
+
+  it("counts a whole folder, also one with an index file", async () => {
+    const more = {
+      "packages/sdk/tokens/index.ts": "export {};\n",
+      "packages/sdk/tokens/palettes/dark.json": "{}\n",
+    };
+    const edit = { "packages/sdk/tokens/palettes/dark.json": "[]\n" };
+    for (const source of ["tokens", "tokens/"]) {
+      const sources = { "@acme/sdk": { "dist/index.js": source } } as never;
+      expect(await changesOf(edit, more, sources)).toEqual({
+        "ui/badge": "changed",
+      });
+    }
+  });
+
+  describe("with an alias of the package", () => {
+    const sources = {
+      "@acme/sdk": { "dist/index.js": "src/index.ts", "dist/red.js": "gone" },
+    } as never;
+    const alias = (...targets: string[]): Files => ({
+      // It imports nothing that is generated, or the whole package would count.
+      "packages/sdk/src/index.ts": "export const Logo = 1;\n",
+      "apps/web/tsconfig.json": json({
+        compilerOptions: {
+          paths: { "~/*": ["./src/*"], "@acme/sdk": targets },
+        },
+      }),
+    });
+    const badge = { "ui/badge": "changed" };
+    const README = { "packages/sdk/README.md": "# New\n" };
+
+    const PLACES = ["../../packages/sdk", "./node_modules/@acme/sdk"];
+
+    it.each(["red.js", "red", "index.cjs", "index"])(
+      "counts everything there for another built file: %s",
+      async (name) => {
+        for (const place of PLACES)
+          expect([
+            place,
+            await changesOf(README, alias(`${place}/dist/${name}`), sources),
+          ]).toEqual([place, badge]);
+      },
+    );
+
+    it.each(["index.js", "index.d.ts", "red.d.ts"])(
+      "counts nothing more for the same file or for types: %s",
+      async (name) => {
+        for (const place of PLACES)
+          expect([
+            place,
+            await changesOf(README, alias(`${place}/dist/${name}`), sources),
+          ]).toEqual([place, {}]);
+      },
+    );
+
+    it("counts each place of an alias that a build can write", async () => {
+      const sdk = "../../packages/sdk";
+      const local = "./local/sdk.js";
+      const cases: [string[], object][] = [
+        [[local, `${sdk}/dist/red.js`], badge],
+        [[local, `${sdk}/dist/index.js`], {}],
+        // The build takes its own file, and the commit has only the second one.
+        [[`${sdk}/dist/index.js`, `${sdk}/src/index.ts`], badge],
+        [[`${sdk}/src/index.ts`, `${sdk}/dist/red.js`], {}],
+      ];
+      for (const [targets, expected] of cases)
+        expect([
+          targets,
+          await changesOf(README, alias(...targets), sources),
+        ]).toEqual([targets, expected]);
+    });
+
+    it("notices a switch between two built files in node_modules", async () => {
+      const to = (name: string) =>
+        alias(`./node_modules/@acme/sdk/dist/${name}.js`);
+      expect(await changesOf(to("blue"), to("red"), sources)).toEqual(badge);
+    });
+
+    it("notices a switch between two generated files elsewhere", async () => {
+      const to = (name: string) => alias(`./.storybook/generated/${name}.js`);
+      expect(await changesOf(to("b"), to("a"), sources)).toEqual(badge);
+    });
+
+    it("stays readable when the alias leads to types behind a link", async () => {
+      const { items } = await readWith(
+        {
+          files: { ...alias("./types/sdk"), "shared/types/sdk.d.ts": "" },
+          links: { "apps/web/types": "../../shared/types" },
+        },
+        sources,
+      );
+      expect(items["apps/web/src/ui/badge.stories.tsx"]?.kind).toBe("known");
+    });
+  });
+
+  it("keeps the sources of one folder with two names apart", async () => {
+    const dependencies = {
+      ...WEB.dependencies,
+      "@acme/legacy": "workspace:@acme/sdk@*",
+    };
+    const more = {
+      "packages/sdk/src/index.ts": "export const Logo = 1;\n",
+      "apps/web/package.json": json({ ...WEB, dependencies }),
+      "apps/web/src/ui/plain.tsx": `import "@acme/legacy";\n${PLAIN}`,
+    };
+    const root = checkout({
+      ...{ ...INSTALL, files: more },
+      realLinks: {
+        ...INSTALL.realLinks,
+        "apps/web/node_modules/@acme/legacy": "../../../../packages/sdk",
+      },
+    });
+    const sources = {
+      "@acme/sdk": { "dist/index.js": "src/index.ts" },
+      "@acme/legacy": { "dist/index.js": "src/legacy.ts" },
+    };
+    const legacy = (text: string) =>
+      readReviewHashes({
+        root: checkout({
+          files: { ...more, "packages/sdk/src/legacy.ts": text },
+        }),
+        ...{ app: "apps/web", installed: root, packageSources: sources },
+      });
+    const plain = "apps/web/src/ui/plain.stories.tsx";
+    const [before, after] = [await legacy("1;\n"), await legacy("2;\n")];
+    expect(reasonsOf(after[plain]!)).toEqual([]);
+    expect(after[plain]).not.toEqual(before[plain]);
+    const badge = "apps/web/src/ui/badge.stories.tsx";
+    expect(after[badge]).toEqual(before[badge]);
+  });
+
+  it("counts a file behind a link to a folder", async () => {
+    const readme = "shared/tokens/README.md";
+    for (const source of ["tokens", "tokens/", "tokens/README.md"]) {
+      const at = async (text: string) => {
+        const { items, notes } = await readWith(
+          {
+            files: { ...files, [readme]: text, "shared/tokens/a.json": "1\n" },
+            links: { "packages/sdk/tokens": "../../shared/tokens" },
+          },
+          { "@acme/sdk": { "dist/index.js": source } } as never,
+        );
+        expect(notes[0]).toContain(
+          "and a link is on that path or in that folder. So",
+        );
+        return items;
+      };
+      expect(listChanges(await at("One\n"), await at("Two\n"))).toEqual({
+        "ui/badge": "changed",
+      });
+    }
+  });
+
+  it("takes the whole package for a dot, and no file beside it", async () => {
+    const { items } = await readWith(
+      { files: { ...files, "packages/sdk.ts": "export {};\n" } },
+      { "@acme/sdk": { "dist/index.js": "." } } as never,
+    );
+    const item = items["apps/web/src/ui/badge.stories.tsx"]!;
+    const paths = Object.keys(item.files ?? {});
+    expect(paths).toContain("packages/sdk/src/unused.ts");
+    expect(paths).not.toContain("packages/sdk.ts");
+  });
+
+  it("names each source that is not there", async () => {
+    const gone = { "@acme/sdk": { "dist/*.js": ["one", "src/*", "two"] } };
+    const { notes } = await readWith({ files }, gone as never);
+    expect(
+      notes.filter((note) => note.includes("there is no such file")),
+    ).toHaveLength(2);
+  });
+
+  it.each(["src/staged.ts", "src/staged.ts/"])(
+    "takes no file with another extension for %s",
+    async (source) => {
+      const sources = { "@acme/sdk": { "dist/index.js": source } } as never;
+      const more = {
+        "packages/sdk/src/staged.tsx": "export {};\n",
+        "packages/sdk/src/staged.ts.ts": "export {};\n",
+        "packages/sdk/seeds.json": "{}\n",
+      };
+      const badge = { "ui/badge": "changed" };
+      // The setting can name a README, so that counts too.
+      for (const path of ["seeds.json", "README.md"]) {
+        const edit = { [`packages/sdk/${path}`]: "[]\n" };
+        expect(await changesOf(edit, more, sources)).toEqual(badge);
+      }
+      const { notes } = await readWith(
+        { files: { ...files, ...more } },
+        sources,
+      );
+      expect(notes[0]).toContain("names src/staged.ts as the source");
+    },
+  );
+
+  it("counts everything for a built file without an entry", async () => {
+    const sources = { "@acme/sdk": { "dist/theme.css": "scripts/theme.ts" } };
+    const edit = { "packages/sdk/README.md": "# New\n" };
+    expect(await changesOf(edit, {}, sources as never)).toEqual({
+      "ui/badge": "changed",
+    });
+  });
+
+  it("comes from the merge base, so a pull request hides no change", async () => {
+    const config = (packageSources?: object) => ({
+      "apps/web/design-kit.json": json({
+        ...(JSON.parse(MAIN["apps/web/design-kit.json"]!) as object),
+        ...(packageSources && { review: { packageSources } }),
+      }),
+    });
+    const compare = async (before: Files, after: Files) => {
+      const { items, notes } = await readDecideItems({
+        base: checkout({ files: { ...files, ...before } }),
+        head: checkout({ files: { ...files, ...before, ...after } }),
+        ...{ app: "apps/web", installed: trusted },
+      });
+      const changed = items.filter(({ state }) => state !== "unchanged");
+      return { stories: changed.map(({ story }) => story), notes };
+    };
+    const badge = "apps/web/src/ui/badge.stories.tsx";
+    const logo = { "packages/sdk/src/logo.ts": "export const Logo = 2;\n" };
+    const harmless = config({ "@acme/sdk": { "dist/*.js": "src/unused" } });
+    const note = expect.stringContaining("changes review.packageSources");
+    expect(
+      await compare(config(SOURCES), { ...harmless, ...logo }),
+    ).toMatchObject({ stories: [badge], notes: [note] });
+    // A pull request that only adds the setting asks for no review.
+    expect(await compare(config(), config(SOURCES))).toMatchObject({
+      ...{ stories: [], notes: [note] },
+    });
+    expect(await compare(config(SOURCES), logo)).toMatchObject({
+      ...{ stories: [badge], notes: [] },
+    });
+    // An empty map is no setting. So a README does not count, and no note comes.
+    const empty = config({ "@acme/sdk": {} });
+    const readme = { "packages/sdk/README.md": "# New\n" };
+    for (const [before, after] of [
+      [config(), empty],
+      [empty, readme],
+    ] as const)
+      expect(await compare(before, after)).toMatchObject({
+        ...{ stories: [], notes: [] },
+      });
   });
 });
 
@@ -642,14 +2125,127 @@ describe("the files of the commit", () => {
     }
   });
 
-  it("make an item unknown when its story is a link", async () => {
-    const { item } = await review({
+  it("make an item unknown when its story becomes a link", async () => {
+    const { item, changes } = await review({
       links: { "apps/web/src/ui/plain.stories.tsx": "card.stories.tsx" },
     });
-    expect(item("plain")).toEqual({
+    expect(item("plain")).toMatchObject({
       kind: "unknown",
-      reasons: ["apps/web/src/ui/plain.stories.tsx is a link"],
-      files: null,
+      reasons: [
+        expect.stringContaining(
+          "apps/web/src/ui/plain.stories.tsx is a link to apps/web/src/ui/card.stories.tsx",
+        ),
+      ],
+    });
+    expect(changes).toEqual({ "ui/plain": "unknown" });
+  });
+
+  describe("a story that was a link before", () => {
+    const LINK = "apps/web/src/ui/old.stories.tsx";
+    const TAG = "apps/web/src/ui/tag.stories.svelte";
+    const files: Files = {
+      "apps/web/.storybook/main.ts":
+        'export default { stories: ["../src/**/*.stories.@(tsx|svelte)"] };\n',
+      "shared/tag.svelte": "<p>One</p>\n",
+      "shared/link.svelte": "<p>One</p>\n",
+    };
+    const links: Files = {
+      [LINK]: "card.stories.tsx",
+      [TAG]: "../../../../shared/link.svelte",
+      "shared/link.svelte": "tag.svelte",
+    };
+    const edit = async (edit: Edit) =>
+      listChanges(
+        await read(checkout({ files, links })),
+        await read(
+          checkout({
+            files: { ...files, ...edit.files },
+            links: { ...links, ...edit.links },
+          }),
+        ),
+      );
+
+    it("holds nothing back while nothing behind it changes", async () => {
+      expect(await edit({ files: { "README.md": "New\n" } })).toEqual({});
+    });
+
+    it("stays when a rule changes that only another story names", async () => {
+      const css = `${THEME}.badge { color: red; }\n`;
+      const badge = 'export const Badge = () => "badge";\n';
+      const more = {
+        ...files,
+        "apps/web/src/theme.css": css,
+        "apps/web/src/ui/badge.tsx": badge,
+      };
+      const after = {
+        "apps/web/src/theme.css": css.replace("color: red;", "color: blue;"),
+      };
+      expect(
+        listChanges(
+          await read(checkout({ files: more, links })),
+          await read(checkout({ files: { ...more, ...after }, links })),
+        ),
+      ).toEqual({ "ui/badge": "changed" });
+    });
+
+    it("stays when the other story reaches the class through an index file", async () => {
+      const css = `${THEME}.marker { color: red; }\n`;
+      const more = {
+        ...files,
+        "apps/web/src/theme.css": css,
+        // The story beside it owns the index file, so all of it counts there.
+        "apps/web/src/ui/outer.ts":
+          'export { one } from "../lib/one";\nexport { two } from "../lib/two";\n',
+        "apps/web/src/ui/outer.stories.ts":
+          'import { one } from "./outer";\nexport default { title: one };\n',
+        "apps/web/src/lib/one.ts": 'export const one = "One";\n',
+        "apps/web/src/lib/two.ts": 'export const two = "marker";\n',
+      };
+      const after = {
+        "apps/web/src/theme.css": css.replace("color: red;", "color: blue;"),
+      };
+      expect(
+        listChanges(
+          await read(checkout({ files: more, links })),
+          await read(checkout({ files: { ...more, ...after }, links })),
+        ),
+      ).toEqual({ "ui/outer.stories.ts": "changed" });
+    });
+
+    it("waits when a file behind it changes, and so does the other story", async () => {
+      expect(
+        await edit({
+          files: { "apps/web/src/ui/card.tsx": `${CARD}// New\n` },
+        }),
+      ).toEqual({ "ui/card": "changed", "ui/old": "unknown" });
+      expect(
+        await edit({ files: { "shared/tag.svelte": "<p>2</p>\n" } }),
+      ).toEqual({ "ui/tag.stories.svelte": "unknown" });
+    });
+
+    it("waits when a link leads to another file", async () => {
+      expect(await edit({ links: { [LINK]: "plain.stories.tsx" } })).toEqual({
+        "ui/old": "unknown",
+      });
+      expect(
+        await edit({
+          files: { "shared/same.svelte": "<p>One</p>\n" },
+          links: { "shared/link.svelte": "same.svelte" },
+        }),
+      ).toEqual({ "ui/tag.stories.svelte": "unknown" });
+    });
+
+    it.each([
+      ["nothing", "gone.stories.tsx"],
+      ["a place outside", "../../../../../card.stories.tsx"],
+      ["itself", "old.stories.tsx"],
+    ])("waits each time when it leads to %s", async (_, target) => {
+      expect(
+        await edit({
+          links: { [LINK]: target },
+          files: { "README.md": "New\n" },
+        }),
+      ).toEqual({ "ui/old": "unknown" });
     });
   });
 
@@ -825,6 +2421,36 @@ describe("the entries of development and production", () => {
     const { changes } = await between({}, edit, installed);
     expect(changes).toMatchObject({ "ui/card": "changed" });
   });
+
+  it("both count for the private imports of a package", async () => {
+    const token = (name: string) =>
+      `export const tone = "var(--color-${name})";\n`;
+    const installed = checkout({
+      ...INSTALL,
+      untracked: {
+        ...INSTALL.untracked,
+        "apps/web/node_modules/tones/package.json": json({
+          name: "tones",
+          imports: {
+            "#tone": { development: "./dev.js", default: "fades" },
+          },
+        }),
+        "apps/web/node_modules/tones/index.js":
+          'export { tone } from "#tone";\n',
+        "apps/web/node_modules/tones/dev.js": token("brand"),
+        "apps/web/node_modules/fades/package.json": json({ name: "fades" }),
+        "apps/web/node_modules/fades/index.js": token("edge"),
+      },
+    });
+    for (const [from, to] of [
+      ["red", "pink"],
+      ["blue", "navy"],
+    ] as const) {
+      const edit = { "apps/web/src/theme.css": THEME.replace(from, to) };
+      const { changes } = await between({}, edit, installed);
+      expect(changes).toMatchObject({ "ui/card": "changed" });
+    }
+  });
 });
 
 describe("an alias of a package", () => {
@@ -947,6 +2573,318 @@ describe("an index file", () => {
       expect([name, (await between(files, edit)).changes]).toEqual([name, {}]);
     }
   });
+
+  it("does not count with the style sheets behind a type", async () => {
+    const files = {
+      ...plainWith('import { a } from "~/parts";'),
+      "apps/web/src/parts/index.ts":
+        'export { a } from "./a";\nexport type { B } from "./b";\nexport { c } from "./c";\n',
+      "apps/web/src/parts/a.ts": "export const a = 1;\n",
+      "apps/web/src/parts/b.ts": 'import "./b.css";\nexport type B = 1;\n',
+      "apps/web/src/parts/b.css": "",
+      "apps/web/src/parts/c.ts":
+        'import type { D } from "./d";\nexport const c: D = 1;\n',
+      "apps/web/src/parts/d.ts": 'import "./d.css";\nexport type D = 1;\n',
+      "apps/web/src/parts/d.css": "",
+    };
+    for (const name of ["b.css", "d.css"]) {
+      const edit = { [`apps/web/src/parts/${name}`]: "/* New */\n" };
+      expect([name, (await between(files, edit)).changes]).toEqual([name, {}]);
+    }
+  });
+});
+
+describe("an import in Sass or Less", () => {
+  const UI = "apps/web/src/ui";
+  /** The component imports `entry`. The other files are beside it. */
+  const withSheet = (entry: string, text: string, files: Files = {}) => ({
+    [`${UI}/plain.tsx`]: `import "./${entry}";\n${PLAIN}`,
+    [`${UI}/${entry}`]: text,
+    [`${UI}/_unused.scss`]: ".unused { color: red }\n",
+    ...Object.fromEntries(
+      Object.entries(files).map(([path, content]) => [
+        join(UI, path).replaceAll("\\", "/"),
+        content,
+      ]),
+    ),
+  });
+  const plainOf = (items: ReviewHashes): ReviewHash =>
+    items[`${UI}/plain.stories.tsx`]!;
+
+  /** Each form imports the last file. */
+  it.each<[entry: string, text: string, file: string]>([
+    ["a.scss", '@use "./dep.scss";', "dep.scss"],
+    ["a.scss", '@use "dep";', "dep.scss"],
+    ["a.scss", '@use "./dep";', "_dep.scss"],
+    ["a.scss", '@use "./dep.scss";', "_dep.scss"],
+    ["a.scss", '@use "./dep";', "dep/_index.scss"],
+    ["a.scss", '@use "dep";', "dep/index.sass"],
+    ["a.scss", '@use "./dep";', "dep.css"],
+    ["a.scss", '@use "dep" with ($a: 1);', "_dep.sass"],
+    ["a.scss", '@forward "dep" show b;', "_dep.scss"],
+    ["a.scss", '@import "gone.css?x", "dep";', "_dep.scss"],
+    ["a.scss", '@import url("./dep.css");', "dep.css"],
+    ["a.scss", '@use "sass:meta"; @include meta.load-css("dep");', "_dep.scss"],
+    ["a.scss", '@use "~/ui/dep";', "_dep.scss"],
+    ["a.scss", '@use "/src/ui/dep";', "_dep.scss"],
+    ["a.module.scss", '@use "../lib/dep";', "../lib/_dep.scss"],
+    ["a.sass", '@use "dep"\n', "_dep.scss"],
+    ["a.sass", "@import other, dep\n", "_dep.sass"],
+    ["a.less", '@import "dep";', "dep.less"],
+    ["a.less", '@import (reference) "./dep.less";', "dep.less"],
+    ["a.less", '@import (inline) url("dep.css");', "dep.css"],
+    ["a.module.less", '@import "~/ui/dep";', "dep.less"],
+    ["a.css", '@import "./dep.scss";', "dep.scss"],
+    ["a.scss", ".a { background: url(./dep.svg#b) }", "dep.svg"],
+    ["a.scss", '.a { background: url("dep.svg") }', "dep.svg"],
+    ["a.sass", ".a\n  src: url(~/lib/dep.woff2)\n", "../lib/dep.woff2"],
+    ["a.less", ".a { background: url('../lib/dep.svg') }", "../lib/dep.svg"],
+    ["a.scss", '@import "dep";', "_dep.import.scss"],
+    ["a.scss", '@import "dep";', "dep/_index.import.scss"],
+    ["a.scss", '@use "./my%20dep" as d;', "_my dep.scss"],
+    ["a.scss", '@use "lib"; @include lib.load-css("dep");', "_dep.scss"],
+    ["a.scss", '.a { background: url("./my dep (1).svg") }', "my dep (1).svg"],
+    ["a.scss", ".a { background: url(my\\ dep.svg) }", "my dep.svg"],
+    ["a.sass", ".a\n  background: url(my%20dep.svg)\n", "my dep.svg"],
+    ["a.scss", '.a { background: image-set("my dep.svg" 1x) }', "my dep.svg"],
+    ["a.less", '.a { background: data-uri("my dep.svg") }', "my dep.svg"],
+  ])("counts in %s with %s for %s", async (entry, text, file) => {
+    const files = withSheet(entry, text, {
+      ...{ "gone.css": "", "other.sass": "", "_lib.scss": "" },
+      [file]: ".a { color: red }\n",
+    });
+    const path = join(UI, file).replaceAll("\\", "/");
+    const { before, changes } = await between(files, {
+      [path]: ".a { color: blue }\n",
+    });
+    expect(plainOf(before)).toMatchObject({
+      kind: "known",
+      standIns: [],
+      files: { [path]: expect.any(String) },
+    });
+    expect(changes).toEqual({ "ui/plain": "changed" });
+    const other = { [`${UI}/_unused.scss`]: ".unused { color: blue }\n" };
+    expect((await between(files, other)).changes).toEqual({});
+  });
+
+  it("counts at any depth, and through every kind of sheet", async () => {
+    const files = withSheet("a.scss", '@use "b";', {
+      "_b.scss": '@import "./c.css";',
+      "c.css": '@import "./d.less";',
+      "d.less": '@import "e";',
+      "e.less": ".e { color: red }",
+    });
+    expect(
+      (await between(files, { [`${UI}/e.less`]: ".e { color: blue }" }))
+        .changes,
+    ).toEqual({ "ui/plain": "changed" });
+  });
+
+  it("counts for both files that a version of Vite can load", async () => {
+    const files = withSheet("a.scss", '@use "dep";', {
+      ...{ "_dep.scss": ".a { b: 1 }", "dep/_index.scss": ".a { b: 1 }" },
+    });
+    for (const name of ["_dep.scss", "dep/_index.scss"])
+      expect(
+        (await between(files, { [`${UI}/${name}`]: ".a { b: 2 }" })).changes,
+      ).toEqual({ "ui/plain": "changed" });
+  });
+
+  it.each<[text: string, files: Files, link: string]>([
+    ['@import "dep";', { "_dep.scss": ".a { b: 1 }" }, "_dep.import.scss"],
+    [
+      '@use "lib"; @include lib.load-css("dep");',
+      { "_lib.scss": '@forward "sass:meta";' },
+      "_dep.scss",
+    ],
+  ])("is unknown when %s with %o leads to a link", async (text, more, link) => {
+    const { item } = await review({
+      files: withSheet("a.scss", text, more),
+      links: { [`${UI}/${link}`]: "_unused.scss" },
+    });
+    expect(item("plain")).toMatchObject({
+      kind: "unknown",
+      reasons: [`${UI}/${link} is a link, and ${UI}/a.scss imports it`],
+    });
+  });
+
+  it("counts behind an unused export of an index file", async () => {
+    const files = {
+      ...withSheet("a.scss", '@use "dep";', { "_dep.scss": ".a { b: 1 }" }),
+      ...plainWith('import { a } from "~/parts";'),
+      "apps/web/src/parts/index.ts":
+        'export { a } from "./a";\nexport { b } from "./b";\n',
+      "apps/web/src/parts/a.ts": "export const a = 1;\n",
+      "apps/web/src/parts/b.ts":
+        'import "../ui/a.scss";\nexport const b = 1;\n',
+    };
+    for (const name of ["a.scss", "_dep.scss"])
+      expect(
+        (await between(files, { [`${UI}/${name}`]: ".a { b: 2 }" })).changes,
+      ).toEqual({ "ui/plain": "changed" });
+  });
+
+  it.each([
+    ["a.scss", '// @use "gone";\n/* @import "gone"; */ @use "sass:math";'],
+    ["a.scss", ".a { content: \"@import 'gone';\" }"],
+    ["a.scss", '@import "https://a.b/c.css", url(//a.b/c.css);'],
+    ["a.scss", '.a { background: url("#{$base}/gone.png"), url(gone.png) }'],
+    ["a.scss", "@mixin load-css($a) { b: $a } .a { @include load-css($c) }"],
+    ["a.scss", '.a { @include b.load-css("gone"); @include b.load-css($c) }'],
+    ["a.sass", "// a\n  @import gone\n.a\n  color: red\n"],
+    ["a.less", '@import (optional) "gone"; // @import "gone";'],
+  ])("makes no item unknown in %s with %j", async (entry, text) => {
+    const { item } = await review({ files: withSheet(entry, text) });
+    expect(item("plain")).toMatchObject({ kind: "known", standIns: [] });
+  });
+
+  it.each([
+    ["a.scss", '@use "abstracts/colors";', '"abstracts/colors"'],
+    ["a.scss", '@use "./gone";', '"./gone"'],
+    // Node has a module with this name, and the app has a script with it.
+    ["a.scss", '@use "constants";', '"constants"'],
+    ["a.scss", '@use "tones";', '"tones"'],
+    ["a.sass", "@import gone\n", '"gone"'],
+    ["a.less", '@import (reference) "gone";', '"gone"'],
+  ])(
+    "makes the item unknown when nothing shows where it leads: %s with %s",
+    async (entry, text, path) => {
+      const files = withSheet(entry, text);
+      const { after, changes } = await between(files, {
+        "README.md": "# New\n",
+      });
+      expect(plainOf(after)).toEqual({
+        kind: "unknown",
+        reasons: [
+          `${UI}/${entry} imports ${path}, and Design-Kit finds no file for it. Write the path from ${UI}/${entry}, such as "../styles/colors", or use an alias from tsconfig.json. Design-Kit does not read loadPaths, includePaths, paths or aliases in the Vite config`,
+        ],
+        files: null,
+      });
+      expect(changes).toEqual({ "ui/plain": "unknown" });
+    },
+  );
+
+  it.each([
+    ["a.scss", '@import "themes/#{$name}";', '"themes/#{$name}"'],
+    [
+      "a.scss",
+      '@use "sass:meta"; @include meta.load-css("themes/" + $name);',
+      '"themes/" + $name',
+    ],
+    ["a.less", '@import "themes/@{name}";', '"themes/@{name}"'],
+  ])(
+    "makes the item unknown when the path has a variable: %s with %s",
+    async (entry, text, path) => {
+      const { item } = await review({
+        // The part before the variable is a folder with an index file.
+        files: withSheet(entry, text, { "themes/_index.scss": "" }),
+      });
+      expect(item("plain")).toEqual({
+        kind: "unknown",
+        reasons: [
+          `${UI}/${entry} imports ${path}, and Design-Kit cannot tell which file that is. Write the whole path as one text, without a variable`,
+        ],
+        files: null,
+      });
+    },
+  );
+
+  describe("of a package", () => {
+    const manifest = json({
+      ...WEB,
+      dependencies: { ...WEB.dependencies, grid: "^1.0.0" },
+    });
+    let installed: string;
+    beforeAll(() => {
+      const folder = "apps/web/node_modules/grid";
+      installed = checkout({
+        ...INSTALL,
+        files: { "apps/web/package.json": manifest },
+        untracked: {
+          ...INSTALL.untracked,
+          [`${folder}/package.json`]: json({
+            ...{ name: "grid", main: "index.js", sass: "scss/grid.scss" },
+          }),
+          [`${folder}/index.js`]: "",
+          [`${folder}/scss/grid.scss`]: '@import "tokens";\n',
+          [`${folder}/scss/_tokens.scss`]:
+            ".grid { color: var(--color-brand) }\n",
+        },
+      });
+    });
+    const withGrid = (path: string) => ({
+      "apps/web/package.json": manifest,
+      ...withSheet("a.scss", `@use "${path}";`),
+    });
+
+    it.each(["grid", "grid/scss/grid", "~grid/scss/grid", "pkg:grid"])(
+      "counts by its version, as in CSS: %s",
+      async (path) => {
+        const newer = json({
+          ...WEB,
+          dependencies: { ...WEB.dependencies, grid: "^2.0.0" },
+        });
+        const { before, after } = await between(
+          withGrid(path),
+          { "apps/web/package.json": newer },
+          installed,
+        );
+        expect(plainOf(before).kind).toBe("known");
+        expect(reasonsOf(plainOf(after))).toEqual([
+          expect.stringContaining("grid"),
+        ]);
+      },
+    );
+
+    it("brings the tokens of the theme that its Sass names", async () => {
+      for (const [from, expected] of [
+        ["red", ["ui/card", "ui/plain"]],
+        // Only the badge names this one.
+        ["blue", ["ui/badge"]],
+      ] as const) {
+        const { changes } = await between(
+          withGrid("grid"),
+          { "apps/web/src/theme.css": THEME.replace(from, "pink") },
+          installed,
+        );
+        expect(Object.keys(changes)).toEqual(expected);
+      }
+    });
+
+    it("counts with its files when the repository has it", async () => {
+      const files = {
+        ...withSheet("a.scss", '@use "@acme/shared/theme";'),
+        "apps/web/package.json": json({
+          ...WEB,
+          dependencies: { ...WEB.dependencies, "@acme/shared": "workspace:*" },
+        }),
+        "packages/shared/package.json": json({
+          name: "@acme/shared",
+          exports: {
+            ".": "./src/index.ts",
+            "./theme": { sass: "./src/_theme.scss", default: "./src/index.ts" },
+          },
+        }),
+        "packages/shared/src/_theme.scss": '@use "deep";\n',
+        "packages/shared/src/_deep.scss": ".a { b: 1 }\n",
+      };
+      const local = checkout({
+        files,
+        untracked: INSTALL.untracked!,
+        realLinks: {
+          ...INSTALL.realLinks,
+          "apps/web/node_modules/@acme/shared": "../../../../packages/shared",
+        },
+      });
+      const { before, changes } = await between(
+        files,
+        { "packages/shared/src/_deep.scss": ".a { b: 2 }\n" },
+        local,
+      );
+      expect(plainOf(before)).toMatchObject({ kind: "known", standIns: [] });
+      expect(changes).toEqual({ "ui/plain": "changed" });
+    });
+  });
 });
 
 describe("an unused export of an index file", () => {
@@ -1051,9 +2989,92 @@ describe("a local package", () => {
 
     const { "packages/two/package.json": _, ...single } = files;
     const edit = { "packages/one/index.js": "export const one = 2;\n" };
-    const { changes, after } = await between(single, edit, copied(single));
-    expect(after[PLAIN_STORY]?.kind).toBe("known");
-    expect(changes).toEqual({ "ui/plain": "changed" });
+    for (const install of [copied, linked]) {
+      const { changes, after } = await between(single, edit, install(single));
+      expect(after[PLAIN_STORY]?.kind).toBe("known");
+      expect(changes).toEqual({ "ui/plain": "changed" });
+    }
+  });
+
+  it("makes an item unknown when a copy can come from two folders", async () => {
+    const files = { ...LOCAL, ...asks("file:../../packages/one") };
+    // Some package managers make a link for "file:", and others a copy.
+    const { before } = await between(files, {}, linked(files));
+    expect(before[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
+    expect(reasonsOf(before[PLAIN_STORY]!).join()).toContain(
+      "2 folders have a package with the name @acme/local",
+    );
+  });
+
+  const INSIDE = "node_modules/@acme/local/index.js";
+
+  it.each<[name: string, files: Files]>([
+    [
+      "an alias in tsconfig.json",
+      {
+        ...plainWith('import "local";'),
+        "apps/web/tsconfig.json": json({
+          compilerOptions: {
+            paths: { "~/*": ["./src/*"], local: [`./${INSIDE}`] },
+          },
+        }),
+      },
+    ],
+    ["a relative path", plainWith(`import "../../${INSIDE}";`)],
+  ])("is the same behind %s into node_modules", async (_, user) => {
+    const range = "link:../../packages/one";
+    const files = { ...LOCAL, ...user, ...asks(range) };
+    const installed = linked(files);
+    const edit = { "packages/one/index.js": "export const one = 2;\n" };
+    const { before, changes } = await between(files, edit, installed);
+    expect([before[PLAIN_STORY]?.kind, changes]).toEqual([
+      "known",
+      { "ui/plain": "changed" },
+    ]);
+    const hidden: Edit[] = [
+      { links: { "apps/web/node_modules/@acme/local": "../../two" } },
+      { links: { "apps/web/node_modules/@acme": "../two" } },
+      { links: { "apps/web/node_modules": "../two" } },
+      { files: asks("link:../../packages/two") },
+    ];
+    for (const change of hidden) {
+      const root = checkout({
+        ...change,
+        files: { ...files, ...change.files },
+      });
+      const items = await read(root, installed);
+      expect([change, items[PLAIN_STORY]]).toMatchObject([
+        change,
+        { kind: "unknown", files: null },
+      ]);
+    }
+  });
+
+  it("counts on each step of a path through several packages", async () => {
+    const files = plainWith(
+      'import "../../node_modules/@acme/sdk/node_modules/@acme/shared/src/index.ts";',
+    );
+    const before = await read(checkout({ files }));
+    expect(before[PLAIN_STORY]?.kind).toBe("known");
+    const links = { "apps/web/node_modules/@acme/sdk": "../../two" };
+    const after = await read(checkout({ files, links }));
+    expect(after[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
+  });
+
+  it("is the same behind a path in the imports of package.json", async () => {
+    const web = webWith(
+      {
+        imports: { "#local": "./node_modules/@acme/local/index.js" },
+      },
+      { "@acme/local": "link:../../packages/one" },
+    );
+    const files = { ...LOCAL, ...plainWith('import "#local";'), ...web };
+    const installed = linked(files);
+    const before = await read(checkout({ files }), installed);
+    expect(before[PLAIN_STORY]?.kind).toBe("known");
+    const links = { "apps/web/node_modules/@acme": "../two" };
+    const after = await read(checkout({ files, links }), installed);
+    expect(after[PLAIN_STORY]).toMatchObject({ kind: "unknown", files: null });
   });
 
   it("is a package like any other when it is an archive", async () => {
@@ -1174,11 +3195,286 @@ describe("the HTML of Storybook's preview", () => {
       });
   });
 
+  it("can spell a path with character references", async () => {
+    const spelled = {
+      ...files,
+      "apps/web/.storybook/preview-head.html":
+        '<link href="&sol;look/pre&#118;iew&#x2E;css?a=1&amp;b=2">\n',
+    };
+    const edit = { "apps/web/public/look/preview.css": "* { top: 0 }\n" };
+    expect(Object.keys((await between(spelled, edit)).changes)).toEqual([
+      "ui/badge",
+      "ui/card",
+      "ui/plain",
+    ]);
+    expect((await notesOf(spelled)).notes).toEqual([]);
+  });
+
   it("gives a note for a path without a file", async () => {
     const gone = { ...files, "apps/web/static/setup.js": null };
     expect((await notesOf(gone)).notes).toEqual([
       "apps/web/.storybook/preview-body.html names setup.js, and no file of the app has that path. A change of it is not noticed.",
     ]);
+  });
+});
+
+describe("a public file that a component names by its address", () => {
+  const PEEK = "apps/web/public/a/peek.png";
+  const naming = (code: string, path = PEEK) => ({
+    "apps/web/src/ui/plain.tsx": `${PLAIN}export const more = <>${code}</>;\n`,
+    [path]: "one",
+  });
+  const changesOf = async (
+    files: Record<string, string>,
+    path = PEEK,
+    content: string | null = "two",
+  ) => (await between(files, { [path]: content })).changes;
+  const plain = { "ui/plain": "changed" };
+
+  it.each([
+    ['<img src="/a/peek.png" />'],
+    ["<img src='/a/peek.png?v=2' />"],
+    ['<img srcSet="/b.png 1x, /a/peek.png 2x" />'],
+    ["<i style={{ background: `url(/a/peek.png)` }} />"],
+    ['<img src={asset("a/peek.png")} />'],
+    ["<img src={`${base}/a/peek.png`} />"],
+    ['<img src="/base/a/peek.png" />'],
+    ["<img src={`/a/${name}.png`} />"],
+    ["<img src={`/a/pe${name}`} />"],
+    ['<img src={"/a/" + name} />'],
+    ["<img src={`${BASE}/peek.png`} />"],
+    ["<img src={`${BASE}peek.png`} />"],
+    ['<img src={BASE + "/peek.png"} />'],
+    // The same text counts only in its second place.
+    ['<img alt="/peek.png" src={BASE + "/peek.png"} />'],
+    ['<img alt="/a/" src={"/a/" + name} />'],
+  ])("opens the component for %s", async (code) => {
+    expect(await changesOf(naming(code))).toEqual(plain);
+    expect(await changesOf(naming(code), PEEK, null)).toEqual(plain);
+  });
+
+  it.each([
+    // An import leads to another file.
+    ['<img src={new URL("./a/peek.png", import.meta.url)} />'],
+    ['<img src="/a/peek.png.webp" />'],
+    ['<img src="/a/other-peek.png" />'],
+    ["<img src={`/${name}.png`} />"],
+    ["<img src={`/b/${name}.png`} />"],
+    // Only code knows more than the end of the name.
+    ["<img src={`${BASE}/${name}.png`} />"],
+    ["<img src={`${BASE}/other-peek.png`} />"],
+    ['<img src="/peek.png" />'],
+  ])("opens nothing for %s", async (code) => {
+    const beside = { "apps/web/src/ui/a/peek.png": "one" };
+    expect(await changesOf({ ...naming(code), ...beside })).toEqual({});
+  });
+
+  it("takes the end of an address after code also in a deeper folder", async () => {
+    const deep = "apps/web/public/brand/dark/a/one.svg";
+    const code = "<img src={`${BASE}/a/${name}.svg`} />";
+    expect(await changesOf(naming(code, deep), deep)).toEqual(plain);
+  });
+
+  it("takes names with spaces, and no word for a name without a dot", async () => {
+    const spaced = "apps/web/public/my (new) logo.png";
+    for (const name of ["my (new) logo.png", "my%20(new)%20logo.png"])
+      expect(
+        await changesOf(naming(`<img src="/${name}" />`, spaced), spaced),
+      ).toEqual(plain);
+    const bare = "apps/web/public/size";
+    expect(await changesOf(naming("size", bare), bare)).toEqual({});
+    expect(await changesOf(naming('<a href="/size" />', bare), bare)).toEqual(
+      plain,
+    );
+  });
+
+  it("follows a public file to the next one, and one in a story", async () => {
+    const svg = "apps/web/public/a/frame.svg";
+    const files = {
+      ...naming('<img src="/a/frame.svg" />', svg),
+      [svg]: '<svg><image href="/a/peek.png" /></svg>',
+      [PEEK]: "one",
+      "apps/web/src/ui/card.stories.tsx": `${story("Card", "card")}export const Peek = { args: { src: "/a/peek.png" } };\n`,
+    };
+    expect(await changesOf(files)).toEqual({
+      "ui/card": "changed",
+      "ui/plain": "changed",
+    });
+    expect(await changesOf(files, svg, "<svg />")).toEqual(plain);
+  });
+
+  it("knows the folders that the configs name", async () => {
+    const image = '<img src="/peek.png" />';
+    const inStatic = "apps/web/static/peek.png";
+    const inAssets = "apps/web/assets/peek.png";
+    expect(await changesOf(naming(image, inStatic), inStatic)).toEqual({});
+    expect(
+      await changesOf(
+        {
+          ...naming(image, inStatic),
+          "apps/web/vite.config.ts":
+            'export default { publicDir: "static" };\n',
+        },
+        inStatic,
+      ),
+    ).toEqual(plain);
+    expect(
+      await changesOf(
+        {
+          ...naming(image, inAssets),
+          "apps/web/.storybook/main.ts":
+            'export default { staticDirs: ["../public", { from: "../assets", to: "/" }] };\n',
+        },
+        inAssets,
+      ),
+    ).toEqual(plain);
+  });
+
+  it.each([
+    [
+      "/images/check.svg",
+      '["../public", { from: "../assets", to: "/images" }]',
+    ],
+    ["/images/${name}.svg", '[{ from: "../assets", to: "images/" }]'],
+    ["/check.svg", '[\n  // from [assets]\n  "../assets",\n]'],
+    ["/check.svg", '[join(import.meta.dirname, "../assets")]'],
+    ["/check.svg", "folders"],
+    ["/check.svg", '[join(import.meta.dirname, "..", "assets")]'],
+    ["/check.svg", '[fileURLToPath(new URL("../assets", import.meta.url))]'],
+    ["/images/${name}.svg", '["../assets:/images"]'],
+  ])("finds %s with staticDirs: %s", async (address, value) => {
+    const path = "apps/web/assets/check.svg";
+    const files = {
+      ...naming(`<img src={\`${address}\`} />`, path),
+      "apps/web/.storybook/main.ts": `const folders = ["../assets"];\nexport default { staticDirs: ${value} };\n`,
+    };
+    expect(await changesOf(files, path)).toEqual(plain);
+  });
+
+  it("opens nothing else when the config of Storybook names a folder", async () => {
+    const files = {
+      "apps/web/.storybook/main.ts":
+        'export default { alias: { "~": fileURLToPath(new URL("../src", import.meta.url)) } };\n',
+    };
+    const edit = { "apps/web/src/lib/size.ts": "export const size = 2;\n" };
+    expect((await between(files, edit)).changes).toEqual(plain);
+  });
+
+  it.each<[string, string, string]>([
+    [
+      "an addon",
+      'export default { addons: [fileURLToPath(new URL("../mark", import.meta.url))] };\n',
+      "preset.js",
+    ],
+    [
+      "an import",
+      'import mark from "../mark";\nexport default { viteFinal: mark };\n',
+      "index.cjs",
+    ],
+  ])("opens each component when the folder is %s", async (_, config, name) => {
+    const file = `apps/web/mark/${name}`;
+    const files = { "apps/web/.storybook/main.ts": config, [file]: "a();\n" };
+    const { changes, after } = await between(files, { [file]: "b();\n" });
+    expect(Object.keys(changes)).toEqual(
+      Object.keys(after).map((id) =>
+        id.replace(/^.*\/src\/|\.stories.*$/g, ""),
+      ),
+    );
+  });
+
+  it("takes an address from the folder of a page", async () => {
+    for (const code of [
+      '<img src="./a/peek.png" />',
+      '<img src="../a/peek.png" />',
+      "<img src={`../a/${name}.png`} />",
+    ]) {
+      // The source has a folder with the same name.
+      const files = { ...naming(code), "apps/web/src/a/more.ts": "" };
+      expect(await changesOf(files), code).toEqual(plain);
+    }
+  });
+
+  it.each(["peek.png", "./peek.png", "../a/peek.png", "my (new).png"])(
+    "takes %s from the folder of a public file",
+    async (address) => {
+      const path = `apps/web/public/a/${address.replace(/^.*\//, "")}`;
+      const svg = "apps/web/public/a/frame.svg";
+      const files = {
+        ...naming('<img src="/a/frame.svg" />', path),
+        [svg]: `<svg><image href="${address}" /></svg>`,
+      };
+      expect(await changesOf(files, path)).toEqual(plain);
+    },
+  );
+
+  it.each<[string, Files]>([
+    ["the public folder", { "apps/web/public": "../../brand" }],
+    ["a folder in it", { "apps/web/public/a": "../../../brand/a" }],
+    [
+      "a folder behind another link",
+      { "apps/web/public/a": "../shared/a", "apps/web/shared": "../../brand" },
+    ],
+    [
+      "a loop, which has no end",
+      {
+        "apps/web/public/a": "../../../brand/a",
+        "brand/a/again": "../../brand",
+      },
+    ],
+  ])("follows a link to a folder: %s", async (_, links) => {
+    const readWith = (content: string) =>
+      checkout({
+        files: {
+          ...naming('<img src="/a/peek.png" />', "brand/a/peek.png"),
+          "brand/a/peek.png": content,
+        },
+        links,
+      });
+    const [one, two] = [readWith("one"), readWith("two")];
+    expect(listChanges(await read(one), await read(two))).toEqual(plain);
+  });
+
+  it("stops when links to folders have too many paths", async () => {
+    const links: Files = { "apps/web/public/all": "../../../l0" };
+    const files: Files = { "l12/peek.png": "one" };
+    for (let at = 0; at < 12; at += 1) {
+      files[`l${at}/one.txt`] = "one";
+      links[`l${at}/a`] = `../l${at + 1}`;
+      links[`l${at}/b`] = `../l${at + 1}`;
+    }
+    await expect(read(checkout({ files, links }))).rejects.toThrow(
+      "more than 1000 links",
+    );
+  });
+
+  it("counts a link and the file behind it", async () => {
+    const files = {
+      "apps/web/src/ui/plain.tsx": naming('<img src="/a/peek.png" />')[
+        "apps/web/src/ui/plain.tsx"
+      ]!,
+      "brand/one.png": "one",
+      "brand/two.png": "one",
+    };
+    const readWith = async (target: string, more: Files = {}) =>
+      read(
+        checkout({
+          files: { ...files, ...more },
+          links: { [PEEK]: `../../../../brand/${target}` },
+        }),
+      );
+    const before = await readWith("one.png");
+    expect(before["apps/web/src/ui/plain.stories.tsx"]?.kind).toBe("known");
+    const edit = { "brand/one.png": "new" };
+    expect(listChanges(before, await readWith("one.png", edit))).toEqual(plain);
+    expect(listChanges(before, await readWith("two.png"))).toEqual(plain);
+  });
+
+  it("reads a long text without an address in a short time", async () => {
+    const long = `export const picture = "data:image/png;base64,${"a/b+".repeat(500_000)}";\n`;
+    const files = { ...naming(""), "apps/web/src/lib/size.ts": long };
+    const start = performance.now();
+    await read(checkout({ files }));
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 });
 
@@ -1258,6 +3554,54 @@ describe("the stories in Storybook's config", () => {
     );
     expect(paths.sort()).toEqual([...today].sort());
     expect(notes).toEqual([]);
+  });
+
+  it("can have a type that nobody can read here", async () => {
+    const { items } = await review({
+      files: {
+        ...main(
+          'export default { stories: ["../src/**/*.stories.@(ts|tsx|svelte|json|storyshot)"] };\n',
+        ),
+        "apps/web/src/ui/tag.stories.svelte": "<script></script>\n",
+        "apps/web/src/ui/tag.stories.storyshot": "",
+        "apps/web/src/ui/tag.stories.vue": "",
+      },
+    });
+    expect(Object.keys(items).filter((path) => path.includes("/tag."))).toEqual(
+      ["apps/web/src/ui/tag.stories.svelte"],
+    );
+    expect(items["apps/web/src/ui/tag.stories.svelte"]).toEqual({
+      kind: "unknown",
+      isOnlyStory: true,
+      reasons: [expect.stringContaining('a story of the type ".svelte"')],
+      files: { "apps/web/src/ui/tag.stories.svelte": expect.any(String) },
+    });
+  });
+
+  it("count only from the list that the config ends with", async () => {
+    const { notes, paths } = await notesOf(
+      main(
+        'const shared = { stories: ["../docs/**/*.mdx"] };\nexport default { ...shared, stories: ["../guides/*.mdx"] };\n',
+      ),
+    );
+    expect(paths.filter((path) => path.endsWith(".mdx"))).toEqual([
+      "apps/web/guides/Guide.mdx",
+    ]);
+    expect(notes).toEqual([]);
+  });
+
+  it("give a note when code can add to them", async () => {
+    const { notes, paths } = await notesOf(
+      main(
+        'const config = { stories: ["../docs/**/*.mdx"] };\nconst copy = { ...config };\nchange(copy);\nexport default config;\n',
+      ),
+    );
+    expect(paths).toContain("apps/web/docs/start/Intro.mdx");
+    expect(notes).toEqual([
+      expect.stringContaining(
+        "Code in apps/web/.storybook/main.ts can change its list of stories",
+      ),
+    ]);
   });
 
   it("give a note when they lead out of the app", async () => {

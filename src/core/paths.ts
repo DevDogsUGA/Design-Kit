@@ -6,8 +6,10 @@ import {
   extname,
   isAbsolute,
   join,
+  posix,
   relative,
   resolve,
+  sep,
 } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
@@ -17,6 +19,7 @@ import {
   type DesignKitPaths,
   type Framework,
 } from "./config";
+import { resolveImportsEntry } from "./theme-files";
 import {
   type DetectionHost,
   findPackageManager,
@@ -77,6 +80,8 @@ export interface FileHost {
 
 const isFileOnDisk = (path: string): boolean =>
   statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+const isFolderOnDisk = (path: string): boolean =>
+  statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 
 /** The table that `cn build` writes. `init` adds it to .gitignore. */
 export const CN_TABLES = "src/lib/cn-tables.ts";
@@ -286,12 +291,14 @@ const COMPILED_FROM: Record<string, string[]> = {
 /**
  * Finds the file that Vite loads for a resolved import path. `./button.js` can
  * stand for `button.ts` or `button.tsx`. Nothing reads `resolve.extensions` from
- * the app's Vite config. Returns null when no file exists.
+ * the app's Vite config. Returns null when no file exists. With `isLoose`, it also
+ * finds `button.tsx` for `./button.ts`, as TypeScript does and Vite does not.
  */
 export function findImportedFile(
   path: string,
   suffixes: readonly string[] = SUFFIXES,
   isFile: FileHost["isFile"] = isFileOnDisk,
+  isLoose = true,
 ): string | null {
   const compiled = COMPILED_FROM[extname(path)] ?? [];
   const stem = withoutScriptExtension(path);
@@ -300,7 +307,9 @@ export function findImportedFile(
     ...compiled.map((extension) => stem + extension),
     ...suffixes.map((suffix) => path + suffix),
     // TypeScript also accepts `./button.ts` for a file that is now a TSX file.
-    ...(stem === path ? [] : suffixes.map((suffix) => stem + suffix)),
+    ...(stem === path || !isLoose
+      ? []
+      : suffixes.map((suffix) => stem + suffix)),
   ].find(isFile);
   return found === undefined ? null : resolve(found);
 }
@@ -309,6 +318,27 @@ interface TsconfigPaths {
   /** Folder that the targets are relative to. */
   base: string;
   paths: Record<string, string[]>;
+}
+
+/**
+ * ts-morph carries its own TypeScript, so this works in a project that has not
+ * installed one. It loads on first use, because it is slow and most callers of
+ * this module never need it.
+ */
+function loadTs(): typeof TsMorph.ts {
+  return (createRequire(import.meta.url)("ts-morph") as typeof TsMorph).ts;
+}
+
+/**
+ * As `ts.readConfigFile`. For a damaged file, TypeScript compares the path with
+ * its own form of it, and throws when the path has the separator of Windows.
+ */
+export function readConfigFile(
+  ts: typeof TsMorph.ts,
+  file: string,
+  readFile: (path: string) => string | undefined,
+): ReturnType<typeof TsMorph.ts.readConfigFile> {
+  return ts.readConfigFile(file.split(sep).join("/"), readFile);
 }
 
 /** Lists the `paths` of a tsconfig file, then those of the projects it references. */
@@ -320,10 +350,7 @@ function readTsconfigPaths(
   if (seen.has(file) || !(host?.isFile ?? existsSync)(file)) return [];
   seen.add(file);
 
-  // ts-morph carries its own TypeScript, so this works in a project that has
-  // not installed one. It loads here because it is slow and most callers of
-  // this module never need it.
-  const { ts } = createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
+  const ts = loadTs();
   const folder = dirname(file);
   const references: [path: string, from: string][] = [];
   const sys = {
@@ -344,7 +371,7 @@ function readTsconfigPaths(
     readDirectory: () => [],
   };
   const parsed = ts.parseJsonConfigFileContent(
-    ts.readConfigFile(file, sys.readFile).config ?? {},
+    readConfigFile(ts, file, sys.readFile).config ?? {},
     sys,
     folder,
     undefined,
@@ -379,7 +406,7 @@ function configReferences(
   file: string,
   text: string,
 ): string[] {
-  const config: unknown = ts.parseConfigFileTextToJson(file, text).config;
+  const config: unknown = readConfigFile(ts, file, () => text).config;
   if (typeof config !== "object" || config === null) return [];
   const bases: unknown[] = "extends" in config ? [config.extends].flat() : [];
   const projects: unknown[] =
@@ -445,14 +472,20 @@ export interface ComponentsConfig {
   /** Relative path to the theme CSS file from appDir, with forward slashes. */
   theme: string;
   aliases: ComponentsJsonAliases;
-  /** Resolved relative paths (forward slashes) from appDir when tsconfig resolves them. */
+  /**
+   * Paths relative to appDir, with forward slashes, from tsconfig.json or from
+   * `imports` in package.json. Null for an alias that leads to no path in the app.
+   */
   resolved: {
     ui: string | null;
     components: string | null;
     hooks: string | null;
     utils: string | null;
   };
-  /** Alias keys present in components.json that tsconfig.json did not resolve. */
+  /**
+   * The aliases in components.json that have no path in `resolved`, and `lib`
+   * when shadcn cannot find it.
+   */
   unresolvedAliases: (keyof ComponentsJsonAliases)[];
 }
 
@@ -558,34 +591,492 @@ export function parseComponentsConfig(
   const resolveAliasRel = (key: keyof ComponentsJsonAliases): string | null => {
     const specifier = aliases[key];
     if (!specifier) return null;
-    const absolute = resolveTsconfigAlias(root, specifier, host);
-    if (!absolute) {
+    const target = resolveAlias(root, key, specifier, host);
+    if (target.kind !== "path") {
       unresolvedAliases.push(key);
       return null;
     }
-    return relative(root, absolute).replaceAll("\\", "/");
+    return relative(root, target.path).replaceAll("\\", "/");
   };
 
   const style = typeof data.style === "string" ? data.style : "default";
   const isRadixBase = !style.toLowerCase().startsWith("base-");
+  const resolved = {
+    ui: resolveAliasRel("ui"),
+    components: resolveAliasRel("components"),
+    hooks: resolveAliasRel("hooks"),
+    utils: resolveAliasRel("utils"),
+  };
+  // Design-Kit does not use this folder, but shadcn needs to find it.
+  if (
+    aliases.lib &&
+    resolveAlias(root, "lib", aliases.lib, host).kind === "hidden"
+  )
+    unresolvedAliases.push("lib");
 
   return {
     ok: true,
     config: {
-      file,
-      style,
-      isRadixBase,
-      theme,
-      aliases,
-      resolved: {
-        ui: resolveAliasRel("ui"),
-        components: resolveAliasRel("components"),
-        hooks: resolveAliasRel("hooks"),
-        utils: resolveAliasRel("utils"),
-      },
+      ...{ file, style, isRadixBase, theme, aliases },
+      resolved,
       unresolvedAliases,
     },
   };
+}
+
+/** What Storybook adds to the conditions of Vite. */
+export const STORYBOOK_CONDITIONS = ["storybook", "stories", "test"];
+
+/** The conditions of Vite for a script, in the dev server or in a build. */
+const conditionsIn = (mode: "development" | "production") => [
+  "browser",
+  "module",
+  "import",
+  mode,
+  "default",
+];
+const IMPORT_CONDITIONS = conditionsIn("development");
+/** The dev server and a build, of the app and then of its Storybook. */
+const ALL_CONDITIONS = [[], STORYBOOK_CONDITIONS].flatMap((added) => [
+  [...added, ...IMPORT_CONDITIONS],
+  [...added, ...conditionsIn("production")],
+]);
+
+/** A file name that stands for any file of a folder. */
+const ANY_FILE = "design-kit-any-file";
+
+/** What an alias of components.json leads to. */
+type AliasTarget =
+  /** An absolute path. For a key other than `utils` it is a folder. */
+  | { kind: "path"; path: string }
+  | { kind: "package" }
+  | { kind: "missing" }
+  /** An entry matches, but it gives no folder that holds the components. */
+  | { kind: "unusable"; reason: string }
+  /** Only an entry with text after the `*` matches. shadcn stops at these. */
+  | { kind: "hidden"; reason: string };
+
+/** The source files of shadcn: hooks and helpers have no JSX. */
+const sourceExtension = (key: keyof ComponentsJsonAliases): string =>
+  key === "ui" || key === "components" ? ".tsx" : ".ts";
+
+/**
+ * Resolves an alias of components.json through tsconfig.json, and then through
+ * `imports` in package.json. `utils` names a file, and the other keys a folder.
+ */
+function resolveAlias(
+  appDir: string,
+  key: keyof ComponentsJsonAliases,
+  alias: string,
+  host?: FileHost,
+): AliasTarget {
+  const target = resolveTsconfigAlias(appDir, alias, host);
+  if (target !== null) {
+    if (key === "utils" || !namesFile(target, host))
+      return { kind: "path", path: target };
+    const pattern = resolveTsconfigAlias(appDir, `${alias}/${ANY_FILE}`, host);
+    const folder =
+      pattern && basename(pattern).startsWith(ANY_FILE)
+        ? dirname(pattern)
+        : findIndexFolder(target);
+    if (folder !== null) return { kind: "path", path: folder };
+    const file = relative(appDir, target).replaceAll("\\", "/");
+    return {
+      kind: "unusable",
+      reason: `tsconfig.json leads it to the file ${file}. Design-Kit needs a folder, or the index file of a folder, such as index.ts. Add the entry "${alias}/*": ["./${withoutScriptExtension(file)}/*"], with the folder that holds the files.`,
+    };
+  }
+  if (!alias.startsWith("#")) return { kind: "missing" };
+  const imports = readJson(join(appDir, "package.json"), host)?.imports;
+  if (!isObject(imports)) return { kind: "missing" };
+  return key === "utils"
+    ? resolveImportsFile(appDir, alias, imports)
+    : resolveImportsFolder(appDir, key, alias, imports, host);
+}
+
+/** The entry of the dev server. The folders of an app come from it. */
+const findImportsEntry = (
+  imports: Record<string, unknown>,
+  name: string,
+): string | null => resolveImportsEntry(imports, name, IMPORT_CONDITIONS);
+
+/** A target that does not start with "./" is in another package. */
+const toAliasTarget = (appDir: string, target: string): AliasTarget =>
+  target.startsWith("./")
+    ? { kind: "path", path: resolve(appDir, target) }
+    : { kind: "package" };
+
+/**
+ * The entry `"#ui/*"` counts before `"#ui"`, because the components are
+ * imported as "#ui/button". As in shadcn, an entry for the index file of a
+ * folder stands for the folder.
+ */
+function resolveImportsFolder(
+  appDir: string,
+  key: Exclude<keyof ComponentsJsonAliases, "utils">,
+  alias: string,
+  imports: Record<string, unknown>,
+  host?: FileHost,
+): AliasTarget {
+  const file = findImportsEntry(imports, `${alias}/${ANY_FILE}`);
+  if (file !== null && basename(file).startsWith(ANY_FILE))
+    return toAliasTarget(appDir, file.slice(0, file.lastIndexOf("/") + 1));
+
+  const exact = Object.hasOwn(imports, alias)
+    ? findImportsEntry(imports, alias)
+    : null;
+  if (exact !== null) {
+    const target = toAliasTarget(appDir, exact);
+    if (target.kind !== "path" || !namesFile(target.path, host)) return target;
+    const folder = findIndexFolder(target.path);
+    if (folder !== null) return { kind: "path", path: folder };
+    return {
+      kind: "unusable",
+      reason: `The entry "${alias}" in package.json names the file ${exact.slice(2)}. Design-Kit needs a folder, or the index file of a folder, such as index.ts. Add the entry "${alias}/*": "${withoutScriptExtension(exact)}/*${sourceExtension(key)}", with the folder that holds the files.`,
+    };
+  }
+
+  if (file !== null) {
+    if (!file.startsWith("./")) return { kind: "package" };
+    const folder = posix.dirname(file.slice(0, file.indexOf(ANY_FILE) + 1));
+    return {
+      kind: "unusable",
+      reason: `Its entry in package.json gives each file a folder of its own, and Design-Kit needs one folder for all of them. Use the entry "${alias}/*": "${folder}/*${sourceExtension(key)}".`,
+    };
+  }
+
+  const hidden = findHiddenEntry(
+    imports,
+    `${alias}/${ANY_FILE}`,
+    ({ target }) => basename(target).startsWith(ANY_FILE),
+  );
+  if (hidden === null) return { kind: "missing" };
+  const pattern = hidden.target.replace(ANY_FILE, () => "*");
+  const extension =
+    pattern.startsWith("./") && extname(pattern) === ""
+      ? sourceExtension(key)
+      : "";
+  return {
+    kind: "hidden",
+    reason: `Only the entry "${hidden.key}" in package.json matches it, and shadcn ignores an entry with text after the "*". Add the entry "${alias}/*": "${pattern}${extension}".`,
+  };
+}
+
+/** The file of the `utils` alias. */
+function resolveImportsFile(
+  appDir: string,
+  alias: string,
+  imports: Record<string, unknown>,
+): AliasTarget {
+  const target = findImportsEntry(imports, alias);
+  if (target !== null) return toAliasTarget(appDir, target);
+  const hidden = findHiddenEntry(imports, alias);
+  return hidden === null
+    ? { kind: "missing" }
+    : {
+        kind: "hidden",
+        reason: `Only the entry "${hidden.key}" in package.json matches it, and that entry needs its ending in the import. Write the alias as "${alias}${hidden.ending}".`,
+      };
+}
+
+interface HiddenEntry {
+  key: string;
+  /** The text after the `*`, such as ".js". */
+  ending: string;
+  target: string;
+}
+
+/** Finds the entry that would match `name` if `name` had the entry's ending. */
+function findHiddenEntry(
+  imports: Record<string, unknown>,
+  name: string,
+  accepts: (entry: HiddenEntry) => boolean = () => true,
+): HiddenEntry | null {
+  const entries = Object.keys(imports).flatMap((key) => {
+    const star = key.indexOf("*");
+    const ending = key.slice(star + 1);
+    if (star === -1 || ending === "" || !name.startsWith(key.slice(0, star)))
+      return [];
+    const target = findImportsEntry(imports, name + ending);
+    return target === null ? [] : [{ key, ending, target }];
+  });
+  // As in Node, the entry with the longest text before the `*` wins.
+  entries.sort((a, b) => b.key.indexOf("*") - a.key.indexOf("*"));
+  return entries.find(accepts) ?? null;
+}
+
+/** Reports whether a path names a file. The file may not exist yet. */
+export function namesFile(path: string, host?: FileHost): boolean {
+  return (
+    (host?.isFile ?? isFileOnDisk)(path) ||
+    (SCRIPT_EXTENSION.test(path) && !(host?.isFolder ?? isFolderOnDisk)(path))
+  );
+}
+
+/** The folder of an index file, or null for another file. */
+export const findIndexFolder = (file: string): string | null =>
+  withoutScriptExtension(basename(file)) === "index" ? dirname(file) : null;
+
+/** What an import leads to, compared with the file that it should lead to. */
+export type ImportMatch =
+  /**
+   * TypeScript finds the file, and so do the dev server and a build of the app
+   * and of its Storybook.
+   */
+  | "same"
+  /**
+   * For one of them, an entry names another file, which may not exist, or a
+   * package.
+   */
+  | "other"
+  /** An entry covers the import or its alias, but one of them finds no file. */
+  | "none"
+  /** No entry covers it. The alias may come from the Vite config. */
+  | "unknown";
+
+export interface ImportResolver {
+  /**
+   * The absolute path that an entry of tsconfig.json or of `imports` in
+   * package.json gives an import in the dev server of the app. A build and
+   * Storybook can have another one, and only `match` looks at all of them. The
+   * path may lack a file extension, and the
+   * file may not exist. Null for a package, and undefined without an entry.
+   */
+  resolve(specifier: string): string | null | undefined;
+  /** `file` is absolute and has its extension. */
+  match(specifier: string, file: string, fromFolder: string): ImportMatch;
+}
+
+/** What the entries of an app say about an import. */
+type EntryAnswer =
+  /** Absolute paths. The first one with a file counts. */
+  { kind: "paths"; paths: string[] } | { kind: "package" } | { kind: "none" };
+
+/**
+ * Answers where the imports of an app lead. `moves` maps the old path of a file
+ * to its new one, and `match` answers as if the files had moved already. `match`
+ * asks TypeScript, and it follows the rules of Vite for the dev server and for a
+ * build, of the app and of its Storybook, because an entry of `imports` can have
+ * a file for each. TypeScript reads tsconfig.json first and knows no `production`.
+ * It also adds no extension to an entry of `imports`, so
+ * `"#ui/*": "./src/ui/*"` finds no "#ui/button". Vite reads `imports` first.
+ */
+export function createImportResolver(
+  appDir: string,
+  moves: ReadonlyMap<string, string> = new Map(),
+): ImportResolver {
+  const root = resolve(appDir);
+  const added = new Set(moves.values());
+  const isFile = (path: string): boolean => {
+    const file = resolve(path);
+    return added.has(file) || (!moves.has(file) && isFileOnDisk(file));
+  };
+  const findFile = (path: string) =>
+    findImportedFile(path, undefined, isFile, false);
+  const findAliases = createAliasFinder(root);
+  let imports: Record<string, unknown> | null | undefined;
+  /** Null when package.json has no `imports`. */
+  const readImports = () =>
+    imports === undefined ? (imports = readImportsMap(root)) : imports;
+  const findEntry = (
+    name: string,
+    conditions: readonly string[] = IMPORT_CONDITIONS,
+  ): string | null => {
+    const map = name.startsWith("#") ? readImports() : null;
+    return map && resolveImportsEntry(map, name, conditions);
+  };
+
+  /** Where Vite looks for a file. */
+  const askEntries = (
+    specifier: string,
+    conditions: readonly string[],
+  ): EntryAnswer => {
+    if (specifier.startsWith("#") && readImports()) {
+      // Vite then stops with an error, also when tsconfig.json has the alias.
+      const entry = findEntry(specifier, conditions);
+      if (entry === null) return { kind: "none" };
+      return entry.startsWith("./")
+        ? { kind: "paths", paths: [resolve(root, entry)] }
+        : { kind: "package" };
+    }
+    const paths = findAliases(specifier);
+    return paths.length > 0 ? { kind: "paths", paths } : { kind: "none" };
+  };
+
+  /** The file that TypeScript finds. It tries the entries of tsconfig.json first. */
+  const findTyped = (specifier: string, fromFolder: string): string | null => {
+    const ts = loadTs();
+    const { resolvedModule } = ts.resolveModuleName(
+      specifier.replaceAll("\\", "/"),
+      join(fromFolder, "import.tsx").replaceAll("\\", "/"),
+      {
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        paths: {
+          [specifier]: findAliases(specifier).map((target) =>
+            target.replaceAll("\\", "/"),
+          ),
+        },
+      },
+      {
+        fileExists: isFile,
+        readFile: ts.sys.readFile,
+        realpath: ts.sys.realpath,
+        getCurrentDirectory: () => root,
+      },
+    );
+    return resolvedModule ? resolve(resolvedModule.resolvedFileName) : null;
+  };
+
+  /** An entry for "#ui" covers "#ui/button", although it does not match it. */
+  const isCovered = (specifier: string): boolean => {
+    if (findAliases(specifier).length > 0) return true;
+    const map = specifier.startsWith("#") ? readImports() : null;
+    if (map) {
+      // An entry covers the import also when none of its conditions holds.
+      const keys = Object.fromEntries(
+        Object.keys(map).map((key) => [key, "./any"]),
+      );
+      if (findImportsEntry(keys, specifier) !== null) return true;
+      if (findHiddenEntry(keys, specifier)) return true;
+    }
+    const parent = posix.dirname(specifier);
+    return parent !== specifier && parent !== "." && isCovered(parent);
+  };
+
+  return {
+    resolve(specifier) {
+      const entry = findEntry(specifier);
+      if (entry === null)
+        return chooseAliasTarget(findAliases(specifier)) ?? undefined;
+      return entry.startsWith("./") ? resolve(root, entry) : null;
+    },
+    match(specifier, file, fromFolder) {
+      const stem = withoutScriptExtension(file);
+      const typed = findTyped(specifier, fromFolder);
+      // Null for a file that has no types, such as a style sheet.
+      const wanted = findTyped(stem, fromFolder);
+      const answers = ALL_CONDITIONS.map((conditions) =>
+        askEntries(specifier, conditions),
+      );
+      const loadedBy = (paths: readonly string[]) =>
+        paths.map(findFile).find((found) => found !== null);
+      const isOther = (answer: EntryAnswer): boolean => {
+        switch (answer.kind) {
+          case "paths": {
+            const loaded = loadedBy(answer.paths);
+            return loaded
+              ? !isSameFile(loaded, file)
+              : !answer.paths.some(
+                  (path) => withoutScriptExtension(path) === stem,
+                );
+          }
+          case "package":
+            return true;
+          case "none":
+            return false;
+        }
+      };
+      if (
+        answers.some(isOther) ||
+        (typed !== null && !isSameFile(typed, wanted ?? file))
+      )
+        return "other";
+      const isFound = answers.every(
+        (answer) =>
+          answer.kind === "paths" &&
+          loadedBy(answer.paths) &&
+          // TypeScript cannot judge a file without types, and `findImportedFile`
+          // ignores a wrong extension that the entry adds.
+          (wanted !== null ||
+            answer.paths.some(
+              (path) =>
+                file.startsWith(path) &&
+                SUFFIXES.includes(file.slice(path.length)),
+            )),
+      );
+      // A path or the name of a package needs no entry.
+      const needsNone =
+        !specifier.startsWith("#") && findAliases(specifier).length === 0;
+      if (typed === null ? wanted === null && isFound : isFound || needsNone)
+        return "same";
+      return isCovered(specifier) ? "none" : "unknown";
+    },
+  };
+}
+
+function readImportsMap(appDir: string): Record<string, unknown> | null {
+  const imports = readJson(join(appDir, "package.json"))?.imports;
+  return isObject(imports) ? imports : null;
+}
+
+/** One file can have two paths, because pnpm links packages. */
+function isSameFile(a: string, b: string): boolean {
+  const realPath = (path: string) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return path;
+    }
+  };
+  return a === b || realPath(a) === realPath(b);
+}
+
+export interface MissingAlias {
+  key: keyof ComponentsJsonAliases;
+  message: string;
+  /** shadcn does not find the alias either, so it writes no component. */
+  stopsShadcn: boolean;
+}
+
+/**
+ * Lists the aliases of components.json that neither tsconfig.json nor `imports`
+ * in package.json resolves. Design-Kit reads the folders behind `ui` and
+ * `hooks`, so they have to be in the app. `components` and `utils` may also be
+ * in another package. `lib` is in the list only when it stops shadcn.
+ */
+export function findMissingAliases(
+  appDir: string,
+  { aliases, unresolvedAliases }: ComponentsConfig,
+): MissingAlias[] {
+  const manifest = readJson(join(appDir, "package.json")) ?? {};
+  const isIn = (field: string, name: string) => {
+    const entries = manifest[field];
+    return isObject(entries) && name in entries;
+  };
+  const isInstalled = (alias: string) => {
+    const name = alias
+      .split("/")
+      .slice(0, alias.startsWith("@") ? 2 : 1)
+      .join("/");
+    return isIn("dependencies", name) || isIn("devDependencies", name);
+  };
+  return unresolvedAliases.flatMap((key) => {
+    const alias = aliases[key];
+    if (alias === undefined) return [];
+    const target = resolveAlias(resolve(appDir), key, alias);
+    if (target.kind === "unusable" || target.kind === "hidden") {
+      return [
+        {
+          key,
+          message: `components.json has the ${key} alias "${alias}". ${target.reason}`,
+          stopsShadcn: target.kind === "hidden",
+        },
+      ];
+    }
+    const isPackage = target.kind === "package" || isInstalled(alias);
+    if (key !== "ui" && key !== "hooks" && isPackage) return [];
+    const reason = alias.startsWith("#")
+      ? `neither compilerOptions.paths in tsconfig.json nor imports in package.json gives it a ${key === "utils" ? "file" : "folder"} of the app`
+      : "no entry of compilerOptions.paths in tsconfig.json matches it";
+    return [
+      {
+        key,
+        message: `components.json has the ${key} alias "${alias}", but ${reason}.`,
+        stopsShadcn: false,
+      },
+    ];
+  });
 }
 
 /**
@@ -597,17 +1088,21 @@ export function projectFolders(startDir: string): string[] {
   return findProjectFolders(HOST, startDir);
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
 /** Returns undefined when the file is missing or cannot be read. */
-function readJson(file: string): Record<string, unknown> | undefined {
-  let text: string;
+function readJson(
+  file: string,
+  host?: FileHost,
+): Record<string, unknown> | undefined {
+  let text: string | undefined;
   try {
-    if (!existsSync(file)) return undefined;
-    text = readFileSync(file, "utf8");
+    if (host) text = host.readText(file);
+    else if (existsSync(file)) text = readFileSync(file, "utf8");
   } catch {
     return undefined;
   }
-  const value: unknown = parse(text);
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : undefined;
+  const value: unknown = text === undefined ? undefined : parse(text);
+  return isObject(value) ? value : undefined;
 }

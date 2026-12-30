@@ -204,7 +204,9 @@ export interface ItemReview {
   code: string;
   /**
    * Approvals that moved an earlier draft with this id away, before this item
-   * came. Empty for almost every item. A comment takes them along.
+   * came. Empty for almost every item. A comment takes them along. While nobody
+   * can tell which draft Storybook lists, a key says that instead, and the
+   * server refuses the comment. See `moves.ts`.
    */
   earlierMoves: string[];
   /** Items that this one imports directly, and the reverse. */
@@ -352,7 +354,8 @@ export type ReviewAction =
    * Deletes the approval file, and takes back the tag `agreed` of the story. It
    * moves no component back.
    */
-  | { type: "withdraw"; item: string; approvedAt: string };
+  /** `plan` is the version of the list that the dialog showed. */
+  | { type: "withdraw"; item: string; approvedAt: string; plan: string };
 
 /** Everything that the studio sends. */
 export type StudioAction = ReviewAction | CommentAction;
@@ -391,7 +394,7 @@ export interface ApprovalPlan {
 }
 
 /** What Withdraw will do. It moves no file. */
-export type WithdrawalPlan = Omit<ApprovalPlan, "version">;
+export type WithdrawalPlan = ApprovalPlan;
 
 // ---- design-approvals/<item id>.json, which the server writes and people commit
 

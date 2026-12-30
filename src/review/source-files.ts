@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import {
+  basename,
   dirname,
   join,
   relative,
@@ -13,11 +14,16 @@ import type { DesignKitConfig } from "../core/config";
 import {
   besideStyle,
   fileSpecifiers,
+  findLoadedFile,
+  type Loader,
+  loaderOf,
+  loadersOf,
   MDX_FILE,
   SCRIPT_FILE,
+  SHEET_FILE,
   STYLE_FILE,
-  STYLE_SUFFIXES,
   withoutQuery,
+  withoutTilde,
 } from "../core/imports";
 import {
   CN_TABLES,
@@ -32,7 +38,7 @@ import {
   createProjectImports,
   type FileExports,
   fileExports,
-  findImportedFile,
+  hasDecorators,
   type ModuleSpecifier,
   type ProjectImports,
   storyComponentImport,
@@ -44,6 +50,11 @@ import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside } from "./commit-files";
 import { APPROVALS_FOLDER } from "./contract";
 import { isPlainPackage } from "./package-names";
+import {
+  findPackageSources,
+  type PackageSource,
+  type PackageSources,
+} from "./package-sources";
 import { createPackageFinder, type FoundPackage } from "./packages";
 import {
   findRepository,
@@ -52,7 +63,11 @@ import {
   type Repository,
 } from "./repository";
 import { stampOf } from "./stamp";
+import { readsTags, withSameStatus } from "./status-tag";
+import { findTagReceivers } from "./tag-receivers";
 import { namesIn } from "./theme-names";
+import { createTypeSettings } from "./type-imports";
+import { isRecord } from "./values";
 
 export const STORY_SUFFIX = /\.stories\.[cm]?[jt]sx?$/;
 /** How long a first read may keep the server from other requests. */
@@ -62,8 +77,14 @@ const MAX_TURN_MS = 25;
 export interface SourceFile {
   stamp: string;
   hash: string;
+  /**
+   * From `OpenFiles.load`, `isType` is set here and in `exports` for everything
+   * that a build of the app leaves out. `inlineTypes` is then set only for an
+   * import that the settings of the app keep, so its file runs.
+   */
   imports: ModuleSpecifier[];
   exports: FileExports;
+  hasDecorators: boolean;
   /** For a story, the import of the component that its meta names. */
   component: { specifier: string; name: string | null } | null;
   /**
@@ -73,15 +94,29 @@ export interface SourceFile {
   names: ReadonlySet<string>;
   /** For a style sheet. */
   css: string | null;
+  /** Only in a commit. True when code in the file takes `tags` from an object. */
+  readsTags?: boolean;
+  /**
+   * Only in a commit, for a story and a script in `.storybook`. The imports that
+   * can get the tags from Storybook, or null when the file can show them itself.
+   */
+  tagReceivers?: readonly string[] | null;
+  /**
+   * Only in a commit, for a story with a status tag that it does not read. Its
+   * hash with one fixed status tag.
+   */
+  sameStatus?: string;
 }
 
 /** What an import leads to. */
 export type Target =
   /**
    * A file of the app, or of another package in the repository. `manifest` is
-   * the package.json that chose it, through `imports` or `exports`.
+   * the package.json that chose it, through `imports` or `exports`. `builtAs` is
+   * the built file that the import asks for, when `file` is its source. Two built
+   * files can have the same source.
    */
-  | { kind: "file"; file: string; manifest?: string }
+  | { kind: "file"; file: string; manifest?: string; builtAs?: string }
   /** The repository has the package, and the package does not have the file. */
   | { kind: "missing"; missing: MissingFile }
   /** A package in node_modules. */
@@ -89,7 +124,8 @@ export type Target =
   /**
    * Only in a commit. It does not have the file, so a build of the package
    * writes it. `files` and `quiet` are everything that the commit has of the
-   * package. The files in `quiet` count, and what they import does not.
+   * package, or what `review.packageSources` names for the file. The files in
+   * `quiet` count, and what they import does not.
    */
   | {
       kind: "built";
@@ -99,7 +135,7 @@ export type Target =
       problems: Problem[];
       chosen?: Choice;
     }
-  /** Only in a commit. */
+  /** Without a commit, only for an import in Sass or Less that leads nowhere. */
   | { kind: "unknown"; problem: Problem; chosen?: Choice }
   /** Nothing that an approval covers. */
   | { kind: "none"; chosen?: Choice };
@@ -128,9 +164,19 @@ export interface Problem {
 export interface OpenFiles {
   load: (file: string) => SourceFile | null;
   /**
-   * `isType` is true for `import type`. For a commit, a second target is what a
-   * build loads, when a package.json has another one for it. The gate reads both,
-   * because the studio shows one and the published Storybook the other.
+   * The same files with every import of a type as an import of its code. An
+   * import that only runs its file still does.
+   */
+  withTypes: () => OpenFiles;
+  /** True when a build writes types that the file imports into its code. */
+  writesTypes: (file: string) => boolean;
+  /**
+   * `isType` is true for an import that a build leaves out. A second target is
+   * what a build loads, when a package.json has another one for it. Both count,
+   * because the studio shows one and the published Storybook the other. Without a
+   * commit, only a file of the app that its own `imports` name is a second
+   * target. A package often names its source for the dev server and its built file
+   * for a build, and a review must not wait for that file.
    */
   resolveAll: (specifier: string, from: string, isType?: boolean) => Target[];
   /** False for a file of the app that an approval does not cover. */
@@ -144,11 +190,15 @@ export interface SourceFiles {
   /**
    * Loads what the entries, the theme and `.storybook` lead to, and asks Git
    * about new files. `state` stays the same while no file and no import target
-   * changes.
+   * changes. `differs` is true when an approval from 0.5.0 can have other files
+   * or hashes: a build leaves an import out, or keeps one without its names.
    */
-  open: (
-    entries: readonly string[],
-  ) => Promise<{ state: string; files: OpenFiles; storybook: string[] }>;
+  open: (entries: readonly string[]) => Promise<{
+    state: string;
+    files: OpenFiles;
+    storybook: string[];
+    differs: boolean;
+  }>;
   /** The path of a file in the hash of another file. */
   pathInHash: (file: string) => string;
   /** The path of a file in an approval. */
@@ -166,22 +216,63 @@ interface Settings {
 
 const NO_TARGET: Target = { kind: "none" };
 const NODE_MODULES = `${sep}node_modules${sep}`;
+/** Files that Node or Storybook loads for the path of a folder. */
+const FOLDER_ENTRIES = [
+  "package.json",
+  ...["index", "preset", "preview"].flatMap((name) =>
+    ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"].map(
+      (ending) => `${name}.${ending}`,
+    ),
+  ),
+];
+/** What a path in `review.packageSources` can leave out. */
+const SOURCE_ENDINGS = ".ts .tsx .mts .cts .js .jsx .mjs .cjs .json .mdx".split(
+  " ",
+);
 /** Everything else is an alias or a module that a Vite plugin makes. */
 const PACKAGE_NAME = /^(@[a-z\d][\w.-]*\/)?[a-z\d][\w.-]*$/i;
 /** Tests, Markdown and the settings of tools that write nothing into a build. */
 const QUIET_FILE =
   /(^|\/)(eslint|prettier|stylelint|vitest|jest|playwright|knip|commitlint|lint-staged)\.config\.[cm]?[jt]s$|\.(test|spec)\.[cm]?[jt]sx?$|\.md$/;
 
+/**
+ * A build of a package does not read these. When a file that counts names one of
+ * them, as in `import text from "../README.md?raw"`, it counts too.
+ */
+const UNUSED_FILE =
+  /(^|\/)(readme|changelog|contributing|licen[cs]e)(\.(md|txt))?$|\.(test|spec)\.[cm]?[jt]sx?$/i;
+
+/**
+ * A font or an image as text. It names nothing, and by chance it has the short
+ * words of many classes. A name of that length has none of the two signs, and a
+ * path has others too.
+ */
+const EMBEDDED_FILE =
+  /(?<![\w-])(?=[A-Za-z\d]*[+/])[A-Za-z\d+/]{200,}={0,2}(?![\w-])/g;
+
+/**
+ * Files of `.storybook` that no preview loads, unless another one imports them:
+ * Storybook's record of its own commands, and the page around the previews. A
+ * toolbar there can change a story, and only in that page. No review shows it.
+ */
+const NO_PREVIEW_FILE = /\.lock$|^manager(-head|-body)?\.\w+$/;
+
 export function createSourceFiles(
   {
     appDir,
     config,
     commit,
+    packageSources = {},
+    onNote = () => {},
   }: {
     appDir: string;
     config: DesignKitConfig;
     /** Reads only the files of this commit. */
     commit?: CommitFiles;
+    /** Only with `commit`, and never from a commit that nobody trusts. */
+    packageSources?: PackageSources;
+    /** Gets a whole sentence for each source that is not there. */
+    onNote?: (note: string) => void;
   },
   finder = createPackageFinder(commit),
 ): SourceFiles {
@@ -244,6 +335,12 @@ export function createSourceFiles(
     return settings;
   }
 
+  /** An approval covers nothing in `.storybook`, so this is only for a commit. */
+  const isBesidePreviews = (file: string): boolean =>
+    commit !== undefined &&
+    isInside(storybookFolder, file) &&
+    NO_PREVIEW_FILE.test(file.slice(storybookFolder.length + 1));
+
   function readSource(file: string): SourceFile | null {
     if (commit) {
       if (!commit.isSource(file) || !commit.isFile(file)) return null;
@@ -266,7 +363,8 @@ export function createSourceFiles(
     const source = {
       stamp,
       hash: hashSource(content),
-      ...parse(content, file),
+      ...parse(content, file, commit !== undefined),
+      ...(commit && parseTags(content, file, isInside(storybookFolder, file))),
     };
     cache.set(file, source);
     return source;
@@ -278,16 +376,65 @@ export function createSourceFiles(
     const found = new Map<string, string | null>();
     const outside = new Map<string, Target>();
     const built = new Map<string, Target>();
+    /** Packages with a note about a built file without an entry. */
+    const withoutEntry = new Set<string>();
     const aliases = new Map<string, (alias: string) => string[]>();
     const approvals = join(paths.appDir, APPROVALS_FOLDER);
+    const settingsFor = createTypeSettings(
+      repository?.root ?? paths.appDir,
+      commit,
+    );
+
+    const isStorybookMain = (file: string) =>
+      dirname(file) === storybookFolder &&
+      /^main\.[cm]?[jt]sx?$/.test(basename(file));
+
+    /**
+     * True for `new URL("../src", import.meta.url)`. In the config of Storybook
+     * it is the target of an alias or a public folder, and no file that a build
+     * still has to write. A folder with an entry is an addon, unless it is the
+     * one around the config.
+     */
+    const isOnlyFolder = (commit: CommitFiles, text: string, from: string) => {
+      const path = resolvePath(dirname(from), text);
+      return (
+        commit.isFolder(path) &&
+        (isInside(path, from) ||
+          !FOLDER_ENTRIES.some((name) => commit.isFile(join(path, name))))
+      );
+    };
 
     function load(file: string): SourceFile | null {
       let source = sources.get(file);
       if (source === undefined) {
         source = readSource(file);
+        if (source && commit && isStorybookMain(file)) {
+          const imports = source.imports.filter(
+            ({ text, isUrl }) => !isUrl || !isOnlyFolder(commit, text, file),
+          );
+          source = { ...source, imports };
+        }
+        // The settings can change without the file, so they are not in its cache.
+        source &&= markTypes(source, () => settingsFor(file).keepsInline);
         sources.set(file, source);
       }
       return source;
+    }
+
+    function withTypes(): OpenFiles {
+      const known = new Map<string, SourceFile | null>();
+      return {
+        ...opened,
+        load(file) {
+          let source = known.get(file);
+          if (source === undefined) {
+            source = load(file);
+            source &&= unmarkTypes(source);
+            known.set(file, source);
+          }
+          return source;
+        },
+      };
     }
 
     function resolveAll(
@@ -295,20 +442,122 @@ export function createSourceFiles(
       from: string,
       isType = false,
     ): Target[] {
+      const sheet = sheetImport(specifier, from);
+      const others = sheet ? findOthers(specifier, from, sheet.loaders) : [];
+      const isOnlyThere =
+        others.length > 0 && resolveAny(specifier, from, false) === null;
+      const all = isOnlyThere ? [] : resolveModes(specifier, from, isType);
+      for (const other of others) {
+        const isKnown = all.some((target) =>
+          target.kind === "file" && other.kind === "file"
+            ? target.file === other.file
+            : target.kind === other.kind,
+        );
+        if (!isKnown) all.push(other);
+      }
+      // A guess with nothing behind it is no path. A hidden file is something.
+      return sheet?.isGuess
+        ? all.filter(({ kind }) => kind !== "missing" && kind !== "built")
+        : all;
+    }
+
+    /** What Vite loads, for the studio and for a build. */
+    function resolveModes(
+      specifier: string,
+      from: string,
+      isType: boolean,
+    ): Target[] {
       const target = resolve(specifier, from, isType);
       // Only a package.json has another answer for a build.
-      if (!commit || /^[./]/.test(specifier)) return [target];
+      if (/^[./]/.test(specifier)) return [target];
+      if (!commit && !(specifier.startsWith("#") && isInApp(from)))
+        return [target];
       const inBuild = resolve(specifier, from, isType, true);
-      return isSameTarget(target, inBuild) ? [target] : [target, inBuild];
+      const counts =
+        !isSameTarget(target, inBuild) &&
+        (commit !== undefined ||
+          (inBuild.kind === "file" && isInApp(inBuild.file)));
+      const alias = commit ? findBuiltAlias(commit, specifier, from) : [];
+      return counts ? [target, inBuild, ...alias] : [target, ...alias];
     }
+
+    /**
+     * An alias in tsconfig.json with the name of an installed package can lead to
+     * a built file, which the commit lacks. The import then counts the files of
+     * the package, and this adds where the alias leads. When that is another file
+     * of the same package, the whole package counts. An alias to another place can
+     * be there only for the types, so nothing behind it counts. An alias can have
+     * several places, and a build takes the first one that it has written.
+     */
+    function findBuiltAlias(
+      commit: CommitFiles,
+      specifier: string,
+      from: string,
+    ): Target[] {
+      const loader = loaderOf(from);
+      const path = withoutQuery(specifier);
+      if (loader !== "script" || /^[#/]/.test(path)) return [];
+      const folder = findSettingsFolder(commit, from);
+      const listed = findAliases(commit, folder)(path);
+      const single = listed.length > 0 ? null : findWanted(path, from, loader);
+      const all = (single === null ? listed : [single]).map((file) => {
+        // A path through node_modules leads to the package's folder in the commit.
+        const [, installed, rest] =
+          /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)([\\/].*)$/.exec(
+            file,
+          ) ?? [];
+        return installed ? commit.locate(installed) + rest : file;
+      });
+      const first = all.findIndex((file) => findFile(file, loader) !== null);
+      const missing = (first < 0 ? all : all.slice(0, first)).filter(
+        // Vite loads no types.
+        (file) => commit.isSource(file) && !/\.d\.[cm]?ts$/.test(file),
+      );
+      const entry = missing.length > 0 && finder.find(path, from, loader);
+      if (!entry) return [];
+      // Only the same path is surely the same file: `index` can be `index.mjs`.
+      // The import counts what `entry` gives only when the commit has no place.
+      const isOther =
+        commit.isSource(entry.folder) &&
+        missing.some(
+          (file) =>
+            isInside(entry.folder, file) &&
+            (first >= 0 || file !== entry.target),
+        );
+      const chosen = missing
+        .map((file) => `./${toPosixPath(relative(folder, file))}`)
+        .join(" ");
+      const target = isOther ? everythingIn(entry) : NO_TARGET;
+      return [withChoice(join(folder, "tsconfig.json"), chosen, target)];
+    }
+
+    /**
+     * What someone else than Vite loads for an import in Sass. A link in a commit
+     * can hide such a file, and then the item is unknown.
+     */
+    const findOthers = (
+      specifier: string,
+      from: string,
+      loaders: readonly Loader[],
+    ): Target[] =>
+      loaders.flatMap((loader): Target[] => {
+        if (loader === loaderOf(from)) return [];
+        if (resolveAny(specifier, from, false, loader) === null) return [];
+        const target = resolve(specifier, from, false, false, loader);
+        if (target.kind === "file")
+          return [{ kind: "file", file: target.file }];
+        return target.kind === "unknown" ? [target] : [];
+      });
 
     function resolve(
       specifier: string,
       from: string,
       isType = false,
       isProduction = false,
+      loader = loaderOf(from),
     ): Target {
-      const target = resolveAny(specifier, from, isProduction);
+      const target = resolveAny(specifier, from, isProduction, loader);
+      if (target === null) return describeNowhere(specifier, from);
       if (!commit) return target;
       // A build leaves the import of a type out, so its version is no problem.
       if (isType && target.kind !== "file") return NO_TARGET;
@@ -318,34 +567,106 @@ export function createSourceFiles(
       );
     }
 
+    /** Null for an import in Sass or Less that leads nowhere. */
     function resolveAny(
       specifier: string,
       from: string,
       isProduction: boolean,
-    ): Target {
+      loader = loaderOf(from),
+    ): Target | null {
+      if (sheetImport(specifier, from)?.isUnclear) return null;
       const path = withoutQuery(specifier);
-      const isStyle = STYLE_FILE.test(from);
       // Vite looks in package.json first. An alias in tsconfig.json with the same
       // name can be there for the types.
       const mapped = path.startsWith("#")
-        ? finder.findImport(path, from, isStyle, isProduction)
+        ? finder.findImport(path, from, loader, isProduction)
         : null;
-      if (mapped) return resolveMapped(mapped, isStyle, isProduction);
-      const wanted = findWanted(path, from);
-      const file = wanted && findFile(wanted, isStyle);
+      if (mapped) return resolveMapped(mapped, loader, isProduction);
+      const wanted = findWanted(path, from, loader);
+      const file = wanted && findFile(wanted, loader);
       if (wanted !== null && file !== null) {
-        const target = follow(file);
-        return commit && target.kind === "package"
-          ? resolveInstalledPath(commit, wanted, path, from, isStyle)
-          : target;
+        const target = followPath(wanted, file, from, loader);
+        if (!commit || target.kind !== "package" || /^[./]/.test(path))
+          return target;
+        const folder = findSettingsFolder(commit, from);
+        const place = placeInCommit(commit, wanted);
+        const chosen = `./${toPosixPath(relative(folder, place))}`;
+        return withChoice(join(folder, "tsconfig.json"), chosen, target);
       }
+      if (SHEET_FILE.test(from))
+        return resolveFromSheet(path, from, loader, isProduction, wanted);
       if (/^[./#]/.test(path)) {
         if (wanted !== null) return describeMissing(wanted);
         // In a style sheet, `url(#x)` is an element of the page.
-        return commit && !isStyle ? builtBeside(from) : NO_TARGET;
+        return commit && loader === "script" ? builtBeside(from) : NO_TARGET;
       }
-      const entry = finder.find(path, from, isStyle, isProduction);
-      return resolveInPackage(entry, path, from, isStyle, wanted);
+      const entry = finder.find(path, from, loader, isProduction);
+      return resolveInPackage(entry, path, from, loader, wanted);
+    }
+
+    /**
+     * What the reader of Sass and Less says about a path. The same path can stand
+     * in an `@use` and in a `url()`.
+     */
+    function sheetImport(specifier: string, from: string) {
+      if (!SHEET_FILE.test(from)) return null;
+      const all = (load(from)?.imports ?? []).filter(
+        ({ text }) => text === specifier,
+      );
+      if (all.length === 0) return null;
+      return {
+        isUnclear: all.some((entry) => entry.isUnclear),
+        isOptional: all.every((entry) => entry.isOptional),
+        isGuess: all.every(({ rule }) => rule === "guess"),
+        loaders: all.flatMap((entry) => loadersOf(from, entry)),
+      };
+    }
+
+    /**
+     * An import in Sass or Less that is no file of the app. Null when it leads
+     * nowhere. A package without a style sheet there is no answer, because
+     * `@use "colors"` can mean a file, through `loadPaths` in the Vite config.
+     */
+    function resolveFromSheet(
+      path: string,
+      from: string,
+      loader: Loader,
+      isProduction: boolean,
+      wanted: string | null,
+    ): Target | null {
+      if (wanted !== null && !isInApp(wanted)) {
+        const target = describeMissing(wanted);
+        if (target.kind !== "none") return target;
+      }
+      if (/^[./#]/.test(path)) return null;
+      const specifier = withoutTilde(path, loader);
+      const { name, subpath } = splitPackageSpecifier(specifier) ?? {};
+      if (name === undefined || subpath === undefined) return null;
+      const entry = finder.find(specifier, from, loader, isProduction);
+      if (!entry && !finder.versions?.isAsked(name, from)) return null;
+      const manifest = entry && join(entry.folder, "package.json");
+      const isSource =
+        entry &&
+        (commit?.isSource(entry.folder) ??
+          (repository !== null && isPackageFile(manifest!, repository)));
+      const hasSheet = [entry?.target, entry && join(entry.folder, subpath)]
+        .map((at) => at && findLoadedFile(at, loader, commit?.isFile))
+        .some((file) => file && loaderOf(file) !== "script");
+      return entry && !isSource && !hasSheet
+        ? null
+        : resolveInPackage(entry, specifier, from, loader, null);
+    }
+
+    /** Nobody may approve an item by accident while a file of it is unknown. */
+    function describeNowhere(specifier: string, from: string): Target {
+      const { isUnclear, isOptional } = sheetImport(specifier, from) ?? {};
+      if (isOptional && !isUnclear) return NO_TARGET;
+      const place = commit ? commit.nameOf(from) : keyOf(from);
+      return hidden(
+        isUnclear
+          ? `${place} imports ${quote(specifier)}, and Design-Kit cannot tell which file that is. Write the whole path as one text, without a variable`
+          : `${place} imports ${quote(specifier)}, and Design-Kit finds no file for it. Write the path from ${place}, such as "../styles/colors", or use an alias from tsconfig.json. Design-Kit does not read loadPaths, includePaths, paths or aliases in the Vite config`,
+      );
     }
 
     /**
@@ -354,17 +675,20 @@ export function createSourceFiles(
      */
     function resolveMapped(
       { target, from }: { target: string; from: string },
-      isStyle: boolean,
+      loader: Loader,
       isProduction: boolean,
     ): Target {
       if (!/^\.{1,2}\//.test(target)) {
-        const entry = finder.find(target, from, isStyle, isProduction);
-        const found = resolveInPackage(entry, target, from, isStyle, null);
+        const entry = finder.find(target, from, loader, isProduction);
+        const found = resolveInPackage(entry, target, from, loader, null);
         return withChoice(from, target, found);
       }
       const wanted = join(dirname(from), target);
-      const file = findFile(wanted, isStyle);
-      const found = file === null ? describeMissing(wanted) : follow(file);
+      const file = findFile(wanted, loader);
+      const found =
+        file === null
+          ? describeMissing(wanted)
+          : followPath(wanted, file, from, loader);
       return withChoice(from, target, found);
     }
 
@@ -381,42 +705,75 @@ export function createSourceFiles(
         : target;
     }
 
-    /** For a path into node_modules, in an import or behind an alias. */
-    function resolveInstalledPath(
-      commit: CommitFiles,
+    /**
+     * `file` is what `wanted` leads to. For a commit, `wanted` can be a path into
+     * node_modules, in an import or behind an alias. Then what holds for the
+     * package holds here too, also when the package is a link to a folder of the
+     * repository.
+     */
+    function followPath(
       wanted: string,
-      path: string,
+      file: string,
       from: string,
-      isStyle: boolean,
+      loader: Loader,
     ): Target {
-      const { root, installed } = commit;
-      // The same path in every checkout. The reader finds the package from it.
-      const place = isInside(installed, wanted)
-        ? join(root, relative(installed, wanted))
-        : wanted;
-      const [, name = ""] =
-        /^.*[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/i.exec(place) ??
-        [];
-      const target = describeInstalled(toPosixPath(name), from, isStyle);
-      if (/^[./]/.test(path)) return target;
-      const folder = findSettingsFolder(commit, from);
-      const chosen = `./${toPosixPath(relative(folder, place))}`;
-      return withChoice(join(folder, "tsconfig.json"), chosen, target);
+      const target = follow(file);
+      if (!commit) return target;
+      const place = placeInCommit(commit, wanted);
+      // A path can lead through the packages of a package.
+      const steps = [
+        ...place.matchAll(
+          /[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/gi,
+        ),
+      ].map(({ index, 1: entry = "" }) => ({
+        name: toPosixPath(entry),
+        owner: join(place.slice(0, index), "package.json"),
+      }));
+      const { name } = steps.at(-1) ?? { name: "" };
+      for (const step of steps) {
+        if (commit.hasOwnCopy(step.name, step.owner)) return ownCopy(step.name);
+        const isLink = target.kind === "file" || step.name !== name;
+        const reason = isLink && describeLink(step.name, step.owner);
+        if (reason) return hidden(reason);
+      }
+      return target.kind === "package"
+        ? describeInstalled(name, from, loader)
+        : target;
     }
+
+    /** The same path in every checkout. The reader finds the package from it. */
+    const placeInCommit = ({ root, installed }: CommitFiles, path: string) =>
+      isInside(installed, path) ? join(root, relative(installed, path)) : path;
+
+    /**
+     * Why an install of the pull request can take a package of the repository
+     * from another folder than the link in the trusted checkout names.
+     */
+    function describeLink(name: string, from: string): string | null {
+      const folders = finder.versions?.foldersOf(name, from, true) ?? [];
+      return folders.length > 1
+        ? severalFolders(folders, name)
+        : (finder.versions?.problemOf(name, from, true) ?? null);
+    }
+
+    const severalFolders = (folders: readonly string[], name: string) =>
+      `${folders.length} folders have a package with the name ${name}`;
+
+    const ownCopy = (name: string) =>
+      hidden(`The commit has its own copy of ${name} in node_modules`);
 
     function describeInstalled(
       name: string,
       from: string,
-      isStyle: boolean,
+      loader: Loader,
     ): Target {
-      if (commit!.hasOwnCopy(name, from))
-        return hidden(`The commit has its own copy of ${name} in node_modules`);
-      const isPlain = isPlainPackage(name, isStyle);
+      if (commit!.hasOwnCopy(name, from)) return ownCopy(name);
+      const isPlain = isPlainPackage(name, loader);
       const folders = isPlain ? null : finder.versions?.foldersOf(name, from);
       if (folders)
         return hidden(
           folders.length > 1
-            ? `${folders.length} folders have a package with the name ${name}`
+            ? severalFolders(folders, name)
             : `No folder of the pull request has a package with the name ${name}`,
         );
       const text = isPlain ? null : finder.versions?.problemOf(name, from);
@@ -431,14 +788,14 @@ export function createSourceFiles(
       entry: FoundPackage | null,
       path: string,
       from: string,
-      isStyle: boolean,
+      loader: Loader,
       wanted: string | null,
     ): Target {
       if (commit)
-        return resolveInCommit(commit, entry, path, from, isStyle, wanted);
+        return resolveInCommit(commit, entry, path, from, loader, wanted);
       if (!entry) return wanted ? describeMissing(wanted) : NO_TARGET;
       const manifest = join(entry.folder, "package.json");
-      const target = entry.target && findFile(entry.target, isStyle);
+      const target = entry.target && findFile(entry.target, loader);
       if (target) return chosenBy(manifest, follow(target));
       const isSource =
         repository !== null && isPackageFile(manifest, repository);
@@ -462,20 +819,29 @@ export function createSourceFiles(
       entry: FoundPackage | null,
       path: string,
       from: string,
-      isStyle: boolean,
+      loader: Loader,
       wanted: string | null,
     ): Target {
       const name = splitPackageSpecifier(path)?.name ?? path;
-      const isPlain = isPlainPackage(name, isStyle);
+      const isPlain = isPlainPackage(name, loader);
+      if (hasOwnCopy(name, from)) return ownCopy(name);
       if (!entry) {
         const isAsked = finder.versions?.isAsked(name, from) ?? false;
         if (wanted !== null && !isAsked) return describeMissing(wanted);
         if (isPlain || isBuiltin(path)) return NO_TARGET;
         if (!PACKAGE_NAME.test(name)) return builtBeside(from);
         const types = `@types/${name.replace(/^@/, "").replace("/", "__")}`;
-        if (finder.find(types, from, false)) return NO_TARGET;
+        if (finder.find(types, from, "script")) return NO_TARGET;
         // Nobody asks for such a package, so it is an alias in the Vite config.
         if (!isAsked) return builtBeside(from);
+        // Nobody has to install it, so the code works without it.
+        const optional = finder.versions?.optionalOf(name, from);
+        if (optional)
+          return withChoice(
+            optional.manifest,
+            `${name} ${optional.range}`,
+            NO_TARGET,
+          );
         return {
           kind: "unknown",
           problem: {
@@ -485,10 +851,7 @@ export function createSourceFiles(
           },
         };
       }
-      if (hasOwnCopy(name, from))
-        return hidden(`The commit has its own copy of ${name} in node_modules`);
-      if (!isSource(entry.folder))
-        return describeInstalled(name, from, isStyle);
+      if (!isSource(entry.folder)) return describeInstalled(name, from, loader);
       const manifest = join(entry.folder, "package.json");
       if (!isFile(manifest))
         return hidden(
@@ -496,16 +859,19 @@ export function createSourceFiles(
         );
       const reason = hiddenBy(manifest);
       if (reason) return hidden(reason);
-      // An install of the pull request can take the package from elsewhere.
-      const change = finder.versions?.problemOf(name, from, true);
+      const change = describeLink(name, from);
       if (change) return hidden(change);
       if (entry.target !== null && !isInside(commit!.root, entry.target))
         return hidden(
           `${nameOf(manifest)} names a file outside the repository`,
         );
-      const target = entry.target && findFile(entry.target, isStyle);
+      const target = entry.target && findFile(entry.target, loader);
       if (target) return chosenBy(manifest, follow(target));
-      return entry.isType ? NO_TARGET : builtIn(entry);
+      if (entry.isType) return NO_TARGET;
+      const { target: built } = entry;
+      if (built === null) return builtIn(entry);
+      const chosen = `./${toPosixPath(relative(entry.folder, built))}`;
+      return withChoice(manifest, chosen, builtFile(entry, built, loader));
     }
 
     const hidden = (text: string): Target => ({
@@ -513,52 +879,205 @@ export function createSourceFiles(
       problem: { text, isHidden: true },
     });
 
+    /**
+     * What `review.packageSources` names for a file that the package builds. A
+     * script behind a script counts as its source, so an import of a name from an
+     * index file leads only to the file with the name. When anything about an
+     * entry is unclear, everything in the package counts.
+     */
+    function builtFile(
+      owner: { name: string; folder: string },
+      wanted: string,
+      loader: Loader,
+    ): Target {
+      // Many files can import the same one, and each search looks at every path.
+      // One folder can be installed under two names, each with its own sources.
+      const key = `${loader} ${owner.name} ${owner.folder} ${wanted}`;
+      let target = built.get(key);
+      if (!target) {
+        target = findBuiltFile(owner, wanted, loader);
+        built.set(key, target);
+      }
+      return target;
+    }
+
+    function findBuiltFile(
+      owner: { name: string; folder: string },
+      wanted: string,
+      loader: Loader,
+    ): Target {
+      const path = toPosixPath(relative(owner.folder, wanted));
+      const sources = findPackageSources(packageSources, owner.name, path);
+      if (sources === null) {
+        // Only a package without any entry leaves its README out.
+        if (!Object.hasOwn(packageSources, owner.name)) return builtIn(owner);
+        // One file is enough, because a build can write hundreds of them.
+        if (!withoutEntry.has(owner.name))
+          onNote(
+            `review.packageSources has entries for ${owner.name}, and none for ${path}. So every file of the package counts for each component that uses ${path}. Other built files of the package can lack an entry too.`,
+          );
+        withoutEntry.add(owner.name);
+        return everythingIn(owner);
+      }
+      const all = sources.map((source) => {
+        const files = sourcesAt(owner.folder, source);
+        const problem =
+          files.length === 0
+            ? "there is no such file"
+            : files.some((file) => commit!.hiddenBy(file))
+              ? "a link is on that path or in that folder"
+              : null;
+        if (problem)
+          onNote(
+            `review.packageSources names ${source.path} as the source of ${path} in ${owner.name}, and ${problem}. So every file of the package counts.`,
+          );
+        return { files, problem };
+      });
+      if (all.some(({ problem }) => problem)) return everythingIn(owner);
+      const counted = withoutApprovals(all.flatMap(({ files }) => files));
+      const [only] = counted;
+      const isModule =
+        counted.length === 1 &&
+        loader === "script" &&
+        loaderOf(only!) === "script";
+      if (!isModule) return asBuilt(owner.name, counted, []);
+      const target = follow(only!);
+      return target.kind === "file" ? { ...target, builtAs: path } : target;
+    }
+
+    /**
+     * What the commit has at a path in a package: the file, or everything in the
+     * folder. A path that lacks its extension also stands for each file that only
+     * adds one. An index file or a neighbor with another extension never stands
+     * for the rest. A link above the path is in the answer.
+     */
+    function sourcesAt(
+      folder: string,
+      { path, lacksExtension }: PackageSource,
+    ): string[] {
+      const at = join(folder, path);
+      const found = ["", ...(lacksExtension ? SOURCE_ENDINGS : [])]
+        .map((ending) => at + ending)
+        .filter((one) => isInside(folder, one) && commit!.isSource(one));
+      return found.flatMap((one) =>
+        commit!.hiddenBy(one) ? [one] : commit!.list(one),
+      );
+    }
+
+    /** An approval of an item would otherwise change its own hash. */
+    const withoutApprovals = (files: readonly string[]): string[] =>
+      [...new Set(files)].filter((file) => !isInside(approvals, file));
+
+    /**
+     * Every file that the commit has of a package, also a README. A setting can
+     * name each of them, so this is never less than what it names.
+     */
+    function everythingIn({ name, folder }: { name: string; folder: string }) {
+      const key = `everything ${folder}`;
+      let target = built.get(key);
+      if (!target) {
+        const { files, outside } = commit!.listAll(folder);
+        target = asBuilt(name, withoutApprovals(files), outside);
+        built.set(key, target);
+      }
+      return target;
+    }
+
     /** Stands for a file that the package builds. */
     function builtIn({ name, folder }: { name: string; folder: string }) {
       const known = built.get(folder);
       if (known) return known;
       const { files, outside } = commit!.listAll(folder);
-      // An approval of the item would otherwise change its own hash.
-      const counted = files.filter((file) => !isInside(approvals, file));
+      const counted = withoutUnused(withoutApprovals(files));
+      const target = asBuilt(name, counted, outside);
+      built.set(folder, target);
+      return target;
+    }
+
+    function asBuilt(
+      name: string,
+      files: readonly string[],
+      outside: readonly string[],
+    ): Target {
       const isQuiet = (file: string) => QUIET_FILE.test(toPosixPath(file));
-      const target: Target = {
+      return {
         kind: "built",
         package: name,
-        files: counted.filter((file) => !isQuiet(file)),
-        quiet: counted.filter(isQuiet),
+        files: files.filter((file) => !isQuiet(file)),
+        quiet: files.filter(isQuiet),
         problems: outside.map((file) => ({
           text: `${commit!.nameOf(file)} is a link that leads out of the repository`,
           isHidden: true,
         })),
       };
-      built.set(folder, target);
-      return target;
     }
 
-    /** For an import that leads nowhere, such as an alias in the Vite config. */
-    function builtBeside(from: string): Target {
+    function withoutUnused(all: string[]): string[] {
+      /** Several folders can have a README. */
+      const unused = new Map<string, string[]>();
+      const counted = new Set(all);
+      for (const file of all) {
+        if (!UNUSED_FILE.test(toPosixPath(file))) continue;
+        counted.delete(file);
+        const name = basename(file);
+        // An import of a script can leave the extension out.
+        for (const text of [name, withoutScriptExtension(name)])
+          unused.set(text, [...(unused.get(text) ?? []), file]);
+      }
+      if (unused.size === 0) return all;
+      const named = new Set(
+        [...counted].flatMap((file) => {
+          const text = commit!.readText(file) ?? "";
+          const read =
+            basename(file) === "package.json" ? withoutPublished(text) : text;
+          return read.match(/[\w.-]+/g) ?? [];
+        }),
+      );
+      for (const [text, paths] of unused)
+        if (named.has(text)) for (const file of paths) counted.add(file);
+      return all.filter((file) => counted.has(file));
+    }
+
+    /**
+     * For an import that leads nowhere, such as an alias in the Vite config.
+     * `wanted` is the file, when its path is known.
+     */
+    function builtBeside(from: string, wanted?: string): Target {
+      const stand = (owner: { name: string; folder: string }): Target => {
+        if (wanted === undefined) return builtIn(owner);
+        const target = builtFile(owner, wanted, loaderOf(wanted));
+        // The files stay the same when an alias leads to another built file.
+        const manifest = join(owner.folder, "package.json");
+        return withChoice(manifest, pathInHash(wanted), target);
+      };
       const owner = isInApp(from) ? null : finder.packageOf(from);
-      if (owner) return builtIn(owner);
+      if (owner) return stand(owner);
       const folder = isInApp(from) ? paths.appDir : commit!.root;
       const { name = commit!.nameOf(folder) || "the repository" } =
         finder.packageOf(join(folder, "package.json")) ?? {};
-      return builtIn({ name, folder });
+      return stand({ name, folder });
     }
 
     /** The path behind an import, which may still lack its extension. */
-    function findWanted(path: string, from: string): string | null {
-      const isFile = commit?.isFile;
+    function findWanted(
+      path: string,
+      from: string,
+      loader: Loader,
+    ): string | null {
+      const beside = besideStyle(path, from, commit?.isFile, loader);
+      // Sass and Less look there first, and Vite does it for them.
+      if (beside !== null && SHEET_FILE.test(from)) return beside;
       // An alias or a path from the root is about the app's own files.
       if (!isInApp(from))
         return /^\.{1,2}(\/|$)/.test(path)
           ? resolvePath(dirname(from), path)
           : ((commit && findOutsideAlias(commit, path, from)) ??
-              besideStyle(path, from, isFile) ??
-              (commit ? findRootFile(path) : null));
+              beside ??
+              (commit ? findRootFile(path, from, loader) : null));
       return (
         imports.resolve(path, dirname(from)) ??
-        besideStyle(path, from, isFile) ??
-        findRootFile(path)
+        beside ??
+        findRootFile(path, from, loader)
       );
     }
 
@@ -581,38 +1100,46 @@ export function createSourceFiles(
       from: string,
     ): string | null {
       if (path.startsWith("/")) return null;
-      const folder = findSettingsFolder(commit, from);
+      const find = findAliases(commit, findSettingsFolder(commit, from));
+      return chooseAliasTarget(find(path), commit);
+    }
+
+    /** Gives every place of an alias in the tsconfig.json of a folder. */
+    function findAliases(commit: CommitFiles, folder: string) {
       let find = aliases.get(folder);
       if (!find) {
         find = createAliasFinder(folder, commit);
         aliases.set(folder, find);
       }
-      return chooseAliasTarget(find(path), commit);
+      return find;
     }
 
     /** In Vite, "/src/a.ts" starts at the app folder, and "/a.png" at `public`. */
-    function findRootFile(path: string): string | null {
+    function findRootFile(
+      path: string,
+      from: string,
+      loader: Loader,
+    ): string | null {
       if (!path.startsWith("/")) return null;
       const inApp = join(paths.appDir, path);
-      return findFile(inApp, false)
+      return findFile(inApp, SHEET_FILE.test(from) ? loader : "script")
         ? inApp
         : join(paths.appDir, "public", path);
     }
 
-    function findFile(wanted: string, isStyle: boolean): string | null {
+    function findFile(wanted: string, loader: Loader): string | null {
       // The settings of a trusted package can name a path in its own checkout.
       const path =
         commit && !isInside(commit.root, wanted)
           ? commit.locate(wanted)
           : wanted;
-      const key = `${isStyle ? "css" : ""} ${path}`;
+      const key = `${loader} ${path}`;
       let file = found.get(key);
       if (file === undefined) {
-        const suffixes = isStyle ? STYLE_SUFFIXES : undefined;
         file =
           commit && !isInside(commit.root, path)
             ? null
-            : findImportedFile(path, suffixes, commit?.isFile);
+            : findLoadedFile(path, loader, commit?.isFile);
         found.set(key, file);
       }
       return file;
@@ -622,7 +1149,9 @@ export function createSourceFiles(
       if (commit) {
         const at = commit.locate(file);
         if (!commit.isSource(at)) return { kind: "package" };
-        if (isInside(storybookFolder, at)) return NO_TARGET;
+        // Everything else there counts for every item already.
+        if (isInside(storybookFolder, at) && !isBesidePreviews(at))
+          return NO_TARGET;
         const reason = commit.hiddenBy(at);
         return reason ? hidden(reason) : { kind: "file", file: at };
       }
@@ -662,7 +1191,7 @@ export function createSourceFiles(
         // only to know which of them exclude each other.
         return isTable || isInside(storybookFolder, wanted)
           ? NO_TARGET
-          : builtBeside(wanted);
+          : builtBeside(wanted, wanted);
       }
       if (!repository || !isPackageFile(wanted, repository)) return NO_TARGET;
       // A path to types leads to nothing in Vite, and nothing is missing.
@@ -693,7 +1222,13 @@ export function createSourceFiles(
         return commit.isFile(path) ? follow(path) : describeMissing(path);
       return isFollowed(path) ? { kind: "file", file: path } : NO_TARGET;
     }
-    return { load, resolveAll, isFollowed, resolvePath: resolveConfigPath };
+    const opened: OpenFiles = {
+      ...{ load, withTypes, resolveAll, isFollowed },
+      resolvePath: resolveConfigPath,
+      writesTypes: (file) =>
+        load(file)?.hasDecorators === true && settingsFor(file).writesMetadata,
+    };
+    return opened;
   }
 
   return {
@@ -704,24 +1239,36 @@ export function createSourceFiles(
       finder.refresh();
       const current = readSettings();
       const storybook = commit
-        ? // Storybook's record of its own commands changes no story.
-          commit.list(storybookFolder).filter((file) => !file.endsWith(".lock"))
+        ? commit.list(storybookFolder).filter((file) => !isBesidePreviews(file))
         : listStorybookFiles(storybookFolder);
       const files = openFiles(current);
       const found = new Set([...entries, paths.theme, ...storybook]);
       const quiet = new Set<string>();
       const state = [current.stamp, String(finder.version())];
+      let differs = false;
       let turn = performance.now();
       for (const file of found) {
         const source = files.load(file);
         state.push(file, source?.stamp ?? "");
+        if (files.writesTypes(file)) state.push("writes types");
+        // The files behind a type are often in no item. This reads them because
+        // their names decide which export of an index file counts, and because an
+        // approval from 0.5.0 has them.
         const targets = (source?.imports ?? []).flatMap(
-          ({ text, isSearched, isType }) =>
-            files
-              .resolveAll(text, file, isType)
-              .map((target) => ({ target, isSearched })),
+          ({ text, names, isSearched, isType, inlineTypes }) => {
+            state.push(isType ? "type" : (inlineTypes ?? ""));
+            if (inlineTypes !== undefined) differs = true;
+            return files.resolveAll(text, file, isType).map((target) => ({
+              ...{ target, isSearched, isType },
+              isWhole: !names && !isSearched && !isType,
+            }));
+          },
         );
-        for (const { target, isSearched } of targets) {
+        for (const { target, isSearched, isType, isWhole } of targets) {
+          if (isWhole && target.kind === "file")
+            differs ||= files.load(target.file)?.exports.isIndex === true;
+          if (isType && target.kind !== "package" && target.kind !== "none")
+            differs = true;
           switch (target.kind) {
             case "built":
               if (!isSearched)
@@ -763,12 +1310,16 @@ export function createSourceFiles(
         const ignored = await findIgnored(paths.appDir, asked);
         for (const file of asked) current.ignored.set(file, ignored.has(file));
       }
-      return { state: state.join("\n"), files, storybook };
+      return { state: state.join("\n"), files, storybook, differs };
     },
   };
 }
 
-/** The target of one built package is always the same object. */
+/** The path can be code with quotes of its own. */
+const quote = (text: string): string =>
+  text.includes('"') ? text : `"${text}"`;
+
+/** The target of a whole built package is always the same object. */
 const isSameTarget = (a: Target, b: Target): boolean =>
   a === b || (a.kind === b.kind && JSON.stringify(a) === JSON.stringify(b));
 
@@ -776,24 +1327,89 @@ const NONE = { ui: null, components: null, hooks: null, utils: null } as const;
 const NO_NAMES: ReadonlySet<string> = new Set();
 const NO_CONTENT = Buffer.alloc(0);
 
+/**
+ * Decides about each import and export that has only types. `keepsInline` says
+ * whether a build keeps `import { type T }`.
+ */
+function markTypes(source: SourceFile, keepsInline: () => boolean): SourceFile {
+  return changeMarks(source, ({ isType, inlineTypes }) => {
+    if (isType) return { isType };
+    if (inlineTypes === undefined) return {};
+    // Vite keeps `import {} from` with every setting.
+    if (inlineTypes === "none") return { inlineTypes };
+    if (!keepsInline()) return { isType: true };
+    // Vite 8 leaves out the export, and TypeScript keeps it. So the file that
+    // has the type counts, and not everything that would run with it.
+    return inlineTypes === "export" ? {} : { inlineTypes };
+  });
+}
+
+/** Makes every import of a type an import of its code. */
+const unmarkTypes = (source: SourceFile): SourceFile =>
+  changeMarks(source, ({ inlineTypes }) =>
+    inlineTypes ? { inlineTypes } : {},
+  );
+
+type TypeMarks = Pick<ModuleSpecifier, "isType" | "inlineTypes">;
+
+function changeMarks(
+  source: SourceFile,
+  change: (marks: TypeMarks) => TypeMarks,
+): SourceFile {
+  const { imports } = source;
+  if (!imports.some((entry) => entry.isType || entry.inlineTypes))
+    return source;
+  function mark<Entry extends TypeMarks>(entry: Entry) {
+    const { isType: _type, inlineTypes: _inline, ...rest } = entry;
+    return { ...rest, ...change(entry) };
+  }
+  return {
+    ...source,
+    imports: imports.map(mark),
+    exports: {
+      ...source.exports,
+      reExports: source.exports.reExports.map(mark),
+    },
+  };
+}
+
+/** A package.json without `files`, which only says what npm publishes. */
+function withoutPublished(text: string): string {
+  try {
+    const value: unknown = JSON.parse(text);
+    return JSON.stringify(isRecord(value) ? { ...value, files: null } : value);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Approvals from 0.5.0 have the names of an embedded file too, so only the check
+ * of a commit leaves them out.
+ */
 function parse(
   content: Buffer,
   file: string,
+  isCommit = false,
 ): Omit<SourceFile, "stamp" | "hash"> {
   // An image or a font names nothing.
   const text = content.includes(0) ? null : content.toString("utf8");
   const isScript = SCRIPT_FILE.test(file);
   const isStyle = STYLE_FILE.test(file);
   const imports =
-    text !== null && (isScript || isStyle || MDX_FILE.test(file))
+    text !== null &&
+    (isScript || isStyle || SHEET_FILE.test(file) || MDX_FILE.test(file))
       ? fileSpecifiers(text, file)
       : [];
+  // A guess can be the name of a token, and a promotion does not change it.
+  const paths = imports.filter(({ rule }) => rule !== "guess");
   return {
     imports,
     exports:
       text !== null && isScript
         ? fileExports(text, file)
         : { names: new Set(), reExports: [], isIndex: false },
+    hasDecorators: text !== null && isScript && hasDecorators(text, file),
     component:
       text !== null && STORY_SUFFIX.test(file)
         ? storyComponentImport(text, file)
@@ -801,8 +1417,32 @@ function parse(
     names:
       text === null
         ? NO_NAMES
-        : namesIn(replaceSpecifiers(text, imports, () => "")),
+        : namesIn(
+            replaceSpecifiers(text, paths, () => "").replace(
+              isCommit ? EMBEDDED_FILE : /$^/,
+              " ",
+            ),
+          ),
     css: isStyle ? text : null,
+  };
+}
+
+/** Approvals of the studio have the hash of a story as it is. */
+function parseTags(
+  content: Buffer,
+  file: string,
+  isSetup: boolean,
+): Pick<SourceFile, "readsTags" | "tagReceivers" | "sameStatus"> {
+  if (content.includes(0)) return { readsTags: false };
+  const text = content.toString("utf8");
+  const isStory = STORY_SUFFIX.test(file);
+  const same = isStory ? withSameStatus(content, file) : null;
+  return {
+    readsTags: readsTags(text, file),
+    ...((same || (isSetup && SCRIPT_FILE.test(file))) && {
+      tagReceivers: findTagReceivers(text, file, isStory),
+    }),
+    ...(same && { sameStatus: hashSource(same) }),
   };
 }
 

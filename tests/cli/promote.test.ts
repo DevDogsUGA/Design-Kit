@@ -1192,6 +1192,65 @@ export const X = [A, B, styles, load, computed, cn];
     );
   });
 
+  // TypeScript adds no extension to an entry of "imports".
+  it.each([
+    [{ "#ui": `./${UI}/index.ts` }, "./components/ui/button"],
+    [{ "#ui/*": `./${UI}/*` }, "./components/ui/button"],
+    [{ "#ui/*": `./${UI}/*.tsx` }, "#ui/button"],
+    [{ "#ui/*": `./${UI}/*.ts` }, "./components/ui/button"],
+    [
+      { "#ui/*": `./${UI}/*.tsx`, "#ui/button": "./src/legacy/button.tsx" },
+      "./components/ui/button",
+    ],
+    // A build loads another file than the dev server.
+    [
+      {
+        "#ui/*": {
+          production: "./src/legacy/*.tsx",
+          default: `./${UI}/*.tsx`,
+        },
+      },
+      "./components/ui/button",
+    ],
+  ])("writes an import that works for %j", async (imports, expected) => {
+    configure(UI, "#ui");
+    write("package.json", {
+      ...{ name: "app", packageManager: "pnpm@12.21.0", imports },
+    });
+    draft("button");
+    write("src/legacy/button.tsx", "");
+    write("src/app.tsx", 'import { X } from "~/components/ui-draft/button";\n');
+    const plan = await promote("button", { dryRun: true });
+    const result = await promote("button");
+    expect(result.updated).toContain("src/app.tsx");
+    expect(plan.updated).toEqual(result.updated);
+    expect(read("src/app.tsx")).toBe(`import { X } from "${expected}";\n`);
+  });
+
+  it("follows imports of a draft through an entry in package.json", async () => {
+    configure(UI, "#ui");
+    write("package.json", {
+      ...{ name: "app", packageManager: "pnpm@12.21.0" },
+      imports: {
+        "#ui/*": `./${UI}/*.tsx`,
+        "#drafts/*": `./${DRAFT}/*.tsx`,
+        "#icon": `./${DRAFT}/button.icon.ts`,
+      },
+    });
+    draft("button");
+    write(`${DRAFT}/button.icon.ts`, "export const icon = 1;\n");
+    draft("card", 'import "#drafts/button";\nexport const X = 1;\n');
+    write("src/app.tsx", 'import "#drafts/button";\nimport "#icon";\n');
+    expect((await promote("card")).diagnostics).toContainEqual(
+      expect.objectContaining({ id: "promote.draft-dependency" }),
+    );
+    await promote("button");
+    expect(read("src/app.tsx")).toBe(
+      'import "#ui/button";\nimport "./components/ui/button.icon";\n',
+    );
+    expect(read(`${DRAFT}/card.tsx`)).toContain('import "#ui/button";');
+  });
+
   it("rewrites module code in MDX, and leaves examples and text alone", async () => {
     draft("button");
     const page = (specifier: string) => `---
@@ -1281,6 +1340,103 @@ import "${specifier}";
     );
     expect(read("src/ui/dialog.css")).toBe(
       '@reference "../app.css";\n@import "tailwindcss";\n.a { background: url("../a.png"); }\n',
+    );
+  });
+
+  it("keeps the imports in Sass and Less, also to and from other files", async () => {
+    configure("src/ui", "~/ui");
+    draft("card");
+    write(
+      `${DRAFT}/card.module.scss`,
+      `@use "../../styles/tones" as t;
+@use "shared";
+@use './parts';
+@import "card.vars", "./card.vars.scss", "~/components/ui-draft/card.vars";
+@import "../../themes/#{$name}";
+@use "sass:math";
+// @use "shared";
+.a { background: url("../../a.png"), url(shared.png#b), url("#{$name}/b.png"); }
+`,
+    );
+    write(`${DRAFT}/shared.png`, "");
+    write(`${DRAFT}/card.vars.scss`, "");
+    write(`${DRAFT}/_shared.scss`, "");
+    write(`${DRAFT}/parts/_index.scss`, "");
+    write("src/styles/_tones.scss", "");
+    write(`${DRAFT}/card.print.sass`, "@import ../../styles/tones, shared\n");
+    write(`${DRAFT}/card.less`, '@import (reference) "shared-less";\n');
+    write(`${DRAFT}/shared-less.less`, "");
+    // These two stay where they are.
+    write(`${DRAFT}/dialog.scss`, '@use "card.vars" as *;\n');
+    write("src/page.less", '@import "components/ui-draft/card";\n');
+    const result = await promote("card");
+    expect(read("src/ui/card.module.scss")).toBe(
+      `@use "../styles/tones" as t;
+@use "../components/ui-draft/shared";
+@use '../components/ui-draft/parts';
+@import "card.vars", "./card.vars.scss", "~/ui/card.vars";
+@import "../../themes/#{$name}";
+@use "sass:math";
+// @use "shared";
+.a { background: url("../a.png"), url(../components/ui-draft/shared.png#b), url("#{$name}/b.png"); }
+`,
+    );
+    expect(read("src/ui/card.print.sass")).toBe(
+      "@import ../styles/tones, ../components/ui-draft/shared\n",
+    );
+    expect(read("src/ui/card.less")).toBe(
+      '@import (reference) "../components/ui-draft/shared-less";\n',
+    );
+    expect(read(`${DRAFT}/dialog.scss`)).toBe(
+      '@use "../../ui/card.vars" as *;\n',
+    );
+    expect(read("src/page.less")).toBe('@import "./ui/card";\n');
+    expect(result.updated).toEqual([`${DRAFT}/dialog.scss`, "src/page.less"]);
+  });
+
+  it("keeps a path in Sass with spaces, escapes or percent codes", async () => {
+    configure("src/ui", "~/ui");
+    draft("card");
+    write(
+      `${DRAFT}/card.module.scss`,
+      `@use "my dep" as a;
+@use "my%20dep" as b;
+.a { background: url("../../a (1).png"), url(../../a\\ \\(1\\).png), url("./gone\\ .png"); }
+.b { background: url("card.a b.png"), url(card.a\\ b.png); }
+`,
+    );
+    write(`${DRAFT}/card.a b.png`, "");
+    write(`${DRAFT}/_my dep.scss`, "");
+    await promote("card");
+    expect(read("src/ui/card.module.scss")).toBe(
+      `@use "../components/ui-draft/my dep" as a;
+@use "../components/ui-draft/my%20dep" as b;
+.a { background: url("../a (1).png"), url(../a%20%281%29.png), url("../components/ui-draft/gone%20.png"); }
+.b { background: url("card.a b.png"), url(card.a\\ b.png); }
+`,
+    );
+  });
+
+  it("changes only a text that is an import in Sass", async () => {
+    configure("src/ui", "~/ui");
+    draft("card");
+    write(
+      `${DRAFT}/card.module.scss`,
+      `@use "lib";
+@import "only";
+@mixin load-css($a) { content: $a; }
+.a { @include load-css("shared"); @include lib.load-css("shared"); }
+`,
+    );
+    for (const file of ["_lib.scss", "_only.import.scss", "_shared.scss"])
+      write(`${DRAFT}/${file}`, "");
+    await promote("card");
+    expect(read("src/ui/card.module.scss")).toBe(
+      `@use "../components/ui-draft/lib";
+@import "../components/ui-draft/only";
+@mixin load-css($a) { content: $a; }
+.a { @include load-css("shared"); @include lib.load-css("shared"); }
+`,
     );
   });
 

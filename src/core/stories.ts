@@ -11,6 +11,7 @@ import {
 import { fileURLToPath } from "node:url";
 import type * as TsMorph from "ts-morph";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
+import { readBindings, withoutTypes } from "./bindings";
 import {
   type ComponentsConfig,
   type ResolvedProjectPaths,
@@ -243,7 +244,8 @@ export function transformRegistryStory(
 
 /**
  * Sets the only status tag of the story meta. Other tags, comments, and
- * formatting stay. Throws `StoryMetaError` when the tags are not literal.
+ * formatting stay. Throws `StoryMetaError` when the tags are not literal, or when
+ * the change would reach more than the tags of the meta.
  */
 export function setStoryStatus(
   content: string,
@@ -295,9 +297,15 @@ export function setStoryStatus(
         text: `${last ? ", " : ""}"${status}"`,
       });
     }
+    assertOnlyTags(ts, file, property, edits);
   }
 
   const result = applyTextEdits(content, edits);
+  if (result !== content && readsTagsOf(ts, file, meta)) {
+    throw new StoryMetaError(
+      "The story reads the tags of its meta, and uses them for more than the tags.",
+    );
+  }
   const tags = readMetaTags(result, fileName);
   if (STATUS_TAGS.some((tag) => tags.has(tag) !== (tag === status))) {
     throw new StoryMetaError(
@@ -305,6 +313,177 @@ export function setStoryStatus(
     );
   }
   return result;
+}
+
+/**
+ * A tag can come from a constant. An edit of that constant would also change a
+ * label, an export or another story that uses it. Throws for such a constant, and
+ * for one that a constant like that is made of.
+ */
+function assertOnlyTags(
+  ts: Ts,
+  file: SourceFile,
+  tags: Node,
+  edits: readonly TextEdit[],
+): void {
+  const holds = (node: Node, position: number) =>
+    position >= node.getStart(file) && position <= node.getEnd();
+  const constants = file.statements.flatMap((statement) =>
+    ts.isVariableStatement(statement)
+      ? statement.declarationList.declarations.map((node) => ({
+          node,
+          isExported: statement.modifiers?.some(
+            ({ kind }) => kind === ts.SyntaxKind.ExportKeyword,
+          ),
+        }))
+      : [],
+  );
+  const constantAt = (position: number) =>
+    constants.find(({ node }) => holds(node, position));
+  const uses = identifiersOf(ts, file);
+  // It grows while the loop runs.
+  const changed = new Set(
+    edits
+      .filter(({ start }) => !holds(tags, start))
+      .map(({ start }) => constantAt(start)),
+  );
+  for (const constant of changed) {
+    const name = constant?.node.name;
+    if (!constant || !name || !ts.isIdentifier(name)) {
+      throw new StoryMetaError("The story meta tags are not in one place.");
+    }
+    const places = uses
+      .filter((use) => use !== name && use.text === name.text)
+      .map((use) => use.getStart(file))
+      .filter((position) => !holds(tags, position))
+      .map(constantAt);
+    if (constant.isExported || places.includes(undefined)) {
+      throw new StoryMetaError(
+        `The tag comes from the constant "${name.text}", and the story uses that for more than the tags.`,
+      );
+    }
+    for (const place of places) changed.add(place);
+  }
+}
+
+/**
+ * True for `meta.tags`, `const { tags } = meta` or `label(meta)` anywhere but in
+ * other tags. The new tag could then change what the story shows. It follows the
+ * meta to other names, and each use that it does not know may read the tags.
+ */
+function readsTagsOf(ts: Ts, file: SourceFile, meta: Node): boolean {
+  const name = file.statements
+    .flatMap((statement) =>
+      ts.isVariableStatement(statement)
+        ? [...statement.declarationList.declarations]
+        : [],
+    )
+    .find(
+      (node) =>
+        node.getStart(file) <= meta.getStart(file) &&
+        meta.getEnd() <= node.getEnd(),
+    )?.name;
+  if (!name || !ts.isIdentifier(name)) return false;
+
+  const bindings = readBindings(ts, file);
+  const keyOf = (node: Node | undefined): string | null =>
+    node !== undefined &&
+    (ts.isIdentifier(node) || ts.isStringLiteralLike(node))
+      ? node.text
+      : null;
+  /** In the tags of a story, and not in a value such as `args: { tags }`. */
+  const isInTags = (node: Node): boolean =>
+    !ts.isSourceFile(node) &&
+    ((ts.isPropertyAssignment(node) &&
+      keyOf(node.name) === "tags" &&
+      !ts.isPropertyAssignment(withoutTypes(ts, node.parent).parent)) ||
+      isInTags(node.parent));
+  /** Every name of the meta. It grows while the loop runs. */
+  const names = new Set<Node>([bindings.find(name) ?? name]);
+
+  /** Follows one use of the meta. True when the tags can be read there. */
+  function isReadAt(use: Node): boolean {
+    const node = withoutTypes(ts, use);
+    const { parent } = node;
+    if (
+      (ts.isPropertyAccessExpression(parent) ||
+        ts.isElementAccessExpression(parent)) &&
+      parent.expression === node
+    ) {
+      const key = ts.isPropertyAccessExpression(parent)
+        ? parent.name.text
+        : ts.isStringLiteralLike(parent.argumentExpression)
+          ? parent.argumentExpression.text
+          : null;
+      // `meta.input` is the same object.
+      return key === "input"
+        ? isReadAt(parent)
+        : key === null || key === "tags";
+    }
+    if (
+      (ts.isVariableDeclaration(parent) ||
+        ts.isParameter(parent) ||
+        ts.isBindingElement(parent)) &&
+      parent.initializer === node
+    )
+      return isReadBy(parent.name);
+    if (
+      ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      // `alias = other` says nothing about the meta.
+      if (parent.left === node) return false;
+      const target = ts.isIdentifier(parent.left)
+        ? bindings.find(parent.left)
+        : undefined;
+      return target === undefined || isReadBy(target);
+    }
+    return !(
+      ts.isExportAssignment(parent) ||
+      ts.isExportSpecifier(parent) ||
+      ts.isTypeQueryNode(parent) ||
+      ts.isExpressionStatement(parent)
+    );
+  }
+
+  /** The same for the names that get the meta. */
+  function isReadBy(target: TsMorph.ts.BindingName): boolean {
+    if (ts.isIdentifier(target)) {
+      // A `var` can declare a name again. Its uses lead to the first one.
+      names.add(bindings.find(target) ?? target);
+      return false;
+    }
+    if (ts.isArrayBindingPattern(target)) return true;
+    return target.elements.some((part) => {
+      const key = keyOf(part.propertyName ?? part.name);
+      if (part.dotDotDotToken || key === null || key === "tags") return true;
+      return key === "input" && isReadBy(part.name);
+    });
+  }
+
+  const uses = bindings.uses.filter((use) => !isInTags(use));
+  for (const one of names)
+    if (uses.some((use) => bindings.find(use) === one && isReadAt(use)))
+      return true;
+  return false;
+}
+
+/** Every name that stands for a value, and no key of an object. */
+function identifiersOf(ts: Ts, file: SourceFile): TsMorph.ts.Identifier[] {
+  const found: TsMorph.ts.Identifier[] = [];
+  const visit = (node: Node): void => {
+    if (ts.isIdentifier(node)) {
+      const { parent } = node;
+      const isKey =
+        (ts.isPropertyAssignment(parent) ||
+          ts.isPropertyAccessExpression(parent)) &&
+        parent.name === node;
+      if (!isKey) found.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
 }
 
 /** Finds the status tags of an array, and of the literal arrays it spreads. */
@@ -437,7 +616,7 @@ export function openStories(
   });
 }
 
-function findMetaObject(
+export function findMetaObject(
   ts: Ts,
   file: SourceFile,
 ): TsMorph.ts.ObjectLiteralExpression | undefined {
@@ -453,8 +632,12 @@ function findMetaObject(
     exported?.expression ??
     (local === undefined ? undefined : variables.get(local)) ??
     [...variables.values()].find((value) => isMetaCall(ts, value));
+  // `const meta = preview.meta(meta)` leads back to itself.
+  const seen = new Set<Expression>();
   while (meta) {
     meta = resolveValue(ts, file, meta);
+    if (seen.has(meta)) return undefined;
+    seen.add(meta);
     if (ts.isObjectLiteralExpression(meta)) return meta;
     meta = isMetaCall(ts, meta) ? meta.arguments[0] : undefined;
   }
@@ -473,7 +656,7 @@ function isMetaCall(
 }
 
 /** Follows type assertions and top-level variables to the value they hold. */
-function resolveValue(
+export function resolveValue(
   ts: Ts,
   file: SourceFile,
   expression: Expression,
@@ -1218,7 +1401,7 @@ function typeNames(ts: Ts, file: SourceFile): Set<string> {
 }
 
 /** Lists exported values in source order. `local` is the name in the file. */
-function exportedNames(
+export function exportedNames(
   ts: Ts,
   file: SourceFile,
 ): { name: string; local: string }[] {
@@ -1315,7 +1498,10 @@ export function applyTextEdits(
   return result;
 }
 
-/** Text of a module specifier. The positions leave out its quotes. */
+/**
+ * Text of a module specifier. The positions leave out its quotes. In Sass and
+ * Less, the file can have the path with escapes, and `text` is without them.
+ */
 export interface ModuleSpecifier {
   text: string;
   start: number;
@@ -1327,8 +1513,30 @@ export interface ModuleSpecifier {
   names?: string[];
   /** Set for `@source`, whose files Tailwind only searches for class names. */
   isSearched?: true;
+  /** Set for `new URL("./x", import.meta.url)`, which can name a folder. */
+  isUrl?: true;
   /** Set for `import type` and `export type`, which a build leaves out. */
   isType?: true;
+  /**
+   * Set when each name has a `type` of its own: "import" for
+   * `import { type A } from`, and "export" for `export { type A } from`. The
+   * settings of the app decide whether a build leaves it out. "none" is for
+   * `import {} from`, which Vite always keeps.
+   */
+  inlineTypes?: "import" | "export" | "none";
+  /**
+   * Only in Sass and Less. An `@import` in Sass looks for other files than `@use`
+   * does. "asset" is an image or a font. "guess" is a text that is a path only
+   * when a file is there, because nothing shows who has the mixin that takes it.
+   */
+  rule?: "use" | "import" | "asset" | "guess";
+  /**
+   * Only in Sass and Less, for a path that no file has as it stands there. It
+   * has a variable, or it is code that makes a path.
+   */
+  isUnclear?: true;
+  /** Only in Sass and Less, for a file that may be missing. */
+  isOptional?: true;
 }
 
 const MOCK_METHODS =
@@ -1347,28 +1555,29 @@ export function moduleSpecifiers(
   const ts = loadTs();
   const file = parseSource(ts, content, fileName);
   const found: ModuleSpecifier[] = [];
-  const add = (node: Node | undefined, names?: string[], isType = false) => {
+  const add = (
+    node: Node | undefined,
+    names?: string[],
+    type: TypeMark & Pick<ModuleSpecifier, "isUrl"> = {},
+  ) => {
     if (node && ts.isStringLiteralLike(node)) {
       found.push({
         text: node.text,
         start: node.getStart(file) + 1,
         end: node.getEnd() - 1,
         ...(names && { names }),
-        ...(isType && { isType }),
+        ...type,
       });
     }
   };
   const visit = (node: Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      const isType = ts.isImportDeclaration(node)
-        ? node.importClause?.isTypeOnly
-        : node.isTypeOnly;
-      add(node.moduleSpecifier, namesTaken(ts, node), isType);
+      add(node.moduleSpecifier, namesTaken(ts, node), typeMark(ts, node));
     } else if (ts.isExternalModuleReference(node)) {
       add(node.expression);
     } else if (ts.isImportTypeNode(node)) {
       if (ts.isLiteralTypeNode(node.argument))
-        add(node.argument.literal, undefined, true);
+        add(node.argument.literal, undefined, { isType: true });
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (
@@ -1380,7 +1589,7 @@ export function moduleSpecifiers(
         add(node.arguments[0]);
       }
     } else if (isFileUrl(ts, node)) {
-      add(node.arguments?.[0]);
+      add(node.arguments?.[0], undefined, { isUrl: true });
     }
     ts.forEachChild(node, visit);
   };
@@ -1404,6 +1613,39 @@ function isFileUrl(ts: Ts, node: Node): node is TsMorph.ts.NewExpression {
     base.name.text === "url" &&
     ts.isMetaProperty(base.expression)
   );
+}
+
+type TypeMark = Pick<ModuleSpecifier, "isType" | "inlineTypes">;
+
+/** Empty when the statement also takes a value, or names nothing in braces. */
+function typeMark(
+  ts: Ts,
+  node: TsMorph.ts.ImportDeclaration | TsMorph.ts.ExportDeclaration,
+): TypeMark {
+  const isImport = ts.isImportDeclaration(node);
+  if (isImport ? node.importClause?.isTypeOnly : node.isTypeOnly)
+    return { isType: true };
+  const names = isImport
+    ? node.importClause?.name === undefined
+      ? node.importClause?.namedBindings
+      : undefined
+    : node.exportClause;
+  if (!names || !(ts.isNamedImports(names) || ts.isNamedExports(names)))
+    return {};
+  if (names.elements.length === 0)
+    return isImport ? { inlineTypes: "none" } : {};
+  return [...names.elements].every(({ isTypeOnly }) => isTypeOnly)
+    ? { inlineTypes: isImport ? "import" : "export" }
+    : {};
+}
+
+/** True when a class in the file has a decorator, such as `@prop size: T`. */
+export function hasDecorators(content: string, fileName: string): boolean {
+  if (!content.includes("@")) return false;
+  const ts = loadTs();
+  const visit = (node: Node): boolean =>
+    ts.isDecorator(node) || ts.forEachChild(node, visit) === true;
+  return visit(parseSource(ts, content, fileName));
 }
 
 /** Undefined for `import "x"`, `import * as x`, and `export *`. */
@@ -1430,7 +1672,7 @@ function namesTaken(
 }
 
 /** One `export ... from` entry. */
-export interface ReExport {
+export interface ReExport extends TypeMark {
   specifier: string;
   /** The exported name. Null for `export *`. */
   name: string | null;
@@ -1444,6 +1686,11 @@ export interface FileExports {
   reExports: ReExport[];
   /** True when the file only exports from other files. */
   isIndex: boolean;
+  /**
+   * Such as "use client", as the file writes them. A string after other code is
+   * no directive. Not set for a file without one.
+   */
+  directives?: string[];
 }
 
 /** Reads what a script file exports, and which files that comes from. */
@@ -1452,6 +1699,7 @@ export function fileExports(content: string, fileName: string): FileExports {
   const file = parseSource(ts, content, fileName);
   const names = new Set<string>();
   const reExports: ReExport[] = [];
+  const directives: string[] = [];
   let isIndex = true;
   for (const statement of file.statements) {
     if (ts.isExportDeclaration(statement)) {
@@ -1461,7 +1709,10 @@ export function fileExports(content: string, fileName: string): FileExports {
       const add = (name: string | null, source: string | null) => {
         if (name !== null) names.add(name);
         if (specifier !== undefined)
-          reExports.push({ specifier, name, source });
+          reExports.push({
+            ...{ specifier, name, source },
+            ...typeMark(ts, statement),
+          });
       };
       if (!clause) add(null, null);
       else if (ts.isNamespaceExport(clause)) add(clause.name.text, null);
@@ -1478,6 +1729,8 @@ export function fileExports(content: string, fileName: string): FileExports {
       ts.isExpressionStatement(statement) &&
       ts.isStringLiteral(statement.expression)
     ) {
+      if (statement === file.statements[directives.length])
+        directives.push(statement.expression.getText(file).slice(1, -1));
       continue;
     }
     isIndex = false;
@@ -1505,7 +1758,10 @@ export function fileExports(content: string, fileName: string): FileExports {
       if (statement.name) names.add(statement.name.text);
     }
   }
-  return { names, reExports, isIndex: isIndex && reExports.length > 0 };
+  return {
+    ...{ names, reExports, isIndex: isIndex && reExports.length > 0 },
+    ...(directives.length > 0 && { directives }),
+  };
 }
 
 /**

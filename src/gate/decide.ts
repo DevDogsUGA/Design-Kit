@@ -2,7 +2,7 @@
  * Says whether the design review of a pull request passed. It is one pure
  * function over plain data, and this file runs in a browser too.
  */
-import type { HostComment, Person, Role } from "../host/types";
+import type { ChangeBelow, HostComment, Person, Role } from "../host/types";
 import { cutText, sortComments } from "../host/values";
 import { type ReadRecord, readRecord, type RecordItem } from "./record";
 
@@ -15,6 +15,11 @@ export type DecideItem =
 export interface DecideInput {
   items: readonly DecideItem[];
   comments: readonly HostComment[];
+  /**
+   * The open changes below this one in a stack. An approval there counts here for
+   * the same content. Empty when there is none.
+   */
+  below?: readonly ChangeBelow[];
   /**
    * By the id of the person, for everyone in `listReviewers`. A person who is
    * not in it has no role.
@@ -53,6 +58,13 @@ export interface DecisionLine {
   state: "approved" | "waiting" | "changes-requested" | "unknown";
   /** Whole sentences. */
   reasons: string[];
+  /** Only approvals of a change below count for it. */
+  isFromBelow?: true;
+  /**
+   * Who asks for a change to it in a change below, in whole sentences. An
+   * approval of this change still counts. Missing when nobody does.
+   */
+  requestedBelow?: string[];
 }
 
 const TEXT_LENGTH = 140;
@@ -78,28 +90,52 @@ export function listReviewers(comments: readonly HostComment[]): Person[] {
 export function decide({
   items,
   comments,
+  below = [],
   roles,
   author,
   settings,
 }: DecideInput): Decision {
   // Rule 1.
-  const reviews = readNewest(comments).filter(({ person }) => {
+  const canReview = ({ person }: Review) => {
     const role = roles.get(person.id);
     return role === "write" || role === "admin";
-  });
-  const votes = reviews.flatMap(({ person, comment, read }) =>
-    read.kind === "record" && !comment.isEdited
-      ? [{ person, items: new Map(read.record.items.map((i) => [i.story, i])) }]
-      : [],
-  );
+  };
+  const reviews = readNewest(comments).filter(canReview);
+  const votes = listVotes(reviews);
   const canApprove = ({ id }: Person) =>
     settings.authorCanApprove || id !== author?.id;
+  const lower = below.map((change) => ({
+    ...change,
+    reviews: readNewest(change.comments).filter(canReview),
+  }));
+  const carried: Carried = {
+    // A request for a change could be in a review that nobody can use.
+    blocked: lower.flatMap(({ name, reviews }) =>
+      reviews.flatMap((review) => {
+        const cause = causeOf(review);
+        return cause === null
+          ? []
+          : [
+              `No approval from below counts, because of the review of ${nameOf(review.person)} in ${plainText(name, NAME_LENGTH)}: ${cause}.`,
+            ];
+      }),
+    ),
+    votes: lower.flatMap(({ name, author, reviews }) =>
+      listVotes(reviews).map((vote) => ({
+        ...{ ...vote, change: plainText(name, NAME_LENGTH) },
+        // The content can be from either author.
+        canApprove:
+          canApprove(vote.person) &&
+          (settings.authorCanApprove || vote.person.id !== author?.id),
+      })),
+    ),
+  };
 
   const lines = items.flatMap((item) =>
     item.state === "changed" ||
     item.state === "added" ||
     item.state === "unknown"
-      ? [describe(item, votes, canApprove)]
+      ? [describe(item, votes, canApprove, carried)]
       : [],
   );
   const listed = new Set(lines.map(({ story }) => story));
@@ -172,11 +208,72 @@ interface Vote {
   items: ReadonlyMap<string, RecordItem>;
 }
 
+/** What the reviews of the changes below say. */
+interface Carried {
+  /** Why no approval there counts. */
+  blocked: string[];
+  votes: (Vote & { change: string; canApprove: boolean })[];
+}
+
+const listVotes = (reviews: readonly Review[]): Vote[] =>
+  reviews.flatMap(({ person, comment, read }) =>
+    read.kind === "record" && !comment.isEdited
+      ? [{ person, items: new Map(read.record.items.map((i) => [i.story, i])) }]
+      : [],
+  );
+
+/**
+ * Who approved the same content below. A request for a change to the component
+ * there holds these approvals back, whoever is right. It does not hold back an
+ * approval of this change, so `requests` then only informs.
+ */
+function readBelow(
+  { story, hash }: { story: string; hash: string },
+  { blocked, votes }: Carried,
+): { approvals: string[]; reasons: string[]; requests: string[] } {
+  const all = votes.flatMap(({ items, ...vote }) => {
+    const mark = items.get(story);
+    return mark ? [{ ...vote, mark }] : [];
+  });
+  const same = all.filter(
+    ({ mark }) => mark.verdict === "approved" && mark.hash === hash,
+  );
+  const valid = same.filter(({ canApprove }) => canApprove);
+  const requests = all
+    .filter(({ mark }) => mark.verdict === "changes")
+    .map(
+      ({ person, change }) =>
+        `${nameOf(person)} asks for a change to it in ${change}.`,
+    );
+  // The request can have replaced the approval of the same person.
+  if (same.length === 0) return { approvals: [], reasons: [], requests };
+  const reasons = [
+    ...(requests.length > 0 ? ["So no approval from below counts."] : []),
+    ...blocked,
+  ];
+  if (reasons.length > 0) return { approvals: [], reasons, requests };
+  return valid.length > 0
+    ? {
+        approvals: valid.map(
+          ({ person, change }) => `${nameOf(person)} approved it in ${change}.`,
+        ),
+        ...{ reasons: [], requests },
+      }
+    : {
+        ...{ approvals: [], requests },
+        reasons: same.map(
+          ({ person, change }) =>
+            `${nameOf(person)} approved it in ${change}, and is an author in this stack. Another person with write access has to approve it.`,
+        ),
+      };
+}
+
 /** Rules 3, 4, 5 and 7 for one item. */
 function describe(
   item: Extract<DecideItem, { state: "changed" | "added" | "unknown" }>,
   votes: readonly Vote[],
   canApprove: (person: Person) => boolean,
+  carried: Carried,
 ): DecisionLine {
   const { story } = item;
   const requests: string[] = [];
@@ -205,18 +302,35 @@ function describe(
     );
     return { story, state: "unknown", reasons: [...reasons, ...requests] };
   }
+  const lower = readBelow(item, carried);
+  const known = {
+    story,
+    ...(lower.requests.length > 0 && { requestedBelow: lower.requests }),
+  };
   if (requests.length > 0)
-    return { story, state: "changes-requested", reasons: requests };
+    return { ...known, state: "changes-requested", reasons: requests };
 
   const current = approvals.filter(({ hash }) => hash === item.hash);
   const valid = current.filter(({ person }) => canApprove(person));
   if (valid.length > 0)
     return {
-      story,
+      ...known,
       state: "approved",
-      reasons: valid.map(({ person }) => `${nameOf(person)} approved it.`),
+      reasons: [
+        ...valid.map(({ person }) => `${nameOf(person)} approved it.`),
+        // A person can have approved it here without knowing of the request.
+        ...lower.requests,
+      ],
+    };
+  if (lower.approvals.length > 0)
+    return {
+      ...known,
+      state: "approved",
+      reasons: lower.approvals,
+      isFromBelow: true,
     };
   const reasons = [
+    ...lower.reasons,
     ...current.map(
       ({ person }) =>
         `${nameOf(person)} is the author, so their own approval does not count. Another person with write access has to approve it.`,
@@ -229,12 +343,14 @@ function describe(
       ),
   ];
   return {
-    story,
+    ...known,
     state: "waiting",
-    reasons:
-      reasons.length > 0
+    reasons: [
+      ...lower.requests,
+      ...(reasons.length > 0
         ? reasons
-        : ["Nobody with write access has approved this version."],
+        : ["Nobody with write access has approved this version."]),
+    ],
   };
 }
 

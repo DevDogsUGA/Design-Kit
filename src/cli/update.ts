@@ -43,18 +43,21 @@ import {
   detectPackageManager,
   formatDesignKitCommand,
   readComponentsConfig,
+  readConfigFile,
   resolveProjectPaths,
 } from "../core/paths";
 import {
   applyTextEdits,
-  createProjectImports,
   findImportedFile,
   moduleSpecifiers,
+  type ProjectImports,
   relativeSpecifier,
+  toPosixPath,
   withoutScriptExtension,
 } from "../core/stories";
 import { SHADCN_VERSION, STORYBOOK_VERSION } from "../core/upstream";
 import { KIT_VERSION } from "../core/version";
+import { createWorkingImports, type WorkingImports } from "./add";
 import {
   combinedOutput,
   describeMissingUtilsImports,
@@ -116,8 +119,11 @@ export async function runUpdate(
   }
 
   let config: DesignKitConfig;
+  let oldVersion: string;
   try {
-    config = migrateConfig(readDesignKitConfig(appDir));
+    const old = readDesignKitConfig(appDir);
+    oldVersion = old.kitVersion;
+    config = migrateConfig(old);
   } catch (error) {
     if (!(error instanceof DesignKitConfigError)) throw error;
     return failedResult(result, 2, {
@@ -130,7 +136,21 @@ export async function runUpdate(
   const stderr =
     deps.stderr ?? ((text: string) => void process.stderr.write(text));
   const files = new ProjectFiles(appDir, options.dryRun, result);
-  syncTemplates(files, config, result, stderr);
+  const changed = await syncTemplates(files, config, result, stderr);
+  if (changed !== null) {
+    const { path, copy } = changed;
+    // With the old version, the next command still says that an update is due.
+    files.writeConfig({ ...config, kitVersion: oldVersion });
+    return failedResult(result, 1, {
+      id: "update.file-changed",
+      message:
+        copy === null
+          ? "Someone changed the file during the update, so update stopped and left it as it is."
+          : `Someone changed the file during the update, so update stopped. The file with that change is ${toPosixPath(relative(appDir, copy))}. Compare the two files.`,
+      file: path,
+      fix: `Run "${formatDesignKitCommand(appDir, "update")}" again.`,
+    });
+  }
   if (options.checkComponents || options.applyComponents) {
     await syncComponents(files, config, options, deps, result, stderr);
   }
@@ -177,12 +197,16 @@ function migrateConfig(config: DesignKitConfig): DesignKitConfig {
   return { ...config, kitVersion: KIT_VERSION };
 }
 
-function syncTemplates(
+/**
+ * Returns the file that someone changed during the update, or null. `path`
+ * starts at the app, and `copy` is absolute.
+ */
+async function syncTemplates(
   files: ProjectFiles,
   config: DesignKitConfig,
   result: CommandResult,
   stderr: (text: string) => void,
-): void {
+): Promise<{ path: string; copy: string | null } | null> {
   for (const { path, content } of renderManagedTemplates(
     files.appDir,
     config,
@@ -220,11 +244,13 @@ function syncTemplates(
       continue;
     }
     if (!isCurrent) {
-      files.write(path, content);
+      const conflict = await files.replace(path, current, content);
+      if (conflict) return { path, copy: conflict.copy };
       warnAboutThemesAddon(files.appDir, content, result);
     }
     config.templateHashes = { ...config.templateHashes, [path]: hash };
   }
+  return null;
 }
 
 /**
@@ -397,7 +423,7 @@ async function syncComponents(
     result.diagnostics.push({
       id: "update.component-upstream-changed",
       severity: "warning",
-      message: `shadcn changed ${name}, and the local file has edits. Port the upstream change by hand. The diff is on stderr.`,
+      message: `shadcn changed ${name}, and the local file has edits or an import that the update would point at another file. Port the upstream change by hand. The diff is on stderr.`,
       file: path,
     });
   }
@@ -419,7 +445,9 @@ function recordUpstream(
  * Reports whether a component has no local edits. `add` and `promote` rewrite
  * imports after shadcn writes the file, so the function puts shadcn's import
  * paths back and compares the hash. The local imports must also be ones that
- * `add` and `promote` write. Any other file counts as edited.
+ * `add` and `promote` write, and lead to the files that an update imports. Any
+ * other file counts as edited. An alias through which TypeScript or Vite finds no
+ * file is no edit, because earlier versions of Design-Kit wrote it.
  */
 function isUntouched(
   local: string,
@@ -427,16 +455,17 @@ function isUntouched(
   folder: string,
   imports: ComponentImports | null,
 ): boolean {
-  if (hasHash(local, recorded)) return true;
-  if (!imports) return false;
   // Git on Windows may check a file out with CRLF, which is not an edit.
   const text = local.replaceAll("\r\n", "\n");
+  if (hasHash(local, recorded))
+    return imports === null || imports.keepsTargets(text, folder);
+  if (!imports) return false;
   return imports
     .shadcnForms(text, folder)
     .some(
       (original) =>
         sha256(original) === recorded &&
-        imports.forProject(original, folder) === text,
+        imports.projectForms(original, folder).includes(text),
     );
 }
 
@@ -444,17 +473,25 @@ interface ComponentImports {
   /**
    * The source with the import paths that shadcn writes. shadcn imports a
    * component from the draft folder, unless the approved folder already has it.
-   * The list has one text for each of the two folders.
+   * The list has the texts for each of the two folders.
    */
   shadcnForms(source: string, folder: string): string[];
   /**
    * The source with the import paths that `add` and `promote` write, for the
-   * components and hooks that the project has now.
+   * components and hooks that the project has now. The first text has the paths
+   * that they write now. The second one also has an alias through which
+   * TypeScript or Vite finds no file, but never one that leads to another file.
    */
-  forProject(source: string, folder: string): string;
+  projectForms(source: string, folder: string): string[];
   /**
-   * Like `forProject`, and also reports any component dependency that does not
-   * exist in `paths.ui` when updating an approved component.
+   * Reports whether each import still leads to the same file after `add` or
+   * `update` rewrites the paths, in each place that `createImportResolver` checks.
+   * An import that finds no file does not count.
+   */
+  keepsTargets(source: string, folder: string): boolean;
+  /**
+   * The text that `add` writes. It also reports any component dependency that
+   * does not exist in `paths.ui` when updating an approved component.
    */
   forProjectChecked(
     source: string,
@@ -496,7 +533,10 @@ function createComponentImports(
 ): ComponentImports {
   const paths = resolveProjectPaths(appDir, config);
   const { ui, draft, hooks } = paths;
-  const imports = createProjectImports(paths, components);
+  const imports = createWorkingImports(paths, components);
+  const earlierImports = createWorkingImports(paths, components, {
+    withBrokenAliases: true,
+  });
   const draftAlias = readDraftAlias(components, config);
 
   const isInside = (path: string, folder: string): boolean =>
@@ -536,39 +576,50 @@ function createComponentImports(
         : isInside(target, hooks)
           ? relIn(target, hooks)
           : nameOf(target);
-  const approved = (target: string, to: string) => {
-    const sub = subpathOf(target);
-    const isHook = isInside(target, hooks) || nameOf(target).startsWith("use-");
-    return imports.specifier(isHook ? "hooks" : "ui", sub, to);
-  };
+  const isHook = (target: string) =>
+    isInside(target, hooks) || nameOf(target).startsWith("use-");
+  const approved = (from: ProjectImports, target: string) =>
+    from.specifier(isHook(target) ? "hooks" : "ui", subpathOf(target), draft);
 
   const importForms = (source: string, folder: string): string[] => {
     const from = resolve(appDir, folder);
-    return [
+    const specifiers: ((target: string) => string)[] = [
       ...(draftAlias
-        ? [
-            rewrite(
-              source,
-              from,
-              (target) => `${draftAlias}/${subpathOf(target)}`,
-            ),
-          ]
+        ? [(target: string) => `${draftAlias}/${subpathOf(target)}`]
         : []),
-      rewrite(source, from, (target) => approved(target, draft)),
+      (target) => approved(earlierImports, target),
+      // shadcn writes a relative path for an entry without a "*".
+      (target) => approved(imports, target),
     ];
+    const forms = specifiers.flatMap((specifier) => [
+      rewrite(source, from, specifier),
+      // For an entry such as "#ui/*": "./src/ui/*", shadcn keeps the extension.
+      rewrite(source, from, (target) => {
+        const text = specifier(target);
+        return text.startsWith("#")
+          ? `${text}${isHook(target) ? ".ts" : ".tsx"}`
+          : text;
+      }),
+    ]);
+    return [...new Set(forms)];
   };
   const shadcnForms = (source: string, folder: string): string[] => {
     const forms = importForms(source, folder);
     if (!localUtils) return forms;
-    // shadcn may also have written the alias itself, so both forms stay.
+    const from = resolve(appDir, folder);
+    const { specifier, file } = localUtils;
+    // shadcn may also have written the alias itself, so that form stays.
     return forms.flatMap((form) => [
       form,
-      replaceModuleSpecifier(form, localUtils.specifier, "cn"),
+      ...[imports, earlierImports].map((written) =>
+        replaceModuleSpecifier(form, written.link(specifier, file, from), "cn"),
+      ),
     ]);
   };
   const forProjectChecked = (
     source: string,
     folder: string,
+    written: WorkingImports = imports,
   ): {
     text: string;
     unresolvedDeps: string[];
@@ -581,11 +632,10 @@ function createComponentImports(
     const text = rewrite(source, draft, (target, specifier) => {
       const name = nameOf(target);
       const isNested = ![ui, draft, hooks].includes(dirname(target));
-      const isHook = isInside(target, hooks) || name.startsWith("use-");
-      if (isHook) {
+      if (isHook(target)) {
         const hookRel = subpathOf(target);
         if (findImportedFile(join(hooks, hookRel))) {
-          return imports.specifier("hooks", hookRel, to);
+          return written.specifier("hooks", hookRel, to);
         }
         if (isApprovedTarget) unresolved.add(hookRel);
         return specifier;
@@ -596,10 +646,10 @@ function createComponentImports(
           ? relIn(target, ui)
           : name;
       if (!isNested && findImportedFile(join(ui, name))) {
-        return imports.specifier("ui", name, to);
+        return written.specifier("ui", name, to);
       }
       if (isNested && findImportedFile(join(ui, subRel))) {
-        return imports.specifier("ui", subRel, to);
+        return written.specifier("ui", subRel, to);
       }
       if (isApprovedTarget) {
         unresolved.add(subRel);
@@ -612,7 +662,11 @@ function createComponentImports(
     });
     return {
       text: localUtils
-        ? replaceModuleSpecifier(text, "cn", localUtils.specifier)
+        ? replaceModuleSpecifier(
+            text,
+            "cn",
+            written.link(localUtils.specifier, localUtils.file, to),
+          )
         : text,
       unresolvedDeps: [...unresolved].sort(),
       unsupportedUtilsImports: localUtils
@@ -620,11 +674,32 @@ function createComponentImports(
         : [],
     };
   };
-  const forProject = (source: string, folder: string): string =>
-    forProjectChecked(source, folder).text;
+  const projectForms = (source: string, folder: string): string[] =>
+    [imports, earlierImports].map(
+      (written) => forProjectChecked(source, folder, written).text,
+    );
+  const keepsTargets = (source: string, folder: string): boolean => {
+    const from = resolve(appDir, folder);
+    const targetsOf = (source: string) =>
+      moduleSpecifiers(source, "component.tsx").map(({ text }) => {
+        const path = imports.resolve(text, from);
+        return { text, file: path ? findImportedFile(path) : null };
+      });
+    const next = targetsOf(forProjectChecked(source, folder).text);
+    return targetsOf(source).every(({ text, file }, index) => {
+      if (file === null || text === next[index]?.text) return true;
+      // `resolve` knows only the file of the dev server. A build or Storybook can
+      // load another one for the old import. The new one leads to one file.
+      return (
+        file === next[index]?.file &&
+        earlierImports.link(text, file, from) === text
+      );
+    });
+  };
   return {
     shadcnForms,
-    forProject,
+    projectForms,
+    keepsTargets,
     forProjectChecked,
     upstreamForms: (source) =>
       importForms(source, config.paths.draft).flatMap((text) =>
@@ -769,7 +844,7 @@ function flattenTsconfig(appDir: string, stagedApp: string): void {
   const file = join(appDir, "tsconfig.json");
   if (!existsSync(file)) return;
   const { ts } = createRequire(import.meta.url)("ts-morph") as typeof TsMorph;
-  const { config } = ts.readConfigFile(file, ts.sys.readFile) as {
+  const { config } = readConfigFile(ts, file, ts.sys.readFile) as {
     config?: { extends?: unknown };
   };
   if (!config?.extends) return;

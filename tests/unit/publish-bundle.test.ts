@@ -5,20 +5,26 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { encodePng } from "../../src/bundle/png";
 import { checkBundle } from "../../src/publish/bundle-check";
 import { PublishError, shownName } from "../../src/publish/errors";
 import { PUBLISH_LIMITS } from "../../src/publish/files";
+import { pictureOf } from "./image-samples";
 import {
+  BASE,
   gateFile,
   HEAD,
+  imagesFile,
   reviewFile,
   write,
   writeBundle,
+  writeImages,
 } from "./publish-samples";
 
 let root: string;
@@ -35,7 +41,7 @@ afterEach(() => {
 const check = (limits = {}, folders = ["."]) =>
   checkBundle(
     folder,
-    { apps: gateFile(12, folders).apps, head: HEAD },
+    { apps: gateFile(12, folders).apps, head: HEAD, base: BASE },
     { ...PUBLISH_LIMITS, ...limits },
   );
 function errorOf(run: () => unknown): PublishError {
@@ -55,6 +61,7 @@ describe("checkBundle", () => {
     expect(PUBLISH_LIMITS).toEqual({
       files: 5000,
       bytes: 150_000_000,
+      fileBytes: 104_857_600,
       siteBytes: 900_000_000,
     });
   });
@@ -108,6 +115,116 @@ describe("checkBundle", () => {
       "root/storybook/assets/.gitattributes",
       "root/storybook/setup.exe",
     ]);
+  });
+
+  describe("the images before and after", () => {
+    const BOTH = ["root/images/1-after.png", "root/images/1-before.png"];
+    const imagesIn = (checked: ReturnType<typeof check>) =>
+      pathsOf(checked).filter((path) => path.startsWith("root/images"));
+    const reasonsOf = ({ leftOut }: ReturnType<typeof check>) =>
+      leftOut.map(({ path, reason }) => `${path}: ${reason}`);
+
+    it("are files of the bundle", () => {
+      writeImages(folder);
+      const checked = check();
+      expect(imagesIn(checked)).toEqual(["root/images.json", ...BOTH].sort());
+      expect(checked.leftOut).toEqual([]);
+    });
+
+    it.each([
+      ["no PNG", () => "<script>alert(1)</script>", "it is no PNG image"],
+      [
+        "more than 2 MB",
+        () => Buffer.concat([encodePng(pictureOf(2, 2)), Buffer.alloc(2e6)]),
+        "it has more than 2 MB",
+      ],
+      [
+        "more pixels than its file could show",
+        () => {
+          const file = encodePng(pictureOf(2, 2));
+          file.writeUInt32BE(1_000_000, 16);
+          return file;
+        },
+        "it has more than 4,000 by 10,000 pixels",
+      ],
+      [
+        "only its first bytes",
+        () => encodePng(pictureOf(2, 2)).subarray(0, 40),
+        "it is no complete PNG image",
+      ],
+    ])("leave out only the one with %s", (_, content, reason) => {
+      writeImages(folder);
+      write(folder, "root/images/1-before.png", content());
+      const checked = check();
+      expect(imagesIn(checked)).toEqual(["root/images.json", BOTH[0]]);
+      expect(reasonsOf(checked)).toEqual([`${BOTH[1]}: ${reason}`]);
+    });
+
+    it("leave out a file that images.json does not name", () => {
+      writeImages(folder);
+      write(folder, "root/images/2-after.png", encodePng(pictureOf(2, 2)));
+      write(folder, "root/images/deep/1-after.png", "x");
+      expect(reasonsOf(check()).sort()).toEqual([
+        "root/images/2-after.png: images.json does not name it",
+        "root/images/deep: images.json does not name it",
+      ]);
+    });
+
+    it.each([
+      ["is damaged", "{", "Design-Kit cannot read it"],
+      [
+        "is for another commit",
+        JSON.stringify(imagesFile("c".repeat(40))),
+        "it is for another commit",
+      ],
+      [
+        "compares with another commit",
+        JSON.stringify({ ...imagesFile(), base: "c".repeat(40) }),
+        "it compares with another commit",
+      ],
+      [
+        "names no base",
+        JSON.stringify({ ...imagesFile(), base: null }),
+        "it names no commit to compare with",
+      ],
+      ["is very large", " ".repeat(900_000), "it is too large"],
+    ])("are all left out when images.json %s", (_, text, reason) => {
+      writeImages(folder);
+      write(folder, "root/images.json", text);
+      const checked = check();
+      expect(imagesIn(checked)).toEqual([]);
+      expect(pathsOf(checked)).toContain("root/storybook/iframe.html");
+      expect(reasonsOf(checked).sort()).toEqual([
+        `root/images.json: ${reason}`,
+        "root/images: Design-Kit cannot use images.json",
+      ]);
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "leave out a link in the place of one, and keep the previews",
+      () => {
+        writeImages(folder);
+        const place = (path: string, target: string) => {
+          rmSync(join(folder, path), { recursive: true });
+          symlinkSync(target, join(folder, path));
+          const checked = check();
+          expect(pathsOf(checked)).toContain("root/storybook/iframe.html");
+          return { images: imagesIn(checked), reasons: reasonsOf(checked) };
+        };
+        expect(place("root/images/1-after.png", "/etc/passwd")).toEqual({
+          images: ["root/images.json", BOTH[1]],
+          reasons: [`${BOTH[0]}: it is no plain file`],
+        });
+        // Nothing behind the link is on the list.
+        const { images, reasons } = place("root/images", "/etc");
+        expect(images).toEqual([]);
+        expect(reasons.sort()).toEqual([
+          "root/images.json: there is no folder with the images",
+          "root/images: it is no plain file",
+        ]);
+        expect(place("root/images.json", "/etc/passwd").images).toEqual([]);
+      },
+    );
   });
 
   it("needs review.json to be a file and storybook to be a folder", () => {
@@ -182,6 +299,18 @@ describe("checkBundle", () => {
     for (const name of ["a", "b", "c", "d"])
       mkdirSync(join(folder, "root/storybook", name));
     expect(errorOf(() => check({ files: 2 })).message).toContain("2 files");
+  });
+
+  it("refuses a file that GitHub does not take, and names it", () => {
+    const file = join(folder, "root/storybook/film.mp4");
+    // A file with a hole, so it needs no space on the disk.
+    writeFileSync(file, "");
+    truncateSync(file, PUBLISH_LIMITS.fileBytes);
+    expect(pathsOf(check())).toContain("root/storybook/film.mp4");
+    truncateSync(file, PUBLISH_LIMITS.fileBytes + 1);
+    const { problem, message } = errorOf(check);
+    expect(problem).toBe("bundle-refused");
+    expect(message).toContain('"root/storybook/film.mp4" has 104.9 MB');
   });
 
   it.each([

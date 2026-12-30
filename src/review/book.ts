@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { detectColorSchemes } from "../cli/doctor";
 import { describeRunning, recoverProject } from "../cli/recover";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
@@ -82,7 +83,7 @@ import {
   createReviewStore,
   type StoredReview,
 } from "./store";
-import { findEarlierMoves, followMoves, waitingComments } from "./moves";
+import { followMoves, waitingComments } from "./moves";
 import { own } from "./values";
 
 const UNVERIFIED =
@@ -245,6 +246,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   let frozen: Snapshot | null = null;
   /** The last snapshot from before another studio or command began. */
   let last: Snapshot | null = null;
+  /**
+   * By item id. The story file and `ItemReview.earlierMoves` of each item from
+   * when its file was last there. Storybook lists a file for a moment after it
+   * is gone, and this tells which draft that was.
+   */
+  const lastDrafts = new Map<
+    string,
+    { file: string; earlierMoves: string[] }
+  >();
 
   // ---- One job at a time
 
@@ -355,22 +365,23 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         !isBuilt && built.has(file) ? [id] : [],
       ),
     );
-    const fileOf = new Map(
-      placed.items.map(({ id, isBuilt, file }) => [id, isBuilt ? file : null]),
-    );
+    const isThere = (file: string) => existsSync(join(appDir, file));
     const facts: Facts = {
       items: placed.items,
       designs: placed.designs,
       decisions: placed.decisions,
       sources: Object.fromEntries(
         placed.items.map(({ id }) => {
-          const { files = {}, uses = [], missing } = read[id] ?? {};
+          const source = read[id] ?? { files: {}, uses: [] };
+          const { files, uses, missing, withTypes, problems } = source;
           return [
             id,
             {
               uses: uses.filter((other) => !shadows.has(other)),
               ...{ files, source: sourceOf(files) },
               ...(missing && { missing }),
+              ...(withTypes && { withTypes }),
+              ...(problems && { unread: problems.map(({ text }) => text) }),
             },
           ];
         }),
@@ -382,16 +393,14 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       ),
       promoted: found.promoted,
       unreadApprovals: found.unread,
-      earlierMoves: findEarlierMoves(
-        placed.items,
-        Object.values(found.approvals),
-        {
-          unread: found.unread,
-          isGone: (id) => {
-            const file = fileOf.get(id);
-            return !!file && !existsSync(join(appDir, file));
-          },
-        },
+      goneItems: Object.fromEntries(
+        placed.items.flatMap(({ id, isBuilt, file, otherFiles }) => {
+          if (!isBuilt || [file, ...otherFiles].every(isThere)) return [];
+          const known = lastDrafts.get(id);
+          // With two files, the order in Storybook's index says nothing.
+          const isKnown = otherFiles.length === 0 && known?.file === file;
+          return [[id, { earlierMoves: isKnown ? known.earlierMoves : null }]];
+        }),
       ),
       devices: mergeDevices(current.review?.breakpoints),
       colorSchemes:
@@ -494,7 +503,17 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return publish(last ?? snapshot, stored);
     }
     last = snapshot;
-    return publish(snapshot, noted, { isVerified: true });
+    const current = publish(snapshot, noted, { isVerified: true });
+    noteDrafts(current);
+    return current;
+  }
+
+  function noteDrafts({ snapshot: { facts }, state }: Current): void {
+    for (const { id, isBuilt, file } of facts.items) {
+      const found = state.items[id];
+      if (isBuilt && found && !own(facts.goneItems ?? {}, id))
+        lastDrafts.set(id, { file, earlierMoves: found.earlierMoves });
+    }
   }
 
   async function hasSameApprovals({ facts }: Snapshot): Promise<boolean> {
@@ -541,7 +560,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   function followPromotions(saved: SavedReview, facts: Facts): SavedReview {
-    const comments = followMoves(saved.comments, facts);
+    const comments = followMoves(saved, facts);
     return comments === saved.comments ? saved : { ...saved, comments };
   }
 
@@ -638,7 +657,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       case "approve":
         return approve(action);
       case "withdraw":
-        return enqueue(() => withdraw(action.item, action.approvedAt));
+        return enqueue(() => withdraw(action));
       default:
         return enqueue(() => save(action, actor));
     }
@@ -909,7 +928,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   ): SavedReview {
     const { [id]: mine, ...others } = sourcesAfter(facts, changes);
     const moved = { ...others, ...(mine && { [item]: mine }) };
-    const waiting = waitingComments(saved.comments, id, facts);
+    const waiting = waitingComments(saved, id, facts);
     return moveSources(renameItem(saved, id, item, waiting), moved);
   }
 
@@ -976,10 +995,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  async function withdraw(
-    id: string,
-    approvedAt: string,
-  ): Promise<ActionResult> {
+  async function withdraw({
+    item: id,
+    approvedAt,
+    plan,
+  }: Extract<BookAction, { type: "withdraw" }>): Promise<ActionResult> {
     const lock = approving ? null : await store.lockApproval(null);
     if (!lock) {
       const current = await refresh();
@@ -996,21 +1016,28 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (!approval) return fail(current, noApprovalText(item));
       if (approval.approvedAt !== approvedAt)
         return fail(current, changedText(item));
+      const undo: ((now: SavedReview) => SavedReview)[] = [];
       const problem = await files.removeApproval(
         { appDir, config: snapshot.config },
         item,
         approval,
+        plan,
         async (changes) => {
           if (!lock.isHeld()) throw new Error(LOST_LOCK);
-          await store.update((saved) =>
+          await store.update((saved) => {
             // Only the tag of the story changes, so the marks still count.
-            moveSources(
+            const moved = moveSources(
               keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
               sourcesAfter(snapshot.facts, changes),
-            ),
-          );
+            );
+            undo.push((now) => (isDeepStrictEqual(now, moved) ? saved : now));
+            return moved;
+          });
         },
       );
+      // The last look at the files can still find an edit. Every file then has
+      // its old text again, so the marks have to be of that text too.
+      if (problem !== null) for (const back of undo) await store.update(back);
       const next = await refresh();
       return problem === null
         ? { ok: true, state: next.state }
@@ -1134,7 +1161,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         const options = { appDir, config: snapshot.config };
         return approval
           ? files.planWithdrawal(options, item, approval)
-          : { files: [], problem: noApprovalText(item) };
+          : { files: [], problem: noApprovalText(item), version: "" };
       }),
     saveSettings: (request) =>
       track(() => enqueue(() => writeSettings(request))),

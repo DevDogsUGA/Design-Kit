@@ -21,6 +21,7 @@ import {
 } from "../review/lock";
 import {
   type Change,
+  type ChangeBelow,
   type Gatekeeper,
   type HostComment,
   HostError,
@@ -72,14 +73,17 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
     const head = await git.readCommit(
       branch === null ? "HEAD" : `refs/heads/${branch}`,
     );
+    // A later call asks whether the same branch is still there, also at its end.
+    const last = first === null ? branch : await git.readBranch();
     if (head === null)
       throw invalid("The repository has no commit, so there is no change yet.");
     // No branch has a space in its name.
-    const now = branch ?? `commit ${head}`;
-    first ??= now;
-    if (now !== first)
+    const nameOfPlace = (at: string | null) => at ?? `commit ${head}`;
+    first ??= nameOfPlace(branch);
+    const other = [branch, last].map(nameOfPlace).find((at) => at !== first);
+    if (other !== undefined)
       throw invalid(
-        `This review is about ${first}, and ${now} is checked out now. Open the review again.`,
+        `This review is about ${first}, and ${other} is checked out now. Open the review again.`,
         "outdated",
       );
     return { branch, head };
@@ -95,10 +99,15 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
     maxCommentLength: MAX_COMMENT_LENGTH,
     getChange: () =>
       typed(async (): Promise<Change> => {
-        const { branch, head } = await readPlace();
-        const base = await git.readBase(head, options.defaultBranch);
-        // The files on the disk have to belong to the same branch as the base.
-        if (uncommitted) await readPlace();
+        let { branch, head } = await readPlace();
+        let base = await git.readBase(head, options.defaultBranch);
+        // The files on the disk have to belong to the same commit as the base.
+        while (uncommitted) {
+          const now = await readPlace();
+          if (now.head === head) break;
+          ({ branch, head } = now);
+          base = await git.readBase(head, options.defaultBranch);
+        }
         return {
           id: branch ?? head,
           url: null,
@@ -119,12 +128,41 @@ export function createLocalClient(options: LocalOptions): ReviewClient {
         // Whoever can write here can write every comment, so all of them are one
         // person. The name is only shown.
         const name = (await git.readUserName()) ?? userInfo().username;
-        // The wait for the lock can be long, so this looks at the branch again.
+        // The wait for the lock can be long, so this looks at the branch again
+        // right before the new file takes the place of the old one.
         return file.add({ id: "local", name, isBot: false }, body, async () => {
           await readPlace();
         });
       }),
   };
+}
+
+/**
+ * The other branches whose newest commit is a part of this change, with their
+ * reviews. The nearest one is not known, and no rule needs it.
+ */
+export function listLocalBelow(
+  { appDir, runCommand: run = runCommand }: LocalOptions,
+  { id, head, base }: Pick<Change, "id" | "head" | "base">,
+): Promise<ChangeBelow[]> {
+  return typed(async () => {
+    // Uncommitted work has no commit of its own, and is on top of HEAD.
+    const branches = await createGit(appDir, run).listBetween(
+      base.commit,
+      head ?? "HEAD",
+    );
+    const found: ChangeBelow[] = [];
+    for (const branch of branches) {
+      if (branch === id) continue;
+      const { comments } = await createCommentFile(appDir, branch).read();
+      if (comments.length > 0)
+        found.push({
+          ...{ name: `the branch ${branch}`, author: null },
+          comments: sortComments(comments),
+        });
+    }
+    return found;
+  });
 }
 
 /**
@@ -212,6 +250,17 @@ function createGit(cwd: string, run: RunCommand) {
         /^refs\/heads\//,
         "",
       ) ?? null,
+    /** The local branches that are in `head` and not in `base`. */
+    listBetween: async (base: string, head: string): Promise<string[]> => {
+      const text = await read(
+        ...["for-each-ref", `--merged=${head}`, `--no-merged=${base}`],
+        ...["--format=%(refname)", "refs/heads/"],
+      );
+      return (text ?? "")
+        .split("\n")
+        .filter(Boolean)
+        .map((ref) => ref.replace(/^refs\/heads\//, ""));
+    },
     readUserName: async () => (await read("config", "user.name")) || null,
     readBase: async (
       head: string,
@@ -309,8 +358,8 @@ function createCommentFile(appDir: string, change: string) {
           body: entry.body,
         })),
       };
-      await check();
-      await replace(path, `${JSON.stringify(saved, null, 2)}\n`, lock);
+      const text = `${JSON.stringify(saved, null, 2)}\n`;
+      await replace(path, text, lock, check);
       return comment;
     });
   }
@@ -355,7 +404,12 @@ async function withLock<T>(
 }
 
 /** A crash leaves the old file or the new one, never a part of one. */
-async function replace(path: string, text: string, lock: Lock): Promise<void> {
+async function replace(
+  path: string,
+  text: string,
+  lock: Lock,
+  check: () => Promise<void>,
+): Promise<void> {
   const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     const file = await open(temporary, "wx", 0o600);
@@ -365,7 +419,8 @@ async function replace(path: string, text: string, lock: Lock): Promise<void> {
     } finally {
       await file.close();
     }
-    await retryBusy(() => {
+    await retryBusy(async () => {
+      await check();
       if (!lock.isHeld())
         throw invalid(
           "Someone deleted the lock of the review, so the comment was not saved. Try again.",

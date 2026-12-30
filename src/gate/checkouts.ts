@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import spawn from "cross-spawn";
 import { runCommand } from "../core/transaction";
-import { NO_REPOSITORY } from "./git";
+import { NO_REPOSITORY, readGit } from "./git";
 
 export interface Commits {
   base: string;
@@ -78,6 +78,39 @@ export async function withCheckouts<T>(
     for (const name of SIGNALS) process.off(name, stop);
     cleanUp();
   }
+}
+
+/**
+ * Gets two commits from GitHub, as the step of `design-review.yml` does. Git asks
+ * for the login only when it needs one, and reads it from GITHUB_TOKEN. So the
+ * token is in no argument and in no file.
+ */
+export async function fetchCommits(
+  repository: string,
+  { base, head }: Commits,
+): Promise<void> {
+  const login =
+    '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
+  // A depth would cut the history off in the whole clone of a person.
+  const isShallow =
+    (
+      await readGit(repository, ["rev-parse", "--is-shallow-repository"])
+    ).trim() === "true";
+  const { status, stderr, error } = await runCommand(
+    "git",
+    [
+      ...["-c", "credential.helper=", "-c", `credential.helper=${login}`],
+      ...["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"],
+      ...["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"],
+      ...(isShallow ? ["--depth=1"] : []),
+      ...["origin", head, base],
+    ],
+    { cwd: repository, env: { ...NO_REPOSITORY, GIT_TERMINAL_PROMPT: "0" } },
+  );
+  if (status !== 0)
+    throw new Error(
+      `Git could not fetch the commits ${head} and ${base}. ${error?.message ?? stderr.trim()}`,
+    );
 }
 
 async function git(

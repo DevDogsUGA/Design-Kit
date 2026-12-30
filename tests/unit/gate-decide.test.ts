@@ -9,7 +9,12 @@ import {
   listReviewers,
 } from "../../src/gate/decide";
 import { formatRecord, type RecordItem } from "../../src/gate/record";
-import type { HostComment, Person, Role } from "../../src/host/types";
+import type {
+  ChangeBelow,
+  HostComment,
+  Person,
+  Role,
+} from "../../src/host/types";
 
 const NOW = "a".repeat(64);
 const OLD = "b".repeat(64);
@@ -450,5 +455,172 @@ describe("listReviewers", () => {
     const renamed = { ...ADA, name: "ada-new" };
     const comments = [comment(ADA, []), comment(renamed, [])];
     expect(listReviewers(comments)).toEqual([renamed]);
+  });
+});
+
+describe("An approval of a change below in a stack", () => {
+  const below = (
+    comments: HostComment[],
+    more: Partial<ChangeBelow> = {},
+  ): ChangeBelow => ({
+    ...{ name: "pull request 12", author: null, comments },
+    ...more,
+  });
+  const reasonsOf = (...args: Parameters<typeof run>) =>
+    run(...args).lines.flatMap(({ reasons }) => reasons);
+
+  it("counts for the same content, and says where it is", () => {
+    const result = run([], { below: [below([comment(ADA, [approve(CARD)])])] });
+    expect(result).toMatchObject({
+      state: "passed",
+      text: "1 component reviewed.",
+      lines: [
+        {
+          ...{ state: "approved", isFromBelow: true },
+          reasons: ["ada approved it in pull request 12."],
+        },
+      ],
+      notes: [],
+    });
+  });
+
+  it("does not count for another version", () => {
+    const comments = [comment(ADA, [approve(CARD, OLD)])];
+    const result = run([], { below: [below(comments)] });
+    expect(result.state).toBe("pending");
+    expect(result.notes).toEqual([]);
+  });
+
+  it("does not count from a person without write access", () => {
+    for (const author of [CY, null, { ...ADA, isBot: true }])
+      expect(
+        run([], { below: [below([comment(author, [approve(CARD)])])] }).state,
+      ).toBe("pending");
+  });
+
+  it("counts for no item that nobody can check", () => {
+    const items: DecideItem[] = [
+      { story: CARD, state: "unknown", reasons: ["A link."] },
+    ];
+    const comments = [comment(ADA, [approve(CARD)])];
+    expect(run([], { items, below: [below(comments)] }).state).toBe("pending");
+  });
+
+  it("stays when a review of this change does not name the story", () => {
+    const items = [changed(CARD), changed(BUTTON)];
+    // The same person, with a newer review of the upper pull request.
+    const lower = below([comment(ADA, [approve(CARD)])]);
+    const result = run([comment(ADA, [approve(BUTTON)])], {
+      ...{ items, below: [lower] },
+    });
+    expect(result.state).toBe("passed");
+  });
+
+  it("does not beat a request for a change here", () => {
+    const lower = below([comment(ADA, [approve(CARD)])]);
+    const result = run([comment(BO, [refuse(CARD)])], { below: [lower] });
+    expect(result.lines[0]?.state).toBe("changes-requested");
+  });
+
+  it("does not count while anyone asks for a change below", () => {
+    const first = below([comment(ADA, [approve(CARD)])]);
+    const second = below([comment(BO, [refuse(CARD)])], {
+      name: "pull request 11",
+    });
+    const mixed = below([
+      comment(ADA, [approve(CARD)]),
+      comment(BO, [refuse(CARD)]),
+    ]);
+    expect(run([], { below: [mixed] }).state).toBe("pending");
+    const request = "bo asks for a change to it in pull request 11.";
+    expect(reasonsOf([], { below: [first, second] })).toEqual([
+      ...[request, "So no approval from below counts."],
+    ]);
+    // An approval of this change is newer knowledge. It still names the request.
+    expect(
+      run([comment(ADA, [approve(CARD)])], { below: [first, second] }),
+    ).toMatchObject({
+      state: "passed",
+      lines: [
+        {
+          reasons: ["ada approved it.", request],
+          requestedBelow: [request],
+        },
+      ],
+    });
+    // Each line has the request for the page.
+    for (const comments of [[], [comment(ADA, [refuse(CARD)])]])
+      expect(
+        run(comments, { below: [first, second] }).lines[0]?.requestedBelow,
+      ).toEqual([request]);
+    expect(run([], { below: [first] }).lines[0]).not.toHaveProperty(
+      "requestedBelow",
+    );
+    // A request about another component changes nothing.
+    const other = below([comment(BO, [refuse(BUTTON)])]);
+    expect(run([], { below: [first, other] }).state).toBe("passed");
+  });
+
+  it("does not count while a review below is edited, damaged or newer", () => {
+    const good = below([comment(ADA, [approve(CARD)])]);
+    for (const bad of [
+      comment(BO, [approve(CARD)], { isEdited: true }),
+      comment(BO, DAMAGED),
+      comment(BO, '```json\n{"designKitReview": 2}\n```'),
+    ]) {
+      const input = { below: [good, below([bad])] };
+      expect(run([], input).state).toBe("pending");
+      expect(reasonsOf([], input)[0]).toContain(
+        "No approval from below counts, because of the review of bo in pull request 12",
+      );
+      // It holds nothing else back.
+      expect(run([comment(ADA, [approve(CARD)])], input).state).toBe("passed");
+    }
+    // A stranger can break no stack.
+    const stranger = below([comment(CY, DAMAGED)]);
+    expect(run([], { below: [good, stranger] }).state).toBe("passed");
+  });
+
+  it("does not count when the person withdrew it", () => {
+    const comments = [comment(ADA, [approve(CARD)]), comment(ADA, [])];
+    expect(run([], { below: [below(comments)] }).state).toBe("pending");
+  });
+
+  it("does not count from the author of either change", () => {
+    const comments = [comment(ADA, [approve(CARD)])];
+    const own = { below: [below(comments, { author: ADA })] };
+    const upper = { below: [below(comments, { author: BO })], author: ADA };
+    for (const input of [own, upper]) {
+      expect(run([], input).state).toBe("pending");
+      expect(reasonsOf([], input)[0]).toContain("author in this stack");
+      const settings = { authorCanApprove: true };
+      expect(run([], { ...input, settings }).state).toBe("passed");
+    }
+  });
+
+  it("makes no note about a story that only the lower change has", () => {
+    const comments = [
+      comment(ADA, [approve(CARD), approve("gone.stories.tsx")]),
+    ];
+    expect(run([], { below: [below(comments)] }).notes).toEqual([]);
+  });
+
+  it("names a request below that replaced the approval of the same person", () => {
+    const comments = [
+      comment(ADA, [approve(CARD)]),
+      comment(ADA, [refuse(CARD)]),
+    ];
+    expect(run([], { below: [below(comments)] }).lines).toMatchObject([
+      {
+        state: "waiting",
+        reasons: [
+          "ada asks for a change to it in pull request 12.",
+          "Nobody with write access has approved this version.",
+        ],
+      },
+    ]);
+    // It holds back nothing that someone approved here.
+    const here = [comment(BO, [approve(CARD)])];
+    expect(run(here, { below: [below(comments)] }).state).toBe("passed");
   });
 });

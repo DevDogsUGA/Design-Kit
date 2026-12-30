@@ -60,6 +60,14 @@ const valid: [name: string, config: unknown][] = [
         },
         pages: { "/events/[id]": "/events/42?tab=map#where" },
         authorCanApprove: true,
+        remoteBindings: true,
+        packageSources: {
+          "@acme/sdk": {
+            "dist/*.js": "src/*",
+            "palette.css": ["scripts/codegen.ts", "artwork"],
+          },
+          web: { "src/routes.gen.ts": "src/routes" },
+        },
       },
       templateHashes: { ".storybook/main.ts": HASH },
       upstreamComponents: { button: { hash: HASH, shadcnVersion: "4.24.1" } },
@@ -86,6 +94,10 @@ const valid: [name: string, config: unknown][] = [
   [
     "authors whose approval does not count",
     { ...createConfig(), review: { authorCanApprove: false } },
+  ],
+  [
+    "remote bindings turned off",
+    { ...createConfig(), review: { remoteBindings: false } },
   ],
   ["no breakpoints", withBreakpoints({})],
   [
@@ -196,6 +208,28 @@ const invalid: [name: string, config: unknown, error: string][] = [
     `an authorCanApprove of ${JSON.stringify(authorCanApprove)}`,
     { ...createConfig(), review: { authorCanApprove } },
     "review.authorCanApprove must be true or false",
+  ]),
+  ...["true", 1, null].map((remoteBindings): [string, unknown, string] => [
+    `a remoteBindings of ${JSON.stringify(remoteBindings)}`,
+    { ...createConfig(), review: { remoteBindings } },
+    "review.remoteBindings must be true or false",
+  ]),
+  ...(
+    [
+      ["a list", [], "review.packageSources must be an object"],
+      ["a wrong name", { "@acme/a/b": {} }, "is no name of a package"],
+      ["a text for a package", { sdk: "src" }, "must be an object from built"],
+      ["a path up", { sdk: { "dist/*.js": "../*" } }, "relative"],
+      ["a path up on the left", { sdk: { "../a.js": "src/a" } }, "relative"],
+      ["two stars", { sdk: { "dist/*/*.js": "src/*" } }, 'at most one "*"'],
+      ["an empty path", { sdk: { "a.js": "" } }, "from a path to a path"],
+      ["an empty list", { sdk: { "a.js": [] } }, "a list of paths"],
+      ["a number", { sdk: { "a.js": [1] } }, "a list of paths"],
+    ] as const
+  ).map(([name, packageSources, text]): [string, unknown, string] => [
+    `package sources with ${name}`,
+    { ...createConfig(), review: { packageSources } },
+    text,
   ]),
   ["breakpoints that are a list", withBreakpoints([]), "review.breakpoints"],
   [

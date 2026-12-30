@@ -14,6 +14,8 @@ import {
   LONG_DIFF,
   openAtFirst,
   parseDiff,
+  type Section as FileSection,
+  shareFiles,
   visibleText,
 } from "./diff";
 import { changeName } from "./finish";
@@ -45,7 +47,15 @@ export function Code({
   story: string | null;
 }) {
   const own = items.filter((item) => item.gate.files.length > 0);
-  const [open] = useState(() => openAtFirst(own, story));
+  const sections = shareFiles(own, story);
+  const [open] = useState(() =>
+    openAtFirst(
+      sections.map(({ item, files }) => ({
+        ...{ story: item.story, gate: { files } },
+      })),
+      story,
+    ),
+  );
   const title = HOST_TITLES[gate.host];
   return (
     <div className="code scrollArea">
@@ -59,10 +69,10 @@ export function Code({
       {own.length === 0 && gate.otherFiles.length === 0 && (
         <p>There is no changed file in {changeName(gate)}.</p>
       )}
-      {own.map((item) => (
+      {sections.map(({ item, files, elsewhere }) => (
         <ItemFiles
           key={item.story}
-          {...{ gate, item, open }}
+          {...{ gate, item, files, elsewhere, open }}
           isWanted={item.story === story}
         />
       ))}
@@ -86,11 +96,12 @@ export function Code({
 function ItemFiles({
   gate,
   item,
+  files,
+  elsewhere,
   open,
   isWanted,
-}: {
+}: FileSection<PageItem> & {
   gate: GateFile;
-  item: PageItem;
   /** The files that show their lines at once. */
   open: ReadonlySet<FileDiff>;
   isWanted: boolean;
@@ -110,12 +121,21 @@ function ItemFiles({
         <small className="path">{item.path}</small>
         <a href={placeLink("design", item.story)}>Show the component</a>
       </p>
-      {item.gate.files.map((file) => (
+      {files.map((file) => (
         <ChangedFile
           key={file.path}
           {...{ gate, file }}
           opensAtOnce={open.has(file)}
         />
+      ))}
+      {elsewhere.map(({ item: other, paths }) => (
+        <p key={other.story}>
+          It also has{" "}
+          {paths.length > 5
+            ? `${paths.length} of the files`
+            : paths.map(visibleText).join(", ")}{" "}
+          of <a href={placeLink("code", other.story)}>{other.name}</a>.
+        </p>
       ))}
     </section>
   );

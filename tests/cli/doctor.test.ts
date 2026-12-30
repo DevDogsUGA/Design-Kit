@@ -17,6 +17,7 @@ import { build } from "cn/build";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   collectExportedNames,
+  detectColorSchemes,
   type DoctorOptions,
   hasHash,
   localCommand,
@@ -38,6 +39,7 @@ import { KIT_VERSION } from "../../src/core/version";
 import { designKit } from "../../src/eslint/index";
 import { mergeDevices } from "../../src/review/project";
 import { createSourceReader } from "../../src/review/sources";
+import type { DarkSwitch } from "../../src/theme/types";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -281,6 +283,64 @@ describe("components.json", () => {
     expect(await onlyDiagnostic()).toEqual(error("components.invalid"));
   });
 
+  it.each(["components", "hooks", "utils"])(
+    "warns about the alias %s that tsconfig.json does not have",
+    async (key) => {
+      writeJson("components.json", {
+        style: "new-york",
+        tailwind: { css: paths.theme },
+        aliases: { ui: "~/components/ui", [key]: "@unknown/folder" },
+      });
+      const found = await onlyDiagnostic();
+      expect(found).toEqual(warning("components.invalid"));
+      expect(found).toMatchObject({
+        file: "components.json",
+        message: expect.stringMatching(
+          new RegExp(
+            `components\\.json.*${key} alias "@unknown/folder".*tsconfig\\.json`,
+          ),
+        ),
+      });
+    },
+  );
+
+  it("accepts utils from a package that the app has", async () => {
+    writeJson("components.json", {
+      style: "new-york",
+      tailwind: { css: paths.theme },
+      aliases: {
+        ui: "~/components/ui",
+        utils: "@acme/ui/lib/utils",
+        components: "#components",
+      },
+    });
+    writeJson("package.json", {
+      type: "module",
+      imports: { "#components/*": "./src/components/*" },
+      dependencies: { cn: "0.5.2", "@acme/ui": "workspace:*" },
+      devDependencies: { vite: "8.4.4" },
+    });
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("compares a package import with the ui folder of design-kit.json", async () => {
+    const writeImport = (target: string) =>
+      writeJson("package.json", {
+        type: "module",
+        imports: { "#ui/*": target },
+        dependencies: { cn: "0.5.2" },
+        devDependencies: { vite: "8.4.4" },
+      });
+    writeComponents("new-york", "#ui");
+    writeImport("./src/components/ui/*");
+    expect((await doctor()).diagnostics).toEqual([]);
+    writeImport("./src/ui/*");
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "components.invalid",
+      message: expect.stringContaining("resolves to src/ui"),
+    });
+  });
+
   it("accepts a path with ./ and a trailing slash", async () => {
     writeConfig({ paths: { ...paths, ui: "./src/components/ui/" } });
     expect((await doctor()).diagnostics).toEqual([]);
@@ -289,6 +349,29 @@ describe("components.json", () => {
   it("warns about a style without Radix", async () => {
     writeComponents("base-nova");
     expect(await onlyDiagnostic()).toEqual(warning("components.base"));
+  });
+
+  it("only informs about Base UI when no component uses Radix", async () => {
+    const component = (name: string) =>
+      `import { X } from "${name}";\nexport const Part = () => <X />;\n`;
+    writeConfig({
+      storyCoverage: {
+        exclude: ["dialog", "label"].map((name) => `${paths.ui}/${name}.tsx`),
+      },
+    });
+    writeComponents("base-nova");
+    write(`${paths.ui}/dialog.tsx`, component("@base-ui/react/dialog"));
+    write(`${paths.ui}/label.tsx`, component("react"));
+    const isBase = ({ id }: { id: string }) => id === "components.base";
+    const strict = await doctor({ strict: true, allowBaseline: true });
+    expect(strict.diagnostics.find(isBase)?.severity).toBe("info");
+    expect(strict.exitCode).toBe(0);
+
+    for (const name of ["radix-ui", "@radix-ui/react-label"]) {
+      write(`${paths.ui}/label.tsx`, component(name));
+      const { diagnostics } = await doctor();
+      expect(diagnostics.find(isBase)?.severity).toBe("warning");
+    }
   });
 });
 
@@ -317,6 +400,20 @@ describe("Storybook", () => {
       "export default { viteFinal: createStorybookViteConfig() };\n",
     );
     expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("warns when the story tests do not read a CSS option of Vite", async () => {
+    write(
+      "vitest.config.ts",
+      'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [createStorybookTestProject({ rootDir: "." })] } };\n',
+    );
+    write("vite.config.ts", "export default { css: { modules: {} } };\n");
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(warning("storybook.css-differs"));
+    expect(found).toMatchObject({
+      file: "vitest.config.ts",
+      message: expect.stringContaining("css.modules from vite.config.ts"),
+    });
   });
 
   it("warns when the manager registers no badges", async () => {
@@ -1029,7 +1126,72 @@ describe("cn.missing", () => {
   });
 });
 
+describe("theme.dark-scope", () => {
+  const TEST = `${paths.foundations}/design-kit.test.ts`;
+  const LIGHT = ":root { --a: #fff; }\n";
+  const writeTest = (options = "") =>
+    write(
+      TEST,
+      `import { defineDesignKitTests } from "@devdogsuga/design-kit/vitest";\n// scopes\ndefineDesignKitTests({ rootDir: ".", cssFiles: [], pairs: [], ${options} });\n`,
+    );
+
+  it("warns when the contrast test finds no dark theme", async () => {
+    writeConfig({ colorSchemes: ["light", "dark"] });
+    write(paths.theme, `${LIGHT}.night { --a: #000; }\n`);
+    writeTest();
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(warning("theme.dark-scope"));
+    expect(found).toMatchObject({
+      file: TEST,
+      message: expect.stringContaining("pass scopes"),
+    });
+
+    write(paths.theme, `${LIGHT}:root.dark { --a: #000; }\n`);
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it.each([
+    "scopes: { base: [':root'] }",
+    "scopes",
+    // Only running the file would show what these hold.
+    "...options",
+  ])("says nothing about a test with %s", async (options) => {
+    writeConfig({ colorSchemes: ["light", "dark"] });
+    write(paths.theme, LIGHT);
+    writeTest(options);
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it.each<[DesignKitConfig["colorSchemes"]]>([
+    [undefined],
+    [["light"]],
+    [["dark"]],
+  ])("says nothing with the color schemes %j", async (colorSchemes) => {
+    writeConfig({ colorSchemes });
+    write(paths.theme, LIGHT);
+    writeTest();
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+});
+
 describe("readThemeInfo", () => {
+  it.each<[string, DarkSwitch | null]>([
+    [":root.dark { --a: #000; }\n", { kind: "class", name: "dark" }],
+    [".dark { color-scheme: dark; }\n", { kind: "class", name: "dark" }],
+    [
+      '[data-theme="dark"] { --a: #000; }\n',
+      { kind: "attribute", name: "data-theme", value: "dark" },
+    ],
+    [":root { --a: #000; }\n", null],
+    ["@media (prefers-color-scheme: dark) { :root { --a: #000; } }\n", null],
+  ])("finds the same dark theme as the contrast test in %j", (css, found) => {
+    write(paths.theme, css);
+    expect(readThemeInfo(app, paths.theme).darkSwitch).toEqual(found);
+    expect(detectColorSchemes(app, paths.theme)).toEqual(
+      found ? ["light", "dark"] : ["light"],
+    );
+  });
+
   it("lists a custom name once when two files import the same tokens", () => {
     write("src/styles/tokens.css", "@theme {\n  --text-section: 2rem;\n}\n");
     write("src/styles/a.css", '@import "./tokens.css";\n');
@@ -1580,6 +1742,26 @@ export default defineConfig(({ mode }) => ({ resolve: { alias: [{ find: "~", rep
         }),
       );
       expect(diagnostics.map(({ id }) => id)).not.toContain("cn.custom-theme");
+    });
+
+    it("suggests a relative import when TypeScript finds no file through the alias", async () => {
+      writeJson("package.json", {
+        imports: { "#lib/*": "./src/lib/*" },
+        devDependencies: { vite: "8.4.4" },
+      });
+      writeJson("components.json", {
+        style: "new-york",
+        tailwind: { css: paths.theme },
+        aliases: { ui: "~/components/ui", utils: "#lib/cn" },
+      });
+      write("src/lib/cn.ts", helper);
+      write(`${paths.draft}/card.tsx`, 'import { cn } from "cn";\n');
+      expect((await doctor()).diagnostics).toContainEqual(
+        expect.objectContaining({
+          id: "cn.missing",
+          fix: 'Import cn from "../../lib/cn".',
+        }),
+      );
     });
 
     it("does not suggest a helper that does not export cn", async () => {

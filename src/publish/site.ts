@@ -1,7 +1,7 @@
 /**
- * The folder that GitHub Pages shows. `pr/<number>/` has the page and gate.json,
- * which are trusted, and `bundle/`, which is not. Everything else in the folder
- * belongs to people, and stays as it is.
+ * The folder that GitHub Pages shows. `pr/<number>/` has the page, gate.json and
+ * shown.json, which are trusted, and `bundle/`, which is not. Everything else in
+ * the folder belongs to people, and stays as it is.
  */
 import {
   copyFileSync,
@@ -15,7 +15,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { nameStorybook } from "../bundle/output-folder";
 import { type GateFile, readGateFile } from "../gate/gate-file";
+import { formatShown, SHOWN_FILE_NAME } from "../review/page/shown";
 import type { CheckedBundle } from "./bundle-check";
 import { PublishError } from "./errors";
 import { formatSize, type PublishLimits, type SizedFile, walk } from "./files";
@@ -76,7 +78,7 @@ export function readPage(folder: string): Page {
     throw invalid(`There is no review page in ${folder}.`);
   const files: SizedFile[] = [];
   for (const { path, kind } of walk(folder)) {
-    if (path === GATE_FILE_NAME || path === BUNDLES_FOLDER)
+    if ([GATE_FILE_NAME, SHOWN_FILE_NAME, BUNDLES_FOLDER].includes(path))
       throw invalid(`The review page has a ${path} of its own.`);
     if (kind === "other")
       throw invalid(`${path} in the review page is a link.`);
@@ -162,6 +164,14 @@ export function writePull(
     copyFiles(page.folder, page.files, next);
     copyFiles(bundle.folder, bundle.files, join(next, BUNDLES_FOLDER));
     writeFileSync(join(next, GATE_FILE_NAME), gateText, { flag: "wx" });
+    // From the copy, because the bundle can have files that nothing copies.
+    const shown = gate.apps.flatMap(({ id }): [string, string][] => {
+      const digest = nameStorybook(join(next, BUNDLES_FOLDER, id));
+      return digest === null ? [] : [[id, digest]];
+    });
+    writeFileSync(join(next, SHOWN_FILE_NAME), formatShown(new Map(shown)), {
+      flag: "wx",
+    });
     mkdirSync(dirname(target), { recursive: true });
     const isNew = !lstatSync(target, { throwIfNoEntry: false });
     if (!isNew) renameSync(target, old);

@@ -85,6 +85,14 @@ export interface ThemeScaleToken {
   companions: Record<string, string>;
 }
 
+/** What the `html` element needs for the dark theme. */
+export type DarkSwitch =
+  /** `name` can hold several classes, with a space between them. */
+  | { kind: "class"; name: string }
+  | { kind: "attribute"; name: string; value: string }
+  /** A selector that is neither classes alone nor one attribute with a value. */
+  | { kind: "other"; selector: string };
+
 export interface ParsedTheme {
   /**
    * Custom properties visible in each scope: scope name, then token name

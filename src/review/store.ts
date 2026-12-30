@@ -28,6 +28,7 @@ import type {
   Stamp,
   Waiver,
 } from "./rules";
+import type { SavedMove } from "./moves";
 import { EMPTY_REVIEW } from "./rules";
 import { readPlayAnswer } from "./play-answers";
 import type { SavedComment } from "./threads";
@@ -274,8 +275,10 @@ export function parseSaved(text: string): SavedReview | null {
   // A review is worth more than its log. Without it, agents ask for the work
   // again.
   const events = readList(value.events ?? [], readEvent) ?? [];
+  // An older version saved no moves. Without one, a late comment stays.
+  const moves = readList(value.moves ?? [], readMove) ?? [];
   return {
-    ...{ decisions, approved, checks, waived, ended, comments },
+    ...{ decisions, approved, checks, waived, ended, moves, comments },
     lastNumber: Math.max(
       typeof lastNumber === "number" ? lastNumber : 0,
       ...numbers,
@@ -287,6 +290,18 @@ export function parseSaved(text: string): SavedReview | null {
     ),
     seen: readSeen(value.seen),
   };
+}
+
+function readMove(value: unknown): SavedMove | null {
+  if (!isRecord(value)) return null;
+  const { movedAt } = value;
+  const [item, movedFrom] = [readId(value.item), readId(value.movedFrom)];
+  return item !== null &&
+    movedFrom !== null &&
+    typeof movedAt === "string" &&
+    !Number.isNaN(Date.parse(movedAt))
+    ? { item, movedFrom, movedAt }
+    : null;
 }
 
 function readEvent(value: unknown): ReviewEvent | null {

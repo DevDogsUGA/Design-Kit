@@ -129,7 +129,7 @@ export function hasCode(error: unknown, ...codes: string[]): boolean {
 }
 
 /** Windows answers this for a file that a program holds or is deleting. */
-function isBusy(error: unknown): boolean {
+export function isBusy(error: unknown): boolean {
   return (
     process.platform === "win32" && hasCode(error, "EPERM", "EACCES", "EBUSY")
   );

@@ -2,6 +2,7 @@
 import { createSend, listPages, rateLimited, type Send } from "./http";
 import {
   type Change,
+  type ChangeBelow,
   type Gate,
   type Gatekeeper,
   type HostComment,
@@ -127,6 +128,93 @@ export function createGitHubClient(options: GitHubOptions): ReviewClient {
         });
       },
     },
+  };
+}
+
+/**
+ * The newest commit of a pull request. `getChange` also asks for the merge base,
+ * and the trusted job needs the commit before a failure of that request.
+ */
+export async function readGitHubHead(options: GitHubOptions): Promise<string> {
+  const { send, path } = connect(options);
+  const { value } = await send("GET", `${path}/pulls/${options.number}`);
+  const { head } = recordOf(value, "pull request");
+  return commitOf(recordOf(head, "head").sha, "head commit");
+}
+
+/**
+ * With more pull requests below, none of them counts. One of those left out could
+ * have a request for a change.
+ */
+const MAX_BELOW = 20;
+
+/**
+ * The open pull requests that this one stands on, the nearest first. Only a
+ * branch of the repository itself can be the target of another one, so the branch
+ * of a fork with the same name is none.
+ */
+export async function listGitHubBelow(
+  options: GitHubOptions,
+): Promise<ChangeBelow[]> {
+  const { send, path } = connect(options);
+  const { owner, number } = options;
+  const found: ChangeBelow[] = [];
+  const seen = new Set([number]);
+  const { value } = await send("GET", `${path}/pulls/${number}`);
+  const queue = [readPlace(value)];
+  // The loop also visits what it adds.
+  for (const { target, main, repository } of queue) {
+    if (target === main) continue;
+    const from = encodeURIComponent(`${owner}:${target}`);
+    // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
+    const pulls = await listPages(
+      send,
+      `${path}/pulls?state=open&head=${from}`,
+      (page) =>
+        listOf(page, "list of pull requests").map((entry) => ({
+          ...readPlace(entry),
+          author: readRestPerson(recordOf(entry, "pull request").user),
+        })),
+    );
+    for (const pull of pulls) {
+      const isBelow =
+        pull.branch === target && pull.from === repository && pull.isOpen;
+      if (!isBelow || seen.has(pull.number)) continue;
+      if (found.length === MAX_BELOW) return [];
+      seen.add(pull.number);
+      found.push({
+        name: `pull request ${pull.number}`,
+        author: pull.author,
+        comments: await listGraphComments(send, {
+          ...options,
+          number: pull.number,
+        }),
+      });
+      queue.push(pull);
+    }
+  }
+  return found;
+}
+
+/** Where a pull request comes from and where it goes. */
+function readPlace(value: unknown) {
+  const { number, state, head, base } = recordOf(value, "pull request");
+  const source = recordOf(head, "head");
+  const into = recordOf(base, "base");
+  const repository = recordOf(into.repo, "base repository");
+  return {
+    id: idOf(number, "number"),
+    number: Number(idOf(number, "number")),
+    isOpen: state === "open",
+    branch: nameOf(source.ref, "head branch"),
+    /** Null after someone deleted the fork. */
+    from:
+      source.repo === null
+        ? null
+        : idOf(recordOf(source.repo, "head repository").id, "id of the fork"),
+    target: nameOf(into.ref, "base branch"),
+    main: nameOf(repository.default_branch, "default branch"),
+    repository: idOf(repository.id, "id of the repository"),
   };
 }
 

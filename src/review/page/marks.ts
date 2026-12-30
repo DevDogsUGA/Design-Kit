@@ -12,7 +12,7 @@ import {
   type ReviewRecord,
 } from "../../gate/record";
 import { isRecord } from "../../host/values";
-import type { PageItem } from "./items";
+import { hashOf, type PageItem } from "./items";
 
 export type Mark =
   /** `hash` is the one of `gate.json` when the person approved. */
@@ -21,14 +21,25 @@ export type Mark =
 
 export interface PageComment extends RecordComment {
   /**
-   * The element for the outline in the preview: its selector and its tag. The
-   * record leaves it out, because `text` names the element in words.
+   * The element for the outline in the preview: its selector, its tag, and the
+   * version of the preview that the person picked it in. The record leaves it
+   * out, because `text` names the element in words.
    */
-  pin?: { path: string; name: string };
+  pin?: { path: string; name: string; version: string };
 }
 
 /** By `story`. A story of an older review can be missing in the page. */
 export type Marks = ReadonlyMap<string, Mark>;
+
+/** The changed items that the person still has to look at, in their order. */
+export const listOpen = (
+  items: readonly PageItem[],
+  marks: Marks,
+): PageItem[] =>
+  items.filter(
+    ({ place, story, approvedBelow }) =>
+      place === "review" && approvedBelow.length === 0 && !marks.has(story),
+  );
 
 export const LONGEST_COMMENT = 5000;
 
@@ -141,17 +152,28 @@ const canApprove = (
 
 // ---- Storage
 
-export const storageKey = ({
-  host,
-  repository,
-  change,
-}: Pick<GateFile, "host" | "repository" | "change">): string =>
-  `design-kit.review-page ${JSON.stringify([host, repository, change.id, change.head])}`;
+/**
+ * The key has no commit, because marks and drafts have to outlive a new one. An
+ * approval has its hash, so it cannot count for another version.
+ */
+export const storageKey = (
+  {
+    host,
+    repository,
+    change,
+  }: Pick<GateFile, "host" | "repository" | "change">,
+  what: "marks" | "drafts",
+): string =>
+  `design-kit.review-page.${what} ${JSON.stringify([host, repository, change.id])}`;
 
-export const writeMarks = (marks: Marks): string =>
-  JSON.stringify([...marks.entries()]);
+export const writeMarks = (marks: Marks): string => JSON.stringify([...marks]);
 
-/** Leaves out each mark that the page itself would not have made. */
+/**
+ * Leaves out each mark that the page itself would not have made for this
+ * version. The build of a new commit can still run while `gate.json` has it
+ * already. So an approval stays when its hash is right, also without a preview.
+ * A comment stays too, and `pinsOf` decides whether its element still counts.
+ */
 export function readMarks(
   text: string | null,
   items: readonly PageItem[],
@@ -183,13 +205,14 @@ function readMark(value: unknown): Mark | null {
   const read = comments.flatMap((comment: unknown): PageComment[] => {
     if (!isRecord(comment) || typeof comment.text !== "string") return [];
     const { text, variation, pin } = comment;
-    const { path, name } = isRecord(pin) ? pin : {};
+    const { path, name, version } = isRecord(pin) ? pin : {};
     return [
       {
         text,
         ...(typeof variation === "string" && { variation }),
         ...(typeof path === "string" &&
-          typeof name === "string" && { pin: { path, name } }),
+          typeof name === "string" &&
+          typeof version === "string" && { pin: { path, name, version } }),
       },
     ];
   });
@@ -202,7 +225,9 @@ const isPossible = (
   mark: Mark,
 ): boolean =>
   mark.verdict === "approved"
-    ? canApprove(items, story, mark.hash)
+    ? items.some(
+        (item) => item.story === story && hashOf(item.gate) === mark.hash,
+      )
     : formatRecord({ head: null, items: [{ story, ...mark }] }).kind !==
       "invalid";
 

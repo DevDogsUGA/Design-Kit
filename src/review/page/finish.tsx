@@ -4,8 +4,9 @@ import type { GateFile } from "../../gate/gate-file";
 import { formatRecord, readRecord } from "../../gate/record";
 import { count, listNames } from "../ui/context";
 import { Icon } from "../ui/ui";
+import type { DraftStore } from "./drafts";
 import { type PageItem, pathText } from "./items";
-import { type Marks, mergeRecord, recordOf, withdraw } from "./marks";
+import { listOpen, type Marks, mergeRecord, recordOf, withdraw } from "./marks";
 import {
   type Found,
   findReviews,
@@ -31,25 +32,28 @@ export function Finish({
   items,
   marks,
   drafts,
+  isOutdated,
   onChange,
+  onReload,
 }: {
   gate: GateFile;
   items: readonly PageItem[];
   marks: Marks;
   /** Comments that the person wrote and did not add, by the key of the item. */
-  drafts: ReadonlyMap<string, string>;
+  drafts: DraftStore;
+  /** True when the page found a newer version of the review. */
+  isOutdated: boolean;
   onChange: (marks: Marks) => void;
+  onReload: () => void;
 }) {
   const record = recordOf(gate, items, marks);
-  const open = items.filter(
-    ({ place, story }) => place === "review" && !marks.has(story),
-  );
-  const written = items.filter(({ story }) => drafts.get(story)?.trim());
+  const open = listOpen(items, marks);
+  const written = items.filter(({ story }) => drafts.get(story)?.text.trim());
   return (
     <div className="finish scrollArea">
       <h2 tabIndex={-1}>Finish the review</h2>
       <AuthorNote gate={gate} />
-      {open.length > 0 && (
+      {open.length > 0 && !isOutdated && (
         <p className="notice">
           {count(open.length, "changed component")} without a mark. You can post
           the review now and post a complete one later.{" "}
@@ -65,19 +69,40 @@ export function Finish({
           add it, so it is not in the review.
         </p>
       )}
-      {record.items.length > 0 ? (
-        <>
-          <Decided {...{ items, marks, onChange }} />
-          <RecordText gate={gate} text={formatRecord(record)} />
-        </>
+      {record.items.length > 0 && <Decided {...{ items, marks, onChange }} />}
+      {isOutdated ? (
+        <Outdated onReload={onReload} />
+      ) : record.items.length > 0 ? (
+        <RecordText gate={gate} text={formatRecord(record)} />
       ) : (
         <p>
-          You have marked nothing yet. Approve a component or ask for a change
-          first.
+          {open.length === 0
+            ? "You have marked nothing, and no component waited for a review when the check wrote this page."
+            : "You have marked nothing yet. Approve a component or ask for a change first."}
         </p>
       )}
-      <Older {...{ gate, items, marks, onChange }} />
+      {/* Its approvals would all count as those of another version here. */}
+      {!isOutdated && <Older {...{ gate, items, marks, onChange }} />}
     </div>
+  );
+}
+
+/** A copy would have hashes that the check refuses by now. */
+function Outdated({ onReload }: { onReload: () => void }) {
+  return (
+    <section aria-label="Your review">
+      <h3>Your review</h3>
+      <p className="notice" role="alert">
+        There is a newer version of this review, so you cannot copy this one.
+        Your marks stay in this tab. Load the page again, look at what changed,
+        and then copy your review.
+      </p>
+      <div className="row">
+        <button type="button" className="primary" onClick={onReload}>
+          Load the page again
+        </button>
+      </div>
+    </section>
   );
 }
 

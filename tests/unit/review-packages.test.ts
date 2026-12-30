@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { createServer, defaultClientConditions } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { findLoadedFile, type Loader } from "../../src/core/imports";
 import { createPackageScanner } from "../../src/review/package-names";
 import { createPackageFinder } from "../../src/review/packages";
 import {
@@ -152,8 +153,8 @@ describe("a path that leads out of the app", () => {
 });
 
 describe("the package finder", () => {
-  const find = (path: string, isStyle = false) =>
-    createPackageFinder().find(path, join(app, "src/a.ts"), isStyle);
+  const find = (path: string, loader: Loader = "script") =>
+    createPackageFinder().find(path, join(app, "src/a.ts"), loader);
 
   it("follows exports, and a link to a package of the repository", () => {
     write(
@@ -179,7 +180,7 @@ describe("the package finder", () => {
       target: null,
       isType: true,
     });
-    expect(find("@acme/sdk/brand/palette.css", true)?.target).toBe(
+    expect(find("@acme/sdk/brand/palette.css", "css")?.target).toBe(
       join(folder, "dist/palette.css"),
     );
     expect(find("@acme/sdk/other")).toEqual({
@@ -200,7 +201,7 @@ describe("the package finder", () => {
     write("node_modules/y/package.json", '{ "name": "y" }');
     const folder = join(root, "node_modules");
     expect(find("x")?.target).toBe(join(folder, "x/a.mjs"));
-    expect(find("x", true)?.target).toBe(join(folder, "x/a.css"));
+    expect(find("x", "css")?.target).toBe(join(folder, "x/a.css"));
     expect(find("x/b/c.js")?.target).toBe(join(folder, "x/b/c.js"));
     expect(find("y")?.target).toBe(join(folder, "y/index.js"));
   });
@@ -208,13 +209,13 @@ describe("the package finder", () => {
   it("looks again after an install", () => {
     const finder = createPackageFinder();
     const from = join(app, "src/a.ts");
-    expect(finder.find("x", from, false)).toBeNull();
+    expect(finder.find("x", from, "script")).toBeNull();
     finder.refresh();
     expect(finder.version()).toBe(0);
     write("node_modules/x/package.json", '{ "name": "x" }');
     finder.refresh();
     expect(finder.version()).toBe(1);
-    expect(finder.find("x", from, false)?.name).toBe("x");
+    expect(finder.find("x", from, "script")?.name).toBe("x");
   });
 
   it("names the package of a file", () => {
@@ -239,6 +240,7 @@ describe("a map in package.json leads to the file that Vite loads", () => {
     isStyle: boolean,
   ) {
     const extension = isStyle ? ".css" : ".js";
+    const loader = isStyle ? "css" : "script";
     const manifest = JSON.stringify({ name: "x", [kind]: map });
     write("node_modules/x/package.json", manifest);
     for (const name of FILES) write(`node_modules/x/${name}${extension}`);
@@ -279,9 +281,9 @@ describe("a map in package.json leads to the file that Vite loads", () => {
       expect(loaded && normalize(loaded)).toBe(wanted);
       const finder = createPackageFinder();
       if (kind === "exports")
-        expect(finder.find(path, from, isStyle)?.target).toBe(wanted);
+        expect(finder.find(path, from, loader)?.target).toBe(wanted);
       else {
-        const found = finder.findImport(path, from, isStyle);
+        const found = finder.findImport(path, from, loader);
         expect(found && join(dirname(found.from), found.target)).toBe(wanted);
       }
     } finally {
@@ -379,19 +381,117 @@ describe("a map in package.json leads to the file that Vite loads", () => {
     const from = join(root, "node_modules/x/index.js");
     const finder = createPackageFinder();
     for (const path of ["#p", "#self"]) {
-      const target = finder.findImport(path, from, false)?.target;
+      const target = finder.findImport(path, from, "script")?.target;
       expect(target).toMatch(/^#/);
-      expect(finder.find(target ?? "", from, false)).toBeNull();
+      expect(finder.find(target ?? "", from, "script")).toBeNull();
+    }
+  });
+});
+
+describe("an import in a sheet leads to the file that Vite loads", () => {
+  /** Vite's own settings for each language, from `createCSSResolvers`. */
+  const OPTIONS = {
+    sass: {
+      extensions: [".scss", ".sass", ".css"],
+      mainFields: ["sass", "style"],
+      conditions: ["sass", "style", "development|production"],
+      ...{ tryIndex: true, tryPrefix: "_" },
+      ...{ preferRelative: true, skipMainField: true },
+    },
+    less: {
+      extensions: [".less", ".css"],
+      mainFields: ["less", "style"],
+      conditions: ["less", "style", "development|production"],
+      ...{ tryIndex: false, preferRelative: true },
+    },
+  };
+  const manifest = (fields: object) => JSON.stringify({ name: "x", ...fields });
+  const IN_X = "node_modules/x/";
+
+  /** The loader, the import, the files that are there, and what Vite loads. */
+  it.each<["sass" | "less", string, Record<string, string>, string | null]>([
+    ["sass", "./a", { "a.css": "", "a/index.scss": "" }, "a.css"],
+    ["sass", "./a", { "a.scss": "", "a.sass": "", "a.css": "" }, "a.scss"],
+    ["sass", "./a", { "a.sass": "", "_a.scss": "" }, "a.sass"],
+    ["sass", "./a.scss", { "a.scss": "", "_a.scss": "" }, "a.scss"],
+    ["sass", "./a.scss", { "_a.scss": "" }, "_a.scss"],
+    ["sass", "./a", { "_a.sass": "", "_a.css": "" }, "_a.sass"],
+    ["sass", "./a", { "a/index.css": "", "a/_index.scss": "" }, "a/index.css"],
+    ["sass", "./a", { "a/_index.sass": "", "_a.scss": "" }, "a/_index.sass"],
+    ["sass", "./a.b", { "_a.b.scss": "" }, "_a.b.scss"],
+    ["sass", "./a", { "a.less": "", "a.ts": "", "_a/a.scss": "" }, null],
+    ["less", "./a", { "a.less": "", "a.css": "" }, "a.less"],
+    ["less", "./a", { "_a.less": "", "a/index.less": "" }, null],
+    [
+      "sass",
+      "x",
+      {
+        [`${IN_X}package.json`]: manifest({ sass: "b.scss", main: "a.js" }),
+        ...{ [`${IN_X}a.js`]: "", [`${IN_X}b.scss`]: "" },
+      },
+      `${IN_X}b.scss`,
+    ],
+    [
+      "sass",
+      "x",
+      {
+        [`${IN_X}package.json`]: manifest({ main: "a.js" }),
+        ...{ [`${IN_X}a.js`]: "", [`${IN_X}_index.scss`]: "" },
+      },
+      `${IN_X}_index.scss`,
+    ],
+    [
+      "sass",
+      "x/b",
+      {
+        [`${IN_X}package.json`]: manifest({
+          exports: { "./b": { sass: "./_c.scss", default: "./a.js" } },
+        }),
+        ...{ [`${IN_X}a.js`]: "", [`${IN_X}_c.scss`]: "" },
+      },
+      `${IN_X}_c.scss`,
+    ],
+    [
+      "less",
+      "x",
+      {
+        [`${IN_X}package.json`]: manifest({ less: "b.less", style: "a.css" }),
+        ...{ [`${IN_X}a.css`]: "", [`${IN_X}b.less`]: "" },
+      },
+      `${IN_X}b.less`,
+    ],
+  ])("%s %s with %j", async (loader, path, files, expected) => {
+    for (const [name, content] of Object.entries(files))
+      write(`apps/web/${name}`, content);
+    const from = write(`apps/web/entry.${loader === "sass" ? "scss" : loader}`);
+    const vite = await createServer({
+      root: app,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      optimizeDeps: { noDiscovery: true },
+    });
+    try {
+      const resolveSheet = vite.config.createResolver(OPTIONS[loader]);
+      const loaded = await resolveSheet(path, from);
+      const wanted = expected && join(app, expected);
+      expect(loaded ? normalize(loaded) : null).toBe(wanted);
+      const target = path.startsWith(".")
+        ? join(app, path)
+        : createPackageFinder().find(path, from, loader)?.target;
+      expect(target && findLoadedFile(target, loader)).toBe(wanted);
+    } finally {
+      await vite.close();
     }
   });
 });
 
 describe("the names in a package", () => {
-  const read = (path: string, names?: string[], isStyle = false) => {
+  const read = (path: string, names?: string[], loader: Loader = "script") => {
     const found = createPackageScanner(createPackageFinder()).read({
       path,
       from: join(app, "src/a.tsx"),
-      isStyle,
+      loader,
       ...(names && { names }),
     });
     return {

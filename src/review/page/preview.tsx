@@ -10,6 +10,8 @@ import type {
   TrackedElement,
 } from "../frame-messages";
 import { cls, useSize } from "../ui/ui";
+import { visibleText } from "./diff";
+import { type PreviewState, renderOf } from "./seen";
 
 /**
  * The preview runs the code of the pull request, on the same origin as this
@@ -21,6 +23,10 @@ const SANDBOX = "allow-scripts allow-forms";
 /** What a browser says about such an origin. */
 const OPAQUE_ORIGIN = "null";
 const SLOW_MS = 15_000;
+/** A hostile preview can name any number of files. */
+const MAX_UNLOADED = 5;
+/** From the end of the loading until the page asks for a newer build. */
+const QUIET_MS = 1500;
 
 export interface Pin {
   id: string;
@@ -48,7 +54,8 @@ export function Preview({
   isInspecting,
   onPick,
   onStop,
-  onShown,
+  onState,
+  onQuiet,
 }: {
   /** Address of the folder with the built Storybook. */
   storybook: string;
@@ -63,7 +70,12 @@ export function Preview({
   onPick: (element: PickedElement) => void;
   /** The person pressed Escape in the preview. */
   onStop: () => void;
-  onShown: () => void;
+  onState: (state: Exclude<PreviewState, "loading">) => void;
+  /**
+   * The browser loaded something that says nothing. A newer build may have
+   * replaced the files, and then this is the error page of the server.
+   */
+  onQuiet: () => void;
 }) {
   const [host, { width: room }] = useSize();
   const frame = useRef<HTMLIFrameElement>(null);
@@ -74,9 +86,11 @@ export function Preview({
     if (theme) url.searchParams.set("globals", `theme:${theme}`);
     return url.href;
   });
+  const hasRendered = useRef(false);
   const [isShown, setShown] = useState(false);
   const [isSlow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unloaded, setUnloaded] = useState<readonly string[]>([]);
   const [content, setContent] = useState<ReviewRect | null>(null);
   const [hovered, setHovered] = useState<{
     name: string;
@@ -115,7 +129,11 @@ export function Preview({
         break;
     }
   }
-  /** Nothing that a preview says can mark an item. */
+  /**
+   * Nothing that a preview says can mark an item. "rendered" opens the Approve
+   * button of the item that the preview belongs to, and of no other one. A
+   * hostile preview can say it too early, and still only the person can press.
+   */
   function receive({ source, origin, data }: MessageEvent) {
     const node = frame.current;
     if (!node || source !== node.contentWindow || origin !== OPAQUE_ORIGIN)
@@ -127,14 +145,30 @@ export function Preview({
         break;
       case "rendered":
         setShown(true);
-        onShown();
+        // Storybook says it twice for a story with a play function, and a
+        // hostile preview without an end. Each one makes the page read files.
+        if (!hasRendered.current) {
+          const state = renderOf(message.storyId, storyId);
+          hasRendered.current = state === "rendered";
+          onState(state);
+        }
         ask({ type: "watch-content" });
         break;
       case "failed":
         setShown(true);
         setError(message.issue.text);
+        onState("failed");
         ask({ type: "watch-content" });
         break;
+      case "unloaded": {
+        const { address } = message;
+        setUnloaded((known) =>
+          known.length === MAX_UNLOADED || known.includes(address)
+            ? known
+            : [...known, address],
+        );
+        break;
+      }
       case "content":
         setContent(message.rect);
         break;
@@ -148,17 +182,29 @@ export function Preview({
         break;
     }
   }
-  const latest = useRef({ receive, askTools });
+  function giveUp() {
+    setSlow(true);
+    if (!isShown) onState("silent");
+  }
+  const latest = useRef({ receive, askTools, giveUp, isShown, onQuiet });
   useLayoutEffect(() => {
-    latest.current = { receive, askTools };
+    latest.current = { receive, askTools, giveUp, isShown, onQuiet };
   });
+  const quiet = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function waitForReport() {
+    clearTimeout(quiet.current);
+    quiet.current = setTimeout(() => {
+      if (!latest.current.isShown) latest.current.onQuiet();
+    }, QUIET_MS);
+  }
   useEffect(() => {
     const listen = (event: MessageEvent) => latest.current.receive(event);
     window.addEventListener("message", listen);
-    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    const timer = setTimeout(() => latest.current.giveUp(), SLOW_MS);
     return () => {
       window.removeEventListener("message", listen);
       clearTimeout(timer);
+      clearTimeout(quiet.current);
     };
   }, []);
   // Before the preview is ready, "ready" sends them.
@@ -178,14 +224,21 @@ export function Preview({
       {!isShown && !isSlow && <p role="status">Loading the preview.</p>}
       {!isShown && isSlow && (
         <p role="alert">
-          The preview did not start. Its files must come with the header
-          Access-Control-Allow-Origin: *, because the preview has no access to
-          this page. GitHub Pages sends it. A local server may need an option
-          for it.
+          The preview did not start. Load the page again, because a newer build
+          may have replaced its files. If that does not help, its files may come
+          without the header Access-Control-Allow-Origin: *. They need it,
+          because the preview has no access to this page. GitHub Pages sends it.
+          A local server may need an option for it.
         </p>
       )}
       {error !== null && (
         <p className="failed">The story reported an error: {error}</p>
+      )}
+      {unloaded.length > 0 && (
+        <p className="failed">
+          The preview could not load {unloaded.map(visibleText).join(", ")}. So
+          it may look different from the app.
+        </p>
       )}
       <div
         className="previewScale"
@@ -204,7 +257,11 @@ export function Preview({
               ref={frame}
               src={src}
               title={title}
+              onLoad={waitForReport}
               sandbox={SANDBOX}
+              // Chromium lets no frame of another origin call focus() without
+              // this, and then the play function of a story can fail.
+              allow="focus-without-user-activation *"
               // The script in the preview answers only this origin.
               referrerPolicy="origin"
               style={{

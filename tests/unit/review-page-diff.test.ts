@@ -6,6 +6,7 @@ import {
   lineLink,
   openAtFirst,
   parseDiff,
+  shareFiles,
   visibleText,
 } from "../../src/review/page/diff";
 import { placeLink, readPlace } from "../../src/review/page/place";
@@ -87,6 +88,55 @@ describe("the diff of a file", () => {
     expect(open("wanted")).toEqual([
       ...["wanted.tsx", "short.tsx", "1.tsx", "2.tsx", "3.tsx"],
     ]);
+  });
+
+  it("shows a shared file once, with the item that the person asked for", () => {
+    const of = (story: string, ...paths: string[]) => ({
+      story,
+      gate: {
+        files: paths.map((path) => ({
+          ...{ path, oldPath: null, isRemoved: false },
+          ...{ kind: "text" as const, diff: "" },
+        })),
+      },
+    });
+    const items = [
+      of("card", "card.tsx", "theme.css"),
+      of("tag", "tag.tsx", "theme.css"),
+      of("page", "theme.css"),
+    ];
+    const read = (wanted: string | null) =>
+      shareFiles(items, wanted).map(({ item, files, elsewhere }) => [
+        item.story,
+        files.map(({ path }) => path),
+        elsewhere.map((one) => [one.item.story, one.paths]),
+      ]);
+    expect(read(null)).toEqual([
+      ["card", ["card.tsx", "theme.css"], []],
+      ["tag", ["tag.tsx"], [["card", ["theme.css"]]]],
+      ["page", [], [["card", ["theme.css"]]]],
+    ]);
+    expect(read("tag")).toEqual([
+      ["card", ["card.tsx"], [["tag", ["theme.css"]]]],
+      ["tag", ["tag.tsx", "theme.css"], []],
+      ["page", [], [["tag", ["theme.css"]]]],
+    ]);
+  });
+
+  it("shows the lines when another copy of the file lacks them", () => {
+    const place = { path: "theme.css", oldPath: null, isRemoved: false };
+    const text = { ...place, kind: "text" as const, diff: "+a" };
+    const large = {
+      ...place,
+      ...{ kind: "left-out" as const, reason: "too-large" as const },
+    };
+    const items = [
+      { story: "card", gate: { files: [text] } },
+      { story: "tag", gate: { files: [large] } },
+    ];
+    const [card, tag] = shareFiles(items, "tag");
+    expect(card?.files).toEqual([]);
+    expect(tag?.files).toEqual([text]);
   });
 
   it("is empty when only the path changed", () => {

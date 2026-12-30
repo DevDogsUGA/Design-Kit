@@ -38,8 +38,9 @@ import {
   type VariationKey,
 } from "./contract";
 import { createGraph, type ItemGraph } from "./graph";
-import { listFileChanges, missingTexts } from "./file-changes";
+import { listFileChanges, missingFor, missingTexts } from "./file-changes";
 import type { ReviewItem, ReviewStory } from "./items";
+import { findEarlierMoves, listMoves, type SavedMove } from "./moves";
 import {
   applyAnswer,
   isTesting,
@@ -74,6 +75,13 @@ export interface ItemFacts {
   source: string;
   /** As in `ItemSources`. */
   missing?: MissingFile[];
+  /** As in `ItemSources`, for the approvals of 0.5.0. */
+  withTypes?: { files: Record<string, string>; missing?: MissingFile[] };
+  /**
+   * Why `files` is not complete, without a full stop. The texts of `problems` in
+   * `ItemSources`. Nobody can approve the item then.
+   */
+  unread?: string[];
 }
 
 export type DesignSource = Pick<ItemFacts, "files" | "source">;
@@ -95,8 +103,12 @@ export interface Facts {
   merged?: string[];
   /** The files of components that `promote` moved without a review. */
   promoted?: ApprovalFile[];
-  /** By item id, as `ItemReview.earlierMoves`. Missing for most items. */
-  earlierMoves?: Record<string, string[]>;
+  /**
+   * By item id. Storybook still lists these, and a story file of them is gone.
+   * `earlierMoves` is from when the studio last saw that file, and null when
+   * nobody can tell which draft Storybook lists.
+   */
+  goneItems?: Record<string, { earlierMoves: string[] | null }>;
   /** Items whose approval file is damaged. */
   unreadApprovals?: string[];
   devices: Record<Device, DeviceSize>;
@@ -118,6 +130,8 @@ export interface SavedReview extends SavedThreads {
   waived: Record<string, SavedWaivers>;
   /** Approvals that a decision or new code ended. Their files stay. */
   ended: Record<string, EndedApproval>;
+  /** Of approvals that someone withdrew. The others are in their files. */
+  moves: SavedMove[];
   /** The newest ones, the oldest first. */
   events: ReviewEvent[];
   /** The id of the last event, also when the list is empty. */
@@ -207,6 +221,7 @@ export const EMPTY_REVIEW: SavedReview = {
   checks: {},
   waived: {},
   ended: {},
+  moves: [],
   comments: [],
   lastNumber: 0,
   events: [],
@@ -318,6 +333,7 @@ function applyRules(
     [...items.keys()],
     (id) => own(facts.sources, id)?.uses ?? [],
   );
+  const moves = listMoves(facts.approvals, saved.moves);
   const recorded = newestChoices(facts.approvals);
   const progress = new Map(
     facts.decisions.map((decision) => [
@@ -427,10 +443,13 @@ function applyRules(
         ];
     const blocked = own(facts.blocked, item.id) ?? [];
     const shared = sharedIdText(item);
+    const isSame = !!approval && changed.length === 0;
     const unbuilt = missingTexts(
-      source?.missing,
-      !!approval && changed.length === 0,
+      // A new approval needs no file that only gives types.
+      isSame && source ? missingFor(approval.files, source) : source?.missing,
+      isSame,
     );
+    const unread = source?.unread ?? [];
     const uncovered = !approval
       ? []
       : [
@@ -439,7 +458,9 @@ function applyRules(
           // The other reasons have no full stop.
           ...because(
             "blocked",
-            [...blocked, ...shared].map((text) => text.replace(/\.$/, "")),
+            [...blocked, ...shared, ...unread].map((text) =>
+              text.replace(/\.$/, ""),
+            ),
           ),
           ...because("size", changedSizes(approval, facts.devices)),
           ...because("variations", changedTheming(approval, facts)),
@@ -467,6 +488,7 @@ function applyRules(
       blocked,
       shared,
       unbuilt,
+      unread,
       comments,
       variations,
       failures,
@@ -596,6 +618,7 @@ function applyRules(
       blocked,
       shared,
       unbuilt,
+      unread,
       comments,
       outdated,
       isCovered,
@@ -655,7 +678,7 @@ function applyRules(
             },
           ]),
       ...shared.map((text) => ({ step: "changes" as const, text })),
-      ...unbuilt.map((text) => ({
+      ...[...unbuilt, ...unread].map((text) => ({
         step: "changes" as const,
         text: `${text}.`,
       })),
@@ -688,7 +711,7 @@ function applyRules(
       status,
       source: found.source,
       code: found.code,
-      earlierMoves: own(facts.earlierMoves ?? {}, item.id) ?? [],
+      earlierMoves: findEarlierMoves(item.id, moves, facts),
       uses: uses(item.id),
       usedBy: usedBy(item.id),
       decisions: mine.map(({ id }) => id),
@@ -1025,7 +1048,7 @@ function changedDecisions(
 
 function describeChanges(
   before: ApprovalFile["files"],
-  after: Pick<ItemFacts, "files" | "missing">,
+  after: Pick<ItemFacts, "files" | "missing" | "withTypes">,
 ): string[] {
   return listFileChanges(before, after).map(({ path, kind }) =>
     kind === "changed" ? `${path} changed` : `${path} is ${kind}`,

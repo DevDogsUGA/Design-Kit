@@ -751,9 +751,10 @@ try {
   const tag = known.find(({ file }) =>
     file.endsWith("approval-tag.stories.tsx"),
   );
-  const versionOfPlan = async (item) => {
+  const plans = { approve: "approval", withdraw: "withdrawal" };
+  const versionOfPlan = async (type, item) => {
     const answer = await context.request.get(
-      `${origin}/_design-kit/review/approval`,
+      `${origin}/_design-kit/review/${plans[type]}`,
       { params: { item } },
     );
     return (await answer.json()).version;
@@ -763,7 +764,7 @@ try {
     const item = action.decision ? undefined : (action.item ?? tag.id);
     const source = item && (await readState()).items[item].source;
     const plan =
-      action.type === "approve" ? await versionOfPlan(item) : undefined;
+      action.type in plans ? await versionOfPlan(action.type, item) : undefined;
     const answer = await context.request.post(`${origin}/_design-kit/review`, {
       headers: { origin },
       data: { item, source, plan, ...action },
@@ -1049,14 +1050,17 @@ try {
   const search = page.getByRole("searchbox", { name: "Find an item" });
   await search.focus();
   let most = 0;
-  let lostFocus = 0;
+  /** The longest time that a page held the focus, not how often it took it. */
+  let heldMs = 0;
+  let lostAt = null;
   while (await panel.getByRole("progressbar").isVisible()) {
     const [frames, isFocused] = await page.evaluate(() => [
       document.querySelectorAll(".checkFrames iframe").length,
       document.activeElement?.matches(".search input"),
     ]);
     most = Math.max(most, frames);
-    if (!isFocused) lostFocus += 1;
+    lostAt = isFocused ? null : (lostAt ?? Date.now());
+    if (lostAt !== null) heldMs = Math.max(heldMs, Date.now() - lostAt);
     await page.waitForTimeout(40);
   }
   const all = perStory * 7;
@@ -1078,9 +1082,9 @@ try {
   );
   check(
     "A play function does not keep the focus",
-    lostFocus <= 2 &&
+    heldMs < 500 &&
       (await search.evaluate((node) => node === document.activeElement)),
-    `${lostFocus} times without it`,
+    `${heldMs} ms without it`,
   );
   check(
     "Axe, a failed play function and an error are three findings",

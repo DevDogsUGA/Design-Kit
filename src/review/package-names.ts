@@ -9,6 +9,14 @@
  */
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import {
+  fileSpecifiers,
+  findLoadedFile,
+  type Loader,
+  loaderOf,
+  SHEET_FILE,
+  withoutTilde,
+} from "../core/imports";
 import { findImportedFile } from "../core/paths";
 import type { PackageFinder } from "./packages";
 import { namesIn, wordsOf } from "./theme-names";
@@ -17,7 +25,7 @@ import type { PackageNames } from "./theme-trace";
 export interface PackageImport {
   path: string;
   from: string;
-  isStyle: boolean;
+  loader: Loader;
   /** As in `ModuleSpecifier`. */
   names?: readonly string[];
 }
@@ -35,17 +43,12 @@ export interface FoundNames extends PackageNames {
  */
 const PLAIN_PACKAGE =
   /^(react|react-dom|scheduler|next|vite|vitest|axe-core|storybook|@storybook\/.+|@devdogsuga\/design-kit|motion|framer-motion|tailwind-merge|tslib|postcss-selector-parser|@phosphor-icons\/.+|@floating-ui\/.+|@tanstack\/.+)$/;
-const SCANNED_FILE = /\.([cm]?[jt]sx?|css)$/;
-const SUFFIXES = [
-  "",
-  ".js",
-  ".mjs",
-  ".cjs",
-  ".ts",
-  ".tsx",
-  "/index.js",
-  "/index.ts",
-];
+const SCANNED_FILE = /\.([cm]?[jt]sx?|css|scss|sass|less)$/;
+const SUFFIXES = {
+  script: ["", ".js", ".mjs", ".cjs", ".ts", ".tsx", "/index.js", "/index.ts"],
+  css: ["", ".css"],
+};
+const SASS_LOADERS: readonly Loader[] = ["sass", "sass-use", "sass-import"];
 
 interface ScannedFile {
   tokens: string[];
@@ -72,8 +75,8 @@ export interface PackageScanner {
  * True for a package that is not scanned. The compiler of Tailwind names the
  * first words of every token, so only its style sheets count.
  */
-export const isPlainPackage = (name: string, isStyle: boolean): boolean =>
-  PLAIN_PACKAGE.test(name) || (name === "tailwindcss" && !isStyle);
+export const isPlainPackage = (name: string, loader: Loader): boolean =>
+  PLAIN_PACKAGE.test(name) || (name === "tailwindcss" && loader === "script");
 
 /**
  * `locate` gives the place of a file in the trusted checkout of a commit. With
@@ -91,48 +94,68 @@ export function createPackageScanner(
   function load(file: string): ScannedFile {
     let found = files.get(file);
     if (!found) {
-      found = scan(readText(file), file.endsWith(".css"));
+      found = scan(readText(file), file);
       files.set(file, found);
     }
     return found;
   }
 
-  const findTargets = (path: string, from: string, isStyle: boolean) => [
+  const findTargets = (path: string, from: string, loader: Loader) => [
     ...new Set(
-      modes.flatMap(
-        (isProduction) => findTarget(path, from, isStyle, isProduction) ?? [],
+      // The names of an import-only file count for an `@use` too. A name too many
+      // can only ask for a review that nobody needs.
+      (loader === "sass" ? SASS_LOADERS : [loader]).flatMap((each) =>
+        modes.flatMap(
+          (isProduction) => findTarget(path, from, each, isProduction) ?? [],
+        ),
       ),
     ),
   ];
 
+  /** Null for the name of a package. */
+  function findPath(path: string, from: string): string | null {
+    if (!path.startsWith(".")) return null;
+    const wanted = resolve(dirname(from), path);
+    return locate ? locate(wanted) : wanted;
+  }
+
   function findTarget(
-    path: string,
+    wanted: string,
     from: string,
-    isStyle: boolean,
+    loader: Loader,
     isProduction: boolean,
   ) {
-    const wanted = path.startsWith(".") ? resolve(dirname(from), path) : null;
-    const start = wanted && locate ? locate(wanted) : wanted;
-    const key =
-      start ??
-      `${isStyle ? "css" : "js"} ${isProduction}\n${path}\n${dirname(from)}`;
+    const path = withoutTilde(wanted, loader);
+    const start = findPath(path, from);
+    const key = `${loader} ${start ?? `${isProduction}\n${path}\n${dirname(from)}`}`;
     let target = targets.get(key);
     if (target !== undefined) return target;
     let file = start;
     if (file === null) {
-      const found = finder.find(path, from, isStyle, isProduction);
-      file =
-        found && !isPlainPackage(found.name, isStyle) ? found.target : null;
+      // A name such as "#theme" stands for a file or a package.
+      const mapped = path.startsWith("#")
+        ? finder.findImport(path, from, loader, isProduction)
+        : { target: path, from };
+      file = mapped && findPath(mapped.target, mapped.from);
+      const found =
+        mapped && file === null
+          ? finder.find(mapped.target, mapped.from, loader, isProduction)
+          : null;
+      if (found && !isPlainPackage(found.name, loader)) file = found.target;
     }
-    target = file && findImportedFile(file, isStyle ? ["", ".css"] : SUFFIXES);
+    target =
+      file &&
+      (loader === "script" || loader === "css"
+        ? findImportedFile(file, SUFFIXES[loader])
+        : findLoadedFile(file, loader));
     if (target && !SCANNED_FILE.test(target)) target = null;
     targets.set(key, target);
     return target;
   }
 
   return {
-    read({ path, from, isStyle, names }) {
-      const starts = findTargets(path, from, isStyle);
+    read({ path, from, loader, names }) {
+      const starts = findTargets(path, from, loader);
       if (starts.length === 0) return NOTHING;
       const key = `${starts.join("\n")}\n${names?.join(" ") ?? "*"}`;
       let answer = answers.get(key);
@@ -160,9 +183,9 @@ export function createPackageScanner(
     for (let next = queue.pop(); next; next = queue.pop()) {
       const { file, names: wanted } = next;
       const found = load(file);
-      const isStyle = file.endsWith(".css");
+      const loader = loaderOf(file);
       const follow = ({ path, names: taken }: ScannedImport) => {
-        for (const target of findTargets(path, file, isStyle))
+        for (const target of findTargets(path, file, loader))
           queue.push({ file: target, names: taken });
       };
       if (found.exports && wanted) {
@@ -218,19 +241,26 @@ const CLASS_LIST =
   /(?:\bclass(?:Name)?|\banimation(?:Name|-name)?)["']?\s*[:=]\s*["'`]?([^"'`;{}\n]+)|\bclassList\.\w+\(([^)]*)\)/g;
 const STYLE_IMPORT = /@import\s+(?:url\(\s*)?["']?([^"'()\s;]+)/g;
 
-function scan(text: string, isStyle: boolean): ScannedFile {
-  if (isStyle)
+/** Sass can leave out the `./` of a file beside it. */
+const sheetPaths = (text: string, file: string): string[] =>
+  fileSpecifiers(text, file).flatMap(({ text: path }) =>
+    /^[.@~]/.test(path) ? [path] : [`./${path}`, path],
+  );
+
+function scan(text: string, file: string): ScannedFile {
+  if (loaderOf(file) !== "script") {
+    const paths = SHEET_FILE.test(file)
+      ? sheetPaths(text, file)
+      : [...text.matchAll(STYLE_IMPORT)].map(([, path = ""]) => path);
     return {
       tokens: [...text.matchAll(STYLE_TOKEN)].map(([, name = ""]) => name),
       classes: [],
       calls: [],
       names: namesIn(text),
-      imports: [...text.matchAll(STYLE_IMPORT)].map(([, path = ""]) => ({
-        path,
-        names: null,
-      })),
+      imports: paths.map((path) => ({ path, names: null })),
       exports: null,
     };
+  }
   const has = (part: string) => text.includes(part);
   return {
     tokens: has("--")

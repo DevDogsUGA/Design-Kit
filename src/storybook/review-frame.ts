@@ -80,6 +80,15 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
   }
   sendKeys(send);
   sendWheel(send);
+  // The error of an element does not bubble.
+  window.addEventListener(
+    "error",
+    ({ target }) => {
+      const address = target instanceof Element && addressOf(target);
+      if (address) send({ type: "unloaded", address });
+    },
+    true,
+  );
   window.addEventListener("message", (event) => {
     if (event.origin !== origin || event.source !== window.parent) return;
     const request = event.data as FrameRequest & { channel?: string };
@@ -109,6 +118,17 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
   });
   if (hot) watchEdits(hot, () => send({ type: "updated" }));
   send({ type: "ready" });
+}
+
+/** What an element failed to load, from the folder of the preview. */
+function addressOf(element: Element): string | null {
+  const text =
+    (element instanceof HTMLImageElement && element.currentSrc) ||
+    (element.getAttribute("src") ?? element.getAttribute("href"));
+  if (!text || !URL.canParse(text, location.href)) return null;
+  const { href } = new URL(text, location.href);
+  const folder = folderOf(location.href);
+  return href.startsWith(folder) ? `/${href.slice(folder.length)}` : href;
 }
 
 const folderOf = (address: string) => new URL(".", address).href;

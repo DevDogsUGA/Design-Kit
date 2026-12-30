@@ -1,13 +1,17 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
 import { basename, dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { DesignKitConfig } from "../core/config";
-import { STYLE_FILE, withoutQuery } from "../core/imports";
+import { loaderOf, MDX_FILE, withoutQuery } from "../core/imports";
+import type { ReExport } from "../core/stories";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
 import { createItemTheme } from "./item-theme";
 import type { ReviewItem } from "./items";
 import { createPackageScanner } from "./package-names";
+import type { PackageSources } from "./package-sources";
 import { createPackageFinder } from "./packages";
+import { createPublicFiles } from "./public-files";
 import type { MissingFile } from "./repository";
 import {
   type Choice,
@@ -17,6 +21,7 @@ import {
   STORY_SUFFIX,
   type Target,
 } from "./source-files";
+import { isMainFile } from "./tag-receivers";
 import { createThemeSheetReader } from "./theme-sheets";
 import type { TracedTheme } from "./theme-trace";
 
@@ -33,18 +38,37 @@ export interface ItemSources {
   missing?: MissingFile[];
   /**
    * Only for a commit. The packages with a file that a build writes, so `files`
-   * has everything that the commit has of them. Left out without one.
+   * has everything that the commit has of them, or what `review.packageSources`
+   * names. Left out without one.
    */
   standIns?: string[];
-  /** Only for a commit. Why `files` is not complete. Left out without one. */
+  /**
+   * Why `files` is not complete. Without a commit, only an import in Sass or Less
+   * can be the reason, and nobody can approve the item. Left out without one.
+   */
   problems?: Problem[];
+  /**
+   * What this version counts, and also the files behind every import of a type,
+   * which 0.5.0 counted. An approval from then is compared with both. These are
+   * not the hashes of 0.5.0, because it counted no file behind Sass and Less, and
+   * none that only runs for an import that names only types. Left out when both
+   * are the same, and for a commit.
+   */
+  withTypes?: Pick<ItemSources, "files" | "missing">;
 }
 
 export type SourceItem = Pick<ReviewItem, "id" | "kind" | "file">;
 
 export interface SourceReader {
-  /** By item id. Unchanged files come from a cache. */
-  read: (items: readonly SourceItem[]) => Promise<Record<string, ItemSources>>;
+  /**
+   * By item id. Unchanged files come from a cache. `beside` has items that this
+   * does not describe. A class that one of them names belongs to it, and counts
+   * for no other item.
+   */
+  read: (
+    items: readonly SourceItem[],
+    beside?: readonly SourceItem[],
+  ) => Promise<Record<string, ItemSources>>;
 }
 
 /** The items that a page of the site shows. */
@@ -70,11 +94,22 @@ const IN_BUILD = ["", " in a build"];
 interface Reached {
   files: string[];
   /**
+   * Everything that a build loads for the imports that it keeps without a name,
+   * such as `import { type T }` with `verbatimModuleSyntax`. Those imports only
+   * run their file, so no name says which part of it the item needs.
+   */
+  running: string[];
+  /**
    * How each name goes through an index file: the name there, the name in the
    * next file, and that file. A package.json that chooses files has a line for
    * each import that it decides.
    */
   links: [through: string, line: string][];
+  /**
+   * Index files that an import loads without a name, such as `import "./ui"`.
+   * All their exports count, and so does the order in which these run.
+   */
+  whole: string[];
   missing: MissingFile[];
   /** Names of packages, as in `ItemSources`. */
   standIns: string[];
@@ -97,27 +132,41 @@ interface Reached {
  * trusted checkout, or a package whose built file the commit lacks. The files of
  * `.storybook` and what they import then count for every item, because a
  * decorator or a font there changes how each story looks. The files of `preview`
- * count for every item too, and what they import does not.
+ * count for every item too, and what they import does not. A public file counts
+ * for each item with a file that names its address.
  */
 export function createSourceReader({
   appDir,
   config,
   commit,
   preview = [],
+  packageSources,
+  onNote,
 }: {
   appDir: string;
   config: DesignKitConfig;
   commit?: CommitFiles;
   preview?: readonly string[];
+  /** For files that the commit lacks, from a commit that someone trusts. */
+  packageSources?: PackageSources;
+  onNote?: (note: string) => void;
 }): SourceReader & PageSourceReader {
   const finder = createPackageFinder(commit);
   const scanner = createPackageScanner(finder, commit?.locate);
   const sourceFiles = createSourceFiles(
-    { appDir, config, ...(commit && { commit }) },
+    {
+      ...{ appDir, config },
+      ...(commit && { commit }),
+      ...(commit && packageSources && { packageSources }),
+      ...(onNote && { onNote }),
+    },
     finder,
   );
   const { paths, keyOf, pathInHash } = sourceFiles;
+  // The studio does not look for them, or approvals from 0.5.0 would end.
+  const publicFiles = commit && createPublicFiles(commit, paths.appDir);
   const themeSheets = createThemeSheetReader(sourceFiles);
+  const entryOf = ({ file }: SourceItem) => join(paths.appDir, file);
   let scanned = finder.version();
   let last: {
     state: string;
@@ -125,11 +174,19 @@ export function createSourceReader({
   } | null = null;
 
   return {
-    async read(items) {
-      const entries = items.map(({ file }) => join(paths.appDir, file));
-      const opened = await sourceFiles.open(entries);
+    async read(items, beside = []) {
+      const others = beside.filter(({ kind }) => kind !== "docs");
+      const entries = items.map(entryOf);
+      const opened = await sourceFiles.open([
+        ...entries,
+        ...others.map(entryOf),
+      ]);
+      const nameOf = ({ id, kind, file }: SourceItem) =>
+        `${id} ${kind} ${file}`;
       const state = [
-        ...items.map(({ id, kind, file }) => `${id} ${kind} ${file}`),
+        ...items.map(nameOf),
+        "beside",
+        ...others.map(nameOf),
         opened.state,
       ].join("\n");
       if (last?.state === state) return last.result;
@@ -137,25 +194,43 @@ export function createSourceReader({
         scanner.clear();
         scanned = finder.version();
       }
-      const result = describeItems(items, entries, opened);
+      const { storybook } = opened;
+      /** Runs once, and only when an item needs it. */
+      const describeWithTypes = (isOld: boolean) => {
+        let known: Record<string, ItemSources> | null = null;
+        return () =>
+          (known ??= describeItems(
+            items,
+            entries,
+            { files: opened.files.withTypes(), storybook },
+            { others, isOld },
+          ));
+      };
+      const result = describeItems(items, entries, opened, {
+        others,
+        withTypes: describeWithTypes(false),
+        ...(!commit && opened.differs && { before: describeWithTypes(true) }),
+      });
       last = { state, result };
       return result;
     },
     async readPages(items, pages) {
       const inApp = (file: string) => join(paths.appDir, file);
-      const entries = items.map(({ file }) => inApp(file));
+      const entries = items.map(entryOf);
       const files = pages.map((page) => page.map(inApp));
       const opened = await sourceFiles.open([...entries, ...files.flat()]);
       let found: PageSources[] = [];
-      describeItems(items, entries, opened, (reach, owners) => {
-        found = files.map((page) => {
-          const [item = null] = owners(page[0] ?? "") ?? [];
-          const ids = [...reach(page)].flatMap((file) => [
-            ...(owners(file) ?? []),
-          ]);
-          const uses = new Set(ids.filter((id) => id !== item));
-          return { item, uses: [...uses].sort() };
-        });
+      describeItems(items, entries, opened, {
+        forPages: (reach, owners) => {
+          found = files.map((page) => {
+            const [item = null] = owners(page[0] ?? "") ?? [];
+            const ids = [...reach(page)].flatMap((file) => [
+              ...(owners(file) ?? []),
+            ]);
+            const uses = new Set(ids.filter((id) => id !== item));
+            return { item, uses: [...uses].sort() };
+          });
+        },
       });
       return found;
     },
@@ -165,17 +240,34 @@ export function createSourceReader({
     items: readonly SourceItem[],
     entries: readonly string[],
     { files, storybook }: { files: OpenFiles; storybook: string[] },
-    /** Asks only about pages, so no item is described. */
-    forPages?: (
-      reach: (starts: Iterable<string>) => Set<string>,
-      owners: (file: string) => Set<string> | undefined,
-    ) => void,
+    {
+      forPages,
+      withTypes,
+      before,
+      isOld = false,
+      others = [],
+    }: {
+      /** Components that own files too, and that this does not describe. */
+      others?: readonly SourceItem[];
+      /** Asks only about pages, so no item is described. */
+      forPages?: (
+        reach: (starts: Iterable<string>) => Set<string>,
+        owners: (file: string) => Set<string> | undefined,
+      ) => void;
+      /** Describes the same items with every import of a type. */
+      withTypes?: () => Record<string, ItemSources>;
+      /** The same with `isOld`, for `ItemSources.withTypes`. */
+      before?: () => Record<string, ItemSources>;
+      /** Gives an index file the lines that it had in 0.5.0, and no others. */
+      isOld?: boolean;
+    } = {},
   ): Record<string, ItemSources> {
     const { load } = files;
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
     const reachedFrom = new Map<string, Reached>();
     const stylesOf = new Map<string, Pick<Reached, "files" | "problems">>();
+    const runningWith = new Map<string, Set<string>>();
     const owners = findOwners();
 
     /** The files that an import leads to. Empty for anything else. */
@@ -191,13 +283,14 @@ export function createSourceReader({
       const add = (map: typeof byFile, key: string, id: string) =>
         map.set(key, (map.get(key) ?? new Set()).add(id));
       const claims: { id: string; story: string }[] = [];
-      items.forEach(({ id, kind }, index) => {
-        const story = entries[index]!;
+      for (const item of [...items, ...others]) {
+        const { id, kind } = item;
+        const story = entryOf(item);
         add(byFile, story, id);
-        if (kind === "docs") return;
+        if (kind === "docs") continue;
         add(byStem, story.replace(STORY_SUFFIX, ""), id);
         claims.push({ id, story });
-      });
+      }
 
       /** `card.css` belongs to the story `card.stories.tsx` beside it. */
       const neighbors = (file: string): Set<string> | undefined => {
@@ -228,46 +321,62 @@ export function createSourceReader({
     /**
      * The files that hold `names` of a module. An index file leads to the
      * files that it exports from, so an import of one component from it does
-     * not reach the others.
+     * not reach the others. `followsTypes` is true for the search for a type.
      */
     function behind(
       start: string,
       names: readonly string[] | undefined,
       ownersOf: (file: string) => Set<string> | undefined,
-    ): Omit<Reached, "showsTheme"> {
+      followsTypes = false,
+    ): Behind {
       const found = new Set<string>();
       const more = nothingReached();
       const { links } = more;
       const seen = new Set<string>();
       // A loop and not a recursion, because a chain can have thousands of files.
-      const queue = [{ file: start, wanted: names }];
+      const queue: Step[] = [{ file: start, wanted: names }];
       for (let step = queue.pop(); step; step = queue.pop()) {
-        const { file, wanted } = step;
+        const { file, wanted, hasNoLine = false } = step;
         const { isIndex = false, reExports = [] } = load(file)?.exports ?? {};
         if (!isIndex || ownersOf(file)) {
           found.add(file);
           continue;
         }
+        const values = reExports.filter(
+          (entry) => followsTypes || !entry.isType,
+        );
         const holdersOf = (name: string) => {
-          const named = reExports.find((entry) => entry.name === name);
+          const named = values.find((entry) => entry.name === name);
           if (named) return [named];
-          const stars = reExports.filter((entry) => entry.name === null);
-          // The answer is the same for a single one, whether it has the name.
-          if (stars.length < 2) return stars;
-          const holders = stars.filter(({ specifier }) =>
+          const hasName = ({ specifier }: ReExport) =>
             filesBehind(specifier, file).some((target) =>
               hasExport(target, name),
-            ),
-          );
-          return holders.length > 0 ? holders : stars;
+            );
+          const isType =
+            !followsTypes &&
+            reExports.some(
+              (entry) =>
+                entry.isType &&
+                (entry.name === name ||
+                  (entry.name === null && hasName(entry))),
+            );
+          const stars = values.filter((entry) => entry.name === null);
+          // The answer is the same for a single one, whether it has the name.
+          if (stars.length < 2 && !isType) return stars;
+          const holders = stars.filter(hasName);
+          return holders.length > 0 || isType ? holders : stars;
         };
+        if (!wanted) more.whole.push(file);
         for (const name of wanted ?? [null]) {
-          const key = `${file}\n${name ?? ""}`;
+          const key = `${file}\n${name ?? ""}\n${hasNoLine}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          const holders = name === null ? reExports : holdersOf(name);
-          // A name that is gone needs a line too.
+          const holders = name === null ? values : holdersOf(name);
+          // A name that is gone or only a type needs a line too.
           if (holders.length === 0) links.push([file, `${name}`]);
+          if (holders.length === 0 && name !== null && !followsTypes)
+            for (const entry of addRunning(start, file, name, ownersOf, more))
+              found.add(entry);
           for (const { specifier, name: exported, source } of holders) {
             // `export *` passes the name on.
             const next = exported === null ? name : source;
@@ -276,23 +385,100 @@ export function createSourceReader({
             for (const [place, target] of all.entries()) {
               const path =
                 target.kind === "file"
-                  ? pathInHash(target.file) + query
+                  ? lineOf(target) + query
                   : (choiceOf(target)?.path ?? specifier);
-              links.push([
-                file,
-                `${name ?? exported} ${next} ${path}${IN_BUILD[place]}`,
-              ]);
+              if (!hasNoLine)
+                links.push([
+                  file,
+                  `${name ?? exported} ${next} ${path}${IN_BUILD[place]}`,
+                ]);
               for (const entry of note(target, more)) found.add(entry);
-              if (target.kind === "file")
+              if (target.kind !== "file") continue;
+              const to = { file: target.file, hasNoLine };
+              if (name !== null || next === null) {
                 queue.push({
-                  file: target.file,
+                  ...to,
                   wanted: next === null ? undefined : [next],
                 });
+                continue;
+              }
+              // An import without a name runs everything behind this file, and
+              // not only what has the names of its exports. The lines of 0.5.0
+              // have only those names, so the others give files and no line.
+              queue.push({ ...to, hasNoLine: hasNoLine || isOld });
+              if (isOld && !hasNoLine) queue.push({ ...to, wanted: [next] });
             }
           }
         }
       }
       return { ...more, files: [...found] };
+    }
+
+    /**
+     * `index` gives `name` only as a type. The file that declares it can still
+     * run, when the import of `start` also loads it for its code. An item that
+     * names the type then depends on that file. The line differs from the one of
+     * 0.5.0, so an approval ends when the file no longer runs.
+     */
+    function addRunning(
+      start: string,
+      index: string,
+      name: string,
+      ownersOf: (file: string) => Set<string> | undefined,
+      into: Behind,
+    ): string[] {
+      if (!load(index)?.exports.reExports.some((entry) => entry.isType))
+        return [];
+      const held = behind(index, [name], ownersOf, true);
+      const runs = runsWith(start);
+      const running = held.files.filter((file) => runs.has(file));
+      if (running.length === 0) return [];
+      for (const file of running)
+        into.links.push([index, `${name} runs ${pathInHash(file)}`]);
+      into.standIns.push(...held.standIns);
+      into.quiet.push(...held.quiet);
+      into.problems.push(...held.problems);
+      return running;
+    }
+
+    /**
+     * Every file that a build loads for an import of this one. The tracer covers
+     * the files of the theme.
+     */
+    function runsWith(start: string): Set<string> {
+      let running = runningWith.get(start);
+      if (running) return running;
+      running = new Set([start]);
+      runningWith.set(start, running);
+      // A set also visits what the loop adds.
+      for (const file of running)
+        for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
+          if (isSearched || isType) continue;
+          for (const target of files.resolveAll(text, file)) {
+            if (target.kind === "file" && !themeFiles.has(target.file))
+              running.add(target.file);
+            if (target.kind === "built")
+              for (const entry of target.files) running.add(entry);
+          }
+        }
+      return running;
+    }
+
+    /**
+     * The file, and when it is an index file, everything that it exports from,
+     * also through other index files. `uses` finds the nearest items there.
+     */
+    function throughIndexes(start: string): Set<string> {
+      const found = new Set([start]);
+      // A set also visits what the loop adds.
+      for (const file of found) {
+        const source = load(file);
+        if (!source?.exports.isIndex || owners(file)) continue;
+        for (const { text, isType } of source.imports)
+          for (const target of isType ? [] : filesBehind(text, file))
+            if (!themeFiles.has(target)) found.add(target);
+      }
+      return found;
     }
 
     /** The settings file that decided where an import leads. */
@@ -301,7 +487,14 @@ export function createSourceReader({
       if (target.kind !== "file") return target.chosen;
       return target.manifest === undefined
         ? undefined
-        : { by: target.manifest, path: pathInHash(target.file) };
+        : { by: target.manifest, path: lineOf(target) };
+    }
+
+    // Not a constant, because `findOwners` needs it before this line runs.
+    function lineOf(target: Extract<Target, { kind: "file" }>): string {
+      return target.builtAs === undefined
+        ? pathInHash(target.file)
+        : `${pathInHash(target.file)} for ${target.builtAs}`;
     }
 
     /** Keeps what a target says about the item, and gives the files behind it. */
@@ -348,14 +541,15 @@ export function createSourceReader({
       // A set also visits what the loop adds.
       for (const file of seen) {
         for (const { text, isSearched, isType } of load(file)?.imports ?? []) {
-          if (isSearched) continue;
-          for (const target of files.resolveAll(text, file, isType)) {
+          // The browser loads nothing for a type.
+          if (isSearched || isType) continue;
+          for (const target of files.resolveAll(text, file)) {
             const more = nothingReached();
             const behindIt =
               target.kind === "file" ? [target.file] : note(target, more);
             problems.push(...more.problems.filter((entry) => entry.isHidden));
             for (const entry of behindIt) {
-              if (STYLE_FILE.test(entry)) {
+              if (loaderOf(entry) !== "script") {
                 if (!themeFiles.has(entry)) found.add(entry);
               } else if (target.kind === "file") seen.add(entry);
             }
@@ -385,21 +579,23 @@ export function createSourceReader({
     function importsOf(file: string): Reached {
       let found = reachedFrom.get(file);
       if (found) return found;
-      found = { ...nothingReached(), showsTheme: false };
+      found = { ...nothingReached(), running: [], showsTheme: false };
       const reached = new Set<string>();
+      const running = new Set<string>();
       const targets = (load(file)?.imports ?? []).flatMap(
-        ({ text, names, isSearched, isType }, place) =>
-          isSearched
+        ({ text, names, isSearched, isType, inlineTypes }, place) =>
+          // `load` says so only for a type that the build of the app leaves out.
+          isSearched || isType
             ? []
-            : files.resolveAll(text, file, isType).map((target, index) => ({
-                ...{ target, text, names },
+            : files.resolveAll(text, file).map((target, index) => ({
+                ...{ target, text, names, onlyRuns: inlineTypes !== undefined },
                 // A promotion can change the text of the import, but not its
                 // place.
                 line: (path: string) =>
                   `${pathInHash(file)} ${place} ${path}${IN_BUILD[index]}`,
               })),
       );
-      for (const { target, text, names, line } of targets) {
+      for (const { target, text, names, onlyRuns, line } of targets) {
         for (const entry of note(target, found)) reached.add(entry);
         const choice = choiceOf(target);
         if (choice) found.links.push([choice.by, line(choice.path)]);
@@ -411,35 +607,60 @@ export function createSourceReader({
         }
         const next = behind(target.file, names, owners);
         for (const entry of next.files) reached.add(entry);
-        if (commit && !next.files.includes(target.file)) {
+        if (onlyRuns) {
+          for (const entry of throughIndexes(target.file)) reached.add(entry);
+          for (const entry of runsWith(target.file)) running.add(entry);
+        } else if (commit && !next.files.includes(target.file)) {
           const styles = stylesBehind(target.file);
           for (const entry of styles.files) reached.add(entry);
           found.problems.push(...styles.problems);
         }
         found.links.push(...next.links);
+        found.whole.push(...next.whole);
         found.missing.push(...next.missing);
         found.standIns.push(...next.standIns);
         found.quiet.push(...next.quiet);
         found.problems.push(...next.problems);
       }
       found.files = [...reached];
+      found.running = [...running];
       reachedFrom.set(file, found);
       return found;
     }
 
-    /** Every file that the start files lead to. */
+    /**
+     * The start files, and every file that counts for their imports at any depth.
+     * A build can load more. An import of a name from an index file counts only
+     * the files that have the name, and not the ones of the other exports. An
+     * import that only runs its file counts all of them.
+     */
     function reach(starts: Iterable<string>): Set<string> {
       const reached = new Set(starts);
       // A set also visits what the loop adds.
-      for (const file of reached)
-        for (const target of importsOf(file).files) reached.add(target);
+      for (const file of reached) {
+        const { files: targets, running } = importsOf(file);
+        for (const target of targets) reached.add(target);
+        for (const target of running) reached.add(target);
+      }
       return reached;
     }
+
+    /**
+     * True for an index file that can be here because it runs. It has no code of
+     * its own, and each file that it runs counts. When an import also takes a name
+     * from it, the lines of these names belong to its hash. In an approval from
+     * 0.5.0 they are all of it. A commit has no such approval.
+     */
+    const onlyLeadsOn = (file: string): boolean =>
+      !commit && load(file)?.exports.isIndex === true && !owners(file);
 
     if (forPages) {
       forPages(reach, owners);
       return {};
     }
+    const described = new Set(items.map(({ id }) => id));
+    const showing = new Map<string, boolean>();
+    const readsTags = (file: string) => load(file)?.readsTags === true;
     const reached = entries.map((entry) => reach([entry]));
     const setup = reach(storybook);
     // The theme loads these for every item.
@@ -448,11 +669,12 @@ export function createSourceReader({
       theme,
       built: builtForTheme,
       files,
-      components: new Set(
-        reached.flatMap((own, index) =>
+      components: new Set([
+        ...reached.flatMap((own, index) =>
           items[index]!.kind === "docs" ? [] : [...own],
         ),
-      ),
+        ...reach(others.map(entryOf)),
+      ]),
       setup,
       scanner,
     });
@@ -463,7 +685,8 @@ export function createSourceReader({
     const problemsForAll = [
       ...theme.problems,
       ...theme.built.flatMap((target) => target.problems),
-      ...[...setup].flatMap((file) => importsOf(file).problems),
+      // An approval does not cover these files, and a commit does.
+      ...(commit ? [...setup].flatMap((file) => importsOf(file).problems) : []),
       ...[...storybook, ...preview].flatMap((file) => {
         const text = commit?.hiddenBy(file);
         return text ? [{ text, isHidden: true }] : [];
@@ -488,14 +711,20 @@ export function createSourceReader({
           ...preview,
           ...theme.built.flatMap((target) => target.quiet),
           ...[...all].flatMap((file) => importsOf(file).quiet),
+          ...[...all].flatMap((file) => publicFiles?.namedBy(file) ?? []),
         ].filter((file) => !all.has(file));
+        // The types decide what such a file does, also those behind them.
+        if (withTypes && [...all].some(files.writesTypes))
+          return [id, compare(id, withTypes()[id]!)];
 
         const uses = new Set<string>();
         const mine = new Set([entry]);
         for (const file of mine) {
           for (const target of importsOf(file).files) {
-            const ids = owners(target);
-            if (!ids || ids.has(id)) mine.add(target);
+            const ids = [...(owners(target) ?? [])].filter((own) =>
+              described.has(own),
+            );
+            if (ids.length === 0 || ids.includes(id)) mine.add(target);
             else for (const other of ids) uses.add(other);
           }
         }
@@ -515,32 +744,106 @@ export function createSourceReader({
         );
         return [
           id,
-          {
+          compare(id, {
             files: hashes(all, quiet, traced),
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
             ...(standIns.size > 0 && { standIns: [...standIns].sort() }),
             ...(problems.size > 0 && { problems: [...problems.values()] }),
-          },
+          }),
         ];
       }),
     );
 
+    /** Adds what an approval from 0.5.0 can have, when that is something else. */
+    function compare(id: string, now: ItemSources): ItemSources {
+      const old = before?.()[id];
+      const isSame =
+        !old ||
+        (isDeepStrictEqual(old.files, now.files) &&
+          (old.missing?.length ?? 0) === (now.missing?.length ?? 0));
+      if (isSame) return now;
+      const { files, missing } = old;
+      return { ...now, withTypes: { files, ...(missing && { missing }) } };
+    }
+
+    /**
+     * True when the file can show the tags of a story that Storybook gives to it,
+     * or something that it hands them to.
+     */
+    function showsTags(file: string): boolean {
+      const known = showing.get(file);
+      if (known !== undefined) return known;
+      const source = load(file);
+      const receivers = source?.tagReceivers ?? [];
+      // A text in the config that names nothing, such as `theme: "light"`, can be
+      // a file that a build of the app still has to write.
+      const isOwn = (behind: readonly string[]) =>
+        isMainFile(file) && behind.includes(file);
+      const behindThem = receivers.flatMap((specifier) =>
+        files
+          .resolveAll(specifier, file)
+          .flatMap((target) =>
+            target.kind === "file"
+              ? [target.file]
+              : target.kind === "built" && !isOwn(target.files)
+                ? target.files
+                : [],
+          ),
+      );
+      const shows =
+        source?.readsTags === true ||
+        source?.tagReceivers === null ||
+        [...reach(behindThem)].some(readsTags);
+      showing.set(file, shows);
+      return shows;
+    }
+
+    /**
+     * For a story of a commit, the hash without its status tag, unless something
+     * can show the tag: the story, the setup of Storybook, or a file among `all`
+     * that imports the story.
+     */
+    function hashOf(file: string, all: ReadonlySet<string>): string | null {
+      const source = load(file);
+      if (!source) return null;
+      const { hash, sameStatus } = source;
+      const isShown = () => {
+        if (storybook.some(showsTags) || showsTags(file)) return true;
+        const importers = [...all].filter(
+          (other) => other !== file && importsOf(other).files.includes(file),
+        );
+        // A document shows only what it names itself. Other code can hand the
+        // story on to each file of the item.
+        return importers.every((other) => MDX_FILE.test(other))
+          ? importers.some(readsTags)
+          : [...all].some(readsTags);
+      };
+      return sameStatus === undefined || isShown() ? hash : sameStatus;
+    }
+
     function hashes(
-      all: Iterable<string>,
+      all: ReadonlySet<string>,
       quiet: Iterable<string>,
       traced: TracedTheme,
     ): Record<string, string> {
       const found = new Map<string, string>();
       for (const file of quiet) {
-        const source = load(file);
-        if (source) found.set(file, source.hash);
+        const hash = hashOf(file, all);
+        if (hash !== null) found.set(file, hash);
       }
       const lines = new Map<string, Set<string>>();
+      const indexes = new Set<string>();
       for (const file of all) {
-        const source = load(file);
-        if (source) found.set(file, source.hash);
-        for (const [through, line] of importsOf(file).links) {
+        if (onlyLeadsOn(file)) {
+          indexes.add(file);
+          continue;
+        }
+        const hash = hashOf(file, all);
+        if (hash !== null) found.set(file, hash);
+        const { links, whole } = importsOf(file);
+        if (!isOld) for (const entry of whole) indexes.add(entry);
+        for (const [through, line] of links) {
           const known = lines.get(through);
           if (known) known.add(line);
           else lines.set(through, new Set([line]));
@@ -549,7 +852,21 @@ export function createSourceReader({
       for (const [through, used] of lines) {
         // An item can also import the package.json itself.
         const own = found.get(through) ?? [];
-        found.set(through, sha256([...used].sort().concat(own).join("\n")));
+        // Approvals of the studio have no line for "use client".
+        const { directives = [] } = (commit && load(through)?.exports) ?? {};
+        const quoted = directives.map((text) => JSON.stringify(text));
+        found.set(
+          through,
+          sha256([...used].sort().concat(quoted, own).join("\n")),
+        );
+      }
+      for (const file of indexes) {
+        const source = load(file);
+        const named = found.get(file);
+        if (!source) continue;
+        // Its lines decide which file runs first. The hash of 0.5.0 lacks them.
+        if (!named) found.set(file, source.hash);
+        else if (!isOld) found.set(file, sha256(`${named}\n${source.hash}`));
       }
       for (const [file, hash] of traced.hashes) {
         // A built file can come from any part of a sheet in the same package.
@@ -565,9 +882,22 @@ export function createSourceReader({
   }
 }
 
-const nothingReached = (): Omit<Reached, "showsTheme"> => ({
+/** A file on the way through index files. */
+interface Step {
+  file: string;
+  /** The names that the import takes. Left out when it takes the whole file. */
+  wanted?: readonly string[] | undefined;
+  /** True when the way through this file gives no line for `Reached.links`. */
+  hasNoLine?: boolean;
+}
+
+/** What the names of one import lead to. */
+type Behind = Omit<Reached, "running" | "showsTheme">;
+
+const nothingReached = (): Behind => ({
   files: [],
   links: [],
+  whole: [],
   missing: [],
   standIns: [],
   quiet: [],

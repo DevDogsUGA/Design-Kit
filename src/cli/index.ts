@@ -397,12 +397,16 @@ export function createCli(
       "GitHub: the address of the review page, for the link of the status.",
       parsePageUrl,
     )
+    .option(
+      "--recheck",
+      "GitHub: leave a success alone when it is still right.",
+    )
     .addOption(cwd())
     .addOption(json())
     .action(async (flags: SharedFlags & GateFlags, command: Command) => {
       const shared = readShared(flags);
       const { host, add, out, app: apps = [] } = flags;
-      const { pull, repository, headDir, baseDir, pageUrl } = flags;
+      const { pull, repository, headDir, baseDir, pageUrl, recheck } = flags;
       const wrong = findWrongGateFlag(flags);
       if (wrong !== null) command.error(`error: ${wrong}`);
       await execute("gate", shared, async () => {
@@ -415,7 +419,7 @@ export function createCli(
         const { runGitHubGate } = await import("./gate-github");
         return runGitHubGate({
           ...{ ...shared, host, apps, out, pull },
-          ...{ repository, headDir, baseDir, pageUrl },
+          ...{ repository, headDir, baseDir, pageUrl, recheck },
         });
       });
     });
@@ -448,6 +452,14 @@ export function createCli(
       "--story-tests <report>",
       "JSON report of the story tests, from vitest run --reporter=json.",
     )
+    .option(
+      "--images",
+      "Take images of changed components, before and after. Needs --base-bundle and the Playwright of the app.",
+    )
+    .option(
+      "--base-bundle <folder>",
+      "Folder with the bundle of the commit that the pull request starts from.",
+    )
     .addOption(cwd())
     .addOption(json())
     .action(
@@ -458,10 +470,15 @@ export function createCli(
           base?: string;
           pageOrigin?: string;
           storyTests?: string;
+          images?: boolean;
+          baseBundle?: string;
         },
+        command: Command,
       ) => {
-        const { out, head, base, pageOrigin, storyTests } = flags;
+        const { out, head, base, pageOrigin, storyTests, baseBundle } = flags;
         const shared = readShared(flags);
+        if ((flags.images ?? false) !== (baseBundle !== undefined))
+          command.error("error: --images and --base-bundle need each other.");
         await execute("bundle", shared, async () => {
           const { runBundle } = await import("./bundle");
           return runBundle({
@@ -471,6 +488,7 @@ export function createCli(
             base,
             pageOrigin,
             storyTests,
+            images: baseBundle === undefined ? null : { baseBundle },
           });
         });
       },
@@ -744,6 +762,7 @@ interface GateFlags {
   headDir?: string;
   baseDir?: string;
   pageUrl?: string;
+  recheck?: boolean;
 }
 
 /** Each host has flags of its own. Null when they fit. */
@@ -764,6 +783,7 @@ function findWrongGateFlag(flags: GateFlags): string | null {
   const extra = Object.entries({
     ...required,
     "--page-url": flags.pageUrl,
+    "--recheck": flags.recheck,
   }).find(([, value]) => value !== undefined);
   return extra ? `${extra[0]} works only with --host github.` : null;
 }
@@ -960,7 +980,8 @@ async function runSafely(
     if (error instanceof PromptCancelledError) return CANCELLED_EXIT_CODE;
     const result = createResult(command);
     result.ok = false;
-    result.exitCode = 1;
+    // On your computer, the 1 of this command says that a review waits.
+    result.exitCode = command === "gate" ? 2 : 1;
     result.diagnostics.push({
       id: `${command}.failed`,
       severity: "error",

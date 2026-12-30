@@ -1,6 +1,8 @@
 /** Finds the files behind imports of packages, as Vite does. */
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { Loader } from "../core/imports";
+import { STORYBOOK_CONDITIONS } from "../core/paths";
 import {
   resolveExportsSubpath,
   resolveImportsEntry,
@@ -14,14 +16,9 @@ import {
 import { stampOf } from "./stamp";
 import { isRecord } from "./values";
 
-/**
- * Storybook runs Vite's dev server, and adds the first three. The order comes
- * from the package.
- */
+/** Storybook runs Vite's dev server. The order comes from the package. */
 const SCRIPT_CONDITIONS = [
-  "storybook",
-  "stories",
-  "test",
+  ...STORYBOOK_CONDITIONS,
   "browser",
   "module",
   "import",
@@ -30,12 +27,41 @@ const SCRIPT_CONDITIONS = [
 ];
 /** Vite looks for a style sheet with its own list, and without Storybook's. */
 const STYLE_CONDITIONS = ["style", "import", "development", "default"];
+const CONDITIONS: Record<Loader, readonly string[]> = {
+  script: SCRIPT_CONDITIONS,
+  css: STYLE_CONDITIONS,
+  sass: ["sass", ...STYLE_CONDITIONS],
+  "sass-use": ["sass", ...STYLE_CONDITIONS],
+  "sass-import": ["sass", ...STYLE_CONDITIONS],
+  less: ["less", ...STYLE_CONDITIONS],
+};
 
 /** The dev server and a build differ in one condition. */
-const conditionsOf = (isStyle: boolean, isProduction: boolean) =>
-  (isStyle ? STYLE_CONDITIONS : SCRIPT_CONDITIONS).map((name) =>
+const conditionsOf = (loader: Loader, isProduction: boolean) =>
+  CONDITIONS[loader].map((name) =>
     isProduction && name === "development" ? "production" : name,
   );
+
+/** The fields of a package.json without `exports` that name its main file. */
+function mainFieldsOf(loader: Loader): string[] {
+  switch (loader) {
+    case "script":
+      return ["module", "main"];
+    case "css":
+      return ["style", "main"];
+    case "less":
+      return ["less", "style", "main"];
+    // `main` is a script, and Vite does not look there.
+    case "sass":
+    case "sass-use":
+    case "sass-import":
+      return ["sass", "style"];
+    default: {
+      const _exhaustive: never = loader;
+      return _exhaustive;
+    }
+  }
+}
 
 export interface FoundPackage {
   name: string;
@@ -55,7 +81,7 @@ export interface PackageFinder {
   find: (
     path: string,
     from: string,
-    isStyle: boolean,
+    loader: Loader,
     isProduction?: boolean,
   ) => FoundPackage | null;
   /**
@@ -65,7 +91,7 @@ export interface PackageFinder {
   findImport: (
     path: string,
     from: string,
-    isStyle: boolean,
+    loader: Loader,
     isProduction?: boolean,
   ) => { target: string; from: string } | null;
   /** The folder and the name of the package that a file belongs to. */
@@ -154,7 +180,7 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
   function findTarget(
     folder: string,
     subpath: string,
-    isStyle: boolean,
+    loader: Loader,
     isProduction: boolean,
   ): Pick<FoundPackage, "target" | "isType"> {
     const manifest = readManifest(folder) ?? {};
@@ -163,7 +189,7 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
       const target = resolveExportsSubpath(
         exports,
         subpath,
-        conditionsOf(isStyle, isProduction),
+        conditionsOf(loader, isProduction),
       );
       return target?.startsWith("./")
         ? { target: join(folder, target), isType: false }
@@ -174,17 +200,18 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
     }
     if (subpath !== ".")
       return { target: join(folder, subpath), isType: false };
-    const main = [
-      ...(isStyle ? [manifest.style] : [manifest.module]),
-      manifest.main,
-    ].find((entry) => typeof entry === "string");
-    return { target: join(folder, main ?? "index.js"), isType: false };
+    const main = mainFieldsOf(loader)
+      .map((name) => manifest[name])
+      .find((entry) => typeof entry === "string");
+    // Without a field for it, Sass gets the index file of the folder.
+    const other = loader.startsWith("sass") ? "." : "index.js";
+    return { target: join(folder, main ?? other), isType: false };
   }
 
   return {
-    find(path, from, isStyle, isProduction = false) {
+    find(path, from, loader, isProduction = false) {
       const start = dirname(from);
-      const key = `${isStyle ? "css" : "js"} ${isProduction}\n${path}\n${start}`;
+      const key = `${loader} ${isProduction}\n${path}\n${start}`;
       let answer = answers.get(key);
       if (answer !== undefined) return answer;
       const parts = splitPackageSpecifier(path);
@@ -209,13 +236,13 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
           ? {
               name: parts.name,
               folder,
-              ...findTarget(folder, parts.subpath, isStyle, isProduction),
+              ...findTarget(folder, parts.subpath, loader, isProduction),
             }
           : null;
       answers.set(key, answer);
       return answer;
     },
-    findImport(path, from, isStyle, isProduction = false) {
+    findImport(path, from, loader, isProduction = false) {
       let folder = dirname(from);
       while (
         !readManifest(folder) &&
@@ -225,11 +252,7 @@ export function createPackageFinder(commit?: CommitFiles): PackageFinder {
         folder = dirname(folder);
       const imports = readManifest(folder)?.imports;
       const target = isRecord(imports)
-        ? resolveImportsEntry(
-            imports,
-            path,
-            conditionsOf(isStyle, isProduction),
-          )
+        ? resolveImportsEntry(imports, path, conditionsOf(loader, isProduction))
         : null;
       return target === null
         ? null

@@ -122,6 +122,15 @@ async function runJson(...args: string[]): Promise<CommandResult> {
   expect(result.command).toBe("gate");
   return result;
 }
+/** The result, and what it says about a story in Svelte. */
+async function runSvelte() {
+  const { gate } = await runJson();
+  return {
+    state: gate?.state,
+    story: gate?.items.find(({ story }) => story.endsWith(".svelte")),
+    notes: gate?.notes.filter((note) => note.includes("the type of the story")),
+  };
+}
 async function save(...items: RecordItem[]) {
   const file = join(folder, "review.json");
   writeFileSync(file, JSON.stringify({ designKitReview: 1, items }));
@@ -212,6 +221,33 @@ describe("design-kit gate --host local", () => {
     expect((await run()).exitCode).toBe(0);
   });
 
+  it("passes when only the status tag of a story changed, with a note", async () => {
+    const story = (tag: string, more = "") =>
+      write(
+        CARD,
+        `import { card } from "./card";\nexport default { component: card, tags: ["${tag}"] };\n${more}`,
+      );
+    story("proposed");
+    git("switch", "main");
+    commit("Propose the card");
+    git("switch", "--create", "feat/agree");
+    story("agreed");
+    write(`${APP}/design-approvals/card.json`, "{}\n");
+    commit("Approve the card in the studio");
+    const note = `In these stories only the status tag changed, and that alone needs no review: ${CARD}.`;
+    expect(await runJson()).toMatchObject({
+      exitCode: 0,
+      gate: { state: "passed", items: [], notes: [note] },
+    });
+
+    story("agreed", "export const New = {};\n");
+    commit("Another story");
+    const { exitCode, gate } = await runJson();
+    expect(exitCode).toBe(1);
+    expect(gate?.items.map((item) => item.story)).toEqual([CARD]);
+    expect(gate?.notes).toEqual([]);
+  });
+
   it("does not count files that are not committed, and says so", async () => {
     writeComponent("card", '"bg-card p-2"');
     write("notes.txt", "x\n");
@@ -260,6 +296,99 @@ describe("design-kit gate --host local", () => {
     rmSync(join(app, "src/ui/badge.stories.tsx"));
     commit("No badge");
     expect((await run()).exitCode).toBe(0);
+  });
+
+  describe("a page that the Storybook config no longer names", () => {
+    const PAGE = `${APP}/guide/start.mdx`;
+    const writeMain = (stories: string) =>
+      write(
+        `${APP}/.storybook/main.ts`,
+        `const more = ["../guide/*.mdx"];\nexport default { stories: ${stories} };\n`,
+      );
+    beforeEach(() => {
+      git("switch", "main");
+      writeMain('["../src/**/*.stories.tsx", "../guide/*.mdx"]');
+      write(PAGE, "# Start\n");
+      commit("Guide");
+      git("switch", "feat/card");
+      git("merge", "--ff-only", "main");
+      write(PAGE, "# Start here\n");
+    });
+
+    it.each([
+      "[...more]",
+      // These options can have another list.
+      '["../src/**/*.stories.tsx"], ...options',
+      '["../src/**/*.stories.tsx"], ...{ ...options, addons: [] }',
+      '["../src/**/*.stories.tsx"], ["stories"]: more',
+    ])("waits when only code names the stories: %s", async (stories) => {
+      writeMain(stories);
+      commit("Names in code");
+      const { gate } = await runJson();
+      expect(gate?.items.find(({ story }) => story === PAGE)).toMatchObject({
+        state: "unknown",
+        reasons: [expect.stringContaining("apps/web/.storybook/main.ts names")],
+      });
+    });
+
+    const LIST = '{ stories: ["../src/**/*.stories.tsx"] }';
+    it.each([
+      `const fallback = ${LIST};\nexport default { ...fallback, ...options };`,
+      `export default { ...${LIST}, ...options };`,
+      `export default { ...${LIST}, ...{ ...options } };`,
+      `const config = ${LIST};\nObject.assign(config, options);\nexport default config;`,
+      `const config = ${LIST};\nconfig["stories"] = more;\nexport default config;`,
+      `let config = ${LIST};\nconfig = options;\nexport default config;`,
+      `export default change(${LIST});`,
+      `export default createStorybookMain({ ...${LIST}, ...options });`,
+      `module.exports = { ...${LIST}, ...options };`,
+      `const fallback = ${LIST};\nexport default options;`,
+      // The copy has the same array.
+      `const config = ${LIST};\nconst copy = { ...config };\ncopy.stories.push(more[0]);\nexport default config;`,
+      `const config = ${LIST};\nchange({ ...config });\nexport default { ...config };`,
+    ])("waits when code can replace the list: %s", async (text) => {
+      write(`${APP}/.storybook/main.ts`, `${text}\n`);
+      commit("Names in code");
+      const { gate } = await runJson();
+      expect(gate?.items.find(({ story }) => story === PAGE)).toMatchObject({
+        state: "unknown",
+      });
+    });
+
+    it.each([
+      `const config: StorybookConfig = ${LIST};\nexport default config;`,
+      `const base = { ...options };\nexport default { ...base, ...${LIST} };`,
+      `export default { ...options, ...${LIST} } satisfies StorybookConfig;`,
+      `export default { ...${LIST}, typescript: { ...options }, viteFinal: (config) => ({ ...config, ...options }) };`,
+      `const config = ${LIST};\nconfig.viteFinal = (vite) => vite;\nexport default config;`,
+      `export default defineMain(${LIST});`,
+      `const config = ${LIST};\nexport = config;`,
+      `module.exports = ${LIST};`,
+      `export default createStorybookMain({ addons: ["x"] });`,
+      `const shared = ${LIST};\nexport default { ...shared, addons: [] };`,
+      "export default { stories: [] };",
+    ])(
+      "counts as removed when nothing can replace the list: %s",
+      async (text) => {
+        write(`${APP}/.storybook/main.ts`, `${text}\n`);
+        commit("No guide");
+        const { gate } = await runJson();
+        expect(gate?.items.map(({ story }) => story)).not.toContain(PAGE);
+      },
+    );
+
+    it.each([
+      '["../src/**/*.stories.tsx"]',
+      '["../src/**/*.stories.tsx"], ...{ addons: [] }',
+    ])(
+      "counts as removed when the config leaves it out in text: %s",
+      async (stories) => {
+        writeMain(stories);
+        commit("No guide");
+        const { gate } = await runJson();
+        expect(gate?.items.map(({ story }) => story)).not.toContain(PAGE);
+      },
+    );
   });
 
   it("refuses a commit whose config has a mistake", async () => {
@@ -341,6 +470,154 @@ describe("design-kit gate --host local", () => {
       expect(all.gate?.text).toContain("2 of 2 components wait");
     });
 
+    it("does not check new stories of a new app inside another one", async () => {
+      write("apps/web/src/ui/design-kit.json", "{}");
+      write("apps/web/src/ui/panel.tsx", "export const panel = () => 1;\n");
+      write(
+        "apps/web/src/ui/panel.stories.tsx",
+        'import { panel } from "./panel";\nexport default { component: panel };\n',
+      );
+      commit("A new app");
+      const result = await runJson();
+      expect(storiesOf(result)).toEqual([CARD]);
+      expect(result.gate?.notes.join()).toContain(
+        "apps/web/src/ui has a design-kit.json",
+      );
+    });
+
+    /** Moves the badge into the new app apps/web/new, with this config. */
+    const moveBadge = (to: string, main: string) => {
+      git("mv", "apps/web/src/ui/badge.tsx", "apps/web/src/badge.tsx");
+      write("apps/web/new/design-kit.json", "{}");
+      write("apps/web/new/.storybook/main.ts", `export default ${main};\n`);
+      mkdirSync(dirname(join(root, to)), { recursive: true });
+      git("mv", BADGE, to);
+      commit("Move the badge into a new app");
+    };
+    const badgeOf = ({ gate }: CommandResult) =>
+      gate?.items.find(({ story }) => story === BADGE);
+
+    it.each([
+      [
+        "in the app",
+        "apps/web/new/ui/badge-preview.tsx",
+        "../ui/*-preview.tsx",
+      ],
+      [
+        "outside it",
+        "shared/ui/badge-preview.tsx",
+        "../../../../shared/ui/*.tsx",
+      ],
+    ])(
+      "holds a component back when only the config of a new app names its story %s",
+      async (_, to, pattern) => {
+        moveBadge(to, `{ stories: ["${pattern}"] }`);
+        const result = await runJson();
+        expect(result.exitCode).toBe(1);
+        expect(badgeOf(result)).toMatchObject({ state: "unknown" });
+      },
+    );
+
+    it("holds a component back when nobody can read the stories of a new app", async () => {
+      moveBadge("apps/web/new/ui/badge-preview.tsx", "{ stories: list() }");
+      expect(badgeOf(await runJson())).toMatchObject({
+        state: "unknown",
+        reasons: [expect.stringContaining("apps/web/new/.storybook/main.ts")],
+      });
+    });
+
+    it("lets a story go when a new app around the old one has no story of its own", async () => {
+      write("design-kit.json", "{}");
+      git("rm", "--quiet", BADGE, "apps/web/src/ui/badge.tsx");
+      commit("A new app at the root, and no badge");
+      const result = await runJson();
+      expect(storiesOf(result)).toEqual([CARD]);
+      expect(result.gate?.notes.join()).toContain(". has a design-kit.json");
+    });
+
+    it("holds a removed story back when a new app takes over old files that no app had", async () => {
+      git("switch", "main");
+      write("extra/panel.stories.tsx", "export default {};\n");
+      commit("Stories without an app");
+      git("switch", "feat/card");
+      git("merge", "--quiet", "--no-edit", "main");
+      write("extra/design-kit.json", "{}");
+      git("rm", "--quiet", BADGE);
+      commit("An app for them");
+      expect(badgeOf(await runJson())).toMatchObject({ state: "unknown" });
+    });
+
+    it.each(["badge.stories.tsx", "label.stories.tsx"])(
+      "holds a component back that moves into a new app as %s",
+      async (name) => {
+        git("mv", "apps/web/src/ui/badge.tsx", "apps/web/src/badge.tsx");
+        write("apps/web/new/design-kit.json", "{}");
+        mkdirSync(join(root, "apps/web/new/ui"));
+        git("mv", BADGE, `apps/web/new/ui/${name}`);
+        commit("Move the badge into a new app");
+        const result = await runJson();
+        expect(result.exitCode).toBe(1);
+        expect(
+          result.gate?.items.find(({ story }) => story === BADGE),
+        ).toMatchObject({
+          state: "unknown",
+          reasons: [expect.stringContaining("the new app apps/web/new has")],
+        });
+      },
+    );
+
+    it.each([
+      ["names none", "{ stories: [] }"],
+      [
+        "leaves its other files out",
+        '{ stories: ["../src/**/*.stories.tsx"] }',
+      ],
+      [
+        "replaces a list with none",
+        '{ ...{ stories: ["../docs/*.mdx"] }, stories: [] }',
+      ],
+    ])(
+      "lets a component go when the config of the new app %s",
+      async (_, config) => {
+        write("design-kit.json", "{}");
+        write(".storybook/main.ts", `export default ${config};\n`);
+        write("docs/setup.mdx", "# Setup\n");
+        git("rm", "--quiet", BADGE);
+        commit("An app at the root, and no badge");
+        expect(storiesOf(await runJson())).toEqual([CARD]);
+      },
+    );
+
+    it("holds a component back that becomes a story of another type in a new app", async () => {
+      write("design-kit.json", "{}");
+      write(
+        ".storybook/main.ts",
+        'export default { stories: ["../src/**/*.story.svelte"] };\n',
+      );
+      write("src/badge.story.svelte", "<p>Badge</p>\n");
+      git("rm", "--quiet", BADGE);
+      commit("An app at the root, and no badge");
+      expect(badgeOf(await runJson())).toMatchObject({ state: "unknown" });
+    });
+
+    it("lets a component go when the new app has no stories", async () => {
+      write("apps/new/design-kit.json", "{}");
+      git("rm", "-q", BADGE);
+      commit("A new app, and no badge");
+      expect(storiesOf(await runJson())).toEqual([CARD]);
+    });
+
+    it("lets an app move as a whole, with a note", async () => {
+      git("mv", "apps/site", "apps/shop");
+      commit("Move the site");
+      app = root;
+      const result = await runJson();
+      expect(storiesOf(result)).toEqual([CARD]);
+      expect(result.gate?.notes.join()).toContain(
+        "apps/shop has a design-kit.json",
+      );
+    });
+
     it("takes one review for all, and writes one gate.json", async () => {
       app = root;
       await save(
@@ -350,7 +627,8 @@ describe("design-kit gate --host local", () => {
         },
         { story: CARD, verdict: "approved", hash: await hashOf(CARD) },
       );
-      const out = join(folder, "gate.json");
+      // The command makes the folder too.
+      const out = join(folder, "new/trial/gate.json");
       const result = await runJson("--out", out);
       expect(result.exitCode).toBe(0);
       expect(result.created).toEqual([out]);
@@ -375,7 +653,7 @@ describe("design-kit gate --host local", () => {
 
     it("refuses a name that is no app", async () => {
       const result = await runJson("--app", "apps/wbe");
-      expect(result.exitCode).toBe(1);
+      expect(result.exitCode).toBe(2);
       expect(result.diagnostics[0]?.message).toContain("apps/wbe");
       for (const name of ["", "..", "/apps", "apps//web"])
         expect((await runJson("--app", name)).exitCode).toBe(2);
@@ -418,6 +696,13 @@ describe("design-kit gate --host local", () => {
     expect(result.exitCode).toBe(2);
     expect(idsOf(result)).toEqual(["gate.no-change"]);
     expect(result.diagnostics[0]?.fix).toContain("git remote set-head");
+  });
+
+  it("exits with another code for an error than for a review that waits", async () => {
+    writeFileSync(join(folder, "file"), "");
+    const result = await runJson("--out", join(folder, "file/gate.json"));
+    expect(idsOf(result)).toEqual(["gate.failed"]);
+    expect(result.exitCode).toBe(2);
   });
 
   it("needs a host that it knows", async () => {
@@ -463,5 +748,110 @@ describe("design-kit gate --host local --add", () => {
     const result = await runJson("--add", join(folder, "missing.md"));
     expect(result.exitCode).toBe(2);
     expect(idsOf(result)).toEqual(["gate.file-unreadable"]);
+  });
+});
+
+describe("a branch on top of another one", () => {
+  it("takes the approvals from below for the same content", async () => {
+    writeComponent("card", '"bg-card p-2"');
+    commit("Card");
+    await save({
+      ...{ story: CARD, verdict: "approved", hash: await hashOf(CARD) },
+    });
+    git("switch", "--create", "feat/badge");
+    writeComponent("badge", '"p-2"');
+    commit("Badge");
+    const out = join(folder, "gate.json");
+    const result = await runJson("--out", out);
+    const reasons = ["Ada approved it in the branch feat/card."];
+    expect(result.gate).toMatchObject({
+      state: "pending",
+      items: [
+        { story: BADGE, state: "waiting" },
+        { story: CARD, state: "approved", reasons },
+      ],
+    });
+    // The page asks only for the other one.
+    const written = JSON.parse(readFileSync(out, "utf8"));
+    const itemOf = (story: string) =>
+      written.items.find((item: { story: string }) => item.story === story);
+    expect(itemOf(CARD)).toMatchObject({
+      state: "changed",
+      approvedBelow: reasons,
+    });
+    expect(itemOf(BADGE)).not.toHaveProperty("approvedBelow");
+    expect(written.notes.join()).not.toContain("approved");
+
+    // The page names a request in the lower branch too.
+    git("switch", "feat/card");
+    await save({
+      ...{ story: CARD, verdict: "changes", comments: [{ text: "Darker." }] },
+    });
+    git("switch", "feat/badge");
+    await runJson("--out", out);
+    const asked = JSON.parse(readFileSync(out, "utf8")).items.find(
+      (item: { story: string }) => item.story === CARD,
+    );
+    expect(asked).toMatchObject({
+      requestedBelow: ["Ada asks for a change to it in the branch feat/card."],
+    });
+    expect(asked).not.toHaveProperty("approvedBelow");
+
+    writeComponent("card", '"bg-card p-3"');
+    commit("Another card");
+    expect((await runJson()).gate?.items).toMatchObject([
+      { state: "waiting" },
+      { state: "waiting" },
+    ]);
+  });
+});
+
+describe("a story of a type that the check cannot read", () => {
+  const TAG = `${APP}/src/ui/tag.stories.svelte`;
+  beforeEach(() => {
+    git("switch", "main");
+    write(
+      `${APP}/.storybook/main.ts`,
+      'export default { stories: ["../src/**/*.stories.@(tsx|svelte)"] };\n',
+    );
+    write(TAG, "<p>One</p>\n");
+    commit("A story in Svelte");
+    git("switch", "--create", "feat/tag");
+  });
+
+  it("holds nothing back while it stays the same, and a note names it", async () => {
+    write("README.md", "New\n");
+    commit("Another file");
+    expect(await runSvelte()).toEqual({
+      state: "passed",
+      story: undefined,
+      notes: [expect.stringContaining(TAG)],
+    });
+  });
+
+  it("waits when it changes", async () => {
+    write(TAG, "<p>Two</p>\n");
+    commit("Edit the story");
+    expect(await runSvelte()).toMatchObject({
+      state: "pending",
+      story: {
+        state: "unknown",
+        reasons: [expect.stringContaining(".svelte")],
+      },
+      notes: [],
+    });
+  });
+
+  it("waits when it takes the place of a story that the check can read", async () => {
+    git("rm", "--quiet", CARD);
+    write(`${APP}/src/ui/card.stories.svelte`, "<p>Card</p>\n");
+    commit("Write the story of card in Svelte");
+    expect((await runSvelte()).state).toBe("pending");
+  });
+
+  it("can go", async () => {
+    git("rm", "--quiet", TAG);
+    commit("Delete the story");
+    expect(await runSvelte()).toMatchObject({ state: "passed", notes: [] });
   });
 });

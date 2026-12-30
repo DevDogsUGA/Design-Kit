@@ -1,5 +1,8 @@
 /** Turns the review hashes of two commits into the plain data that `decide` takes. */
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { DesignKitConfigError, readDesignKitConfig } from "../core/config";
+import type { PackageSources } from "../review/package-sources";
 import type { DecideItem, GateSettings } from "./decide";
 import {
   compareItems,
@@ -38,9 +41,19 @@ export async function readDecideItems({
 }: DecideItemsOptions): Promise<ReadItems> {
   // Both commits often have the same text to say.
   const unread = new Set<string>();
-  const onNote = (note: string) => void unread.add(note);
-  const after = await readReviewHashes({ root: head, app, installed, onNote });
-  const before = await readBaseHashes({ root: base, app, installed, onNote });
+  // The merge base is a commit of the default branch. With one value for both
+  // commits, a pull request cannot take a file out of the comparison.
+  const packageSources = readPackageSources(join(base, app));
+  const options = {
+    ...{ app, installed, packageSources },
+    onNote: (note: string) => void unread.add(note),
+  };
+  const after = await readReviewHashes({ ...options, root: head });
+  const before = await readBaseHashes({ ...options, root: base });
+  if (!isDeepStrictEqual(readPackageSources(join(head, app)), packageSources))
+    unread.add(
+      "The pull request changes review.packageSources in design-kit.json. The check uses the value of the default branch, so the new one starts after the merge.",
+    );
   const { items, notes } = listDecideItems(before ?? {}, after);
   return {
     items,
@@ -56,6 +69,24 @@ export async function readDecideItems({
     before: before ?? {},
     after,
   };
+}
+
+/**
+ * Empty without a valid design-kit.json. Then each package counts as a whole. A
+ * package with an empty map is left out, because the map says nothing about it.
+ */
+function readPackageSources(appDir: string): PackageSources {
+  try {
+    const { review } = readDesignKitConfig(appDir);
+    return Object.fromEntries(
+      Object.entries(review?.packageSources ?? {}).filter(
+        ([, sources]) => Object.keys(sources).length > 0,
+      ),
+    );
+  } catch (error) {
+    if (!(error instanceof DesignKitConfigError)) throw error;
+    return {};
+  }
 }
 
 /** Null when the commit has no valid design-kit.json. */
@@ -76,12 +107,15 @@ export function listDecideItems(
 ): DecideItems {
   /** The items by reason, because one package can be the reason for all. */
   const unchecked = new Map<string, string[]>();
+  const onlyStories: string[] = [];
   const items = Object.entries(compareItems(base, head)).map(
     ([story, state]): DecideItem => {
       const hash = Object.hasOwn(head, story) ? head[story] : undefined;
       if (hash === undefined) return { story, state: "removed" };
       if (state === "unchanged" || state === "removed") {
-        if (hash.kind === "unknown")
+        if (hash.kind === "unknown" && hash.isOnlyStory)
+          onlyStories.push(story);
+        else if (hash.kind === "unknown")
           for (const reason of hash.reasons)
             unchecked.set(reason, [...(unchecked.get(reason) ?? []), story]);
         return { story, state };
@@ -96,11 +130,18 @@ export function listDecideItems(
     },
   );
   const notes = [...unchecked].map(
-    ([reason, [first = "", ...others]]) =>
-      `${reason}. The files of ${first}${others.length > 0 ? ` and ${others.length} more` : ""} did not change, so this needs no review.`,
+    ([reason, stories]) =>
+      `${reason}. The files of ${firstOf(stories)} did not change, so this needs no review.`,
   );
+  if (onlyStories.length > 0)
+    notes.push(
+      `The check cannot read the type of the story ${firstOf(onlyStories)}. The story did not change, so nothing waits for it, but a change of the files behind it is not noticed.`,
+    );
   return { items, notes };
 }
+
+const firstOf = ([first = "", ...others]: readonly string[]): string =>
+  others.length > 0 ? `${first} and ${others.length} more` : first;
 
 /**
  * `appDir` is the app in a checkout of the default branch, never of the head.

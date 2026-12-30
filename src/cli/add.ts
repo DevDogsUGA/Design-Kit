@@ -28,7 +28,9 @@ import {
 } from "../core/config";
 import {
   type ComponentsConfig,
+  createImportResolver,
   detectPackageManager,
+  findMissingAliases,
   formatDesignKitCommand,
   isYarnClassic,
   type PackageManager,
@@ -326,6 +328,25 @@ async function add(
   }
   if (install.length === 0 && withoutStory.size === 0) return result;
 
+  // shadcn would stop at these aliases too, but its message names no entry. A
+  // component that only needs a story does not need shadcn.
+  const missingAliases =
+    install.length === 0
+      ? []
+      : findMissingAliases(paths.appDir, project.components).filter(
+          ({ stopsShadcn }) => stopsShadcn,
+        );
+  if (missingAliases.length > 0) {
+    return refuse(
+      result,
+      2,
+      ...missingAliases.map(({ message }) => ({
+        ...errorDiagnostic("components.invalid", message),
+        file: "components.json",
+      })),
+    );
+  }
+
   if (options.dryRun) {
     planAdd(options, paths, install, withoutStory, result);
     return result;
@@ -397,7 +418,7 @@ class AddRun {
   readonly #paths: ResolvedProjectPaths;
   readonly #config: DesignKitConfig;
   readonly #components: ComponentsConfig;
-  readonly #imports: ProjectImports;
+  readonly #imports: WorkingImports;
   readonly #transaction: FileTransaction;
   readonly #result: CommandResult;
   readonly #packageManager: PackageManager;
@@ -425,7 +446,7 @@ class AddRun {
     this.#paths = project.paths;
     this.#config = project.config;
     this.#components = project.components;
-    this.#imports = createProjectImports(project.paths, project.components);
+    this.#imports = createWorkingImports(project.paths, project.components);
     this.#transaction = transaction;
     this.#result = result;
     this.#packageManager = detectPackageManager(project.paths.appDir);
@@ -698,22 +719,29 @@ class AddRun {
     const edits = moduleSpecifiers(content, to).flatMap(
       ({ text, start, end }) => {
         if (localUtils && text === "cn") {
-          return [{ start, end, text: localUtils.specifier }];
+          return [{ start, end, text: this.#cnSpecifier(localUtils, folder) }];
         }
         const target = this.#imports.resolve(text, dirname(from));
         if (!target) return [];
         let next = text;
-        if (findImportedFile(target)) {
-          if (text.startsWith(".") && from !== to) {
-            next = relativeSpecifier(folder, target);
-          }
-        } else if ([ui, draft, hooks].includes(dirname(target))) {
+        const file = findImportedFile(target);
+        if (file && text.startsWith(".")) {
+          if (from !== to) next = relativeSpecifier(folder, target);
+        } else if (
+          [ui, draft, hooks].includes(dirname(target)) &&
+          !(file && this.#imports.link(text, file, folder) === text)
+        ) {
           const name = basename(withoutScriptExtension(target));
-          if (findImportedFile(join(ui, name))) {
+          const home = file
+            ? dirname(target)
+            : [ui, hooks, draft].find((path) =>
+                findImportedFile(join(path, name)),
+              );
+          if (home === ui) {
             next = this.#imports.specifier("ui", name, folder);
-          } else if (findImportedFile(join(hooks, name))) {
+          } else if (home === hooks) {
             next = this.#imports.specifier("hooks", name, folder);
-          } else if (findImportedFile(join(draft, name))) {
+          } else if (home === draft) {
             next = relativeSpecifier(folder, join(draft, name));
           }
         }
@@ -758,7 +786,15 @@ class AddRun {
     const localUtils = this.#localUtils;
     if (!localUtils) return content;
     this.#checkUtilsImports(content, file);
-    return replaceModuleSpecifier(content, "cn", localUtils.specifier);
+    return replaceModuleSpecifier(
+      content,
+      "cn",
+      this.#cnSpecifier(localUtils, dirname(file)),
+    );
+  }
+
+  #cnSpecifier({ specifier, file }: LocalUtils, fromFolder: string): string {
+    return this.#imports.link(specifier, file, fromFolder);
   }
 
   #hasHook(fileName: string): boolean {
@@ -1369,6 +1405,82 @@ export function loadProject(
     config,
     paths: resolveProjectPaths(appDir, config),
     components: components.config,
+  };
+}
+
+export interface WorkingImports extends ProjectImports {
+  /**
+   * `file` is the absolute path of the file that the import has to lead to. By
+   * default that is the file that `name` has in the folder now.
+   */
+  specifier(
+    folder: "ui" | "hooks",
+    name: string,
+    fromFolder: string,
+    file?: string,
+  ): string;
+  /** Returns the import, or a relative path when it does not lead to `file`. */
+  link(specifier: string, file: string, fromFolder: string): string;
+}
+
+export interface WorkingImportsOptions {
+  /** Files that the command is about to move, from the old path to the new one. */
+  moves?: ReadonlyMap<string, string>;
+  /**
+   * Also use an alias through which TypeScript or Vite finds no file, as earlier
+   * versions of Design-Kit did. An alias that leads one of them to another file
+   * never counts.
+   */
+  withBrokenAliases?: boolean;
+}
+
+/**
+ * The imports that every command writes. `specifier` uses an alias of
+ * components.json only when that exact import leads to the file in TypeScript, and
+ * in the dev server and a build of the app and of its Storybook, or when the
+ * alias may come from the Vite config. Otherwise it gives a relative path. Unlike
+ * `createProjectImports`, `resolve` also reads `imports` in package.json.
+ */
+export function createWorkingImports(
+  paths: ResolvedProjectPaths,
+  components: Pick<ComponentsConfig, "aliases" | "resolved">,
+  { moves, withBrokenAliases = false }: WorkingImportsOptions = {},
+): WorkingImports {
+  const imports = createProjectImports(paths, components);
+  const resolver = createImportResolver(paths.appDir, moves);
+  const leadsTo = (specifier: string, file: string, fromFolder: string) => {
+    switch (resolver.match(specifier, file, fromFolder)) {
+      case "same":
+      case "unknown":
+        return true;
+      case "none":
+        return withBrokenAliases;
+      case "other":
+        return false;
+    }
+  };
+  return {
+    resolve(specifier, fromFolder) {
+      const path = /^\.{1,2}(\/|$)/.test(specifier)
+        ? undefined
+        : resolver.resolve(specifier);
+      return path === undefined ? imports.resolve(specifier, fromFolder) : path;
+    },
+    specifier(folder, name, fromFolder, file) {
+      const written = imports.specifier(folder, name, fromFolder);
+      if (written.startsWith(".")) return written;
+      const path = join(paths[folder], name);
+      const target = file ?? findImportedFile(path);
+      const isUsable =
+        target === null
+          ? withBrokenAliases
+          : leadsTo(written, target, fromFolder);
+      return isUsable ? written : relativeSpecifier(fromFolder, path);
+    },
+    link: (specifier, file, fromFolder) =>
+      leadsTo(specifier, file, fromFolder)
+        ? specifier
+        : relativeSpecifier(fromFolder, withoutScriptExtension(file)),
   };
 }
 

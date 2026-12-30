@@ -852,6 +852,69 @@ describe("changed files", () => {
   });
 });
 
+describe("an approval of 0.5.0 that has the files behind types", () => {
+  const old = { "src/card.tsx": "1", "src/index.ts": "1", "src/types.ts": "1" };
+  const outdated = (now: Record<string, string>, withTypes: typeof old) =>
+    show(
+      facts({
+        items: [item("card", "Card")],
+        sources: {
+          card: {
+            uses: [],
+            files: now,
+            source: "2",
+            withTypes: { files: withTypes },
+          },
+        },
+        approvals: { card: { ...approval("card"), files: old } },
+      }),
+      "card",
+    ).approval?.outdated;
+
+  it("counts until something else changes", () => {
+    const now = { "src/card.tsx": "1", "src/index.ts": "2" };
+    expect(outdated(now, old)).toEqual([]);
+    expect(outdated(now, { ...old, "src/types.ts": "2" })).toEqual([]);
+    expect(
+      outdated(
+        { ...now, "src/card.tsx": "2" },
+        { ...old, "src/card.tsx": "2" },
+      ),
+    ).toEqual(["src/card.tsx changed"]);
+  });
+});
+
+describe("an approval of 0.5.0 with a type that is not built", () => {
+  const TYPES = "../../packages/sdk/types.ts";
+  const missing = [{ file: "packages/sdk/types.ts", package: "@acme/sdk" }];
+  const shown = (now: Record<string, string>) =>
+    show(
+      facts({
+        items: [item("card", "Card")],
+        sources: {
+          card: {
+            ...{ uses: [], files: now, source: "2" },
+            withTypes: { files: now, missing },
+          },
+        },
+        approvals: {
+          card: {
+            ...approval("card"),
+            files: { "src/card.tsx": "1", [TYPES]: "1" },
+          },
+        },
+      }),
+      "card",
+    ).approval?.outdated;
+
+  it("waits for the build, and a new approval does not need it", () => {
+    expect(shown({ "src/card.tsx": "1" })).toEqual([
+      "packages/sdk/types.ts is missing. Build @acme/sdk, and the approval counts again",
+    ]);
+    expect(shown({ "src/card.tsx": "2" })).toEqual(["src/card.tsx changed"]);
+  });
+});
+
 describe("a file of another package that is missing", () => {
   const PALETTE = "../../packages/sdk/palette.css";
   const missing = [{ file: "packages/sdk/palette.css", package: "@acme/sdk" }];
@@ -921,6 +984,42 @@ describe("a file of another package that is missing", () => {
       step: "changes",
       text: "packages/sdk/palette.css is missing. Build @acme/sdk.",
     });
+  });
+});
+
+describe("an import that nobody can follow", () => {
+  const TEXT = 'src/card.scss imports "colors", and Design-Kit finds no file';
+  const files = { "src/card.scss": "1", "src/card.tsx": "1" };
+  const given = (isApproved: boolean, unread?: string[]) =>
+    facts({
+      items: [item("card", "Card")],
+      sources: {
+        card: { uses: [], files, source: "2", ...(unread && { unread }) },
+      },
+      approvals: isApproved ? { card: { ...approval("card"), files } } : {},
+    });
+
+  it("suspends an approval until someone changes the import", () => {
+    expect(show(given(true), "card").approval?.outdated).toEqual([]);
+    const shown = show(given(true, [TEXT]), "card");
+    expect(shown.approval).toMatchObject({
+      ...{ outdated: [TEXT], reasons: ["blocked"] },
+    });
+    expect(shown.status).not.toBe("approved");
+    expect(shown.missing).toContainEqual({ step: "changes", text: `${TEXT}.` });
+  });
+
+  it("stops the first approval, and still shows the previews", () => {
+    const [before, after] = [given(false), given(false, [TEXT])].map((entry) =>
+      show(entry, "card"),
+    );
+    expect(before!.missing).not.toContainEqual({
+      ...{ step: "changes", text: `${TEXT}.` },
+    });
+    expect(after!.missing).toContainEqual({
+      ...{ step: "changes", text: `${TEXT}.` },
+    });
+    expect(after!.variations).toEqual(before!.variations);
   });
 });
 
@@ -1865,7 +1964,7 @@ describe("agents", () => {
       isWaived: true,
     },
     approve: { type: "approve", item: "x", source: "s", plan: "p" },
-    withdraw: { type: "withdraw", item: "x", approvedAt: "t" },
+    withdraw: { type: "withdraw", item: "x", approvedAt: "t", plan: "p" },
     "report-checks": {
       type: "report-checks",
       item: "x",

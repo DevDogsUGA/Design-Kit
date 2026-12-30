@@ -203,6 +203,19 @@ describe("a write into the app", () => {
     expect(seen).toEqual([]);
   });
 
+  it.each([".wrangler/tmp", ".cloudflare/tmp", "workers/api/.wrangler/tmp"])(
+    "reaches %s, because programs that wrangler starts read it",
+    (folder) => {
+      mkdirSync(join(app, folder), { recursive: true });
+      const made = mkdtempSync(join(app, folder, "bundle-"));
+      writeFileSync(join(made, "entry.ts"), "code");
+      expect(node.readFileSync(join(made, "entry.ts"), "utf8")).toBe("code");
+      // What is beside it stays out of the app.
+      writeFileSync(join(app, folder, "../other.json"), "{}");
+      expect(real.has(join(folder, "../other.json"))).toBe(false);
+    },
+  );
+
   it("does not reach the app through a second name of its file", () => {
     const [tree, output] = [join(app, "src/tree.ts"), join(app, "src/out.ts")];
     fs.linkSync(tree, output);
@@ -292,6 +305,35 @@ describe("a write into the app", () => {
       join(app, "src/names.gen.ts"),
     );
     expect(writes.find("./other", join(app, "src/main.tsx"))).toBeNull();
+  });
+
+  it("finds no file for an address with a long part", () => {
+    const from = join(app, "index.html");
+    const long = "a".repeat(300);
+    for (const address of [
+      `/picture?href=${long}`,
+      `./src/tree.ts?${long}`,
+      `/picture#${long}`,
+      // A name that no file system allows.
+      `/${long}`,
+      `/${long}/page?q=1`,
+      `/${`${long}/`.repeat(20)}`,
+      "/nothing\0here",
+    ])
+      expect(writes.find(address, from)).toBeNull();
+  });
+
+  it("finds a new file for an import with a query, and keeps the query", () => {
+    const from = join(app, "src/main.tsx");
+    const file = join(app, "src/names.gen.ts");
+    writeFileSync(file, "");
+    expect(writes.find("./names.gen.ts?raw", from)).toBe(`${file}?raw`);
+    expect(writes.find(`./names.gen?${"a".repeat(300)}`, from)).toBe(
+      `${file}?${"a".repeat(300)}`,
+    );
+    // A name can have the sign itself.
+    writeFileSync(join(app, "src/a#b.ts"), "");
+    expect(writes.find("./a#b", from)).toBe(join(app, "src/a#b.ts"));
   });
 
   it("finds the index of a new folder, and leaves the app's own to Vite", () => {

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type {
   CommandResult,
   Diagnostic,
@@ -26,7 +26,11 @@ import { GATE_NAME } from "../gate/job";
 import { readRecord } from "../gate/record";
 import { readRoles } from "../gate/roles";
 import { readChanges, writeGateFile } from "../gate/write-gate-file";
-import { createLocalClient, createLocalGatekeeper } from "../host/local";
+import {
+  createLocalClient,
+  createLocalGatekeeper,
+  listLocalBelow,
+} from "../host/local";
 import { type Change, HostError, type ReviewClient } from "../host/types";
 import { findRepository } from "../review/repository";
 import { createResult, errorDiagnostic, refuse } from "./add";
@@ -54,6 +58,8 @@ export interface GitHubGateOptions extends SharedGateOptions {
   baseDir: string;
   /** Where the status links to. Without it, that is the run. */
   pageUrl?: string;
+  /** Leaves a success alone that is still right. */
+  recheck?: boolean;
 }
 
 /**
@@ -112,7 +118,10 @@ export async function runLocalGate(
           ? await checkNamedApps(options.apps, [roots.base, roots.head])
           : await chooseApps(cwd, isRoot, place, roots.base);
       return {
-        reading: await readApps({ ...roots, installed: root, folders }),
+        reading: await readApps({
+          ...{ ...roots, installed: root, folders },
+          defaultBranch: [roots.base],
+        }),
         // The merge base is a commit of the default branch.
         settings: readAppsSettings(roots.base, folders),
       };
@@ -140,27 +149,34 @@ export async function runLocalGate(
   const changes = await readChanges(root, commits, reading);
 
   const comments = await client.listComments();
+  const below = await listLocalBelow({ appDir: cwd }, change);
   let exitCode: 0 | 1 = 1;
   const gatekeeper = createLocalGatekeeper((report) => {
     exitCode = report.exitCode;
   });
   const decision = decide({
     items: reading.items,
-    comments,
-    roles: await readRoles(gatekeeper, comments),
+    ...{ comments, below },
+    roles: await readRoles(gatekeeper, [
+      comments,
+      ...below.map((one) => one.comments),
+    ]),
     author,
     settings,
   });
   await gatekeeper.setGate(head, { name: GATE_NAME, ...decision });
-  if (options.out !== undefined)
+  if (options.out !== undefined) {
+    const out = resolve(options.out);
+    mkdirSync(dirname(out), { recursive: true });
     writeFileSync(
-      resolve(options.out),
+      out,
       await writeGateFile(root, {
         ...{ host: "local", repository: null, change },
         ...{ reading, changes, decision, createdAt: new Date() },
         authorCanApprove: settings.authorCanApprove,
       }),
     );
+  }
 
   const warning = await findUncommitted(root);
   return {
@@ -223,11 +239,22 @@ const configDiagnostic = (message: string): Diagnostic => ({
 async function findUncommitted(root: string): Promise<Diagnostic | null> {
   const { status, stdout } = await runCommand(
     "git",
-    ["status", "--porcelain", "--untracked-files=normal"],
+    [
+      ...["-c", "core.fsmonitor=false"],
+      ...["status", "--porcelain", "--untracked-files=normal"],
+    ],
     { cwd: root, env: { GIT_OPTIONAL_LOCKS: "0" } },
   );
+  if (status !== 0)
+    return {
+      id: "gate.uncommitted",
+      severity: "warning",
+      message:
+        "Git could not say whether some files are not committed. The gate counts only committed files.",
+      fix: 'Run "git status" and look at its error.',
+    };
   const count = stdout.split("\n").filter(Boolean).length;
-  if (status !== 0 || count === 0) return null;
+  if (count === 0) return null;
   return {
     id: "gate.uncommitted",
     severity: "warning",

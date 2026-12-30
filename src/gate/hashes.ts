@@ -9,16 +9,21 @@
  * - The config of Vite, PostCSS or Tailwind is another one.
  * - A Git ignore rule changes in which files Tailwind looks for classes. A
  *   tracked file still counts, and its class can lose its styles.
+ * - A public file whose address only code puts together, such as
+ *   `/${name}.png`. `public-files.ts` finds the others.
  * - A file that only `import.meta.glob`, an alias in the Vite config or a build
  *   script names. When an import leads to nothing because of that, all files of
  *   the app or the package count.
  * - A script behind an unused export of an index file changes the page when it
  *   loads. Style sheets there do count.
+ * - The meta of a story gets another status tag, such as `agreed`. This is on
+ *   purpose, because Approve in the studio does that.
  *
  * `onNote` gets what the reader sees that it cannot read: stories that only code
  * names, stories outside the app, and paths in the preview HTML without a file.
  */
-import { join, posix } from "node:path";
+import { readFileSync } from "node:fs";
+import { extname, join, posix, relative } from "node:path";
 import {
   CONFIG_FILE_NAME,
   type DesignKitConfig,
@@ -26,11 +31,14 @@ import {
 } from "../core/config";
 import { toPosixPath } from "../core/stories";
 import { sha256 } from "../core/transaction";
+import { hashSource } from "../review/approval-file";
 import {
   type CommitFiles,
   isInside,
   readCommitFiles,
 } from "../review/commit-files";
+import type { PackageSources } from "../review/package-sources";
+import { listPackageNames } from "../review/package-versions";
 import {
   createSourceReader,
   type ItemSources,
@@ -38,6 +46,7 @@ import {
 } from "../review/sources";
 import {
   findPreviewFiles,
+  isReadableStory,
   type OnNote,
   readStoriesConfig,
 } from "./storybook-files";
@@ -50,7 +59,7 @@ export type ReviewHash =
       files: Record<string, string>;
       /**
        * Packages with a file that a build writes. `files` has every file that
-       * the commit has of them.
+       * the commit has of them, or what `review.packageSources` names.
        */
       standIns: string[];
     }
@@ -63,6 +72,11 @@ export type ReviewHash =
        * something that is not in here, so equal files prove nothing.
        */
       files: Record<string, string> | null;
+      /**
+       * True for a story of a type that nobody can read here. `files` then has
+       * the story and nothing that it imports.
+       */
+      isOnlyStory?: boolean;
     };
 
 /** By item. The key is the path of its story or MDX file from the root. */
@@ -81,6 +95,11 @@ export interface ReviewHashOptions {
    * scripts. It has the same folder structure.
    */
   installed: string;
+  /**
+   * `review.packageSources` of the app on the default branch. The value of a head
+   * could name a file without the change.
+   */
+  packageSources?: PackageSources;
   /**
    * Gets a whole sentence for each thing that the reader cannot see and that
    * makes no item unknown, such as a story that only code names. Show them to
@@ -106,6 +125,7 @@ export async function readReviewHashes({
   root,
   app,
   installed,
+  packageSources = {},
   onNote = () => {},
 }: ReviewHashOptions): Promise<ReviewHashes> {
   const commit = await readCommitFiles({ root, installed });
@@ -117,23 +137,55 @@ export async function readReviewHashes({
     SETTINGS.map((name) => commit.hiddenBy(join(appDir, name))).find(Boolean);
   if (hidden) throw new Error(`Nobody can read the settings. ${hidden}.`);
   const config = readDesignKitConfig(appDir);
+  const named = Object.keys(packageSources);
+  if (named.length > 0) {
+    const known = listPackageNames(commit);
+    for (const name of named)
+      if (!known.has(name))
+        onNote(
+          `review.packageSources names the package ${name}, and no package.json of the repository has that name. So these entries do nothing.`,
+        );
+  }
 
-  const items = listItems(commit, appDir, config, onNote);
+  const all = listItems(commit, appDir, config, onNote);
+  /** Storybook runs the file behind a link, with the imports from there. */
+  const behind = new Map(
+    all.flatMap(({ file }) => {
+      const found = commit.follow(join(appDir, file));
+      return found ? [[file, found]] : [];
+    }),
+  );
+  const own = all.filter(
+    ({ file }) => !behind.has(file) && isReadableStory(file),
+  );
+  const linked = all.flatMap((item): SourceItem[] => {
+    const real = behind.get(item.file)?.file;
+    return real && isReadableStory(real)
+      ? [{ ...item, file: toPosixPath(relative(appDir, real)) }]
+      : [];
+  });
   const preview = findPreviewFiles(commit, appDir, onNote);
-  const sources = await createSourceReader({
-    ...{ appDir, config, commit, preview },
-  }).read(items);
+  const reader = createSourceReader({
+    ...{ appDir, config, commit, preview, packageSources, onNote },
+  });
+  const sources = {
+    ...(await reader.read(own, linked)),
+    // The file can be a story of its own too, so these are no items beside it.
+    ...(linked.length > 0 && (await reader.read(linked, own))),
+  };
   const place = commit.nameOf(appDir);
   return Object.fromEntries(
-    items.map(({ file }) => {
+    all.map(({ file }): [string, ReviewHash] => {
       const path = posix.join(place, file);
-      const link = commit.hiddenBy(join(appDir, file));
-      return [
-        path,
-        link === null
-          ? describe(sources[file]!, place)
-          : { kind: "unknown", reasons: [link], files: null },
-      ];
+      const link = behind.get(file);
+      const real = link?.file ?? join(appDir, file);
+      const hidden = link ? null : commit.hiddenBy(real);
+      if (hidden !== null)
+        return [path, { kind: "unknown", reasons: [hidden], files: null }];
+      const hash = isReadableStory(real)
+        ? describe(sources[file]!, place)
+        : describeOnlyStory(commit.nameOf(real), readFileSync(real));
+      return [path, link ? describeLinked(commit, link, hash) : hash];
     }),
   );
 }
@@ -175,6 +227,41 @@ function listItems(
       };
     });
 }
+
+/**
+ * An approval belongs to one file, so nobody can approve a story behind a link.
+ * One that did not change needs no approval.
+ */
+function describeLinked(
+  commit: CommitFiles,
+  { links, file }: { links: string[]; file: string },
+  hash: ReviewHash,
+): ReviewHash {
+  const [link = "", ...others] = links;
+  const ids = [link, ...others].map((path) => [
+    commit.nameOf(path),
+    `link ${commit.idOf(path)}`,
+  ]);
+  return {
+    kind: "unknown",
+    reasons: [
+      `${commit.nameOf(link)} is a link to ${commit.nameOf(file)}, and nobody can approve a story behind a link. Put the story there as a file`,
+      ...(hash.kind === "unknown" ? hash.reasons : []),
+    ],
+    files: hash.files && { ...hash.files, ...Object.fromEntries(ids) },
+    ...(hash.kind === "unknown" && hash.isOnlyStory && { isOnlyStory: true }),
+  };
+}
+
+/** Without this item, the story could take the place of one that needs a review. */
+const describeOnlyStory = (path: string, content: Buffer): ReviewHash => ({
+  kind: "unknown",
+  isOnlyStory: true,
+  reasons: [
+    `The check cannot read a story of the type "${extname(path)}" or find the files behind it. Write it in TypeScript or JavaScript, or take this type out of "stories" in the config of Storybook`,
+  ],
+  files: { [path]: hashSource(content) },
+});
 
 function describe(
   { files: own, standIns = [], problems = [] }: ItemSources,

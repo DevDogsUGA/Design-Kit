@@ -143,6 +143,7 @@ describe("describeUncovered", () => {
     ["apps/web/vite.config.ts", "Vite, PostCSS or Tailwind"],
     ["postcss.config.mjs", "Vite, PostCSS or Tailwind"],
     ["tailwind.config.js", "Vite, PostCSS or Tailwind"],
+    ["apps/web/public/images/hero.png", "public folder"],
   ])("names %s", async (path, text) => {
     write(path, "x\n");
     const notes = await notesOf();
@@ -155,6 +156,15 @@ describe("describeUncovered", () => {
     write("src/card.tsx", "x\n");
     write("tailwind.config.js", "x\n");
     expect(await notesOf(["tailwind.config.js"])).toEqual([]);
+  });
+
+  it("says that code can show a public file that a hash covers", async () => {
+    write("public/a.png", "x\n");
+    write("public/b.png", "x\n");
+    const notes = await notesOf(["public/a.png"]);
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toMatch(/no component names.*: public\/b\.png\.$/);
+    expect(notes[1]).toMatch(/together in code.*: public\/a\.png\.$/);
   });
 
   it("names a config that moved away", async () => {

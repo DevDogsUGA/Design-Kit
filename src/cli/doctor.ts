@@ -34,8 +34,10 @@ import { describeReplacement, findDeprecatedUses } from "../core/deprecations";
 import {
   CN_TABLES,
   type ComponentsConfig,
+  createImportResolver,
   detectPackageManager,
   findGitRoot,
+  findMissingAliases,
   formatDesignKitCommand,
   isYarnClassic,
   localExecPrefix,
@@ -49,8 +51,10 @@ import {
   findImportedFile,
   moduleSpecifiers,
   parseSource,
+  relativeSpecifier,
   withoutScriptExtension,
 } from "../core/stories";
+import { compareStoryCss } from "../core/story-css";
 import { readThemeCssFiles } from "../core/theme-files";
 import { kitDriftNotice } from "../core/version";
 import {
@@ -62,12 +66,18 @@ import {
 } from "../review/approval-file";
 import { type ApprovalFile, DESIGN_FILE_NAME } from "../review/contract";
 import { parseDesignFile } from "../review/design-file";
-import { listFileChanges, missingTexts } from "../review/file-changes";
+import {
+  listFileChanges,
+  missingFor,
+  missingTexts,
+} from "../review/file-changes";
 import { fileAt } from "../review/repository";
 import type { ItemSources } from "../review/sources";
 import { readStorySources } from "../review/story-files";
 import { hasLinkedState } from "../review/studio-file";
-import { parseTheme } from "../theme/parse";
+import { describeMissingDarkTheme } from "../theme/contrast";
+import { findDarkSwitch, parseTheme } from "../theme/parse";
+import type { DarkSwitch } from "../theme/types";
 import {
   checkStoryCoverage,
   findStories,
@@ -139,10 +149,17 @@ export async function runDoctor(
       await checkStorybookDoctor(appDir, run, diagnostics);
     }
     checkStorybookFiles(appDir, config, diagnostics);
+    for (const problem of compareStoryCss(appDir))
+      diagnostics.push({
+        id: "storybook.css-differs",
+        severity: "warning",
+        ...problem,
+      });
     await checkEslint(appDir, config, run, diagnostics);
     checkStories(appDir, config, packageManager, diagnostics);
     checkCnInstalled(appDir, config, packageManager, diagnostics);
     await checkCnTheme(appDir, config, packageManager, diagnostics);
+    checkDarkTheme(appDir, config, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
     checkDeprecatedUses(appDir, packageManager, diagnostics);
   }
@@ -249,11 +266,22 @@ function checkComponentsJson(
     return;
   }
   const { aliases, resolved, isRadixBase, style } = components.config;
-  if (resolved.ui === null) {
-    invalid(
-      `No compilerOptions.paths entry in tsconfig.json matches the ui alias "${aliases.ui}".`,
-    );
-  } else if (normalizePath(resolved.ui) !== normalizePath(config.paths.ui)) {
+  for (const { key, message, stopsShadcn } of findMissingAliases(
+    appDir,
+    components.config,
+  )) {
+    diagnostics.push({
+      id: "components.invalid",
+      // `add` and `promote` need the ui folder, and `add` needs shadcn.
+      severity: key === "ui" || stopsShadcn ? "error" : "warning",
+      message,
+      file: "components.json",
+    });
+  }
+  if (
+    resolved.ui !== null &&
+    normalizePath(resolved.ui) !== normalizePath(config.paths.ui)
+  ) {
     invalid(
       `The ui alias "${aliases.ui}" resolves to ${resolved.ui}, but paths.ui in design-kit.json is ${config.paths.ui}.`,
     );
@@ -261,11 +289,31 @@ function checkComponentsJson(
   if (!isRadixBase) {
     diagnostics.push({
       id: "components.base",
-      severity: "warning",
+      // An app that chose Base UI has nothing to fix.
+      severity: usesOnlyBaseUi(appDir, config.paths) ? "info" : "warning",
       message: `The shadcn style "${style}" is not based on Radix, so "add" writes the fallback story instead of a registry story.`,
       file: "components.json",
     });
   }
+}
+
+/** Reports whether components import Base UI, and none imports Radix. */
+function usesOnlyBaseUi(
+  appDir: string,
+  { ui, draft, components }: DesignKitPaths,
+): boolean {
+  let hasBaseUi = false;
+  for (const folder of new Set([ui, draft, components])) {
+    for (const file of listFiles(join(appDir, folder))) {
+      if (!/\.[jt]sx$/.test(file)) continue;
+      const path = join(appDir, folder, file);
+      for (const { text } of moduleSpecifiers(readText(path) ?? "", path)) {
+        if (/^(@radix-ui\/|radix-ui(\/|$))/.test(text)) return false;
+        hasBaseUi ||= /^@base-ui(-components)?\/react(\/|$)/.test(text);
+      }
+    }
+  }
+  return hasBaseUi;
 }
 
 async function checkStorybookDoctor(
@@ -488,10 +536,22 @@ function checkCnInstalled(
       message: 'The file imports "cn", but package.json does not list it.',
       file,
       fix: localUtils
-        ? `Import cn from "${localUtils.specifier}".`
+        ? `Import cn from "${workingSpecifier(appDir, localUtils, dirname(join(appDir, file)))}".`
         : formatDesignKitCommand(appDir, "init", packageManager),
     });
   }
+}
+
+/** The import that `add` would write for the helper. */
+function workingSpecifier(
+  appDir: string,
+  { specifier, file }: LocalUtils,
+  fromFolder: string,
+): string {
+  const match = createImportResolver(appDir).match(specifier, file, fromFolder);
+  return match === "same" || match === "unknown"
+    ? specifier
+    : relativeSpecifier(fromFolder, withoutScriptExtension(file));
 }
 
 function importsCn(source: string, fileName = "file.tsx"): boolean {
@@ -867,6 +927,99 @@ function resolveSourceFile(path: string | null): string | null {
   return found ? resolve(found) : null;
 }
 
+/** The contrast test fails for the same reason and with the same text. */
+function findMissingDarkTheme(
+  appDir: string,
+  config: Pick<DesignKitConfig, "paths" | "colorSchemes">,
+): { file: string; message: string } | null {
+  const { foundations, theme } = config.paths;
+  const file = findConfigFile(
+    appDir,
+    posix.join(normalizePath(foundations), "design-kit.test"),
+  );
+  const test = file === null ? null : readText(join(appDir, file));
+  if (file === null || test === null || readText(join(appDir, theme)) === null)
+    return null;
+  if (!usesDefaultScopes(test, file)) return null;
+  const message = describeMissingDarkTheme(
+    readThemeCssFiles([theme], appDir),
+    config.colorSchemes,
+    file,
+  );
+  return message === null ? null : { file, message };
+}
+
+/**
+ * Reports whether a call of `defineDesignKitTests` passes no `scopes`. Returns
+ * false when only running the file would show it.
+ */
+function usesDefaultScopes(source: string, file: string): boolean {
+  const ts = loadTs();
+  let isDefault = false;
+  const visit = (node: TsMorph.ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      /\bdefineDesignKitTests$/.test(node.expression.getText())
+    ) {
+      const [options] = node.arguments;
+      isDefault ||=
+        options !== undefined &&
+        ts.isObjectLiteralExpression(options) &&
+        options.properties.every(
+          (property) =>
+            !ts.isSpreadAssignment(property) &&
+            property.name?.getText().replace(/["']/g, "") !== "scopes",
+        );
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parseSource(ts, source, file));
+  return isDefault;
+}
+
+function checkDarkTheme(
+  appDir: string,
+  config: DesignKitConfig,
+  diagnostics: Diagnostic[],
+): void {
+  try {
+    const found = findMissingDarkTheme(appDir, config);
+    if (found) {
+      diagnostics.push({
+        id: "theme.dark-scope",
+        severity: "warning",
+        ...found,
+      });
+    }
+  } catch {
+    // The check of the cn tables reports a theme file that cannot be parsed.
+  }
+
+  const { paths } = config;
+  const darkSwitch = readDarkSwitch(appDir, paths.theme);
+  const colorSchemes =
+    config.colorSchemes ?? detectColorSchemes(appDir, paths.theme);
+  const file = ".storybook/preview.ts";
+  if (
+    darkSwitch?.kind !== "other" ||
+    !hasThemeSwitcher(colorSchemes) ||
+    // Someone who edited the file may have added a decorator that works.
+    !hasHash(
+      readText(join(appDir, file)) ?? "",
+      sha256(renderPreview(appDir, paths, colorSchemes)),
+    )
+  ) {
+    return;
+  }
+  diagnostics.push({
+    id: "theme.dark-switch",
+    severity: "warning",
+    message: `The dark theme is in the rules for ${darkSwitch.selector}. The decorators of @storybook/addon-themes set classes or one attribute with a value, so the previews show the light theme for both color schemes.`,
+    file,
+    fix: 'Write a decorator that sets it, or give the dark theme a selector such as .dark or [data-theme="dark"].',
+  });
+}
+
 function checkSkillShims(
   appDir: string,
   packageManager: PackageManager,
@@ -1019,7 +1172,7 @@ async function checkApprovals(
   };
   const bytesOf = (
     paths: string[],
-  ): Pick<ItemSources, "files" | "missing"> => ({
+  ): Pick<ItemSources, "files" | "missing" | "problems"> => ({
     files: Object.fromEntries(
       paths.flatMap((path) => {
         const hash = hashOf(path);
@@ -1084,10 +1237,16 @@ async function checkApprovals(
     });
     const file = approvalPath(item) ?? undefined;
     if (changes.length === 0) {
-      const missing = missingTexts(now.missing, true);
+      const missing = missingTexts(missingFor(files, now), true);
       if (missing.length > 0)
         warn("approvals.unbuilt", {
           message: `The approval of ${name} cannot be checked. ${missing.join(". ")}.`,
+          file,
+        });
+      const unread = (now.problems ?? []).map(({ text }) => text);
+      if (unread.length > 0)
+        warn("approvals.unreadable", {
+          message: `The approval of ${name} cannot be checked. ${unread.join(". ")}.`,
           file,
         });
       continue;
@@ -1857,7 +2016,7 @@ export function renderManagedTemplates(
     },
     {
       path: ".storybook/preview.ts",
-      content: renderPreview(paths, colorSchemes),
+      content: renderPreview(appDir, paths, colorSchemes),
     },
     {
       path: ".storybook/manager.ts",
@@ -1888,12 +2047,16 @@ export function detectColorSchemes(
   appDir: string,
   theme: string,
 ): ColorScheme[] {
+  return readDarkSwitch(appDir, theme) ? [...COLOR_SCHEMES] : ["light"];
+}
+
+function readDarkSwitch(appDir: string, theme: string): DarkSwitch | null {
   try {
-    if (readThemeInfo(appDir, theme).hasDarkMode) return [...COLOR_SCHEMES];
+    return readThemeInfo(appDir, theme).darkSwitch;
   } catch {
     // `init` and `doctor` report a theme file that cannot be parsed.
+    return null;
   }
-  return ["light"];
 }
 
 /** Only an app with both schemes needs `@storybook/addon-themes`. */
@@ -1958,16 +2121,58 @@ export function foldersOutsideSrc(paths: DesignKitPaths): string[] {
   );
 }
 
+const CLASS_DECORATOR = `withThemeByClassName({
+      themes: { light: "", dark: "dark" },
+      defaultTheme: "light",
+    })`;
+
+/**
+ * The decorator sets what the rules of the dark theme read. Without such rules,
+ * and for a selector that no decorator can set, it sets the class `dark`, and
+ * `checkDarkTheme` says so.
+ */
+function renderSwitcher(template: string, darkSwitch: DarkSwitch | null) {
+  switch (darkSwitch?.kind) {
+    case "class":
+      return replaceOnce(
+        template,
+        'dark: "dark"',
+        `dark: ${JSON.stringify(darkSwitch.name)}`,
+      );
+    case "attribute": {
+      // The decorator sets the attribute for the light theme too, and the rules
+      // of the dark theme must not match that value.
+      const light = darkSwitch.value === "light" ? "default" : "light";
+      const decorator = `withThemeByDataAttribute({
+      themes: { light: ${JSON.stringify(light)}, dark: ${JSON.stringify(darkSwitch.value)} },
+      defaultTheme: "light",
+      attributeName: ${JSON.stringify(darkSwitch.name)},
+    })`;
+      return replaceOnce(
+        replaceOnce(template, CLASS_DECORATOR, decorator),
+        "{ withThemeByClassName }",
+        "{ withThemeByDataAttribute }",
+      );
+    }
+    default:
+      return template;
+  }
+}
+
 function renderPreview(
+  appDir: string,
   paths: DesignKitPaths,
   colorSchemes: readonly ColorScheme[],
 ): string {
   const theme = relativeImport(".storybook", paths.theme);
   if (hasThemeSwitcher(colorSchemes)) {
-    return replaceOnce(
-      readTemplate("storybook/preview.ts"),
-      STORYBOOK_THEME_IMPORT,
-      theme,
+    return renderSwitcher(
+      replaceOnce(
+        readTemplate("storybook/preview.ts"),
+        STORYBOOK_THEME_IMPORT,
+        theme,
+      ),
+      readDarkSwitch(appDir, paths.theme),
     );
   }
   // This file must not import @storybook/addon-themes, because init does not
@@ -2025,7 +2230,8 @@ export function readTemplate(name: string): string {
 }
 
 export interface ThemeInfo {
-  hasDarkMode: boolean;
+  /** Null when the theme has no dark one that the contrast test measures. */
+  darkSwitch: DarkSwitch | null;
   /** Names that the default `cn` tables do not know. */
   customNames: { text: string[]; spacing: string[] };
 }
@@ -2043,9 +2249,10 @@ const STOCK_SPACING = /^(px|\d+(\.\d+)?)$/;
  */
 export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
   if (readText(join(appDir, theme)) === null) {
-    return { hasDarkMode: false, customNames: { text: [], spacing: [] } };
+    return { darkSwitch: null, customNames: { text: [], spacing: [] } };
   }
-  const { scopes, scales } = parseTheme(readThemeCssFiles([theme], appDir));
+  const css = readThemeCssFiles([theme], appDir);
+  const { scales } = parseTheme(css);
   const customNames = (scale: "text" | "spacing", stock: RegExp) =>
     scales
       .filter((token) => token.scale === scale && token.name !== "")
@@ -2053,7 +2260,8 @@ export function readThemeInfo(appDir: string, theme: string): ThemeInfo {
       .map(({ name }) => name.replaceAll("\\", ""))
       .filter((name) => !stock.test(name));
   return {
-    hasDarkMode: "dark" in scopes,
+    // A review of an app without `colorSchemes` also depends on the answer.
+    darkSwitch: findDarkSwitch(css),
     customNames: {
       text: customNames("text", STOCK_TEXT),
       spacing: customNames("spacing", STOCK_SPACING),

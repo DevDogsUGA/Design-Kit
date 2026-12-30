@@ -26,6 +26,12 @@ const OPEN_FOLDERS = [
   "node_modules/.cache",
   "node_modules/.vite-temp",
 ];
+/**
+ * In the folder of any Worker. Wrangler writes the start of a Worker there, and
+ * esbuild and workerd read it. They are programs of their own, so they would not
+ * find a private file, and the Worker would never answer.
+ */
+const OPEN_ANYWHERE = [".wrangler/tmp", ".cloudflare/tmp"];
 
 /**
  * How a function uses a path. "tree" is a write that can also reach every file
@@ -120,7 +126,10 @@ export function keepWritesOut({
     const inside = relative(root, path);
     if (!inside || inside.startsWith("..") || isAbsolute(inside)) return false;
     const name = `${inside.replaceAll(sep, "/")}/`;
-    return !OPEN_FOLDERS.some((open) => name.startsWith(`${open}/`));
+    return !(
+      OPEN_FOLDERS.some((open) => name.startsWith(`${open}/`)) ||
+      OPEN_ANYWHERE.some((open) => `/${name}`.includes(`/${open}/`))
+    );
   }
   function hasPrivate(path: string): boolean {
     const time = written.get(path);
@@ -446,14 +455,25 @@ export function keepWritesOut({
   return {
     find(specifier, importer) {
       if (!/^(\.{1,2}\/|\/)/.test(specifier)) return null;
-      const path = resolve(dirname(importer), specifier);
-      const isFile = (file: string) =>
-        statSync(placeOf(file), { throwIfNoEntry: false })?.isFile() === true;
+      // Vite also asks for the addresses of the site, and their query can be
+      // longer than a file name. A query such as "?raw" stays in the result.
+      const [name = ""] = specifier.split("?", 1);
+      const query = specifier.slice(name.length);
+      const path = resolve(dirname(importer), name);
+      function isFile(file: string): boolean {
+        try {
+          const stats = statSync(placeOf(file), { throwIfNoEntry: false });
+          return stats?.isFile() === true;
+        } catch {
+          // Such as a name that is too long for the file system.
+          return false;
+        }
+      }
       const found = [path, join(path, "index")]
         .flatMap((start) => EXTENSIONS.map((extension) => start + extension))
         .find(isFile);
       return found && hasPrivate(found) && timeOf(found) === null
-        ? found
+        ? found + query
         : null;
     },
     stop() {

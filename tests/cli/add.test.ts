@@ -9,7 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, normalize } from "node:path";
+import { ts } from "ts-morph";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AddDeps, runAdd } from "../../src/cli/add";
 import { runDoctor } from "../../src/cli/doctor";
@@ -513,6 +514,163 @@ describe("corrections", () => {
     ]);
     expect(story).toContain('id: "ui-radix-button"');
     expect([...readMetaTags(story, "x.tsx")]).toEqual(["autodocs", "proposed"]);
+  });
+
+  describe("an alias from imports in package.json", () => {
+    const setImports = (imports: Record<string, unknown>) => {
+      write("package.json", {
+        name: "app",
+        type: "module",
+        packageManager: "pnpm@12.21.0",
+        imports: { "#.storybook/*": "./.storybook/*.ts", ...imports },
+        dependencies: { react: "19.3.1" },
+      });
+      write("components.json", {
+        style: "radix-nova",
+        tailwind: { css: THEME },
+        aliases: { components: "~/components", ui: "#ui", utils: "~/lib/cn" },
+      });
+    };
+    /** The file that TypeScript finds for an import of a draft. */
+    const resolveType = (specifier: string) => {
+      const { resolvedModule } = ts.resolveModuleName(
+        specifier,
+        join(dir, DRAFT, "dialog.stories.tsx"),
+        {
+          module: ts.ModuleKind.ESNext,
+          moduleResolution: ts.ModuleResolutionKind.Bundler,
+          jsx: ts.JsxEmit.ReactJSX,
+        },
+        ts.sys,
+      );
+      // TypeScript writes "/" on Windows too.
+      return resolvedModule && normalize(resolvedModule.resolvedFileName);
+    };
+
+    it.each<[string, Record<string, unknown>]>([
+      ["#ui/button", { "#ui/*": `./${UI}/*.tsx` }],
+      [
+        "#ui/button",
+        {
+          "#ui/*": {
+            production: `./${UI}/*.tsx`,
+            default: `./${UI}/*.tsx`,
+          },
+        },
+      ],
+      [
+        "../ui/button",
+        {
+          "#ui/*": {
+            production: "./src/legacy/*.tsx",
+            default: `./${UI}/*.tsx`,
+          },
+        },
+      ],
+      ["#ui/button", { "#ui": `./${UI}/index.ts`, "#ui/*": `./${UI}/*.tsx` }],
+      ["../ui/button", { "#ui/*": `./${UI}/*` }],
+      ["../ui/button", { "#ui": `./${UI}` }],
+      ["../ui/button", { "#ui": `./${UI}/index.ts` }],
+      [
+        "../ui/button",
+        { "#ui": `./${UI}/index.ts`, "#ui/*.js": `./${UI}/*.tsx` },
+      ],
+      ["../ui/button", { "#ui/*": `./${UI}/*.ts` }],
+      [
+        "../ui/button",
+        { "#ui/*": `./${UI}/*.tsx`, "#ui/button": "./src/legacy/button.tsx" },
+      ],
+    ])("imports %s with the imports %j", async (specifier, imports) => {
+      setImports(imports);
+      write(`${UI}/index.ts`, 'export * from "./button";\n');
+      write(`${UI}/button.tsx`, component("button"));
+      write("src/legacy/button.tsx", component("button"));
+      // shadcn leaves an import that it cannot place.
+      const source = component(
+        "dialog",
+        'import { Button } from "~/components/ui-draft/button";',
+      );
+      const run = fakeCommands({ dialog: { "dialog.tsx": source } });
+      const result = await add("dialog", {
+        runCommand: run,
+        fetch: fakeFetch({ dialog: registryStory("dialog", ["button"]) }),
+      });
+      expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+      for (const file of ["dialog.tsx", "dialog.stories.tsx"])
+        expect(read(`${DRAFT}/${file}`)).toContain(
+          `import { Button } from "${specifier}";`,
+        );
+      expect(resolveType(specifier)).toBe(join(dir, UI, "button.tsx"));
+    });
+
+    it("corrects an import from shadcn that finds no file", async () => {
+      setImports({
+        "#ui/*": `./${UI}/*.ts`,
+        "#hooks/*": "./src/hooks/*",
+        "#lib/*": "./src/lib/*",
+      });
+      write("components.json", {
+        style: "radix-nova",
+        tailwind: { css: THEME },
+        aliases: {
+          ...{ components: "~/components", ui: "#ui" },
+          ...{ hooks: "#hooks", utils: "#lib/helpers" },
+        },
+      });
+      write("src/lib/helpers.ts", "export const cn = String;\n");
+      write("src/hooks/use-x.ts", "export const useX = 1;\n");
+      write(`${UI}/button.tsx`, component("button"));
+      const source = component(
+        "dialog",
+        'import { Button } from "#ui/button";\nimport { useX } from "#hooks/use-x";\nimport { cn } from "cn";',
+      );
+      await add("dialog", {
+        runCommand: fakeCommands({ dialog: { "dialog.tsx": source } }),
+      });
+      const text = read(`${DRAFT}/dialog.tsx`);
+      for (const specifier of [
+        "../ui/button",
+        "../../hooks/use-x",
+        "../../lib/helpers",
+      ]) {
+        expect(text).toContain(`from "${specifier}"`);
+        expect(resolveType(specifier)).toBeDefined();
+      }
+    });
+
+    it.each([true, false])(
+      "stops before shadcn when shadcn cannot find the alias, with dryRun %s",
+      async (dryRun) => {
+        setImports({ "#ui/*.js": `./${UI}/*.tsx` });
+        const before = readTree();
+        const result = await add(
+          "dialog",
+          { runCommand: notCalled() },
+          { dryRun },
+        );
+        expect(result).toMatchObject({ ok: false, exitCode: 2 });
+        expect(result.diagnostics).toEqual([
+          expect.objectContaining({
+            id: "components.invalid",
+            file: "components.json",
+            message: expect.stringContaining(
+              `Add the entry "#ui/*": "./${UI}/*.tsx"`,
+            ),
+          }),
+        ]);
+        expect(readTree()).toEqual(before);
+      },
+    );
+
+    it("writes a story without shadcn, also when shadcn cannot find the alias", async () => {
+      setImports({ "#ui/*.js": `./${UI}/*.tsx` });
+      write(`${DRAFT}/dialog.tsx`, component("dialog"));
+      const result = await add("dialog", { runCommand: notCalled() });
+      expect(result).toMatchObject({
+        exitCode: 0,
+        created: [`${DRAFT}/dialog.stories.tsx`],
+      });
+    });
   });
 
   it("corrects a story that a registry item brings along", async () => {

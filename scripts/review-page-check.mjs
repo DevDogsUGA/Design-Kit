@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -40,6 +41,8 @@ if (shots) mkdirSync(shots, { recursive: true });
 
 const { readRecord } = (await runnerImport(join(kit, "src/gate/record.ts")))
   .module;
+const { encodePng } = (await runnerImport(join(kit, "src/bundle/png.ts")))
+  .module;
 const config = JSON.parse(readFileSync(join(app, "design-kit.json"), "utf8"));
 const folder = posix.join(config.paths.components, "page-check");
 if (existsSync(join(app, folder)))
@@ -49,9 +52,17 @@ const work = mkdtempSync(join(tmpdir(), "design-kit-page-check-"));
 /** The commit with the change, after `commitChange`. */
 let HEAD = null;
 const NEWER = "b".repeat(40);
+const BASE = "c".repeat(40);
 const hash = (digit) => digit.repeat(64);
 const HOSTILE = "<img src=x onerror=window.pwned=1>";
 const file = (name) => `${folder}/${name}`;
+/** What the check says about an approval of a lower pull request. */
+const BELOW = "grace approved it in pull request 11.";
+const ASKED = "grace asks for a change to it in pull request 11.";
+/** In the public folder of the app, which Storybook copies to its root. */
+const PUBLIC_FILE = "page-check.svg";
+const publicFolder = join(app, "public");
+const hadPublic = existsSync(publicFolder);
 
 /** Each attack that works adds its name to the text of the story. */
 const files = {
@@ -80,12 +91,34 @@ export default { title: "Check/Tile", component: Tile };
 export const Plain = { args: { title: "Hello" } };
 export const Long = { args: { title: "A longer title" } };
 `,
-  "panel.tsx": `import { Tile } from "./tile";
+  "panel.tsx": `import { useEffect, useState } from "react";
+import { Tile } from "./tile";
 export const Panel = () => <section><Tile title="In a panel" /></section>;
+export function Pictures() {
+  const [loaded, setLoaded] = useState("");
+  useEffect(() => {
+    const image = new Image();
+    image.onload = () => setLoaded("yes");
+    image.src = "/${PUBLIC_FILE}";
+  }, []);
+  return (
+    <div data-loaded={loaded} style={{ backgroundImage: "url(/${PUBLIC_FILE})" }}>
+      <img src="/${PUBLIC_FILE}" alt="From the public folder" />
+      <img src="/page-check-missing.svg" alt="" />
+    </div>
+  );
+}
 `,
-  "panel.stories.tsx": `import { Panel } from "./panel";
+  "panel.stories.tsx": `import { Panel, Pictures } from "./panel";
 export default { title: "Check/Panel", component: Panel };
-export const Plain = {};
+export const Plain = {
+  play: ({ canvasElement }: { canvasElement: HTMLElement }) => {
+    const button = canvasElement.querySelector("button")!;
+    button.focus();
+    if (document.activeElement !== button) throw new Error("No focus");
+  },
+};
+export const FromPublic = { render: () => <Pictures /> };
 `,
   "hostile.tsx": `import { useEffect, useState } from "react";
 const attacks: Record<string, () => void> = {
@@ -142,6 +175,7 @@ export function Hostile() {
   "hostile.stories.tsx": `import { Hostile } from "./hostile";
 export default { title: "Check/${HOSTILE}", component: Hostile };
 export const Plain = {};
+export const Second = {};
 `,
 };
 
@@ -209,6 +243,12 @@ function commitChange() {
     },
     "Add components",
   );
+  // Git does not have this file, and the build copies it.
+  mkdirSync(publicFolder, { recursive: true });
+  writeFileSync(
+    join(publicFolder, PUBLIC_FILE),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>',
+  );
   git("switch", "--quiet", "--create", BRANCH);
   commitFiles(files, "Change a component");
   return git("rev-parse", "HEAD");
@@ -236,7 +276,7 @@ function gateFile(change = {}, items = null) {
     ...{ designKitGate: 1, host: "github", repository: "acme/web" },
     change: {
       ...{ id: "12", url: "https://github.com/acme/web/pull/12", head: HEAD },
-      base: { branch: "main", commit: "c".repeat(40) },
+      base: { branch: "main", commit: BASE },
       author: { id: "7", name: "ada" },
     },
     ...{ createdAt: "2026-12-27T10:00:00.000Z", authorCanApprove: false },
@@ -273,7 +313,61 @@ function gateFile(change = {}, items = null) {
   };
 }
 
+/**
+ * Made-up images, because the check of the bundle takes real ones. The second
+ * story has a file that is no image, and the text of the third is hostile.
+ */
+function writeImages(bundle) {
+  mkdirSync(join(bundle, "images"));
+  const add = (name, color) => {
+    const [width, height] = [1200, 300];
+    const pixels = new Uint8Array(width * height * 4);
+    for (let at = 0; at < pixels.length; at += 4) pixels.set(color, at);
+    writeFileSync(
+      join(bundle, "images", name),
+      encodePng({ width, height, pixels }),
+    );
+  };
+  const images = config.colorSchemes.flatMap((theme) => {
+    const place = { device: "desktop", width: 1280, height: 800, theme };
+    const tile = { ...place, story: file("tile.stories.tsx") };
+    const hostile = { ...place, story: file("hostile.stories.tsx") };
+    return [
+      { ...tile, variation: "plain", state: "changed" },
+      { ...tile, variation: "long", state: "same" },
+      { ...hostile, variation: "plain", state: "added" },
+      { ...hostile, variation: "second", state: "failed", reason: HOSTILE },
+    ];
+  });
+  const named = images.map((image, index) => {
+    if (image.state === "failed") return image;
+    const after = `${index + 1}-after.png`;
+    add(after, [0, 90, 200, 255]);
+    if (image.state === "added") return { ...image, after };
+    const before = `${index + 1}-before.png`;
+    if (image.state === "changed") add(before, [200, 40, 40, 255]);
+    else writeFileSync(join(bundle, "images", before), "<svg/>");
+    return { ...image, before, after };
+  });
+  const names = readdirSync(join(bundle, "images"));
+  const sizes = names.map(
+    (name) => readFileSync(join(bundle, "images", name)).length,
+  );
+  writeFileSync(
+    join(bundle, "images.json"),
+    JSON.stringify({
+      ...{ designKitImages: 1, head: HEAD, base: BASE },
+      ...{ images: named, leftOut: 0 },
+      folder: {
+        files: names.length,
+        bytes: sizes.reduce((sum, size) => sum + size, 0),
+      },
+    }),
+  );
+}
+
 const TYPES = {
+  ".png": "image/png",
   ".html": "text/html",
   ".js": "text/javascript",
   ".css": "text/css",
@@ -307,6 +401,7 @@ try {
   HEAD = commitChange();
   const bundles = join(work, "bundles");
   run("bundle", "--out", join(bundles, "root"), "--head", HEAD);
+  writeImages(join(bundles, "root"));
 
   /** Puts a page into /pr/<name>/. */
   const site = join(work, "site");
@@ -318,7 +413,18 @@ try {
       ...["review-page", "--gate", path, "--bundle", bundle, "--out", out],
     );
   }
-  publish("12", gateFile());
+  const refused = publish("12", gateFile()).diagnostics.filter(
+    ({ id }) => id === "review-page.images-refused",
+  );
+  check(
+    "The command leaves out only the image that is no PNG file",
+    refused.length === config.colorSchemes.length &&
+      refused.every(
+        ({ message }) =>
+          message.includes("2-before.png") || message.includes("6-before.png"),
+      ),
+    refused.map(({ message }) => message).join(" "),
+  );
   // The others name a pull request on GitHub, and this one is what the check of
   // the kit writes.
   const real = join(work, "real.json");
@@ -342,6 +448,18 @@ try {
     { folder: "apps/other", id: "apps--other" },
   ];
   publish("15", gateFile({ apps }, two));
+  const [tileItem, ...rest] = gateFile().items;
+  publish(
+    "16",
+    gateFile({ change: { ...gateFile().change, id: "16" } }, [
+      { ...tileItem, approvedBelow: [BELOW] },
+      ...rest.map((item) =>
+        item.state === "changed" || item.state === "added"
+          ? { ...item, requestedBelow: [ASKED] }
+          : item,
+      ),
+    ]),
+  );
 
   const { server, origin } = await serve(site, Number(option("--port") ?? 0));
   servers.push(server);
@@ -379,14 +497,43 @@ try {
   const stored = () =>
     page.evaluate(() => JSON.stringify(Object.entries(sessionStorage)));
 
+  // ---- A component that someone approved below in a stack
+  await open("16");
+  await page.getByRole("heading", { name: "2 components to review" }).waitFor();
+  await shoot(page, "below");
+  const below = list().getByRole("region", {
+    name: "Approved below in the stack",
+  });
+  check(
+    "A component with an approval from below is in a group of its own",
+    (await below.getByRole("link").allInnerTexts()).join().includes(BELOW) &&
+      (await page.getByText("1 more component had an approval").isVisible()) &&
+      (await page
+        .getByRole("link", { name: `Start with ${HOSTILE}` })
+        .isVisible()),
+  );
+  await below.getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "Hello" }).waitFor();
+  await page.getByText("The content is the same here").waitFor();
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
+  check("A person can still approve it here", true);
+  await step("Finish");
+  await page.getByText("2 changed components without a mark.").waitFor();
+  check("The last step does not ask for a mark on it", true);
+  await step("Design");
+  await list().getByRole("link", { name: ASKED }).first().click();
+  await page.getByText(`${ASKED} Read that review first.`).waitFor();
+  await shoot(page, "asked-below");
+  check("The page names a request for a change below", true);
+
   // ---- The list
   await open("12");
   await shoot(page, "overview");
   const names = await list().getByRole("link").allInnerTexts();
   check(
-    "Changed, new and unknown items come first, then their users",
+    "Changed, new and unknown items come first, and the rest is hidden",
     names.map((name) => name.split("\n")[0]).join("|") ===
-      ["Tile", HOSTILE, "odd", "Panel", "gone"].join("|"),
+      ["Tile", HOSTILE, "odd", "gone"].join("|"),
     names.join(" | ").replaceAll("\n", " "),
   );
   check(
@@ -394,7 +541,7 @@ try {
     (await list().getByRole("heading", { level: 3 }).count()) === 0,
   );
   const others = page.getByRole("checkbox", {
-    name: "Show the other components (1)",
+    name: "Show the other components (2)",
   });
   const alone = list().getByRole("link", { name: "alone" });
   await others.check();
@@ -455,8 +602,22 @@ try {
   await page.getByText('On the element h2 with the text "Hello".').waitFor();
   await page.keyboard.type("The title is too large.");
   await shoot(page, "comment");
-  await button("Ask for this change").click();
   const scheme = config.colorSchemes.length > 1 ? "dark" : "light";
+  await button("Desktop").click();
+  await page
+    .getByText(`This comment is about plain/phone/${scheme}, which is not`)
+    .waitFor();
+  check(
+    "A draft keeps its element and its variation when the device changes",
+    (await page
+      .getByText('On the element h2 with the text "Hello".')
+      .isVisible()) &&
+      (await button("Use the one on the screen").isVisible()) &&
+      (await page.locator(".annotationLayer .pickOutline").count()) === 0,
+  );
+  await shoot(page, "draft-elsewhere");
+  await button("Ask for this change").click();
+  await button("Phone").click();
   await page.locator(".annotationLayer .pickOutline").waitFor();
   check("The preview shows the element of a comment", true);
   check(
@@ -475,12 +636,89 @@ try {
       return (await button("Approve").count()) === 0;
     })(),
   );
+  await others.check();
   await list().getByRole("link", { name: "Panel" }).click();
   await frame().getByText("In a panel").waitFor();
   check(
-    "An item that uses a changed one says so and needs no approval",
-    (await page.getByText("It uses Tile.").isVisible()) &&
+    "An item that did not change needs no approval",
+    (await page.getByText("It uses Tile").count()) === 0 &&
       (await button("Approve").count()) === 0,
+  );
+  await button("From Public").click();
+  const picture = frame().getByAltText("From the public folder");
+  await frame().locator('[data-loaded="yes"]').waitFor();
+  const shownPicture = await picture.evaluate((image) => ({
+    width: image.naturalWidth,
+    behind: getComputedStyle(image.parentElement).backgroundImage,
+  }));
+  check(
+    "A preview shows the pictures of the public folder",
+    shownPicture.width === 20 && shownPicture.behind.includes("/pr/"),
+    JSON.stringify(shownPicture),
+  );
+  await page
+    .getByText("The preview could not load /page-check-missing.svg.")
+    .waitFor();
+  check("The page names a file that a preview could not load", true);
+  await others.uncheck();
+
+  // ---- The images before and after
+  const pair = page.getByRole("region", { name: "Before and after" });
+  /** The name of each image, and its width when the browser could read it. */
+  const imagesOf = async () => {
+    await pair.waitFor();
+    await page.waitForTimeout(300);
+    return pair
+      .getByRole("img")
+      .evaluateAll((all) =>
+        all.map(({ alt, naturalWidth }) => `${alt} ${naturalWidth}`),
+      );
+  };
+  await list().getByRole("link", { name: HOSTILE }).click();
+  await button("Second").click();
+  check(
+    "The reason of a failed image is only text",
+    (await pair.innerText()).includes(HOSTILE) &&
+      (await page.evaluate(() => window.pwned)) === undefined,
+  );
+  await list().getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "Hello" }).waitFor();
+  const [firstTheme] = config.colorSchemes;
+  const both = await imagesOf();
+  const measured = pair.getByText("The build of the pull request measured");
+  check(
+    "Before and After are below the live preview",
+    both.join() ===
+      `Before: Tile, Plain, ${firstTheme} 1200,After: Tile, Plain, ${firstTheme} 1200` &&
+      (await measured.innerText()).includes("at least 10 pixels") &&
+      (await frame().getByRole("heading", { name: "Hello" }).isVisible()),
+    both.join(),
+  );
+  await pair.scrollIntoViewIfNeeded();
+  await shoot(page, "before-after");
+  if (config.colorSchemes.length > 1) {
+    await button("Dark theme").click();
+    const dark = await imagesOf();
+    check(
+      "The images follow the theme",
+      dark.length === 2 && dark.every((name) => name.endsWith("dark 1200")),
+      dark.join(),
+    );
+  }
+  await page.getByRole("button", { name: /^Long/ }).click();
+  await pair.getByText("This image is missing or damaged.").waitFor();
+  check(
+    "The page says that an image is missing, and shows the other one without a result",
+    (await imagesOf()).length === 1 && (await measured.count()) === 0,
+    (await imagesOf()).join(),
+  );
+  await list().getByRole("link", { name: HOSTILE }).click();
+  await pair.getByText("has no image before. The story is new").waitFor();
+  const single = await imagesOf();
+  check(
+    "A new story has only an image after",
+    single.length === 1 && single[0].startsWith("After: "),
+    single.join(),
   );
 
   // ---- Code
@@ -616,6 +854,197 @@ try {
     groups.join(),
   );
 
+  // ---- A newer version while the page is open
+  publish("16", gateFile());
+  await open("16");
+  await list().getByRole("link", { name: HOSTILE }).click();
+  await button("Approve").click();
+  await page.getByText("Undo the approval").waitFor();
+  await list().getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "Hello" }).waitFor();
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
+  await page.route("**/gate.json", (route) => route.abort());
+  await button("Approve").click();
+  await page.getByText("Press Approve to try again.").waitFor();
+  check(
+    "Without an answer of the server there is no approval, and a reason",
+    (await button("Approve").isEnabled()) &&
+      (await page.getByText("Undo the approval").count()) === 0,
+  );
+  await shoot(page, "no-answer");
+  await page.unroute("**/gate.json");
+  await page.getByRole("textbox", { name: "Comment" }).fill("Not yet added.");
+  const newer = gateFile();
+  newer.change.head = NEWER;
+  newer.items[0].hash = hash("7");
+  publish("16", newer);
+  // Nobody ever answers for the other file, and gate.json alone is enough.
+  await page.route("**/review.json", () => {});
+  await button("Approve").click();
+  const reload = button("Load the page again");
+  await reload.waitFor();
+  await page.unroute("**/review.json");
+  check(
+    "A newer version closes every approval on the open page",
+    (await button("Approve").count()) === 0 &&
+      (await page.getByText("Undo the approval").count()) === 0,
+  );
+  await shoot(page, "newer");
+  await step("Finish");
+  await page.getByText("so you cannot copy this one").waitFor();
+  check(
+    "Nobody can copy a review of an older version",
+    (await button("Copy the review").count()) === 0 &&
+      (await page
+        .getByRole("textbox", { name: "Text of the review" })
+        .count()) === 0 &&
+      (await page.getByRole("region", { name: "You approve" }).isVisible()),
+  );
+  await shoot(page, "newer-finish");
+  await step("Design");
+  await list().getByRole("link", { name: "Tile" }).click();
+  await reload.click();
+  await page
+    .getByText(`acme/web at ${NEWER.slice(0, 8)}`)
+    .waitFor({ state: "visible" });
+  const field = page.getByRole("textbox", { name: "Comment" });
+  await field.waitFor();
+  const draft = await field.inputValue();
+  await step("Finish");
+  const kept = (await record()).read.record?.items ?? [];
+  check(
+    "The draft, and an approval with the same hash, outlive the new version",
+    draft === "Not yet added." &&
+      kept.map(({ story, verdict }) => `${story} ${verdict}`).join() ===
+        `${file("hostile.stories.tsx")} approved`,
+    `${draft} ${JSON.stringify(kept)}`,
+  );
+
+  // ---- Another build of the same commit
+  publish("17", gateFile());
+  await open("17");
+  await list().getByRole("link", { name: "Tile" }).click();
+  const outlines = page.locator(".pickOutline");
+  const comment = page.getByRole("textbox", { name: "Comment" });
+  const lost = page.getByText("in another version of the previews.");
+  const title = () => frame().getByRole("heading", { name: "Hello" });
+  const pickTitle = async () => {
+    await button("Pick an element").click();
+    await title().click();
+    await page.getByText('On the element h2 with the text "Hello".').waitFor();
+  };
+  const openPhone = async () => {
+    await button("Phone").click();
+    await title().waitFor();
+    // The page cuts the empty part of the preview off after the story rendered.
+    // That moves the title, and an earlier click can miss it.
+    await page.waitForFunction(() => {
+      const preview = document.querySelector(".preview");
+      const whole = preview?.querySelector("iframe");
+      return whole && preview.clientHeight < whole.clientHeight;
+    });
+  };
+  await openPhone();
+  await pickTitle();
+  await page.keyboard.type("Too bold.");
+  await button("Ask for this change").click();
+  await outlines.waitFor();
+  await page.reload();
+  await openPhone();
+  await outlines.waitFor();
+  check("A comment has its outline again after a reload", true);
+  await pickTitle();
+  await page.keyboard.type("Too large.");
+  await page.waitForFunction(
+    () => document.querySelectorAll(".pickOutline").length === 2,
+  );
+  // Someone edits a built file, and review.json still has the old digest.
+  const second = join(work, "second-bundles");
+  cpSync(bundles, second, { recursive: true });
+  const built = join(second, "root/storybook/iframe.html");
+  writeFileSync(built, `${readFileSync(built, "utf8")}<!-- edited -->`);
+  publish("17", gateFile(), second);
+  // The files of the older build are gone, so this preview cannot start.
+  await button("Desktop").click();
+  await button("Load the page again").waitFor();
+  await lost.waitFor();
+  check(
+    "An open page outlines nothing on a newer build, and asks for the element again",
+    (await comment.inputValue()) === "Too large." &&
+      (await outlines.count()) === 0 &&
+      (await button("Ask for this change").isDisabled()),
+    await lost.innerText(),
+  );
+  await shoot(page, "newer-draft");
+  await button("Load the page again").click();
+  await openPhone();
+  await lost.waitFor();
+  await page.waitForTimeout(500);
+  check(
+    "After another build a draft keeps its text, and asks for its element again",
+    (await comment.inputValue()) === "Too large." &&
+      (await outlines.count()) === 0 &&
+      (await page.getByText("Too bold.").isVisible()),
+    await lost.innerText(),
+  );
+  await shoot(page, "draft-again");
+  await pickTitle();
+  await outlines.waitFor();
+  check(
+    "The element counts again after the person picked it again",
+    (await lost.count()) === 0 &&
+      (await outlines.count()) === 1 &&
+      (await button("Ask for this change").isEnabled()),
+  );
+  // Another size of a device, with the same built files.
+  const secondFile = join(second, "root/review.json");
+  const other = JSON.parse(readFileSync(secondFile, "utf8"));
+  other.devices.phone.width += 200;
+  writeFileSync(secondFile, JSON.stringify(other));
+  publish("17", gateFile(), second);
+  await page.reload();
+  await openPhone();
+  await lost.waitFor();
+  await page.waitForTimeout(500);
+  check(
+    "Another size of the phone counts as another version",
+    (await comment.inputValue()) === "Too large." &&
+      (await outlines.count()) === 0,
+    await lost.innerText(),
+  );
+  await button("Not about an element").click();
+  await lost.waitFor({ state: "hidden" });
+
+  // ---- A preview that opens another story, as its code can
+  publish("18", gateFile());
+  const app = join(site, "18/bundle/root");
+  const [folder] = readdirSync(app).filter((name) =>
+    name.startsWith("storybook-"),
+  );
+  const preview = join(app, folder, "iframe.html");
+  const code = `if (location.search.includes("check-tile--plain"))
+    history.replaceState(null, "", "?viewMode=story&id=check-panel--plain");`;
+  writeFileSync(
+    preview,
+    readFileSync(preview, "utf8").replace(
+      /<head[^>]*>/,
+      (head) => `${head}<script>${code}</script>`,
+    ),
+  );
+  await open("18");
+  await list().getByRole("link", { name: "Tile" }).click();
+  await frame().getByRole("heading", { name: "In a panel" }).waitFor();
+  await page.getByText("The preview shows another story").waitFor();
+  check(
+    "A preview of another story opens no approval",
+    await button("Approve").isDisabled(),
+  );
+  await shoot(page, "other-story");
+  await button("Long").click();
+  await frame().getByRole("heading", { name: "A longer title" }).waitFor();
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
+  check("The next story of the component opens it", true);
+
   // ---- From the check to the page, and back to the check
   await open("real");
   const found = await list().getByRole("link").allInnerTexts();
@@ -623,7 +1052,9 @@ try {
     // The hash of Panel covers Tile, so both changed.
     "The page reads what the check of a change wrote",
     found.map((name) => name.replaceAll("\n", " ")).join("|") ===
-      ["Panel Changed", "Tile Changed", `${HOSTILE} New`].join("|"),
+      ["Tile Changed", "Panel Changed through Tile", `${HOSTILE} New`].join(
+        "|",
+      ),
     found.join(" | ").replaceAll("\n", " "),
   );
   await step("Code");
@@ -638,10 +1069,18 @@ try {
   );
   await step("Design");
   for (const name of ["Panel", "Tile", HOSTILE]) {
-    await list().getByRole("link", { name }).click();
+    // The link of Panel names Tile too.
+    const link = name === "Tile" ? "Tile Changed" : name;
+    await list().getByRole("link", { name: link }).click();
     await page.getByRole("heading", { name, exact: true }).waitFor();
     if (name === "Panel")
       await page.getByText("It uses Tile, which changed too.").waitFor();
+    await page.locator('button:text-is("Approve"):enabled').waitFor();
+    if (name === "Panel")
+      check(
+        "A story can move the focus in its preview",
+        (await page.getByText("The story reported an error").count()) === 0,
+      );
     await button("Approve").click();
     await page.getByText("Undo the approval").waitFor();
   }
@@ -674,6 +1113,8 @@ try {
   await frame().getByRole("heading", { name: "Hello" }).waitFor();
   wide.push(await overflow());
   await shoot(page, "phone-item");
+  // A disabled button takes no focus, and this one waits for the preview.
+  await page.locator('button:text-is("Approve"):enabled').waitFor();
   for (let presses = 0; presses < 12; presses += 1) {
     await page.keyboard.press("Tab");
     const name = await page.evaluate(() =>
@@ -750,8 +1191,18 @@ try {
   await page.goto(
     `${plain.origin}/pr/12/#/design/${encodeURIComponent(file("tile.stories.tsx"))}`,
   );
+  check(
+    "Approve waits for the preview, and says so",
+    (await button("Approve").isDisabled()) &&
+      (await page.locator("#why-closed").innerText()).includes("is loading"),
+  );
   await page.getByText("The preview did not start.").waitFor();
   check("The page says what a server without the header has to send", true);
+  check(
+    "Nobody can approve what never rendered",
+    (await button("Approve").isDisabled()) &&
+      (await page.locator("#why-closed").innerText()).includes("did not start"),
+  );
 
   check(
     "No error in the page",
@@ -768,5 +1219,8 @@ try {
   rmSync(work, { recursive: true, force: true });
   restoreApp();
   rmSync(join(app, folder), { recursive: true, force: true });
+  rmSync(hadPublic ? join(publicFolder, PUBLIC_FILE) : publicFolder, {
+    ...{ recursive: true, force: true },
+  });
 }
 process.exit(results.every(Boolean) ? 0 : 1);

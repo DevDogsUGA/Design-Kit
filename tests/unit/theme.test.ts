@@ -5,8 +5,14 @@ import {
   inspectContrast,
   measureContrast,
 } from "../../src/theme/contrast";
-import { hasToken, parseTheme, resolveToken } from "../../src/theme/parse";
-import type { ContrastPair } from "../../src/theme/types";
+import {
+  findDarkSelectors,
+  findDarkSwitch,
+  hasToken,
+  parseTheme,
+  resolveToken,
+} from "../../src/theme/parse";
+import type { ContrastPair, DarkSwitch } from "../../src/theme/types";
 
 /** The color tokens of UGAHacks web/app/src/styles/app.css on 2026-12-18. */
 const UGAHACKS_COLORS = {
@@ -138,6 +144,135 @@ describe("parseTheme", () => {
     `);
     expect(theme.scopes.base).toEqual({ card: "#ffffff", ring: "#111111" });
     expect(theme.scopes.dark).toEqual({ card: "#000000", ring: "#111111" });
+  });
+
+  const LIGHT = ":root { --card: #ffffff; }";
+
+  it.each([
+    [":root.dark"],
+    ["html.dark"],
+    [".dark:root"],
+    ['[data-theme="dark"]'],
+    ["[data-theme=dark]"],
+    [":root[data-theme='dark']"],
+    ['html[data-theme="dark"]'],
+  ])("adds a dark scope for a rule with %s", (selector) => {
+    const css = `${LIGHT} @layer base { ${selector} { --card: #000000; } }`;
+    expect(parseTheme(css).scopes.dark).toEqual({ card: "#000000" });
+    expect(findDarkSelectors(css)).toEqual([selector]);
+    // The selector also works in the option.
+    expect(
+      parseTheme(css, { dark: [":root", ...findDarkSelectors(css)] }).scopes,
+    ).toEqual({ dark: { card: "#000000" } });
+  });
+
+  it.each([
+    ["(&:is(.night *))", ".night"],
+    ["(&:where(.night, .night *))", ":root.night"],
+    ["(.night &)", ".night"],
+    ["(&:where([data-mode=dark], [data-mode=dark] *))", '[data-mode="dark"]'],
+    ["(&:is(html.night *))", "html.night"],
+    ["{ &:where(.night *) { @slot; } }", ".night"],
+  ])("reads the selector of @custom-variant dark %s", (variant, selector) => {
+    const css = `@custom-variant dark ${variant}${variant.endsWith("}") ? "" : ";"} ${LIGHT} ${selector} { --card: #000000; }`;
+    expect(findDarkSelectors(css)).toEqual([selector]);
+    expect(parseTheme(css).scopes.dark).toEqual({ card: "#000000" });
+  });
+
+  it("applies every rule of one dark selector, the most specific one last", () => {
+    const css = `:root.dark { --card: #000001; } html.dark { --card: #000002; --a: 1; } ${LIGHT} .dark { --card: #000003; --b: 2; }`;
+    expect(findDarkSelectors(css)).toEqual([
+      ".dark",
+      "html.dark",
+      ":root.dark",
+    ]);
+    expect(parseTheme(css).scopes.dark).toEqual({
+      card: "#000001",
+      a: "1",
+      b: "2",
+    });
+  });
+
+  it("prefers the selector of @custom-variant dark, and then .dark", () => {
+    const rules =
+      '.dark { --card: #000001; } [data-theme="dark"] { --card: #000002; }';
+    expect(findDarkSelectors(rules)).toEqual([".dark"]);
+    expect(
+      findDarkSelectors(
+        `@custom-variant dark (&:is([data-theme=dark] *)); ${rules}`,
+      ),
+    ).toEqual(['[data-theme="dark"]']);
+  });
+
+  it.each([
+    "@media (prefers-color-scheme: dark) { :root.dark { --card: #000000; } }",
+    '.preview[data-theme="dark"] { --card: #000000; }',
+    ".dark .card { --card: #000000; }",
+    '[data-theme="dark"] { color-scheme: dark; }',
+    "/* :root.dark { --card: #000000; } */",
+    "@custom-variant dark (&:is(.night *));",
+    "@custom-variant dark (@media (prefers-color-scheme: dark));",
+    "@custom-variant darker (&:is(.night *)); .night { --card: #000000; }",
+  ])("finds no dark theme in %s", (css) => {
+    expect(findDarkSelectors(css)).toEqual([]);
+    expect(Object.keys(parseTheme(`${LIGHT} ${css}`).scopes)).toEqual(["base"]);
+  });
+
+  it("keeps the dark scope of a .dark rule without tokens", () => {
+    const css = `${LIGHT} .dark { color-scheme: dark; }`;
+    expect(findDarkSelectors(css)).toEqual([]);
+    expect(parseTheme(css).scopes.dark).toEqual({ card: "#ffffff" });
+  });
+
+  it.each<[string, DarkSwitch | null]>([
+    [".dark { --card: #000; }", { kind: "class", name: "dark" }],
+    [".dark { color-scheme: dark; }", { kind: "class", name: "dark" }],
+    [":root.dark { --card: #000; }", { kind: "class", name: "dark" }],
+    ["html.dark { --card: #000; }", { kind: "class", name: "dark" }],
+    [
+      "@custom-variant dark (.night.deep &); .night.deep { --card: #000; }",
+      { kind: "class", name: "night deep" },
+    ],
+    [
+      ":root[data-theme='dark'] { --card: #000; }",
+      { kind: "attribute", name: "data-theme", value: "dark" },
+    ],
+    [
+      "@custom-variant dark (&:is([data-mode=night] *)); [data-mode=night] { --card: #000; }",
+      { kind: "attribute", name: "data-mode", value: "night" },
+    ],
+    // The tokens decide, and not a rule for something else.
+    [
+      '.dark { color-scheme: dark; } [data-theme="dark"] { --card: #000; }',
+      { kind: "attribute", name: "data-theme", value: "dark" },
+    ],
+    // The contrast test measures the rule of the variant, so the page shows it.
+    ...[".dark { --card: #000; }", ".dark { --other: 1; }"].map(
+      (rule): [string, DarkSwitch] => [
+        `@custom-variant dark (&:is([data-theme=dark] *)); ${rule} [data-theme=dark] { --card: #000; }`,
+        { kind: "attribute", name: "data-theme", value: "dark" },
+      ],
+    ),
+    // The variant has no tokens here, and .dark has them.
+    [
+      "@custom-variant dark (&:is([data-theme=dark] *)); .dark { --card: #000; }",
+      { kind: "class", name: "dark" },
+    ],
+    [
+      "@custom-variant dark (&:is([data-dark] *)); [data-dark] { --card: #000; }",
+      { kind: "other", selector: "[data-dark]" },
+    ],
+    [
+      "@custom-variant dark (&:is(.app[data-theme=dark] *)); .app[data-theme=dark] { --card: #000; }",
+      { kind: "other", selector: ".app[data-theme=dark]" },
+    ],
+    ["@media (prefers-color-scheme: dark) { .dark { --card: #000; } }", null],
+    ["body.dark { --card: #000; }", null],
+  ])("says what a page sets for the dark theme in %s", (css, expected) => {
+    expect(findDarkSwitch(`${LIGHT} ${css}`)).toEqual(expected);
+    // The contrast test measures a dark theme for the same CSS.
+    const scopes = Object.keys(parseTheme(`${LIGHT} ${css}`).scopes);
+    expect(scopes.includes("dark")).toBe(expected !== null);
   });
 
   it("gives @theme the lowest precedence in every scope", () => {

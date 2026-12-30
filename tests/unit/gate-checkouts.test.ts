@@ -154,10 +154,10 @@ describe("withCheckouts", () => {
       expect(readFileSync(join(head, "b.txt"), "utf8")).toBe("new\n");
     });
     expect(ran()).toEqual([]);
-    rmSync(join(repository, "a.txt"));
+    for (const name of ["a.txt", "b.txt"]) rmSync(join(repository, name));
     // Both filters work, so the test above says something. The second one always
     // fails, because it does not answer Git.
-    expect(() => git("checkout", "--", "a.txt")).toThrow("long");
+    expect(() => git("checkout", "--", "b.txt")).toThrow("long");
     git("config", "--remove-section", "filter.long");
     git("checkout", "--", "a.txt");
     expect(ran().sort()).toEqual(["ran-process", "ran-smudge"]);

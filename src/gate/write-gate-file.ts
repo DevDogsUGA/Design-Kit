@@ -1,12 +1,13 @@
 /** Puts the result of the gate and the changed files into one `gate.json`. */
 import type { Change, HostName } from "../host/types";
 import type { AppItem, AppsReading } from "./apps";
-import { type Decision, plainText } from "./decide";
+import { type Decision, type DecisionLine, plainText } from "./decide";
 import {
   type ChangedFile,
   type Commits,
   listChangedFiles,
   readDiffs,
+  readTexts,
 } from "./diff";
 import {
   type FileDiff,
@@ -75,9 +76,34 @@ export async function readChanges(
             `These stories are gone or moved out of the check: ${listNames(gone)}. Only a component with a story in a checked app needs a review, so look whether the component is gone too.`,
           ]
         : []),
+      ...(await describeStatusChanges(folder, files, before, after)),
       ...(await describeUncovered(folder, files, covered)),
     ],
   };
+}
+
+/** The hash of a story leaves its status tag out, so nothing else names it. */
+async function describeStatusChanges(
+  folder: string,
+  files: readonly ChangedFile[],
+  before: Readonly<Record<string, ReviewHash>>,
+  after: Readonly<Record<string, ReviewHash>>,
+): Promise<string[]> {
+  const stories: string[] = [];
+  for (const file of files) {
+    const hash = filesOf(before, file.path).get(file.path);
+    if (!hash || hash !== filesOf(after, file.path).get(file.path)) continue;
+    const [old, now] = await readTexts(folder, file);
+    // The hash leaves out the kind of line ending too.
+    const isSame =
+      old?.replaceAll("\r\n", "\n") === now?.replaceAll("\r\n", "\n");
+    if (!isSame) stories.push(file.path);
+  }
+  return stories.length > 0
+    ? [
+        `In these stories only the status tag changed, and that alone needs no review: ${listNames(stories)}.`,
+      ]
+    : [];
 }
 
 function filesOf(
@@ -95,7 +121,7 @@ export interface GateFileOptions {
   authorCanApprove: boolean;
   reading: AppsReading;
   changes: Changes;
-  decision: Pick<Decision, "notes">;
+  decision: Pick<Decision, "notes" | "lines">;
   createdAt: Date;
 }
 
@@ -128,11 +154,15 @@ export async function writeGateFile(
     return [diff];
   };
 
+  const lines = new Map(
+    options.decision.lines.map((line) => [line.story, line]),
+  );
   const items = reading.items.map((item) =>
     describeItem(
       item,
       reading,
       (changes.byItem.get(item.story) ?? []).flatMap(take),
+      lines.get(item.story),
     ),
   );
   const listed = new Set([...changes.byItem.values()].flat());
@@ -175,12 +205,23 @@ function describeItem(
   item: AppItem,
   { after }: AppsReading,
   files: FileDiff[],
+  line: DecisionLine | undefined,
 ): GateItem {
   const { story, app } = item;
+  const approvedBelow = line?.isFromBelow ? line.reasons : [];
+  const requestedBelow = line?.requestedBelow ?? [];
   switch (item.state) {
     case "changed":
     case "added":
-      return { story, app, files, state: item.state, hash: item.hash };
+      return {
+        ...{ story, app, files, state: item.state, hash: item.hash },
+        ...(approvedBelow.length > 0 && {
+          approvedBelow: cleanTexts(approvedBelow, GATE_FILE_LIMITS.reasons),
+        }),
+        ...(requestedBelow.length > 0 && {
+          requestedBelow: cleanTexts(requestedBelow, GATE_FILE_LIMITS.reasons),
+        }),
+      };
     case "removed":
       return { story, app, files, state: item.state };
     case "unknown":

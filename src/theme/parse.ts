@@ -1,14 +1,20 @@
 import { colorsNamed } from "culori/fn";
 import postcss, { type Container } from "postcss";
-import type { ParsedTheme, ScaleName, ThemeScaleToken } from "./types";
+import type {
+  DarkSwitch,
+  ParsedTheme,
+  ScaleName,
+  ThemeScaleToken,
+} from "./types";
 
 /**
  * Reads the custom properties of a theme from CSS text. Several sources behave
  * like one file in the given order.
  *
  * `scopes` maps a scope name to selectors, lowest precedence first. The default
- * is `base` with `:root`, plus `dark` with `:root` and `.dark` when the CSS has
- * a `.dark` rule. A selector such as `@utility surface-brand` names a utility.
+ * is `base` with `:root`, plus `dark` with `:root` and the selectors that
+ * `findDarkSelectors` finds. A `.dark` rule without tokens also makes a `dark`
+ * scope. A selector such as `@utility surface-brand` names a utility.
  * Throws when no rule has a listed selector, except for `:root`, because a
  * theme may declare everything in `@theme`.
  */
@@ -16,10 +22,7 @@ export function parseTheme(
   css: string | readonly string[],
   scopes?: Record<string, string[]>,
 ): ParsedTheme {
-  const blocks: Block[] = [];
-  for (const source of typeof css === "string" ? [css] : css) {
-    collectBlocks(postcss.parse(source), blocks);
-  }
+  const { blocks, darkVariants } = readSources(css);
 
   const themeTokens = new Map<string, string>();
   for (const block of blocks) {
@@ -28,9 +31,10 @@ export function parseTheme(
 
   const hasSelector = (selector: string) =>
     blocks.some((block) => block.selectors.includes(selector));
+  const dark = darkScopeOf(blocks, darkVariants);
   const selectorsByScope = scopes ?? {
     base: [":root"],
-    ...(hasSelector(".dark") ? { dark: [":root", ".dark"] } : {}),
+    ...(dark.length > 0 ? { dark: [":root", ...dark] } : {}),
   };
 
   const parsedScopes: [string, Record<string, string>][] = [];
@@ -55,6 +59,125 @@ export function parseTheme(
     scopes: Object.fromEntries(parsedScopes),
     scales: readScales(themeTokens),
   };
+}
+
+/**
+ * Lists the selectors of the rules that hold the tokens of the dark theme, as
+ * the CSS writes them, lowest precedence first. The first of these that has
+ * tokens wins: the selector of `@custom-variant dark`, `.dark`, and
+ * `[data-theme="dark"]`. Each one also counts with `:root` or `html`. A rule in
+ * `@media` does not count, and neither does one with more parts, such as
+ * `.preview.dark`. Returns an empty list when no rule qualifies.
+ */
+export function findDarkSelectors(css: string | readonly string[]): string[] {
+  const { blocks, darkVariants } = readSources(css);
+  return darkSelectorsOf(blocks, darkVariants);
+}
+
+/**
+ * Says what a page sets to show the dark theme that `parseTheme` reads. Both
+ * take the selector from `darkScopeOf`, so the previews show the tokens that the
+ * contrast test measures. Returns null when the theme has no `dark` scope.
+ */
+export function findDarkSwitch(
+  css: string | readonly string[],
+): DarkSwitch | null {
+  const { blocks, darkVariants } = readSources(css);
+  const [selector] = darkScopeOf(blocks, darkVariants);
+  if (selector === undefined) return null;
+  const name = withoutRootElement(selector) ?? selector;
+  if (/^(\.[\w-]+)+$/.test(name)) {
+    return { kind: "class", name: name.slice(1).replaceAll(".", " ") };
+  }
+  const [, attribute, value] = /^\[([\w-]+)="([\w-]+)"\]$/.exec(name) ?? [];
+  return attribute !== undefined && value !== undefined
+    ? { kind: "attribute", name: attribute, value }
+    : { kind: "other", selector };
+}
+
+/** The selectors of the `dark` scope. A `.dark` rule needs no tokens for it. */
+function darkScopeOf(
+  blocks: readonly Block[],
+  darkVariants: readonly string[],
+): string[] {
+  const found = darkSelectorsOf(blocks, darkVariants);
+  const hasRule = blocks.some(({ selectors }) => selectors.includes(".dark"));
+  return found.length === 0 && hasRule ? [".dark"] : found;
+}
+
+function darkSelectorsOf(
+  blocks: readonly Block[],
+  darkVariants: readonly string[],
+): string[] {
+  const selectors = [
+    ...new Set(
+      blocks
+        .filter(({ declarations }) => declarations.length > 0)
+        .flatMap((block) => block.selectors),
+    ),
+  ];
+  for (const name of [...darkVariants, ".dark", '[data-theme="dark"]']) {
+    const found = selectors.filter(
+      (selector) => withoutRootElement(selector) === name,
+    );
+    if (found.length > 0) {
+      return found.sort((a, b) => rootWeight(a) - rootWeight(b));
+    }
+  }
+  return [];
+}
+
+/** `:root.dark` is more specific than `html.dark`, and `.dark` is the least. */
+function rootWeight(selector: string): number {
+  return selector.includes(":root") ? 2 : selector.startsWith("html") ? 1 : 0;
+}
+
+/**
+ * Returns `.dark` for `:root.dark`, `html.dark` and `.dark`, with double quotes
+ * in attributes. Returns null for a selector that has other parts.
+ */
+function withoutRootElement(selector: string): string | null {
+  const name = selector
+    .replace(/^(:root|html)(?=[.[])|:root$/, "")
+    .replace(
+      /\[\s*([\w-]+)\s*=\s*["']?([\w-]+)["']?\s*\]/g,
+      (_, attribute: string, value: string) => `[${attribute}="${value}"]`,
+    );
+  return /^(\.[\w-]+|\[[^\]]+\])+$/.test(name) ? name : null;
+}
+
+/** Selectors in `&:is(.dark *)`, `&:where(.dark, .dark *)` or `.dark &`. */
+function readDarkVariant(text: string): string[] {
+  const lists = [...text.matchAll(/:(?:is|where)\(([^()]*)\)/g)].map(
+    ([, list = ""]) => list,
+  );
+  const [, ancestor] = /^\(?\s*([^&\s]+)\s+&\s*\)?$/.exec(text) ?? [];
+  return [...lists.flatMap((list) => list.split(",")), ancestor ?? ""]
+    .map((item) => withoutRootElement(item.trim().replace(/\s+\*$/, "")))
+    .filter((name) => name !== null);
+}
+
+function readSources(css: string | readonly string[]): {
+  blocks: Block[];
+  /** Names from `@custom-variant dark`. A later rule replaces an earlier one. */
+  darkVariants: string[];
+} {
+  const blocks: Block[] = [];
+  let darkVariants: string[] = [];
+  for (const source of typeof css === "string" ? [css] : css) {
+    const root = postcss.parse(source);
+    collectBlocks(root, blocks);
+    root.walkAtRules("custom-variant", (rule) => {
+      const [, inline] = /^dark(?![\w-])\s*([^]*)$/.exec(rule.params) ?? [];
+      if (inline === undefined) return;
+      const nested: string[] = [];
+      rule.walkRules(({ selector }) => {
+        nested.push(selector);
+      });
+      darkVariants = [inline, ...nested].flatMap(readDarkVariant);
+    });
+  }
+  return { blocks, darkVariants };
 }
 
 /**

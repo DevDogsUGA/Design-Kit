@@ -1104,6 +1104,32 @@ it.each([DRAFT, "src/routes"])(
   },
 );
 
+it("stops an approval while an import in Sass leads nowhere", async () => {
+  const [home, draft] = (
+    [
+      ["src/routes", "home"],
+      [DRAFT, "card"],
+    ] as const
+  ).map(([folder, name]) => {
+    write(`${folder}/${name}.scss`, '@use "tones";\n');
+    return component(folder, name, { code: `import "./${name}.scss";\n` });
+  });
+  const reason = (sheet: string) =>
+    expect.stringMatching(
+      new RegExp(`^${sheet}\\.scss imports "tones", and .+ Vite config\\.$`),
+    );
+  expect((await expectFailure(home!)).error).toEqual(reason("src/routes/home"));
+  expect((await expectFailure(draft!)).error).toEqual(reason(`${DRAFT}/card`));
+  expect(
+    await planApproval(options(), draft!, { runCommand: runner() }),
+  ).toEqual({ files: [], problem: reason(`${DRAFT}/card`) });
+
+  write("src/routes/_tones.scss", "");
+  const { outcome } = await approve(home!);
+  if (!outcome.ok) throw new Error(outcome.error);
+  expect(outcome.approval.files).toHaveProperty(["src/routes/_tones.scss"]);
+});
+
 describe("a file of another package in the repository", () => {
   const PALETTE = "../../packages/sdk/dist/palette.css";
   const MISSING = "packages/sdk/dist/palette.css is missing. Build @acme/sdk.";
@@ -1487,10 +1513,11 @@ it("stops when a program saves the open draft during the checks", async () => {
 /** Withdraws the approval that the item has now. */
 async function withdraw(
   target: ReviewItem,
-  beforeCommit: Parameters<typeof removeApproval>[3] = async () => {},
+  beforeCommit: Parameters<typeof removeApproval>[4] = async () => {},
 ) {
   const { [target.id]: approval } = (await readApprovals(dir)).approvals;
-  return removeApproval(options(), target, approval!, beforeCommit);
+  const { version } = await planWithdrawal(options(), target, approval!);
+  return removeApproval(options(), target, approval!, version, beforeCommit);
 }
 
 describe("a withdrawal", () => {
@@ -1515,7 +1542,8 @@ describe("a withdrawal", () => {
       { path: "design-kit.json", change: "update" },
       { path: APPROVAL, change: "delete" },
     ];
-    expect(await plan(button)).toEqual({ files, problem: null });
+    const version = expect.stringMatching(/^[0-9a-f]{64}$/);
+    expect(await plan(button)).toEqual({ files, problem: null, version });
     expect(readTree()).toEqual(before);
 
     let changes: readonly FileChange[] = [];
@@ -1665,12 +1693,47 @@ describe("a withdrawal", () => {
     expect(readTree()).toEqual(before);
   });
 
-  it("leaves tags that nobody can read as they are", async () => {
+  it("stops when nobody can read the tags, and names the file to delete", async () => {
     const page = storyWith("tags: readTags()");
     await approve(page);
-    const text = read(page.file);
-    expect(await withdraw(page)).toBeNull();
-    expect(read(page.file)).toBe(text);
+    const before = readTree();
+    const { files, problem } = await plan(page);
+    expect(files).toEqual([]);
+    expect(problem).toContain("cannot read the tags of the story");
+    expect(problem).toContain(
+      `Correct the tags in ${page.file} and try again, or delete design-approvals/routes-home.json yourself.`,
+    );
+    expect(await withdraw(page)).toBe(problem);
+    expect(readTree()).toEqual(before);
+  });
+
+  it("keeps a constant that the story uses for more than the tags", async () => {
+    const page = component("src/routes", "home");
+    write(
+      page.file,
+      'import { Button } from "./home";\nconst status = "agreed";\nexport default { component: Button, tags: [status], title: status };\nexport const Default = {};\n',
+    );
+    await approve(page);
+    const before = readTree();
+    const { problem } = await plan(page);
+    expect(problem).toContain('The tag comes from the constant "status"');
+    expect(await withdraw(page)).toBe(problem);
+    expect(readTree()).toEqual(before);
+  });
+
+  it("stops when the list of files is another one than the person saw", async () => {
+    const page = component("src/routes", "home");
+    await approve(page);
+    const { "routes-home": home } = (await readApprovals(dir)).approvals;
+    const { version } = await plan(page);
+    const agreed = read(page.file).replace('"proposed"', '"agreed"');
+    write(page.file, agreed);
+    const before = readTree();
+    expect((await plan(page)).version).not.toBe(version);
+    expect(
+      await removeApproval(options(), page, home!, version, async () => {}),
+    ).toContain("Open the list again.");
+    expect(readTree()).toEqual(before);
   });
 });
 
@@ -1706,8 +1769,9 @@ describe("removeApproval", () => {
     await approve(component("src/routes", "about"));
     const { "routes-home": home } = (await readApprovals(dir)).approvals;
     const saved: string[] = [];
+    const { version } = await planWithdrawal(options(), page, home!);
     const remove = (approval: ApprovalFile) =>
-      removeApproval(options(), page, approval, async () => {
+      removeApproval(options(), page, approval, version, async () => {
         expect(exists("design-approvals/routes-home.json")).toBe(false);
         saved.push(approval.item);
       });
