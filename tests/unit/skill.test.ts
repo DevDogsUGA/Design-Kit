@@ -77,7 +77,7 @@ describe("skills/design-system", () => {
       '  - "**/components/ui-draft/**"',
       '  - "**/components/ui/**"',
       '  - "**/src/ui/**"',
-      '  - "**/*.stories.{ts,tsx}"',
+      '  - "**/*.stories.{ts,tsx,js,jsx}"',
       '  - "**/src/design/**"',
     ]);
   });
