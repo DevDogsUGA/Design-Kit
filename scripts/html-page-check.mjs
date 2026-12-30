@@ -1,4 +1,4 @@
-/* global document, Event, getComputedStyle, HTMLFormElement, Promise, location, setTimeout, window */
+/* global document, Event, getComputedStyle, HTMLFormElement, location, setTimeout, window */
 // Checks mountHtmlPage and HtmlPage in a real browser:
 //
 //   node scripts/html-page-check.mjs <app directory> [--screenshots <folder>]

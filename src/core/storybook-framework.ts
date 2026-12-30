@@ -7,6 +7,7 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import type { ts as TypeScript } from "ts-morph";
 import { usesVite } from "../storybook/builder";
 import { listPackages } from "./paths";
 import { loadTs, moduleSpecifiers, parseSource } from "./stories";
@@ -45,9 +46,7 @@ export function findStorybookFramework(appDir: string): string | null {
 function frameworkInConfig(text: string): string | undefined {
   const ts = loadTs();
   const source = parseSource(ts, text, "main.ts");
-  function readName(
-    value: import("ts-morph").ts.Expression,
-  ): string | undefined {
+  function readName(value: TypeScript.Expression): string | undefined {
     if (ts.isStringLiteralLike(value)) return value.text;
     if (ts.isCallExpression(value)) {
       const [argument] = value.arguments;
@@ -55,7 +54,7 @@ function frameworkInConfig(text: string): string | undefined {
     }
     return undefined;
   }
-  function visit(node: import("ts-morph").ts.Node): string | undefined {
+  function visit(node: TypeScript.Node): string | undefined {
     if (
       ts.isPropertyAssignment(node) &&
       (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) &&

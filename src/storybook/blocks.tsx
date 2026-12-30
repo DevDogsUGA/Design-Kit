@@ -13,6 +13,7 @@ import type {
 
 type InlineStyle = Record<string, string | number | undefined>;
 
+/* eslint-disable @typescript-eslint/no-namespace -- TypeScript reads classic JSX types from the factory. */
 declare namespace element {
   namespace JSX {
     type Element = DocsElement;
@@ -41,6 +42,7 @@ declare namespace element {
     };
   }
 }
+/* eslint-enable @typescript-eslint/no-namespace */
 
 /** An element that Storybook's MDX renderer can display. */
 interface DocsElement {
@@ -49,7 +51,7 @@ interface DocsElement {
   key: string | null;
 }
 
-type DocsCell = DocsElement | string;
+type DocsCell = element.JSX.Element | string;
 
 /** Builds the element records that Storybook's React 19 renderer accepts. */
 function element(
