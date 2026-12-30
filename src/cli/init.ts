@@ -878,15 +878,16 @@ function findBlockedTarget(
       : []),
     ...(options.writesComponents ? ["components.json"] : []),
   ];
-  const folders = new Set<string>([appDir]);
+  const kinds = new Map([[appDir, true]]);
   function check(path: string, isFolder: boolean): string | null {
     const at = join(appDir, path);
-    if (folders.has(at)) return null;
+    const kind = kinds.get(at);
+    if (kind !== undefined) return kind === isFolder ? null : path;
     const parent = check(dirname(path), true);
     if (parent !== null) return parent;
     const stat = statSync(at, { throwIfNoEntry: false });
     if (stat && !(isFolder ? stat.isDirectory() : stat.isFile())) return path;
-    if (isFolder) folders.add(at);
+    kinds.set(at, isFolder);
     return null;
   }
   for (const path of targets) {

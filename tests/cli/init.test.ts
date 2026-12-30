@@ -2702,6 +2702,26 @@ describe("project detection", () => {
     expect(snapshot()).toEqual(before);
   });
 
+  it("writes nothing when two planned targets need the same path for different kinds", async () => {
+    writeOtherApp("@storybook/html-vite");
+    rmSync(join(app, ".gitignore"));
+    writeJson("design-kit.json", {
+      schemaVersion: 1,
+      kitVersion: KIT_VERSION,
+      paths: {
+        ...DEFAULT_PATHS,
+        theme: "src/styles/app.css",
+        foundations: ".gitignore/design",
+      },
+    });
+    const before = snapshot();
+    expect(await init({ install: false })).toMatchObject({
+      ok: false,
+      diagnostics: [expect.objectContaining({ file: ".gitignore" })],
+    });
+    expect(snapshot()).toEqual(before);
+  });
+
   it("sets up Vue with Vite without selecting the TanStack Router plugin", async () => {
     writeOtherApp("@storybook/vue3-vite");
     const manifest = readPackage();
