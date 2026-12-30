@@ -113,6 +113,8 @@ interface Response {
 type Handler = (request: Request, response: Response, next: () => void) => void;
 interface Server {
   use: (handler: Handler) => unknown;
+  /** The HTTP server. Nothing of the addon may outlive it. */
+  server?: { once: (event: "close", listener: () => void) => unknown };
 }
 interface Channel {
   emit: (event: string, data: unknown) => void;
@@ -225,7 +227,9 @@ export function experimental_devServer(
   options: PresetOptions,
 ): Server {
   if (readUse().kind !== "review") return app;
-  stopWithReview();
+  const closing = new AbortController();
+  app.server?.once("close", () => closing.abort());
+  closing.signal.addEventListener("abort", stopWithReview());
   const root = process.cwd();
   const start = snapshotPaths(root, performance.timeOrigin);
   const packages = preparePackages(root);
@@ -235,13 +239,16 @@ export function experimental_devServer(
     packages.installed,
     createSettingsCheck(root),
     start,
+    closing.signal,
   );
   let files: PreviewFiles | null = null;
   following.then(
     (found) => (files = found.files),
     // `EDITS_PATH` gives this error to `design-kit review`, which then stops.
-    (error: unknown) =>
-      console.error("The previews of design-kit review do not work.", error),
+    (error: unknown) => {
+      if (closing.signal.aborted) return;
+      console.error("The previews of design-kit review do not work.", error);
+    },
   );
   const token = process.env[REVIEW_TOKEN_VARIABLE];
   app.use((request, response, next) => {
@@ -296,8 +303,9 @@ async function followEdits(
   installed: ReturnType<typeof createInstalledPackages>,
   settings: ReturnType<typeof createSettingsCheck>,
   start: ReturnType<typeof snapshotPaths>,
+  signal: AbortSignal,
 ) {
-  const adapter = await findAdapter(options);
+  const adapter = await findAdapter(options, { signal });
   const { projectRoot, alias } = await adapter.getResolveConfig();
   const root = projectRoot ?? process.cwd();
   const aliases = Array.isArray(alias) ? alias.filter(isAlias) : [];
@@ -348,7 +356,14 @@ async function followEdits(
   adapter.onFileChange(({ kind, path }) => {
     if (!isOwnFile(path)) edits.report(kind, path);
   });
-  setInterval(edits.lookAtPackages, PACKAGES_MS).unref();
+  if (signal.aborted) edits.stop();
+  else {
+    const timer = setInterval(edits.lookAtPackages, PACKAGES_MS).unref();
+    signal.addEventListener("abort", () => {
+      clearInterval(timer);
+      edits.stop();
+    });
+  }
   return { edits, files };
 }
 
@@ -363,7 +378,8 @@ export async function findAdapter(
   {
     timeoutMs = ADAPTER_TIMEOUT_MS,
     appDir = process.cwd(),
-  }: { timeoutMs?: number; appDir?: string } = {},
+    signal,
+  }: { timeoutMs?: number; appDir?: string; signal?: AbortSignal } = {},
 ): Promise<Adapter> {
   const core = await presets.apply("core", {});
   const builder = isRecord(core) ? core.builder : null;
@@ -394,7 +410,7 @@ export async function findAdapter(
       throw new Error(
         `${name} did not start its changeDetectionAdapter in ${timeoutMs / 1000} seconds${lastError ? `: ${lastError}` : "."}`,
       );
-    await sleep(20);
+    await sleep(20, undefined, { signal });
   }
 }
 

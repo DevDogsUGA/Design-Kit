@@ -81,6 +81,8 @@ export interface Edits {
    * No watcher reports packages, so something has to call this now and then.
    */
   lookAtPackages: () => "same" | "waiting" | "restarting";
+  /** Ends every timer and every wait. Then it asks for no restart. */
+  stop: () => void;
 }
 
 export function createEdits({
@@ -532,6 +534,10 @@ export function createEdits({
     report,
     open,
     lookAtPackages: look,
+    stop() {
+      isRestarting = true;
+      for (const { recheck } of packages.values()) clearTimeout(recheck);
+    },
     since(number) {
       const [first] = edits;
       if (number < revision && (!first || first.page > number + 1)) return null;

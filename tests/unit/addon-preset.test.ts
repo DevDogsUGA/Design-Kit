@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -29,6 +30,7 @@ import {
 import {
   isPageOrigin,
   REVIEW_ADDON,
+  REVIEW_PROCESS_VARIABLE,
   REVIEW_PROOF_PATH,
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
@@ -47,7 +49,17 @@ const REVIEW = "http://127.0.0.1:4400";
 
 // Vitest sets this for story tests, and also for these tests.
 beforeEach(() => vi.stubEnv("VITEST", ""));
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  for (const server of servers.splice(0)) server.emit("close");
+  vi.unstubAllEnvs();
+});
+/** The HTTP server that Storybook gives to its middleware. */
+const servers: EventEmitter[] = [];
+function openServer(): EventEmitter {
+  const server = new EventEmitter();
+  servers.push(server);
+  return server;
+}
 
 describe("the addon", () => {
   it("is in the list of createStorybookMain", () => {
@@ -309,7 +321,7 @@ export function changeDetectionAdapter() {
         Parameters<typeof experimental_devServer>[0]["use"]
       >[0][] = [];
       experimental_devServer(
-        { use: (fn) => handlers.push(fn) },
+        { server: openServer(), use: (fn) => handlers.push(fn) },
         {
           port: 1,
           presets: { apply: async () => ({ builder: builderPath }) },
@@ -426,7 +438,7 @@ export function changeDetectionAdapter() {
       vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
       const begin = () => {
         experimental_devServer(
-          { use() {} },
+          { server: openServer(), use() {} },
           { presets: { apply: async () => ({ builder }) } },
         );
         const config = viteFinal({ root, plugins: [] });
@@ -494,7 +506,7 @@ export function changeDetectionAdapter() {
       );
       let handler: Handler | null = null;
       experimental_devServer(
-        { use: (own) => (handler = own) },
+        { server: openServer(), use: (own) => (handler = own) },
         { port: 1, presets: { apply: async () => ({ builder }) } },
       );
       const read = async (url: string): Promise<unknown> => {
@@ -517,7 +529,7 @@ export function changeDetectionAdapter() {
           .filter((line) =>
             /^Design-Kit restart: .*"kind":"package"/.test(line),
           );
-      await vi.waitFor(() => expect(asked()).not.toEqual([]), 8000);
+      await vi.waitFor(() => expect(asked()).toHaveLength(1), 8000);
       // Only the review server ends Storybook. Until then nothing counts.
       expect(exit).not.toHaveBeenCalled();
       expect(await read(REVIEW_PROOF_PATH)).toMatchObject({ ok: false });
@@ -532,6 +544,71 @@ export function changeDetectionAdapter() {
       rmSync(appDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it("leaves no timer behind when its server closes", async () => {
+    const appDir = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-end-")));
+    const packageFile = join(appDir, "node_modules/dep/package.json");
+    const builder = join(appDir, "builder.mjs");
+    const late = join(appDir, "late.mjs");
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(appDir);
+    const log = vi.spyOn(console, "log").mockReturnValue();
+    const error = vi.spyOn(console, "error").mockReturnValue();
+    const started = vi.spyOn(globalThis, "setInterval");
+    const cleared = vi.spyOn(globalThis, "clearInterval");
+    try {
+      mkdirSync(dirname(packageFile), { recursive: true });
+      writeFileSync(
+        join(appDir, "package.json"),
+        '{"dependencies":{"dep":"1.0.0"}}',
+      );
+      writeFileSync(packageFile, '{"version":"1.0.0"}');
+      writeFileSync(
+        builder,
+        `export const changeDetectionAdapter = () => ({
+          getResolveConfig: async () => ({ projectRoot: ${JSON.stringify(appDir)}, alias: [] }),
+          onFileChange() {},
+        });`,
+      );
+      writeFileSync(
+        late,
+        `export const changeDetectionAdapter = () => {
+          globalThis.adapterLooks = (globalThis.adapterLooks ?? 0) + 1;
+        };`,
+      );
+      vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
+      vi.stubEnv(REVIEW_PROCESS_VARIABLE, String(process.pid));
+      const begin = (builder: string) => {
+        const server = openServer();
+        experimental_devServer(
+          { server, use() {} },
+          { presets: { apply: async () => ({ builder }) } },
+        );
+        return server;
+      };
+      const server = begin(builder);
+      await previewHead("");
+      server.emit("close");
+      writeFileSync(packageFile, '{"version":"2.0.0"}');
+      // This builder never becomes ready.
+      const slow = begin(late);
+      const looks = () => Number(Reflect.get(globalThis, "adapterLooks") ?? 0);
+      await vi.waitFor(() => expect(looks()).toBeGreaterThan(1));
+      slow.emit("close");
+      const timers = started.mock.results.map(({ value }) => value);
+      expect(timers.length).toBeGreaterThanOrEqual(3);
+      const ended = cleared.mock.calls.map(([timer]) => timer);
+      for (const timer of timers) expect(ended).toContain(timer);
+      await new Promise((done) => setTimeout(done, 100));
+      const before = looks();
+      await new Promise((done) => setTimeout(done, 1300));
+      expect(looks()).toBe(before);
+      expect(log).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of [cwd, log, error, started, cleared]) spy.mockRestore();
+      rmSync(appDir, { recursive: true, force: true });
+    }
+  });
 
   it("executes early.ts and appends both address and storage scripts", async () => {
     const appended: string[] = [];
