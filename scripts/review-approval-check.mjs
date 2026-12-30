@@ -1493,7 +1493,7 @@ try {
   // An edited story can show something else, so it opens an approved item.
   writeFileSync(
     join(app, sidebarStories),
-    `${files[sidebarStories]}// One more line\n`,
+    files[sidebarStories].replace("Hard to read", "Still hard to read"),
   );
   await page.goto(`${origin}/review/approval-sidebar/approve`);
   await panel.getByText(`${sidebarStories} changed`).first().waitFor();
@@ -1517,7 +1517,10 @@ try {
   const chipFile = `${ui}/approval-chip.tsx`;
   const chipText = readFileSync(join(app, chipFile), "utf8");
   const edit = (text) =>
-    writeFileSync(join(app, chipFile), `${chipText}// ${text}\n`);
+    writeFileSync(
+      join(app, chipFile),
+      chipText.replace("{label}", `{label} ${text}`),
+    );
   const checked = async () =>
     (await readState()).items[moved].variations.filter(({ issues }) => issues)
       .length;
@@ -1823,7 +1826,10 @@ try {
   const note = (frame) => opened.push(frame);
   page.on("frameattached", note);
   const noteFile = join(app, `${draft}/approval-note.tsx`);
-  writeFileSync(noteFile, `${readFileSync(noteFile, "utf8")}// One\n`);
+  writeFileSync(
+    noteFile,
+    readFileSync(noteFile, "utf8").replace(">Note<", ">Another note<"),
+  );
   await page.waitForTimeout(4000);
   check(
     "An edit of another component opens no page again",
@@ -1831,15 +1837,14 @@ try {
     `${opened.length} pages`,
   );
 
-  // The same file, saved again just after a mark. Nobody knows what the page
-  // showed, so the mark goes and the page opens again.
+  // An edit just after a mark takes it back and opens the new preview.
   const isMarked = ({ items }) =>
     items[moved].variations.some(
       ({ story, isApproved }) => story === "strong" && isApproved,
     );
   await one.click();
   await stateWith(isMarked);
-  writeFileSync(join(app, chipFile), readFileSync(join(app, chipFile)));
+  edit("Three");
   await page.getByText("changed just after you approved").waitFor();
   await stateWith((state) => !isMarked(state));
   await page.waitForTimeout(500);
@@ -1852,7 +1857,7 @@ try {
     isOffAfter && opened.length === perStory,
     `${opened.length} pages`,
   );
-  writeFileSync(join(app, chipFile), `${chipText}// Four\n`);
+  edit("Four");
   await stateWith(
     ({ items }) => items[moved].code !== current.items[moved].code,
   );
@@ -1862,7 +1867,10 @@ try {
 
   // The story file and the sizes decide what a variation shows.
   const storyFile = join(app, `${ui}/approval-chip.stories.tsx`);
-  writeFileSync(storyFile, `${readFileSync(storyFile, "utf8")}// One\n`);
+  writeFileSync(
+    storyFile,
+    readFileSync(storyFile, "utf8").replace("Strong chip", "Bold chip"),
+  );
   await strip.getByText(`${total} of ${total} pending`).waitFor();
   await allPassed();
   check("An edit to the story file opens every variation again", true);

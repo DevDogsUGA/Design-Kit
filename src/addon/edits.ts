@@ -1,8 +1,6 @@
 /**
- * Gives each preview the code of its time, and says which previews an edit makes
- * old. It knows an edit from two places: the watcher of the builder, and the
- * stamps of the files when a preview opens. The watcher can be seconds late, and
- * the builder would then give the new preview the old code.
+ * Tracks file changes from the builder and from disk. A preview or a review
+ * action waits for proof, or waits for Storybook to restart.
  */
 import { readdirSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";

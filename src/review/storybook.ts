@@ -1,3 +1,4 @@
+/** Starts and restarts the Storybook process used by the studio. */
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";

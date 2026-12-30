@@ -1,4 +1,4 @@
-/** Keeps the answer at the normal address and the files it was proven for. */
+/** Proves each normal builder answer for specific versions of its input files. */
 import { statSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import {

@@ -1,4 +1,4 @@
-/** Which files of the app the open previews have, and through which address. */
+/** Finds the files behind preview addresses, including linked stylesheets. */
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import {
   basename,
