@@ -2,12 +2,19 @@ import { existsSync, globSync, readFileSync } from "node:fs";
 import { basename, dirname, join, normalize, sep } from "node:path";
 import postcss from "postcss";
 import {
+  DEFAULT_STYLE,
+  findImportedBase,
+  mainBases,
+  type ShadcnBase,
+} from "./bases";
+import {
   type ComponentsConfigResult,
   findAliasPrefix,
   findImportedFile,
   parseComponentsConfig,
   resolveTsconfigAlias,
 } from "./paths";
+import { moduleSpecifiers } from "./stories";
 
 /** How `init` gets a components.json in an app that has none. */
 export type ComponentsPlan =
@@ -31,6 +38,7 @@ export type ComponentsPlan =
  */
 export function planComponentsFile(
   appDir: string,
+  base: ShadcnBase,
   rsc: boolean,
   configuredTheme: string | undefined,
 ): ComponentsPlan {
@@ -81,7 +89,7 @@ export function planComponentsFile(
   const text = `${JSON.stringify(
     {
       $schema: "https://ui.shadcn.com/schema.json",
-      style: "radix-nova",
+      style: `${base}-${DEFAULT_STYLE}`,
       rsc,
       tsx: true,
       tailwind: {
@@ -121,6 +129,30 @@ export function findPlainThemes(appDir: string): {
       .filter(({ hasTheme, path }) => hasTheme && !isInPackage(appDir, path))
       .map(({ path }) => path),
   };
+}
+
+/**
+ * The bases of the components that the app has, from the imports in its scripts.
+ * Empty for an app without such components. Built files and other packages in the
+ * app do not count.
+ */
+export function findBases(appDir: string): ShadcnBase[] {
+  const found = new Set<ShadcnBase>();
+  for (const entry of globSync("**/*.{ts,tsx,js,jsx,mts,mjs}", {
+    cwd: appDir,
+    exclude: isSkippedFolder,
+  })) {
+    const path = toSlashes(entry);
+    if (BUILD_FOLDER.test(path) || isInPackage(appDir, path)) continue;
+    const text = readFileSync(join(appDir, path), "utf8");
+    // Reading the imports is slow, and most files name none of these packages.
+    if (!/radix-ui|react-aria-components|@base-ui|@ui-sdk/.test(text)) continue;
+    for (const { text: specifier } of moduleSpecifiers(text, path)) {
+      const base = findImportedBase(specifier);
+      if (base !== null) found.add(base);
+    }
+  }
+  return mainBases(found);
 }
 
 /** True when a folder between the app and the file has its own package.json. */
@@ -178,20 +210,23 @@ const SETUP_RULES = new Set([
 const BUILD_FOLDER =
   /(?:^|\/)(?:dist|build|out|public|coverage|storybook-static)\//;
 
+/** shadcn skips the first three only in the folder of the app. */
+const isSkippedFolder = (path: string): boolean =>
+  ["public", "dist", "build"].includes(normalize(path)) ||
+  /^(?:node_modules$|\.[^.])/.test(basename(path));
+
+/** Elsewhere than on Windows, a file name can have a backslash. */
+const toSlashes = (path: string): string =>
+  normalize(path).split(sep).join("/");
+
 function findStyleFiles(appDir: string): StyleFile[] {
-  return (
-    globSync("**/*.{css,scss}", {
-      cwd: appDir,
-      // shadcn skips these three only in the folder of the app.
-      exclude: (path) =>
-        ["public", "dist", "build"].includes(normalize(path)) ||
-        /^(?:node_modules$|\.[^.])/.test(basename(path)),
-    })
-      // Elsewhere than on Windows, a file name can have a backslash.
-      .map((path) => normalize(path).split(sep).join("/"))
-      .sort()
-      .map((path) => readStyleFile(appDir, path))
-  );
+  return globSync("**/*.{css,scss}", {
+    cwd: appDir,
+    exclude: isSkippedFolder,
+  })
+    .map(toSlashes)
+    .sort()
+    .map((path) => readStyleFile(appDir, path));
 }
 
 function readStyleFile(appDir: string, path: string): StyleFile {

@@ -68,6 +68,7 @@ import {
   sha256,
 } from "../core/transaction";
 import { findStories, LOADED_STORY } from "../core/find-component";
+import { hasStories } from "../core/bases";
 import { SHADCN_VERSION } from "../core/upstream";
 import { findPlugin } from "../plugins";
 import { StoryMetaError } from "../vitest/story-meta";
@@ -189,8 +190,10 @@ const RUNTIME_PACKAGES = new Set([
   "@radix-ui/react-toggle",
   "@radix-ui/react-toggle-group",
   "@radix-ui/react-tooltip",
+  "@shadcn/react",
   "@tabler/icons-react",
   "@tanstack/react-table",
+  "@ui-sdk/react",
   "class-variance-authority",
   "clsx",
   "cmdk",
@@ -200,6 +203,7 @@ const RUNTIME_PACKAGES = new Set([
   "lucide-react",
   "next-themes",
   "radix-ui",
+  "react-aria-components",
   "react-day-picker",
   "react-hook-form",
   "react-resizable-panels",
@@ -612,13 +616,15 @@ class AddRun {
       written = written.filter((file) => !STORY_FILE.test(file));
     }
 
+    // The story of an item has the name of its base, such as button-aria.stories.tsx.
+    const storySuffix = new RegExp(
+      `-${this.#components.base}(\\.stories\\.tsx?)$`,
+    );
     const kept: { from: string; to: string }[] = [];
     for (const file of written) {
       const name = basename(file);
       const hook = HOOK_FILE.test(name);
-      const to = hook
-        ? join(hooks, name)
-        : file.replace(/-radix(\.stories\.tsx?)$/, "$1");
+      const to = hook ? join(hooks, name) : file.replace(storySuffix, "$1");
       // A component may have only one of `.stories.tsx` and `.stories.ts`.
       const otherStories = LOADED_STORY.test(to)
         ? [to, join(ui, basename(to))]
@@ -917,8 +923,9 @@ class AddRun {
     name,
     plain,
   }: NewComponent): Promise<RegistryStory | null> {
-    if (!plain || !this.#components.isRadixBase) return null;
-    const download = await loadRegistryStory(name, this.#fetch);
+    const { base } = this.#components;
+    if (!plain || !hasStories(base)) return null;
+    const download = await loadRegistryStory(name, this.#fetch, base);
     if (download.status === "found") return download.story;
     if (download.status === "failed") {
       this.#result.diagnostics.push({

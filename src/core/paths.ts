@@ -13,6 +13,7 @@ import {
 } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import type * as TsMorph from "ts-morph";
+import { readBase, type ShadcnBase } from "./bases";
 import {
   CONFIG_FILE_NAME,
   type DesignKitConfig,
@@ -460,7 +461,8 @@ export interface ComponentsJsonAliases {
 export interface ComponentsConfig {
   file: string;
   style: string;
-  isRadixBase: boolean;
+  /** The library below the components, from the name of the style. */
+  base: ShadcnBase;
   /** Relative path to the theme CSS file from appDir, with forward slashes. */
   theme: string;
   aliases: ComponentsJsonAliases;
@@ -592,7 +594,7 @@ export function parseComponentsConfig(
   };
 
   const style = typeof data.style === "string" ? data.style : "default";
-  const isRadixBase = !style.toLowerCase().startsWith("base-");
+  const base = readBase(style);
   const resolved = {
     ui: resolveAliasRel("ui"),
     components: resolveAliasRel("components"),
@@ -609,7 +611,7 @@ export function parseComponentsConfig(
   return {
     ok: true,
     config: {
-      ...{ file, style, isRadixBase, theme, aliases },
+      ...{ file, style, base, theme, aliases },
       resolved,
       unresolvedAliases,
     },

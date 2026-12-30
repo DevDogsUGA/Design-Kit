@@ -14,6 +14,7 @@ import { ts } from "ts-morph";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AddDeps, runAdd } from "../../src/cli/add";
 import { runDoctor } from "../../src/cli/doctor";
+import type { ShadcnBase, StoryBase } from "../../src/core/bases";
 import type {
   AddOptions,
   CommandResult,
@@ -142,18 +143,22 @@ function fakeCommands(
 const commandLines = (run: ReturnType<typeof fakeCommands>) =>
   run.mock.calls.map(([command, args]) => [command, ...args].join(" "));
 
-const registryStory = (name: string, imports: readonly string[] = []) => ({
+const registryStory = (
+  name: string,
+  imports: readonly string[] = [],
+  base: ShadcnBase = "radix",
+) => ({
   registryDependencies: [name, ...imports],
   files: [
     {
-      path: `registry/ui/${name}-story/${name}-radix.stories.tsx`,
+      path: `registry/ui/${name}-story/${name}-${base}.stories.tsx`,
       target: `@ui/${name}.stories.tsx`,
       content: `import preview from "@/.storybook/preview";
 import { ${pascal(name)} } from "@/components/ui/${name}";
 ${imports.map((other) => `import { ${pascal(other)} } from "@/components/ui/${other}";`).join("\n")}
 
 const meta = preview.meta({
-  id: "ui-radix-${name}",
+  id: "ui-${base}-${name}",
   component: ${pascal(name)},
   tags: ["autodocs"],
 });
@@ -165,10 +170,13 @@ export const Default = meta.story();
 });
 
 /** Serves registry stories. Every other URL is a 404. */
-function fakeFetch(stories: Record<string, unknown> = {}) {
+function fakeFetch(
+  stories: Record<string, unknown> = {},
+  base: StoryBase = "radix",
+) {
   return vi.fn<typeof fetch>(async (url) => {
     const name = Object.keys(stories).find(
-      (key) => storyRegistryUrl(key) === String(url),
+      (key) => storyRegistryUrl(key, base) === String(url),
     );
     return name
       ? new Response(JSON.stringify(stories[name]))
@@ -1517,8 +1525,57 @@ describe("stories", () => {
     expect(read(`${DRAFT}/button.stories.tsx`)).toContain('"ui/Button"');
   });
 
-  it("does not download stories for a project without Radix", async () => {
-    writeComponentsJson("base-nova");
+  it.each([
+    ["base-nova", "base", "radix"],
+    ["aria-vega", "aria", "base"],
+    ["radix-nova", "radix", "base"],
+    ["new-york", "radix", "base"],
+  ] as const)(
+    "takes the stories of %s from the folder %s",
+    async (style, base, other) => {
+      writeComponentsJson(style);
+      const items = {
+        button: { "button.tsx": component("button") },
+        "https://x.test/r/hero.json": {
+          "hero.tsx": component("hero"),
+          [`hero-${base}.stories.tsx`]: includedStory,
+        },
+        "https://x.test/r/card.json": {
+          "card.tsx": component("card"),
+          [`card-${other}.stories.tsx`]: includedStory,
+        },
+      };
+      const result = await add(Object.keys(items), {
+        fetch: fakeFetch({ button: registryStory("button", [], base) }, base),
+        runCommand: fakeCommands(items),
+      });
+      expect(result).toMatchObject({ exitCode: 0 });
+      expect(read(`${DRAFT}/button.stories.tsx`)).toContain(
+        `id: "ui-${base}-button"`,
+      );
+      expect(read(`${DRAFT}/button.stories.tsx`)).toContain('"proposed"');
+      expect(read(`${DRAFT}/hero.stories.tsx`)).toContain("Theirs");
+      // The name of another base is part of the name of the story.
+      expect(exists(`${DRAFT}/card-${other}.stories.tsx`)).toBe(true);
+    },
+  );
+
+  it("writes the fallback when Aria has no story", async () => {
+    writeComponentsJson("aria-nova");
+    const fetch = fakeFetch({}, "aria");
+    const result = await add("menubar", {
+      fetch,
+      runCommand: fakeCommands({
+        menubar: { "menubar.tsx": component("menubar") },
+      }),
+    });
+    expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+    expect(String(fetch.mock.calls[0]?.[0])).toContain("/aria/menubar-story");
+    expect(read(`${DRAFT}/menubar.stories.tsx`)).toContain('"ui/Menubar"');
+  });
+
+  it("does not download stories for UI SDK, which has none", async () => {
+    writeComponentsJson("ui-sdk-nova");
     const fetch = fakeFetch({ button: registryStory("button") });
     await add("button", {
       fetch,
@@ -2116,6 +2173,20 @@ describe("result", () => {
       fix: expect.stringContaining('"pnpm add unknown-package"'),
     });
     expect(result.diagnostics[2]?.message).toContain('"lucide-react@1.2.3"');
+  });
+
+  it("installs the packages of the other bases", async () => {
+    const run = fakeCommands({
+      button: {
+        "button.tsx":
+          'import { Button as Base } from "@base-ui/react/button";\nimport { Button as Aria } from "react-aria-components";\nimport { Primitive } from "@ui-sdk/react/primitive";\nexport const Button = () => ({ Base, Aria, Primitive });\n',
+      },
+    });
+    const result = await add("button", { runCommand: run });
+    expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+    expect(commandLines(run)).toContain(
+      "pnpm add @base-ui/react @ui-sdk/react react-aria-components",
+    );
   });
 
   it("does not install unknown packages under @radix-ui scope", async () => {

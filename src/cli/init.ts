@@ -27,7 +27,17 @@ import type {
   RunAddFn,
   SharedCliOptions,
 } from "../core/cli-types";
-import { findPlainThemes, planComponentsFile } from "../core/components-file";
+import {
+  BASE_NAMES,
+  DEFAULT_STYLE,
+  readBase,
+  type ShadcnBase,
+} from "../core/bases";
+import {
+  findBases,
+  findPlainThemes,
+  planComponentsFile,
+} from "../core/components-file";
 import {
   COLOR_SCHEMES,
   type ColorScheme,
@@ -146,6 +156,11 @@ export interface InitOptions extends SharedCliOptions {
    * design-kit.json and no components.json. Default: the only such file.
    */
   theme?: string;
+  /**
+   * The library below the components, for an app that has no components.json.
+   * Default: the one that the app imports, or else Base UI.
+   */
+  base?: ShadcnBase;
   /** Any name. Default: what a plugin in `src/plugins/` detects. */
   framework?: string;
   packageManager?: PackageManager;
@@ -183,6 +198,8 @@ export interface InitDeps {
   selectColorSchemes?: (
     selected: readonly ColorScheme[],
   ) => Promise<ColorScheme[] | symbol>;
+  /** Returns a symbol when the user cancels. */
+  selectBase?: (bases: readonly ShadcnBase[]) => Promise<ShadcnBase | symbol>;
   /** Returns a symbol when the user cancels. */
   selectTheme?: (files: readonly string[]) => Promise<string | symbol>;
 }
@@ -306,6 +323,28 @@ async function initialize(
         "--custom-tokens on configures cn for the classes of Tailwind CSS. No package.json and no CSS file of this app names Tailwind CSS. Run init without that flag. Nothing was changed.",
     });
   }
+  if (isPlain && options.base) {
+    return failedResult(result, 2, {
+      id: "init.no-tailwind",
+      message:
+        "--base chooses the library of the components of shadcn, which need Tailwind CSS. No package.json and no CSS file of this app names Tailwind CSS. Run init without --base. Nothing was changed.",
+    });
+  }
+  const needsBase =
+    !isPlain && !components.ok && components.reason === "missing";
+  const bases = needsBase
+    ? findBases(appDir)
+    : components.ok
+      ? [components.config.base]
+      : [];
+  const wrongBase = describeWrongBase(options.base, bases, components.ok);
+  if (wrongBase !== null) {
+    return failedResult(result, 2, {
+      id: "init.wrong-base",
+      message: wrongBase,
+      file: components.ok ? "components.json" : undefined,
+    });
+  }
   const starters = isPlain ? [] : await chooseComponents(options, deps);
   if (starters === null) {
     return failedResult(result, 2, {
@@ -339,10 +378,17 @@ async function initialize(
     }
     configuredTheme = chosen;
   }
+  const base = needsBase ? await chooseBase(bases, options, deps) : null;
+  if (needsBase && base === null) {
+    return failedResult(result, 2, {
+      id: "init.missing-flag",
+      message: `The app imports components of ${listBases(bases)}. Pass --base ${bases.join(" or --base ")} for the one that new components use. Nothing was changed.`,
+    });
+  }
   const plan =
-    !isPlain && !components.ok && components.reason === "missing"
-      ? planComponentsFile(appDir, plugin?.rsc ?? false, configuredTheme)
-      : null;
+    base === null
+      ? null
+      : planComponentsFile(appDir, base, plugin?.rsc ?? false, configuredTheme);
   if (plan?.kind === "stop") {
     return failedResult(result, 2, {
       id: "components.invalid",
@@ -351,6 +397,7 @@ async function initialize(
     });
   }
   const needsShadcn = plan?.kind === "shadcn" && options.install;
+  const newStyle = base === null ? "" : `${base}-${DEFAULT_STYLE}`;
   // A dry run cannot read the file that shadcn would write.
   if (plan?.kind === "write" || (plan && needsShadcn && dryRun)) {
     components = plan.components;
@@ -380,7 +427,7 @@ async function initialize(
     if (dryRun) {
       result.created.push("components.json");
       result.nextSteps.push(
-        `A real run starts "shadcn init" with the preset nova. It also adds packages, writes variables to the global CSS file, and can load a font in the root layout.`,
+        `A real run starts "shadcn init" with the preset nova. The components are for ${BASE_NAMES[readBase(newStyle)]}. It also adds packages, writes variables to the global CSS file, and can load a font in the root layout.`,
       );
     } else {
       const { command, args } = downloadCommand(
@@ -391,12 +438,12 @@ async function initialize(
           "init",
           "--yes",
           "--base",
-          "radix",
+          readBase(newStyle),
           "--css-variables",
           "--no-monorepo",
           // Without a preset, shadcn asks for one, and nobody can answer here.
           "--preset",
-          "nova",
+          DEFAULT_STYLE,
         ],
       );
       const output = await run(command, args, { cwd: appDir, echo: true });
@@ -466,7 +513,7 @@ async function initialize(
   if (plan?.kind === "write") {
     files.write("components.json", plan.text);
     result.nextSteps.push(
-      `Check components.json. init used the CSS file ${readThemePath()}, the import alias of tsconfig.json, and the default style radix-nova. It did not run "shadcn init", which can change the styles of an app.`,
+      `Check components.json. init used the CSS file ${readThemePath()}, the import alias of tsconfig.json, and the style ${newStyle}. It did not run "shadcn init", which can change the styles of an app.`,
     );
   }
   files.writeConfig(config);
@@ -726,6 +773,52 @@ function describeWrongTheme(
   if (!given.endsWith(".css") || readText(join(appDir, given)) === null)
     return `--theme has to be a CSS file of the app, and ${given} is not one. Nothing was changed.`;
   return null;
+}
+
+const listBases = (bases: readonly ShadcnBase[]): string =>
+  bases.map((base) => BASE_NAMES[base]).join(" and ");
+
+/**
+ * Why `given`, the value of --base, cannot be the base. `bases` are those that
+ * the app has. Null when nothing is wrong.
+ */
+function describeWrongBase(
+  given: ShadcnBase | undefined,
+  bases: readonly ShadcnBase[],
+  isConfigured: boolean,
+): string | null {
+  if (given === undefined || bases.length === 0 || bases.includes(given))
+    return null;
+  return isConfigured
+    ? `The style in components.json is for ${listBases(bases)}, and init does not change it. Run init without --base. Nothing was changed.`
+    : `The app imports components of ${listBases(bases)}, so new components cannot be for ${BASE_NAMES[given]}. Run init without --base. Nothing was changed.`;
+}
+
+/** Null when a run that cannot prompt has no single base. */
+async function chooseBase(
+  bases: readonly ShadcnBase[],
+  options: InitOptions,
+  deps: InitDeps,
+): Promise<ShadcnBase | null> {
+  if (options.base) return options.base;
+  const [first = "base", ...others] = bases;
+  if (others.length === 0) return first;
+  if (!isInteractive(options, deps.terminal)) return null;
+  const chosen = await (deps.selectBase ?? promptForBase)(bases);
+  if (typeof chosen === "symbol") throw new PromptCancelledError();
+  return chosen;
+}
+
+async function promptForBase(
+  bases: readonly ShadcnBase[],
+): Promise<ShadcnBase | symbol> {
+  const { select } = await import("@clack/prompts");
+  return select<ShadcnBase>({
+    message:
+      "The app has components of more than one library. Which one do new components use?",
+    options: bases.map((value) => ({ value, label: BASE_NAMES[value] })),
+    output: promptOutput(),
+  });
 }
 
 /** Null when a run that cannot prompt has no single file. */

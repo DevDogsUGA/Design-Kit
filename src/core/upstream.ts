@@ -1,3 +1,5 @@
+import type { StoryBase } from "./bases";
+
 /**
  * Every upstream version that Design-Kit uses at run time. No other file names
  * one. A change here must pass the live fixture tests.
@@ -28,7 +30,10 @@ export const STORY_REGISTRY = {
 } as const;
 
 /** URL of the registry item that holds the stories for a shadcn component. */
-export function storyRegistryUrl(component: string): string {
+export function storyRegistryUrl(
+  component: string,
+  base: StoryBase = "radix",
+): string {
   const { repository, commit } = STORY_REGISTRY;
-  return `https://raw.githubusercontent.com/${repository}/${commit}/public/v4/radix/${component}-story.json`;
+  return `https://raw.githubusercontent.com/${repository}/${commit}/public/v4/${base}/${component}-story.json`;
 }

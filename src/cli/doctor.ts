@@ -21,6 +21,7 @@ import type {
   Diagnostic,
   SharedCliOptions,
 } from "../core/cli-types";
+import { BASE_NAMES, hasStories } from "../core/bases";
 import {
   COLOR_SCHEMES,
   type ColorScheme,
@@ -289,7 +290,7 @@ function checkComponentsJson(
       invalid(components.message);
     return;
   }
-  const { aliases, resolved, isRadixBase, style } = components.config;
+  const { aliases, resolved, base, style } = components.config;
   for (const { key, message, stopsShadcn } of findMissingAliases(
     appDir,
     components.config,
@@ -310,34 +311,14 @@ function checkComponentsJson(
       `The ui alias "${aliases.ui}" resolves to ${resolved.ui}, but paths.ui in design-kit.json is ${config.paths.ui}.`,
     );
   }
-  if (!isRadixBase) {
+  if (!hasStories(base)) {
     diagnostics.push({
       id: "components.base",
-      // An app that chose Base UI has nothing to fix.
-      severity: usesOnlyBaseUi(appDir, config.paths) ? "info" : "warning",
-      message: `The shadcn style "${style}" is not based on Radix, so "add" writes the fallback story instead of a registry story.`,
+      severity: "info",
+      message: `The shadcn style "${style}" is for ${BASE_NAMES[base]}, and the registry of stories has none for it. So "add" writes the fallback story.`,
       file: "components.json",
     });
   }
-}
-
-/** Reports whether components import Base UI, and none imports Radix. */
-function usesOnlyBaseUi(
-  appDir: string,
-  { ui, draft, components }: DesignKitPaths,
-): boolean {
-  let hasBaseUi = false;
-  for (const folder of new Set([ui, draft, components])) {
-    for (const file of listFiles(join(appDir, folder))) {
-      if (!/\.[jt]sx$/.test(file)) continue;
-      const path = join(appDir, folder, file);
-      for (const { text } of moduleSpecifiers(readText(path) ?? "", path)) {
-        if (/^(@radix-ui\/|radix-ui(\/|$))/.test(text)) return false;
-        hasBaseUi ||= /^@base-ui(-components)?\/react(\/|$)/.test(text);
-      }
-    }
-  }
-  return hasBaseUi;
 }
 
 async function checkStorybookDoctor(

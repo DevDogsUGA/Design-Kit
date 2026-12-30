@@ -358,32 +358,22 @@ describe("components.json", () => {
     expect((await doctor()).diagnostics).toEqual([]);
   });
 
-  it("warns about a style without Radix", async () => {
-    writeComponents("base-nova");
-    expect(await onlyDiagnostic()).toEqual(warning("components.base"));
-  });
+  it.each(["radix-nova", "base-nova", "aria-nova", "new-york"])(
+    "says nothing about the style %s, which has stories",
+    async (style) => {
+      writeComponents(style);
+      expect((await doctor()).diagnostics).toEqual([]);
+    },
+  );
 
-  it("only informs about Base UI when no component uses Radix", async () => {
-    const component = (name: string) =>
-      `import { X } from "${name}";\nexport const Part = () => <X />;\n`;
-    writeConfig({
-      storyCoverage: {
-        exclude: ["dialog", "label"].map((name) => `${paths.ui}/${name}.tsx`),
-      },
+  it("informs about a base without stories", async () => {
+    writeComponents("ui-sdk-nova");
+    expect(await onlyDiagnostic()).toMatchObject({
+      id: "components.base",
+      severity: "info",
+      message: expect.stringContaining("UI SDK"),
     });
-    writeComponents("base-nova");
-    write(`${paths.ui}/dialog.tsx`, component("@base-ui/react/dialog"));
-    write(`${paths.ui}/label.tsx`, component("react"));
-    const isBase = ({ id }: { id: string }) => id === "components.base";
-    const strict = await doctor({ strict: true, allowBaseline: true });
-    expect(strict.diagnostics.find(isBase)?.severity).toBe("info");
-    expect(strict.exitCode).toBe(0);
-
-    for (const name of ["radix-ui", "@radix-ui/react-label"]) {
-      write(`${paths.ui}/label.tsx`, component(name));
-      const { diagnostics } = await doctor();
-      expect(diagnostics.find(isBase)?.severity).toBe("warning");
-    }
+    expect((await doctor({ strict: true })).exitCode).toBe(0);
   });
 });
 

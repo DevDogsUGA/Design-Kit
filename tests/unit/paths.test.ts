@@ -293,7 +293,7 @@ describe("readComponentsConfig", () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.config.theme).toBe("src/styles/app.css");
-      expect(result.config.isRadixBase).toBe(true);
+      expect(result.config.base).toBe("radix");
       expect(result.config.resolved.ui).toBe("src/ui");
       expect(result.config.resolved.hooks).toBeNull();
       expect(result.config.unresolvedAliases).toEqual(["hooks"]);

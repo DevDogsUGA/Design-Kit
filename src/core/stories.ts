@@ -11,6 +11,7 @@ import {
 import { fileURLToPath } from "node:url";
 import type * as TsMorph from "ts-morph";
 import { readMetaTags, StoryMetaError } from "../vitest/story-meta";
+import type { StoryBase } from "./bases";
 import { readBindings, withoutTypes } from "./bindings";
 import {
   type ComponentsConfig,
@@ -68,8 +69,9 @@ export type RegistryStoryResult =
 export async function loadRegistryStory(
   component: string,
   fetchImpl: typeof fetch = fetch,
+  base: StoryBase = "radix",
 ): Promise<RegistryStoryResult> {
-  const sourceUrl = storyRegistryUrl(component);
+  const sourceUrl = storyRegistryUrl(component, base);
   let item: unknown;
   try {
     const response = await fetchImpl(sourceUrl, {

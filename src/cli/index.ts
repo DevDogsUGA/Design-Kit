@@ -8,6 +8,7 @@ import {
   Option,
   type OutputConfiguration,
 } from "commander";
+import { SHADCN_BASES, type ShadcnBase } from "../core/bases";
 import {
   CANCELLED_EXIT_CODE,
   type CommandName,
@@ -114,6 +115,12 @@ export function createCli(
       "--theme <file>",
       "CSS file with the variables of an app that has no components.json.",
     )
+    .addOption(
+      new Option(
+        "--base <name>",
+        "Library of the shadcn components, for an app without components.json. Default: the one that the app imports, or else base, which is Base UI.",
+      ).choices(SHADCN_BASES),
+    )
     .option(
       "--color-schemes <schemes>",
       "Comma-separated color schemes: light, dark, or light,dark.",
@@ -156,6 +163,7 @@ export function createCli(
           components?: string[] | "none";
           colorSchemes?: ColorScheme[];
           framework?: string;
+          base?: ShadcnBase;
           theme?: string;
           packageManager?: PackageManager;
           customTokens: "auto" | "on" | "off";
@@ -177,6 +185,7 @@ export function createCli(
             colorSchemes,
             framework,
             theme: flags.theme,
+            base: flags.base,
             packageManager,
             customTokens,
             install,

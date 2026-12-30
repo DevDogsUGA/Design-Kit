@@ -31,6 +31,7 @@ import {
 } from "../../src/cli/init";
 import { runSkill } from "../../src/cli/skill";
 import { runUpdate } from "../../src/cli/update";
+import type { ShadcnBase } from "../../src/core/bases";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
 import {
   type ColorScheme,
@@ -2748,7 +2749,7 @@ describe("project detection", () => {
         "init",
         "--yes",
         "--base",
-        "radix",
+        "base",
         "--css-variables",
         "--no-monorepo",
         "--preset",
@@ -3275,7 +3276,7 @@ describe("an app with its own styles and no components.json", () => {
     expect(read("src/styles/app.css")).toBe(OWN_CSS);
     expect(JSON.parse(read("components.json"))).toEqual({
       $schema: "https://ui.shadcn.com/schema.json",
-      style: "radix-nova",
+      style: "base-nova",
       rsc: false,
       tsx: true,
       tailwind: {
@@ -3520,6 +3521,142 @@ describe("an app with its own styles and no components.json", () => {
     const before = snapshot();
     expect(await init()).toMatchObject({ exitCode: 2 });
     expect(snapshot()).toEqual(before);
+  });
+});
+
+describe("the library of the components", () => {
+  const RADIX = 'import { Dialog } from "radix-ui";\n';
+  const ARIA = 'import { Button } from "react-aria-components";\n';
+  const BASE = 'import { Combobox } from "@base-ui/react/combobox";\n';
+  const STYLED = `@import "tailwindcss";\n${DARK_CSS}`;
+  const writeAppWith = (files: Record<string, string>, css = BARE_CSS) => {
+    writeProject({ css });
+    rmSync(join(app, "components.json"));
+    for (const [path, text] of Object.entries(files)) write(path, text);
+  };
+  /** The base that a dry run names, and the style that init writes itself. */
+  const readBases = async (options: Partial<InitOptions> = {}) => {
+    const plan = await init({ dryRun: true, ...options });
+    write("src/styles/app.css", STYLED);
+    const result = await init(options);
+    return {
+      plan: plan.nextSteps.join("\n"),
+      style: result.ok
+        ? (JSON.parse(read("components.json")) as { style: string }).style
+        : null,
+    };
+  };
+
+  it.each<[string, Record<string, string>, ShadcnBase, string]>([
+    ["no components", {}, "base", "Base UI"],
+    ["Radix", { "src/dialog.tsx": RADIX }, "radix", "Radix"],
+    [
+      "a package of Radix in another folder",
+      { "lib/slot.ts": 'export * from "@radix-ui/react-slot";\n' },
+      "radix",
+      "Radix",
+    ],
+    ["Aria", { "src/button.tsx": ARIA }, "aria", "React Aria"],
+    ["Base UI", { "src/combobox.tsx": BASE }, "base", "Base UI"],
+    [
+      "UI SDK",
+      { "src/a.tsx": 'import { Button } from "@ui-sdk/react/button";\n' },
+      "ui-sdk",
+      "UI SDK",
+    ],
+    [
+      "Radix and the combobox of shadcn, which imports Base UI",
+      { "src/dialog.tsx": RADIX, "src/combobox.tsx": BASE },
+      "radix",
+      "Radix",
+    ],
+    [
+      "Radix only in a comment, a package, and built files",
+      {
+        "src/note.ts": `// ${RADIX}`,
+        "node_modules/x/index.js": RADIX,
+        "dist/index.js": RADIX,
+        "deck/package.json": "{}",
+        "deck/a.tsx": RADIX,
+      },
+      "base",
+      "Base UI",
+    ],
+  ])("is the one of an app with %s", async (_name, files, base, name) => {
+    writeAppWith(files);
+    const { plan, style } = await readBases();
+    expect(plan).toContain(`The components are for ${name}.`);
+    expect(style).toBe(`${base}-nova`);
+  });
+
+  it("passes it to shadcn init", async () => {
+    writeAppWith({ "src/button.tsx": ARIA });
+    const run = createRun();
+    await init({}, { run });
+    const [, args = []] = run.mock.calls[0]!;
+    expect(args[args.indexOf("--base") + 1]).toBe("aria");
+  });
+
+  it("asks about two of them, and --base answers", async () => {
+    writeAppWith({ "src/dialog.tsx": RADIX, "src/button.tsx": ARIA });
+    const before = snapshot();
+    const run = createRun();
+    const stopped = await init({}, { run });
+    expect(stopped).toMatchObject({
+      exitCode: 2,
+      diagnostics: [
+        {
+          id: "init.missing-flag",
+          message: expect.stringContaining("--base radix or --base aria"),
+        },
+      ],
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+    expect((await init({ base: "base" })).diagnostics[0]?.id).toBe(
+      "init.wrong-base",
+    );
+    expect(snapshot()).toEqual(before);
+
+    const selectBase = vi.fn(async () => "aria" as const);
+    const plan = await init(
+      { yes: false, dryRun: true },
+      {
+        terminal: { env: {}, stdinIsTTY: true, stdoutIsTTY: true },
+        selectBase,
+      },
+    );
+    expect(selectBase).toHaveBeenCalledWith(["radix", "aria"]);
+    expect(plan.nextSteps.join("\n")).toContain("for React Aria.");
+    expect((await readBases({ base: "radix" })).style).toBe("radix-nova");
+  });
+
+  it("does not change with --base", async () => {
+    writeAppWith({ "src/dialog.tsx": RADIX }, STYLED);
+    const before = snapshot();
+    expect(await init({ base: "base" })).toMatchObject({
+      exitCode: 2,
+      diagnostics: [{ id: "init.wrong-base" }],
+    });
+    expect(snapshot()).toEqual(before);
+    expect(await init({ base: "radix" })).toMatchObject({ exitCode: 0 });
+    const components = read("components.json");
+    expect(await init({ base: "base" })).toMatchObject({
+      exitCode: 2,
+      diagnostics: [{ id: "init.wrong-base", file: "components.json" }],
+    });
+    expect(await init({ base: "radix" })).toMatchObject({ exitCode: 0 });
+    expect(await init()).toMatchObject({ exitCode: 0 });
+    expect(read("components.json")).toBe(components);
+  });
+
+  it("needs Tailwind CSS", async () => {
+    writeAppWith({}, DARK_CSS);
+    writeJson("package.json", { devDependencies: { vite: "8.4.4" } });
+    expect(await init({ base: "base" })).toMatchObject({
+      exitCode: 2,
+      diagnostics: [{ id: "init.no-tailwind" }],
+    });
   });
 });
 
