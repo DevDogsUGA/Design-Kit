@@ -34,10 +34,8 @@ import {
   CONFIG_FILE_NAME,
   DEFAULT_PATHS,
   DEFAULT_STARTER_COMPONENTS,
-  DEFAULT_VINEXT_ROUTES,
   type DesignKitConfig,
   DesignKitConfigError,
-  type Framework,
   readDesignKitConfig,
   validateDesignKitConfig,
   writeDesignKitConfig,
@@ -50,7 +48,6 @@ import {
 } from "../core/notifier";
 import {
   type ComponentsConfig,
-  detectFramework,
   detectPackageManager,
   detectPackageManagerMetadata,
   findGitRoot,
@@ -58,12 +55,18 @@ import {
   findMissingAliases,
   formatDesignKitCommand,
   formatLocalCommand,
+  listPackages,
   namesFile,
   type PackageManager,
   readComponentsConfig,
   resolveTsconfigAlias,
 } from "../core/paths";
 import { STATE_FOLDER } from "../core/recovery";
+import {
+  findStorybookFramework,
+  REACT_VITE,
+  storybookUsesVite,
+} from "../core/storybook-framework";
 import {
   findImportedFile,
   moduleExports,
@@ -84,7 +87,9 @@ import {
 } from "../core/theme-files";
 import { FileConflict, withFileTransaction } from "../core/transaction";
 import { KIT_VERSION } from "../core/version";
+import { REVIEW_ADDON } from "../storybook/review-settings";
 import { hasToken, parseTheme } from "../theme/parse";
+import { detectFramework, findPlugin } from "../plugins";
 import { hasCode } from "../review/lock";
 import { findStories } from "../vitest/story-coverage";
 import {
@@ -103,6 +108,7 @@ import {
   hasThemeSwitcher,
   localCommand,
   type Manifest,
+  otherFramework,
   normalizePath,
   readCnAlias,
   readManifest,
@@ -130,7 +136,8 @@ export interface InitOptions extends SharedCliOptions {
    * design-kit.json, or detects them from the theme CSS.
    */
   colorSchemes?: ColorScheme[];
-  framework?: Framework;
+  /** Any name. Default: what a plugin in `src/plugins/` detects. */
+  framework?: string;
   packageManager?: PackageManager;
   /** Default: "auto", which configures `cn` when the theme has custom names. */
   customTokens?: "auto" | "on" | "off";
@@ -218,16 +225,29 @@ async function initialize(
       message: `${appDir} has no package.json.`,
     });
   }
-  const framework = options.framework ?? detectFramework(appDir);
-  if (!framework) {
+  const framework = options.framework ?? detectFramework(appDir) ?? undefined;
+  const plugin = findPlugin(framework);
+  const packageManager = options.packageManager ?? detectPackageManager(appDir);
+  /** Null for React with Vite, which the kit sets up itself. */
+  const ownStorybook = otherFramework(appDir);
+  const usesReactVite =
+    findStorybookFramework(appDir) === REACT_VITE ||
+    (plugin !== null && !usesOtherLibrary(appDir));
+  if (ownStorybook === null && !usesReactVite) {
+    const { command, args } = downloadCommand(
+      appDir,
+      packageManager,
+      "storybook@latest",
+      ["init"],
+    );
     return failedResult(result, 2, {
       id: "init.unsupported-project",
-      message:
-        "package.json lists neither vite nor vinext. Design-Kit supports only those two.",
+      message: `The app has no Storybook, and Design-Kit installs it only for React with Vite or vinext. Run "${[command, ...args].join(" ")}" first, which finds the Storybook package for the framework of this app. Then run init again. Nothing was changed.`,
       file: "package.json",
     });
   }
-  const packageManager = options.packageManager ?? detectPackageManager(appDir);
+  const hasStoryTests =
+    ownStorybook === null || storybookUsesVite(appDir, ownStorybook);
   // Check this before the first write, so an invalid file changes nothing.
   const existingConfig = existsSync(join(appDir, CONFIG_FILE_NAME))
     ? readDesignKitConfig(appDir)
@@ -266,7 +286,11 @@ async function initialize(
   }
   const plan =
     !components.ok && components.reason === "missing"
-      ? planComponentsFile(appDir, framework, existingConfig?.paths.theme)
+      ? planComponentsFile(
+          appDir,
+          plugin?.rsc ?? false,
+          existingConfig?.paths.theme,
+        )
       : null;
   if (plan?.kind === "stop") {
     return failedResult(result, 2, {
@@ -406,6 +430,8 @@ async function initialize(
     appDir,
     packageManager,
     hasThemeSwitcher: hasThemeSwitcher(colorSchemes),
+    ownStorybook,
+    hasStoryTests,
     withCn: localUtils === null,
     run: options.install && !dryRun ? run : null,
     result,
@@ -443,13 +469,19 @@ async function initialize(
     ]),
   );
 
-  const hasUnitProject = await configureVitest(
-    files,
-    readAliases(appDir, components.ok ? components.config : undefined),
-    cnAlias ? cnPlugin : null,
-    result,
-  );
-  configurePackageJson(files, hasUnitProject, options.prepare ?? true);
+  const hasUnitProject =
+    hasStoryTests &&
+    (await configureVitest(
+      files,
+      readAliases(appDir, components.ok ? components.config : undefined),
+      cnAlias ? cnPlugin : null,
+      result,
+    ));
+  configurePackageJson(files, {
+    hasUnitProject,
+    hasStoryTests,
+    addPrepare: options.prepare ?? true,
+  });
   await configureEslint(files, cnAlias, localUtils === null, result);
   checkTsconfigFiles(files, result);
 
@@ -536,6 +568,23 @@ async function initialize(
     }
   }
 
+  if (plugin === null)
+    result.nextSteps.push(
+      `Design-Kit has no plugin for ${framework === undefined ? "the framework of this app" : `the framework "${framework}"`}. So the studio shows no pages of the site, and "add" writes no stories. Everything else works.`,
+    );
+  if (!hasStoryTests)
+    result.nextSteps.push(
+      `Storybook uses ${ownStorybook}, which does not build with Vite, so there are no story tests in the terminal. The checks in the studio still run.`,
+    );
+  if (ownStorybook !== null) {
+    const main = findConfigFile(appDir, ".storybook/main");
+    const text = main === null ? null : files.read(main);
+    if (main !== null && !text?.includes("@devdogsuga/design-kit/"))
+      result.nextSteps.push(
+        `init did not change ${main}. Add "${REVIEW_ADDON}" as the last addon there, or use createStorybookMain({ framework: "${ownStorybook}" }) from "@devdogsuga/design-kit/storybook/base". The preview file can use createStorybookPreview from the same entry.`,
+      );
+  }
+
   // 15. Run doctor. Its findings do not change the exit code.
   if (!dryRun) {
     const { diagnostics } = await runDoctor(
@@ -553,6 +602,20 @@ async function initialize(
     return { ...result, ok: false, exitCode: added.exitCode };
   }
   return result;
+}
+
+/** Packages of a library for user interfaces that is not React. */
+const OTHER_LIBRARIES = [
+  ...["vue", "svelte", "solid-js", "preact", "lit", "astro", "@angular/core"],
+  ...["@builder.io/qwik", "@qwik.dev/core"],
+];
+
+/** True for an app that has such a library and does not list React. */
+function usesOtherLibrary(appDir: string): boolean {
+  const packages = listPackages(appDir);
+  return (
+    !("react" in packages) && OTHER_LIBRARIES.some((name) => name in packages)
+  );
 }
 
 /** Returns null when a run that cannot prompt lacks --components and --yes. */
@@ -636,7 +699,7 @@ function themePath(components: ComponentsConfig | undefined): string {
 
 function createConfig(
   appDir: string,
-  framework: Framework,
+  framework: string | undefined,
   components: ComponentsConfig | undefined,
   colorSchemes: ColorScheme[],
 ): DesignKitConfig {
@@ -644,7 +707,7 @@ function createConfig(
   const paths = {
     ...DEFAULT_PATHS,
     ui: normalizePath(ui ?? DEFAULT_PATHS.ui),
-    routes: framework === "vinext" ? DEFAULT_VINEXT_ROUTES : "src/routes",
+    routes: findPlugin(framework)?.routes ?? DEFAULT_PATHS.routes,
     hooks: normalizePath(hooks ?? DEFAULT_PATHS.hooks),
     theme: themePath(components),
   };
@@ -654,7 +717,7 @@ function createConfig(
     $schema: "./node_modules/@devdogsuga/design-kit/schema.json",
     schemaVersion: 1,
     kitVersion: KIT_VERSION,
-    framework,
+    ...(framework !== undefined && { framework }),
     colorSchemes,
     paths,
     ...(exclude.length > 0 ? { storyCoverage: { exclude } } : {}),
@@ -843,6 +906,9 @@ async function installPackages(context: {
   appDir: string;
   packageManager: PackageManager;
   hasThemeSwitcher: boolean;
+  /** The framework package of a Storybook that is not for React with Vite. */
+  ownStorybook: string | null;
+  hasStoryTests: boolean;
   /** False for a project with its own cn helper. */
   withCn: boolean;
   /** Null when this run must not install anything. */
@@ -871,12 +937,12 @@ async function installPackages(context: {
   const devDependencies = missing(
     [
       { name: "@devdogsuga/design-kit", version: KIT_VERSION },
-      ...STORYBOOK_PACKAGES.filter(
-        (name) =>
-          context.hasThemeSwitcher || name !== "@storybook/addon-themes",
-      ).map((name) => ({ name, version: STORYBOOK_VERSION })),
+      ...storybookPackages(context).map((name) => ({
+        name,
+        version: STORYBOOK_VERSION,
+      })),
       { name: "storybook-addon-tag-badges", version: TAG_BADGES_VERSION },
-      ...vitestPackages(appDir, manifest),
+      ...vitestPackages(appDir, manifest, context.hasStoryTests),
     ],
     "dependencies",
     "devDependencies",
@@ -938,8 +1004,34 @@ function quoteScriptPath(path: string): string {
   return `"${path.replace(/["\\$`]/g, "\\$&")}"`;
 }
 
+/** Every package that has to have one version with Storybook. */
+function storybookPackages({
+  hasThemeSwitcher,
+  hasStoryTests,
+  ownStorybook,
+}: {
+  hasThemeSwitcher: boolean;
+  hasStoryTests: boolean;
+  ownStorybook: string | null;
+}): string[] {
+  const unused = [
+    ...(hasThemeSwitcher ? [] : ["@storybook/addon-themes"]),
+    ...(hasStoryTests ? [] : ["@storybook/addon-vitest"]),
+    ...(ownStorybook === null ? [] : [REACT_VITE]),
+  ];
+  return [
+    ...STORYBOOK_PACKAGES.filter((name) => !unused.includes(name)),
+    // Other packages have versions of their own.
+    ...(ownStorybook?.startsWith("@storybook/") ? [ownStorybook] : []),
+  ];
+}
+
 /** `@vitest/browser-playwright` must have the same version as Vitest. */
-function vitestPackages(appDir: string, manifest: Manifest): WantedPackage[] {
+function vitestPackages(
+  appDir: string,
+  manifest: Manifest,
+  hasStoryTests: boolean,
+): WantedPackage[] {
   const declared =
     manifest.devDependencies?.vitest ?? manifest.dependencies?.vitest;
   const version =
@@ -950,9 +1042,13 @@ function vitestPackages(appDir: string, manifest: Manifest): WantedPackage[] {
     peerDependencies.vitest.split("||").at(-1)!.trim();
   return [
     ...(declared ? [] : [{ name: "vitest", version }]),
-    { name: "@vitest/browser-playwright", version },
-    // A peer of the package above. Yarn does not install peers.
-    { name: "playwright" },
+    ...(hasStoryTests
+      ? [
+          { name: "@vitest/browser-playwright", version },
+          // A peer of the package above. Yarn does not install peers.
+          { name: "playwright" },
+        ]
+      : []),
   ];
 }
 
@@ -2045,8 +2141,11 @@ export default defineConfig({${hasAlias ? `\n  resolve: {\n    alias: ${renderIt
 
 function configurePackageJson(
   files: ProjectFiles,
-  hasUnitProject: boolean,
-  addPrepare: boolean,
+  {
+    hasUnitProject,
+    hasStoryTests,
+    addPrepare,
+  }: { hasUnitProject: boolean; hasStoryTests: boolean; addPrepare: boolean },
 ): void {
   const text = files.read("package.json")!;
   const { scripts = {}, imports = {} } = parse(text) as Manifest;
@@ -2060,12 +2159,17 @@ function configurePackageJson(
     ".storybook/preview.ts";
   const specifier = "#.storybook/preview";
   setDefault(["imports", specifier], imports[specifier], `./${preview}`);
-  for (const [name, command] of [
+  const wantedScripts: [name: string, command: string][] = [
     ["storybook", "storybook dev -p 6006"],
     ["build-storybook", "storybook build"],
-    ["test:stories", "vitest run --project storybook --passWithNoTests"],
     ["review", "design-kit review"],
-  ] as const) {
+  ];
+  if (hasStoryTests)
+    wantedScripts.splice(2, 0, [
+      "test:stories",
+      "vitest run --project storybook --passWithNoTests",
+    ]);
+  for (const [name, command] of wantedScripts) {
     setDefault(["scripts", name], scripts[name], command);
   }
 
@@ -2484,7 +2588,14 @@ function renderFoundations(
   foundations: string,
   theme: string,
 ): string {
-  const template = readTemplate("Foundations.mdx");
+  const template =
+    otherFramework(appDir) === null
+      ? readTemplate("Foundations.mdx")
+      : replaceOnce(
+          readTemplate("Foundations.mdx"),
+          '"@devdogsuga/design-kit/storybook"',
+          '"@devdogsuga/design-kit/storybook/blocks"',
+        );
   const entries = existsSync(join(appDir, theme))
     ? resolveThemeCssEntries([theme], appDir)
     : [];

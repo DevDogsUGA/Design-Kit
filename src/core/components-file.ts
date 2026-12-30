@@ -1,7 +1,6 @@
 import { globSync, readFileSync } from "node:fs";
 import { basename, join, normalize, sep } from "node:path";
 import postcss from "postcss";
-import type { Framework } from "./config";
 import {
   type ComponentsConfigResult,
   findAliasPrefix,
@@ -32,7 +31,7 @@ export type ComponentsPlan =
  */
 export function planComponentsFile(
   appDir: string,
-  framework: Framework,
+  rsc: boolean,
   configuredTheme: string | undefined,
 ): ComponentsPlan {
   const files = findStyleFiles(appDir);
@@ -83,7 +82,7 @@ export function planComponentsFile(
     {
       $schema: "https://ui.shadcn.com/schema.json",
       style: "radix-nova",
-      rsc: framework === "vinext",
+      rsc,
       tsx: true,
       tailwind: {
         config: "",

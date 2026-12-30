@@ -21,8 +21,6 @@ import { formatDesignKitCommand, type PackageManager } from "./paths";
 
 export const CONFIG_FILE_NAME = "design-kit.json";
 
-export type Framework = "vite" | "vinext";
-
 export type { ColorScheme };
 
 /** Every color scheme, in the order that `init` writes them. */
@@ -32,7 +30,12 @@ export interface DesignKitConfig {
   $schema?: string;
   schemaVersion: 1;
   kitVersion: string;
-  framework: Framework;
+  /**
+   * `src/plugins/` has what the kit knows about a framework. With another name,
+   * or without one, the site preview and the generated stories of `add` are
+   * missing.
+   */
+  framework?: string;
   /** Missing in a config from 0.1.0. Then a dark theme in the CSS decides. */
   colorSchemes?: ColorScheme[];
   paths: DesignKitPaths;
@@ -92,8 +95,7 @@ export interface DesignKitPaths {
 
 /**
  * Default folders. `theme` has no default because it comes from
- * `tailwind.css` in components.json. A vinext project uses
- * `DEFAULT_VINEXT_ROUTES` for `routes`.
+ * `tailwind.css` in components.json. A framework can have another `routes`.
  */
 export const DEFAULT_PATHS: Readonly<Omit<DesignKitPaths, "theme">> = {
   draft: "src/components/ui-draft",
@@ -103,8 +105,6 @@ export const DEFAULT_PATHS: Readonly<Omit<DesignKitPaths, "theme">> = {
   hooks: "src/hooks",
   foundations: "src/design",
 };
-
-export const DEFAULT_VINEXT_ROUTES = "src/app";
 
 /** Components that `init` selects by default. */
 export const DEFAULT_STARTER_COMPONENTS: readonly string[] = [
@@ -330,9 +330,10 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
 
   const errors: string[] = [];
   checkKeys(value, "", errors, {
-    required: ["schemaVersion", "kitVersion", "framework", "paths"],
+    required: ["schemaVersion", "kitVersion", "paths"],
     optional: [
       "$schema",
+      "framework",
       "colorSchemes",
       "storyCoverage",
       "review",
@@ -356,10 +357,9 @@ export function validateDesignKitConfig(value: unknown): ConfigValidation {
   }
   if (
     "framework" in value &&
-    value.framework !== "vite" &&
-    value.framework !== "vinext"
+    (typeof value.framework !== "string" || value.framework === "")
   ) {
-    errors.push('framework must be "vite" or "vinext".');
+    errors.push('framework must be a name, such as "vite".');
   }
   if ("colorSchemes" in value) checkColorSchemes(value.colorSchemes, errors);
   if ("paths" in value) checkPaths(value.paths, errors);

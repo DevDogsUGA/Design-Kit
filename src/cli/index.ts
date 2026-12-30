@@ -17,11 +17,7 @@ import {
   type RunAddFn,
   type SharedCliOptions,
 } from "../core/cli-types";
-import {
-  COLOR_SCHEMES,
-  type ColorScheme,
-  type Framework,
-} from "../core/config";
+import { COLOR_SCHEMES, type ColorScheme } from "../core/config";
 import {
   checkLocalDrift,
   checkNpmLatest,
@@ -108,7 +104,7 @@ export function createCli(
 
   program
     .command("init")
-    .description("Set up Design-Kit in a Vite or vinext app.")
+    .description("Set up Design-Kit in an app.")
     .option(
       "--components <list>",
       'Comma-separated starter components, or "none".',
@@ -122,8 +118,8 @@ export function createCli(
     .addOption(
       new Option(
         "--framework <name>",
-        "Framework. Default: detected from package.json.",
-      ).choices(["vite", "vinext"]),
+        'Framework, such as "vite" or "vinext". Default: detected from package.json.',
+      ).argParser(parseFramework),
     )
     .addOption(
       new Option(
@@ -155,7 +151,7 @@ export function createCli(
         flags: SharedFlags & {
           components?: string[] | "none";
           colorSchemes?: ColorScheme[];
-          framework?: Framework;
+          framework?: string;
           packageManager?: PackageManager;
           customTokens: "auto" | "on" | "off";
           install: boolean;
@@ -607,6 +603,12 @@ function parseComponents(value: string): string[] | "none" {
     );
   }
   return names;
+}
+
+function parseFramework(value: string): string {
+  const name = value.trim();
+  if (name === "") throw new InvalidArgumentError("Pass a name.");
+  return name;
 }
 
 function parseColorSchemes(value: string): ColorScheme[] {

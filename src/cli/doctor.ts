@@ -56,7 +56,13 @@ import {
 } from "../core/stories";
 import { compareStoryCss } from "../core/story-css";
 import { readThemeCssFiles } from "../core/theme-files";
+import {
+  findStorybookFramework,
+  REACT_VITE,
+} from "../core/storybook-framework";
 import { kitDriftNotice } from "../core/version";
+import { resolveVite } from "../core/vite";
+import { findPlugin } from "../plugins";
 import {
   approvalPath,
   hashSource,
@@ -339,16 +345,11 @@ function checkStorybookFiles(
   const main = findConfigFile(appDir, ".storybook/main");
   const mainText = (main !== null && readText(join(appDir, main))) || "";
   const hasMain = /\bcreateStorybookMain\b/.test(mainText);
-  const hasViteConfig = /\bcreateStorybookViteConfig\b/.test(mainText);
-  if (config.framework === "vinext" && !hasMain && !hasViteConfig) {
-    diagnostics.push({
-      id: "storybook.vinext-filter",
-      severity: "error",
-      message:
-        "Storybook cannot build with the vinext plugins. Use createStorybookMain or createStorybookViteConfig from @devdogsuga/design-kit/storybook.",
-      file: main ?? ".storybook/main.ts",
-    });
-  }
+  const problem = findPlugin(config.framework)?.check?.({
+    file: main,
+    text: mainText,
+  });
+  if (problem) diagnostics.push(problem);
   if (!hasMain && !mainText.includes(REVIEW_ADDON)) {
     diagnostics.push({
       id: "storybook.addon",
@@ -840,7 +841,7 @@ async function evaluateCn(
 ): Promise<{ outputs: Record<string, string> } | { error: string }> {
   let vite: string;
   try {
-    vite = createRequire(join(appDir, "package.json")).resolve("vite");
+    vite = resolveVite(appDir);
   } catch {
     return { error: "Vite is not installed in the project." };
   }
@@ -1011,7 +1012,9 @@ function checkDarkTheme(
     // Someone who edited the file may have added a decorator that works.
     !hasHash(
       readText(join(appDir, file)) ?? "",
-      sha256(renderPreview(appDir, paths, colorSchemes)),
+      sha256(
+        renderPreview(appDir, paths, colorSchemes, otherFramework(appDir)),
+      ),
     )
   ) {
     return;
@@ -1983,7 +1986,23 @@ export const SKILL_SHIM_FILES: readonly string[] = SKILL_SHIMS.map(
   ({ path }) => path,
 );
 
+const REACT_ENTRY = "@devdogsuga/design-kit/storybook";
+const BASE_ENTRY = "@devdogsuga/design-kit/storybook/base";
 const STORYBOOK_THEME_IMPORT = "../src/styles/app.css";
+
+/**
+ * The framework package of an app whose Storybook is not for React with Vite.
+ * Null for that one, which `REACT_ENTRY` loads itself, and without Storybook.
+ */
+export function otherFramework(appDir: string): string | null {
+  const framework = findStorybookFramework(appDir);
+  return framework === REACT_VITE ? null : framework;
+}
+
+const withEntry = (framework: string | null, content: string): string =>
+  framework === null
+    ? content
+    : replaceOnce(content, `"${REACT_ENTRY}"`, `"${BASE_ENTRY}"`);
 
 export interface RenderedTemplate {
   /** Relative to the app directory, with forward slashes. */
@@ -2007,22 +2026,27 @@ export function renderManagedTemplates(
   });
   const colorSchemes =
     config.colorSchemes ?? detectColorSchemes(appDir, paths.theme);
+  const framework = otherFramework(appDir);
   return [
     {
       path: ".storybook/main.ts",
-      content: renderMain(
-        paths,
-        colorSchemes,
-        config.disableTelemetry === true,
+      content: withEntry(
+        framework,
+        renderMain(
+          paths,
+          colorSchemes,
+          config.disableTelemetry === true,
+          framework,
+        ),
       ),
     },
     {
       path: ".storybook/preview.ts",
-      content: renderPreview(appDir, paths, colorSchemes),
+      content: renderPreview(appDir, paths, colorSchemes, framework),
     },
     {
       path: ".storybook/manager.ts",
-      content: readTemplate("storybook/manager.ts"),
+      content: withEntry(framework, readTemplate("storybook/manager.ts")),
     },
     {
       path: posix.join(paths.foundations, "design-kit.test.ts"),
@@ -2071,6 +2095,7 @@ function renderMain(
   paths: DesignKitPaths,
   colorSchemes: readonly ColorScheme[],
   disableTelemetry: boolean,
+  framework: string | null,
 ): string {
   const template = readTemplate("storybook/main.ts");
   // The files for light alone and for both schemes are the same as in 0.1.0.
@@ -2078,7 +2103,7 @@ function renderMain(
     ? 'colorSchemes: ["dark"]'
     : `hasDarkMode: ${hasThemeSwitcher(colorSchemes)}`;
   const folders = foldersOutsideSrc(paths);
-  if (folders.length === 0 && !disableTelemetry) {
+  if (folders.length === 0 && !disableTelemetry && framework === null) {
     return replaceOnce(template, "hasDarkMode: true", option);
   }
   const stories = ["src", ...folders].flatMap((folder) => [
@@ -2088,6 +2113,9 @@ function renderMain(
   // One line with both options is longer than 80 columns, so Prettier would
   // split it.
   const lines = [
+    ...(framework === null
+      ? []
+      : [`  framework: ${JSON.stringify(framework)},\n`]),
     `  ${option},\n`,
     ...(disableTelemetry ? ["  disableTelemetry: true,\n"] : []),
     ...(folders.length > 0
@@ -2160,12 +2188,13 @@ function renderPreview(
   appDir: string,
   paths: DesignKitPaths,
   colorSchemes: readonly ColorScheme[],
+  framework: string | null,
 ): string {
   const theme = relativeImport(".storybook", paths.theme);
   if (hasThemeSwitcher(colorSchemes)) {
     return renderSwitcher(
       replaceOnce(
-        readTemplate("storybook/preview.ts"),
+        withEntry(framework, readTemplate("storybook/preview.ts")),
         STORYBOOK_THEME_IMPORT,
         theme,
       ),
@@ -2174,7 +2203,7 @@ function renderPreview(
   }
   // This file must not import @storybook/addon-themes, because init does not
   // install it for a single scheme.
-  return `import { createStorybookPreview } from "@devdogsuga/design-kit/storybook";
+  return `import { createStorybookPreview } from "${framework === null ? REACT_ENTRY : BASE_ENTRY}";
 
 import ${JSON.stringify(theme)};
 

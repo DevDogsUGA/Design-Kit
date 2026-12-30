@@ -68,6 +68,7 @@ import {
   sha256,
 } from "../core/transaction";
 import { SHADCN_VERSION } from "../core/upstream";
+import { findPlugin } from "../plugins";
 import { findStories, LOADED_STORY } from "../vitest/story-coverage";
 import { StoryMetaError } from "../vitest/story-meta";
 import {
@@ -270,6 +271,12 @@ async function add(
   if ("diagnostic" in project) return refuse(result, 2, project.diagnostic);
 
   const { paths } = project;
+  if (options.stories && findPlugin(project.config.framework) === null) {
+    options = { ...options, stories: false };
+    result.nextSteps.push(
+      "Design-Kit has no plugin for the framework of this app, so add writes no story. Write a story beside each new component.",
+    );
+  }
   if (resolve(paths.appDir, project.components.theme) !== paths.theme) {
     return refuse(result, 2, {
       ...errorDiagnostic(

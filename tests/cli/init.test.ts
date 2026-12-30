@@ -2505,6 +2505,103 @@ describe("project detection", () => {
     expect(Object.keys(snapshot())).toEqual(["package.json"]);
   });
 
+  /** An app that already ran `storybook init` for a framework. */
+  const writeOtherApp = (framework: string, main = true) => {
+    writeProject({
+      packageJson: {
+        dependencies: { vue: "3.6.0" },
+        devDependencies: {
+          ...{ storybook: "11.0.7", [framework]: "11.0.7" },
+          vitest: "5.1.2",
+        },
+      },
+    });
+    if (main)
+      write(
+        ".storybook/main.ts",
+        `export default { framework: "${framework}", stories: ["../src/**/*.stories.ts"] };\n`,
+      );
+  };
+
+  it.each([
+    { dependencies: { next: "16.0.0" }, devDependencies: {} },
+    { dependencies: { vue: "3.6.0" }, devDependencies: { vite: "8.4.4" } },
+  ])("asks for Storybook first and changes nothing: %j", async (packages) => {
+    writeProject({ packageJson: packages });
+    const before = snapshot();
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({ exitCode: 2, ok: false });
+    expect(result.diagnostics[0]!.message).toContain("storybook@latest init");
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("sets up an app that has Storybook and no plugin", async () => {
+    writeOtherApp("@storybook/vue3-vite", false);
+    const run = createRun();
+    const result = await init({}, { run });
+    expect(result).toMatchObject({ exitCode: 0, ok: true });
+    expect(readDesignKitConfig(app)).not.toHaveProperty("framework");
+    expect(read(".storybook/main.ts")).toContain(
+      'from "@devdogsuga/design-kit/storybook/base"',
+    );
+    expect(read(".storybook/main.ts")).toContain(
+      'framework: "@storybook/vue3-vite"',
+    );
+    for (const file of ["preview.ts", "manager.ts"])
+      expect(read(`.storybook/${file}`)).toContain(
+        '"@devdogsuga/design-kit/storybook/base"',
+      );
+    const packages = installedPackages(run).join(" ");
+    expect(packages).toContain("@storybook/addon-vitest@11.0.7");
+    expect(packages).not.toContain("@storybook/react-vite");
+    expect(result.nextSteps.join("\n")).toContain("no plugin for");
+    expect(readPackage().scripts["test:stories"]).toContain("vitest run");
+  });
+
+  it("keeps the config of Storybook and says what to add", async () => {
+    writeOtherApp("@storybook/vue3-vite");
+    const before = read(".storybook/main.ts");
+    const result = await init();
+    expect(result.exitCode).toBe(0);
+    expect(read(".storybook/main.ts")).toBe(before);
+    expect(result.nextSteps.join("\n")).toContain(
+      'createStorybookMain({ framework: "@storybook/vue3-vite" })',
+    );
+  });
+
+  it("leaves the story tests out when Storybook has no Vite", async () => {
+    writeOtherApp("@storybook/angular");
+    const run = createRun();
+    const before = read("vitest.config.ts");
+    const result = await init({}, { run });
+    expect(result.exitCode).toBe(0);
+    const packages = installedPackages(run).join(" ");
+    expect(packages).not.toContain("addon-vitest");
+    expect(packages).not.toContain("playwright");
+    expect(readPackage().scripts).not.toHaveProperty("test:stories");
+    expect(read("vitest.config.ts")).toBe(before);
+    expect(result.nextSteps.join("\n")).toContain("does not build with Vite");
+  });
+
+  it("writes any name of --framework", async () => {
+    writeOtherApp("@storybook/vue3-vite");
+    expect((await init({ framework: "nuxt" })).exitCode).toBe(0);
+    expect(readDesignKitConfig(app).framework).toBe("nuxt");
+  });
+
+  it("treats an app with Vite+ as an app with Vite", async () => {
+    writeProject({
+      packageJson: {
+        dependencies: { react: "19.3.1" },
+        devDependencies: { "vite-plus": "1.3.0" },
+      },
+    });
+    expect((await init()).exitCode).toBe(0);
+    expect(readDesignKitConfig(app).framework).toBe("vite");
+  });
+
   it("exits 2 for an invalid design-kit.json and changes nothing", async () => {
     writeProject();
     write("design-kit.json", "{}\n");
@@ -3486,7 +3583,7 @@ describe("design-kit init", () => {
     ["--color-schemes", "sepia"],
     ["--color-schemes", "dark,dark"],
     ["--color-schemes", "light,dark,light"],
-    ["--framework", "next"],
+    ["--framework", " "],
     ["--custom-tokens", "maybe"],
     ["--package-manager", "deno"],
     ["--components", ","],
@@ -3526,7 +3623,7 @@ describe("--json with arguments that Commander handles", () => {
   it.each<[string, string[], string]>([
     ["add", ["add", "--json"], "missing required argument 'component'"],
     ["promote", ["--json", "promote"], "unknown option '--json'"],
-    ["init", ["init", "--framework", "unknown", "--json"], "unknown"],
+    ["init", ["init", "--framework", "", "--json"], "--framework"],
     ["init", ["init", "--json", "--components", ","], "separated by commas"],
     [
       "init",

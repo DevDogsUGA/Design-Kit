@@ -3,10 +3,10 @@
  * program as a child, so the app's config, plugins and server code never run
  * inside the command.
  */
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as Vite from "vite";
+import { resolveVite } from "../core/vite";
 import { stopWithReview } from "./stop-with-review";
 import { SiteStartError, wrapCloudflare } from "./site-cloudflare";
 import type { SiteFrameOptions } from "./site-frame";
@@ -86,8 +86,9 @@ async function run({
         server.watcher.emit("change", path);
     },
   });
-  const found = createRequire(join(appDir, "package.json")).resolve("vite");
-  const vite: typeof Vite = await import(pathToFileURL(found).href);
+  const vite: typeof Vite = await import(
+    pathToFileURL(resolveVite(appDir)).href
+  );
   server = await vite.createServer({
     root: appDir,
     clearScreen: false,

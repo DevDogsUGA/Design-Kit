@@ -290,7 +290,7 @@ function readText(host: DetectionHost, file: string): string | undefined {
  * be read. A syntax error still gives the parts that parse, unless `strict` is
  * set.
  */
-function readJsonObject(
+export function readJsonObject(
   host: DetectionHost,
   file: string,
   options: { strict?: boolean } = {},

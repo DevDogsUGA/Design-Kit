@@ -30,7 +30,7 @@ const read = (
       routes: framework === "vite" ? "src/routes" : "src/app",
     },
     ...(pages && { review: { pages } }),
-  });
+  }) ?? [];
 const routes = (...args: Parameters<typeof read>) =>
   read(...args).map(({ route }) => route);
 

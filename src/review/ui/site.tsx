@@ -29,6 +29,8 @@ import { Icon, useSize } from "./ui";
 import { cls, StudioLink } from "./ui";
 import { useAddress } from "./use-address";
 
+const NO_SITE =
+  "The site preview is not available, because Design-Kit cannot list the pages of this app's framework.";
 /** Time for a page to show a component after it opened. */
 const LOOK_MS = 3000;
 
@@ -55,6 +57,13 @@ export function SitePreview({
   // The example is in design-kit.json now.
   const page = missing && pages.find(({ route }) => route === missing.route);
   const isMissing = page?.path === null;
+
+  if (state?.status === "unavailable")
+    return (
+      <div className="message" role="status">
+        <p>{NO_SITE}</p>
+      </div>
+    );
 
   function content() {
     if (state?.status === "failed")
@@ -310,7 +319,8 @@ export function PageDetails({
   tool: Annotations;
   onSent: OnSent;
 }) {
-  const { pages } = useStudio().site;
+  const { state, pages } = useStudio().site;
+  if (state?.status === "unavailable") return null;
   return (
     <div className="scroll">
       {site.pages.map((path) => (

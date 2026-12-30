@@ -17,7 +17,6 @@ import {
   CONFIG_FILE_NAME,
   type DesignKitConfig,
   type DesignKitPaths,
-  type Framework,
 } from "./config";
 import { resolveImportsEntry } from "./theme-files";
 import {
@@ -149,20 +148,13 @@ export function formatDesignKitCommand(
   return formatLocalCommand(appDir, "design-kit", args, packageManager);
 }
 
-/**
- * Reads the framework from `package.json` in `appDir`. `vinext` wins over
- * `vite`, because a vinext project depends on both. Returns null for a project
- * that Design-Kit does not support.
- */
-export function detectFramework(appDir: string): Framework | null {
+/** Every package in `dependencies` and `devDependencies` of the app. */
+export function listPackages(appDir: string): Record<string, unknown> {
   const manifest = readJson(join(appDir, "package.json"));
-  const packages = {
-    ...(manifest?.dependencies as Record<string, string> | undefined),
-    ...(manifest?.devDependencies as Record<string, string> | undefined),
-  };
-  if ("vinext" in packages) return "vinext";
-  if ("vite" in packages) return "vite";
-  return null;
+  return Object.assign(
+    {},
+    ...[manifest?.dependencies, manifest?.devDependencies].filter(isObject),
+  );
 }
 
 /** The name in package.json, or else the name of the folder. */
