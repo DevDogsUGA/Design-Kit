@@ -304,16 +304,14 @@ describe("what the previews show", () => {
     run = 0,
   }) {
     const mine = { ...variation, isApproved };
-    const picked = { item: "tag", key, code, source, run: pickedRun };
-    const args = {
-      picks: [picked],
+    const { waiting, ready, reason } = settlePicks({
+      picks: [{ item: "tag", key, code, source, run: pickedRun }],
       run,
       item: { id: "tag", name: "Tag" },
       review: review("ready", { source: "later", variations: [mine] }),
       shown: isShown ? [mine] : [],
       previews: new Map(found.map((one, index) => [String(index), one])),
-    };
-    const { waiting, ready, reason } = settlePicks(args);
+    });
     return [waiting.length, ready.length, reason];
   }
   it("sends a click after its preview has rendered", () => {
