@@ -118,8 +118,8 @@ export function StoryFrame(
   return (
     <div className="preview waiting" style={size}>
       <p>
-        Storybook starts again, because a new file takes the place of another
-        one. The preview then opens by itself.
+        Storybook starts again, because this preview cannot show the last change
+        without that. It then opens by itself.
       </p>
     </div>
   );

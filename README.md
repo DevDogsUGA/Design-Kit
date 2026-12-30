@@ -167,7 +167,7 @@ Each preview is a page of Storybook at the real width and height of the device, 
 
 In the studio's previews, a link to another page does nothing, and the Agentation toolbar stays off.
 
-When you add a file that takes the place of another one in an import, such as `card.ts` beside `card/index.ts`, Storybook starts again. The same happens when you delete such a file. The previews say so for some seconds and then open by themselves. Your comments, your decisions and an unsaved note stay. The studio takes back a check or an approval of a variation that came shortly before, because it can be about the old file.
+When you add a file that takes the place of another one in an import, such as `card.ts` beside `card/index.ts`, Storybook starts again. The same happens when you delete such a file, and when an install replaces a package with another version. A new package needs no restart. Storybook may also start again after an edit when a plugin of your app gives a different output each time. The previews say so for some seconds and then open by themselves. Your comments, your decisions and an unsaved note stay. The studio takes back a check or an approval of a variation that came shortly before, because it can be about the old file.
 
 The Settings button sets the theme of the studio in this browser, and edits `design-kit.json`. A save changes only the settings that you edited, and keeps your comments. The studio refuses a save while an approval or another Design-Kit command runs. When the generated Storybook files have to change too, the window names the command to run, and says when to start the studio again.
 
