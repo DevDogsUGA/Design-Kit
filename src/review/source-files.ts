@@ -348,7 +348,7 @@ export const needsPackageFiles = (file: string): boolean =>
 
 /** Approvals and designs in the folder of an app, which is the first group. */
 const REVIEW_FILE =
-  /^(.*\/)?(?:design-approvals\/[^/]+\.json|design-review\.json)$/;
+  /^(.*?\/)?(?:design-approvals\/.+\.json|design-review\.json)$/;
 /** The studio writes these too. A commit counts them, so it can hide nothing. */
 const STUDIO_FILE = /^(.*?\/)?(?:\.design-kit\/.+|design-kit\.json)$/;
 /** A path inside a quoted string, or a relative path without quotes. */
@@ -1141,7 +1141,7 @@ export function createSourceFiles(
     /** An approval of an item would otherwise change its own hash. */
     const withoutApprovals = (files: readonly string[]): string[] =>
       [...new Set(files)].filter(
-        (file) => dirname(file) !== approvals || !file.endsWith(".json"),
+        (file) => !isInside(approvals, file) || !file.endsWith(".json"),
       );
 
     /**

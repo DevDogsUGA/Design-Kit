@@ -4686,6 +4686,7 @@ describe("files that count by how Vite loads them", () => {
         "apps/web/design-approvals/other.json": "{}",
         "apps/web/design-review.json": "{}",
         "packages/shared/design-approvals/other.json": "{}",
+        "packages/shared/design-approvals/ui/other.json": "{}",
       },
       "unchanged",
     ],
