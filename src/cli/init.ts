@@ -862,8 +862,6 @@ function findBlockedTarget(
     ...["Foundations.mdx", "contrast.ts", "design-kit.test.ts"].map((name) =>
       posix.join(foundations, name),
     ),
-    posix.join(ui, ".gitkeep"),
-    posix.join(draft, ".gitkeep"),
     ...(options.hasStoryTests
       ? [findConfigFile(appDir, "vitest.config") ?? "vitest.config.ts"]
       : []),
@@ -890,6 +888,10 @@ function findBlockedTarget(
     if (stat && !(isFolder ? stat.isDirectory() : stat.isFile())) return path;
     kinds.set(at, isFolder);
     return null;
+  }
+  for (const folder of [ui, draft]) {
+    const blocked = check(folder, true);
+    if (blocked) return blocked;
   }
   for (const path of targets) {
     const blocked = check(path, false);

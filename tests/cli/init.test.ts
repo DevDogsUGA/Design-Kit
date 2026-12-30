@@ -715,6 +715,14 @@ export const css = [themeCss0, themeCss1];
     expect(read("src/components/ui-draft/.gitkeep")).toBe("");
   });
 
+  it("keeps a .gitkeep directory in a component folder", async () => {
+    writeProject();
+    mkdirSync(join(app, "src/components/ui/.gitkeep"), { recursive: true });
+    expect((await init()).ok).toBe(true);
+    expect(exists("src/components/ui/.gitkeep")).toBe(true);
+    expect(exists("design-kit.json")).toBe(true);
+  });
+
   it("records components without a story, and only once", async () => {
     writeProject();
     for (const file of [
