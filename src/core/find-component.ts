@@ -11,8 +11,8 @@ const COMPONENT_TYPES = [".tsx", ".jsx", ".vue", ".svelte", ".astro"];
 const SCRIPT_TYPES = [".ts", ".js"];
 
 /**
- * Styles, data, images, fonts, media and documents. Such a file is never a
- * component, and it imports nothing that an item depends on.
+ * Styles, data, images, fonts, media and documents that do not count as
+ * components when they are beside a story.
  */
 const PLAIN_FILE = new RegExp(
   `\\.(?:${[

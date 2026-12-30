@@ -24,8 +24,7 @@
  * `onNote` gets what the reader sees that it cannot read: stories that only code
  * names, stories outside the app, and paths in the preview HTML without a file.
  */
-import { readFileSync } from "node:fs";
-import { extname, join, posix, relative } from "node:path";
+import { join, posix, relative } from "node:path";
 import {
   CONFIG_FILE_NAME,
   type DesignKitConfig,
@@ -33,7 +32,6 @@ import {
 } from "../core/config";
 import { toPosixPath } from "../core/stories";
 import { sha256 } from "../core/transaction";
-import { hashSource } from "../review/approval-file";
 import {
   type CommitFiles,
   isInside,
@@ -48,7 +46,6 @@ import {
 } from "../review/sources";
 import {
   findPreviewFiles,
-  isReadableStory,
   type OnNote,
   readStoriesConfig,
 } from "./storybook-files";
@@ -74,11 +71,6 @@ export type ReviewHash =
        * something that is not in here, so equal files prove nothing.
        */
       files: Record<string, string> | null;
-      /**
-       * True for a story of a type that nobody can read here. `files` then has
-       * the story and nothing that it imports.
-       */
-      isOnlyStory?: boolean;
     };
 
 /** By item. The key is the path of its story or MDX file from the root. */
@@ -157,14 +149,10 @@ export async function readReviewHashes({
       return found ? [[file, found]] : [];
     }),
   );
-  const own = all.filter(
-    ({ file }) => !behind.has(file) && isReadableStory(file),
-  );
+  const own = all.filter(({ file }) => !behind.has(file));
   const linked = all.flatMap((item): SourceItem[] => {
     const real = behind.get(item.file)?.file;
-    return real && isReadableStory(real)
-      ? [{ ...item, file: toPosixPath(relative(appDir, real)) }]
-      : [];
+    return real ? [{ ...item, file: toPosixPath(relative(appDir, real)) }] : [];
   });
   const preview = findPreviewFiles(commit, appDir, onNote);
   const reader = createSourceReader({
@@ -184,9 +172,7 @@ export async function readReviewHashes({
       const hidden = link ? null : commit.hiddenBy(real);
       if (hidden !== null)
         return [path, { kind: "unknown", reasons: [hidden], files: null }];
-      const hash = isReadableStory(real)
-        ? describe(sources[file]!, place)
-        : describeOnlyStory(commit.nameOf(real), readFileSync(real));
+      const hash = describe(sources[file]!, place);
       return [path, link ? describeLinked(commit, link, hash) : hash];
     }),
   );
@@ -251,19 +237,8 @@ function describeLinked(
       ...(hash.kind === "unknown" ? hash.reasons : []),
     ],
     files: hash.files && { ...hash.files, ...Object.fromEntries(ids) },
-    ...(hash.kind === "unknown" && hash.isOnlyStory && { isOnlyStory: true }),
   };
 }
-
-/** Without this item, the story could take the place of one that needs a review. */
-const describeOnlyStory = (path: string, content: Buffer): ReviewHash => ({
-  kind: "unknown",
-  isOnlyStory: true,
-  reasons: [
-    `The check cannot read a story of the type "${extname(path)}" or find the files behind it. Write it in TypeScript, JavaScript, MDX, Vue, Svelte or Astro, or take this type out of "stories" in the config of Storybook`,
-  ],
-  files: { [path]: hashSource(content) },
-});
 
 function describe(
   { files: own, standIns = [], problems = [] }: ItemSources,

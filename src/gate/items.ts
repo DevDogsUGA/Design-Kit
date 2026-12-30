@@ -107,15 +107,12 @@ export function listDecideItems(
 ): DecideItems {
   /** The items by reason, because one package can be the reason for all. */
   const unchecked = new Map<string, string[]>();
-  const onlyStories: string[] = [];
   const items = Object.entries(compareItems(base, head)).map(
     ([story, state]): DecideItem => {
       const hash = Object.hasOwn(head, story) ? head[story] : undefined;
       if (hash === undefined) return { story, state: "removed" };
       if (state === "unchanged" || state === "removed") {
-        if (hash.kind === "unknown" && hash.isOnlyStory)
-          onlyStories.push(story);
-        else if (hash.kind === "unknown")
+        if (hash.kind === "unknown")
           for (const reason of hash.reasons)
             unchecked.set(reason, [...(unchecked.get(reason) ?? []), story]);
         return { story, state };
@@ -133,10 +130,6 @@ export function listDecideItems(
     ([reason, stories]) =>
       `${reason}. The files of ${firstOf(stories)} did not change, so this needs no review.`,
   );
-  if (onlyStories.length > 0)
-    notes.push(
-      `The check cannot read the type of the story ${firstOf(onlyStories)}. The story did not change, so nothing waits for it, but a change of the files behind it is not noticed.`,
-    );
   return { items, notes };
 }
 

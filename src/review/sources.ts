@@ -793,9 +793,7 @@ export function createSourceReader({
           ...preview,
           ...theme.built.flatMap((target) => target.quiet),
           ...[...all].flatMap((file) => importsOf(file).quiet),
-          ...[...all, ...assets].flatMap(
-            (file) => publicFiles?.namedBy(file) ?? [],
-          ),
+          ...[...all].flatMap((file) => publicFiles?.namedBy(file) ?? []),
         ]);
         // The types decide what such a file does, also those behind them.
         if (withTypes && [...all].some(files.writesTypes))
@@ -834,7 +832,7 @@ export function createSourceReader({
         return [
           id,
           compare(id, {
-            files: hashes(all, quiet, bytes, traced),
+            files: hashes(all, quiet, bytes, assets, traced),
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
             ...(standIns.size > 0 && { standIns: [...standIns].sort() }),
@@ -915,11 +913,12 @@ export function createSourceReader({
       all: ReadonlySet<string>,
       quiet: ReadonlySet<string>,
       bytes: ReadonlySet<string>,
+      assets: ReadonlySet<string>,
       traced: TracedTheme,
     ): Record<string, string> {
       const found = new Map<string, string>();
       for (const file of bytes) {
-        if (!all.has(file) || needsPackageFiles(file)) {
+        if (assets.has(file) || !all.has(file)) {
           const hash = load(file)?.hash;
           if (hash !== undefined) found.set(file, hash);
         }
@@ -936,7 +935,9 @@ export function createSourceReader({
           indexes.add(file);
           continue;
         }
-        const hash = hashOf(file, all);
+        const hash = assets.has(file)
+          ? (load(file)?.hash ?? null)
+          : hashOf(file, all);
         if (hash !== null) found.set(file, hash);
         const { links, whole } = importsOf(file);
         if (!isOld) for (const entry of whole) indexes.add(entry);

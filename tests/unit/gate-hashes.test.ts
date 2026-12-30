@@ -3604,7 +3604,7 @@ describe("the stories in Storybook's config", () => {
     expect(notes).toEqual([]);
   });
 
-  it("can have a type that nobody can read here", async () => {
+  it("counts the package of a configured story whose type has no reader", async () => {
     const { items } = await review({
       files: {
         ...main(
@@ -3618,11 +3618,13 @@ describe("the stories in Storybook's config", () => {
     expect(Object.keys(items).filter((path) => path.includes("/tag."))).toEqual(
       ["apps/web/src/ui/tag.stories.marko"],
     );
-    expect(items["apps/web/src/ui/tag.stories.marko"]).toEqual({
-      kind: "unknown",
-      isOnlyStory: true,
-      reasons: [expect.stringContaining('a story of the type ".marko"')],
-      files: { "apps/web/src/ui/tag.stories.marko": expect.any(String) },
+    expect(items["apps/web/src/ui/tag.stories.marko"]).toMatchObject({
+      kind: "known",
+      standIns: expect.arrayContaining(["web"]),
+      files: {
+        "apps/web/src/ui/tag.stories.marko": expect.any(String),
+        "apps/web/src/lib/size.ts": expect.any(String),
+      },
     });
   });
 
@@ -4371,6 +4373,8 @@ describe("files that count by how Vite loads them", () => {
     { name: "a URL value", query: "?url=x", reads: true },
     { name: "a worker URL", query: "?worker&url", reads: true },
     { name: "a shared worker URL", query: "?url&sharedworker", reads: true },
+    { name: "new URL", query: "", reads: false },
+    { name: "CSS url()", query: "", reads: false },
   ];
   const types = [
     {
@@ -4417,6 +4421,7 @@ describe("files that count by how Vite loads them", () => {
     const matrix = imports.flatMap(({ name, query, reads }) =>
       types.map(({ name: type, ext, text, follows }) => ({
         name: `${name} of ${type}`,
+        mode: name,
         query,
         ext,
         text,
@@ -4436,17 +4441,36 @@ describe("files that count by how Vite loads them", () => {
       const from =
         depth === "through an index" ? `./${holder}/index` : `./${holder}`;
       files[`${asset}/input${i}${row.ext}`] = row.text;
-      if (depth === "direct") {
-        files[entry] =
-          `import x from "${specifier}"; export default { render: () => x };`;
+      const route = `apps/web/src/ui/${holder}`;
+      const rendered = "export default { render: () => x };";
+      const isIndex = depth === "through an index";
+      if (row.mode === "new URL" || row.mode === "CSS url()") {
+        const prefix = isIndex ? "../" : "";
+        const script =
+          row.mode === "new URL"
+            ? `const x = new URL("${prefix}${specifier}", import.meta.url).href;`
+            : `import "./${holder}.css"; const x = "";`;
+        if (row.mode === "CSS url()") {
+          const sheet = isIndex ? `${route}/${holder}.css` : `${route}.css`;
+          files[sheet] = `.a { background: url("${prefix}${specifier}"); }`;
+        }
+        if (depth === "direct") files[entry] = `${script} ${rendered}`;
+        else {
+          files[entry] = `import x from "${from}"; ${rendered}`;
+          const helper = isIndex ? `${route}/source.ts` : `${route}.ts`;
+          files[helper] = `${script} export default x;`;
+          if (isIndex)
+            files[`${route}/index.ts`] = 'export { default } from "./source";';
+        }
+      } else if (depth === "direct") {
+        files[entry] = `import x from "${specifier}"; ${rendered}`;
       } else {
-        files[entry] =
-          `import x from "${from}"; export default { render: () => x };`;
-        if (depth === "through an index")
-          files[`apps/web/src/ui/${holder}/index.ts`] =
+        files[entry] = `import x from "${from}"; ${rendered}`;
+        if (isIndex)
+          files[`${route}/index.ts`] =
             `export { default } from "../${specifier}";`;
         else
-          files[`apps/web/src/ui/${holder}.ts`] =
+          files[`${route}.ts`] =
             `import x from "${specifier}"; export default () => x;`;
       }
     }
@@ -4487,6 +4511,9 @@ describe("files that count by how Vite loads them", () => {
     for (const [i, row] of matrix.entries()) {
       const entry = storyFile.replace("matrix", `matrix${i}`);
       expect.soft(before[entry]?.kind, row.name).toBe("known");
+      expect
+        .soft(Object.keys(before[entry]?.files ?? {}), row.name)
+        .toContain(`${asset}/input${i}${row.ext}`);
       expect.soft(ownChanges[entry], row.name).toBe("changed");
       expect
         .soft(behindChanges[entry], row.name)
@@ -4541,31 +4568,44 @@ describe("files that count by how Vite loads them", () => {
     );
   });
 
-  it.each(["URL", "CSS url()"])(
-    "follows only the file at a %s address",
-    async (mode) => {
-      const input = `${asset}/input.zig`;
-      const behind = `${asset}/behind.zig`;
-      const files = {
-        [input]: 'const p = @import("behind.zig");',
-        [behind]: "red",
+  it("uses the tracked package files in the studio after they change", async () => {
+    const root = checkout({
+      files: {
         [storyFile]:
-          mode === "URL"
-            ? 'const x = new URL("../reference/input.zig", import.meta.url); export default { render: () => x.href };'
-            : 'import "./matrix.css"; export default { render: () => "" };',
-        "apps/web/src/ui/matrix.css":
-          '.a { background: url("../reference/input.zig") }',
-      };
-      const result = await between(files, { [behind]: "blue" });
-      expect(result.after[storyFile]).toMatchObject({
-        kind: "known",
-        files: { [input]: expect.any(String) },
-      });
-      expect(compareItems(result.before, result.after)[storyFile]).toBe(
-        "unchanged",
-      );
-    },
-  );
+          'import x from "../reference/input.zig"; export default { render: () => x };',
+        [`${asset}/input.zig`]: 'const p = @import("behind.zig");',
+        [`${asset}/behind.zig`]: "red",
+      },
+    });
+    const reader = createSourceReader({
+      appDir: join(root, "apps/web"),
+      config: {
+        schemaVersion: 1,
+        kitVersion: "0.5.0",
+        paths: { ...DEFAULT_PATHS, theme: "src/theme.css" },
+      },
+    });
+    const readStudio = () =>
+      reader.read([
+        {
+          id: "matrix",
+          kind: "component",
+          file: "src/ui/matrix.stories.tsx",
+        },
+      ]);
+    const before = await readStudio();
+    expect(before.matrix?.files["src/reference/behind.zig"]).toBe(
+      hashSource(Buffer.from("red")),
+    );
+    write(root, `${asset}/behind.zig`, "blue");
+    const after = await readStudio();
+    expect(after.matrix?.files["src/reference/behind.zig"]).toBe(
+      hashSource(Buffer.from("blue")),
+    );
+    expect(after.matrix?.files["../../packages/shared/src/index.ts"]).toEqual(
+      expect.any(String),
+    );
+  });
 });
 
 describe("a component of a type without a reader", () => {

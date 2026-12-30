@@ -314,7 +314,9 @@ export function readsOnlyBytes(
 
 export function needsPackageFiles(file: string): boolean {
   return (
-    !READABLE_SOURCE(file) && !ADDRESS_ASSET.test(file) && !BYTE_FILE.test(file)
+    !READABLE_SOURCE(file) &&
+    (!ADDRESS_ASSET.test(file) || /\.(?:glb|wasm|bin)$/i.test(file)) &&
+    !BYTE_FILE.test(file)
   );
 }
 
@@ -1569,7 +1571,9 @@ export function createSourceFiles(
         ...storybook,
         ...candidates,
       ]);
-      const unreadable = new Set(candidates.filter(needsPackageFiles));
+      const unreadable = new Set(
+        [...entries, ...candidates].filter(needsPackageFiles),
+      );
       const quiet = new Set<string>();
       const state = [current.stamp, String(finder.version())];
       let differs = false;
