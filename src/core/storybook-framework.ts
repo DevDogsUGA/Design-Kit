@@ -1,5 +1,5 @@
 /** Which framework package Storybook uses in an app, from its files alone. */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { usesVite } from "../storybook/builder";
 import { listPackages } from "./paths";
@@ -41,6 +41,21 @@ function readMain(appDir: string): string | null {
       return readFileSync(file, "utf8").replace(/^\s*(?:\/\/|\*).*$/gm, "");
   }
   return null;
+}
+
+/**
+ * The Vite config that `createStorybookTestProject` extends. Storybook takes the
+ * plugins of the app from that file, and only the app knows which plugin its
+ * framework needs, such as the one for `.vue` files. Null for React, where the
+ * story tests load the plugins themselves.
+ */
+export function findExtendedViteConfig(appDir: string): string | null {
+  const framework = findStorybookFramework(appDir);
+  if (framework === null || framework === REACT_VITE) return null;
+  const name = readdirSync(appDir).find((file) =>
+    /^vite\.config\.[cm]?[jt]s$/.test(file),
+  );
+  return name === undefined ? null : join(appDir, name);
 }
 
 /** Without Vite, Storybook cannot run the story tests. */

@@ -5,6 +5,7 @@ import { projectFolders } from "./paths";
 import { toPosixPath } from "./stories";
 import { hasTailwind } from "./tailwind";
 import { findVitestConfig, readStoryTestCss, readViteCss } from "./story-tests";
+import { findExtendedViteConfig } from "./storybook-framework";
 
 export interface StoryCssProblem {
   /** The file to change, relative to the app. */
@@ -24,6 +25,12 @@ export function compareStoryCss(
 ): StoryCssProblem[] {
   const vitest = findVitestConfig(projectFolders(appDir));
   if (vitest === null || hasOwnViteFinal(appDir)) return [];
+  // Then both read the same Vite config.
+  if (
+    findExtendedViteConfig(appDir) !== null &&
+    /\bcreateStorybookTestProject\b/.test(readFileSync(vitest, "utf8"))
+  )
+    return [];
   const tests = readStoryTestCss(vitest, findTailwindPlugin(appDir));
   if (tests === null) return [];
 

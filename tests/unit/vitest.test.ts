@@ -1207,6 +1207,36 @@ describe("createStorybookTestProject", () => {
     ]);
   });
 
+  describe("with a Storybook for another framework", () => {
+    const setFramework = (framework: string) =>
+      write(
+        ".storybook/main.ts",
+        `export default createStorybookMain({ framework: ${JSON.stringify(framework)} });\n`,
+      );
+
+    it("takes the plugins and the CSS options from the Vite config of the app", async () => {
+      setFramework("@storybook/vue3-vite");
+      write("vite.config.ts", "export default {};\n");
+      const project = createStorybookTestProject({ rootDir: dir });
+      expect(project.extends).toBe(join(dir, "vite.config.ts"));
+      expect(await pluginsOf(project)).toEqual([
+        expect.objectContaining({ name: "@storybook/addon-vitest" }),
+      ]);
+    });
+
+    it("stands alone for React, and without a Vite config", async () => {
+      setFramework("@storybook/vue3-vite");
+      const projects = [createStorybookTestProject({ rootDir: dir })];
+      write("vite.config.ts", "export default {};\n");
+      setFramework("@storybook/react-vite");
+      projects.push(createStorybookTestProject({ rootDir: dir }));
+      for (const project of projects) {
+        expect(project.extends).toBe(false);
+        expect(await pluginsOf(project)).toHaveLength(2);
+      }
+    });
+  });
+
   describe("in a run of design-kit review", () => {
     const run: StoryRun = {
       ...{ stories: ["ui-box--default"], width: 375, height: 812 },

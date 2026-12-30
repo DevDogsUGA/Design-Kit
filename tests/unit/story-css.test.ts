@@ -259,3 +259,13 @@ it("says nothing without story tests", () => {
   rmSync(join(app, "vitest.config.ts"));
   expect(problems()).toEqual([]);
 });
+
+it("compares nothing when the story tests of another framework read the Vite config", () => {
+  write("vite.config.ts", vite(`plugins: [vue()], ${SCSS}`));
+  expect(problems()).not.toEqual([]);
+  write(
+    ".storybook/main.ts",
+    'import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/vue3-vite" });\n',
+  );
+  expect(problems()).toEqual([]);
+});

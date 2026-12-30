@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as BrowserPlaywright from "@vitest/browser-playwright";
 import { formatDesignKitCommand } from "../core/paths";
+import { findExtendedViteConfig } from "../core/storybook-framework";
 import { toViteAlias } from "../storybook/vite";
 import {
   storybookOptionsOf,
@@ -64,8 +65,9 @@ export interface StorybookTestProjectOptions {
 
 /**
  * Returns a ready-to-use Vitest test.projects entry for Storybook 11 browser
- * tests (detects @tailwindcss/vite vs PostCSS automatically). `design-kit review`
- * runs it with a variable that sets the size, the theme and the stories.
+ * tests (detects @tailwindcss/vite vs PostCSS automatically). When Storybook is
+ * for another framework than React, the project extends the Vite config of the
+ * app, and gets its plugins and CSS options from there. `design-kit review` runs it with a variable that sets the size, the theme and the stories.
  */
 export function createStorybookTestProject(
   options: StorybookTestProjectOptions,
@@ -100,8 +102,9 @@ export function createStorybookTestProject(
     );
   };
 
-  const react = locate("@vitejs/plugin-react");
-  const tailwind = locate("@tailwindcss/vite");
+  const extended = findExtendedViteConfig(root);
+  const react = extended ? undefined : locate("@vitejs/plugin-react");
+  const tailwind = extended ? undefined : locate("@tailwindcss/vite");
   const storybook = locateRequired("@storybook/addon-vitest/vitest-plugin");
   // Vitest reads the provider synchronously, so it cannot come from import().
   const { playwright } = app(
@@ -116,7 +119,7 @@ export function createStorybookTestProject(
   );
 
   return {
-    extends: false,
+    extends: extended ?? false,
     root,
     plugins: [
       ...(react ? [loadPlugin(react)] : []),
