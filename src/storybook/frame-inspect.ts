@@ -1,14 +1,8 @@
 /** Lets the studio point at elements of a preview, and follow them. */
 import { getElementAtPoint } from "react-grab/primitives";
+import { componentOf, partsOf } from "../plugins/react/preview";
 import type { FrameReport, TrackedElement } from "../review/frame-messages";
-import {
-  componentOf,
-  describe,
-  findElement,
-  partsOf,
-  rectOf,
-  shownRectOf,
-} from "./frame-elements";
+import { describe, findElement, rectOf, shownRectOf } from "./frame-elements";
 
 /** A longer move is a drag, and picks nothing. */
 const CLICK_PX = 8;

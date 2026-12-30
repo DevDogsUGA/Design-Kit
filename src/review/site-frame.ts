@@ -3,7 +3,7 @@
  * answers the review studio, which is a page on another port. The server that
  * adds this script lets only the studio put the page into a frame.
  */
-import { canChange, elementsOf } from "../storybook/frame-elements";
+import { canChange, elementsOf } from "../plugins/react/preview";
 import { startInspector } from "../storybook/frame-inspect";
 import { sendKeys } from "../storybook/frame-keys";
 import { sendWheel } from "../storybook/frame-wheel";
